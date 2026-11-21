@@ -401,15 +401,17 @@ export function SessionPane({ data, still, cursor, sections: open, onSections: s
           // A try round (agent/tries.mjs): opens the try options screen.
           if (row.type === "try") {
             const ready = row.round.options.filter((option) => option.ready).length;
-            const state = row.round.status === "rendering" ? `Making ${ready} of ${row.round.options.length}` : `${row.round.options.length} ${row.round.sketch ? "sketches" : "options"}`;
+            const question = row.round.kind === "question";
+            const state = question ? `${row.round.options.length} answers${row.round.of > 1 ? `, question ${row.round.step} of ${row.round.of}` : ""}`
+              : row.round.status === "rendering" ? `Making ${ready} of ${row.round.options.length}` : `${row.round.options.length} ${row.round.sketch ? "sketches" : "options"}`;
             return (
               <div key={`try-${row.round.id}`} className={`needs-you${cursor === index ? " selected" : ""}`}>
-                <button type="button" className="tb row-button" onClick={onTry} aria-label={`Try ${row.round.id}: ${row.round.question}, ${state}. Open it.`}>
+                <button type="button" className="tb row-button" onClick={onTry} aria-label={`${question ? "Question" : "Try"} ${row.round.id}: ${row.round.question}, ${state}. Open it.`}>
                   <span className="grow"><strong>{row.round.question}</strong></span><span className="need-id">{row.round.id}</span>
                 </button>
                 <p className="dim indent">{state}</p>
                 <div className="actions">
-                  <button type="button" className="ui-btn primary allow" onClick={onTry}>{row.round.sketch ? "See the sketches" : "See the options"}</button>
+                  <button type="button" className="ui-btn primary allow" onClick={onTry}>{question ? "Answer" : row.round.sketch ? "See the sketches" : "See the options"}</button>
                 </div>
               </div>
             );

@@ -2010,6 +2010,13 @@ How to read it:
   by them. Evidence: `backend/tries.test.mjs` (stubbed render: cache, pick), a 14 s fan edit replay (three 6 s
   sketches at 2.14 to 3.67 s per sketch second, desktop pick). Without saved treatments, named sketches work the same with no
   treatment pick. A built sketch sets its line from its treatment's type words (size, case, place, on black, 13 ways to appear: `backend/tries.test.mjs`; each rendered and looked at by hand) and shows the treatment's move, placed by kino from a name or from the treatment's move words (push, pull, a cut on every beat, a card, or a library move: a transition on every cut, a split screen, an inset, the line's number counted; 30 rendered and looked at by hand); `ops` add the agent's own; the receipt says which sketches share a type setting or a move, or show none. A note typed beside the answers goes with a pick, none of these or skip, onto the agent's next step (checked in the app by hand; server path tested). The sketch screen reads as a choice: the question on top, a letter and a "Pick" button on every sketch, the watched one large and the others stacked beside it, the decided stretch marked over the row of shots; a waiting round opens by itself from the stage while follow is on and the stage comes back when it is answered (`frontend/dashboardBoard.test.js`; seen in the desktop app at 1100x700, 1440x900 and 1728x800, both themes). Gaps: no server test renders a sketch with sound; picture changes use a starting threshold (0.05); 9:16 layout not shown in the app.
+- **Questions in the app**: Verified. `notes {action:"ask", question, options:[{name, detail}], recommend, context}` (or
+  `questions:[...]`, up to 4) opens a question screen in the app: the question large in the agent's color, lettered answer
+  rows with a "Pick" button each, "Something else" and "Your call"; questions asked together show as steps.
+  `notes {action:"ask", id}` waits and returns the moment the person answers (`kino notes ask id=` waits until then); the
+  app shows "Your agent is waiting for your answer" while it does; a chat answer is recorded with `{id, pick, words}`
+  (`backend/tries.test.mjs` server path, `frontend/dashboardBoard.test.js`; seen in the desktop app at 820x900, 1100x700,
+  1440x900 and 1728x800, both themes, with a waiting agent answered at once).
 - **Library screen** (F4): Partly verified. Every move, effect, animation, recipe, look and video format, by what it
   does or by kind, each with a sample built through the edit path and drawn by the renderer; what this video uses;
   "ask for this" on a shot becomes one note. Evidence: `backend/dashboard.test.mjs`, `frontend/dashboardBoard.test.js`.

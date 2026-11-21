@@ -76,3 +76,13 @@ with only "your call": fix what a viewer finds (cut a repeat), never waive it.
 
 End every turn with one of: `Done: <file>`, `Done, with open questions: …` or
 `Waiting for you: the rough cut (C1)`.
+
+## Questions
+
+A question with 2 to 4 answers (a length, a song, a wording) goes in the app, where the person
+picks: `notes {action:"ask", question, options:[{name, detail}], recommend:"A", context}`, or
+`questions:[…]` (up to 4, shown one after another). Tell them in one line it waits in kino, then
+`notes {action:"ask", id:"T1"}` waits and returns the moment they answer (about a minute a call;
+a shell: `kino notes ask id=T1`, in the background if your app can). Answers: a letter, their own
+words (`other`) or `yours` (your call: decide). An answer given in the chat: `notes {action:"ask",
+id:"T1", pick:"A", words:"<their words>"}` closes it in the app.

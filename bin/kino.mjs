@@ -528,6 +528,10 @@ async function runVerb(argv) {
     { const media = await client.importFile(input.file, { input }); reply = media.refused ?? media.reply ?? { text: importedText(media) }; }
   } else {
     reply = await client.call(verb, input, { by: options.you ? "you" : undefined });
+    // `kino notes ask id=T7` waits until the person answers: each call holds about a minute, so
+    // it asks again while the answer says still waiting (run it in the background to be told).
+    while (verb === "notes" && input.action === "ask" && input.id !== undefined && input.pick === undefined && !reply.isError && reply.data?.status === "waiting")
+      reply = await client.call(verb, input, { by: options.you ? "you" : undefined });
   }
   if (options.json) {
     const images = (reply.images ?? []).map(({ data, ...image }) => image);

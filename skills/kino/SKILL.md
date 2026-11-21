@@ -36,7 +36,7 @@ fill `<angle brackets>` with your words. A new video, idea first:
 | `render` | Files: `{action:"start", quality:"final", out:"<absolute folder>", wait:true}`. Final waits on defects. |
 | `library` | Exact rules: `{topic:"op", name}` (fields), presets, fonts, blocks. |
 | `history` | Your turns; `{action:"revert", turn:"T3"}` undoes one. |
-| `notes` | The `brief`, stops, plan, notes, `helper` agents. |
+| `notes` | The `brief`, stops, plan, notes, `helper` agents; `ask` them, in the app. |
 | `project` | `create`, `open`, `import`, `share`, `manage`. |
 
 ## The loop
@@ -49,7 +49,7 @@ fill `<angle brackets>` with your words. A new video, idea first:
    strips; then `notes {action:"set_plan", steps:[…]}`, 3–6 steps.
 4. First a rough whole scene in **one** `edit` (`compose`).
    Then up to 3 sections, each an `edit` + `look {from, to}`.
-5. Read the receipt, not `status`; fix its `newFindings` (what it broke).
+5. Read the receipt, not `status`; fix its `newFindings`.
 6. `check` before a render or "done".
 7. One `look` per pass or section. All fixes in one `edit`, then `look {mode:"changed"}`.
 8. Before a final render: `look {mode:"review"}` until every moment is reviewed; fix.
@@ -58,7 +58,7 @@ fill `<angle brackets>` with your words. A new video, idea first:
     `notes {action:"judge"}`: they pick blind. Fix where they win.
 11. 15 s+, footage or speech: `notes intents`; a fresh viewer: `look {mode:"viewer"}`;
     `notes viewer`; fix bugs ([viewer](references/viewer.md)). With 12: one subagent.
-12. 10 s+: one fresh critic round: `look {mode:"critique"}`; `notes critique`; a fix list, never a gate; `notes verdict`: the bar ([critique](references/critique.md)).
+12. 10 s+: one critic round: `look {mode:"critique"}`; `notes critique`; a fix list, never a gate; `notes verdict`: the bar ([critique](references/critique.md)).
 13. Material short? Find footage, ask ([needs](references/needs.md)).
 
 ## Rules
@@ -73,7 +73,7 @@ fill `<angle brackets>` with your words. A new video, idea first:
   keep_line {layer, sound:"door"} or board shot sound {keep:"door"}.
 - `add_layer` takes animations inline: `animations:[{preset:"preset-fade", start, duration}]`;
   `"mode":"out"` makes an exit.
-- A refused edit saves nothing; `next` resends it fixed, or: `edit {retry:"E2", fix:{"3":{"easing":"smooth"}, "7":null}}`.
+- A refused edit saves nothing; `next` resends it fixed, or `edit {retry:"E2", fix:{"3":{"easing":"smooth"}, "7":null}}`.
 - `{status:"awaiting_approval", id:"Q1"}`: tell them; a chat yes counts (notes answer).
   `{held:true}`: wait for "hold released".
 - `{status:"waiting_for_you", id:"C1"}` (a stop): send its `ask`, end your turn, record their

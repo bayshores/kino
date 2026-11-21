@@ -477,7 +477,7 @@ export function otherStops(state) {
 /** The open judge round of the open project, or null (backend/agent/judge.mjs). */
 export const openJudgeOf = (state) => (state?.agent?.judge?.status === "open" ? state.agent.judge : null);
 /** The open project's try round that is rendering or waiting for a pick, or null (backend/agent/tries.mjs). */
-export const openTryOf = (state) => (state?.agent?.tries?.rounds ?? []).findLast((round) => round.status === "waiting" || round.status === "rendering") ?? null;
+export const openTryOf = (state) => (state?.agent?.tries?.rounds ?? []).find((round) => round.status === "waiting" || round.status === "rendering") ?? null;
 export const waitingIdeasOf = (state) => (state?.inspire?.ideas?.status === "waiting" ? state.inspire.ideas : null);
 /** The open project's material questions not answered yet (notes needs, backend/agent/needs.mjs). */
 export const openMaterialOf = (state) => (state?.agent?.needs ?? []).filter((need) => need?.status === "open" && Array.isArray(need.options));

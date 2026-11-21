@@ -225,7 +225,7 @@ export function needWords(row, nameOf = () => null) {
   const round = row.round ?? {};
   // Sketches or options to pick from: the agent's question; a opens them.
   if (row.type === "try")
-    return { who: "the agent", color: null, agentId: null, todo: round.question || "pick one of these", allow: round.sketch ? "see the sketches" : "see the options", deny: null, key: "allow", spec: "", summary: "", watch: false };
+    return { who: "the agent", color: null, agentId: null, todo: round.question || "pick one of these", allow: round.kind === "question" ? "answer it" : round.sketch ? "see the sketches" : "see the options", deny: null, key: "allow", spec: "", summary: "", watch: false };
   const word = STOP_WORDS[round.kind] ?? round.kind ?? "stop";
   if (row.type === "elsewhere") return { who: row.name, color: null, agentId: null, todo: `the ${word} waits in ${row.name}: open it there`, allow: null, deny: null, key: null, spec: "", summary: "", watch: false };
   // A storyboard has nothing built to watch on the stage: a opens the board, where it is approved.

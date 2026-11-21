@@ -213,7 +213,7 @@ export function createDashboardRoutes(deps) {
 
   async function agentSlice(projectId) {
     const state = await agentState.read(projectId);
-    return { plan: state.plan, notes: state.notes.slice(-100), turns: state.turns.slice(-60), codes: state.codes?.byId ?? {}, brief: briefSummary(state), stops: stopsSummary(state), stopped: state.stopped ?? [], judge: judgeView(state), tries: triesView(state), needs: openNeeds(state.needs),
+    return { plan: state.plan, notes: state.notes.slice(-100), turns: state.turns.slice(-60), codes: state.codes?.byId ?? {}, brief: briefSummary(state), stops: stopsSummary(state), stopped: state.stopped ?? [], judge: judgeView(state), tries: triesView(state, agentService.listeningTo?.(projectId)), needs: openNeeds(state.needs),
       // The person's own good and bad marks for the scrub bar (never the viewing log).
       marks: reactionMarks(state),
       // Soundtrack candidates (backend/soundtrack.mjs) for the inspire screen: no file addresses.
