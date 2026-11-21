@@ -109,3 +109,91 @@
 .phone .try-sketches .try-ask, .phone .try-sketches .try-shots { width: auto; }
 .phone .try-clips .try-option { flex: 1 1 40%; }
 @media (prefers-reduced-motion: reduce) { .try-option { transition: none; } }
+
+/* ---- a question (tries.jsx QuestionRound) ----------------------------------------------------
+   The agent's question in large type, the facts under it, then the answers as lettered rows
+   between hairlines: each row is one button (letter, name, detail, "Pick A"). Hover fills the
+   row and its letter; the recommended answer's "Pick" is the solid one. After a pick the row
+   fills with the yellow from the left and the others step back. Everything rises in once. */
+.dash .screen-wrap > .screen.ask-screen { justify-content: safe center; gap: 0; padding: 28px clamp(16px, 4vw, 48px) 32px; }
+.ask-round { box-sizing: border-box; width: 100%; max-width: 780px; margin: 0 auto; display: flex; flex-direction: column; gap: 24px; }
+
+.ask-steps { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 0; padding: 0; list-style: none; font-size: 13px; color: var(--fg2); }
+.ask-steps li { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ask-steps li.done { color: var(--fg1); }
+.ask-steps li.current { color: var(--fg0); font-weight: 600; }
+.ask-step { display: inline-grid; place-items: center; width: 20px; height: 20px; flex: none; font: 500 11px/1 var(--mono-ui); box-shadow: inset 0 0 0 1px var(--line); }
+.ask-step .tool-icon { width: 12px; height: 12px; }
+.ask-steps li.current .ask-step { background: var(--yellow); color: var(--on-yellow); box-shadow: none; }
+.ask-topic { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 28ch; }
+
+.ask-head { display: grid; gap: 12px; }
+/* The question is the agent's line (stage.css .voice-line): yellow words in the dark theme, black
+   words on a yellow box in the light one; the box follows each line when it wraps. */
+.dash .screen .ask-question { margin: 0; font-size: clamp(26px, 1.4vw + 14px, 36px); line-height: 1.18; font-weight: 650; letter-spacing: -0.024em; color: var(--voice); text-wrap: balance; animation: ask-rise 460ms var(--ease-big) backwards; }
+.ask-question > span { padding: 0 8px; margin-left: -8px; background: var(--voice-bg); -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.ask-context { margin: 0; max-width: 64ch; font-size: 15px; line-height: 22px; color: var(--fg1); text-wrap: pretty; animation: ask-rise 460ms var(--ease-big) 50ms backwards; }
+
+.ask-options { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line-soft); }
+.ask-option { border-bottom: 1px solid var(--line-soft); animation: ask-rise 460ms var(--ease-big) calc(110ms + var(--i) * 55ms) backwards; transition: opacity var(--panel) var(--ease-in); }
+.ask-choice {
+  all: unset; box-sizing: border-box; position: relative; isolation: isolate; display: flex; align-items: center; gap: 18px; width: 100%; min-height: 78px; padding: 14px 14px 14px 6px; cursor: pointer;
+  transition: transform var(--quick) var(--ease-in);
+}
+/* Hover (::before) and the pick (::after) are fills behind the row's words. */
+.ask-choice::before, .ask-choice::after { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+.ask-choice::before { background: var(--bg1); opacity: 0; transition: opacity var(--quick) var(--ease-in); }
+.ask-choice::after { background: color-mix(in srgb, var(--yellow) 15%, transparent); transform: scaleX(0); transform-origin: left center; }
+.ask-round.open .ask-choice:hover::before, .ask-round.open .ask-choice:focus-visible::before { opacity: 1; }
+.ask-choice:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.ask-round.open .ask-choice:active { transform: scale(0.994); }
+.ask-letter {
+  display: inline-grid; place-items: center; width: 38px; height: 38px; flex: none; font: 500 16px/1 var(--mono-ui); color: var(--fg0); box-shadow: inset 0 0 0 1px var(--line);
+  transition: background-color var(--quick) var(--ease-in), color var(--quick) var(--ease-in), box-shadow var(--quick) var(--ease-in);
+}
+.ask-letter .ui-icon { width: 18px; height: 18px; stroke-width: 2; }
+.ask-round.open .ask-choice:is(:hover, :focus-visible) .ask-letter { background: var(--solid); color: var(--on-solid); box-shadow: none; }
+.ask-words { flex: 1; min-width: 0; display: grid; gap: 4px; }
+.ask-name { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; font-size: 18px; line-height: 24px; font-weight: 600; letter-spacing: -0.01em; color: var(--fg0); }
+.ask-rec { padding: 0 8px; font-size: 12px; line-height: 20px; font-weight: 600; letter-spacing: 0; color: var(--on-yellow); background: var(--yellow); }
+.ask-detail { font-size: 14px; line-height: 20px; color: var(--fg1); text-wrap: pretty; }
+.ask-pick {
+  flex: none; display: inline-flex; align-items: center; height: 36px; padding: 0 16px; font-size: 15px; font-weight: 600; white-space: nowrap; color: var(--fg0); box-shadow: inset 0 0 0 1px var(--line);
+  transition: background-color var(--quick) var(--ease-in), color var(--quick) var(--ease-in), box-shadow var(--quick) var(--ease-in);
+}
+.ask-round.open .ask-choice:is(:hover, :focus-visible) .ask-pick { box-shadow: inset 0 0 0 1px var(--fg1); background: var(--bg0); }
+.ask-option.recommended .ask-pick, .ask-round.open .ask-option.recommended .ask-choice:is(:hover, :focus-visible) .ask-pick { background: var(--solid); color: var(--on-solid); box-shadow: none; }
+
+/* After the answer: the picked row fills from the left, its letter turns into a check. */
+.ask-round.closed .ask-choice { cursor: default; }
+.ask-round.closed .ask-option:not(.chosen) { opacity: 0.36; }
+.ask-round.closed .ask-option:not(.chosen) .ask-pick { visibility: hidden; }
+.ask-option.chosen .ask-choice::after { transform: scaleX(1); transition: transform 560ms var(--ease-big); }
+.ask-option.chosen .ask-letter { background: var(--yellow); color: var(--on-yellow); box-shadow: none; }
+.ask-option.chosen .ask-pick { background: none; color: var(--fg0); box-shadow: none; padding-right: 4px; }
+
+/* Their own answer, and "Your call". */
+.ask-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 14px 20px; animation: ask-rise 460ms var(--ease-big) 330ms backwards; }
+.ask-own { flex: 1 1 320px; display: flex; align-items: center; gap: 12px; min-width: 0; }
+.ask-own-field { flex: 1; display: flex; align-items: center; gap: 12px; min-width: 0; height: 40px; padding: 0 6px; color: var(--fg2); box-shadow: inset 0 -1px 0 var(--line); transition: box-shadow var(--quick) var(--ease-in), color var(--quick) var(--ease-in); }
+.ask-own-field:focus-within { color: var(--fg0); box-shadow: inset 0 -1px 0 var(--fg0); }
+.ask-own-field .ui-icon { width: 16px; height: 16px; }
+.dash .ask-own-field input { flex: 1; min-width: 0; padding: 0; border: 0; border-radius: 0; background: none; font: 16px/22px var(--sans); color: var(--fg0); }
+.dash .ask-own-field input::placeholder { color: var(--fg2); }
+.dash .ask-own-field input:is(:focus, :focus-visible) { outline: none; }
+.ask-yours { margin-left: auto; }
+.ask-said { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; min-height: 40px; font-size: 17px; line-height: 24px; font-weight: 500; color: var(--fg0); animation: ask-rise 360ms var(--ease-big) 120ms backwards; }
+.ask-said > span:first-child { overflow-wrap: anywhere; }
+.ask-heard { color: var(--fg1); font-size: 14px; font-weight: 400; }
+.ask-listening { margin: -8px 0 0; display: flex; align-items: center; gap: 10px; font-size: 13px; line-height: 18px; color: var(--fg1); }
+.ask-dot { width: 7px; height: 7px; flex: none; background: var(--yellow); animation: ask-pulse 1.8s ease-in-out infinite; }
+
+@keyframes ask-rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes ask-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) {
+  .ask-round :is(*, *::before, *::after) { animation: none !important; transition: none !important; }
+}
+/* A phone: the row itself is the button; its "Pick" word goes. */
+.phone .ask-pick { display: none; }
+.phone .ask-choice { gap: 14px; min-height: 68px; }
+.phone .ask-yours { margin-left: 0; }

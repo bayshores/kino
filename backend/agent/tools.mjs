@@ -37,6 +37,7 @@ export const AGENT_INSTRUCTIONS = [
     "- A refused edit saves nothing: its next call resends it with the fix (retry and fix).",
     "- Check errors (in a real edit, warnings too, but not taste ones) block a final render; check fix:\"auto\" applies the safe fixes.",
     "- Ask each stop when status next: names it (notes checkpoint). A stop may answer waiting_for_you: send its ask to the person and end your turn. Until they answer, that project's writes answer {waiting}; record their reply with notes answer.",
+    "- A question for the person with 2 to 4 answers (a length, a song, a wording) goes in the app, not the chat: notes {action:\"ask\", question, options:[{name, detail}], recommend:\"A\"}, then notes {action:\"ask\", id} waits for their answer.",
     "- Look once per pass, then look mode:\"changed\" after fixes. Before a final render, look mode:\"review\" until every moment is reviewed, and fix what it shows.",
     "- Footage: look mode:\"source\" shows every clip (never FFmpeg sheets, grabs or re-encodes). To crop it to another shape, look source on its layer first, then mark the subject (library guide framing).",
     "- Unsure of an op's fields: library topic:\"op\". Without the kino skill: library topic:\"guide\".",
@@ -233,7 +234,7 @@ export const AGENT_TOOLS = withSaid([
     // A key the schema does not name still reaches the service, which refuses it for brief: a
     // typo such as "field" must not turn a save into a read (the SDK drops unknown keys otherwise).
     keepUnknownKeys: true,
-    description: "Plan and notes the person sees. set_plan {steps}, then {done:[2]}; list; reply {id, text}; resolve {id}; add {text}; keep {id, layers} ties layers to a note; brief {fields?, log?, no_playback?}; deck {reroll|swap}; checkpoint {id} asks a stop; answer {id, rev, words, read_as, rejected?}; helper {text}; release; judge: blind picks vs references or videos:[[a,b]]. intents {beats:[{from,to,intent}]}; viewer {rev, report, matches, bugs}; critique {rev, lines, +matches, bugs if carried}; verdict {of, rev, words, best}: theirs, best = bar; needs {items:[{what,why,ask,options}]} or {id, answer|status}: missing material.",
+    description: "Plan and notes the person sees. set_plan {steps}, {done:[2]}; list; reply {id, text}; resolve {id}; add {text}; keep {id, layers}; brief {fields?, log?, no_playback?}; deck {reroll|swap}; checkpoint {id} asks a stop; answer {id, rev, words, read_as, rejected?}; ask {question, options} asks them; helper {text}; release; judge: blind picks, refs or videos:[[a,b]]. intents {beats:[{from,to,intent}]}; viewer {rev, report, matches, bugs}; critique {rev, lines, +matches, bugs if carried}; verdict {of, rev, words, best}: theirs, best = bar; needs {items:[{what,why,ask,options}]} or {id, answer|status}: material.",
     input: {
       // helper's may ("all" or "look") is not listed: keepUnknownKeys passes it to the service.
       action: z.enum(NOTES_ACTIONS).optional(),

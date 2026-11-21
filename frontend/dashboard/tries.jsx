@@ -13,8 +13,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { clockWords } from "./boardRows.js";
-import { Btn } from "./controls.jsx";
-import { ANSWER_WORDS, answerWords, roundList, shownRound } from "./tryRows.js";
+import { Btn, Icon } from "./controls.jsx";
+import { ANSWER_WORDS, answerWords, questionGroup, roundList, shownRound } from "./tryRows.js";
 import { ToolIcon } from "./voice.jsx";
 import "./tries.css";
 
@@ -27,10 +27,32 @@ const PlayIcon = ({ playing }) => (
   </svg>
 );
 
+// How long an answered question stays on screen before the next one (or the stage) takes its place.
+export const QUESTION_HOLD_MS = 900;
+
 export function TryScreen({ projectId, tries, shots = [], onAnswer }) {
   const ref = useRef(null);
   useEffect(() => { if (!ref.current?.contains(document.activeElement)) ref.current?.focus(); }, []);
-  const round = shownRound(tries);
+  // A question just answered here stays a moment, so its pick is seen before the next one comes.
+  const [held, setHeld] = useState(null);
+  useEffect(() => {
+    if (!held) return undefined;
+    const timer = setTimeout(() => setHeld(null), QUESTION_HOLD_MS);
+    return () => clearTimeout(timer);
+  }, [held]);
+  const answer = (round, pick, note) => {
+    if (round.kind === "question") setHeld(round.id);
+    onAnswer(round, pick, note);
+  };
+  const round = (held && tries?.rounds?.find((entry) => entry.id === held)) || shownRound(tries);
+  if (round?.kind === "question") {
+    return (
+      <section ref={ref} className="screen try-screen ask-screen" tabIndex={-1} aria-labelledby="screen-title">
+        <h2 id="screen-title" className="sr-only">A question from your agent</h2>
+        <QuestionRound key={round.id} round={round} group={questionGroup(tries, round)} onAnswer={answer} />
+      </section>
+    );
+  }
   const list = roundList(tries, round);
   const steps = list.length > 1 ? (
     <ol className="try-rounds" aria-label="Rounds">
@@ -268,6 +290,107 @@ function ClipRound({ projectId, round, shots, onAnswer }) {
       </div>
       <Shots shots={shots} from={round.at} to={round.at} />
       <Ask round={round} open={open} answer={answer} sent={sent} note={note} onNote={setNote} onChoose={choose} />
+    </div>
+  );
+}
+
+// Characters of the person's own answer (backend/agent/tries.mjs keeps 500).
+const OWN_MOST = 500;
+
+/**
+ * A question round (notes {action:"ask"}): the agent's question in large type, the facts behind
+ * it under it, then its 2 to 4 answers as lettered rows, each one button (its letter, its name,
+ * a line of detail, "Recommended" on the agent's pick, and "Pick A" at its end). Under them the
+ * person may write their own answer, or leave it to the agent ("Your call"). A letter key goes to
+ * that answer; Enter or a click picks it. After the pick the row fills, the others step back, and
+ * the line under them says whether the agent has it now (it waits on this question) or will
+ * with its next call. Questions asked together show as steps on top.
+ */
+function QuestionRound({ round, group, onAnswer }) {
+  const [sent, setSent] = useState(null);
+  const [own, setOwn] = useState("");
+  const buttons = useRef(new Map());
+  const open = round.status === "waiting" && !sent;
+  const pick = sent?.pick ?? round.pick;
+  const words = sent ? sent.words : round.words;
+  const choose = (value, text = "") => {
+    if (!open) return;
+    setSent({ pick: value, words: text, listening: Boolean(round.listening) });
+    onAnswer(round, value, text);
+  };
+  // A letter key goes to that answer (the screen's own keys, so the app's a, d and the rest wait).
+  const onKeyDown = (event) => {
+    if (!open || event.metaKey || event.ctrlKey || event.altKey || event.target.closest?.("input, textarea")) return;
+    const button = buttons.current.get(event.key.toUpperCase());
+    if (!button) return;
+    event.preventDefault();
+    button.focus();
+  };
+  const picked = round.options.find((option) => option.letter === pick) ?? null;
+  const said = !pick ? null
+    : pick === "yours" ? "You left it to your agent."
+      : pick === "other" ? `You answered: “${words ?? ""}”`
+        : `You picked ${picked?.letter}, ${picked?.name}.`;
+  const heard = !pick ? null
+    : round.via === "chat" ? "Answered in the chat."
+      : sent?.listening || round.listening ? "Sent. Your agent has it now."
+        : sent ? "Sent. Your agent reads it with its next call." : null;
+  return (
+    <div className={`ask-round${open ? " open" : " closed"}${pick ? ` has-${pick === "other" || pick === "yours" ? pick : "pick"}` : ""}`} onKeyDown={onKeyDown}>
+      {group.length > 1 ? (
+        <ol className="ask-steps" aria-label="Questions">
+          {group.map((entry, index) => {
+            const done = entry.id !== round.id && entry.status !== "waiting";
+            return (
+              <li key={entry.id} className={`${entry.current ? "current" : ""}${done ? " done" : ""}`} aria-current={entry.current ? "step" : undefined}>
+                <span className="ask-step" aria-hidden="true">{done ? <ToolIcon name="check" /> : index + 1}</span>
+                <span className="ask-topic">{entry.topic}</span>
+              </li>
+            );
+          })}
+        </ol>
+      ) : null}
+      <header className="ask-head">
+        <h3 className="ask-question" id={`ask-${round.id}`}><span>{round.question}</span></h3>
+        {round.context ? <p className="ask-context">{round.context}</p> : null}
+      </header>
+      <ul className="ask-options" aria-labelledby={`ask-${round.id}`}>
+        {round.options.map((option, index) => {
+          const chosen = pick === option.letter;
+          const recommended = round.recommend === option.letter;
+          return (
+            <li key={option.letter} className={`ask-option${chosen ? " chosen" : ""}${recommended ? " recommended" : ""}`} style={{ "--i": index }}>
+              <button type="button" className="ask-choice" aria-disabled={open ? undefined : true} tabIndex={open ? undefined : -1} aria-pressed={chosen}
+                ref={(element) => { if (element) buttons.current.set(option.letter, element); else buttons.current.delete(option.letter); }}
+                aria-label={`${option.letter}: ${option.name}${recommended ? ", recommended" : ""}${option.detail ? `. ${option.detail}` : ""}`}
+                onClick={() => choose(option.letter)}>
+                <span className="ask-letter" aria-hidden="true">{chosen ? <Icon name="check" /> : option.letter}</span>
+                <span className="ask-words" aria-hidden="true">
+                  <span className="ask-name">{option.name}{recommended ? <span className="ask-rec">Recommended</span> : null}</span>
+                  {option.detail ? <span className="ask-detail">{option.detail}</span> : null}
+                </span>
+                <span className="ask-pick" aria-hidden="true">{chosen ? "Picked" : `Pick ${option.letter}`}</span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      {open ? (
+        <div className="ask-foot">
+          <form className="ask-own" onSubmit={(event) => { event.preventDefault(); if (own.trim()) choose("other", own.trim()); }}>
+            <label className="ask-own-field">
+              <span className="sr-only">Something else: your own answer, Enter sends it</span>
+              <Icon name="pencil" />
+              <input value={own} onChange={(event) => setOwn(event.target.value)} placeholder="Something else" maxLength={OWN_MOST} />
+            </label>
+            {own.trim() ? <button type="submit" className="voice-button primary">Send</button> : null}
+          </form>
+          <button type="button" className="voice-button ask-yours" onClick={() => choose("yours")}>Your call</button>
+        </div>
+      ) : (
+        <p className="ask-said" role="status"><span>{said ?? (round.status === "waiting" ? "" : "No longer asked.")}</span>{heard ? <span className="ask-heard">{heard}</span> : null}</p>
+      )}
+      {open && round.listening ? <p className="ask-listening"><span className="ask-dot" aria-hidden="true" />Your agent is waiting for your answer</p> : null}
     </div>
   );
 }

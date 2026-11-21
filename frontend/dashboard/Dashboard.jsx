@@ -58,7 +58,7 @@ import { SettingsScreen } from "./settings.jsx";
 import { StopCard, StopDone, StopElsewhere, StopScreen, StopsCard, StopSettings } from "./stops.jsx";
 import { BoardScreen } from "./board.jsx";
 import { directionWords } from "./boardRows.js";
-import { TryScreen } from "./tries.jsx";
+import { QUESTION_HOLD_MS, TryScreen } from "./tries.jsx";
 import { LibraryScreen } from "./library.jsx";
 import { CrewScreen } from "./crew.jsx";
 import { followOpen } from "./follow.js";
@@ -744,11 +744,18 @@ export function Dashboard() {
   // A round that starts waiting for a pick opens by itself, while follow is on and the person is
   // on the stage; the stage comes back when that round is answered (follow.js followOpen).
   const autoTry = useRef({ seen: null, opened: null });
+  const tryBack = useRef(null);
+  useEffect(() => () => clearTimeout(tryBack.current), []);
   useEffect(() => {
     if (!data) return;
     const round = openTryOf(data);
     const name = followOpen(autoTry.current, { waiting: round?.status === "waiting" ? `${data.projectId}:${round.id}` : null, follow, screen: screen.name }, "try");
-    if (name) setScreen({ name });
+    if (!name) return;
+    clearTimeout(tryBack.current);
+    // Back to the stage after an answered question, once its pick has been seen (tries.jsx QUESTION_HOLD_MS).
+    if (name === "main" && data.agent?.tries?.rounds?.at(-1)?.kind === "question")
+      tryBack.current = setTimeout(() => setScreen((now) => (now.name === "try" ? { name } : now)), QUESTION_HOLD_MS);
+    else setScreen({ name });
   }, [data, follow, screen.name]);
   // A reference the agent starts to read comes forward on the stage the same way: it takes the
   // frame and the video steps back to a small frame beside it, until the reading is over or the

@@ -11,6 +11,12 @@
 // A sketch round (sketches.mjs) is a try round over a stretch (from, to: 2 to 10 s) whose options
 // each show one shown treatment; its clips carry their sound, are cached by their ops, and a pick
 // of one also records that treatment as the person's pick (deps.pickTreatment).
+//
+// A question round (notes {action:"ask"}) is a round with no video: one plain question and 2 to
+// 4 answers in words, each with a line of detail, one maybe recommended. The person picks a
+// letter, writes their own answer (other) or leaves it to the agent (yours). It waits at once;
+// the agent waits for the answer with notes {action:"ask", id} (wait), which returns as soon as it
+// is given. A call may ask up to 4 at once: they show one after another as steps.
 import { mkdir, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { isBuiltSketch, isSketchInput, readSketch, sketchCache, sketchCarry, sketchKey, sketchLines, treatmentOf } from "./sketches.mjs";
@@ -27,8 +33,61 @@ const NOTE_MOST = 500;
 // A name is read whole under its video (two lines at most): as long as a treatment's move may be.
 const NAME_MOST = 60;
 
+// A question round's answers besides a letter: their own words, or "your call".
+export const QUESTION_ANSWERS = ["other", "yours"];
+const QUESTIONS_MOST = 4;
+const DETAIL_MOST = 160;
+const CONTEXT_MOST = 240;
+
 const sec = (value) => Math.round(value * 100) / 100;
 const words = (value, most) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, most);
+// A question's words are refused when too long (cut words would change what is asked).
+function fit(value, most, field) {
+  const text = String(value ?? "").replace(/\s+/g, " ").trim();
+  if (text.length > most) throw new Error(`${field} is ${text.length} characters, at most ${most}: say it shorter${field.endsWith("question") ? " (the facts behind it go in context)" : ""}.`);
+  return text;
+}
+
+/**
+ * Reads notes {action:"ask"} (throws its words when a field is wrong): one question
+ * {question, options:[{name, detail?}], recommend?, context?, topic?} or questions:[...] (1 to 4).
+ * An option may be a plain string (its name). Answers [{question, topic, context, recommend, options:[{letter, name, detail?}]}].
+ */
+export function readQuestions(input) {
+  const list = input.questions !== undefined ? input.questions : [input];
+  if (!Array.isArray(list) || !list.length || list.length > QUESTIONS_MOST)
+    throw new Error(`ask takes one question {question, options:[{name, detail}]} or questions:[...] (1 to ${QUESTIONS_MOST}), shown one after another.`);
+  return list.map((entry, number) => {
+    const at = list.length > 1 || input.questions !== undefined ? `questions[${number}].` : "";
+    const question = fit(entry?.question, WORDS_MOST, `${at}question`);
+    if (!question) throw new Error(`${at}question is what the person answers, in plain words: "How long should the trailer be?".`);
+    const options = entry.options;
+    if (!Array.isArray(options) || options.length < 2 || options.length > TRY_LETTERS.length)
+      throw new Error(`${at}options lists 2 to 4 answers, each {name, detail?}: options:[{name:"38 s cut", detail:"keeps the edit dense"}, {name:"Full song, 77 s"}].`);
+    const read = options.map((option, index) => {
+      const plain = typeof option === "string";
+      const name = fit(plain ? option : option?.name, NAME_MOST, `${at}options[${index}].name`);
+      if (!name) throw new Error(`${at}options[${index}] needs a name: a few words the person reads.`);
+      const detail = plain ? "" : fit(option?.detail, DETAIL_MOST, `${at}options[${index}].detail`);
+      return { letter: TRY_LETTERS[index], name, ...(detail ? { detail } : {}) };
+    });
+    const names = read.map((option) => option.name.toLowerCase());
+    if (new Set(names).size !== names.length) throw new Error(`${at}each option needs its own name.`);
+    const recommend = entry.recommend == null || entry.recommend === "" ? null : String(entry.recommend).trim().toUpperCase();
+    if (recommend && !read.some((option) => option.letter === recommend)) throw new Error(`${at}recommend is the letter of one option, A to ${read.at(-1).letter}.`);
+    const context = fit(entry.context, CONTEXT_MOST, `${at}context`);
+    const topic = words(entry.topic, 30) || question.replace(/\?$/, "").slice(0, 30);
+    return { question, topic, options: read, recommend, ...(context ? { context } : {}) };
+  });
+}
+
+/** The words of a question round's answer for the agent: "A (38 s cut)", their own words, or "your call". */
+export function questionAnswer(round) {
+  if (round.pick === "yours") return "your call";
+  if (round.pick === "other") return `"${round.words}"`;
+  const option = round.options.find((entry) => entry.letter === round.pick);
+  return option ? `${option.letter} (${option.name})` : String(round.pick);
+}
 
 /** The clip file of option `letter` of round `id`: "T1-B.mp4". */
 export const clipName = (id, letter) => `${id}-${letter}.mp4`;
@@ -75,19 +134,35 @@ export function readTry(input, scenes, { treatments = null, known = false, empty
   return { question, topic, sceneId: scene.id, at: sec(at), from: sec(from), to: sec(to), options: read, later };
 }
 
-/** What the dashboard sees: every round kept (the clips by name, no ops) and the topics planned next. */
-export function triesView(state) {
-  const rounds = (state.tries ?? []).map((round) => ({
+/**
+ * What the dashboard sees: every round kept (the clips by name, no ops) and the topics planned
+ * next. `listening` holds the ids of question rounds an agent waits on now (createTries).
+ */
+export function triesView(state, listening = null) {
+  const rounds = (state.tries ?? []).map((round) => round.kind === "question" ? {
+    id: round.id, rev: round.rev, kind: "question", question: round.question, topic: round.topic, status: round.status, pick: round.pick ?? null, words: round.words ?? null,
+    step: round.step ?? 1, of: round.of ?? 1, recommend: round.recommend ?? null, ...(round.context ? { context: round.context } : {}), ...(round.via ? { via: round.via } : {}),
+    ...(listening?.has(round.id) ? { listening: true } : {}),
+    options: round.options.map((option) => ({ letter: option.letter, name: option.name, ready: true, ...(option.detail ? { detail: option.detail } : {}) })),
+  } : {
     id: round.id, rev: round.rev, question: round.question, topic: round.topic, status: round.status, sceneId: round.sceneId, at: round.at, from: round.from, to: round.to,
     pick: round.pick ?? null, words: round.words ?? null, ...(round.error ? { error: round.error } : {}), ...(round.sketch ? { sketch: true } : {}),
     options: round.options.map((option) => ({ letter: option.letter, name: option.name, ready: Boolean(option.ready), ...(option.error ? { error: option.error } : {}),
       ...(option.treatment ? { treatment: option.treatment } : {}), file: clipName(round.id, option.letter) })),
-  }));
+  });
   return { rounds, later: state.tryLater ?? [] };
 }
 
 /** The agent's inbox line once the person answered a round. */
 export function answerText(round) {
+  if (round.kind === "question") {
+    const head = `question ${round.id} "${round.question}"`;
+    const via = round.via === "chat" ? " in the chat" : "";
+    const note = round.pick !== "other" && round.words ? ` (their note: "${round.words}")` : "";
+    if (round.pick === "yours") return `${head}: the person left it to you${via}${note}. Decide yourself${round.recommend ? `; you recommended ${round.recommend}` : ""}.`;
+    if (round.pick === "other") return `${head}: the person answered in their own words${via}: "${round.words}".`;
+    return `${head}: the person picked ${questionAnswer(round)}${via}${note}.`;
+  }
   const head = `try ${round.id} "${round.question}"`;
   const said = round.words ? ` (their note: "${round.words}")` : "";
   if (round.pick === "skip") return `${head}: the person skipped it${said}. Keep the video as it is and go on to the next round.`;
@@ -130,7 +205,10 @@ export function createTries(deps) {
   const now = deps.now ?? Date.now;
   const folderOf = (projectId) => path.join(directory, encodeURIComponent(projectId));
   const cacheOf = (projectId) => sketchCache(path.join(deps.cacheDirectory ?? `${directory}-cache`, encodeURIComponent(projectId)));
-  const publish = async (projectId) => deps.emit?.(projectId, { kind: "tries", tries: triesView(await agentState.read(projectId)) });
+  // The agents waiting on question rounds now: "<project>\n<round id>" → the wake-ups of each wait.
+  const waiters = new Map();
+  const listeningIn = (projectId) => new Set([...waiters.keys()].filter((key) => key.startsWith(`${projectId}\n`)).map((key) => key.slice(projectId.length + 1)));
+  const publish = async (projectId) => deps.emit?.(projectId, { kind: "tries", tries: triesView(await agentState.read(projectId), listeningIn(projectId)) });
 
   async function change(projectId, id, edit) {
     const round = await agentState.update(projectId, (state) => {
@@ -158,7 +236,8 @@ export function createTries(deps) {
       catch (error) { throw new Error(`option ${option.letter} (${option.name}) was refused: ${String(error?.message ?? error).split("\n")[0]}`); }
     }
     const round = await agentState.update(projectId, (state) => {
-      const kept = (state.tries ?? []).filter((entry) => entry.status !== "rendering" && entry.status !== "waiting");
+      // A waiting question stays: only the round of versions still open is replaced.
+      const kept = (state.tries ?? []).filter((entry) => entry.kind === "question" || (entry.status !== "rendering" && entry.status !== "waiting"));
       const number = Math.max(0, ...(state.tries ?? []).map((entry) => entry.number ?? 0)) + 1;
       const made = { id: `T${number}`, number, rev: record.revision, by, question: read.question, topic: read.topic, sceneId: read.sceneId, at: read.at, from: read.from, to: read.to,
         status: "rendering", createdAt: new Date(now()).toISOString(), options: read.options.map((option) => ({ ...option, ready: false })), pick: null, words: null,
@@ -173,6 +252,70 @@ export function createTries(deps) {
     const keys = read.sketch ? read.options.map((option) => sketchKey(record.document, option.ops, read.sceneId, read.from, read.to)) : null;
     const rendered = render(projectId, round, documents, keys).catch(() => {});
     return { ...round, rendered };
+  }
+
+  /**
+   * Asks 1 to 4 questions (readQuestions): each a round that waits at once, shown one after
+   * another. Questions still waiting from an earlier ask are replaced (answers `replaced`, their ids).
+   */
+  async function ask(record, input, { by = "agent" } = {}) {
+    const projectId = record.document.id;
+    const read = readQuestions(input);
+    const made = await agentState.update(projectId, (state) => {
+      const all = state.tries ?? [];
+      const replaced = all.filter((entry) => entry.kind === "question" && entry.status === "waiting").map((entry) => entry.id);
+      let number = Math.max(0, ...all.map((entry) => entry.number ?? 0));
+      const createdAt = new Date(now()).toISOString();
+      const rounds = read.map((entry, index) => {
+        number += 1;
+        return { id: `T${number}`, number, rev: record.revision, by, kind: "question", step: index + 1, of: read.length, ...entry, status: "waiting", createdAt, pick: null, words: null };
+      });
+      state.tries = [...all.filter((entry) => !replaced.includes(entry.id)), ...rounds].slice(-ROUNDS_KEPT);
+      return structuredClone({ rounds, replaced });
+    });
+    await publish(projectId);
+    return made;
+  }
+
+  /**
+   * Waits up to `ms` for the person to answer question round `id` and the others asked with it.
+   * Answers {rounds} as they are then (each with status, pick and words). Reads the state at most
+   * once per answer given meanwhile, never polls.
+   */
+  async function wait(projectId, id, ms) {
+    const groupOf = (state) => {
+      const found = (state.tries ?? []).find((entry) => entry.id === id);
+      if (!found || found.kind !== "question") return null;
+      const first = found.number - (found.step ?? 1) + 1;
+      return state.tries.filter((entry) => entry.kind === "question" && entry.number >= first && entry.number < first + (found.of ?? 1));
+    };
+    let rounds = groupOf(await agentState.read(projectId));
+    if (!rounds) throw new Error(`No question ${id} (asked with notes {action:"ask"}).`);
+    const end = now() + ms;
+    while (rounds.some((round) => round.status === "waiting") && now() < end) {
+      const open = rounds.filter((round) => round.status === "waiting").map((round) => `${projectId}\n${round.id}`);
+      const fresh = open.some((key) => !waiters.has(key));
+      let wake;
+      const woken = new Promise((resolve) => { wake = resolve; });
+      for (const key of open) waiters.set(key, [...(waiters.get(key) ?? []), wake]);
+      if (fresh) await publish(projectId);
+      const timer = setTimeout(wake, Math.max(0, end - now()));
+      timer.unref?.();
+      await woken;
+      clearTimeout(timer);
+      for (const key of open) {
+        const left = (waiters.get(key) ?? []).filter((each) => each !== wake);
+        if (left.length) waiters.set(key, left); else waiters.delete(key);
+      }
+      rounds = groupOf(await agentState.read(projectId)) ?? [];
+    }
+    // The person sees "your agent is waiting" until a wait ends with no other one after it: the
+    // next wait of `kino notes ask id=` follows at once, so the line does not blink between them.
+    if (![...waiters.keys()].some((key) => key.startsWith(`${projectId}\n`))) {
+      const later = setTimeout(() => { if (!listeningIn(projectId).size) publish(projectId).catch(() => {}); }, deps.quietMs ?? 4000);
+      later.unref?.();
+    }
+    return { rounds: structuredClone(rounds) };
   }
 
   // A kino-built round: each sketch made on a fresh copy one after another (its song fetched,
@@ -258,17 +401,31 @@ export function createTries(deps) {
     return { cached: false, renderSeconds, facts, key };
   }
 
-  /** The person's answer to round `id`: a letter, "none" or "skip", with optional words. */
-  async function answer(projectId, { id, pick, note = "" }) {
-    if (![...TRY_LETTERS, ...TRY_ANSWERS].includes(pick)) throw new Error(`pick is a letter (A to D), none or skip.`);
+  /**
+   * The person's answer to round `id`: a letter, "none" or "skip", with optional words; to a
+   * question, a letter, "other" (their own words in `note`) or "yours" (your call). `via` "chat":
+   * the agent records an answer the person gave in the chat (questions only).
+   */
+  async function answer(projectId, { id, pick, note = "", via = null }) {
+    pick = String(pick ?? "").trim();
+    if (TRY_LETTERS.includes(pick.toUpperCase())) pick = pick.toUpperCase();
     let refusal = null;
     const round = await change(projectId, id, (found, state) => {
-      if (found.status !== "waiting") { refusal = `try ${id} is ${found.status}, not waiting.`; return; }
+      const question = found.kind === "question";
+      if (!question && via) { refusal = `${id} is a round of versions: only the person picks one, on the dashboard.`; return; }
+      if (question ? ![...TRY_LETTERS, ...QUESTION_ANSWERS].includes(pick) : ![...TRY_LETTERS, ...TRY_ANSWERS].includes(pick)) {
+        refusal = question ? `pick is a letter (A to ${found.options.at(-1).letter}), other (their own words in words) or yours (they leave it to you).` : "pick is a letter (A to D), none or skip.";
+        return;
+      }
+      if (found.status !== "waiting") { refusal = `${question ? "question" : "try"} ${id} is ${found.status}, not waiting.`; return; }
       const option = found.options.find((entry) => entry.letter === pick);
-      if (TRY_LETTERS.includes(pick) && !option?.ready) { refusal = `try ${id} has no option ${pick} to pick.`; return; }
+      if (TRY_LETTERS.includes(pick) && !option?.ready && !question) { refusal = `try ${id} has no option ${pick} to pick.`; return; }
+      if (TRY_LETTERS.includes(pick) && !option) { refusal = `question ${id} has no option ${pick}: A to ${found.options.at(-1).letter}.`; return; }
+      if (question && pick === "other" && !words(note, NOTE_MOST)) { refusal = `other is their own answer: put their words in ${via ? "words" : "note"}.`; return; }
       found.pick = pick;
       found.words = words(note, NOTE_MOST) || null;
-      found.status = pick === "none" ? "none" : pick === "skip" ? "skipped" : "picked";
+      found.status = pick === "none" ? "none" : pick === "skip" ? "skipped" : pick === "other" ? "answered" : pick === "yours" ? "yours" : "picked";
+      if (via) found.via = via;
       found.answeredAt = new Date(now()).toISOString();
       // A picked sketch is the person's treatment pick, saved as their typed pick is.
       if (found.sketch && option?.treatment && deps.pickTreatment) {
@@ -284,11 +441,16 @@ export function createTries(deps) {
         }
         catch (error) { found.treatmentError = String(error?.message ?? error).split("\n")[0].slice(0, 160); }
       }
+      // An answer the agent recorded from the chat is not news to it.
+      if (via) return;
       state.turnBreak = true;
-      state.inbox.push({ kind: "try", text: answerText(found) });
+      state.inbox.push({ kind: "try", round: found.id, text: answerText(found) });
     });
-    if (!round) throw new Error(`No try round ${id}.`);
+    if (!round) throw new Error(`No round ${id}.`);
     if (refusal) throw new Error(refusal);
+    // An agent waiting on this question hears it now (wait).
+    const key = `${projectId}\n${round.id}`;
+    for (const wake of waiters.get(key) ?? []) wake();
     return round;
   }
 
@@ -297,5 +459,5 @@ export function createTries(deps) {
     return /^T\d+-[A-D]\.mp4$/.test(name) ? path.join(folderOf(projectId), name) : null;
   }
 
-  return { start, answer, file, sketchReceipt };
+  return { start, ask, wait, answer, file, sketchReceipt, listening: listeningIn };
 }

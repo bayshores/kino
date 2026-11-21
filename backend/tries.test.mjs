@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { beatsIn, clipFacts, colorOverlap, cutTimes, lineEntry, lineExit, lineFixText, lineWindow, moveOps, movePlan, moveText, pickedSketch, readMove, readType, sketchKey, sketchLines, sketchOps, songEntry, treatmentDefaults, typeText } from "./agent/sketches.mjs";
 import { legibleFix } from "../engine/quality/legible.js";
 import { coverBox } from "../engine/footage/layout.js";
-import { answerText, createTries, readTry } from "./agent/tries.mjs";
+import { answerText, createTries, readQuestions, readTry } from "./agent/tries.mjs";
 import { skipWithoutMediaTools as skip, startTestServer } from "./media.test.support.mjs";
 
 const SCENES = [{ id: "s1", name: "Scene 1", duration: 8.8 }];
@@ -39,6 +39,63 @@ test("answerText: a pick names the option and the ops to apply; none and skip sa
   assert.match(answerText({ ...round, pick: "A" }), /picked A \(plain cut\)\. It keeps the video as it is\./);
   assert.match(answerText({ ...round, pick: "none" }), /liked none of these\. Try other options/);
   assert.match(answerText({ ...round, pick: "skip" }), /skipped it\. Keep the video as it is/);
+});
+
+const LENGTHS = { question: "How long should the trailer be?", context: "The song is 77 s.", recommend: "a",
+  options: [{ name: "38 s cut", detail: "Keeps the edit dense." }, "Full song, 77 s"] };
+
+test("readQuestions: a question with 2 to 4 answers in words, 1 to 4 at once, and each refusal in words", () => {
+  const [read] = readQuestions(LENGTHS);
+  assert.deepEqual([read.question, read.topic, read.context, read.recommend, read.options],
+    ["How long should the trailer be?", "How long should the trailer be", "The song is 77 s.", "A",
+      [{ letter: "A", name: "38 s cut", detail: "Keeps the edit dense." }, { letter: "B", name: "Full song, 77 s" }]]);
+  assert.equal(readQuestions({ questions: [LENGTHS, { ...LENGTHS, question: "Which ending?" }] }).length, 2);
+  for (const [input, words] of [
+    [{ options: LENGTHS.options }, /question is what the person answers/],
+    [{ ...LENGTHS, question: "x".repeat(121) }, /question is 121 characters, at most 120: say it shorter \(the facts behind it go in context\)/],
+    [{ ...LENGTHS, options: ["only one"] }, /options lists 2 to 4 answers/],
+    [{ ...LENGTHS, options: ["Same", "same"] }, /its own name/],
+    [{ ...LENGTHS, recommend: "C" }, /recommend is the letter of one option, A to B/],
+    [{ questions: [] }, /1 to 4/],
+    [{ questions: [LENGTHS, { ...LENGTHS, options: [] }] }, /questions\[1\]\.options lists 2 to 4 answers/],
+  ]) assert.throws(() => readQuestions(input), words);
+});
+
+test("answerText: a question's answer is a letter, their own words or your call, and says where it was given", () => {
+  const round = { kind: "question", id: "T4", question: "How long?", recommend: "A", options: readQuestions(LENGTHS)[0].options };
+  assert.equal(answerText({ ...round, pick: "B", words: "it is short anyway" }), 'question T4 "How long?": the person picked B (Full song, 77 s) (their note: "it is short anyway").');
+  assert.equal(answerText({ ...round, pick: "other", words: "46 s" }), 'question T4 "How long?": the person answered in their own words: "46 s".');
+  assert.equal(answerText({ ...round, pick: "yours", via: "chat" }), 'question T4 "How long?": the person left it to you in the chat. Decide yourself; you recommended A.');
+});
+
+test("a question waits at once; a wait returns the moment the person answers, and a round of versions does not replace it", async () => {
+  let state = { inbox: [] };
+  const agentState = { read: async () => structuredClone(state), update: async (_id, edit) => edit(state) };
+  const events = [];
+  const tries = createTries({ agentState, directory: "/nonexistent", emit: (_id, event) => events.push(event), quietMs: 0,
+    documentWith: async (record) => record.document, renderClip: () => new Promise(() => {}) });
+  const record = { revision: 2, document: { id: "p", scenes: SCENES } };
+  const { rounds } = await tries.ask(record, { questions: [LENGTHS, { question: "Which ending?", options: ["Stop dead", "Ring out"] }] });
+  assert.deepEqual(rounds.map((round) => [round.id, round.status, round.step, round.of]), [["T1", "waiting", 1, 2], ["T2", "waiting", 2, 2]]);
+  assert.deepEqual((await tries.wait("p", "T1", 0)).rounds.map((round) => round.status), ["waiting", "waiting"], "a zero wait answers at once");
+  await tries.start(record, { question: "which cut?", at: 1, options: OPTIONS });
+  assert.deepEqual(state.tries.map((round) => round.id), ["T1", "T2", "T3"], "the versions round sits beside the questions");
+  const waiting = tries.wait("p", "T2", 60_000);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(events.at(-1).tries.rounds.find((round) => round.id === "T1").listening, true, "the app sees an agent waiting");
+  const began = Date.now();
+  await tries.answer("p", { id: "T1", pick: "a" });
+  await assert.rejects(tries.answer("p", { id: "T2", pick: "other" }), /other is their own answer: put their words in note/);
+  await tries.answer("p", { id: "T2", pick: "other", note: "cut to black on the last hit" });
+  const done = await waiting;
+  assert.ok(Date.now() - began < 1000, "woken by the answers, not by the time limit");
+  assert.deepEqual(done.rounds.map((round) => [round.status, round.pick, round.words]), [["picked", "A", null], ["answered", "other", "cut to black on the last hit"]]);
+  assert.match(state.inbox.at(-1).text, /answered in their own words: "cut to black on the last hit"/);
+  // An answer from the chat, recorded by the agent: no inbox line, and only for questions.
+  await tries.ask(record, LENGTHS);
+  await tries.answer("p", { id: "T4", pick: "yours", via: "chat" });
+  assert.deepEqual([state.tries.at(-1).status, state.tries.at(-1).via, state.inbox.length], ["yours", "chat", 2]);
+  await assert.rejects(tries.answer("p", { id: "T3", pick: "A", via: "chat" }), /only the person picks one, on the dashboard/);
 });
 
 // Saved treatments as treatments.mjs keeps them: 5 written, 3 shown (A = list[3], B = list[0], C = list[1]).
@@ -292,4 +349,34 @@ test("a try round: the agent asks, kino renders each option's 2 s, the person pi
   assert.equal(picked.isError, undefined, picked.text);
   const status = await agent("status", { project: id });
   assert.ok(JSON.stringify(status).includes('try T1 \\"which look for shot 1?\\": the person picked B (half faded) (their note: \\"softer\\"). Apply it: edit'), status.text);
+});
+
+test("a question: the agent asks, the app shows it, the person answers there and the agent's wait returns with it", { skip, timeout: 30_000 }, async () => {
+  const id = "ask-round";
+  assert.equal((await agent("project", { action: "create", id, name: id, width: 640, height: 360, duration: 4 })).isError, undefined);
+  // An agent on MCP may put ask's own keys inside fields.
+  const asked = await agent("notes", { project: id, action: "ask", fields: LENGTHS });
+  assert.equal(asked.isError, undefined, asked.text);
+  assert.match(asked.text, /asked T1 in the kino app: "How long should the trailer be\?"/);
+  assert.match(asked.text, /`kino notes ask id=T1` waits until they do/);
+  const shown = (await (await server.api(`/api/dashboard/snapshot?project=${id}`)).json()).agent.tries.rounds[0];
+  assert.deepEqual([shown.kind, shown.status, shown.recommend, shown.context, shown.options.map((option) => option.name)],
+    ["question", "waiting", "A", "The song is 77 s.", ["38 s cut", "Full song, 77 s"]]);
+  // The agent waits; the person picks in the app; the wait returns with the answer at once.
+  const waited = agent("notes", { project: id, action: "ask", id: "T1" });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal((await (await server.api(`/api/dashboard/snapshot?project=${id}`)).json()).agent.tries.rounds[0].listening, true);
+  const keyed = await server.api("/api/dashboard/review-key", { method: "POST", headers: { "sec-fetch-site": "same-origin", origin: server.baseUrl } });
+  const { key } = await keyed.json();
+  const picked = await (await server.api("/api/dashboard/act/notes", { method: "POST", headers: { "x-kino-review": key }, body: { project: id, action: "try", round: "T1", pick: "A" } })).json();
+  assert.equal(picked.isError, undefined, picked.text);
+  const answer = await waited;
+  assert.deepEqual([answer.data.status, answer.data.answers], ["answered", [{ id: "T1", pick: "A", answer: "A (38 s cut)" }]]);
+  assert.match(answer.text, /question T1 "How long should the trailer be\?": the person picked A \(38 s cut\)\./);
+  const status = await agent("status", { project: id });
+  assert.ok(!JSON.stringify(status).includes("question T1"), "told once, by the wait");
+  // An answer given in the chat is recorded by the agent with the person's words.
+  await agent("notes", { project: id, action: "ask", question: "Which ending?", options: ["Stop dead", "Ring out"] });
+  assert.match((await agent("notes", { project: id, action: "ask", id: "T2", pick: "B" })).text, /words is what the person said in the chat/);
+  assert.match((await agent("notes", { project: id, action: "ask", id: "T2", pick: "B", words: "let it ring" })).text, /T2: B \(Ring out\), recorded from the chat/);
 });

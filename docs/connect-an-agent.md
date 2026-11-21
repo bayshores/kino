@@ -50,7 +50,7 @@ matches the ops, and runs every example.
 | `render` | A video file from the saved project: `start` (draft or final), `wait`, `status`, `cancel`. `out` picks the folder; it must be an absolute path (the `kino` command turns a relative folder or `~` into one). |
 | `library` | Operation fields and rules, easings, presets, fonts, imported media, effects, and the guide. |
 | `history` | The agent's turns (edits grouped by time). `revert` undoes one turn and keeps later changes; `restore` brings back a saved revision. |
-| `notes` | The plan and notes shared with you: `brief` (what you told the agent in the chat), `checkpoint` (a stop that waits for your answer), `answer` (your reply to a stop, recorded by the agent), `set_plan`, `add`, `reply`, `resolve`, `helper` (ask kino to start a helper agent). Your notes reach the agent in every answer's `inbox`. |
+| `notes` | The plan and notes shared with you: `brief` (what you told the agent in the chat), `checkpoint` (a stop that waits for your answer), `answer` (your reply to a stop, recorded by the agent), `ask` (a question for you with 2 to 4 answers, shown in the app; the agent waits for your pick), `set_plan`, `add`, `reply`, `resolve`, `helper` (ask kino to start a helper agent). Your notes reach the agent in every answer's `inbox`. |
 | `project` | `list`, `create`, `open`, `duplicate`, `archive` (to Trash), and `import` of a local image, video, audio or font file (for a video, the answer lists the shots kino found). |
 
 Every tool calls `POST /api/agent/<verb>` on the running server (owner access only), so the

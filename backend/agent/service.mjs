@@ -135,7 +135,7 @@ import { makeTempFolder, removeTempFolder } from "../temp-folders.mjs";
 import { heardLines as soundLines, sectionsInVideo, soundMapImage, soundMapText, volumeDips } from "./sound-map.mjs";
 // look sound measures each line on its own layer alone for at most this many layers (one FFmpeg run each).
 const SOUND_LINE_LAYERS = 6;
-import { createTries, pickQuote, triesView } from "./tries.mjs";
+import { answerText as roundAnswerText, createTries, pickQuote, questionAnswer, triesView } from "./tries.mjs";
 import { beatsIn, lineFixOps, lineFixText, lineWindow, measureSketch, moveOps, movePlan, moveText, pickedSketch, readType, sketchOps, songEntry, treatmentDefaults, treatmentOf, typeText } from "./sketches.mjs";
 import { legibleFix } from "../../engine/quality/legible.js";
 import { boxAt } from "../../engine/quality/model.js";
@@ -266,6 +266,8 @@ const INSPIRE_WAIT_MS = 50_000;
 const ORIGIN_WAIT_MS = 20_000;
 // How long a sketch round's call waits for its clips before its numbers go to the inbox instead.
 const SKETCH_WAIT_MS = 150_000;
+// How long one notes {action:"ask", id} holds for the answer (MCP clients time a call out after a few minutes).
+const ASK_WAIT_MS = 50_000;
 // A skipped origin search (a bot check, a timeout, yt-dlp briefly missing) is tried again on a later
 // save of the same about line, but not within this long of the last try.
 const ORIGIN_RETRY_MS = 10 * 60_000;
@@ -1125,6 +1127,52 @@ export function createAgentService(deps) {
     const text = `try ${round.id} started: ${round.options.length} options of ${round.from} to ${round.to} s render one by one; the person picks on the dashboard and the pick arrives in your inbox (with the ops to apply). Keep working on other parts.`;
     return done(projectId, { text, data: { id: round.id, rev: round.rev, status: round.status, options: round.options.map((option) => option.letter) } });
   }
+
+  // notes {action:"ask"}: the agent asks the person a question with 2 to 4 answers in the app
+  // (tries.mjs readQuestions). {id}: waits up to ASK_WAIT_MS for the answer (the CLI's `kino notes
+  // ask id=` repeats it until they answer). {id, pick, words}: records an answer the person gave
+  // in the chat, which closes the question in the app.
+  async function notesAsk(record, input, meta) {
+    const projectId = record.document.id;
+    const id = input.id === undefined ? null : String(input.id).trim().toUpperCase();
+    if (id && input.pick !== undefined) {
+      const you = meta.by === "you";
+      if (!you && !String(input.words ?? "").trim()) throw new AgentError("bad_input", `words is what the person said in the chat, as they said it: notes {action:"ask", id:"${id}", pick:"A", words:"<their words>"}.`);
+      let round;
+      try { round = await tries.answer(projectId, { id, pick: input.pick, note: input.words ?? input.note ?? "", via: you ? null : "chat" }); }
+      catch (error) { throw new AgentError("bad_input", error.message); }
+      return done(projectId, { text: `${round.id}: ${questionAnswer(round)}${you ? "" : ", recorded from the chat; the app shows it answered"}.`, data: { id: round.id, status: round.status, pick: round.pick } });
+    }
+    if (id) {
+      let rounds;
+      try { ({ rounds } = await tries.wait(projectId, id, meta.by === "you" ? 0 : deps.askWaitMs ?? ASK_WAIT_MS)); }
+      catch (error) { throw new AgentError("not_found", error.message); }
+      if (!rounds.length) return done(projectId, { text: `${id} was replaced by a newer question; wait on that one.`, data: { status: "replaced", id } });
+      const open = rounds.filter((round) => round.status === "waiting");
+      const answered = rounds.filter((round) => round.status !== "waiting");
+      // Answers given here are told here: their inbox lines would say them again.
+      if (answered.length) await agentState.update(projectId, (draft) => { draft.inbox = draft.inbox.filter((item) => !(item.kind === "try" && answered.some((round) => round.id === item.round))); });
+      const lines = answered.map((round) => roundAnswerText(round));
+      if (open.length) {
+        const ids = open.map((round) => round.id).join(", ");
+        return done(projectId, { text: [...lines, `still waiting for ${ids} in the app (the person may also answer in the chat: record it with notes {action:"ask", id, pick, words}).`].join("\n"),
+          nextCall: nextOf("notes", { action: "ask", id: open[0].id }), data: { status: "waiting", waiting: open.map((round) => round.id), answers: answered.map(answerData) } });
+      }
+      return done(projectId, { text: lines.join("\n"), data: { status: "answered", answers: answered.map(answerData) } });
+    }
+    let made;
+    try { made = await tries.ask(record, input, { by: meta.by === "you" ? "you" : "agent" }); }
+    catch (error) { throw new AgentError("bad_input", error.message, { safeToRetry: true }); }
+    const ids = made.rounds.map((round) => round.id);
+    const first = ids[0];
+    const replaced = made.replaced.length ? ` It replaces ${made.replaced.join(", ")}, not answered.` : "";
+    const text = [
+      `asked ${ids.join(", ")} in the kino app: ${made.rounds.length > 1 ? `${made.rounds.length} questions, shown one after another` : `"${made.rounds[0].question}"`}.${replaced}`,
+      `Tell the person in one line that it waits for them in kino (the app opens it by itself), then wait: notes {action:"ask", id:"${first}"} returns as soon as they answer (up to ${Math.round((deps.askWaitMs ?? ASK_WAIT_MS) / 1000)} s a call); in a shell, \`kino notes ask id=${first}\` waits until they do (run it in the background if your app can).`,
+    ].join("\n");
+    return done(projectId, { text, nextCall: nextOf("notes", { action: "ask", id: first }), data: { ids, status: "waiting" } });
+  }
+  const answerData = (round) => ({ id: round.id, pick: round.pick, answer: questionAnswer(round), ...(round.words ? { words: round.words } : {}) });
 
   async function approvalFor(kinds, projectId, verb, input, rev) {
     const meta = caller.getStore() ?? {};
@@ -7236,6 +7284,8 @@ export function createAgentService(deps) {
     // question and seconds inside fields: read them from there (a run's first sketch call was
     // refused with "try needs question" for it).
     if (action === "try") return notesTry(record, input.options === undefined && input.fields && typeof input.fields === "object" && !Array.isArray(input.fields) && input.fields.options !== undefined ? { ...input.fields, ...input, fields: undefined } : input, meta);
+    // The same for ask: its question, options and questions may come inside fields.
+    if (action === "ask") return notesAsk(record, input.options === undefined && input.questions === undefined && input.fields && typeof input.fields === "object" && !Array.isArray(input.fields) ? { ...input.fields, ...input, fields: undefined } : input, meta);
     if (action === "list") {
       const state = await agentState.read(projectId);
       const open = state.notes.filter((note) => note.status !== "resolved");
@@ -10899,7 +10949,7 @@ export function createAgentService(deps) {
     return { rev: record.revision, sceneId, shots, voice: await voiceSentences(scene, record.document) };
   }
 
-  return { call, verbs: VERBS, appSeen, appSeenWithin, renderJobs, picks, lanes, librarySample, libraryStill, libraryWarm, soundtrackMeasuring: (projectId) => exploring.get(projectId) ?? Promise.resolve(), answerStop, reopenStop, afterYourStop, boardPage, boardData, boardShot, settleStop, currentProject: readCurrent, finalRefused };
+  return { call, verbs: VERBS, appSeen, appSeenWithin, listeningTo: (projectId) => tries.listening(projectId), renderJobs, picks, lanes, librarySample, libraryStill, libraryWarm, soundtrackMeasuring: (projectId) => exploring.get(projectId) ?? Promise.resolve(), answerStop, reopenStop, afterYourStop, boardPage, boardData, boardShot, settleStop, currentProject: readCurrent, finalRefused };
 }
 
 /**

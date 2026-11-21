@@ -337,6 +337,13 @@ test("try options: the round shown, the rounds and planned topics on the left, t
   assert.deepEqual(roundList(tries, open).map((entry) => [entry.mark, entry.text, entry.current]),
     [["✓", "framing", false], ["●", "the cut into 2", true], ["○", "color", false], ["○", "sound", false]]);
   assert.deepEqual([answerWords(done), answerWords({ ...done, pick: "none" }), answerWords({ ...done, pick: "skip" }), answerWords(open)], ["B, wide", "none of these", "to skip", null]);
+  // Questions asked together (notes ask): the first not answered shows, the group is its steps, an own answer is quoted.
+  const { questionGroup } = await import("./dashboard/tryRows.js");
+  const question = (number, step, status, pick = null, words = null) => ({ id: `T${number}`, kind: "question", topic: `q${step}`, question: `Q${step}?`, step, of: 2, status, pick, words, options: [option("A", "yes"), option("B", "no")] });
+  const asked = { rounds: [done, question(3, 1, "answered", "other", "46 s"), question(4, 2, "waiting")], later: [] };
+  assert.equal(shownRound(asked).id, "T4");
+  assert.deepEqual(questionGroup(asked, asked.rounds[2]).map((entry) => [entry.id, entry.status, entry.current]), [["T3", "answered", false], ["T4", "waiting", true]]);
+  assert.deepEqual([answerWords(asked.rounds[1]), answerWords({ ...asked.rounds[2], pick: "yours" }), roundList(asked, null)[1].mark], ['"46 s"', "your call", "✓"]);
   const rows = needsYouRows({ projectId: "p1", agent: { tries }, approvals: [] });
   assert.deepEqual(rows.map((row) => [row.type, needKey(row)]), [["try", "try/p1/T2"]]);
   // A waiting round opens the sketch screen from the stage while follow is on, once; the stage comes back when it is answered.
