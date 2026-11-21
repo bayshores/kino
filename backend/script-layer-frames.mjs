@@ -10,10 +10,12 @@
 //   -> frameSvg(... scriptFrames)      renderSceneSvg asks frames.get(id)({layer, time})
 //   -> the PNG goes into the SVG as an <image>, like a video frame.
 import { createHash } from "node:crypto";
+import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { heldSceneTime, layerClocks } from "../engine/render.js";
 import { evaluateLayer } from "../engine/animation.js";
 import { FILE_INPUT_TYPES, frameFor, scriptKey } from "../engine/scriptLayer.js";
 import { hiddenRanges } from "../engine/visibilityOps.js";
+import { SCRIPT_MOTION_STEP } from "../engine/quality/scriptMotion.js";
 import { createScriptRenderer } from "./script-frames.mjs";
 
 const IDLE_CLOSE_MS = 60_000;
@@ -278,7 +280,98 @@ export function sceneScriptFrames(scene, { dimensions, readImage, warnings = [],
     return [{ layerId: layer.id, kind: outcome.kind, ...(outcome.error ? { message: scriptErrorSentence(layer, outcome.error) } : {}) }];
   });
 
-  return { frames, prepare, failed, outcomes, issuesAt };
+  // One layer's drawn picture ({png, empty}) at a scene time after prepare, or null: not drawn,
+  // failed, or hidden there (scriptPictureChanges reads it).
+  const pictureAt = (layerId, sceneTime) => {
+    const layer = layers.find((entry) => entry.id === layerId);
+    const plan = layer ? ready.get(layer.id) : null;
+    if (!plan) return null;
+    const time = heldSceneTime(sceneTime, plan.clocks);
+    if (evaluateLayer(layer, time).visible === false) return null;
+    const key = frameKey(plan, frameFor(layer, time, { sceneDuration }));
+    return held.get(key) ?? recall(key);
+  };
+
+  return { frames, prepare, failed, outcomes, issuesAt, pictureAt };
+}
+
+// ------------------------------------------------------------- whether a script layer's picture changes
+
+// A small picture is enough to see a change: the scene drawn 320 px wide.
+const CHANGE_WIDTH = 320;
+// A picture changed when at least this share of its pixels (and 4 or more) moved by more than
+// CHANGE_LEVEL in a channel: a turn, a step or a fade shows, a rounding difference does not.
+const CHANGE_SHARE = 0.005;
+const CHANGE_LEVEL = 24;
+/** How long a check waits for the drawing before it judges the layers as still. */
+export const PICTURE_CHANGE_MS = 5000;
+
+// Each drawn picture's pixels, decoded once while its cache entry lives.
+const decoded = new WeakMap();
+async function pixelsOf(entry) {
+  if (!decoded.has(entry)) {
+    decoded.set(entry, loadImage(entry.png).then((image) => {
+      const canvas = createCanvas(image.width, image.height);
+      const context = canvas.getContext("2d");
+      context.drawImage(image, 0, 0);
+      return context.getImageData(0, 0, image.width, image.height);
+    }));
+  }
+  return decoded.get(entry);
+}
+
+function pictureChanged(before, after) {
+  if (before.width !== after.width || before.height !== after.height) return true;
+  const a = before.data, b = after.data;
+  const needed = Math.max(4, Math.ceil(CHANGE_SHARE * before.width * before.height));
+  let count = 0;
+  for (let index = 0; index < a.length; index += 4) {
+    if (Math.abs(a[index] - b[index]) > CHANGE_LEVEL || Math.abs(a[index + 1] - b[index + 1]) > CHANGE_LEVEL
+      || Math.abs(a[index + 2] - b[index + 2]) > CHANGE_LEVEL || Math.abs(a[index + 3] - b[index + 3]) > CHANGE_LEVEL) {
+      count += 1;
+      if (count >= needed) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * For check's held_static (engine/quality/scriptMotion.js): the script layers `layerIds` of
+ * `scene` drawn at `times` (scene seconds) with the shared renderer and frame cache, the scene 320
+ * px wide, and whether each one's picture changed from one time to the next:
+ * {layerId: [[from, to, changed]]}. Times further apart than `step`, and frames that failed or are
+ * hidden, make no pair. Gives null when the drawing did not finish in `timeoutMs` or could not run.
+ */
+export async function scriptPictureChanges(scene, layerIds, times, { renderer, readImage, step = SCRIPT_MOTION_STEP, timeoutMs = PICTURE_CHANGE_MS, signal } = {}) {
+  const width = Math.min(CHANGE_WIDTH, scene?.width || CHANGE_WIDTH);
+  const dimensions = { width, height: Math.max(1, Math.round((width * (scene?.height || width)) / (scene?.width || width))) };
+  const drawn = layerIds.length && times.length ? sceneScriptFrames(scene, { dimensions, readImage, renderer, only: layerIds }) : null;
+  if (!drawn) return {};
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  const timer = setTimeout(stop, timeoutMs);
+  signal?.addEventListener("abort", stop, { once: true });
+  try {
+    await drawn.prepare(times, controller.signal);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
+  }
+  const changes = {};
+  for (const layerId of layerIds) {
+    const pairs = [];
+    let before = null;
+    for (const time of times) {
+      const entry = drawn.pictureAt(layerId, time);
+      const pixels = entry?.png ? await pixelsOf(entry) : null;
+      if (before && pixels && time - before.time <= step + 0.011) pairs.push([before.time, time, pictureChanged(before.pixels, pixels)]);
+      before = pixels ? { time, pixels } : null;
+    }
+    if (pairs.length) changes[layerId] = pairs;
+  }
+  return changes;
 }
 
 // ------------------------------------------------------------- the test draw after an edit

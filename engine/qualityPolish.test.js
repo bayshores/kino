@@ -9,6 +9,7 @@ import { createDocument, createLayer, createScene, parseDocument } from "./model
 import { applyOperations } from "./operations.js";
 import { ruleOf, runQuality } from "./quality/index.js";
 import { kinoTimeline } from "./quality/kinoTimeline.js";
+import { markScriptMotion, scriptMotionTimes } from "./quality/scriptMotion.js";
 import { soundAsWords, spokenWords } from "./quality/rules/speech.js";
 
 const PAPER = "#f5f2ea";
@@ -177,6 +178,30 @@ test("cut_off_at_rest: a picture crowding or cut by the frame edge while still",
   ] }));
   assert.deepEqual([piece.fix.itemId, piece.fix.auto], ["shot-view", false]);
   assert.match(piece.message, /not applied: shot-view is part of a split_image layout/);
+});
+
+test("held_static sees a script layer move when its drawn pictures change, and only there", async () => {
+  // A full-frame script layer (a Rive animation, a 3D turn) and nothing else: the model cannot see inside it.
+  const script = { type: "script", id: "rive", name: "rive", x: 0, y: 0, width: 1920, height: 1080,
+    script: "export default function setup() { return () => {}; }", inputs: [], values: {} };
+  const document = scene({ duration: 5, layers: [script] });
+  const model = () => kinoTimeline(document, "scene", { fonts: defaultFonts });
+  const wanted = scriptMotionTimes(model());
+  assert.deepEqual(wanted.layerIds, ["rive"]);
+  assert.deepEqual([wanted.times[0], wanted.times[1], wanted.times.at(-1)], [0, 0.45, 4.95], "every 0.45 s through the still stretch");
+  const pairs = (changed) => Object.fromEntries([["rive", wanted.times.slice(1).map((time, index) => [wanted.times[index], time, changed(time)])]]);
+  const findings = async (changes) => { const built = model(); markScriptMotion(built, changes); return (await runQuality(built, { codes: ["held_static"], pixels: false })).findings; };
+  assert.equal((await findings({})).length, 1, "with no drawn pictures the layer reads as still");
+  assert.deepEqual(await findings(pairs(() => true)), [], "a picture that changes every half second is motion");
+  // The animation stops at 1.8 s: the 3 s after it hold still.
+  const [stopped] = await findings(pairs((time) => time <= 1.8));
+  assert.equal(stopped.rule, "held_static");
+  assert.ok(stopped.at >= 1.8 && stopped.at <= 1.9, `the still part starts where the pictures stop changing: ${stopped.at}`);
+  // A layer covered or too small to see does not count, as for any other layer.
+  const tiny = scene({ duration: 5, layers: [{ ...script, width: 20, height: 20 }] });
+  const small = kinoTimeline(tiny, "scene", { fonts: defaultFonts });
+  markScriptMotion(small, pairs(() => true));
+  assert.equal((await runQuality(small, { codes: ["held_static"], pixels: false })).findings.length, 1);
 });
 
 test("held_static and static_scene let a planned still (scene rests) hold, up to 4 s", async () => {
