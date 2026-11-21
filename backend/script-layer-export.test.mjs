@@ -11,7 +11,8 @@ import { after, test } from "node:test";
 import { createLayer, createScene } from "../engine/model.js";
 import { exportScene } from "./export.mjs";
 import { hasMediaTools, readImage, readVideoFrames, startTestServer } from "./media.test.support.mjs";
-import { clearScriptFrameCache, closeScriptRenderer, sceneScriptFrames, scriptFrameCacheSize, scriptRenderer } from "./script-layer-frames.mjs";
+import { clearScriptFrameCache, closeScriptRenderer, sceneScriptFrames, scriptFrameCacheSize, scriptPictureChanges, scriptRenderer } from "./script-layer-frames.mjs";
+import { riveLayerOp } from "../engine/rivePlayer.js";
 import { lacksWebgl, makeGlb } from "./glb.test.support.mjs";
 import { jsonBlocks, skillSection } from "./skill.test.support.mjs";
 import { createAgentClient, importedText } from "./agent/client.mjs";
@@ -102,7 +103,7 @@ test("the 3D example in the skill runs as written: an imported .glb shows in a l
 test("an agent imports a .riv, sends the edit its answer gives, and the Rive animation shows in a look frame and moves in a draft render", { skip, timeout: 60_000 }, async () => {
   server ??= await startTestServer();
   const agent = async (verb, body) => (await server.api(`/api/agent/${verb}`, { method: "POST", body })).json();
-  const made = await agent("project", { action: "create", id: "truck", name: "truck", width: 320, height: 180, duration: 1, background: "#000000" });
+  const made = await agent("project", { action: "create", id: "truck", name: "truck", width: 320, height: 180, duration: 4, background: "#000000" });
   assert.equal(made.isError, undefined, made.text);
   const client = createAgentClient({ url: server.baseUrl, ownerToken: server.ownerToken }, { name: "rive-test" });
   const media = await client.importFile(fileURLToPath(new URL("../tests/fixtures/rive/truck.riv", import.meta.url)));
@@ -113,6 +114,11 @@ test("an agent imports a .riv, sends the edit its answer gives, and the Rive ani
   const edit = await agent("edit", { project: "truck", ops });
   assert.equal(edit.isError, undefined, edit.text);
   assert.doesNotMatch(edit.text, /script "rive"/, "the receipt's test draw found no problem");
+  // The file's first animation (bounce) plays once, about 1 s: the 3 s after it hold still, and
+  // the receipt says so. Its looping idle animation moves to the end: nothing to say.
+  assert.match(edit.text, /held_static rive @1\.\d+s/, "the receipt's check sees the Rive layer stop");
+  const looping = await agent("edit", { project: "truck", ops: [{ op: "update_layer", layer: "rive", properties: { values: { animation: "idle" } } }] });
+  assert.doesNotMatch(looping.text, /held_static/, `the receipt's check sees the Rive layer move: ${looping.text}`);
   const look = await agent("look", { project: "truck", mode: "frame", t: 0.5, width: 320 });
   const image = await readImage(Buffer.from(look.images[0].data, "base64"));
   assert.ok(!isDark(image.pixel(20, 90)), `the truck's red ground fills the frame: ${image.pixel(20, 90)}`);
@@ -122,6 +128,20 @@ test("an agent imports a .riv, sends the edit its answer gives, and the Rive ani
   const video = await readVideoFrames(file, { width, height });
   const grid = (frame) => [0.3, 0.5, 0.7].flatMap((x) => [0.3, 0.5, 0.7].map((y) => frame.pixel(Math.round(width * x), Math.round(height * y)).join()));
   assert.notDeepEqual(grid(video[0]), grid(video.at(-1)), "the truck moved between the first and last frame");
+});
+
+test("scriptPictureChanges: a looping Rive animation changes at every step, a one-shot one stops changing when it ends, a fixed picture never changes", { skip, timeout: 30_000 }, async () => {
+  const truck = await readFile(fileURLToPath(new URL("../tests/fixtures/rive/truck.riv", import.meta.url)));
+  const { properties } = riveLayerOp("/api/media/truck.riv", { width: 320, height: 180 });
+  const bar = { id: "bar", type: "script", name: "bar", x: 0, y: 0, width: 320, height: 180, script: BAR, inputs: [{ key: "reveal", type: "number" }], values: { reveal: 1 }, animations: [] };
+  const rive = (id, animation) => ({ id, type: "script", name: id, animations: [], ...properties, values: { ...properties.values, animation } });
+  const scene = { width: 320, height: 180, duration: 2, layers: [rive("idle", "idle"), rive("bounce", "bounce"), bar] };
+  const readImage = async () => ({ buffer: truck });
+  const changes = await scriptPictureChanges(scene, ["idle", "bounce", "bar"], [0, 0.45, 0.9, 1.35, 1.8], { readImage });
+  const flags = (id) => changes[id].map(([from, to, changed]) => `${from}-${to} ${changed}`);
+  assert.deepEqual(flags("idle"), ["0-0.45 true", "0.45-0.9 true", "0.9-1.35 true", "1.35-1.8 true"]);
+  assert.deepEqual(flags("bounce"), ["0-0.45 true", "0.45-0.9 true", "0.9-1.35 true", "1.35-1.8 false"], "bounce plays once, about 1 s");
+  assert.ok(changes.bar.every(([, , changed]) => !changed), JSON.stringify(changes.bar));
 });
 
 test("a script layer added by edit shows in look frames and a render, and look's cache follows its values", { skip, timeout: 60_000 }, async () => {

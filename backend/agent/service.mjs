@@ -125,7 +125,7 @@ import { blocksFinal, FINAL_GATES, tasteNotes } from "../../engine/quality/index
 import { ideaLines, signatureRanges } from "../../engine/quality/rules/signature.js";
 import { hasMusic, isMusicLayer } from "../../engine/quality/rules/sound.js";
 import { measureLayerBrightness, measureMixPeaks, measurePeakWindows, readMediaSource, readsBrightness, renderSceneFrames, sceneSoundClips, soundCurve } from "../export.mjs";
-import { testDrawScriptLayers } from "../script-layer-frames.mjs";
+import { scriptPictureChanges, testDrawScriptLayers } from "../script-layer-frames.mjs";
 import { autoGlowRamp, GLOW_PERCENTILES } from "../../engine/effects/glow.js";
 import { animationTreeEntries } from "../../engine/animationTree.js";
 import { decodeMono } from "../audio-analysis.mjs";
@@ -645,6 +645,9 @@ export function createAgentService(deps) {
   const appSeen = (change = 0) => { appStreams = Math.max(0, appStreams + change); appSeenAt = now(); };
   const appSeenWithin = (ms = APP_SEEN_MS) => appStreams > 0 || now() - appSeenAt <= ms;
   const quality = deps.quality ?? createQualityChecker({ mediaRoot: deps.mediaRoot, renderFrames: deps.renderFrames ?? renderSceneFrames,
+    // held_static: whether a script layer's drawn picture changes where nothing else moves.
+    scriptChanges: (scene, layerIds, times, { signal }) => scriptPictureChanges(scene, layerIds, times, { renderer: deps.scriptRenderer, signal,
+      readImage: (src, label) => readMediaSource(src, deps.mediaRoot, label) }),
     // screen_unreadable: a video measured before kino read its picture facts gets them once.
     videoFacts: deps.videoFacts ?? null,
     // reference_drift: the project's saved Inspire references, measured like a render.

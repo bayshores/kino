@@ -20,6 +20,7 @@ import { expandComponents } from "../../engine/linkedComponents.js";
 import { RULES, runQuality } from "../../engine/quality/index.js";
 import { madeTime, referenceMade } from "../../engine/quality/madeShare.js";
 import { kinoTimeline } from "../../engine/quality/kinoTimeline.js";
+import { markScriptMotion, scriptMotionTimes } from "../../engine/quality/scriptMotion.js";
 import { askLine } from "../../engine/quality/rules/ask.js";
 import { cropCounts, heldStill } from "../../engine/quality/rules/footage.js";
 import { judderBlurId, techniqueCounts, techniquesUsed } from "../../engine/quality/techniques.js";
@@ -608,7 +609,7 @@ async function peopleIn(scene, peopleOf, make) {
  * long its renders wait after the last call or render (render-activity.mjs QUIET_MS; tests shorten it).
  */
 
-export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = null, factsWaitMs = FACTS_WAIT_MS, references = null, rhythms = null, measureRender = null, house = null, cacheBytes = CACHE_BYTES, reuseFrames = true, quietMs } = {}) {
+export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = null, factsWaitMs = FACTS_WAIT_MS, references = null, rhythms = null, measureRender = null, house = null, cacheBytes = CACHE_BYTES, reuseFrames = true, quietMs, scriptChanges = null } = {}) {
   const cache = new Map();
   // Frames rendered for earlier checks, reused where a changed scene looks the same (frame-reuse.mjs).
   const frameReuse = reuseFrames ? createFrameReuse() : null;
@@ -751,6 +752,17 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
     }
     const started = performance.now();
     const model = kinoTimeline(document, scene.id, { fonts });
+    // A script layer draws from code: where nothing else moves, its drawn pictures say whether it
+    // does (engine/quality/scriptMotion.js). Drawing that did not finish leaves it still, and this
+    // answer is not kept, so the next check draws again.
+    let unfinished = false;
+    if (scriptChanges) {
+      const wanted = scriptMotionTimes(model);
+      if (wanted.times.length) {
+        const changes = await scriptChanges(scene, wanted.layerIds, wanted.times, { signal }).catch(() => null);
+        if (changes) markScriptMotion(model, changes); else unfinished = true;
+      }
+    }
     let expanded = null;
     let driftPending = false;
     // Renders the scene's frames for the pixel rules (`signal`: the check's; none for background work).
@@ -860,6 +872,7 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
       return waitingEntry;
     }
     const entry = { model, findings: result.findings, notes: result.notes, techniques: techniqueCounts(techniquesUsed(model)), ms: Math.round(performance.now() - started), bytes: modelBytes(model) };
+    if (unfinished) return entry;
     cache.set(key, entry);
     let bytes = 0;
     for (const kept of cache.values()) bytes += kept.bytes;

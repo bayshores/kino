@@ -42,12 +42,14 @@ update_layer {layer:"rive", properties:{values:{animation:"curves", speed:1.5, f
 A state machine plays from its entry state with no clicks or inputs set: what it does on its
 own. To show a particular reaction, pick the timeline animation that holds it.
 
+`check` draws the layer to see whether it moves. An animation that plays once and stops leaves
+the layer still after it, and `held_static` says so: pick a looping animation, or give the
+layer's time to something else.
+
 ## What does not work
 
 - A picture or font that the file downloads (a referenced or hosted asset in Rive): the layer
   fails with the asset's name. In Rive, set those assets to be embedded and export again.
 - A file in a Rive format other than 7 (an old editor's): the import refuses it; export it again.
 - Clicks, hovers and other interaction: a video has none.
-- `check` does not see motion inside a script layer, so a video where only the Rive layer moves
-  gets `held_static`. Waive it: `waive_check {code:"held_static", target:"*", reason:"the Rive layer moves"}`.
 - Lottie export: refused, as for every script layer. Render MP4, WebM, MOV, GIF or PNG.

@@ -541,6 +541,10 @@ How to read it:
   speed, fit; a time gives the same picture after a seek; a wrong name lists the file's names; a downloaded
   asset is refused. Evidence: `backend/script-layer-export.test.mjs` (import, edit, look, draft render),
   `backend/script-frames.test.mjs`, `tests/script-preview-sandbox.test.mjs`. Gap: no clicks or inputs.
+- **Script layer motion in checks**: Verified. Where nothing else moves for 1.5 s, check (and edit receipts)
+  draws each shown script layer every 0.45 s at 320 px and counts a changed picture (0.5% of its pixels) as
+  motion for `held_static`; a one-shot Rive animation is still after it ends. Evidence:
+  `engine/qualityPolish.test.js`, `backend/script-layer-export.test.mjs`.
 - **Artboard positions**: Verified. Scenes store `canvasX`/`canvasY`, never exported. Evidence:
   `engine/sceneLayout.test.js`.
 - **Bulk create from CSV**: Verified. `project manage csv` then `bulk_create` makes linked variants;
