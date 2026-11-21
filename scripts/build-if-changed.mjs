@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const FOLDERS = ["frontend", "engine", "assets", "public"];
 const FILES = ["index.html", "vite.config.mjs", "package-lock.json", "backend/script-libraries.mjs"];
-const BUILT = ["dist/client/index.html", "dist/script-libraries/three.js"];
+const BUILT = ["dist/client/index.html", "dist/script-libraries/three.js", "dist/script-libraries/rive.js"];
 const stampFile = path.join(root, "dist", ".build-stamp");
 
 async function filesUnder(base, folder) {

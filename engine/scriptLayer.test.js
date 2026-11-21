@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { createDocument, createLayer, createScene, parseDocument } from "./model.js";
 import { evaluateLayer } from "./animation.js";
 import { renderSceneSvg } from "./render.js";
-import { frameFor, scriptKey, scriptLibraryNames, scriptProblem } from "./scriptLayer.js";
+import { RIVE_LIBRARY, frameFor, scriptKey, scriptLibraryNames, scriptMediaSources, scriptProblem } from "./scriptLayer.js";
+import { RIVE_PLAYER_SCRIPT, riveLayerOp } from "./rivePlayer.js";
 
 const SCRIPT = `export default function setup(layer) {
   const ctx = layer.canvas.getContext("2d");
@@ -42,6 +43,8 @@ test("a script layer's module is refused with a sentence for import, no default 
   assert.equal(scriptProblem(threeD), "");
   assert.deepEqual(scriptLibraryNames(threeD), ["three", "three/addons/loaders/GLTFLoader.js"]);
   assert.match(scriptProblem(`${threeD}\n  .x(`), /syntax error at line 4/, "lines still count from the top of the module");
+  assert.equal(scriptProblem(RIVE_PLAYER_SCRIPT), "", "kino's own Rive player module is allowed");
+  assert.deepEqual(scriptLibraryNames(RIVE_PLAYER_SCRIPT), [RIVE_LIBRARY]);
   assert.match(scriptProblem("function setup() {}"), /has no export default/);
   assert.match(scriptProblem("export default function setup() {\n  return function draw( {\n};\n}"), /syntax error at line 3, column 2: Unexpected token ';'/);
   assert.equal(scriptProblem(SCRIPT), "");
@@ -59,6 +62,12 @@ test("script inputs and values are checked against each input's type and range",
   assert.throws(() => parse(scriptLayer({ inputs: [{ key: "a", type: "image" }], values: { a: "https://x/y.png" } })), /imported picture's src/);
   assert.throws(() => parse(scriptLayer({ inputs: [{ key: "m", type: "model" }], values: { m: "/api/media/a.png" } })), /imported \.glb model's src/);
   assert.doesNotThrow(() => parse(scriptLayer({ inputs: [{ key: "m", type: "model" }], values: { m: "/api/media/a.glb" } })));
+  assert.throws(() => parse(scriptLayer({ inputs: [{ key: "r", type: "rive" }], values: { r: "/api/media/a.glb" } })), /imported Rive file's src/);
+  // The player op from a .riv import saves as it is, and its file counts as the layer's media.
+  const { layerType, name, properties } = riveLayerOp("/api/media/a.riv", { width: 640, height: 360 });
+  const rive = parse(createLayer(layerType, { id: "r", name, ...properties }));
+  assert.deepEqual([rive.width, rive.height, rive.values.file, rive.values.fit], [640, 360, "/api/media/a.riv", "contain"]);
+  assert.deepEqual(scriptMediaSources(rive), ["/api/media/a.riv"]);
   assert.throws(() => parse(createLayer("rectangle", { id: "r", values: {} })), /only a script layer has values/);
 });
 

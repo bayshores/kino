@@ -34,6 +34,7 @@ import { applyOperations } from "../../engine/operations.js";
 import { offGridTimes } from "../../engine/projectSettings.js";
 import { MUSIC_CUE_KINDS } from "../../engine/qualityFields.js";
 import { createDocument, createLayer, createScene, parseDocument } from "../../engine/model.js";
+import { riveLayerOp } from "../../engine/rivePlayer.js";
 import { documentChanges } from "../../engine/documentChanges.js";
 import { mergeDocuments } from "../../engine/documentMerge.js";
 import { expandComponents } from "../../engine/linkedComponents.js";
@@ -9974,9 +9975,15 @@ export function createAgentService(deps) {
         if (waiting) return waiting;
       }
       // The upload belongs to the open project (as the app's imports do), so look source lists it.
-      let owner = null;
-      if (projectId) try { const found = await projectFor({ project: projectId }, { open: false }); owner = found.trashedAt ? null : found.document.id; } catch { /* no such project: a library file */ }
-      return { text: "import ok", data: { ok: true, ...(owner ? { project: owner } : {}) } };
+      // Its video's size goes with the answer: a layer the import suggests (a Rive file's) fills it.
+      let owner = null, frame = null;
+      if (projectId) try {
+        const found = await projectFor({ project: projectId }, { open: false });
+        owner = found.trashedAt ? null : found.document.id;
+        const scene = found.document.scenes?.[0];
+        if (owner && scene) frame = { width: scene.width, height: scene.height };
+      } catch { /* no such project: a library file */ }
+      return { text: "import ok", data: { ok: true, ...(owner ? { project: owner } : {}), ...(frame ? { frame } : {}) } };
     }
     // A YouTube sound effect from library {topic:"inspire", search, kind:"sounds"}, measured: its
     // short preview comes in with its credit. source or file names it.
@@ -10650,6 +10657,12 @@ export function createAgentService(deps) {
       if (job?.quality === "final" && data.status === "done") return STATUS_CALL;
     }
     if (verb === "project") {
+      if (asked.action === "import" && typeof data.src === "string" && /\.riv$/i.test(data.src)) {
+        // A Rive file plays in a script layer with kino's player, as big as the video.
+        const record = await store.getProject(String(projectId)).catch(() => null);
+        const scene = record?.document?.scenes?.[0];
+        return nextOf("edit", { ops: [riveLayerOp(data.src, scene ? { width: scene.width, height: scene.height } : {})] });
+      }
       if (asked.action === "import" && typeof data.src === "string") {
         const layerType = data.kind === "audio" || /\.(mp3|wav|m4a|aac|ogg|flac|opus)$/i.test(data.src) ? "audio" : /\.(png|jpe?g|gif|webp|svg|avif)$/i.test(data.src) ? "image" : "video";
         return nextOf("edit", { ops: [{ op: "add_layer", layerType, name: layerType === "audio" ? "music" : "clip",

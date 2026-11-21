@@ -54,7 +54,7 @@ function validate({ script, width, height, pixelRatio, frames, images, models })
   }
   if (bytes > MAX_IMAGE_BYTES) throw new RangeError("The image inputs may have at most 48 MB together.");
   for (const [key, value] of Object.entries(models ?? {})) {
-    if (value != null && !(value instanceof Uint8Array)) throw new TypeError(`The model input "${key}" must be the bytes of a .glb file (a Buffer) or null.`);
+    if (value != null && !(value instanceof Uint8Array)) throw new TypeError(`The model input "${key}" must be the bytes of a .glb or .riv file (a Buffer) or null.`);
     bytes += value?.length ?? 0;
   }
   // The mount request travels as one base64 line, which the worker takes up to 96 MB.
