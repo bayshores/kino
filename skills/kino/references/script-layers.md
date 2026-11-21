@@ -28,7 +28,8 @@ export default function setup(layer) {           // runs once; may be async
 - With a 2D context the canvas is cleared and scaled by `pixelRatio` before every draw: draw one
   whole frame in layer pixels. With WebGL the canvas is only sized.
 - One module, at most 65,536 characters, with `export default`. The only imports are the 3D
-  library and its model loader (the script-3d reference). A syntax error is refused at save.
+  library and its model loader (the script-3d reference) and the Rive player (the rive
+  reference: kino writes that module for you). A syntax error is refused at save.
 
 ## Inputs
 
@@ -45,6 +46,7 @@ export default function setup(layer) {           // runs once; may be async
 | `select` | one of `options` (2 to 24 texts) | text | no |
 | `image` | an imported picture's `src`, or `""` | a bitmap, or `null` | no |
 | `model` | an imported `.glb` file's `src`, or `""` | an `ArrayBuffer`, or `null` | no |
+| `rive` | an imported `.riv` file's `src`, or `""` | an `ArrayBuffer`, or `null` | no |
 
 ```text
 update_layer {layer:"bars", properties:{values:{reveal:0.5}}}    merges into values

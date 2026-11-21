@@ -5,6 +5,7 @@ import path from "node:path";
 import { MAX_UPLOAD_BYTES } from "../engine/schema.js";
 import { LUT_MIME } from "../engine/effects/colorMath.js";
 import { MODEL_MIME, gltfRefusal } from "./glb-model.mjs";
+import { RIVE_MIME } from "./rive-file.mjs";
 
 export const MEDIA_TYPES = new Map([
   [".png", "image/png"],
@@ -30,6 +31,8 @@ export const MEDIA_TYPES = new Map([
   [".cube", LUT_MIME],
   // A 3D model for a script layer's model input (glb-model.mjs checks it).
   [".glb", MODEL_MIME],
+  // A Rive animation for a script layer's rive input (rive-file.mjs checks it).
+  [".riv", RIVE_MIME],
 ]);
 
 // A video or sound over `maxBytes` comes back with tooLarge: the caller makes a working copy

@@ -536,6 +536,11 @@ How to read it:
   `tests/dashboard-browser.test.mjs`). Preview gap: a script layer used as a mask, or drawn again as
   a copy (pattern tiles, mirrored blur edges), shows nothing in the live preview (masked by another
   layer it shows).
+- **Rive files (.riv)**: Verified. `project import` checks the header (format 7) and answers a ready
+  script layer op with kino's Rive player (bundled, MIT, offline): artboard, animation or state machine,
+  speed, fit; a time gives the same picture after a seek; a wrong name lists the file's names; a downloaded
+  asset is refused. Evidence: `backend/script-layer-export.test.mjs` (import, edit, look, draft render),
+  `backend/script-frames.test.mjs`, `tests/script-preview-sandbox.test.mjs`. Gap: no clicks or inputs.
 - **Artboard positions**: Verified. Scenes store `canvasX`/`canvasY`, never exported. Evidence:
   `engine/sceneLayout.test.js`.
 - **Bulk create from CSV**: Verified. `project manage csv` then `bulk_create` makes linked variants;

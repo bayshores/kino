@@ -90,10 +90,10 @@ fill `<angle brackets>` with your words. A new video, idea first:
 - [storyboard](references/storyboard.md).
 - [sound](references/sound.md): ducking, voiceover; [library](references/sound-library.md): SFX, music; [lines](references/lines.md).
 - [color](references/color.md): grades; [cutout](references/cutout.md): cut-outs, track, pin.
-- [blur](references/blur.md), [light](references/light.md), [particles](references/particles.md); [script layers](references/script-layers.md), [3D models](references/script-3d.md).
+- [blur](references/blur.md), [light](references/light.md), [particles](references/particles.md); [scripts](references/script-layers.md): [3D](references/script-3d.md), [Rive](references/rive.md).
 - [check-and-look](references/check-and-look.md): findings; [motion](references/motion.md).
 - [ideas](references/ideas.md): story; [spine](references/spine.md): idea and lock.
 - [taste](references/taste.md): readability; [lettering](references/lettering.md).
 - [direction](references/direction.md): brief; [stops](references/stops.md); [dashboard](references/dashboard.md): notes.
-- [render](references/render.md): exports.
+- [render](references/render.md).
 - [inspire](references/inspire.md): cuts; found [songs](references/soundtrack.md), [footage](references/footage.md), [clips](references/clips.md); [workspace](references/workspace.md).

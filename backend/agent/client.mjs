@@ -17,6 +17,8 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import path from "node:path";
 import { readExplicitMediaFile } from "../media-file.mjs";
+import { RIVE_MIME } from "../rive-file.mjs";
+import { riveLayerOp } from "../../engine/rivePlayer.js";
 import { makeWorkingCopy } from "../media-working-copy.mjs";
 import { MAX_UPLOAD_BYTES } from "../../engine/schema.js";
 import { inlineCaptionFiles } from "./caption-file.mjs";
@@ -242,7 +244,9 @@ export function createAgentClient(connection, { name = "mcp", session, app = nul
         throw new Error(typeof reason === "string" ? `kino refused the file: ${reason}` : `kino refused the file (${response.status}): ${text.slice(0, 500)}`);
       }
       const media = await response.json();
-      return copy ? { ...media, note: copy.note } : media;
+      // The video's size (from the check) sizes the layer a Rive file's answer suggests.
+      const frame = check.data.frame?.width > 0 && check.data.frame?.height > 0 ? { frame: check.data.frame } : {};
+      return { ...media, ...frame, ...(copy ? { note: copy.note } : {}) };
     } finally { await copy?.cleanup(); }
   }
 
@@ -324,7 +328,8 @@ export function importedText(media) {
   const text = `imported ${record?.name ?? "file"}${facts ? ` (${facts})` : ""} as ${record?.src ?? record?.id}${converted}${logNote}${layerType
     ? `. Add it: edit {ops:[{op:"add_layer", layerType:"${layerType}", name, properties:{src:"${record?.src}"${size}${sourceDuration}${log}}}]}`
     : kind === "font" ? ". It is now in library fonts; set_font uses it."
-    : record?.lut ? `, a ${record.lut.type.toUpperCase()} LUT of size ${record.lut.size}. Grade a layer with it: edit {ops:[{op:"add_animation", layer, effect:"lut", parameters:{lut:"${record?.src}"}}]}` : ""}`;
+    : record?.lut ? `, a ${record.lut.type.toUpperCase()} LUT of size ${record.lut.size}. Grade a layer with it: edit {ops:[{op:"add_animation", layer, effect:"lut", parameters:{lut:"${record?.src}"}}]}`
+    : record?.mime === RIVE_MIME ? `, a Rive file. Play it with kino's Rive player (the default artboard's first animation; the rive reference shows how to pick another): edit ${JSON.stringify({ ops: [riveLayerOp(record.src, media?.frame ?? {})] })}` : ""}`;
   const note = typeof media?.note === "string" ? `\n${media.note}` : "";
   return `${kind === "video" ? `${text}\n${shotsLine(record)}` : text}${note}`;
 }

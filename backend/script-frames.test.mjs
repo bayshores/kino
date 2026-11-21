@@ -2,13 +2,15 @@
 // frame's values and progress, pixel ratio, repeatable randomness, no network, the time limit, error
 // phases, empty frames, image inputs and WebGL. All tests share one worker process.
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { after, test } from "node:test";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { createScriptRenderer } from "./script-frames.mjs";
 import { checkGlbModel, gltfRefusal } from "./glb-model.mjs";
 import { lacksWebgl, CUBE_SCRIPT, makeGlb } from "./glb.test.support.mjs";
+import { checkRiveFile } from "./rive-file.mjs";
+import { RIVE_PLAYER_SCRIPT } from "../engine/rivePlayer.js";
 
 const require = createRequire(import.meta.url);
 function electronSkip() {
@@ -237,6 +239,40 @@ test("a .glb that needs another file or a decoder is refused at import with the 
   assert.throws(() => checkGlbModel(makeGlb({ extensionsRequired: ["KHR_draco_mesh_compression"] })), /uses Draco mesh compression.*export the model again as one self-contained \.glb/);
   assert.throws(() => checkGlbModel(makeGlb({ externalUri: "cube.bin" })), /points to another file \(cube\.bin\)/);
   assert.match(gltfRefusal(JSON.stringify({ asset: { version: "2.0" }, buffers: [{ uri: "scene.bin", byteLength: 4 }] })), /^This \.gltf points to other files \(scene\.bin\).*self-contained \.glb/);
+});
+
+const truck = readFileSync(new URL("../tests/fixtures/rive/truck.riv", import.meta.url));
+const riveAt = (time, values = {}, width = 160, height = 90) =>
+  frameAt(time, { file: null, artboard: "", animation: "", speed: 1, fit: "contain", ...values }, 3, width, height);
+
+test("a .riv plays with the bundled Rive player: moments differ, a time repeats after a seek back, pixel ratio 2 is the same picture doubled", { skip }, async () => {
+  const [early, late, again] = await renderer.render({ script: RIVE_PLAYER_SCRIPT, width: 160, height: 90, models: { file: truck }, frames: [riveAt(0.5), riveAt(1.5), riveAt(0.5)] });
+  assert.equal(early.empty, false, early.error?.message);
+  assert.ok(!early.png.equals(late.png), "1.5 s shows another moment");
+  assert.ok(early.png.equals(again.png), "0.5 s after 1.5 s gives the same pixels");
+  const [doubled] = await renderer.render({ script: RIVE_PLAYER_SCRIPT, width: 160, height: 90, pixelRatio: 2, models: { file: truck }, frames: [riveAt(0.5)] });
+  const [big] = await renderer.render({ script: RIVE_PLAYER_SCRIPT, width: 320, height: 180, models: { file: truck }, frames: [riveAt(0.5, {}, 320, 180)] });
+  const [one, two] = [await pixels(doubled.png), await pixels(big.png)];
+  for (const [x, y] of [[160, 90], [40, 150], [280, 30]]) assert.deepEqual(one.at(x, y), two.at(x, y), `pixel ${x},${y}`);
+  const [machine] = await renderer.render({ script: RIVE_PLAYER_SCRIPT, width: 160, height: 90, models: { file: truck }, frames: [riveAt(1, { animation: "drive" })] });
+  assert.equal(machine.empty, false, `the state machine "drive" draws: ${machine.error?.message}`);
+  const seen = await renderer.networkLog();
+  assert.deepEqual(seen.allowed.filter((url) => !/^(kino-script:\/\/app\/(host|frame)\.html|blob:|data:)/.test(url)), []);
+});
+
+test("a Rive name the file lacks fails with the names it has; a picture the file would download fails with the fix", { skip }, async () => {
+  const [wrong] = await renderer.render({ script: RIVE_PLAYER_SCRIPT, width: 160, height: 90, models: { file: truck }, frames: [riveAt(0, { animation: "run" })] });
+  assert.match(wrong.error.message, /artboard "Truck" has no animation or state machine "run"; its animations: "bounce", "idle", "curves"; its state machines: "drive"/);
+  const hosted = readFileSync(new URL("../tests/fixtures/rive/hosted_png_asset.riv", import.meta.url));
+  const [outside] = await renderer.render({ script: RIVE_PLAYER_SCRIPT, width: 160, height: 90, models: { file: hosted }, frames: [riveAt(0)] });
+  assert.match(outside.error.message, /this \.riv loads some\.png from outside the file; in Rive, export it again with its pictures and fonts embedded/);
+});
+
+test("a .riv is checked at import: a Rive header of format 7, else one sentence with the fix", () => {
+  assert.deepEqual(checkRiveFile(truck), { version: "7.0" });
+  assert.throws(() => checkRiveFile(Buffer.from("\x89PNG\r\n\x1a\n0000", "latin1")), /not a Rive file \(\.riv\): it does not start with RIVE/);
+  assert.throws(() => checkRiveFile(Buffer.from([0x52, 0x49, 0x56, 0x45, 6, 0, 1, 0])), /uses Rive format 6; kino's player reads format 7/);
+  assert.throws(() => checkRiveFile(Buffer.from([0x52, 0x49, 0x56, 0x45, 0x87, 0x80, 0x80, 0x80])), /cut short/);
 });
 
 test("a webgl2 context clears to a color, when the hidden window has WebGL 2", { skip }, async (t) => {

@@ -16,7 +16,9 @@ export const SCRIPT_LIMITS = Object.freeze({
   optionLength: 200,
 });
 
-export const SCRIPT_INPUT_TYPES = Object.freeze(["number", "color", "text", "boolean", "select", "image", "model"]);
+export const SCRIPT_INPUT_TYPES = Object.freeze(["number", "color", "text", "boolean", "select", "image", "model", "rive"]);
+/** Input types whose file reaches the module as bytes in layer.models: a .glb model, a .riv file. */
+export const FILE_INPUT_TYPES = Object.freeze(["model", "rive"]);
 /** Input types an animation may move (numbers lerp, colors blend). */
 export const ANIMATED_INPUT_TYPES = Object.freeze(["number", "color"]);
 
@@ -24,6 +26,7 @@ const KEY_PATTERN = /^[a-z][a-zA-Z0-9]*$/;
 const COLOR_PATTERN = /^#(?:[\da-fA-F]{6}|[\da-fA-F]{8})$/;
 const IMAGE_SOURCE = /^\/api\/media\/[a-zA-Z0-9._-]+$/;
 const MODEL_SOURCE = /^\/api\/media\/[a-zA-Z0-9._-]+\.glb$/;
+const RIVE_SOURCE = /^\/api\/media\/[a-zA-Z0-9._-]+\.riv$/;
 const INPUT_FIELDS = ["key", "type", "label", "min", "max", "step", "options"];
 
 function fail(path, message) {
@@ -43,14 +46,15 @@ const IMPORT_PATTERN = /(^|[^\w$.])import\s*(?:\(|[\w${*"'])/m;
 
 /**
  * The only modules a script may import, by the exact text it writes. The renderer supplies them
- * inside the sandboxed frame (no network): the 3D library and its model loader.
+ * inside the sandboxed frame (no network): the 3D library, its model loader and the Rive player.
  */
-export const SCRIPT_LIBRARY_NAMES = Object.freeze(["three", "three/addons/loaders/GLTFLoader.js"]);
+export const RIVE_LIBRARY = "@rive-app/canvas-advanced-single";
+export const SCRIPT_LIBRARY_NAMES = Object.freeze(["three", "three/addons/loaders/GLTFLoader.js", RIVE_LIBRARY]);
 // A static import statement with a name list: `import * as THREE from "three";`,
 // `import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";`. The runtime rewrites the
 // same statements (engine/scriptRuntime.js keeps its own copy of this pattern).
 const STATIC_IMPORT = /(^|[^\w$.])import(?=[\s{*])\s*([\w$\s,{}*]+?)\s*from\s*(["'])([^"'\n]*)\3/g;
-const ALLOWED_IMPORTS = 'a script may import only "three" (import * as THREE from "three") and the model loader (import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js"); put everything else in this one module';
+const ALLOWED_IMPORTS = `a script may import only "three" (import * as THREE from "three"), the model loader (import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js") and the Rive player (import RiveCanvas from "${RIVE_LIBRARY}"); put everything else in this one module`;
 
 /** The library specifiers `script` imports (from SCRIPT_LIBRARY_NAMES), in that list's order. */
 export function scriptLibraryNames(script) {
@@ -230,6 +234,10 @@ export function normalizeInputValue(input, value, path) {
       if (value !== "" && (typeof value !== "string" || !MODEL_SOURCE.test(value)))
         fail(path, `"${key}" is a model input; give it an imported .glb model's src (/api/media/<file>.glb) or "" for none`);
       return value;
+    case "rive":
+      if (value !== "" && (typeof value !== "string" || !RIVE_SOURCE.test(value)))
+        fail(path, `"${key}" is a rive input; give it an imported Rive file's src (/api/media/<file>.riv) or "" for none`);
+      return value;
     default:
       return fail(path, `unknown input type ${type}`);
   }
@@ -289,12 +297,12 @@ export function scriptImageSources(layer) {
   return scriptSourcesOf(layer, "image");
 }
 
-/** The .glb model sources a script layer's model inputs hold. */
+/** The files a script layer's model and rive inputs hold (.glb models, .riv files). */
 export function scriptModelSources(layer) {
-  return scriptSourcesOf(layer, "model");
+  return FILE_INPUT_TYPES.flatMap((type) => scriptSourcesOf(layer, type));
 }
 
-/** Every uploaded file a script layer's inputs use (pictures and models), for sharing and copying. */
+/** Every uploaded file a script layer's inputs use (pictures, models, Rive files), for sharing and copying. */
 export function scriptMediaSources(layer) {
   return [...scriptImageSources(layer), ...scriptModelSources(layer)];
 }

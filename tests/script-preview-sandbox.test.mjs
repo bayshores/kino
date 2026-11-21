@@ -15,6 +15,8 @@ import { fileURLToPath } from "node:url";
 import { sendScriptFrame, sendScriptLibrary } from "../backend/script-frame-page.mjs";
 import { CUBE_SCRIPT, makeGlb } from "../backend/glb.test.support.mjs";
 import { SCRIPT_FRAME_CSP, SCRIPT_LIMITS, scriptFrameHtml } from "../engine/scriptRuntime.js";
+import { RIVE_LIBRARY } from "../engine/scriptLayer.js";
+import { RIVE_PLAYER_SCRIPT } from "../engine/rivePlayer.js";
 import { Browser } from "./dashboard-browser.support.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -190,6 +192,37 @@ test("a 3D module with a .glb model draws in the preview's Worker: the model's c
   assert.ok(green[1] > 150 && green[0] < 60, `the embedded texture's green: ${green}`);
   assert.equal(otherRequests.length, before, "nothing reached the other host");
   console.log(`# 3D in the preview Worker: red ${first.middle}, turned ${turned.middle}, textured ${green}`);
+});
+
+test("a Rive file plays in the preview's Worker with the same pixels as the backend's direct mode, nothing sent out", async () => {
+  const before = otherRequests.length;
+  const riv = (await readFile(path.join(root, "tests/fixtures/rive/truck.riv"))).toString("base64");
+  const drawn = await browser.evaluate(`(async () => {
+    const decode = (text) => Uint8Array.from(atob(text), (character) => character.charCodeAt(0)).buffer;
+    const libraries = { [${JSON.stringify(RIVE_LIBRARY)}]: await (await fetch("/api/script-library?name=" + encodeURIComponent(${JSON.stringify(RIVE_LIBRARY)}))).text() };
+    const values = { file: "/api/media/truck.riv", artboard: "", animation: "", speed: 1, fit: "contain" };
+    const pictures = async (src) => {
+      const host = window.createScriptHost({ src });
+      const mounted = await host.mount({ script: ${JSON.stringify(RIVE_PLAYER_SCRIPT)}, width: 160, height: 90, pixelRatio: 1, name: "truck", images: {}, models: { file: decode(${JSON.stringify(riv)}) }, libraries });
+      if (!mounted.ok) { host.destroy(); return mounted.message; }
+      const pngs = [];
+      for (const time of [0.5, 1.5, 0.5]) {
+        const reply = await host.draw({ time, duration: 3, progress: time / 3, values, width: 160, height: 90 }, "png");
+        if (!reply.ok) { host.destroy(); return reply.message; }
+        pngs.push([...new Uint8Array(reply.png)].join(","));
+      }
+      host.destroy();
+      return pngs;
+    };
+    return { worker: await pictures("/api/script-frame"), direct: await pictures("/direct-frame") };
+  })()`, 30_000);
+  assert.ok(Array.isArray(drawn.worker), `the preview Worker: ${drawn.worker}`);
+  const [first, later, again] = drawn.worker;
+  assert.ok(first.length > 1000, "a picture was drawn");
+  assert.notEqual(first, later, "1.5 s shows another moment of the animation");
+  assert.equal(first, again, "the same time gives the same picture after a seek back");
+  assert.deepEqual(drawn.direct, drawn.worker, "the PNG bytes match the direct mode's");
+  assert.equal(otherRequests.length, before, "nothing reached the other host");
 });
 
 test("a module stuck in an endless loop is stopped at the limit; its Worker is gone and the same frame draws a corrected module at once", async () => {

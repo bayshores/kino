@@ -14,6 +14,8 @@ import { hasMediaTools, readImage, readVideoFrames, startTestServer } from "./me
 import { clearScriptFrameCache, closeScriptRenderer, sceneScriptFrames, scriptFrameCacheSize, scriptRenderer } from "./script-layer-frames.mjs";
 import { lacksWebgl, makeGlb } from "./glb.test.support.mjs";
 import { jsonBlocks, skillSection } from "./skill.test.support.mjs";
+import { createAgentClient, importedText } from "./agent/client.mjs";
+import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 function electronSkip() {
@@ -95,6 +97,31 @@ test("the 3D example in the skill runs as written: an imported .glb shows in a l
   const middle = (frame) => frame.pixel(Math.round(width / 2), Math.round(height / 2));
   assert.ok(isRed(middle(video[0])), `the first frame shows the cube: ${middle(video[0])}`);
   assert.notDeepEqual(middle(video[0]), middle(video.at(-1)), "it turned between the first and last frame");
+});
+
+test("an agent imports a .riv, sends the edit its answer gives, and the Rive animation shows in a look frame and moves in a draft render", { skip, timeout: 60_000 }, async () => {
+  server ??= await startTestServer();
+  const agent = async (verb, body) => (await server.api(`/api/agent/${verb}`, { method: "POST", body })).json();
+  const made = await agent("project", { action: "create", id: "truck", name: "truck", width: 320, height: 180, duration: 1, background: "#000000" });
+  assert.equal(made.isError, undefined, made.text);
+  const client = createAgentClient({ url: server.baseUrl, ownerToken: server.ownerToken }, { name: "rive-test" });
+  const media = await client.importFile(fileURLToPath(new URL("../tests/fixtures/rive/truck.riv", import.meta.url)));
+  assert.equal(media.mime, "application/x-rive", JSON.stringify(media));
+  const answer = importedText(media);
+  const { ops } = JSON.parse(answer.slice(answer.indexOf("edit {") + "edit ".length));
+  assert.deepEqual([ops[0].properties.width, ops[0].properties.height, ops[0].properties.values.file], [320, 180, media.src], "the layer fills the video");
+  const edit = await agent("edit", { project: "truck", ops });
+  assert.equal(edit.isError, undefined, edit.text);
+  assert.doesNotMatch(edit.text, /script "rive"/, "the receipt's test draw found no problem");
+  const look = await agent("look", { project: "truck", mode: "frame", t: 0.5, width: 320 });
+  const image = await readImage(Buffer.from(look.images[0].data, "base64"));
+  assert.ok(!isDark(image.pixel(20, 90)), `the truck's red ground fills the frame: ${image.pixel(20, 90)}`);
+  const render = await agent("render", { project: "truck", action: "start", format: "mp4", options: { duration: 1 }, wait: true });
+  assert.equal(render.isError, undefined, render.text);
+  const { path: file, width, height } = render.data.files[0];
+  const video = await readVideoFrames(file, { width, height });
+  const grid = (frame) => [0.3, 0.5, 0.7].flatMap((x) => [0.3, 0.5, 0.7].map((y) => frame.pixel(Math.round(width * x), Math.round(height * y)).join()));
+  assert.notDeepEqual(grid(video[0]), grid(video.at(-1)), "the truck moved between the first and last frame");
 });
 
 test("a script layer added by edit shows in look frames and a render, and look's cache follows its values", { skip, timeout: 60_000 }, async () => {

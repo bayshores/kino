@@ -12,7 +12,7 @@
 import { createHash } from "node:crypto";
 import { heldSceneTime, layerClocks } from "../engine/render.js";
 import { evaluateLayer } from "../engine/animation.js";
-import { frameFor, scriptKey } from "../engine/scriptLayer.js";
+import { FILE_INPUT_TYPES, frameFor, scriptKey } from "../engine/scriptLayer.js";
 import { hiddenRanges } from "../engine/visibilityOps.js";
 import { createScriptRenderer } from "./script-frames.mjs";
 
@@ -153,11 +153,11 @@ export function sceneScriptFrames(scene, { dimensions, readImage, warnings = [],
   async function planFor(layer) {
     if (plans.has(layer.id)) return plans.get(layer.id);
     const plan = (async () => {
-      // Image and model inputs: their files' bytes (a model's .glb is read like a picture).
+      // Image, model and rive inputs: their files' bytes (a .glb or .riv is read like a picture).
       const images = {}, models = {};
       const hashes = {};
       for (const input of layer.inputs ?? []) {
-        if (input.type !== "image" && input.type !== "model") continue;
+        if (input.type !== "image" && !FILE_INPUT_TYPES.includes(input.type)) continue;
         const into = input.type === "image" ? images : models;
         const src = layer.values?.[input.key];
         if (!src) { into[input.key] = null; continue; }

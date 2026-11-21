@@ -15,9 +15,9 @@
 //                  {kino:"script", id, type:"done", ok:false, message, phase, time, line?, column?}
 //
 // `images` maps an image input's key to the bytes of a picture (an ArrayBuffer); each one becomes
-// an ImageBitmap in frame.values. `models` maps a model input's key to the bytes of a .glb file
-// (an ArrayBuffer), given as is in frame.values and layer.models. `libraries` maps an allowed
-// import specifier ("three", the model loader) to its module text: each becomes a blob: module and
+// an ImageBitmap in frame.values. `models` maps a model or rive input's key to the bytes of a .glb
+// or .riv file (an ArrayBuffer), given as is in frame.values and layer.models. `libraries` maps an
+// allowed import specifier ("three", the model loader, the Rive player) to its module text: each becomes a blob: module and
 // the script's import statements are pointed at it, so nothing is fetched. The runtime cannot stop a script that never returns: the
 // backend's host times each mount and draw (SCRIPT_LIMITS) and throws the frame away when one
 // takes too long. The live preview's page (scriptFrameHtml({worker:true})) runs the runtime in a
@@ -40,7 +40,9 @@ export function tooLongMessage(time) {
  */
 export const SCRIPT_FRAME_CSP = [
   "default-src 'none'",
-  "script-src 'unsafe-inline' blob:",
+  // 'wasm-unsafe-eval' lets the Rive player compile its WebAssembly, which is inside its own
+  // module text; it opens no network and no way out of the frame.
+  "script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:",
   "img-src data: blob:",
   "font-src data:",
   "style-src 'unsafe-inline'",
@@ -158,6 +160,9 @@ function scriptRuntime(inWorker) {
     const loader = "three/addons/loaders/GLTFLoader.js";
     if (typeof libraries?.[loader] === "string" && urls.three)
       urls[loader] = blobModule(libraries[loader].replace(/from\s*(["'])three\1/g, `from"${urls.three}"`));
+    // Any other library (the Rive player) imports nothing and is used as it is.
+    for (const [specifier, text] of Object.entries(libraries || {}))
+      if (!urls[specifier] && specifier !== loader && typeof text === "string") urls[specifier] = blobModule(text);
     libraryUrls = Object.values(urls);
     if (!libraryUrls.length) return script;
     return script.replace(STATIC_IMPORT, (match, before, names, quote, specifier) =>

@@ -65,6 +65,7 @@ import { createCutoutMedia } from "./cutout/media.mjs";
 import { shareUrl } from "../engine/shareUrls.js";
 import { LUT_MIME, parseCubeLut } from "../engine/effects/colorMath.js";
 import { MODEL_MIME, checkGlbModel } from "./glb-model.mjs";
+import { RIVE_MIME, checkRiveFile } from "./rive-file.mjs";
 import { createSoundSearch } from "./sound-search.mjs";
 import { createSoundLibrary } from "./sound-library.mjs";
 import { createRecorder } from "./recorder/recorder.mjs";
@@ -504,6 +505,8 @@ const mediaTypes = {
   [LUT_MIME]: "cube",
   // A 3D model for a script layer's model input, checked by glb-model.mjs.
   [MODEL_MIME]: "glb",
+  // A Rive animation for a script layer's rive input, checked by rive-file.mjs.
+  [RIVE_MIME]: "riv",
 };
 const mimeTypes = {
   ".html": "text/html",
@@ -528,6 +531,7 @@ const mimeTypes = {
   ".otf": "font/otf",
   ".cube": LUT_MIME,
   ".glb": MODEL_MIME,
+  ".riv": RIVE_MIME,
 };
 
 function json(res, status, value) {
@@ -773,17 +777,18 @@ async function importPieceMedia(files) {
     const { id, mime, name } = file;
     const extension = mediaTypes[mime];
     if (!extension || id.split(".").pop() !== extension)
-      throw new Error(`The piece file's media/${id} is not a kind kino accepts (${String(mime).slice(0, 40)}). Pieces hold images, video, audio, fonts, .cube LUTs and .glb models.`);
+      throw new Error(`The piece file's media/${id} is not a kind kino accepts (${String(mime).slice(0, 40)}). Pieces hold images, video, audio, fonts, .cube LUTs, .glb models and .riv files.`);
     let bytes = file.bytes;
     if (bytes.length > MAX_UPLOAD_BYTES) throw new Error(`The piece file's media/${id} is larger than ${MAX_UPLOAD_BYTES} bytes.`);
-    // Fonts, SVGs, LUTs and models have checks of their own below (a model: glb-model.mjs).
-    const plain = mime.startsWith("font/") || mime === "image/svg+xml" || mime === LUT_MIME || mime === MODEL_MIME;
+    // Fonts, SVGs, LUTs, models and Rive files have checks of their own below (glb-model.mjs, rive-file.mjs).
+    const plain = mime.startsWith("font/") || mime === "image/svg+xml" || mime === LUT_MIME || mime === MODEL_MIME || mime === RIVE_MIME;
     if (!plain && !mediaSignatureMatches(mime, bytes.subarray(0, 64))) throw new Error(`The piece file's media/${id} is not really ${mime}: its first bytes do not match.`);
     const svgAsset = mime === "image/svg+xml" ? prepareSvgAsset(bytes, { fontFiles: [] }) : null;
     if (svgAsset) bytes = svgAsset.buffer;
     if (mime.startsWith("font/")) { try { new FontRegistry().register(bytes); } catch { throw new Error(`The piece file's media/${id} does not contain a supported font face.`); } }
     const lut = mime === LUT_MIME ? parseCubeLut(bytes.toString("utf8")) : null;
     const model = mime === MODEL_MIME ? checkGlbModel(bytes) : null;
+    if (mime === RIVE_MIME) checkRiveFile(bytes);
     let existing = null;
     try { existing = await readFile(path.join(mediaRoot, id)); } catch (error) { if (error.code !== "ENOENT") throw error; }
     if (existing && !existing.equals(bytes)) throw new Error(`The piece file's media/${id} clashes with a different file of the same name already in the library, so it was not imported.`);
@@ -1659,7 +1664,7 @@ const server = http.createServer(async (req, res) => {
         const extension = remux ? "mp4" : mediaTypes[mime];
         if (!extension)
           throw new Error(
-            "This media type is not supported. Use an image, video, audio file, font, or .cube LUT.",
+            "This media type is not supported. Use an image, video, audio file, font, .cube LUT, .glb model or .riv file.",
           );
         let bytes = await body(req, MAX_UPLOAD_BYTES);
         // A video's shots need FFmpeg's scdet and signalstats filters. Without them the video is
@@ -1681,6 +1686,8 @@ const server = http.createServer(async (req, res) => {
         const lut = mime === LUT_MIME ? parseCubeLut(bytes.toString("utf8")) : null;
         // A model is checked the same way: one that needs another file or a decoder is refused.
         const model = mime === MODEL_MIME ? checkGlbModel(bytes) : null;
+        // A Rive file is checked the same way: one the bundled player can't read is refused.
+        if (mime === RIVE_MIME) checkRiveFile(bytes);
         let id = `${randomUUID()}.${extension}`;
         let converted = null;
         if (remux) {

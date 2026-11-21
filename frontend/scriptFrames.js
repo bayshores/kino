@@ -1,7 +1,7 @@
 // The live preview's plan for script layers, as plain functions (useScriptFrames.js runs them):
 // which layers need a frame, what one request asks for, when to ask again, and when a picture
 // came back too late to show. No DOM here, so it is tested on its own (scriptFrames.test.js).
-import { frameFor, scriptKey } from "../engine/scriptLayer.js";
+import { FILE_INPUT_TYPES, frameFor, scriptKey } from "../engine/scriptLayer.js";
 
 /** A picture for a time this far (seconds) from where the playhead is now is not shown. */
 export const LATE_SECONDS = 0.1;
@@ -13,10 +13,13 @@ export function scriptLayersToDraw(layers) {
   return (layers ?? []).filter((layer) => layer?.type === "script" && typeof layer.script === "string" && layer.script.trim() !== "");
 }
 
-/** The image inputs' sources (or a model input's, `type` "model"), {key: src}; an empty src is none. */
-export function imageSources(layer, type = "image") {
+/**
+ * The image inputs' sources (or the file inputs', `types` FILE_INPUT_TYPES: .glb models and .riv
+ * files), {key: src}; an empty src is none.
+ */
+export function imageSources(layer, types = ["image"]) {
   const sources = {};
-  for (const input of layer.inputs ?? []) if (input.type === type) sources[input.key] = layer.values?.[input.key] || "";
+  for (const input of layer.inputs ?? []) if (types.includes(input.type)) sources[input.key] = layer.values?.[input.key] || "";
   return sources;
 }
 
@@ -38,7 +41,7 @@ export function scriptRequest(layer, time, { sceneDuration, pixelRatio = 1 } = {
   const width = Math.max(1, Math.round(Number(frame.width) || 1));
   const height = Math.max(1, Math.round(Number(frame.height) || 1));
   const images = imageSources(layer);
-  const models = imageSources(layer, "model");
+  const models = imageSources(layer, FILE_INPUT_TYPES);
   const mountKey = JSON.stringify([scriptKey(layer), width, height, pixelRatio, layer.name ?? "", images, models]);
   const drawn = { ...frame, width, height };
   return {
