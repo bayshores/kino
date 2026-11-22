@@ -4177,9 +4177,6 @@ export function createAgentService(deps) {
       if (ops.wrapped) resolver.fixes.push("ops {…} → [{…}]");
       const stale = baseRevision !== undefined && baseRevision < record.revision;
       let after, work, translation;
-      // (A compose shorter than the reference gate's floor is judged on what it builds, below.)
-      const composes = ops.filter((op) => op?.op === "compose");
-      if (composes.length && !composes.some((op) => op.duration < REFERENCE_SKIP_UNDER)) await refuseComposeEarly(projectId, before);
       try {
         try { translation = translateAll(ops, resolver, before); }
         catch (error) { throw new AgentError("bad_input", error.message, { safeToRetry: true }); }
@@ -4188,6 +4185,9 @@ export function createAgentService(deps) {
         work = { resolver, notes: [...typeLines, ...(ops.lent ?? [])], reports: editBag.reports, labelSkips: [...(typeLines.said ?? [])], madeMedia: made.ids, pictureMoves: [] };
         after = await applyAll(before, translation.operations, ops, work, problems, translation.blocked);
         if (problems.length) throw refusal(projectId, ops, problems, translation.blocked, await waiverFixCall(before, problems, codes));
+        // The order and board gates (below) decide on the built edit before its finishing check
+        // renders it: a refused compose {footage} then skips the check (most of a 10.6 s refusal).
+        if ((work.footage || work.finishScenes?.length) && input.dry_run !== true) await refuseUnbuilt(projectId, before, after);
         // compose {footage}: check fixes the new edit before it is saved, in this same revision.
         if (work.footage && input.dry_run !== true) {
           const fixed = await finishFootage(after, work.footage.sceneId, codes, 8, { match: work.footage.match });
@@ -4214,7 +4214,8 @@ export function createAgentService(deps) {
       } catch (error) {
         // An edit written against an older version that no longer applies is a conflict:
         // say what moved instead of sending the whole project back.
-        if (stale && error instanceof AgentError) {
+        // A gate's refusal (order_needed, board_needed) is no conflict: it would refuse at any revision.
+        if (stale && error instanceof AgentError && !["order_needed", "board_needed"].includes(error.code)) {
           const old = await store.getProjectRevision(projectId, baseRevision).catch(() => null);
           throw new AgentError("conflict", `The project changed since rev ${baseRevision} and your operations no longer apply (${error.message}).`, {
             currentRev: record.revision, ...(old ? { changedIds: changedSince(old, before, codes) } : {}),
@@ -4256,8 +4257,7 @@ export function createAgentService(deps) {
       // Only the first build waits: a video already built (before this order existed, or by the
       // person) takes further changes without being sent back to its treatments.
       const building = buildsSomething(before, after);
-      if (building === "first") await refuseOutOfOrder(projectId, after);
-      await refuseBeforeBoard(projectId, before, after);
+      await refuseUnbuilt(projectId, before, after);
       // The edit is worked out but not saved: ask about every scene it would remove. The approval
       // keeps their ids, so the allowed edit asks again if it would then remove any other scene.
       if (bulkDeletes) {
@@ -6372,19 +6372,13 @@ export function createAgentService(deps) {
     if (![...builtIds(after)].some((id) => !old.has(id))) return null;
     return old.size ? "more" : "first";
   }
-  // A compose always builds (its shots cut the video), so its gates are asked on the video as it is,
-  // before it measures the footage, ranks hero moments, reads the song and checks the edit: a
-  // refused compose took 10 s warm and 29 s with cold hero and song files (99 s in a real run).
-  // The same gates run again on the built edit, as for every other edit.
-  async function refuseComposeEarly(projectId, before) {
-    const first = builtIds(before).size === 0;
-    if (first) await refuseOutOfOrder(projectId, before);
-    if (!first && cutsVideo(before)) return;
-    const gate = await boardGate(projectId, before, before);
-    if (!gate) return;
-    throw Object.assign(new AgentError("board_needed", `Nothing was built: the storyboard comes before the cut, so the person can still change it. Next: ${gate.step}.`, {
-      next: "Importing media, the board op, library, look, notes and inspect work now.",
-    }), { nextCall: gate.call });
+  // The order gate (the first build) and the board gate (the first cut), on the edit as built. Every
+  // edit asks them once it is worked out; a compose {footage} or a format variant asks them also
+  // before its finishing check, so a refused one does not render the edit first. The decision reads
+  // the built edit (its scene length, the waivers it adds), never a guess before it.
+  async function refuseUnbuilt(projectId, before, after) {
+    if (buildsSomething(before, after) === "first") await refuseOutOfOrder(projectId, after);
+    await refuseBeforeBoard(projectId, before, after);
   }
   // Building before the order step is done (brief.mjs orderStep) is refused with its call.
   // Calls the person made or allowed in the app go ahead, as at the other gates.

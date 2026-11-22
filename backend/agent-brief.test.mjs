@@ -1284,10 +1284,6 @@ test("idea first: a briefed video builds only after 2 references (each studied),
   await refused("find 2 references", { tool: "library", input: { topic: "inspire", search: "my skate crew edit" } });
   // The first refusal names every gate still open, not only the next.
   assert.match((await agent("edit", compose)).data.reason, /Then: study a reference \(look\); write 5 treatments\.$/);
-  // A compose is refused before it reads its footage (measuring it, ranking hero moments, reading the
-  // song took 10 to 99 s): a file it would not even find gets the same refusal.
-  const footage = await agent("edit", { project: id, ops: [{ op: "compose", footage: ["not-imported.mp4"], duration: 12 }] });
-  assert.equal(footage.data.error, "order_needed", footage.text);
   // One picture layer is building too.
   const picture = await agent("edit", { project: id, ops: [{ op: "add_layer", layerType: "rectangle", name: "card" }] });
   assert.equal(picture.data.error, "order_needed", picture.text);
