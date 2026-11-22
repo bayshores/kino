@@ -498,13 +498,14 @@ export function createExportBatches({ mediaRoot, lifetime = 60 * 60 * 1000, maxB
         const render = typeof renderSettings === "function" ? renderSettings() ?? {} : {};
         const cacheable = Boolean(cache && !isFolderSequence(job.options));
         const cacheWarnings = [];
+        const scope = JSON.stringify([batch.document.id, batch.grantId]);
         let key = null;
         if (cacheable) {
           try {
             key = await cache.key(job.scene, job.options, {
               fonts: batch.fonts,
               mediaRoot,
-              scope: JSON.stringify([batch.document.id, batch.grantId]),
+              scope,
               graphics: graphicsCacheInput(render.graphics),
             });
           } catch (error) {
@@ -540,6 +541,9 @@ export function createExportBatches({ mediaRoot, lifetime = 60 * 60 * 1000, maxB
           output = await exportScene(job.scene, job.options, {
             mediaRoot, fonts: batch.fonts, signal: controller.signal, render,
             outputPath,
+            // An MP4 is drawn in segments kept in the same cache: after a small edit only the
+            // segments it changed are drawn again (export-segments.mjs).
+            ...(cacheable ? { segmentCache: cache, cacheScope: scope } : {}),
             ...(frames ? { sequenceDirectory: frames } : {}),
             onProgress(event) {
               job.stage = event.stage;

@@ -94,7 +94,8 @@ import { collectRasterSequences, DEFAULT_RASTER_SEQUENCE_LIMITS } from "./lottie
 import { claimRasterWorkers, createChromiumRasterizer } from "./chromium-raster.mjs";
 import { stillRasterizer } from "./still-raster.mjs";
 import { chooseRasterWorkers } from "./raster-workers.mjs";
-import { graphicsReport, listGraphics, renderSettings } from "./render-devices.mjs";
+import { graphicsCacheInput, graphicsReport, listGraphics, renderSettings } from "./render-devices.mjs";
+import { addWarnings, concatList, exportSegmentKeys, exportSegmentPlan, keptWarnings, missingRuns, segmentsApply } from "./export-segments.mjs";
 import { inBackground, isBackground, renderStarted } from "./render-activity.mjs";
 import { videoWindows } from "./video-windows.mjs";
 import { sceneNeedsChromium } from "./raster-policy.mjs";
@@ -1394,6 +1395,30 @@ async function prepareMedia(
   const scripts = format === "lottie" ? null : sceneScriptFrames(scene, { dimensions, warnings, final: options.renderQuality === "final",
     readImage: (src, label) => readMediaSource(src, mediaRoot, label) });
   return { images, imageSources, imageFrames, videos, videoPlans, audio, lottieVideoIds, lottieVideoLayerIds, luts, levels, directory, morphs, scripts };
+}
+
+// The sound clips of a movie, as prepareMedia collects them, without its pictures: an export
+// drawn in segments mixes its sound once for the whole file (exportSegmentedNow).
+async function prepareSound(scene, mediaRoot, { directory, soundDuration, signal, warnings }) {
+  const audio = [];
+  const soundClip = soundClipMaker(directory, soundDuration, signal);
+  const renderedIds = visibleLayerIds(scene);
+  for (const layer of scene.layers) {
+    if (layer.visible === false || !renderedIds.has(layer.id) || !layer.src) continue;
+    if (layer.type === "video") {
+      let sourcePath;
+      try {
+        sourcePath = await resolveLocalMediaPath(layer.src, mediaRoot, `Video layer “${layer.name ?? layer.id}”`);
+      } catch (error) {
+        aborted(signal);
+        if (!reportMissingMedia(layer, error, warnings)) throw error;
+        continue;
+      }
+      audio.push(...await videoSoundClips(scene.layers, layer, sourcePath, soundDuration, { signal, soundClip }));
+    }
+    if (layer.type === "audio") audio.push(...await audioLayerSoundClips(layer, mediaRoot, soundDuration, { signal, soundClip }));
+  }
+  return audio;
 }
 
 // Grades that normalize (duotone, tritone, color-look section-grade; engine/effects/relight.js)
@@ -3284,10 +3309,14 @@ function encodeArgs(
   duration = frameCount / fps,
   options = {},
 ) {
-  const input = options.pipeInput ? "pipe:0" : join(directory, "frame-%06d.png");
+  // `concatList` (an MP4 drawn in segments, export-segments.mjs): the encoded pieces are joined as
+  // they are (stream copy) and only the sound is encoded.
+  const joined = format === "mp4" && typeof options.concatList === "string";
+  const input = joined ? options.concatList : options.pipeInput ? "pipe:0" : join(directory, "frame-%06d.png");
   // Piped frames are PNG files, or straight RGBA pixels when rawFrameSize ("1920x1080") is given.
   let inputFormat = [];
-  if (options.pipeInput && options.rawFrameSize) inputFormat = ["-f", "rawvideo", "-pixel_format", "rgba", "-video_size", options.rawFrameSize];
+  if (joined) inputFormat = ["-f", "concat", "-safe", "0"];
+  else if (options.pipeInput && options.rawFrameSize) inputFormat = ["-f", "rawvideo", "-pixel_format", "rgba", "-video_size", options.rawFrameSize];
   else if (options.pipeInput) inputFormat = ["-f", "image2pipe", "-vcodec", "png"];
   const args = [
     "-hide_banner",
@@ -3295,10 +3324,9 @@ function encodeArgs(
     "error",
     "-y",
     // An MP4 hardware encoder may open its device first (QSV, VA-API: mp4-encoders.mjs).
-    ...(format === "mp4" ? mp4InputArgs(options.profile === "mp4.alt" ? "mp4.alt" : options.mp4Encoder, options) : []),
+    ...(format === "mp4" && !joined ? mp4InputArgs(options.profile === "mp4.alt" ? "mp4.alt" : options.mp4Encoder, options) : []),
     ...inputFormat,
-    "-framerate",
-    ffmpegRate(fps),
+    ...(joined ? [] : ["-framerate", ffmpegRate(fps)]),
     "-i",
     input,
   ];
@@ -3320,6 +3348,10 @@ function encodeArgs(
     const graph = `${audioMixGraph(usableAudio, duration, format, 1, audioStart)},${gain}${masterLimiter(options.limiterCeiling)}[audio]`;
     args.push("-filter_complex", graph, "-map", "[audio]");
   } else args.push("-an");
+  if (joined) return [
+    ...args, "-c:v", "copy", ...(usableAudio.length ? mp4AudioArgs(options.mp4Encoder, options.mp4AacCodec) : []),
+    "-movflags", "+faststart", "-f", "mp4", output,
+  ];
   if (format === "mp4")
     return [
       ...args,
@@ -3573,6 +3605,129 @@ async function jpegFromPng(png, background, quality) {
   return Buffer.from(await canvas.encode("jpeg", quality));
 }
 
+// The master limiter and loudness gain of a movie's sound (planMasterLimiter): { limiterCeiling,
+// loudnessFilter, loudness (the result's fact) }, its warning added to `warnings`.
+async function fitSound(audio, duration, format, options, directory, signal, warnings) {
+  try {
+    const limiter = await planMasterLimiter(audio, duration, format, options, directory, signal);
+    let loudness, loudnessFilter;
+    if (limiter.loudness) {
+      loudnessFilter = limiter.loudness.filter;
+      const { target, targetLufs, gainDb, held, loudestAt, why } = limiter.loudness;
+      loudness = { target, targetLufs, gainDb, held, loudestAt, ...(why ? { why } : {}) };
+    }
+    if (limiter.warning) warnings.push(limiter.warning);
+    return { limiterCeiling: limiter.ceiling, loudnessFilter, loudness };
+  } catch (error) {
+    aborted(signal);
+    warnings.push({ code: "audio-level-unmeasured", message: `The sound mix could not be measured, so the master limiter kept its first ceiling: ${error.message.slice(0, 200)}` });
+    return {};
+  }
+}
+
+// The scene's cuts and transitions: the receipt lists only brightness jumps off them, and the
+// cut facts (engine/cutFacts.js) read the picture at each cut. They are scene times; the file
+// plays frameTimes (a frame range starts later, a reversed APNG runs backward), so each one
+// becomes the file time of the frame that crosses it: { planned, cutTimes }.
+function fileCuts(scene, frameTimes, fps, fonts) {
+  try {
+    const model = kinoTimeline({ scenes: [scene] }, scene.id, { fonts });
+    // Within 1 ms: frame times step by a rounded 1/fps (exportFrameStep), so 0.7 s at 30 fps is
+    // frame 21 at 0.6999993 s, and an exact test put such a cut on frame 22, one frame late.
+    const crosses = (time, index) => index > 0 && Math.min(frameTimes[index - 1], frameTimes[index]) < time - 1e-3 && time <= Math.max(frameTimes[index - 1], frameTimes[index]) + 1e-3;
+    const fileTimes = (times) => times.flatMap((time) => frameTimes.flatMap((_, index) => (crosses(time, index) ? [exportFrameTime(index, fps)] : [])));
+    return { planned: fileTimes(plannedTimes(model)), cutTimes: fileTimes(modelCuts(model)) };
+  } catch { return { planned: null, cutTimes: [] }; }
+}
+
+// An MP4 drawn in segments (export-segments.mjs): each 2 s piece of the frame grid is looked up in
+// `cache` by its key; the missing ones are drawn (one pass for each run of them, an encoder for
+// each piece) and kept as soon as each is encoded; then the pieces are joined as they are and the
+// sound, mixed once for the whole file, is added. `requested` are the options exportScene was
+// given (a run of pieces is an export of its own); `options` and `encoder` as exportSceneNow
+// normalized and chose them. The result is exportSceneNow's, with `renderedFrames` the frames
+// drawn now and `segments` {reused, total}.
+async function exportSegmentedNow(scene, requested, options, encoder, setup) {
+  const { fps, duration, frameTimes, dimensions, fonts, mediaRoot, machine, signal, report, warnings, warningDetails, info,
+    outputPath, cache, scope, drawContext } = setup;
+  const frameCount = frameTimes.length;
+  const directory = await makeTempFolder("kino-export-");
+  try {
+    const plan = exportSegmentPlan(frameCount, fps);
+    const samplesAt = options.motionBlur ? (time) => motionSampleTimes(time, duration, fps, options.motionBlur,
+      frameMotionSamples(scene, time, { ...options, fps, duration }, dimensions, fonts)) : null;
+    const keys = await exportSegmentKeys(scene, plan, { fps, frameTimes, samplesAt, options, fonts, mediaRoot,
+      graphics: graphicsCacheInput(machine.graphics), scope });
+    const pieces = plan.map((piece, index) => ({ ...piece, ...keys[index], reused: false,
+      path: join(directory, `segment-${String(index).padStart(5, "0")}.mp4`) }));
+    let graphics = null;
+    let cacheTrouble = null;
+    for (const piece of pieces) {
+      let found = null;
+      try { found = await cache.restore(piece.key, piece.path, { signal }); }
+      catch (error) { aborted(signal); cacheTrouble ??= error; }
+      if (!found) continue;
+      piece.reused = true;
+      graphics ??= found.graphics ?? null;
+      addWarnings(warnings, found.warnings);
+    }
+    const runs = missingRuns(pieces);
+    const total = runs.flat().reduce((sum, piece) => sum + piece.count, 0);
+    let drawn = 0;
+    report({ stage: "render", completed: 0, total });
+    for (const run of runs) {
+      const count = run.reduce((sum, piece) => sum + piece.count, 0);
+      const result = await exportSceneNow(scene, requested, {
+        ...drawContext, signal, encoder, silent: true, frameRange: { first: run[0].first, count }, segmentOutputs: run,
+        onProgress(event) {
+          if (event.stage === "render" && Number.isInteger(event.completed)) report({ stage: "render", completed: drawn + event.completed, total });
+        },
+        async onSegment(piece, drawnFacts) {
+          try {
+            await cache.store(piece.key, piece.path, { first: piece.first, count: piece.count,
+              ...(drawnFacts.graphics ? { graphics: drawnFacts.graphics } : {}), warnings: keptWarnings(drawnFacts.warnings, piece.layerIds) }, { signal });
+          } catch (error) { aborted(signal); cacheTrouble ??= error; }
+        },
+      });
+      drawn += count;
+      graphics = result.graphics ?? graphics;
+      addWarnings(warnings, result.warnings);
+    }
+    if (cacheTrouble) warnings.push({ code: "render-cache-unavailable",
+      message: `Render cache unavailable (${String(cacheTrouble.code ?? cacheTrouble.name ?? "cache-error").slice(0, 40)}); the segments it could not keep or read were drawn.` });
+    const sound = await prepareSound(scene, mediaRoot, { directory, soundDuration: frameCount / fps, signal, warnings });
+    const audio = audibleClips(sound, frameCount / fps, 0);
+    const facts = { renderedFrames: total, segments: { reused: pieces.length - runs.flat().length, total: pieces.length },
+      hasAudio: audio.length > 0, ...(graphics ? { graphics } : {}) };
+    let limiterCeiling, loudnessFilter;
+    if (facts.hasAudio) {
+      const fitted = await fitSound(audio, frameCount / fps, "mp4", { ...options, audioStart: 0 }, directory, signal, warnings);
+      ({ limiterCeiling, loudnessFilter } = fitted);
+      if (fitted.loudness) facts.loudness = fitted.loudness;
+    }
+    report({ stage: "encode", completed: 0, total: 1 });
+    const list = join(directory, "segments.txt");
+    await writeFile(list, concatList(pieces.map((piece) => piece.path)), { signal });
+    const output = join(directory, `result.${info.extension}`);
+    const ffmpeg = process.env.KINO_FFMPEG ?? process.env.OPEN_MOTION_FFMPEG ?? "ffmpeg";
+    await runProcess(ffmpeg, encodeArgs("mp4", fps, frameCount, directory, output, audio, frameCount / fps,
+      { ...options, concatList: list, limiterCeiling, loudnessFilter }), signal, directory);
+    report({ stage: "encode", completed: 1, total: 1 });
+    if (options.renderQuality === "draft") {
+      const { planned, cutTimes } = fileCuts(scene, frameTimes, fps, fonts);
+      const motion = await inspectMotion(output, { format: "mp4", fps, frameCount, planned, signal }).catch(() => { aborted(signal); return null; });
+      if (motion) facts.motion = { ...motion, cuts: cutTimes };
+    }
+    const encoderFacts = { mp4Encoder: options.mp4Encoder, videoEncoder: mp4VideoEncoderFacts(options) };
+    if (outputPath) {
+      await copyFile(output, outputPath);
+      aborted(signal);
+      return { path: outputPath, mime: info.mime, extension: info.extension, ...encoderFacts, ...warningDetails(), ...facts };
+    }
+    return { buffer: await readFile(output), mime: info.mime, extension: info.extension, ...encoderFacts, ...warningDetails(), ...facts };
+  } finally { await removeTempFolder(directory); }
+}
+
 export async function exportScene(scene, options = {}, context = {}) {
   // Counted as a running render (render-activity.mjs), unless background work asked for it.
   const ended = isBackground() ? null : renderStarted();
@@ -3582,8 +3737,15 @@ export async function exportScene(scene, options = {}, context = {}) {
 async function exportSceneNow(
   scene,
   options = {},
-  { onProgress, signal, mediaRoot, fonts: providedFonts, outputPath, sequenceDirectory, gifSlots, videoLimits, flowCacheDir, rasterWorkers, render, frameRange, silent = false, previewBlur = false, checkCache } = {},
+  { onProgress, signal, mediaRoot, fonts: providedFonts, outputPath, sequenceDirectory, gifSlots, videoLimits, flowCacheDir, rasterWorkers, render, frameRange, silent = false, previewBlur = false, checkCache,
+    segmentCache, cacheScope, encoder: chosenEncoder, segmentOutputs, onSegment } = {},
 ) {
+  // `segmentCache` (a render-segment-cache.mjs cache) and `cacheScope` (its key scope): an MP4 is
+  // drawn in segments kept there, and a render after a small edit draws only the ones it changed
+  // (exportSegmentedNow). Internal, for a run of those segments: `encoder` (the MP4 encoder the
+  // export chose), `segmentOutputs` [{path, count}] (one file per piece, in order, instead of one
+  // file) and `onSegment(piece, {graphics, warnings})`, called as each piece's file is written.
+  const requested = options;
   checkScene(scene);
   // The machine settings from the dashboard ({ graphics, framesAtOnce, keepFreePercent }): which
   // card draws, how many frames at once and how much memory to leave free. They are not export
@@ -3721,14 +3883,15 @@ async function exportSceneNow(
   const fps = readFps(options.fps ?? (format === "lottie" ? 60 : 30), (message) => new Error(`Export frame rate: ${message}`));
   if (options.fps != null) options = { ...options, fps };
   if (format === "mp4") {
-    const encoder = options.profile === "mp4.alt"
+    const encoder = chosenEncoder ?? (options.profile === "mp4.alt"
       ? await resolveMp4Fallback({ ...dimensions, fps }, { signal })
-      : await resolveMp4Encoder(options.mp4Encoder, { ...dimensions, fps }, { signal, videoEncoder: options.videoEncoder ?? "auto" });
+      : await resolveMp4Encoder(options.mp4Encoder, { ...dimensions, fps }, { signal, videoEncoder: options.videoEncoder ?? "auto" }));
     // mp4Family is the encoder family "Hw" means here, or "software"; mp4Device is the render node
     // QSV or VA-API opens; mp4SoftwareReason says why hardware could not encode this file (mp4-encoders.mjs).
     options = { ...options, ...dimensions, mp4Encoder: encoder.id, mp4AacCodec: encoder.aacCodec, mp4Family: encoder.family,
       ...(encoder.device ? { mp4Device: encoder.device } : {}), ...(encoder.reason ? { mp4SoftwareReason: encoder.reason } : {}),
       ...(encoder.id === "mp4.alt" ? { profile: "mp4.alt" } : {}) };
+    chosenEncoder = encoder;
     aborted(signal);
   }
   const report = typeof onProgress === "function" ? onProgress : () => {};
@@ -3756,6 +3919,10 @@ async function exportSceneNow(
   const frameCount = frameTimes.length;
   const audioStart = frameRange === undefined ? 0 : frameRange.first / fps;
   const soundDuration = audioStart + frameCount / fps;
+  if (segmentCache && !segmentOutputs && segmentsApply(format, options, { frameRange, still }) && exportSegmentPlan(frameCount, fps).length > 1)
+    return await exportSegmentedNow(scene, requested, options, chosenEncoder, { fps, duration, frameTimes, dimensions, fonts, mediaRoot,
+      machine, signal, report, warnings, warningDetails, info, outputPath, cache: segmentCache, scope: cacheScope ?? "kino-export",
+      drawContext: { mediaRoot, fonts, render, gifSlots, videoLimits, flowCacheDir, rasterWorkers } });
   // A PNG sequence ZIP (png-sequence.mjs, zip.mjs) holds at most 65,535 frames: refused here,
   // before any frame is drawn, rather than after a long scene is rendered.
   if (format === "png-sequence" && !sequenceDirectory && frameCount > PNG_ZIP_MAX_FRAMES)
@@ -3936,19 +4103,9 @@ async function exportSceneNow(
     const audio = audibleClips(media.audio, frameCount / fps, audioStart);
     let limiterCeiling, loudnessFilter;
     if (exportFacts.hasAudio) {
-      try {
-        const limiter = await planMasterLimiter(audio, frameCount / fps, format, { ...options, audioStart }, directory, signal);
-        limiterCeiling = limiter.ceiling;
-        if (limiter.loudness) {
-          loudnessFilter = limiter.loudness.filter;
-          const { target, targetLufs, gainDb, held, loudestAt, why } = limiter.loudness;
-          exportFacts.loudness = { target, targetLufs, gainDb, held, loudestAt, ...(why ? { why } : {}) };
-        }
-        if (limiter.warning) warnings.push(limiter.warning);
-      } catch (error) {
-        aborted(signal);
-        warnings.push({ code: "audio-level-unmeasured", message: `The sound mix could not be measured, so the master limiter kept its first ceiling: ${error.message.slice(0, 200)}` });
-      }
+      const fitted = await fitSound(audio, frameCount / fps, format, { ...options, audioStart }, directory, signal, warnings);
+      ({ limiterCeiling, loudnessFilter } = fitted);
+      if (fitted.loudness) exportFacts.loudness = fitted.loudness;
     }
     report({ stage: "encode", completed: 0, total: 1 });
     const ffmpeg = process.env.KINO_FFMPEG ?? process.env.OPEN_MOTION_FFMPEG ?? "ffmpeg";
@@ -3967,6 +4124,57 @@ async function exportSceneNow(
         if (error.code === "ENOENT") throw new Error("GIF export requires gifski. Install gifski or configure KINO_GIFSKI.");
         throw error;
       }
+    } else if (segmentOutputs) {
+      // A run of an export's segments (exportSegmentedNow): one pass over the frames and an encoder
+      // for each piece, so each piece is a file of its own that starts on a key frame. The next
+      // piece's encoder starts while this one is fed, and takes the frames as soon as this one has
+      // its last (it finishes meanwhile), so the drawing never waits for an encoder to start or
+      // stop. At most two encoders are open at once. Each piece is kept in order once encoded.
+      const produced = frames(signal);
+      const kept = [];
+      let fed = Promise.resolve();
+      try {
+        for (const piece of segmentOutputs) {
+          const turn = fed;
+          let release;
+          fed = new Promise((resolve) => { release = resolve; });
+          const encoding = runExportStream(ffmpeg, encodeArgs(format, fps, piece.count, directory, piece.path, [], piece.count / fps, { ...options, pipeInput: true,
+            rawFrameSize: rawFrames ? `${dimensions.width}x${dimensions.height}` : null, opaqueFrames: backgroundIsOpaque(scene) }), {
+            signal: exportSignal,
+            input: async function* (encoderSignal) {
+              const cancel = () => renderController.abort();
+              encoderSignal.addEventListener("abort", cancel, { once: true });
+              try {
+                await turn;
+                for (let written = 0; written < piece.count; written += 1) {
+                  const { value: result, done } = await produced.next();
+                  if (done) throw new Error("The export ran out of frames before its last segment.");
+                  if (result.width !== dimensions.width || result.height !== dimensions.height)
+                    throw new Error("Renderer produced a frame with unexpected dimensions.");
+                  report({ stage: "render", completed: result.index + 1, total: frameCount });
+                  yield result.pixels ? new Uint8Array(result.pixels.buffer, result.pixels.byteOffset, result.pixels.byteLength) : result.buffer;
+                }
+              } finally { encoderSignal.removeEventListener("abort", cancel); release(); }
+            },
+          });
+          const keep = Promise.all([encoding, kept.at(-1)]).then(async () => {
+            aborted(signal);
+            await noteGraphics();
+            await onSegment?.(piece, { graphics: exportFacts.graphics ?? null, warnings: [...warnings] });
+          });
+          keep.catch(() => {});
+          kept.push(keep);
+          if (kept.length > 1) await kept.at(-2);
+        }
+        await Promise.all(kept);
+      } catch (error) {
+        renderController.abort();
+        throw error;
+      } finally {
+        await Promise.allSettled(kept);
+        await produced.return();
+      }
+      return { renderedFrames: frameCount, ...(exportFacts.graphics ? { graphics: exportFacts.graphics } : {}), ...warningDetails() };
     } else await runExportStream(ffmpeg,
       encodeArgs(format, fps, frameCount, directory, output, audio, frameCount / fps, { ...options, audioStart, pipeInput: true,
         rawFrameSize: rawFrames ? `${dimensions.width}x${dimensions.height}` : null, opaqueFrames: backgroundIsOpaque(scene), limiterCeiling, loudnessFilter }), {
@@ -3989,22 +4197,9 @@ async function exportSceneNow(
       });
     aborted(signal);
     report({ stage: "encode", completed: 1, total: 1 });
-    // The scene's cuts and transitions: the receipt lists only brightness jumps off them, and the
-    // cut facts (engine/cutFacts.js) read the picture at each cut. They are scene times; the file
-    // plays frameTimes (a frame range starts later, a reversed APNG runs backward), so each one
-    // becomes the file time of the frame that crosses it.
+    // The scene's cuts and transitions, as file times (fileCuts).
     let planned = null, cutTimes = [];
-    if (auditFrames || (draft && ["mp4", "webm", "mov"].includes(format))) {
-      try {
-        const model = kinoTimeline({ scenes: [scene] }, scene.id, { fonts });
-        // Within 1 ms: frame times step by a rounded 1/fps (exportFrameStep), so 0.7 s at 30 fps is
-        // frame 21 at 0.6999993 s, and an exact test put such a cut on frame 22, one frame late.
-        const crosses = (time, index) => index > 0 && Math.min(frameTimes[index - 1], frameTimes[index]) < time - 1e-3 && time <= Math.max(frameTimes[index - 1], frameTimes[index]) + 1e-3;
-        const fileTimes = (times) => times.flatMap((time) => frameTimes.flatMap((_, index) => (crosses(time, index) ? [exportFrameTime(index, fps)] : [])));
-        planned = fileTimes(plannedTimes(model));
-        cutTimes = fileTimes(modelCuts(model));
-      } catch { planned = null; cutTimes = []; }
-    }
+    if (auditFrames || (draft && ["mp4", "webm", "mov"].includes(format))) ({ planned, cutTimes } = fileCuts(scene, frameTimes, fps, fonts));
     if (!auditFrames && draft && ["mp4", "webm", "mov"].includes(format)) {
       // A draft has no frame references and no verdict: only the brightness and hue of its frames,
       // from the same 32x18 decode, for the cut facts in the render answer.

@@ -57,8 +57,8 @@ export function previewSegments(scene, { fps = PREVIEW_FPS } = {}) {
 
 // Whether the layer draws nothing at each of `times` by its own state: Hide/Show operations,
 // media outside its Play range, or no opacity. Opacity is trusted only when every text unit
-// fades at the same moment (no stagger).
-function hiddenThroughout(layer, times) {
+// fades at the same moment (no stagger). Export segments use it too (export-segments.mjs).
+export function hiddenThroughout(layer, times) {
   const animations = Array.isArray(layer.animations) ? layer.animations : [];
   const perUnit = animations.some((animation) => Number(animation?.stagger) > 0 ||
     animation?.textAnchor != null || animation?.textClip != null || animation?.preset?.text);
