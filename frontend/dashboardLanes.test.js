@@ -2,7 +2,7 @@
 // waveforms, agent marks and the range a "needs you" row outlines.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { agentLanes, audioLanes, captionBlocks, knownAgents, mediaId, mixBars, MOST_TILES, needRange, rulerCues, rulerTicks, shotTiles, soundKind, soundRows, spaced, waveBars } from "./dashboard/lanes.js";
+import { agentLanes, audioLanes, beatLines, captionBlocks, knownAgents, mediaId, mixBars, MOST_TILES, needRange, rulerCues, rulerTicks, shotTiles, soundKind, soundRows, spaced, waveBars } from "./dashboard/lanes.js";
 import { createThumbnailQueue, MOST_LOADING } from "./dashboard/thumbnails.js";
 
 test("each shot is cut into tiles about a frame wide, each showing its middle frame", () => {
@@ -179,6 +179,13 @@ test("the ruler and the shots lane never draw marks closer than a few px: a thou
   assert.ok(zoomed.some((cue) => cue.kind === "beat") && !zoomed.some((cue) => cue.kind === "onset"));
   // Cues with room (every fourth beat: 18 px apart) all show.
   assert.equal(rulerCues(beats.filter((_, index) => index % 4 === 0), { duration: 170, width: 1780 }).length, 97);
+  // The song lane's lines: every beat while they have room, the bar lines marked; else the bar lines only.
+  const song = beats.map((cue, index) => ({ ...cue, ...(index % 4 === 0 ? { downbeat: true } : {}) }));
+  const roomy = beatLines(song, { duration: 170, width: 1780 * 2 });
+  assert.equal(roomy.length, 385);
+  assert.deepEqual(roomy.slice(0, 5).map((line) => line.bar), [true, false, false, false, true]);
+  const tight = beatLines([...song, ...onsets], { duration: 170, width: 1780 });
+  assert.ok(tight.length === 97 && tight.every((line) => line.bar), "4.6 px apart: only the bar lines");
 });
 
 test("rulerTicks leaves out a time that would touch the edge-aligned first or last time", () => {

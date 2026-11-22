@@ -97,6 +97,9 @@ test("a run of the same call is one row with its count and time span; the label 
   assert.deepEqual([one.at, one.text, one.count, one.details], ["22:27", "wait for Q16", 1, []]);
   // Two calls of the same verb with other words stay two rows; the row cap counts rows, not calls.
   assert.equal(agentLog(data({ calls: [...waits, ...waits.map((call) => ({ ...call, label: "wait for Q17", approval: "Q17" }))] }), nova).length, 2);
+  // Same call, different words from the agent (three song moves): three rows, each with its own words.
+  const moves = ["A gap of silence before the drop", "A stutter on the chorus", "A reverse into the hook"].map((why) => ({ verb: "edit", label: "edit song", why, at: local(22, 40), ...by(nova) }));
+  assert.deepEqual(agentLog(data({ calls: moves }), nova).map((row) => [row.said, row.count]), moves.map((call) => [call.why, 1]));
   assert.equal(agentLog(data({ calls: Array.from({ length: 60 }, (_, index) => ({ verb: "look", label: `at ${index} s`, at: local(22, 0), ...by(nova) })) }), nova, 40).length, 40);
 });
 

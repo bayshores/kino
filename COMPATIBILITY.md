@@ -2402,10 +2402,25 @@ edit by hand. Dark and light, no purple. Main tests: `backend/dashboard.test.mjs
   Mac app, the file in a browser), never its folder; the top line's "R3 queued" goes. Evidence:
   `frontend/dashboardAgentView.test.js`, `backend/posters.test.mjs`. Gap: a reused render ends in about 2 s, so it
   shows 0% then done.
-- **Project card posters**: Test-verified and seen in the desktop app. Each card on the projects screen shows its
-  newest finished render's frame, else the newest single look frame, made once a revision as a 320 px JPEG
-  (cache/posters, 16 MB, used longest ago deleted first), loaded only for cards on screen; a project with neither
-  stays a plain tile. Evidence: `backend/posters.test.mjs`.
+- **Project card posters**: Test-verified and seen in the desktop app. Each card on the projects screen shows a
+  frame of its finished render of the highest revision (a saved job, or a render its call log names), else the
+  newest single look frame (not a strip of moments), made once a revision as a 320 px JPEG (cache/posters, 16 MB,
+  used longest ago deleted first), loaded only for cards on screen; a project with neither stays a plain tile. A
+  video's frame is one of 5 across its middle third, nearest the median brightness and color, never a near-black
+  or near-white one, so a fade or a flash is not the poster. Evidence: `backend/posters.test.mjs`.
+- **Log rows merge only when they say the same**: Test-verified. Calls in a row merge into one counted row only
+  when their verb, words, why and result match; three song moves of one edit verb stay three rows. Evidence:
+  `frontend/dashboardAgentView.test.js`.
+- **New layers scroll into view**: Test-verified and seen in the desktop app. With Follow agent on, the timeline's
+  layer list scrolls so the rows an edit added show under the pinned ruler (3 added layers: scrollTop 0 to 324, all
+  in view). Evidence: `frontend/dashboardTimeline.test.js`.
+- **Beat lines on the song lane**: Test-verified and seen in the desktop app. The music lane draws a thin line per
+  beat cue over its waveform and a stronger one per bar line (downbeat); when beats would sit under 5 px apart, only
+  the bar lines. Evidence: `frontend/dashboardLanes.test.js`. Gap: a song with no beat cues (only markers) shows none.
+- **The stage keeps its picture through an edit**: Seen in a hidden window. A paused frame swaps only once the new one
+  is decoded; while playing, the picture of the document before an edit stays on top until the new one's videos have
+  a picture (1.5 s at most), measured 96 ms on the Espresso project. Gap: the reported pale stage after an agent's
+  edit was not reproduced with edits made from the app.
 - **Icon**: a chrome film strip in a Mobius loop on the dark macOS icon shape. `scripts/icon-art.py`
   (hand-run in Blender) renders `assets/kino-icon-art.png`; `node scripts/generate-icon.mjs`
   rebuilds `assets/kino-icon.png` and `.icns` from it.

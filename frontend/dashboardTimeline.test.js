@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  agoWords, hoverLines, lastChanges, newLayerIds, newMarks, onScreenRanges, partAt, readSeenRev, reviewLayerIds,
-  saveSeenRev, spanText, storyParts, turnAuthor, turnsToReview,
+  addedLayers, agoWords, hoverLines, lastChanges, newLayerIds, newMarks, onScreenRanges, partAt, readSeenRev, reviewLayerIds,
+  saveSeenRev, scrollToShow, spanText, storyParts, turnAuthor, turnsToReview,
 } from "./dashboard/timeline.js";
 
 const NOW = Date.parse("2026-10-26T06:00:00.000Z");
@@ -94,6 +94,17 @@ test("who made a turn's edits, who changed each layer last, and what is new sinc
 test("▾ marks closer than the gap become one, at the first", () => {
   assert.deepEqual(newMarks([12, 2, 2.3, null, 2.1, 30], 0.5), [{ at: 2, count: 3 }, { at: 12, count: 1 }, { at: 30, count: 1 }]);
   assert.deepEqual(newMarks([], 1), []);
+});
+
+test("following the agent, the layer list scrolls to the rows an edit added, under the pinned head", () => {
+  assert.deepEqual(addedLayers(new Set(["a", "b"]), ["a", "c", "b", "d"]), ["c", "d"]);
+  assert.deepEqual(addedLayers(null, ["a", "b"]), [], "a scene seen for the first time gained nothing");
+  // A 200 px box, a 94 px head: rows 94 to 200 show at scrollTop 0.
+  const box = { scrollTop: 0, height: 200, head: 94 };
+  assert.equal(scrollToShow({ ...box, top: 112, bottom: 130 }), null, "in view: no scroll");
+  assert.equal(scrollToShow({ ...box, top: 400, bottom: 436 }), 236, "below: the last added row at the bottom");
+  assert.equal(scrollToShow({ ...box, top: 400, bottom: 700 }), 306, "more than fit: the first at the top");
+  assert.equal(scrollToShow({ ...box, scrollTop: 300, top: 130, bottom: 148 }), 36, "above: the first under the head");
 });
 
 test("the hover card says the name, when it is on screen, who changed it and whether it is new, in 3 lines at most", () => {

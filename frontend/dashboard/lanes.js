@@ -166,6 +166,21 @@ export function rulerCues(cues, { duration, width, gap = 6 }) {
   return shown.filter((cue) => keep.delete(cue.time));
 }
 
+/**
+ * The song lane's beat lines, [{time, bar}] in time order: every beat cue, a bar line (a
+ * downbeat) marked so. When the beats would sit closer than `gap` px, only the bar lines (or, for
+ * beats without bar lines, the beats that keep `gap` px); never two closer than `gap` px.
+ */
+export function beatLines(cues, { duration, width, gap = 5 }) {
+  const beats = (cues ?? []).filter((cue) => cue?.kind === "beat" && Number.isFinite(cue.time) && cue.time >= 0 && cue.time <= duration)
+    .sort((a, b) => a.time - b.time).map((cue) => ({ time: cue.time, bar: Boolean(cue.downbeat) }));
+  const keep = (list) => { const kept = new Set(spaced(list.map((line) => line.time), { duration, width, gap })); return list.filter((line) => kept.delete(line.time)); };
+  const all = keep(beats);
+  if (all.length === beats.length) return all;
+  const bars = beats.filter((line) => line.bar);
+  return bars.length ? keep(bars) : all;
+}
+
 /** The media file id of a layer's src ("/api/media/<id>"), or null. */
 export function mediaId(src) {
   const match = /^\/api\/media\/([^/?#]+)$/.exec(String(src ?? ""));

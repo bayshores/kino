@@ -153,6 +153,25 @@ export function newMarks(times, gap) {
   return marks;
 }
 
+/**
+ * The layer ids in `ids` that are not in `before` (the scene's ids the timeline showed last), in
+ * `ids` order. None when `before` is null: a scene seen for the first time gained nothing.
+ */
+export function addedLayers(before, ids) {
+  return before ? ids.filter((id) => !before.has(id)) : [];
+}
+
+/**
+ * The layer list's scrollTop that shows the rows from `top` to `bottom` (px in the list) under the
+ * pinned head (`head` px) of a box `height` tall scrolled to `scrollTop`, or null when they show
+ * already. Rows taller than the room left show from their first.
+ */
+export function scrollToShow({ top, bottom, scrollTop, height, head }) {
+  if (top >= scrollTop + head && bottom <= scrollTop + height) return null;
+  if (top < scrollTop + head || bottom - top > height - head) return Math.max(0, top - head);
+  return Math.max(0, bottom - height);
+}
+
 /** "just now", "4 min ago", "2 h ago", "3 days ago". */
 export function agoWords(iso, now) {
   const seconds = (now - Date.parse(iso)) / 1000;
