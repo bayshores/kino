@@ -6,7 +6,9 @@
 // else the newest single frame an agent looked at (look mode "frame", agent/out/<project>/
 // frame-*.png). A video's frame is picked from SAMPLES moments across its middle third: the one
 // nearest the median brightness and color, leaving out near-black and near-white frames, so a
-// fade, a black gap or a flash is not the poster. Each is made once, a 320 px JPEG kept by its key
+// fade, a black gap or a flash is not the poster, nor is a flat frame (one color, a gray card or
+// a plain gradient: pixels under FLAT apart, or no edge stronger than EDGE). A look frame is the
+// newest one of the last LOOKS_TRIED that is not flat, and none when all are. Each is made once, a 320 px JPEG kept by its key
 // (the render id, or the project and its revision) in <data>/cache/posters, one at a time, FFmpeg
 // at low priority, under POSTER_CACHE_BYTES, the ones used longest ago deleted first. A card off
 // screen asks for none (the page loads them lazily).
@@ -27,6 +29,13 @@ export const SAMPLES = 5;
 // Average luma (0 to 255) at or under DARK, or at or over LIGHT, is a blank frame.
 const DARK = 28;
 const LIGHT = 228;
+// A frame whose darkest and brightest pixels (0 to 255) are less than this apart is flat.
+const FLAT = 24;
+// A frame whose strongest edge (a Sobel filter of a 96 px copy, 0 to 255) is under this has no detail:
+// a gradient reaches about 40, a photo or a line of text 255.
+const EDGE = 80;
+// How many of a project's newest look frames are measured to find one that is not flat.
+const LOOKS_TRIED = 6;
 // "R4 final done rev 20 1920×1080 30fps 15s · rendered <scene>: /…/x-r20-final-R4.mp4 (45…": a
 // render call's summary in the project's call log.
 const LOGGED_RENDER = /^(R\d{1,9}) \w+ done rev (\d{1,9})\b[^:]*: (\/.+?\.(mp4|webm|mov|gif)) \(/;
@@ -41,15 +50,20 @@ export function middleTimes(duration, samples = SAMPLES) {
   return Array.from({ length: samples }, (_, index) => Math.round((length / 3 + step * (index + 0.5)) * 1000) / 1000);
 }
 
+/** Whether a measured frame ({luma, range}) is blank: near-black, near-white or flat. Unmeasured is not. */
+export function isBlank(entry) {
+  return entry.luma <= DARK || entry.luma >= LIGHT || entry.range < FLAT || entry.edge < EDGE;
+}
+
 /**
- * The candidate ({luma, color}) to keep: near-black and near-white ones are left out (unless all
+ * The candidate ({luma, color, range}) to keep: near-black, near-white and flat ones are left out (unless all
  * are), then the one nearest the median luma and color of the rest; a flash or a color card is far
  * from it. The earlier one wins a tie. Null for none.
  */
 export function pickRepresentative(candidates) {
   const measured = candidates.filter((entry) => Number.isFinite(entry.luma));
   if (!measured.length) return candidates[Math.floor((candidates.length - 1) / 2)] ?? null;
-  const plain = measured.filter((entry) => entry.luma > DARK && entry.luma < LIGHT);
+  const plain = measured.filter((entry) => !isBlank(entry));
   const pool = plain.length ? plain : measured;
   const median = (values) => [...values].sort((a, b) => a - b)[Math.floor((values.length - 1) / 2)];
   const luma = median(pool.map((entry) => entry.luma));
@@ -58,10 +72,10 @@ export function pickRepresentative(candidates) {
   return pool.reduce((best, entry) => (away(entry) < away(best) ? entry : best));
 }
 
-// The first frame's average luma and saturation in FFmpeg's signalstats print.
+// The first frame's average luma and saturation, and its darkest to brightest spread, in FFmpeg's signalstats print.
 function frameStats(printed) {
   const value = (key) => Number(String(printed ?? "").match(new RegExp(`lavfi\\.signalstats\\.${key}=([0-9.]+)`))?.[1]);
-  return { luma: value("YAVG"), color: value("SATAVG") };
+  return { luma: value("YAVG"), color: value("SATAVG"), range: value("YMAX") - value("YMIN"), maxY: value("YMAX") };
 }
 
 // A PNG's width and height from its header, or null.
@@ -76,22 +90,24 @@ async function pngSize(file) {
 }
 
 /**
- * The newest single look frame in `folder` (agent/out/<project>), or null. A look at several
- * moments side by side (a strip far wider than tall) is not one frame.
+ * The newest single look frames in `folder` (agent/out/<project>), newest first, at most `limit`.
+ * A look at several moments side by side (a strip far wider than tall) is not one frame.
  */
-export async function newestLookFrame(folder) {
+export async function newestLookFrames(folder, limit = LOOKS_TRIED) {
   let names;
-  try { names = (await readdir(folder)).filter((name) => LOOK_FRAME.test(name)); } catch { return null; }
+  try { names = (await readdir(folder)).filter((name) => LOOK_FRAME.test(name)); } catch { return []; }
   const found = [];
   for (const name of names) {
     const info = await stat(path.join(folder, name)).catch(() => null);
     if (info) found.push({ file: path.join(folder, name), time: info.mtimeMs });
   }
+  const singles = [];
   for (const entry of found.sort((a, b) => b.time - a.time)) {
     const size = await pngSize(entry.file);
-    if (!size || (size.width <= size.height * 2.5 && size.height <= size.width * 2.5)) return entry.file;
+    if (!size || (size.width <= size.height * 2.5 && size.height <= size.width * 2.5)) singles.push(entry.file);
+    if (singles.length >= limit) break;
   }
-  return null;
+  return singles;
 }
 
 /**
@@ -165,14 +181,19 @@ export function createPosters({ directory, agentDirectory, renderJobs, run = (co
   }
 
   const fileOf = (key) => path.join(directory, `${key}.jpg`);
+  // The strongest edge of a frame (the Sobel filter's brightest pixel), printed on stdout.
+  const edgeArgs = (at, source) => ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-threads", "1",
+    ...(at != null ? ["-ss", String(Math.max(0, at))] : []), "-i", source, "-frames:v", "1", "-an",
+    "-vf", "scale=96:-2,sobel,signalstats,metadata=mode=print:file=-", "-f", "null", "-"];
   const frameArgs = (at, source, part) => ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-threads", "1",
     ...(at != null ? ["-ss", String(Math.max(0, at))] : []), "-i", source, "-frames:v", "1", "-an",
-    // signalstats prints the frame's brightness and color for the pick (on stdout).
-    "-vf", `scale=${POSTER_WIDTH}:-2${at != null ? ",signalstats,metadata=mode=print:file=-" : ""}`, "-q:v", "5", part];
+    // signalstats prints the frame's brightness, color and spread for the pick (on stdout).
+    "-vf", `scale=${POSTER_WIDTH}:-2,signalstats,metadata=mode=print:file=-`, "-q:v", "5", part];
 
-  // One picture from `source`, 320 px wide, as `key`: a still as it is; a video's frame picked
-  // (pickRepresentative) among the ones at `times` seconds.
-  async function make(key, source, times = null) {
+  // One picture 320 px wide, as `key`: a video's frame picked (pickRepresentative) among the ones
+  // at `times` seconds of `source`; or, with `stills` (look frames, newest first), the first that is
+  // not blank, else the newest.
+  async function make(key, source, times = null, stills = null) {
     const target = fileOf(key);
     const kept = await stat(target).catch(() => null);
     if (kept) {
@@ -181,7 +202,7 @@ export function createPosters({ directory, agentDirectory, renderJobs, run = (co
       await utimes(target, now, now).catch(() => {});
       return target;
     }
-    if (!source) return null;
+    if (!source && !stills) return null;
     if (making.has(key)) return making.get(key);
     // One at a time: a screen of cards asks for several at once.
     const job = chain.then(async () => {
@@ -189,14 +210,25 @@ export function createPosters({ directory, agentDirectory, renderJobs, run = (co
       const candidates = [];
       const parts = [];
       try {
-        for (const [index, at] of (times ?? [null]).entries()) {
+        const choices = stills ? stills.map((file) => ({ file, at: null })) : (times ?? [null]).map((at) => ({ file: source, at }));
+        for (const [index, { file, at }] of choices.entries()) {
           const part = `${target}.${process.pid}.${index}.part.jpg`;
           parts.push(part);
-          const printed = await run(ffmpegCommand(), frameArgs(at, source, part)).catch(() => null);
+          const printed = await run(ffmpegCommand(), frameArgs(at, file, part)).catch(() => null);
           // A moment past the file's end writes no picture.
-          if (printed !== null && await stat(part).catch(() => null)) candidates.push({ part, at, ...frameStats(printed) });
+          if (printed !== null && await stat(part).catch(() => null)) {
+            const entry = { part, at, ...frameStats(printed) };
+            // The detail check is made only on a frame that is not blank already.
+            if (!isBlank(entry)) {
+              const edges = await run(ffmpegCommand(), edgeArgs(at, file)).catch(() => null);
+              if (edges != null) entry.edge = frameStats(edges).maxY;
+            }
+            candidates.push(entry);
+            if (stills && !isBlank(entry)) break;
+          }
         }
-        const chosen = pickRepresentative(candidates);
+        // Look frames: the first with detail, else none (a plain tile is better than a blank picture).
+        const chosen = stills ? candidates.find((entry) => !isBlank(entry)) : pickRepresentative(candidates);
         if (!chosen) return null;
         await rename(chosen.part, target);
       } catch {
@@ -227,7 +259,8 @@ export function createPosters({ directory, agentDirectory, renderJobs, run = (co
 
   /**
    * The poster of `projectId` at `revision`: a frame of its finished render of the highest
-   * revision (a saved job or one its call log names), else its newest look frame, else null.
+   * revision (a saved job or one its call log names), else its newest look frame that is not
+   * flat (else the newest), else null.
    */
   async function project(projectId, revision) {
     const key = `project-${encodeURIComponent(projectId)}-r${Number(revision) || 0}-mid`;
@@ -238,8 +271,8 @@ export function createPosters({ directory, agentDirectory, renderJobs, run = (co
       const source = renderSource(job);
       if (await stat(source.file).catch(() => null)) return make(key, source.file, source.times);
     }
-    const frame = await newestLookFrame(path.join(agentDirectory, "out", encodeURIComponent(projectId)));
-    return frame ? make(key, frame) : null;
+    const frames = await newestLookFrames(path.join(agentDirectory, "out", encodeURIComponent(projectId)));
+    return frames.length ? make(key, null, null, frames) : null;
   }
 
   return { render, project };

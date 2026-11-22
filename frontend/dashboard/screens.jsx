@@ -10,7 +10,7 @@ import { ago, callSummary, clock, cut, tokens } from "./format.js";
 import { KEY_HELP, parseCommand } from "./keys.js";
 import { APPROVAL_WORDS } from "./words.js";
 import { Btn, Icon, Segmented, TitledBox } from "./controls.jsx";
-import { projectGroups } from "./projectRows.js";
+import { POSTER_MOMENTS, isFlat, mainScene, projectGroups } from "./projectRows.js";
 
 /** A screen takes the focus when it opens (see Screen); returns the ref for its section. */
 function useScreenFocus() {
@@ -38,15 +38,33 @@ export function Screen({ title, children, actions, labelId = "screen-title", cla
 
 // ---- projects ----------------------------------------------------------------------------------
 
+// Whether a loaded picture is flat (one color, or nearly black or white), from a 16 by 9 copy of it.
+// False when the browser will not say (a picture from another origin).
+function flatPicture(image) {
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = 16; canvas.height = 9;
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    context.drawImage(image, 0, 0, 16, 9);
+    return isFlat(context.getImageData(0, 0, 16, 9).data);
+  } catch { return false; }
+}
+
 /**
- * A project's poster: the open project's first scene at its middle; another project's newest
- * render or look frame (backend/posters.mjs, made once a revision and only for cards on screen:
- * the picture loads lazily). A project with neither shows a plain tile.
+ * A project's poster: the open project's main scene (its longest) at its middle, or at a later
+ * moment when that frame is flat; another project's newest render or look frame that is not flat
+ * (backend/posters.mjs, made once a revision and only for cards on screen: the picture loads
+ * lazily). A project with neither shows a plain tile.
  */
 function Poster({ data, project }) {
   const [missing, setMissing] = useState(null);
-  const scene = project.id === data.projectId ? data.record?.document?.scenes?.[0] : null;
-  if (scene) return <img className="proj-poster" alt="" loading="lazy" src={frameUrl({ projectId: project.id, sceneId: scene.id, time: Math.round(scene.duration * 50) / 100, width: 192, rev: data.record.revision, low: true })} />;
+  const [moment, setMoment] = useState(0);
+  const scene = project.id === data.projectId ? mainScene(data.record?.document?.scenes) : null;
+  if (scene) {
+    const time = Math.round(scene.duration * POSTER_MOMENTS[moment] * 100) / 100;
+    const next = (event) => { if (moment < POSTER_MOMENTS.length - 1 && flatPicture(event.currentTarget)) setMoment(moment + 1); };
+    return <img className="proj-poster" alt="" loading="lazy" onLoad={next} src={frameUrl({ projectId: project.id, sceneId: scene.id, time, width: 192, rev: data.record.revision, low: true })} />;
+  }
   const src = projectPosterUrl(project.id, project.revision);
   if (missing === src) return <span className="proj-poster" aria-hidden="true" />;
   return <img className="proj-poster" alt="" loading="lazy" decoding="async" src={src} onError={() => setMissing(src)} />;

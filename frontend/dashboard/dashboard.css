@@ -809,8 +809,8 @@
 .agent-lane-label .lane-name { overflow: hidden; text-overflow: ellipsis; }
 /* Pinned (lanes.jsx sets top and bottom): the agents' lanes stay in view while the layers under
    them scroll, over the layers, with the playhead (.tl-lines, z-index 1, later) still on top. */
-.tl-content .tl-label.agent-lane-label.pinned { z-index: 3; }
-.tl-content .track.lane-agent.pinned { position: sticky; z-index: 1; background: var(--bg0); }
+.tl-content .tl-label.agent-lane-label.pinned, .tl-content .tl-label.lane-label.pinned { z-index: 3; }
+.tl-content .track.lane-agent.pinned, .tl-content .track.lane-audio.pinned { position: sticky; z-index: 1; background: var(--bg0); }
 .agent-line { position: absolute; top: 10px; height: 1px; background: var(--who, var(--agent)); opacity: 0.7; pointer-events: none; }
 .tl-content .agent-mark { position: absolute; top: 4px; width: 7px; height: 13px; margin-left: -3px; padding: 0; border-radius: 0; background: none; }
 .tl-content .agent-mark::before { content: ""; position: absolute; left: 3px; top: 0; bottom: 0; width: 1px; background: var(--who, var(--agent)); }

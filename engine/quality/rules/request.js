@@ -28,8 +28,11 @@ const KINDS = [
 // The texts on screen, folded, as one string per text.
 const onScreen = (model) => readingTexts(model).map((item) => fold(item.text));
 
-// "no music", "remove the sound effects": a negating word up to 2 words before one of `words`.
-const negates = (plain, words) => new RegExp(`\\b${NEGATE}\\b(?:\\s+\\S+){0,2}?\\s+(?:${words})\\b`).test(plain);
+// "no music", "remove the sound effects": a negating word up to 2 words before one of `words`. The
+// words between never cross a sentence end or a preposition, so "cut on the beat" (a cut timed to
+// the beat) is not "cut the beat".
+const BETWEEN = "(?:\\s+(?!(?:on|to|into|onto|with|at|in|for|by|from|over|under|off)\\b)[^\\s.,;:!?]+)";
+const negates = (plain, words) => new RegExp(`\\b${NEGATE}\\b${BETWEEN}{0,2}?\\s+(?:${words})\\b`).test(plain);
 
 /**
  * Whether the asks ([{text, field?}], as ctx.asks holds them) say no `kind` (a KINDS kind such as

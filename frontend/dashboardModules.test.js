@@ -9,7 +9,7 @@ import { windowTitle } from "./dashboard/notify.js";
 import { desktopServiceLine } from "./dashboard/stream.js";
 import { tickWhileShown } from "./dashboard/visibleClock.js";
 import { agentChips, idleLine, nowBlock, renderAgent, runningRender } from "./dashboard/topbar.js";
-import { projectGroups } from "./dashboard/projectRows.js";
+import { isFlat, mainScene, projectGroups } from "./dashboard/projectRows.js";
 import { agentRows, appsThatCalled, applyEvent, attention, backgroundCheckInput, briefRows, commentRows, fromSnapshot, planRows, seenImages, turnChips, turnRows, variantChoices, videoLayers, WORKING_MS, withRecord } from "./dashboard/state.js";
 
 const press = (key, extra = {}) => ({ key, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, ...extra });
@@ -403,6 +403,16 @@ test("the projects screen folds the verification projects away under tests, and 
   assert.deepEqual(groups.mine.map((row) => [row.project.id, row.index]), [["app-trailer", 1], ["smoke", 3]]);
   assert.deepEqual(groups.tests.map((row) => row.project.id), ["a", "b"]);
   assert.deepEqual(projectGroups(projects, "SMOKE").mine.map((row) => row.project.id), ["smoke"]);
+});
+
+test("a project card shows its longest scene, and skips a frame that is flat", () => {
+  assert.equal(mainScene([{ id: "try", duration: 7 }, { id: "main", duration: 55 }, { id: "sketch", duration: 10 }]).id, "main");
+  assert.equal(mainScene([{ id: "a", duration: 5 }, { id: "b", duration: 5 }]).id, "a", "equal: the first");
+  assert.equal(mainScene([]), null);
+  const picture = (...lumas) => Uint8ClampedArray.from(lumas.flatMap((luma) => [luma, luma, luma, 255]));
+  assert.equal(isFlat(picture(120, 122, 119, 121)), true, "a gray card");
+  assert.equal(isFlat(picture(4, 6, 3, 5)), true, "near black");
+  assert.equal(isFlat(picture(20, 200, 90, 140)), false, "a picture");
 });
 
 test("the dashboard clock does not tick while the window is hidden", (t) => {

@@ -148,9 +148,13 @@ export function TimelineLanes({ model, data, scene, percent, trackWidth, onSeek,
   // The agents' lanes, pinned in this order: each one's place from the top (under the ruler) and
   // from the bottom of the lanes box.
   const agentRows = rows.filter((row) => row.kind === "agent");
+  // The music lane (its wave and beat lines) is pinned right under the ruler, above the agents'
+  // lanes, so it stays in view when the layers scroll (Follow agent scrolls to the new layers).
+  const musicPinned = !strip && musicId ? rows.find((row) => row.kind === "audio" && row.id === musicId) ?? null : null;
+  const musicTop = musicPinned ? musicPinned.height : 0;
   const pinOf = (id) => {
     const at = agentRows.findIndex((row) => row.id === id);
-    return { top: pinTop + agentRows.slice(0, at).reduce((sum, row) => sum + row.height, 0), bottom: agentRows.slice(at + 1).reduce((sum, row) => sum + row.height, 0) };
+    return { top: pinTop + musicTop + agentRows.slice(0, at).reduce((sum, row) => sum + row.height, 0), bottom: agentRows.slice(at + 1).reduce((sum, row) => sum + row.height, 0) };
   };
   // A cut line per shot change, at least 4 px apart (a fast edit would draw a solid bar).
   const cuts = spaced((shots ?? []).slice(1).map((shot) => shot.start), { duration, width: trackWidth || 800, gap: 4 });
@@ -233,10 +237,12 @@ export function TimelineLanes({ model, data, scene, percent, trackWidth, onSeek,
           // One sound, or several as one lane (the music, or "audio" for many other sounds).
           const group = sounds.find((entry) => entry.id === row.id);
           const names = group.sounds.map((sound) => sound.name);
+          const pinned = row === musicPinned ? " pinned" : "";
+          const pinStyle = pinned ? { top: pinTop } : null;
           return (
             <React.Fragment key={`a${row.id}`}>
-              <span className={`tl-label lane-label${off(row)}`} style={{ height: row.height }} title={names.join(", ")}>{cutName(group.name)}</span>
-              <div className={`track lane-audio${off(row)}`} style={{ height: row.height }} onClick={seek} role="img"
+              <span className={`tl-label lane-label${off(row)}${pinned}`} style={{ height: row.height, ...pinStyle }} title={names.join(", ")}>{cutName(group.name)}</span>
+              <div className={`track lane-audio${off(row)}${pinned}`} style={{ height: row.height, ...pinStyle }} onClick={seek} role="img"
                 aria-label={`${group.name}: ${group.sounds.map((sound) => `${group.sounds.length > 1 || sound.name !== group.name ? `${sound.name} ` : ""}plays ${spanText([sound.start, sound.end], duration)}`).join("; ")}`}>
                 {group.sounds.map((sound) => <span key={sound.id} className="audio-span" style={{ left: percent(sound.start), width: `calc(${percent(sound.end)} - ${percent(sound.start)})` }} />)}
                 <Wave bars={mixBars(group.sounds, peakOf, { duration, count: bars })} />

@@ -2479,6 +2479,10 @@ test("request_unmet: quoted words, music and 'no logo' are checked against the e
   assert.equal(found[0].final, true);
   assert.equal(found[2].final, undefined);
   await silent("request_unmet", doc, { scene: doc.scenes[0], asks: asks.slice(0, 1) });
+  // "cut ... on the beat" times the cuts to the beat: it never says "no music".
+  const night = scene({ layers: [{ type: "audio", id: "music", name: "music", src: "" }, text("title", "Night", { animations: [fadeIn(0.2)] })] });
+  const spot = [{ id: "N1", text: "cut the 911 clips into a 15 s night spot. every cut on the beat, end on the badge." }];
+  await silent("request_unmet", night, { scene: night.scenes[0], asks: spot });
 });
 
 // ---------------------------------------------------------------- covered_layer
