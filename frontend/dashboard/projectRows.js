@@ -20,3 +20,30 @@ export function projectGroups(projects, filter = "") {
     .filter(({ project }) => !words || `${project.name} ${project.id}`.toLowerCase().includes(words));
   return { mine: rows.filter(({ project }) => !isTestProject(project)), tests: rows.filter(({ project }) => isTestProject(project)) };
 }
+
+/**
+ * The scene a project's card shows: its main scene, the longest one (the first of equals), not
+ * whichever scene is listed first (a short try or sketch can be). Null for no scenes.
+ */
+export function mainScene(scenes) {
+  return (scenes ?? []).reduce((best, scene) => (!best || (Number(scene.duration) || 0) > (Number(best.duration) || 0) ? scene : best), null);
+}
+
+/** Moments of a scene a card's poster is tried at, in order: the middle first. */
+export const POSTER_MOMENTS = [0.5, 0.25, 0.75, 0.1];
+
+/**
+ * Whether a picture is flat, so it makes a poor poster: `pixels` is RGBA bytes (a small copy of
+ * it), and its brightest and darkest luma are less than `spread` apart (one color, a gray or black
+ * frame with grain), or it is nearly black or nearly white.
+ */
+export function isFlat(pixels, spread = 24) {
+  let low = 255; let high = 0; let total = 0; let count = 0;
+  for (let at = 0; at + 3 < pixels.length; at += 4) {
+    const luma = 0.2126 * pixels[at] + 0.7152 * pixels[at + 1] + 0.0722 * pixels[at + 2];
+    low = Math.min(low, luma); high = Math.max(high, luma); total += luma; count += 1;
+  }
+  if (!count) return false;
+  const mean = total / count;
+  return high - low < spread || mean < 14 || mean > 241;
+}

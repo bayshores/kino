@@ -98,7 +98,14 @@
 
 /* ---- projects ----------------------------------------------------------------------------- */
 .screen.projects2 { display: flex; flex-direction: column; height: 100%; overflow: auto; }
-.screen.projects2 > .ui-box { flex: 1; }
+.screen.projects2 > .ui-box { flex: 0 0 auto; }
+/* At any app zoom the whole page scrolls (the cards never end under the window's foot), and its
+   scroll bar is always drawn, not an overlay that hides until a scroll. */
+.screen.projects2 > .ui-box > .ui-box-body { overflow: visible; }
+.screen.projects2 { scrollbar-color: auto; scrollbar-width: auto; }
+.screen.projects2::-webkit-scrollbar { width: 8px; height: 8px; }
+.screen.projects2::-webkit-scrollbar-thumb { background: var(--fg2); border: 2px solid var(--bg0); border-radius: 4px; }
+.screen.projects2::-webkit-scrollbar-track { background: var(--bg0); }
 /* The projects page: a search field and the three lists on one line, then the projects as cards
    (poster, name, revision and age, open, duplicate, trash) with "New project" as the last one. */
 .screen.projects2 > .ui-box > .ui-box-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

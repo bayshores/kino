@@ -2009,8 +2009,8 @@ export function TimelinePane({ data, scene, time, cursor, selectedLayer, onSeek,
     if (!follow || strip || !added.length || !element) return;
     const buttons = added.map((id) => element.querySelector(`[data-layer="${CSS.escape(id)}"]`)).filter(Boolean);
     if (!buttons.length) return;
-    const boxTop = element.getBoundingClientRect().top;
-    const head = Math.max(rulerPx, ...[...element.querySelectorAll(".ruler, .lane-agent.pinned")].map((pinned) => pinned.getBoundingClientRect().bottom - boxTop));
+    // The pinned head: the ruler, then the music lane and the agents' lanes stacked under it.
+    const head = rulerPx + [...element.querySelectorAll(".track.lane-audio.pinned, .track.lane-agent.pinned")].reduce((sum, pinned) => sum + pinned.offsetHeight, 0);
     const last = buttons.at(-1);
     const to = scrollToShow({ top: buttons[0].offsetTop, bottom: last.offsetTop + last.offsetHeight, scrollTop: element.scrollTop, height: element.clientHeight, head });
     if (to !== null) element.scrollTo({ top: to, behavior: still ? "auto" : "smooth" });
