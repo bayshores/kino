@@ -26,7 +26,7 @@ import { frameRateFraction } from "../../engine/frameRate.js";
 import { checkPictures } from "../check-pictures.mjs";
 import { exportScene, renderStills } from "../export.mjs";
 import { sceneShutterOptions, shutterFps } from "../../engine/previewBlur.js";
-import { PREVIEW_FPS, PREVIEW_QUALITY, previewSize } from "../preview-segments.mjs";
+import { PREVIEW_FPS, PREVIEW_QUALITY, previewSize, stillKeyScene } from "../preview-segments.mjs";
 import { renderContentKey } from "../render-segment-cache.mjs";
 import { graphicsCacheInput } from "../render-devices.mjs";
 import { sec } from "./describe.mjs";
@@ -563,13 +563,16 @@ export function createLook({ cache, outDirectory, mediaRoot, renderSettings }) {
     const shutter = sceneShutterOptions(prepared.scene);
     const options = { format: "png", time: Math.min(time, prepared.scene.duration), width, ...(height ? { height } : {}),
       ...(shutter.shutterAngle ? { ...shutter, fps: shutterFps(prepared.scene) } : {}) };
-    const contentKey = await renderContentKey(prepared.scene, options, {
+    // Only the layers that may show at this time count (stillKeyScene): an agent's edit to one
+    // layer redraws the timeline thumbnails and sheet frames that layer is on, not all of them.
+    const keyScene = stillKeyScene(prepared.scene, options.time, { fps: shutter.shutterAngle ? shutterFps(prepared.scene) : undefined });
+    const contentKey = await renderContentKey(keyScene, options, {
       fonts: prepared.fonts,
       mediaRoot,
       scope: prepared.scene.id,
       graphics: graphicsCacheInput(render.graphics),
     });
-    return { options, key: hash(`${RENDERER_VERSION}\n${prepared.key}\n${contentKey}\npreview-blur`).slice(0, 40) };
+    return { options, key: hash(`${RENDERER_VERSION}\n${sceneKey(keyScene, prepared.fonts)}\n${contentKey}\npreview-blur`).slice(0, 40) };
   }
 
   // `signal` stops the drawing (the dashboard's stage no longer wants the frame).

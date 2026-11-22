@@ -17,13 +17,15 @@ const MOST_REMEMBERED = 2000;
  * has(url) says whether one has loaded; subscribe(listener) hears each one that finishes.
  */
 export function createThumbnailQueue({ load, most = MOST_LOADING }) {
-  const stage = { ready: false, waiting: false, playing: false };
+  // hidden: the window is hidden (document.hidden). Nobody sees the thumbnails, so none load and
+  // the server draws none; the newest revision's load once the window shows again.
+  const stage = { ready: false, waiting: false, playing: false, hidden: false };
   const loaded = new Set();
   const failed = new Set();
   const active = new Set();
   const listeners = new Set();
   let wanted = [];
-  const free = () => stage.ready && !stage.waiting && !stage.playing;
+  const free = () => stage.ready && !stage.waiting && !stage.playing && !stage.hidden;
   const finish = (url, done) => {
     active.delete(url);
     done.add(url);
@@ -62,3 +64,8 @@ function loadImage(url) {
 
 /** The dashboard's one queue. */
 export const thumbnails = createThumbnailQueue({ load: loadImage });
+if (typeof document !== "undefined") {
+  const seen = () => thumbnails.stage({ hidden: Boolean(document.hidden) });
+  document.addEventListener("visibilitychange", seen);
+  seen();
+}
