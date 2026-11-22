@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createDocument, createLayer, createScene } from "./model.js";
 import { mediaPlaybackRange } from "./playback.js";
 import { volumeAt, lowpassSampler } from "./animation.js";
+import { applyOperations } from "./operations.js";
 import { applySongMoveOperation, planSongMoves, MOVE_FADE } from "./songMoves.js";
 
 // A 12 s song at 120 bpm (a beat is 0.5 s, a bar 2 s), a heavy hit on the bar line at 8 s.
@@ -63,6 +64,25 @@ test("an echo out repeats the hit's slice quieter and darker; a muffle closes th
   applySongMoveOperation(muffle, { sceneId: "s1", moves: [{ move: "muffle", at: 8, beats: 4 }] });
   const cutoff = lowpassSampler(byId(muffle, "music"));
   assert.deepEqual([cutoff(5.9), Math.round(cutoff(7)), cutoff(8.01)], [0, 450, 0]);
+});
+
+test("after a move splits the song, duck_audio, a fade and a delete on the song's ID reach every piece", () => {
+  const voice = createLayer("audio", { id: "vo", name: "vo", src: "/api/media/vo.wav", mediaStart: 6, mediaDuration: 4 });
+  const split = songDocument({ layers: [voice] });
+  const report = applySongMoveOperation(split, { sceneId: "s1", layerId: "music", moves: [{ move: "gap", at: 8 }] });
+  assert.match(report.summary, /music now plays as 2 pieces \(music, music-part-2\): an op on music \(duck_audio, keep_line, volume, lowpass, a fade, delete\) reaches every piece/);
+  const ducked = applyOperations(split, [{ type: "duck_audio", sceneId: "s1", layerId: "music", under: ["vo"], to: 0.2, fade: 0.25 }]);
+  // The voice plays 6 to 10 s, across the gap: both pieces dip to 0.2 under it.
+  assert.ok(Math.abs(volumeAt(byId(ducked, "music"), 7) - 0.2) < 1e-9);
+  assert.ok(Math.abs(volumeAt(byId(ducked, "music-part-2"), 9) - 0.2) < 1e-9);
+  const faded = applyOperations(split, [{ type: "add_animation", sceneId: "s1", layerId: "music", animation: { kind: "out", start: 10, duration: 1, from: { volume: 0.8 }, to: { volume: 0 } } }]);
+  assert.equal(volumeAt(byId(faded, "music-part-2"), 11), 0);
+  // A move that starts with the song keeps the song's own ID on the piece after it.
+  const head = songDocument();
+  applySongMoveOperation(head, { sceneId: "s1", layerId: "music", moves: [{ move: "stutter", at: 1, beats: 2, snap: false }] });
+  assert.equal(range(head, "music").start, 1);
+  const gone = applyOperations(head, [{ type: "delete_layer", sceneId: "s1", layerId: "music" }]);
+  assert.deepEqual(layersOf(gone), []);
 });
 
 test("the song pass picks moves from the song and the picture, each with a reason, and none without a tempo", () => {

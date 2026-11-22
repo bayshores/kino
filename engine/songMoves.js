@@ -25,6 +25,7 @@ import { uid, volumeAt } from "./animation.js";
 import { mediaPlaybackRange } from "./playback.js";
 import { isRemapped } from "./mediaTime.js";
 import { splitLayer } from "./splitLayer.js";
+import { FIT_NAMES } from "./fitMusic.js";
 
 export const SONG_MOVES = Object.freeze(["gap", "stutter", "reverse", "muffle", "tape_stop", "echo_out"]);
 // Moves that lead into the hit at `at` (their window ends there); the others start at it.
@@ -152,8 +153,19 @@ function takeOut(document, sceneId, songId, from, to, newId) {
   const scene = sceneOf();
   scene.layers = scene.layers.filter((layer) => layer.id !== middle);
   const find = (id) => scene.layers.find((layer) => layer.id === id);
-  if (before && levelBefore > 0) find(before).animations = [...(find(before).animations ?? []), fade("Move out", from - MOVE_FADE, MOVE_FADE, levelBefore, 0)];
-  if (after && levelAfter > 0) find(after).animations = [...(find(after).animations ?? []), fade("Move in", to, MOVE_FADE, 0, levelAfter)];
+  // The song keeps its own ID on a piece, so ops by its name or code still find it (songPieceOperations).
+  if (!before && middle === songId) {
+    find(after).id = songId;
+    after = songId;
+  }
+  // The pieces are one song as fit_music's are: each links to the head (fitMusic), and the joins are
+  // "Fit out" and "Fit in" fades, which duck_audio and keep_line take to their dipped level.
+  const head = song.fitMusic ?? songId;
+  for (const id of [before, after].filter(Boolean)) {
+    if (id === head) delete find(id).fitMusic; else find(id).fitMusic = head;
+  }
+  if (before && levelBefore > 0) find(before).animations = [...(find(before).animations ?? []), fade(FIT_NAMES.out, from - MOVE_FADE, MOVE_FADE, levelBefore, 0)];
+  if (after && levelAfter > 0) find(after).animations = [...(find(after).animations ?? []), fade(FIT_NAMES.in, to, MOVE_FADE, 0, levelAfter)];
   return { before, after, level: levelBefore > 0 ? levelBefore : levelAfter };
 }
 
@@ -254,6 +266,53 @@ function applyOne(document, sceneId, entry, grid, { layerId, fps, ids }) {
   return { move, at: r3(at), from: r3(from), to: r3(to), on: snapped.on, ...(snapped.nearest !== undefined ? { nearest: snapped.nearest } : {}), song: song.id, layers, what, ...(entry.why ? { why: entry.why } : {}) };
 }
 
+// ---------------------------------------------------------------- the song's pieces as one
+
+// The ops on one layer that reach every piece of a song a move split, when they name the song
+// (its ID, so its name or code): a fade or other animation, its sound and delete. duck_audio and
+// keep_line already dip every piece linked to the song (fitMusic, audioDucking.js fitPieces).
+// update_layer only for these properties: a timing change (mediaStart, mediaOffset, ...) set on
+// every piece would stack them.
+const PIECE_OPS = new Set(["update_layer", "add_animation", "delete_layer"]);
+const PIECE_PROPERTIES = new Set(["volume", "lowpass", "name", "visible", "enabled", "locked", "mediaPitch"]);
+
+/** The other pieces of the song with ID `songId` (the layers whose fitMusic links to it), in time order. */
+export function songPieces(scene, songId) {
+  const song = scene?.layers?.find((layer) => layer.id === songId);
+  if (!song || song.type !== "audio" || !song.src || song.fitMusic) return [];
+  return scene.layers.filter((layer) => layer.id !== songId && layer.fitMusic === songId).sort((a, b) => (a.mediaStart ?? 0) - (b.mediaStart ?? 0));
+}
+
+/**
+ * `operation` as the ops engine/operations.js applies: itself, then the same op on each piece of
+ * the song it names (songPieces), so a fade, a volume or lowpass change, or a delete after a song
+ * move reaches all of the song. Delete also takes the move's own layers (song-stutter-<n>, ...) of
+ * that file. The copies get their own animation IDs.
+ */
+export function songPieceOperations(document, operation) {
+  if (!PIECE_OPS.has(operation?.type) || typeof operation.layerId !== "string") return [operation];
+  if (operation.type === "update_layer" && !Object.keys(operation.properties ?? {}).every((key) => PIECE_PROPERTIES.has(key))) return [operation];
+  const scene = document.scenes.find((item) => item.id === operation.sceneId) ?? document.scenes.find((item) => item.layers.some((layer) => layer.id === operation.layerId));
+  const pieces = songPieces(scene, operation.layerId);
+  const song = scene?.layers.find((layer) => layer.id === operation.layerId);
+  const moves = operation.type === "delete_layer" && song?.type === "audio" && !song.fitMusic && !isMoveLayer(song)
+    ? scene.layers.filter((layer) => isMoveLayer(layer) && layer.src === song.src) : [];
+  if (!pieces.length && !moves.length) return [operation];
+  return [operation, ...[...pieces, ...moves].map((piece) => {
+    const copy = structuredClone(operation);
+    copy.layerId = piece.id;
+    delete copy.id;
+    if (copy.animation) delete copy.animation.id;
+    return copy;
+  })];
+}
+
+/** The receipt's note after a move split a song: its pieces and how to address them. */
+export function piecesNote(scene, songId) {
+  const pieces = songPieces(scene, songId);
+  return pieces.length ? `${songId} now plays as ${pieces.length + 1} pieces (${[songId, ...pieces.map((layer) => layer.id)].join(", ")}): an op on ${songId} (duck_audio, keep_line, volume, lowpass, a fade, delete) reaches every piece; a piece's own ID reaches that piece only` : null;
+}
+
 /** A move's receipt line. */
 export function songMoveLine(entry) {
   const where = entry.on ? `on ${entry.on}` : `off the song's hits${entry.nearest !== undefined ? ` (nearest hit ${r3(entry.nearest)} s)` : ""}`;
@@ -274,7 +333,10 @@ export function applySongMoves(document, operation) {
   const next = (base) => { let n = 1; while (used.has(`${base}-${n}`)) n += 1; used.add(`${base}-${n}`); return `${base}-${n}`; };
   const ids = { move: (kind) => next(`song-${kind}`), piece: (songId) => next(`${String(songId).replace(/-part-\d+$/, "")}-part`) };
   const done = [...list].sort((a, b) => a.at - b.at).map((entry) => applyOne(document, scene.id, entry, grid, { layerId: operation.layerId, fps: operation.fps ?? 30, ids }));
-  return { moves: done, summary: done.map(songMoveLine).join(" · ") };
+  const after = document.scenes.find((item) => item.id === scene.id);
+  const headOf = (id) => after.layers.find((layer) => layer.id === id)?.fitMusic ?? String(id).replace(/-part-\d+$/, "");
+  const notes = [...new Set(done.map((entry) => headOf(entry.song)))].map((id) => piecesNote(after, id)).filter(Boolean);
+  return { moves: done, summary: [...done.map(songMoveLine), ...notes].join(" · "), ...(notes.length ? { pieces: notes } : {}) };
 }
 
 // ---------------------------------------------------------------- the song pass

@@ -43,6 +43,7 @@ import { applyBulkCreate, planBulkCreate } from "./bulkCreate.js";
 import { applyProjectUpdate, keptWaivers, normalizeShutterAngle, withWaiver, withoutWaiver } from "./projectSettings.js";
 import { assertReplacementKeepsOverrides, layerWithReplacementMedia, mediaIdFromSource } from "./replaceMedia.js";
 import { applyAudioCaptionOperation } from "./audioCaptionOperations.js";
+import { songPieceOperations } from "./songMoves.js";
 import { colorFilterSteps } from "./colorFilter.js";
 import { RESIZE_ANCHORS } from "./resizeAnchor.js";
 import { refreshBehaviorLinks } from "./behaviorLinks.js";
@@ -71,7 +72,8 @@ export function applyOperations(source, operations, {fonts, mediaBySrc, mediaByI
   // any of these operations (sceneLength.js); measured once before and once after them.
   const boardBefore = boardSpanBefore(document);
   const lengthsBefore = new Map(document.scenes.map((scene) => [scene.id, scene.duration]));
-  for (const operation of operations) {
+  // An op that names a song a song_move split reaches each of its pieces too (songMoves.js).
+  for (const given of operations) for (const operation of songPieceOperations(document, given)) {
     if (!operation || typeof operation !== "object")
       throw new Error("Each operation must be an object.");
     if (operation.type === "rename_project") {
