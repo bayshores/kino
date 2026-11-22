@@ -17,10 +17,43 @@
 //    file's size and modified time (the key), and in memory (at most LIMIT files, oldest first).
 import { randomUUID } from "node:crypto";
 import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { sectionAt } from "../../engine/musicMap.js";
+import { decodeVector, dot } from "../music-embed.mjs";
+
+// What a highlight looks like, and what a plain moment looks like, as SigLIP text prompts. Their
+// vectors ship in assets/hero-prompt-vectors.json (scripts/hero-prompts.mjs makes them), so no
+// text model loads to rank heroes.
+export const HIGHLIGHT_PROMPTS = ["a skateboarder landing a trick", "an impact", "a crash", "a person in the air at the peak of a jump",
+  "a dramatic reveal", "a crowd erupting", "a surfer in a breaking wave", "an athlete mid action"];
+export const PLAIN_PROMPTS = ["a person walking", "a person talking to the camera", "a close-up of a face", "a blurry camera whip",
+  "people walking past", "a static shot", "a person standing still", "a dark blurry frame"];
+const PROMPT_VECTORS = fileURLToPath(new URL("../../assets/hero-prompt-vectors.json", import.meta.url));
+let promptVectors = null;
+/** The shipped prompt vectors: {highlight: [Float32Array], plain: [...]}, or null (read once). */
+export async function heroPrompts(file = PROMPT_VECTORS) {
+  promptVectors ??= readFile(file, "utf8").then((text) => {
+    const saved = JSON.parse(text);
+    const list = (prompts) => prompts.map((prompt) => decodeVector(saved.prompts?.[prompt])).filter(Boolean);
+    return { highlight: list(HIGHLIGHT_PROMPTS), plain: list(PLAIN_PROMPTS) };
+  }).catch(() => null);
+  return promptVectors;
+}
+
+/**
+ * How much a picture (a SigLIP image vector, normalized) looks like a highlight: its best match
+ * among the highlight prompts minus its best among the plain ones (cosines; above 0 leans
+ * highlight). null without a vector or prompts.
+ */
+export function highlightScore(vector, prompts) {
+  if (!vector || !prompts?.highlight?.length || !prompts.plain?.length) return null;
+  const best = (list) => Math.max(...list.map((prompt) => dot(vector, prompt)));
+  return r3(best(prompts.highlight) - best(prompts.plain));
+}
 
 // Version 2: sound against the clip's running level, the edge rule, action-led weights.
-export const HEROES_VERSION = 2;
+// Version 3: the camera's share of the motion, and the clip's SigLIP highlight score.
+export const HEROES_VERSION = 3;
 /** Candidate moments kept a file, seconds between two of one file, and files kept in memory. */
 export const PER_FILE = 8;
 export const GAP = 1.5;
@@ -77,8 +110,15 @@ function signalsAt(t, samples, events, curve) {
   // A close face's movement is a talking head or a gesture to the camera, not action: its motion
   // and frame change count half.
   const close = face >= CLOSE_FACE ? 0.5 : 1;
+  // Motion that is mostly the camera's (the median flow cell near the mean: a whip or a pan) counts
+  // less, down to 0.4 when all of it is; an impact then counts 0.7.
+  const moving = near.filter((sample) => Number.isFinite(sample.camera) && sample.motion > 0);
+  const cameraShare = moving.length ? Math.min(1, moving.reduce((sum, sample) => sum + sample.camera, 0) / moving.reduce((sum, sample) => sum + sample.motion, 0)) : 0;
+  const whip = 1 - 0.6 * Math.max(0, cameraShare - 0.5) / 0.5;
   return {
-    motion: most("motion") === null ? null : r3(most("motion") * close), change: r3((most("change") ?? 0) * close), impact: eventMost("impact"), loud: r2(loud),
+    camera: r2(cameraShare),
+    motion: most("motion") === null ? null : r3(most("motion") * close * whip), change: r3((most("change") ?? 0) * close * whip),
+    impact: r3(eventMost("impact") * (whip < 1 ? 0.7 : 1)), loud: r2(loud),
     light: Math.max(eventMost("light", 0.5), jump), reveal: r3(reveal), face: r3(face),
     look: [r3(at?.luma ?? 0), r3(most("change") ?? 0), r3(most("motion") ?? 0), r3(face), r3(now)],
   };
@@ -203,6 +243,12 @@ export function rankHeroes(files, { most = HEROES_MOST, perFile = null } = {}) {
       ? r2(Math.sqrt(moment.look.reduce((sum, value, k) => sum + ((value - mean[k]) / spread[k]) ** 2, 0))) : 0;
   }
   const ranks = Object.fromEntries(SIGNALS.map(({ key }) => [key, percentiles(all.map((moment) => (key === "line" ? (moment.line ? 1 : 0) : Number(moment[key]) || 0)))]));
+  // How much the picture looks like a highlight (SigLIP, heroes.mjs highlightScore) weighs most:
+  // it scales the score from 0.6 (looks plainest) to 1.4 (looks most like a highlight); a clip
+  // with no vector (no scan) stays at 1.
+  const highlights = all.map((moment) => (Number.isFinite(moment.highlight) ? moment.highlight : null));
+  const known = highlights.filter((value) => value !== null).sort((a, b) => a - b);
+  const lookRank = highlights.map((value) => (value === null || known.length < 2 ? 0.5 : known.filter((other) => other <= value).length / known.length));
   const totalWeight = SIGNALS.reduce((sum, signal) => sum + signal.weight, 0);
   const scored = all.map((moment, index) => {
     const signals = Object.fromEntries(SIGNALS.map(({ key }) => [key, r2(ranks[key][index])]));
@@ -211,8 +257,10 @@ export function rankHeroes(files, { most = HEROES_MOST, perFile = null } = {}) {
     // The reason names its signals in the top quarter (its best one at least), strongest first.
     const order = [...SIGNALS].filter((signal) => signals[signal.key] > 0).sort((a, b) => b.weight * signals[b.key] - a.weight * signals[a.key]);
     const top = [...order.slice(0, 1), ...order.slice(1).filter((signal) => signals[signal.key] >= 0.75)].slice(0, 3);
-    const reason = top.map((signal) => `${signal.says(moment)} (top ${Math.max(1, Math.round((1 - signals[signal.key]) * 100))}%)`).join(" · ") || "no strong signal";
-    return { src: moment.src, name: moment.name, t: moment.t, score: Math.round(100 * (0.5 * mean + 0.5 * best)), reason, signals };
+    const looked = highlights[index] === null ? [] : [`looks like a highlight ${highlights[index] >= 0 ? "+" : ""}${highlights[index]} (top ${Math.max(1, Math.round((1 - lookRank[index]) * 100))}%)`];
+    const reason = [...looked, ...top.map((signal) => `${signal.says(moment)} (top ${Math.max(1, Math.round((1 - signals[signal.key]) * 100))}%)`)].slice(0, 3).join(" · ") || "no strong signal";
+    const scale = 0.6 + 0.8 * lookRank[index];
+    return { src: moment.src, name: moment.name, t: moment.t, score: Math.round((100 * (0.5 * mean + 0.5 * best) * scale) / 1.4), reason, signals: { ...signals, highlight: r2(lookRank[index]) } };
   }).sort((a, b) => b.score - a.score || a.t - b.t);
   const fileCount = new Set(all.map((moment) => moment.src)).size;
   const cap = perFile ?? Math.max(2, Math.ceil((2 * most) / fileCount));
@@ -265,9 +313,10 @@ export function songPlaces(pieces, maps) {
 }
 
 /**
- * The board's fact (advice, never a gate): "heroes in the edit: 1 F43.31 4.2 s at 12.3 s (drop) ·
- * 2 … not in the edit · …", then what to do with the ones left out. With `song` (songPlaces) each
- * place names its song section and the advice names the drop and the section starts.
+ * The board's fact (advice, never a gate) about the heroes the agent picked by eye: "heroes
+ * picked: 1 F43.31 4.2 s at 12.3 s (drop) · 2 … not in the edit · …", then what to do with the
+ * ones left out. With `song` (songPlaces) each place names its song section and the advice names
+ * the drop and the section starts.
  */
 export function heroPlacesLine(places, { song = null } = {}) {
   if (!places.length) return null;
@@ -278,9 +327,12 @@ export function heroPlacesLine(places, { song = null } = {}) {
   const pivots = song?.starts.length
     ? `the hook, the turn and the payoff (song: ${drop ? `drop at ${drop.at.toFixed(1)} s; ` : ""}sections start ${song.starts.slice(0, 6).map((part) => `${part.kind} ${part.at.toFixed(1)}`).join(", ")} s)`
     : "the hook, the turn and the payoff";
-  const advice = missing ? ` Put the top ${places.length} on ${pivots}; look {mode:"heroes"} shows them.` : "";
-  return `heroes in the edit: ${parts.join(" · ")}.${advice}`;
+  const advice = missing ? ` Put them on ${pivots}.` : "";
+  return `heroes picked: ${parts.join(" · ")}.${advice}`;
 }
+
+/** The board's line before the agent picks: the call that shows the candidates. */
+export const HEROES_NOT_PICKED = 'heroes not picked yet: look {mode:"heroes"} and pick 3 by eye.';
 
 /**
  * A file's moments, made once: `moments(file, make)` answers the kept moments for the file's
