@@ -707,6 +707,16 @@ test("a field an op does not have is named in the receipt's notes, with the clos
   assert.equal((right.data.notes ?? []).some((line) => /has no field/.test(line)), false, right.text);
 });
 
+test("dry_run inside an op is the edit's dry_run: nothing is saved and the op does not refuse for it", async () => {
+  await project("dry-inside");
+  const before = (await saved("dry-inside")).revision;
+  const reply = await agent("edit", { project: "dry-inside", ops: [{ op: "duplicate_layers", layers: ["box"], count: 2, dry_run: true }] });
+  assert.equal(reply.isError, undefined, reply.text);
+  assert.equal(reply.data.dryRun, true, reply.text);
+  assert.equal((await saved("dry-inside")).revision, before, "a dry run saves nothing");
+  assert.equal((reply.data.notes ?? []).some((line) => /no field "dry_run"/.test(line)), false, reply.text);
+});
+
 test("one op sent without a list is a list of one", async () => {
   await project("one");
   const reply = await agent("edit", { project: "one", ops: { op: "update_layer", layer: "box", properties: { fill: "#000000" } } });

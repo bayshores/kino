@@ -406,6 +406,14 @@ test("a cut-out that takes longer than an edit waits answers CUTOUT_RUNNING, the
   assert.equal(answer.cutoutError, "CUTOUT_RUNNING");
   assert.match(answer.reason, /the cut-out of "dancer" is still being made \(\d+% done.*\); nothing was changed\. Send the same edit again/);
   assert.equal((await sceneLayers(slow, "slow")).revision, revision);
+  // The same cut_out beside an op that does not use it: the other op is saved, the cut_out is put off
+  // (receipt `deferred`, and a next: that sends it again), not a refusal of both.
+  const mixed = await agentOn(slow, "edit", { project: "slow", ops: [{ op: "update_layer", layer: "dancer", properties: { opacity: 0.9 } }, ...ops] });
+  assert.equal(mixed.isError, undefined, mixed.text);
+  assert.deepEqual(mixed.data.deferred.map((entry) => entry.ops), [[1]]);
+  assert.match(mixed.data.deferred[0].why, /is still being made.*This op was not applied \(the other ops of the edit were saved\)\. Send it again/);
+  assert.match(mixed.text, /"next":"edit \{.*cut_out/, "the next call sends the cut_out again");
+  assert.equal((await sceneLayers(slow, "slow")).revision, revision + 1);
   let reply = first;
   for (let tries = 0; reply.isError && tries < 60; tries += 1) {
     await new Promise((resolve) => setTimeout(resolve, 250));
@@ -453,11 +461,14 @@ test("the cut_outs of one edit share one wait, and the ones after it still start
   // The bound sits just under that, so a busy machine's slower answer does not fail it.
   assert.ok(seconds < 3.8, `answered after ${seconds} s`);
   // The second was started all the same: sending the edit again ends with both.
-  let reply = first;
-  for (let tries = 0; reply.isError && tries < 40; tries += 1) {
-    assert.equal(JSON.parse(reply.text).cutoutError, "CUTOUT_RUNNING", reply.text);
+  // (When the first is done and the second is not, the first is saved and the receipt's `deferred` names
+  // the second: only that one is sent again, as the receipt's next: says.)
+  let reply = first, left = ops;
+  for (let tries = 0; (reply.isError || reply.data.deferred) && tries < 40; tries += 1) {
+    if (reply.isError) assert.equal(JSON.parse(reply.text).cutoutError, "CUTOUT_RUNNING", reply.text);
+    else left = reply.data.deferred.flatMap((entry) => entry.ops.map((index) => left[index]));
     await pause(250);
-    reply = await agentOn(busy, "edit", { project: "two", ops });
+    reply = await agentOn(busy, "edit", { project: "two", ops: left });
   }
   assert.equal(reply.isError, undefined, reply.text);
   assert.deepEqual(names((await sceneLayers(busy, "two")).layers), ["runner", "runner-subject", "guest", "guest-subject"]);

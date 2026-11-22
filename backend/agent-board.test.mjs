@@ -776,6 +776,18 @@ test("a board move named slow-push is a push; compose places a camera push towar
   assert.equal(saved.isError, undefined, saved.text);
   assert.ok(saved.data.notes.includes('shot 1 move "slow-push" → push'), saved.text);
   assert.equal((await record(id)).document.board.shots[0].move.name, "push");
+  // Spelling (case, spaces, underscores) is not a different name; an invented name says the closest real ones in the refusal.
+  const spelled = await editBoard(id, [footage(0, 2, 0, 0, { ...whole, move: { kind: "camera", name: "Slow Push", ref: "phone-film@7.27" } }), footage(2, 2.417, 2, 0, { ...whole, move: { kind: "transition", name: "impact-accent", ref: "phone-film@7.27" } })]);
+  assert.equal(spelled.isError, undefined, spelled.text);
+  const invented = await editBoard(id, [footage(0, 2, 0, 0, { ...whole, move: { kind: "camera", name: "pushh", ref: "phone-film@7.27" } }), footage(2, 2.417, 2, 0, { ...whole, move: { kind: "transition", name: "impact-accent", ref: "phone-film@7.27" } })]);
+  assert.equal(invented.isError, true, invented.text);
+  assert.match(JSON.parse(invented.text).reason, /move\.name "pushh" is not a kino move or preset: did you mean "push"/);
+  // The song's file name (what the agent sees in project media) is read as the imported sound it names, and the receipt says so.
+  await project("board-song-name", { width: 1920, height: 1080, duration: 3 });
+  const byName = await editBoard("board-song-name", [motion(0, 2), motion(2, 3)], { music: song.name });
+  assert.equal(byName.isError, undefined, byName.text);
+  assert.ok(byName.data.notes.includes(`board music "${song.name}" → the imported sound ${song.name} (${song.src})`), byName.text);
+  assert.equal((await record("board-song-name")).document.scenes[0].layers.filter((layer) => layer.type === "audio").length, 1);
   const built = await agent("edit", { project: id, ops: [{ op: "compose", from: "board" }] });
   assert.equal(built.isError, undefined, built.text);
   const placed = built.data.notes.find((note) => note.startsWith("moves placed: "));

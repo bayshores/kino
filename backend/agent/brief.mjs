@@ -103,8 +103,15 @@ export function lengthTarget(brief) {
 export const lengthLine = (target) => `length: ${target.seconds} s (within ${target.tolerance} s)`;
 
 // The length sent (seconds, or {seconds, tolerance?}) as {seconds, tolerance|null}; throws when it is not one.
+// A number sent as text ("120", "30s", "30 seconds") is that number: the saved length line shows what was kept.
+const secondsOf = (value) => {
+  if (typeof value !== "string") return value;
+  const text = /^\s*(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)?\s*$/i.exec(value);
+  return text ? Number(text[1]) : value;
+};
 function cleanLength(value) {
-  const plain = typeof value === "number" ? { seconds: value } : value;
+  const sent = typeof value === "number" || typeof value === "string" ? { seconds: secondsOf(value) } : value;
+  const plain = isRecord(sent) ? { ...sent, ...(sent.seconds !== undefined ? { seconds: secondsOf(sent.seconds) } : {}), ...(sent.tolerance !== undefined ? { tolerance: secondsOf(sent.tolerance) } : {}) } : sent;
   const how = "length is the video's length in seconds (30), or {seconds:30, tolerance:1}; null removes it.";
   if (!isRecord(plain) || Object.keys(plain).some((key) => key !== "seconds" && key !== "tolerance")) throw new BriefError("bad_input", how);
   const { seconds, tolerance = null } = plain;

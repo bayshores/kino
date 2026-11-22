@@ -355,6 +355,10 @@ test("the brief's length is a gate: check holds the video to it until it is reti
   assert.match(saved.text, /^brief r1 saved: about \(you said\), length \(30 s\)/);
   assert.match(saved.text, /\nlength: 30 s \(within 0.6 s\); check holds the video to it\n/);
   assert.match((await brief("brief-length", { fields: { length: "long" } })).text, /length is the video's length in seconds/);
+  // A number sent as text is that number: "30 s" is the 30 already saved, so no line changes.
+  const typed = await brief("brief-length", { fields: { length: "30 s" } });
+  assert.equal(typed.isError, undefined, typed.text);
+  assert.match(typed.text, /^brief r1: no line changed/);
   await brief("brief-length", { fields: { message: { text: "Skate now", by: "guessed" } } });
   // An error, so it blocks a final render like every gate.
   const checked = await agent("check", { project: "brief-length", pixels: false, rules: ["assertions"] });
