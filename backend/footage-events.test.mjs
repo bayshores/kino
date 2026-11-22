@@ -5,13 +5,14 @@
 // brighter texture panning left (a cut, not a hit).
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { ffmpeg, skipWithoutMediaTools } from "./media.test.support.mjs";
 import { measureFootage } from "./footage/analyze.mjs";
 import { GRID_H, GRID_W, eventWindows, footageEvents, phaseShift } from "./footage/events.mjs";
+import { createHeroCache, fileMoments, heroPlaces, heroPlacesLine, rankHeroes } from "./footage/heroes.mjs";
 
 process.env.KINO_MEASURE_HELPER = "none";
 const WIDTH = 320, HEIGHT = 180, FPS = 24, SECONDS = 5.5;
@@ -121,4 +122,67 @@ test("a clip's impacts, light, motion and drawing rate, at its own frame rate", 
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
+});
+
+// Heroes (footage/heroes.mjs): a calm clip, one with a hit (impact, motion, a louder sound) at
+// 4 s and an impact on its first frame (the cut that made it), and one whose light comes up at 2 s.
+function calmMeasure({ hit = null, light = null } = {}) {
+  const samples = Array.from({ length: 32 }, (_, index) => {
+    const t = index / 4;
+    const bright = light !== null && t >= light ? 0.7 : 0.2;
+    const near = hit !== null && Math.abs(t - hit) < 0.01;
+    return { t, luma: bright, change: near ? 0.2 : 0.01, motion: near ? 0.8 : 0.05 };
+  });
+  const events = [...(hit !== null ? [{ t: hit, kind: "impact", confidence: 0.9 }, { t: 0, kind: "impact", confidence: 1 }] : []), ...(light !== null ? [{ t: light, kind: "light", confidence: 0.8 }] : [])];
+  return { duration: 8, fps: 4, samples, events };
+}
+
+test("heroes rank a clip's hit first, name its signals and skip a clip's first frame", () => {
+  const loud = { curve: Array.from({ length: 16 }, (_, index) => (index === 8 ? -10 : -30)) };
+  const files = [
+    { src: "calm", name: "calm", moments: fileMoments(calmMeasure()) },
+    { src: "hit", name: "hit", moments: fileMoments(calmMeasure({ hit: 4 }), { loudness: loud }) },
+    { src: "light", name: "light", moments: fileMoments(calmMeasure({ light: 2 })) },
+  ];
+  assert.ok(files[1].moments.every((moment) => moment.t >= 0.4), "no moment on the cut that starts the clip");
+  const heroes = rankHeroes(files);
+  assert.deepEqual([heroes[0].name, heroes[0].t], ["hit", 4]);
+  assert.match(heroes[0].reason, /impact 0\.9 .*sound \+20 dB|impact 0\.9 .*motion 0\.8/);
+  const lit = heroes.find((hero) => hero.name === "light");
+  assert.ok(lit && Math.abs(lit.t - 2) <= 0.5 && /light change/.test(lit.reason), "the light coming up is a hero");
+  assert.ok(heroes.findIndex((hero) => hero.name === "calm") === -1 || heroes.findIndex((hero) => hero.name === "calm") > heroes.indexOf(lit));
+  // A line said joins the moment near it.
+  const said = rankHeroes([{ ...files[1], lines: [{ start: 4.3, text: "go" }] }]);
+  assert.match(said[0].reason + JSON.stringify(said[0].signals), /"line":1/);
+});
+
+test("a file's hero moments are made once, kept by its size and modified time", async () => {
+  const folder = await mkdtemp(path.join(tmpdir(), "kino-heroes-"));
+  try {
+    const file = path.join(folder, "clip.mp4");
+    await writeFile(file, "one");
+    let made = 0;
+    const make = async () => { made += 1; return [{ t: made }]; };
+    assert.deepEqual(await createHeroCache().moments(file, make), [{ t: 1 }]);
+    const fresh = createHeroCache();
+    assert.deepEqual(await fresh.moments(file, make), [{ t: 1 }], "read from the .heroes-v1 file beside it");
+    assert.deepEqual(await fresh.moments(file), [{ t: 1 }], "then from memory");
+    assert.equal(made, 1);
+    assert.equal(await createHeroCache().moments(path.join(folder, "other.mp4"), null), null, "no file: nothing");
+    await writeFile(file, "changed");
+    await utimes(file, new Date(), new Date(Date.now() + 5000));
+    assert.equal(await createHeroCache().moments(file), null, "a changed file reads nothing kept");
+    assert.deepEqual(await createHeroCache().moments(file, make), [{ t: 2 }]);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+test("the board says where the top 3 heroes are in the edit, as advice", () => {
+  const heroes = [{ src: "a", name: "F1.2", t: 4 }, { src: "b", name: "F3.1", t: 1.5 }, { src: "a", name: "F1.2", t: 9 }];
+  const plays = [{ src: "a", from: 3, to: 6, at: (file) => 10 + file - 3 }];
+  const places = heroPlaces(heroes, plays);
+  assert.deepEqual(places.map((place) => place.at), [11, null, null]);
+  assert.equal(heroPlacesLine(places), 'heroes in the edit: 1 F1.2 4.0 s at 11.0 s · 2 F3.1 1.5 s not in the edit · 3 F1.2 9.0 s not in the edit. Put the top 3 on the hook, the turn and the payoff (look {mode:"heroes"} shows them).');
+  assert.equal(heroPlacesLine(heroPlaces(heroes.slice(0, 1), plays)), "heroes in the edit: 1 F1.2 4.0 s at 11.0 s.");
 });

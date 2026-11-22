@@ -65,6 +65,7 @@ Contents: Check · Looking · Review before final · Building in order
   grid, the crop dashed, subject boxes (`agent`: from `mark_subject`; `vision`: Mac only), the
   result. Cropping: framing reference.
 - `board {page?}`: the storyboard, 4 shots a page, with numbers (storyboard reference).
+- `heroes`: best clip moments, ranked; top 3 on hook, turn, payoff.
 - look {mode:"frames", times:[0.5,1,1.2], layer:"title"}: up to 60 chosen times as labeled pages (time, frame), cropped to a layer; few times get bigger tiles. every:4 with from/to thins a range.
 - look {mode:"frame", times:[1,1.45,1.9]}: 2 to 4 times side by side; an edit that adds a move ends its receipt with this call (start, middle, end).
 
