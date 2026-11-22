@@ -3,7 +3,7 @@
 // start works, and a layer without sound refuses a Volume animation in plain words. Also the clip
 // speed example (references/media.md: a Speed ramp on a video).
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
@@ -12,6 +12,8 @@ import { ffmpeg, makeVideo, run, skipWithoutMediaTools, startTestServer } from "
 import { jsonBlocks, skillSection } from "./skill.test.support.mjs";
 import { easingAt } from "../engine/easing.js";
 import { mediaFrameState } from "../engine/playback.js";
+import { BEAT_ANALYSIS_VERSION } from "../engine/beatDetection.js";
+import { SONG_SHAPE_VERSION } from "./song-shape.mjs";
 import { heardLines, lineLevels, mixCheck, soundMapText } from "./agent/sound-map.mjs";
 
 let server;
@@ -159,6 +161,26 @@ test("look sound measures the ducked mix: loudness every 0.5 s and the dip", { s
   assert.equal(edit.isError, undefined, edit.text);
   const after = await opening();
   before.forEach((level, index) => assert.ok(after[index] <= level - 8, `${after} after ${before}`));
+});
+
+test("the music map: a song's sections in look sound and status, and the facts of a join in the edit receipt", { skip: skipWithoutMediaTools }, async () => {
+  const song = await importTone("map-song.wav", 220, 8);
+  const file = path.join(server.dataDirectory, "media", path.basename(song));
+  // Beats every 0.5 s (bars of 2 s) and a kept shape with its bars and a chroma per bar, as fit_music and detect_beats keep them.
+  await writeFile(`${file}.beats`, JSON.stringify({ version: BEAT_ANALYSIS_VERSION, duration: 8, bpm: 120, period: 0.5, beats: Array.from({ length: 16 }, (_, index) => index * 0.5), onsets: [] }));
+  const lines = [0, 2, 4, 6];
+  await writeFile(`${file}.song`, JSON.stringify({ version: SONG_SHAPE_VERSION, seconds: 8, whole: true, sections: [{ at: 0, kind: "intro" }, { at: 4, kind: "drop", weight: 1 }], seams: [], marks: [], vocals: "none",
+    bars: { lines, all: [-9, -9, -2, -2], out: [], last: { bar: 3 } }, chroma: lines.map(() => [9, 1, 7, 1, 8, 7, 1, 9, 1, 7, 1, 6]) }));
+  await agent("project", { action: "create", id: "joins", name: "Joins", width: 640, height: 360, duration: 8 });
+  const piece = (name, mediaStart, mediaOffset) => ({ op: "add_layer", layerType: "audio", name, properties: { src: song, mediaSourceDuration: 8, mediaStart, mediaOffset, mediaDuration: 3 } });
+  const edited = await agent("edit", { project: "joins", ops: [piece("verse", 0, 0), piece("again", 3, 5)] });
+  assert.equal(edited.isError, undefined, edited.text);
+  assert.match(JSON.stringify(edited.data.notes), /song joins \(facts, not rules\).*3\.0 s jump: left song 3 s .*right song 5 s bar 3 on beat 3/, "the jump into the middle of a bar, in the receipt");
+  const look = await agent("look", { project: "joins", mode: "motion", ref: "sound" });
+  assert.equal(look.isError, undefined, look.text);
+  assert.match(look.text, /^music map-song\.wav: 8 s, 4 bars of 2 s \(120 bpm\), key C; 4-bar phrases start on bar 3, 8-bar on bar 3/m);
+  assert.match(look.text, /^ {2}drop +4\.0-8\.0 s, bars 3-4, e\d+/m);
+  assert.match((await agent("status", { project: "joins" })).text, /music: map-song\.wav 120 bpm C, intro 0, drop 4 \(song seconds\); 1 song join/);
 });
 
 test("mix check: a buried line, clipping, a level jump at a clip edge, a silent gap and a wide range are each named", () => {

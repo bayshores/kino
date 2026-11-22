@@ -555,6 +555,8 @@ export function songShape(samples, sampleRate, { bpm = null, whole = true, vocal
   });
   const novelty = spectralNovelty(vectors, Math.min(8, Math.floor(seconds / 4)));
   const sections = sectionsFromCurves({ low, rise, novelty, whole }).map((part) => refine(part, frames, samples, sampleRate));
+  // Where the sound changes without the low band moving (novelty peaks): the music map splits sections there.
+  const marks = peaks(novelty, 6, 0.35).filter((at) => at >= 4 && at <= seconds - 4);
   // The kick and bass back at full after a stop of 0.75 s or more is a drop, weighted by the size of the return.
   // One with a section within 1 s of it (a break that starts the stop, a drop already on the return) is that section's.
   for (const stop of stopReturns(frames)) {
@@ -578,7 +580,7 @@ export function songShape(samples, sampleRate, { bpm = null, whole = true, vocal
   return {
     sections: sections.map(onBar),
     seams: seams.map(onBar),
-    ...(bars ? { bars } : {}),
+    ...(bars ? { bars, chroma: chromaOfBars(samples, sampleRate, bars.lines), marks } : {}),
     features: {
       groove: grooveOf(frames.lowFlux, frames.hopSeconds, bpm, lowFrameOn),
       bass: clamp100(((lowSum / totalSum - 0.4) / 0.55) * 100),
@@ -712,6 +714,40 @@ export function barsOf(frames, grid, { samples = null, sampleRate = 0 } = {}) {
   };
 }
 
+const CHROMA_HZ = [130, 2000]; // pitches below a low C (kick, bass: no clear pitch in 190 ms) and above the harmonics that blur it are left out
+
+/**
+ * A chroma per bar: how much each of the 12 pitch classes (C first) sounds in the bar, 0 to 99 each,
+ * for the music map's key and key distance. 190 ms frames of a Fourier transform, each bin of
+ * 130 to 2000 Hz added to its pitch class, the frames of a bar summed. Plain JavaScript on the samples
+ * songShape already holds (a few hundred milliseconds for a song).
+ */
+export function chromaOfBars(samples, sampleRate, lines) {
+  const size = 2 ** Math.round(Math.log2(sampleRate * 0.186));
+  const hop = size / 2;
+  const pitchOf = new Int8Array(size / 2).fill(-1);
+  for (let k = 1; k < size / 2; k += 1) {
+    const hz = (k * sampleRate) / size;
+    if (hz >= CHROMA_HZ[0] && hz <= CHROMA_HZ[1]) pitchOf[k] = ((Math.round(12 * Math.log2(hz / 440)) + 9) % 12 + 12) % 12;
+  }
+  const window = new Float32Array(size).map((_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (size - 1)));
+  const sums = lines.map(() => new Float64Array(12));
+  const re = new Float64Array(size);
+  const im = new Float64Array(size);
+  let bar = 0;
+  for (let offset = 0; offset + size <= samples.length; offset += hop) {
+    const center = (offset + size / 2) / sampleRate;
+    while (bar + 1 < lines.length && lines[bar + 1] <= center) bar += 1;
+    for (let i = 0; i < size; i += 1) { re[i] = samples[offset + i] * window[i]; im[i] = 0; }
+    fft(re, im);
+    for (let k = 1; k < size / 2; k += 1) if (pitchOf[k] >= 0) sums[bar][pitchOf[k]] += Math.sqrt(re[k] * re[k] + im[k] * im[k]);
+  }
+  return sums.map((sum) => {
+    const top = Math.max(...sum, 1e-12);
+    return Array.from(sum, (value) => Math.round((value / top) * 99));
+  });
+}
+
 /** Spans [[from, to]] from times, joined across gaps of `gap` seconds or less, `min` long at least. */
 export function joinSpans(spans, { gap = 3, min = 2 } = {}) {
   const sorted = spans.filter(([from, to]) => to > from).sort((a, b) => a[0] - b[0]);
@@ -789,9 +825,10 @@ export function vocalShare(spans, seconds) {
 // millisecond, weights; 3: bars, and the bar of every section and seam; 4: bars list the bars where
 // kick and bass are out in place of thin, and the attack time of the hit on each line; 5: the kick
 // and bass back at full after a stop of 0.75 to 4 s is a drop, a repeating gap (4 or more) is not;
-// 6: the vocal spans are kept as `voice`, for reference_range).
-export const SONG_SHAPE_VERSION = 6;
-// Sections and seams are the same since version 5 (6 only added `voice`), so a kept version 5
+// 6: the vocal spans are kept as `voice`, for reference_range; 7: a chroma per bar and the novelty
+// marks, for the music map (engine/musicMap.js)).
+export const SONG_SHAPE_VERSION = 7;
+// Sections and seams are the same since version 5 (6 and 7 only added fields), so a kept version 5
 // still answers saved(); get() measures it again (fit_music, one song at a time, never at launch).
 const SAME_SECTIONS_SINCE = 5;
 const VOCALS_RETRY_MS = 10 * 60_000;
@@ -832,7 +869,11 @@ export function createSongShapeCache({ decode = decodeMono, vocals = null, vocal
     let spans = null;
     let found = "none";
     let failedAt = null;
-    if (vocals) {
+    if (kept?.vocals === "whisper" && Array.isArray(kept.voice)) {
+      // Measured again for the music map (7): the vocal spans are kept, whisper does not run twice.
+      spans = kept.voice;
+      found = "whisper";
+    } else if (vocals) {
       try { spans = await vocals(file, Math.min(240, seconds)); found = "whisper"; } catch (error) {
         // No model file is "none" (vocalsReady says when one is there); anything else, a missing
         // whisper-cli included, is tried again after 10 minutes.
@@ -840,7 +881,7 @@ export function createSongShapeCache({ decode = decodeMono, vocals = null, vocal
       }
     }
     const shape = songShape(samples, sampleRate, { bpm: beats ? beats.bpm : input, vocals: spans, beats });
-    const result = { version: SONG_SHAPE_VERSION, seconds, whole: true, sections: shape.sections, seams: shape.seams, ...(beats ? { bars: shape.bars ?? null } : {}), vocals: found, ...(spans ? { voice: spans } : {}), ...(failedAt ? { failedAt } : {}) };
+    const result = { version: SONG_SHAPE_VERSION, seconds, whole: true, sections: shape.sections, seams: shape.seams, ...(beats ? { bars: shape.bars ?? null } : {}), ...(shape.chroma ? { chroma: shape.chroma, marks: shape.marks } : {}), vocals: found, ...(spans ? { voice: spans } : {}), ...(failedAt ? { failedAt } : {}) };
     await writeFile(sidecar, JSON.stringify(result), { mode: 0o600 }).catch(() => { /* it still counts unsaved */ });
     return result;
   }

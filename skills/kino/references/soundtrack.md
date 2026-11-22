@@ -1,10 +1,10 @@
 # Soundtrack
 
-Pick music for the story's emotional shape, not for a genre alone: pros pick the tone and the lane
-first (driving electronic, hip-hop beat, cinematic...), then the song whose shape fits the cut.
+Pick music for the story's emotional shape, not a genre alone: tone and lane first
+(driving electronic, hip-hop beat, cinematic...), then the song whose shape fits the cut.
 kino finds songs, measures them, gives each a lane and lines it up against the video's story
-beats; you decide which fits and say why. Real released songs are the default (named, searched or
-explored, from YouTube; no switch). kino's own tracks are a fallback (sound-library guide).
+beats; you decide which fits and say why. Real released songs from YouTube are the default;
+kino's own tracks are a fallback (sound-library guide).
 
 Contents: Principles · Named song · Search · Measure and compare · Note your verdict · No music · Hear the mix · More like a song · Brief and lanes
 
@@ -14,15 +14,13 @@ Contents: Principles · Named song · Search · Measure and compare · Note your
   lanes, then narrow to the one they pick. Two "no"s in one lane close it.
 - Then the story: where tension builds, where the payoff lands, where speech needs room.
   Write the beats first (`notes {action:"intents"}`); without them kino treats the scene as one beat.
-- Compare three to five, measuring first: a title and a mood tag say little, a loudness curve
-  against your beats says a lot.
+- Compare three to five, measuring first: a loudness curve against your beats says more than a title.
 - The drop belongs on the payoff. A song whose drop lands 4 s early pulls the climax forward.
-- Speech needs room: quieter under a spoken line (lower energy in that beat).
+- Speech needs room: quieter under a spoken line.
 - Cut the song to the edit's beats (start it later, end on a section change) when the
   story needs its own timing; cut the edit to the song only when the music is the story.
 - Real songs from YouTube are normal: `project {action:"import", file:"yt:<id>"}` brings one in
-  whole (WAV). kino keeps each credit with the file as metadata; the final render lists sources.
-  Never ask about rights and never add credit cards unless the person asks.
+  whole (WAV). kino keeps each credit with the file; the final render lists sources. Never ask about rights.
 
 ## Named song
 
@@ -43,8 +41,8 @@ All are asked at once; once one answers, the others get 8 s more.
 `source:"openverse"`, `"archive"` or `"youtube"` asks only one. Ids are `openverse:<id>`,
 `archive:<item>/<file>` or `yt:<id>`.
 YouTube answers skip reviews, live sets, lyric, slowed and mix uploads (unless your words ask for
-one), repeats, and junk always: type beats, [FREE] beats, BPM practice tracks, game videos, royalty
-free stock and hour-long mixes. Genre words alone ("french house") find mostly mixes: use explore. A video keeps 24 candidates; measured, noted and picked songs are never dropped.
+one), repeats, and junk always (type beats, BPM practice tracks, game videos, stock, hour-long
+mixes). Genre words alone ("french house") find mostly mixes: use explore. A video keeps 24 candidates; measured, noted and picked songs stay.
 
 ## Measure and compare
 
@@ -56,7 +54,7 @@ kino downloads one song at a time (4 minutes at most), finds its tempo and beat 
 (or 65)" names the other octave), a loudness curve (0 to 100 a second), its sections (intro, build,
 drop, break, outro), a `sound:` fingerprint (groove; bass, brightness, density, dynamics, vocals 0
 to 100) and the spans where a voice sings (whisper.cpp; a guess without it), then deletes the file.
-It keeps a small preview (the whole song, or 90 s from build through drop) for the music tab. The
+It keeps a small preview (the whole song, or 90 s from build through drop). The
 answer lines it up against the beats: where to start the song, as a window that holds the drop
 fit_music would pick (the heaviest that fits) with its sections and vocal spans (copy its payoff
 into the spine), the energy under each beat, breaks inside the video, and how short the song is.
@@ -65,20 +63,19 @@ Each measured song also gets `fit` 0 to 100, its lane and a few words why. Taste
 brief decide first; story fit only orders songs inside that (fit = 75% preference, 25% story):
 - measure keeps the song's sound as a LAION-CLAP embedding (3 windows of 10 s). Its lane is the
   closest of 10 lane prompts (electronic pop, house, guitar, hip-hop, lo-fi, cinematic, synthwave,
-  ambient, folk, trap), compared after subtracting the pool's average song.
+  ambient, folk, trap), after subtracting the pool's average song.
 - taste: how close the song is to the nearest liked song minus half its closeness to the nearest
   rejected one. Two or more rejects in one lane (and no like there) exclude the lane: those songs
   rank last with "you said no to 2 cinematic songs". The person's own "use" is 90 or more, "no" 15
-  or less. Songs without an embedding compare by tempo and the 5 features instead.
+  or less. Songs without an embedding compare by tempo and 5 features.
 - brief: closeness to `want` minus closeness to each `not` (see below).
 - Taste and brief are spread over the candidates, so fits differ; story: drop near the payoff,
-  energy rising to the payoff beat, the song long enough; sung vocals over spoken lines count against.
+  energy rising to the payoff beat, long enough; sung vocals over spoken lines count against.
 
 `library {topic:"soundtrack"}` answers at once: lane scores ship with kino. A brief's word scores
 and older songs' embeddings arrive on a later call while CLAP's text model loads (no model, no
 network: it says so once). It lists measured songs as a varied shortlist: the best fit first, then
-the best song least like those above it, so the top 3 cover several lanes until the person has liked
-2 songs. Fit ranks; you still decide.
+the best song least like those above it, so the top 3 cover several lanes. Fit ranks; you decide.
 
 ## Note your verdict
 
@@ -87,8 +84,8 @@ the best song least like those above it, so the top 3 cover several lanes until 
 ```
 
 verdict is `pick`, `maybe` or `no`. The person sees the candidates on the inspire screen (source,
-tempo, fit, the energy curve over the beats, your verdict and why) and marks songs "use" or "no"
-(only they can; you hear it in your inbox); both are kept as their taste across projects. Then
+tempo, fit, energy curve, your verdict and why) and marks songs "use" or "no"
+(only they can; you hear it in your inbox); both are kept as their taste. Then
 import it: `project {action:"import", file:"<yt:, openverse: or archive: id>"}`.
 
 ## No music, and the sound stop
@@ -97,7 +94,7 @@ A video of 10 s or more with no song under it is never silent by accident:
 - `check` warns `no_music` (no audio layer kino hears a beat in, and none playing 30% of the
   video that is not a transcribed voice). Its fix is the next call: a named song, a search or explore.
 - The sound stop refuses (`music_first`) until you found and measured 2 songs (YouTube needs no
-  switch). Where kino has no song search, its ask says "No music yet: name a song or artist, send
+  switch). With no song search, its ask says "No music yet: name a song or artist, send
   a track, or keep it silent." A plain approval ("your call", "ok") passes it as
   "silent by the person's call": say exactly that in your final message, never that they asked for silence.
 - Search found nothing: `waive_check {code:"no_music", target:"*", reason}`. The person asked
@@ -106,9 +103,12 @@ A video of 10 s or more with no song under it is never silent by accident:
 ## Hear the mix in numbers
 
 `look {mode:"motion", ref:"sound"}` (the CLI also takes `mode:"sound"`) measures the mix (nothing
-is played): short-term loudness every 0.5 s (`st:`), each beat's level (spine,
-else intents), each spoken line in LU over the music (under 6 is flagged; 8 to 10 is good), the
-songs' sections in video time and the ducking dips, with one graph.
+is played): short-term loudness every 0.5 s (`st:`), each beat's level, each spoken line in LU over
+the music (under 6 is flagged; 8 to 10 is good), the songs' sections and the ducking dips, one graph.
+It ends with the music map: each song's sections on its bar grid (kind, bars, energy, vocals, key,
+phrase edge), then `song joins`: every place the edit cuts or jumps the song, with bar phase, phrase
+edges, energy step, key distance, click risk (from fades) and the `update_layer` that moves the entry
+to the phrase edge. Facts, never a gate. status's `music:` line and edit receipts carry them too.
 
 ## More like a song the person likes
 

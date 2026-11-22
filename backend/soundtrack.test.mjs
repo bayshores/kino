@@ -457,6 +457,7 @@ test("song shape cache with the beat analysis: bars are kept in the .song, and a
     const withBars = await cache.get(file, steady());
     assert.ok(withBars.version === SONG_SHAPE_VERSION && withBars.bars.lines.length === 24 && withBars.sections.every((part) => Number.isInteger(part.bar)), JSON.stringify(withBars.bars));
     assert.deepEqual(JSON.parse(await readFile(`${file}.song`, "utf8")), withBars);
+    assert.ok(withBars.chroma.length === withBars.bars.lines.length && withBars.chroma.every((row) => row.length === 12), "a chroma per bar for the music map");
     assert.deepEqual(await cache.get(file, steady()), withBars);
     assert.deepEqual((await cache.get(file, 120)).bars, withBars.bars, "read back with a tempo, bars kept");
     assert.equal(decodes, 2, "measured for the tempo, again for the bars, then read back");

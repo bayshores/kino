@@ -1592,6 +1592,12 @@ How to read it:
   plays on and fades); sections become `song-*`
   cues. Unverified by ear. Evidence:
   `engine/fitMusic.test.js`, `backend/agent-volume.test.mjs`.
+- **Music map** (look sound, status, edit receipts): a song's sections on its bar grid (kind, bars,
+  energy, vocals, key, phrase edge; `sectionAt(map, t)` in `engine/musicMap.js`) and the facts of every
+  cut, jump or join (bar phase, phrase edges, energy step, key distance, click risk from fades, the call
+  that moves it), measured with no model, cached by file size and mtime; advice, never a gate. Click risk is
+  read from the fades, not the samples. Evidence: `engine/musicMap.test.js`, `backend/agent-volume.test.mjs`,
+  `backend/soundtrack.test.mjs`.
 - **Song window, one drop chooser** (fit_music, soundtrack, board): the soundtrack answer and
   fit_music pick the same heaviest drop that fits; the answer prints the window's sections and vocal
   spans; with no payoff the drop plays the whole 4-bar groups its section holds (45% of the video before it; on a video too short for that the receipt names the payoff that gives a group; the drafted spine on a measured song too), a later given payoff a
