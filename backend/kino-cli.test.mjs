@@ -10,7 +10,7 @@ import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { exitCodeFor, finalNextLine, outputsDiffer, parseCommand, UsageError } from "../bin/kino.mjs";
+import { cliText, exitCodeFor, finalNextLine, outputsDiffer, parseCommand, UsageError } from "../bin/kino.mjs";
 import { planSetup } from "../bin/setup.mjs";
 import { ffmpeg, run, skipWithoutMediaTools, startTestServer } from "./media.test.support.mjs";
 
@@ -137,6 +137,16 @@ describe("parseCommand", () => {
     assert.equal(outputsDiffer((fd) => ({ dev: 1, ino: fd })), true);
     assert.equal(outputsDiffer(() => ({ dev: 1, ino: 5 })), false);
     assert.equal(outputsDiffer(() => { throw new Error("EBADF"); }), false);
+    // A piped text answer starts with its next line too (head keeps it) and says to read its
+    // images in one message; a terminal, a JSON answer and an answer with a next line at the top are left alone.
+    const look = 'sheet s1: 1=0s\nimage /tmp/a.png\nimage /tmp/b.png\nnext: check {"fix":"auto"}';
+    assert.equal(cliText(look).split("\n")[1], 'next: check {"fix":"auto"}');
+    assert.equal(cliText(look).split("\n")[4], "Read all 2 images above in one message (parallel Read calls), not one per turn.");
+    assert.equal(cliText("sheet\nimage /tmp/a.png\nb\nnext: status {}"), "sheet\nnext: status {}\nimage /tmp/a.png\nb\nnext: status {}", "one image: no note");
+    assert.equal(cliText(look, { tty: true }), look.replace("image /tmp/b.png\n", "image /tmp/b.png\nRead all 2 images above in one message (parallel Read calls), not one per turn.\n"));
+    assert.equal(cliText('{"ok":true,"next":"status {}"}'), '{"ok":true,"next":"status {}"}');
+    assert.equal(cliText("a\nnext: status {}\nb\nnext: status {}"), "a\nnext: status {}\nb\nnext: status {}");
+    assert.equal(cliText(`a\nb\nc\nd\nnext: edit ${"x".repeat(500)}`).split("\n")[1], "next: edit (the exact call is on the last line)");
   });
 
   test("edit reads operations inline, as an object with fields, or from a file", async () => {
@@ -375,6 +385,7 @@ describe("commands against a running kino", () => {
     assert.equal(status.code, 0, status.stderr);
     assert.equal(status.stdout, [
       "CLI demo (cli-demo) rev 3 · 1 scene · 1 layer · 0 anims",
+      'next: check {"fix":"auto"}', // piped output also names the next call second
       // Where the video stands (the brief from the chat), right after the header.
       "direction: no brief · replies 0/10",
       // It has a layer already: a change to an existing video, not a new one.
@@ -467,7 +478,8 @@ describe("commands against a running kino", () => {
 
   test("inspect fields=x, box answers box's x, and an error says which word after the comma kino took as what", async () => {
     const answer = await runKino(["inspect", "fields=x,", "box"], { env });
-    assert.deepEqual(answer, { code: 0, stdout: 'rev 3\nL1 box rectangle in s1\n  x 40\nnext: edit {"ops":[{"op":"update_layer","layer":"box","properties":{"x":"<new value>"}}]}\n', stderr: 'next: edit {"ops":[{"op":"update_layer","layer":"box","properties":{"x":"<new value>"}}]}\n' });
+    // The next line is also the first one when the output is piped, so `| head` keeps it.
+    assert.deepEqual(answer, { code: 0, stdout: 'rev 3\nnext: edit {"ops":[{"op":"update_layer","layer":"box","properties":{"x":"<new value>"}}]}\nL1 box rectangle in s1\n  x 40\nnext: edit {"ops":[{"op":"update_layer","layer":"box","properties":{"x":"<new value>"}}]}\n', stderr: 'next: edit {"ops":[{"op":"update_layer","layer":"box","properties":{"x":"<new value>"}}]}\n' });
     // widht is no field inspect knows, so it is read as a layer's name: the error says so.
     const misread = await runKino(["inspect", "box", "fields=x,", "widht"], { env });
     assert.equal(misread.code, 1);

@@ -37,6 +37,7 @@ How to read it:
   library`, thin clients of `POST /api/agent/<verb>` (`backend/agent/service.mjs`), owner-only. Evidence: `backend/agent-core.test.mjs`,
   `backend/agent-service.test.mjs`, `backend/agent-mcp.test.mjs`, `backend/agent-edit-repair.test.mjs`,
   `backend/kino-cli.test.mjs`, `backend/agent-replies.test.mjs`.
+- **Fewer round trips**: Verified. Piped CLI text answers carry `next:` on their second line too and say to Read several `image` paths in one message (`cliText`, `backend/kino-cli.test.mjs`); an inspect of several layers, or several open errors with ready fixes, gets one `next:` edit with an op each (`backend/agent-brief.test.mjs`, `backend/next-call.test.mjs`). Sheets already draw 972 px wide, the brief already saves every field in one call.
 - **Tool list size**: Verified. `npm run mcp:budget` (2026-10-30): about 5,799 tokens against the
   5,800 budget (`TOOL_LIST_TOKEN_BUDGET` in `backend/agent/tools.mjs`), 1 token of headroom; instructions under 4,096 chars.
 - **Token meter** (`backend/meter.mjs`): Partly verified. Estimates JSON, prose and image tokens; the

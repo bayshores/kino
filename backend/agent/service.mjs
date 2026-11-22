@@ -218,7 +218,7 @@ import { suggestStyleLines } from "../measure/suggest.mjs";
 import { changedParts, RENDER } from "./crew-locks.mjs";
 import { CrewError } from "./crew.mjs";
 import { callDetails as answerDetails, takeSaid } from "./said.mjs";
-import { answerText, call as nextOf, callText, cleanInput, missingFieldCall, opWithName, originFootage, originFootageNext, STATUS_CALL, unfilledSlot, withSuggestion } from "./next-call.mjs";
+import { answerText, call as nextOf, callText, cleanInput, fixOpsOf, missingFieldCall, opWithName, originFootage, originFootageNext, STATUS_CALL, unfilledSlot, withSuggestion } from "./next-call.mjs";
 
 // Inbox lines kept for one agent (a helper's hand-back to its lead) until that agent calls.
 const INBOX_FOR_OTHERS_KEPT = 50;
@@ -10570,7 +10570,8 @@ export function createAgentService(deps) {
     if (state.checked.errors) {
       const { findings } = await findingsFor(document, { fonts, codes });
       const blocking = findings.find((finding) => finding.severity === "error" && !finding.waived);
-      if (blocking?.fix && typeof blocking.fix === "object") return nextOf("edit", { ops: Array.isArray(blocking.fix) ? blocking.fix : [blocking.fix] });
+      // Every blocking error with a ready fix goes in the one edit (the first finding's fix leads).
+      if (blocking?.fix && typeof blocking.fix === "object") return nextOf("edit", { ops: fixOpsOf(findings, FIX_OPS_MOST) });
       // A finding that carries its own ready call (reference_kinds: the library search for the missing kind) names it.
       if (blocking?.call?.tool) return nextOf(blocking.call.tool, blocking.call.input);
       if (blocking) return nextOf("inspect", { targets: [String(blocking.ref)] });
@@ -10590,6 +10591,7 @@ export function createAgentService(deps) {
     return gate?.call ?? FINAL_CALL;
   }
 
+  const FIX_OPS_MOST = 6;
   const FINAL_CALL = nextOf("render", { action: "start", quality: "final", wait: true });
   // The scenes a final render of the whole video renders: not components, not other variants.
   const wholeScenes = (document) => document.scenes.filter((scene) => !scene.isComponent && !(scene.variant && scene.variant.of !== scene.id));
@@ -10817,16 +10819,29 @@ export function createAgentService(deps) {
   // An edit of what the agent just read: the layer or animation `target` names first (a name,
   // code or selector), with its first field when an edit sets that field. A scene, or nothing
   // found, leaves the layer for the agent to name.
+  // Several targets (an inspect of 2 or more layers) give one op each in the same edit, so the
+  // agent changes them in one call, not one per layer (at most INSPECT_OPS_MOST).
+  const INSPECT_OPS_MOST = 4;
   async function changeCall(record, target, field) {
-    let first = null;
-    if (target != null) {
+    const targets = (Array.isArray(target) ? target : [target]).filter((each) => each != null && each !== "").slice(0, INSPECT_OPS_MOST);
+    const found = [];
+    if (targets.length) {
       const codes = await syncCodes(record.document.id, record.document);
-      try { first = inspectTargets(createResolver(record.document, codes), codes, { targets: [target] }).first; } catch { /* not found */ }
+      const resolver = createResolver(record.document, codes);
+      for (const each of targets) {
+        try {
+          const { first } = inspectTargets(resolver, codes, { targets: [each] });
+          if (first && !found.some((entry) => entry.name === first.name)) found.push(first);
+        } catch { /* not found */ }
+      }
     }
-    const kind = first?.kind === "animation" ? "animation" : "layer";
-    const properties = { [editableField(kind, field) ? field : "<field>"]: "<new value>" };
-    if (kind === "animation") return nextOf("edit", { ops: [{ op: "update_animation", animation: first.name, properties }] });
-    return nextOf("edit", { ops: [{ op: "update_layer", layer: first?.kind === "layer" ? first.name : "<the layer to change>", properties }] });
+    const ops = (found.length ? found : [null]).map((first) => {
+      const kind = first?.kind === "animation" ? "animation" : "layer";
+      const properties = { [editableField(kind, field) ? field : "<field>"]: "<new value>" };
+      if (kind === "animation") return { op: "update_animation", animation: first.name, properties };
+      return { op: "update_layer", layer: first?.kind === "layer" ? first.name : "<the layer to change>", properties };
+    });
+    return nextOf("edit", { ops });
   }
 
   // When state.origin names a word the subject is known for and the person gave no footage of their
@@ -10906,7 +10921,7 @@ export function createAgentService(deps) {
         const named = asked.targets ?? asked.layers ?? asked.layer;
         const targets = Array.isArray(named) ? named : String(named ?? "").split(",").map((name) => name.trim());
         const fields = Array.isArray(asked.fields) ? asked.fields : typeof asked.fields === "string" ? asked.fields.split(",") : [];
-        return changeCall(record, targets[0], String(fields[0] ?? "").split(",")[0].trim());
+        return changeCall(record, targets, String(fields[0] ?? "").split(",")[0].trim());
       }
       if (state.checked?.rev !== record.revision) return checkCall(state);
       return changeCall(record, asked.anim ?? asked.layer);
