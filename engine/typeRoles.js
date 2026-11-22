@@ -94,9 +94,12 @@ const JOB_WEIGHT = { subtitle: 600, payoff: 900, label: 500 };
  * style}], Inter first), else Inter at the nearest weight it has. Never a weight the family lacks.
  * `family` (a family the agent named with no weight) keeps the choice inside that family: its text
  * in the project, else its installed weight nearest the job's.
+ * `pick` ({family, weight?, from}: the style bible's face for the job, else the face for the brief's
+ * kind of edit, engine/typeKinds.js) comes after the project's text and before any installed face:
+ * with a brief, a payoff or subtitle no longer falls to Inter. A named `family` keeps its own face.
  * Returns {family, weight, fontSource?, from} or null with no faces at all.
  */
-export function jobFace(job, { layers = [], role = null, faces = [], family = null } = {}) {
+export function jobFace(job, { layers = [], role = null, faces = [], family = null, pick = null } = {}) {
   const named = family ? String(family).trim().toLowerCase() : null;
   const inFamily = (name) => !named || String(name).toLowerCase() === named;
   if (named) faces = faces.filter((face) => face?.family && inFamily(face.family));
@@ -112,6 +115,7 @@ export function jobFace(job, { layers = [], role = null, faces = [], family = nu
     return { family: layer.fontFamily, weight, ...(layer.fontSource ? { fontSource: layer.fontSource } : {}), from: `the project's text ${layer.name ?? layer.id} (${layer.fontFamily} ${weight}, ${why})` };
   }
   const wanted = JOB_WEIGHT[job] ?? 400;
+  if (pick?.family && inFamily(pick.family)) return { family: pick.family, weight: Number(pick.weight) || wanted, from: pick.from ?? `${pick.family} (the brief's face for this job)` };
   const normal = faces.filter((face) => face?.family && (face.style ?? "normal") === "normal");
   const isInter = (face) => face.family.toLowerCase() === "inter";
   const exact = normal.filter((face) => face.weight === wanted).sort((a, b) => Number(isInter(b)) - Number(isInter(a)) || a.family.localeCompare(b.family))[0];

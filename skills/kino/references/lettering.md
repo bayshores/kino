@@ -48,6 +48,15 @@ Worn type, a word on a made panel, a word behind a subject, type beside one, fon
 
 Every face carries class tags: grotesk, editorial-serif, mono, condensed, heavy, extended, pixel, techno, blackletter, rounded, quirky, display, slab, serif, geometric, typewriter, stencil, caps, script, brush, decorative. `library {topic:"fonts", search:"editorial serif"}` (or `"techno sans"`) lists that class; a class word given to `set_font` as a family says it is a kind and gives that search. 41 faces from open foundries (Velvetyne, Collletttivo, independent; SIL OFL 1.1) are listed with `[<foundry>, OFL]`, carry their license text and credit, and download on demand from a pinned commit (hash checked). 27 Fontshare families (Clash Display, Cabinet Grotesk, Zodiak, Satoshi, Switzer...; ITF Free Font License 2.0) are listed with `[Fontshare, ITF FFL]` and are read from Fontshare's own zip when a project uses one, kept unedited on this machine. That license forbids serving them to anyone else: a share link's viewer draws such text in a fallback face (its answer names the family), so for an edit meant to be shared pick another class member. `check` may print the advice line `unchosen_font`: display text in a default sans (Inter, Roboto, Arial...) that no brand, style spec, reference line or the person's words chose, with no saved reference moment of type. It offers 3 faces by class that fit the brief's words, and never blocks; keep the default face if it is the right call.
 
+## Faces by kind of edit
+
+With a brief and no reference lettering, style bible face or project text, a payoff or subtitle with no family (board text, a text with a role, `add_captions {speech}` in a stand-in sans look) takes a face for the brief's kind of edit, and the receipt says which and why. Two pairs a kind, the project picks one (display / captions):
+- hard music edit (beat cuts, AMV, hype): Tanker / Cabinet Grotesk, or Big Shoulders / Satoshi. Condensed heavy caps land like a hit.
+- lyric or kinetic type video: Boska / Satoshi, or Clash Display / General Sans. A display serif reads like a record sleeve.
+- spoken-word captions (podcast, interview): Clash Display / Cabinet Grotesk, or Zodiak / Satoshi. A heavy grotesk with character, not the stock caption look.
+- product, car or app spot, trailer: Panchang / Switzer, or Clash Grotesk / General Sans. Wide caps read engineered.
+A family you name always wins (Inter for UI text or a brand that asks for it). These are kino's picks: with saved references, `default_font` flags them until a reference moment shows the face.
+
 ## Fonts like a reference
 
 `library {topic:"fonts", like:"yt:<id>", t, region:[x,y,w,h]}` ranks faces by the measured letters of a saved reference. Pass `t` at a moment with large lettering, plus `region`: a 640 px still within 0.1 s of `t` is measured, else the 240 px strip frame. Letters under 24 px rank on width and shape only, and the answer says so. Each face line reads `face vs ref: weight, width, contrast, upright or script`.

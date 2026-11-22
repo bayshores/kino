@@ -38,6 +38,7 @@ import { radioStep } from "./radio.mjs";
 import { pickedSketch } from "./sketches.mjs";
 import { PICK_QUESTION, cleanTreatments, originLine, pickedIdea, pickedSignature, pickedType, treatmentsProblem, treatmentsText, wordsOnly } from "./treatments.mjs";
 import { directionLock, styleContext, styleLine } from "../../engine/styleSpec.js";
+import { KIND_FACES, briefWords, editKind } from "../../engine/typeKinds.js";
 import { deckLine } from "../../engine/deck.js";
 import { majorityShape, namedShape, sizeLikeFootage } from "../../engine/quality/rules/shape.js";
 import { shapeOf } from "../../engine/footage/layout.js";
@@ -1184,9 +1185,14 @@ export function lockCall(state, { approve = false, video = null } = {}) {
   }
   // The picked treatment's type direction says what the fonts are for (the spec's type, else the pick's).
   const type = saved.type ?? pickedType(state?.brief?.treatments);
-  // The font of the sketch they picked in the app is the first offer.
-  const family = pickedSketch(state)?.font ?? (type ? `<font for: ${type}>` : "<font>");
-  const fonts = { caption: { family, size: "<px>" }, display: { family, size: "<px>" } };
+  // The font of the sketch they picked in the app is the first offer. With no type direction, the
+  // brief's kind of edit offers faces made for it (engine/typeKinds.js) after the references' own,
+  // so the agent does not fill the blank with the plain face it knows best.
+  const sketchFont = pickedSketch(state)?.font;
+  const kind = !sketchFont && !type ? KIND_FACES[editKind(briefWords(state?.brief))] : null;
+  const offer = (role) => `<font: the face your references show; else for ${kind.about}: ${kind.pairs.map((pair) => pair[role].family).join(" or ")}>`;
+  const family = sketchFont ?? (type ? `<font for: ${type}>` : "<font>");
+  const fonts = { caption: { family: kind ? offer("caption") : family, size: "<px>" }, display: { family: kind ? offer("display") : family, size: "<px>" } };
   // No drafted avoids: a ban is the person's words (a guessed one only warns, and the board
   // stop asks about it). Saved avoids are kept as they are.
   const kept = { ...(saved.wants?.length ? { wants: saved.wants } : {}), ...(saved.avoids?.length ? { avoids: saved.avoids } : {}) };

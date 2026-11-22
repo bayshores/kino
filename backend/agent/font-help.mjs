@@ -314,8 +314,12 @@ async function lookMatches({ categories, weights, names, styles = [], boost = []
     && tags.every((tag) => (family.classes ?? []).includes(tag))
     && scripts.every((script) => (family.subsets ?? []).some((subset) => subset.startsWith(script))));
   const own = new Set(KINO_OWN_FAMILIES);
-  const named = (family) => names.filter((word) => hasName(family, word)).length + Number(hasAny(family, boost))
-    + ranks.filter((word) => hasAny(family, RANK_NAMES[word])).length;
+  // A name or shape word counts when the family's name holds it or its class tags say it (Tanker and
+  // Big Shoulders are tagged condensed without the word in their names: "condensed heavy display"
+  // listed variable display faces A to Z, Foldit and Gluten first, in run v4-anime-hard-0558).
+  const tagged = (family, word) => (family.classes ?? []).includes(classWord(word) || word);
+  const named = (family) => names.filter((word) => hasName(family, word) || tagged(family, word)).length + Number(hasAny(family, boost))
+    + ranks.filter((word) => hasAny(family, RANK_NAMES[word]) || tagged(family, word)).length;
   // Best fit first: name words, then families kino does not pick itself, then more weights, then A to Z.
   matches.sort((a, b) => named(b) - named(a) || own.has(a.family) - own.has(b.family) || b.weights.length - a.weights.length || a.family.localeCompare(b.family));
   // Then one face per family line before its siblings: families that share their first name word
