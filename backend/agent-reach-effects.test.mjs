@@ -188,9 +188,12 @@ const EFFECT_PARAMETER_OVERRIDES = {
   invert: { amount: 0.8, keepHue: true },
   lightning: { bolts: 2, branches: 4, startX: 0.2, startY: 0.1, endX: 0.8, endY: 0.9, thickness: 14, color: "#FFD36B", seed: 5 },
   mosaic: { cell: 16, gap: 4, order: "sweep", angle: 45, outline: 1, outlineColor: "#000000", seed: 3 },
+  sharpen: { amount: 3, radius: 2 },
+  deband: { radius: 6, threshold: 0.08, grain: 6 },
+  echo: { count: 4, every: 0.2, decay: 0.7, mode: "screen" },
 };
 
-assert.equal(EFFECTS.length, 65,"the A5 evidence covers the current catalog size");
+assert.equal(EFFECTS.length, 68,"the A5 evidence covers the current catalog size");
 function effectOperation(definition, layer = "Artwork") {
   return {
     op: "add_animation", layer, effect: definition.key,
@@ -306,6 +309,32 @@ test("agent add_animation reaches Noise Mask Cell Size and the look matches the 
   }, "effect");
   const record = await saved(project);
   assert.equal(record.document.scenes[0].layers.find((layer) => layer.id === "art").animations[0].to.cellSize, 2);
+});
+
+// The fixture's tiles have hard, pixel-aligned edges, which a halo-free sharpen keeps as they are
+// and a still frame gives echo nothing to trail. So sharpen and deband go after a directional blur
+// (soft edges to steepen and flat ramps to smooth), and echo on the Artwork sliding sideways; the
+// look before each is that same setup without the new effect.
+test("agent add_animation reaches sharpen, deband and echo, and each changes the look; sharpen's look matches the saved render", async () => {
+  const definition = (key) => EFFECTS.find((entry) => entry.key === key);
+  const soft = { ...effectOperation(definition("directional-blur")), parameters: { ...effectDefaults("directional-blur"), length: 10, angle: 0 } };
+  const slide = { op: "add_animation", layer: "Artwork", animation: { id: "art.slide", kind: "custom", name: "Slide", start: 0, duration: 1.5, easing: [0, 0, 1, 1], from: { x: 0 }, to: { x: 40 } } };
+  for (const [key, setup] of [["sharpen", soft], ["deband", soft], ["echo", slide]]) {
+    const project = `reach-effect-${key}`;
+    await createProject(fixture(project));
+    const prepared = await agent("edit", { project, ops: [setup] });
+    assert.equal(prepared.isError, undefined, prepared.text);
+    const before = await lookFrame(project);
+    const reply = await agent("edit", { project, ops: [effectOperation(definition(key))] });
+    assert.equal(reply.isError, undefined, reply.text);
+    const record = await saved(project);
+    const stored = record.document.scenes[0].layers.find((layer) => layer.id === "art").animations.find((animation) => animation.effect === key);
+    assert.deepEqual([stored?.kind, stored?.to?.[Object.keys(EFFECT_PARAMETER_OVERRIDES[key])[0]]], ["effect", Object.values(EFFECT_PARAMETER_OVERRIDES[key])[0]], `${key} is stored with its settings`);
+    const frame = await lookFrame(project);
+    const changed = changedPixelCount(before, frame);
+    assert.ok(changed > 8, `${key} changes ${changed} look pixels at ${LOOK_TIME}s`);
+    if (key === "sharpen") await assertLookMatchesSavedRender(project, record.document, frame);
+  }
 });
 
 const PRESET_PARAMETER_OVERRIDES = {
