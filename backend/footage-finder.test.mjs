@@ -1477,7 +1477,8 @@ test("the skill's footage calls search, scan and import a stub video's shots; a 
   // Every final render's answer names its sources in one quiet line.
   const started = await agent("render", { project: "found", action: "start", quality: "final", format: "png", options: { time: 1 } });
   assert.notEqual(started.isError, true, started.text);
-  assert.match(started.text, / Sources \(for when the person publishes\): "Stub Series episode 1 fight scene" by Stub Studio \(.*\)\./);
+  assert.match(started.text, / publish: 1 clip from verified channels \(2 s\)\. YouTube: official studio or network footage usually gets a Content ID claim/);
+  assert.doesNotMatch(added.text, /publish/);
   assert.doesNotMatch(started.text, /rights|license/i);
   const done = await agent("render", { project: "found", action: "wait", job: started.data.job, timeout_s: 30 });
   assert.equal(done.data.status, "done", done.text);
@@ -1486,6 +1487,16 @@ test("the skill's footage calls search, scan and import a stub video's shots; a 
   const colors = new Set();
   for (let at = 0; at < pixels.length; at += 3 * 97) colors.add(`${pixels[at] >> 4},${pixels[at + 1] >> 4},${pixels[at + 2] >> 4}`);
   assert.ok(colors.size > 20, `${colors.size} colors in the rendered frame`);
+  // When the person says they upload: the platform's facts and the credits file beside a final video; no swap is applied.
+  const options = await agent("notes", { project: "found", action: "publish", where: "tiktok" });
+  assert.equal(options.isError, undefined, options.text);
+  assert.match(options.text, /^TikTok \(vertical 9:16\):$/m);
+  const mp4 = await agent("render", { project: "found", action: "start", quality: "final", format: "mp4", wait: true });
+  assert.notEqual(mp4.isError, true, mp4.text);
+  const finished = mp4.data?.files ? mp4 : await agent("render", { project: "found", action: "wait", job: mp4.data.job, timeout_s: 60 });
+  const credits = await readFile(finished.data.files[0].creditsFile ?? finished.data.files[0].path.replace(/\.mp4$/, ".credits.txt"), "utf8");
+  assert.match(credits, /^Clip: "Stub Series episode 1 fight scene" \(Stub Studio\)/m);
+  assert.match(finished.text, /publish: 1 clip from verified channels/);
 });
 
 // ---- what is said: captions (footage-finder/words.mjs) ----------------------------------------

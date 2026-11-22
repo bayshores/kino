@@ -22,8 +22,7 @@ absolute folder (the `kino` command resolves a relative one or `~`).
   `look {mode:"review"}` has shown every moment. Its receipt ends with Open notes (taste warnings, moments not reviewed, critic lines), never a refusal for them. With `wait:true` it
   answers when the file is checked; if the render takes longer, it says it is still running:
   then `render {action:"wait"}` until it returns the file. Use `quality:"draft"` only
-  if you need to see real motion. A final's answer ends with one `Sources` line (found footage,
-  songs, sounds) for when the person publishes.
+  if you need to see real motion. A final's answer ends with one `publish:` line and a `.credits.txt` beside the file (guide workspace).
 - Past the build, status (and the answer to the last stop) says `to final: 1) … N) render final`,
   and a refused final names every gate still open. From the first build on, status and check's counts line end with `a final render also needs: <gate by name> (<tool action>), ...` (nothing when none is open). If the bible's fonts differ from the screen, the line names the layers and the refusal gives two calls, your choice: `notes brief` to update the bible to the screen, or `set_font` to set those layers back (every caption line in that face). Text set back to a wide face from a condensed one can wrap: read the edit receipt's `text_wrap`. Plan them all at once, in that order
   (stops, intents, fixes, check, review, versus): a fix redoes what comes after. The viewer

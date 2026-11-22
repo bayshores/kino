@@ -205,6 +205,9 @@ import { createSongShapeCache } from "../song-shape.mjs";
 import { createAudioPeaksCache } from "../audio-peaks.mjs";
 import { createLoudnessCurves, measureLoudnessCurve } from "../loudness-curve.mjs";
 import { captionEvents, writeCaptionFiles } from "./caption-export.mjs";
+import { creditsText, platformsFor, publishLine, sourcesOf } from "../publish.mjs";
+import { notesPublishText, swapCalls } from "./publish-options.mjs";
+import { platformsNamed } from "../../engine/platforms.js";
 import { renderRange, rangeCaptions, fastPreviewOptions } from "../render-range.mjs";
 import { cueListText, isCueTarget } from "./cue-list.mjs";
 import { cutListText, cutTargetFrom, isCutTarget } from "./cut-list.mjs";
@@ -6577,12 +6580,14 @@ export function createAgentService(deps) {
     // Each line once: twelve found shots of one video share one credit.
     return [...new Set(media.filter((item) => item.credit?.line && playing.has(item.src ?? `/api/media/${item.id}`)).map((item) => item.credit.line))];
   }
-  // Every final render's answer ends with one quiet line: the found media it plays (footage,
-  // songs, sounds), kept for when the person publishes. Nothing is asked or checked here.
-  async function finalSources(document) {
-    const credits = await soundCredits(document);
-    if (!credits.length) return "";
-    return ` Sources (for when the person publishes): ${credits.slice(0, 3).join("; ")}${credits.length > 3 ? ` (+${credits.length - 3} more)` : ""}.`;
+  // Every final render's answer ends with one quiet `publish:` line: what in the video is someone
+  // else's and what platforms usually do about it, for when the person uploads (backend/publish.mjs,
+  // engine/platforms.js). Read from the credits the files keep: no network, nothing asked or checked,
+  // never a gate. creditsName is the file a video's credits are written to beside it.
+  async function finalSources(document, creditsName = "") {
+    const facts = sourcesOf(document, (await deps.listMedia?.()) ?? []);
+    const playsOn = (await agentState.read(document.id)).brief?.fields?.plays_on ?? null;
+    return { line: publishLine(facts, playsOn, creditsName), credits: creditsText(facts) };
   }
   // Whether the video (its longest scene) has music, for the sound stop: the no_music rule's test
   // (hasMusic) with the songs kino heard a beat in and the saved voice transcripts.
@@ -7656,6 +7661,31 @@ export function createAgentService(deps) {
       data: { unread: lines.length > 0, read } }, read ? { change(draft) { markReactionsRead(draft); } } : undefined);
   }
 
+  // notes {action:"publish", where}: asked for when the person says they will upload. The facts for
+  // the platform (the brief's plays_on when `where` is not given), then swaps as ready calls; a swap
+  // is never applied here (publish.mjs, publish-options.mjs).
+  async function notesPublish(projectId, document, input, codes) {
+    const facts = sourcesOf(document, (await deps.listMedia?.()) ?? []);
+    const playsOn = input.where ? { text: String(input.where) } : (await agentState.read(projectId)).brief?.fields?.plays_on ?? null;
+    if (input.where && !platformsNamed(String(input.where)).length) throw new AgentError("bad_input", "where is one of youtube, shorts, tiktok, instagram, facebook, x, snapchat, twitch, vimeo.");
+    const platforms = platformsFor(playsOn);
+    const layerOf = (src) => {
+      const layer = (document.scenes ?? []).flatMap((scene) => scene.layers ?? []).find((entry) => entry.src === src);
+      return layer ? { name: refName(layer.id, codes), type: layer.type } : null;
+    };
+    // A song's tempo from its saved beats (never a decode here); the library's nearest tracks by tempo.
+    let music = [], tempo = null;
+    const song = facts.sources.find((entry) => entry.kind === "song");
+    const songLayer = song ? (document.scenes ?? []).flatMap((scene) => scene.layers ?? []).find((entry) => entry.src === song.src) : null;
+    if (songLayer && deps.soundLibrary?.listMusic) {
+      try { tempo = Math.round((await beatAnalysis.saved?.(mediaFileOf(songLayer)))?.bpm) || null; } catch { /* no saved beats: no tempo to match */ }
+      if (tempo) music = deps.soundLibrary.listMusic({ bpm: `${tempo - 12} ${tempo + 12}` }, { seed: projectId }).results.sort((a, b) => Math.abs(a.bpm - tempo) - Math.abs(b.bpm - tempo));
+    }
+    const swaps = swapCalls({ facts, layerOf, music, tempo });
+    return done(projectId, { text: notesPublishText({ facts, platforms, swaps }),
+      data: { sources: facts.sources.map(({ kind, title, creator, seconds }) => ({ kind, title, creator, seconds })), platforms: platforms.list.map((entry) => entry.id), swaps: swaps.length } });
+  }
+
   // ---- notes and the plan -----------------------------------------------------------------
   async function notes(input, meta) {
     if (input.action === "judge" && (input.videos !== undefined || input.pair_id !== undefined)) return notesPicks(input, meta);
@@ -7672,6 +7702,7 @@ export function createAgentService(deps) {
 
     if (action === "brief") return notesBrief(projectId, input, meta, await directionFacts(record.document), record.document);
     if (action === "deck") return notesDeck(projectId, record.document, input);
+    if (action === "publish") return notesPublish(projectId, record.document, input, codes);
     if (action === "intents") return notesIntents(record, input, codes);
     if (action === "viewer") return notesViewer(record, input, codes);
     if (action === "critique") return notesCritique(record, input, codes);
@@ -8663,6 +8694,14 @@ export function createAgentService(deps) {
           try { saved.captionFiles = await writeCaptionFiles(target, captions); }
           catch (error) { saved.warnings = [...saved.warnings, `caption files not written: ${error.message}`]; }
         }
+        // A final video's credits: a ready-to-paste description block beside it (publish.mjs creditsText).
+        if (job.publish?.credits) {
+          try {
+            const creditsFile = `${target.replace(/\.[a-z0-9]+$/i, "")}.credits.txt`;
+            await writeFile(creditsFile, job.publish.credits, { mode: 0o600 });
+            saved.creditsFile = creditsFile;
+          } catch (error) { saved.warnings = [...saved.warnings, `credits file not written: ${error.message}`]; }
+        }
         // After a final render with sound: are the picture and the sound in step (ITU-R BT.1359)?
         if (job.quality === "final" && ["mp4", "webm", "mov"].includes(job.format)) {
           try { const finding = await avOffsetFinding(target); if (finding) saved.avOffset = finding; }
@@ -8778,6 +8817,7 @@ export function createAgentService(deps) {
       parts.push(`sound${job.files.length > 1 ? ` ${file.scene}` : ""}: ${describeLevels(file.validation.facts.audioLevels, file.loudness)}`);
     for (const file of job.files ?? []) parts.push(`${job.files.length > 1 ? `${file.scene}: ` : ""}${drawnText(file)}`);
     for (const file of job.files ?? []) if (file.captionFiles) parts.push(`captions ${file.captionFiles.join(", ")}`);
+    if (job.publish?.line && data.status === "done") parts.push(`${job.publish.line}${job.files?.some((file) => file.creditsFile) ? ` Credits file: ${job.files.filter((file) => file.creditsFile).map((file) => file.creditsFile).join(", ")}.` : ""}`);
     for (const file of job.files ?? []) if (file.motion?.stills.length || file.motion?.jumps.length) parts.push(motionText(file.motion, job.files.length > 1 ? file.scene : null));
     for (const file of job.files ?? []) if (file.cutFacts) parts.push(...cutLines(file.cutFacts, file.cutFacts.refs, { older: file.cutFacts.older, label: `${job.quality} ${job.id}${job.files.length > 1 ? ` ${file.scene}` : ""}` }));
     for (const file of job.files ?? []) if (file.avOffset) parts.push(`${file.avOffset.severity === "error" ? "E" : file.avOffset.severity === "warn" ? "W" : "ok"} av_offset${job.files.length > 1 ? ` ${file.scene}` : ""}: ${file.avOffset.message}`);
@@ -8910,12 +8950,16 @@ export function createAgentService(deps) {
         existing.length ? { kind: "overwrite-export", summary: `overwriting ${existing.join(", ")} with rev ${record.revision}` } : null,
       ], projectId, "render", input, record.revision);
       if (waiting) return waiting;
+      // A final render's publish line and credits text, read from the files' stored credits (publish.mjs).
+      const videoFile = ["mp4", "webm", "mov"].includes(format);
+      const publish = quality === "final" ? await finalSources(record.document, videoFile ? `${path.basename(targets[0]).replace(/\.[a-z0-9]+$/i, "")}.credits.txt` : "") : null;
       const batch = await exportBatches.create({ document: record.document, sceneIds: scenes.map(scene => scene.id), options, fonts, grantId: null });
       const snapshot = exportBatches.snapshot(batch).jobs[0];
       nextRenderId += 1;
       const job = { id, batchId: batch.id, projectId, rev: record.revision, quality, format, startedAt: now(), status: "queued",
         width: snapshot.width, height: snapshot.height, fps: snapshot.fps ?? fps, duration: snapshot.duration, ...(range ? { range } : {}), out: outFolder ? directory : null,
-        by: caller.getStore()?.by === "you" ? "you" : "agent", client: caller.getStore()?.client ?? null };
+        by: caller.getStore()?.by === "you" ? "you" : "agent", client: caller.getStore()?.client ?? null,
+        ...(publish ? { publish: { line: publish.line, ...(videoFile ? { credits: publish.credits } : {}) } } : {}) };
       // Captions in each scene also go into .srt and .vtt files beside its video (caption-export.mjs),
       // cut at options.duration. Only videos get them: a still, GIF, APNG or Lottie file has no
       // caption track, and a reversed or boomerang GIF does not follow the scene's clock.
@@ -8944,7 +8988,7 @@ export function createAgentService(deps) {
       const estimate = renderEstimate([...renders.values()], quality, scenes.reduce((sum, scene) => sum + scene.duration, 0)).seconds;
       const others = record.document.scenes.filter(entry => !scenes.some(scene => entry.id === scene.id) && !entry.isComponent).length;
       const note = (others ? ` The other ${plural(others, "scene")} ${others === 1 ? "is" : "are"} not in this file; scene:"all" exports each scene as its own file.` : scenes.length > 1 ? " Each scene produces its own file." : "")
-        + (quality === "final" ? await finalSources(record.document) + await waivedNote(record.document) : "")
+        + (quality === "final" ? (job.publish?.line ? ` ${job.publish.line}` : "") + await waivedNote(record.document) : "")
         + (openNotes.length ? `\nOpen notes (not gates; fix what you agree with and render again): ${openNotes.join(" · ")}.` : "")
         + (versusText ? `\nkino ran look versus for rev ${record.revision} (the reference gate):\n${versusText}` : "");
       // wait:true: one call starts the render and answers like wait (up to 55 s); a render that is

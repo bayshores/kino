@@ -190,7 +190,7 @@ export function takeCredit(candidate) {
     return { source: "commons", id: candidate.id, title, creator, page: candidate.page ?? null, license: candidate.license, licenseUrl: candidate.licenseUrl ?? null,
       line: candidate.credit ?? `"${title}" by ${creator}, ${candidate.license}`, file: "H.264 cut from Wikimedia Commons" };
   }
-  return { source: "youtube", id: candidate.id, title, creator, page: candidate.page ?? null, license: "unknown",
+  return { source: "youtube", id: candidate.id, title, creator, page: candidate.page ?? null, license: "unknown", ...(candidate.verified ? { verified: true } : {}),
     line: `"${title}" by ${creator} (${candidate.page ?? "YouTube"})`, file: "H.264 cut from YouTube" };
 }
 

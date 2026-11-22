@@ -2447,3 +2447,5 @@ The A5 audit (2026-10-18; full table: `git show 7fb9e073:docs/reachability.md`) 
 Deleted on 2026-10-18 after A5 (D1); git history keeps it. Every engine feature is reached through
 the ten tools and `kino`; the 27 open audit rows above are not counted as passed. Evidence:
 `tests/dashboard-browser.test.mjs`, `backend/desktop-edit-commands.test.mjs`.
+
+- **Publish facts, no nagging**: Verified with stubs. A final render's answer ends with one `publish:` line (found songs, official or fan footage, CC BY items, and what YouTube, TikTok, Instagram and 6 other platforms usually do; the brief's `plays_on` picks the platform) and a final mp4, webm or mov gets `<name>.credits.txt`; `notes {action:"publish", where}` answers the platform's facts and ready swap calls, applying none. Edits, drafts and checks print nothing. Evidence: `backend/publish.test.mjs`, `backend/footage-finder.test.mjs` (the skill's footage calls). Gap: the platform facts in `engine/platforms.js` are confirmed on the help page only for YouTube; the rest are marked unconfirmed.
