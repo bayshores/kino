@@ -147,6 +147,24 @@ test("a sheet draws its uncached tiles in one render, the same pixels frame draw
   assert.deepEqual((await alone.frame(prepared, 1.5, 64)).png, drawn[2].png, "a tile drawn with the others is the frame drawn alone");
 });
 
+test("an edit to a layer redraws only the frames it shows in", async (t) => {
+  // "late" has no opacity until it fades in at 1.2 s.
+  const late = (fill) => createLayer("rectangle", { id: "late", name: "Late", x: 30, y: 8, width: 16, height: 16, fill, opacity: 0,
+    animations: [{ id: "a1", start: 1.2, duration: 0.2, from: {}, to: { opacity: 1 }, easing: "linear" }] });
+  const sceneWith = (fill) => createScene({
+    id: "look-key-scene", width: 64, height: 36, duration: 2, background: "#ffffff",
+    layers: [createLayer("rectangle", { id: "box", name: "Box", x: 8, y: 8, width: 16, height: 16, fill: "#e02020" }), late(fill)],
+  });
+  const fonts = new FontRegistry();
+  const prepared = (scene) => ({ scene, fonts, key: sceneKey(scene, fonts) });
+  const cached = cachedLook(t, undefined, fonts);
+  const before = await cached.look.frames(prepared(sceneWith("#2020e0")), [0.5, 1.8], 64);
+  const after = await cached.look.frames(prepared(sceneWith("#20e020")), [0.5, 1.8], 64);
+  assert.deepEqual(after.map((entry) => entry.cached), [true, false], "0.5 s, where it is hidden, is not drawn again; 1.8 s is");
+  assert.notDeepEqual(after[1].png, before[1].png, "the frame it shows in has its new color");
+  assert.equal(after[0].key, before[0].key);
+});
+
 test("agent look cache renderer version is bumped for asset-aware keys", () => {
   assert.equal(RENDERER_VERSION, "a6.2");
 });

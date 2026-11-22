@@ -2099,6 +2099,10 @@ edit by hand. Dark and light, no purple. Main tests: `backend/dashboard.test.mjs
   the segment under the paused playhead and the next two are drawn, none while the window is hidden, and
   a newer revision stops a segment it changed; thumbnails and the dashboard's own check run at low
   priority. Test: `backend/preview-scheduler.test.mjs`.
+- **Thumbnails redraw only where an edit shows**: Verified in a hidden desktop window on a 40 s trailer.
+  A still frame's key holds only the layers that may show at its time, so a one-layer edit redrew 1
+  timeline thumbnail of 42, not all; none load while the window is hidden. Tests:
+  `backend/render-look-cache.test.mjs`, `frontend/dashboardLanes.test.js`.
 - **Background work yields to calls**: Partly verified. Preview segments, Inspire measuring and
   `reference_drift` wait 1 s after the last agent call (60 s at most); a step under way still finishes
   (`scripts/background-timing.mjs`). Tests: `backend/preview-scheduler.test.mjs`, `backend/inspire.test.mjs`.

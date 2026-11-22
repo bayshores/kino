@@ -155,7 +155,16 @@ test("thumbnails wait for the stage's first frame, pause while it waits or plays
   await settle();
   assert.deepEqual(started.slice(4), ["e"]);
   assert.ok(heard.length >= 4);
-  assert.deepEqual(queue.status(), { ready: true, waiting: false, playing: false, loading: 1 });
+  assert.deepEqual(queue.status(), { ready: true, waiting: false, playing: false, hidden: false, loading: 1 });
+  // A hidden window loads none (the server draws none); they load once it shows again.
+  queue.stage({ hidden: true });
+  queue.want(["f"]);
+  finish.get("e").resolve();
+  await settle();
+  assert.deepEqual(started.slice(5), [], "none while the window is hidden");
+  queue.stage({ hidden: false });
+  await settle();
+  assert.deepEqual(started.slice(5), ["f"]);
 });
 
 test("the ruler and the shots lane never draw marks closer than a few px: a thousand beats are not a solid bar", () => {

@@ -204,6 +204,19 @@ export function segmentWeight(layers) {
   return weight;
 }
 
+/**
+ * The scene as one still frame at `time` (seconds) sees it, for that frame's cache key: the
+ * scene's own settings and only the layers that may show then (segmentLayers), so an edit to a
+ * layer off screen at `time` leaves the key as it was. The frame a moment before and after count
+ * too (a shutter's samples, a smear), with `fps` the frame grid (default PREVIEW_FPS).
+ */
+export function stillKeyScene(scene, time, { fps = PREVIEW_FPS } = {}) {
+  const { layers: _layers, name: _name, ...settings } = scene;
+  const step = 1 / (fps > 0 ? fps : PREVIEW_FPS);
+  const times = [Math.max(0, time - step), time, time + step];
+  return { ...settings, layers: segmentLayers(scene, times, { hidden: rememberedHidden() }) };
+}
+
 function keyInputs(scene, segment, { size, fps, hidden }) {
   const times = sceneFrameTimes(scene, fps).slice(segment.first, segment.first + segment.count);
   const { layers: _layers, name: _name, ...settings } = scene;
