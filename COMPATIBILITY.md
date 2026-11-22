@@ -1833,6 +1833,10 @@ How to read it:
 - **Render memory**: Verified. Frames reach the page as IPC and `kino-frame://` links; a busy 1080x1920 final stays under 2,155 MB.
   Evidence: `backend/chromium-media-links.test.mjs`, `backend/raster-workers.test.mjs`. Gap: one
   transparent blurred scene varied by 1 level in 6 of 35 runs (cause not found).
+- **Render time estimate**: Verified. The start receipt learns from this project's last renders
+  (scaled by frames and pixels), else renders drawn the same way (Chromium or Resvg); wait and the
+  dashboard's render list say the time left from the frames drawn per second so far. A car spot's
+  final said "about 35s" and took 241 s; now "about 5 min". Evidence: `backend/render-estimate.test.mjs`.
 - **Several raster workers** (`KINO_RASTER_WORKERS`, 2 to 8): Opt-in. About twice as fast with 4
   workers; off by default because GPU drawing can differ by 1 level between workers.
 - **Render settings** (dashboard): Verified on macOS and WSL 2. Graphics card, encoder, quality and

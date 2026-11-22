@@ -133,6 +133,7 @@ import { blocksFinal, FINAL_GATES, tasteNotes } from "../../engine/quality/index
 import { ideaLines, signatureRanges } from "../../engine/quality/rules/signature.js";
 import { hasMusic, isMusicLayer } from "../../engine/quality/rules/sound.js";
 import { measureLayerBrightness, measureMixPeaks, measurePeakWindows, readMediaSource, readsBrightness, renderSceneFrames, sceneSoundClips, soundCurve, soundMixArgs, soundMixDuration } from "../export.mjs";
+import { sceneNeedsChromium } from "../raster-policy.mjs";
 import { runExportProcess } from "../export-process.mjs";
 import { buildVersions, radioCache, radioKey, radioLines, radioPhase, radioQuestion, songMarks } from "./radio.mjs";
 import { scriptPictureChanges, testDrawScriptLayers } from "../script-layer-frames.mjs";
@@ -8894,6 +8895,8 @@ export function createAgentService(deps) {
     const { item, items } = renderSummary(job);
     return { job: job.id, status: ["done", "failed", "canceled"].includes(job.status) ? job.status : item?.status ?? "gone",
       stage: item?.stage, queuePosition: item?.queuePosition, progress: item?.progress,
+      // Measured on this render: its frames drawn per second so far (render-estimate.mjs secondsLeft).
+      ...(item?.secondsLeft != null && !["done", "failed", "canceled"].includes(job.status) ? { secondsLeft: item.secondsLeft } : {}),
       ...(job.range ? { range: job.range } : {}),
       ...(job.path ? { path: job.path, size: job.size } : {}), ...(job.files ? { files: job.files, cachedScenes: job.cachedScenes, redrawnScenes: job.redrawnScenes } : {}),
       ...(job.files?.length === 1 && job.files[0].captionFiles ? { captionFiles: job.files[0].captionFiles } : {}),
@@ -8912,7 +8915,7 @@ export function createAgentService(deps) {
       list.push({ id: job.id, projectId: job.projectId, quality: job.quality, format: job.format, rev: job.rev, width: job.width, height: job.height,
         fps: job.fps, duration: job.duration, startedAt: new Date(job.startedAt).toISOString(), finishedAt: job.finishedAt ? new Date(job.finishedAt).toISOString() : null,
         by: job.by ?? "agent", client: job.client ?? null,
-        status: data.status, progress: data.status === "done" ? 1 : data.progress ?? null,
+        status: data.status, progress: data.status === "done" ? 1 : data.progress ?? null, secondsLeft: data.secondsLeft ?? null,
         path: job.path ?? job.files?.[0]?.path ?? null, size: job.size ?? null, files: (job.files ?? []).map(file => ({ scene: file.scene, path: file.path, size: file.size })),
         error: data.error ?? null, avOffset: job.files?.find(file => file.avOffset)?.avOffset ?? null });
     }
@@ -8978,6 +8981,7 @@ export function createAgentService(deps) {
     const parts = [`${job.id} ${job.quality} ${data.status} rev ${job.rev} ${job.width}×${job.height} ${fpsLabel(job.fps)}fps ${sec(job.duration)}s`];
     if (data.queuePosition) parts.push(`queue position ${data.queuePosition}`);
     if (data.progress != null) parts.push(`${Math.round(data.progress * 100)}%`);
+    if (data.secondsLeft != null) parts.push(`${estimateWords(data.secondsLeft)} left`);
     for (const file of job.files ?? []) parts.push(`${file.cached ? "reused" : "rendered"} ${file.scene}: ${file.path} (${Math.round(file.size / 1024)} KB${Number.isInteger(file.renderedFrames) ? `, ${file.renderedFrames} new frames` : ""}), file checks ${fileChecksText(file.validation)}${file.outputAudit ? `, decoded output audit ${file.outputAudit.ok ? "passed" : "failed"}` : ""}`);
     for (const file of job.files ?? []) if (file.validation?.facts?.audioLevels)
       parts.push(`sound${job.files.length > 1 ? ` ${file.scene}` : ""}: ${describeLevels(file.validation.facts.audioLevels, file.loudness)}`);
@@ -9150,8 +9154,10 @@ export function createAgentService(deps) {
         job.status = "failed"; job.error = `Could not save the rendered files: ${error.message}`;
         await saveRenderState().catch(() => {});
       });
-      // Learned from this computer's last finished renders of the same quality (render-estimate.mjs).
-      const estimate = renderEstimate([...renders.values()], quality, scenes.reduce((sum, scene) => sum + scene.duration, 0)).seconds;
+      // Learned from this computer's last finished renders of this project, else of renders drawn
+      // the same way (render-estimate.mjs); wait then says the time left from this render's own speed.
+      const estimate = renderEstimate([...renders.values()], { quality, seconds: scenes.reduce((sum, scene) => sum + scene.duration, 0), fps: job.fps,
+        width: job.width, height: job.height, projectId, chromium: scenes.some(sceneNeedsChromium) }).seconds;
       const others = record.document.scenes.filter(entry => !scenes.some(scene => entry.id === scene.id) && !entry.isComponent).length;
       const note = (others ? ` The other ${plural(others, "scene")} ${others === 1 ? "is" : "are"} not in this file; scene:"all" exports each scene as its own file.` : scenes.length > 1 ? " Each scene produces its own file." : "")
         + (quality === "final" ? (job.publish?.line ? ` ${job.publish.line}` : "") + await waivedNote(record.document) : "")

@@ -18,6 +18,7 @@ import { normalizeRenderQuality } from "./render-quality.mjs";
 import { LOOK_MOTION_SAMPLES } from "../engine/previewBlur.js";
 import { renderRange } from "./render-range.mjs";
 import { makeTempFolder, removeTempFolder } from "./temp-folders.mjs";
+import { secondsLeft } from "./agent/render-estimate.mjs";
 
 const TERMINAL = new Set(["completed", "failed", "canceled"]);
 const OPTION_KEYS = new Set(["format", "profile", "size", "fps", "width", "height", "quality", "gifEncoder", "mp4Encoder", "videoEncoder", "videoQuality", "loop", "playbackDirection", "transparent", "time", "design", "duration", "from", "to", "imageDPIRatio", "motionBlur", "shutterAngle", "motionSamples", "dither", "renderQuality", "sequenceArchive", "draftWidth", "draftFps", "loudness", "referenceLoudness"]);
@@ -418,6 +419,7 @@ export function createExportBatches({ mediaRoot, lifetime = 60 * 60 * 1000, maxB
       jobs: batch.jobs.map((job) => ({
         id: job.id, sceneId: job.sceneId, name: job.name, status: job.status, format: job.options.format,
         progress: job.progress, stage: job.stage, ...job.dimensions,
+        ...(job.status === "inProgress" && job.secondsLeft != null ? { secondsLeft: job.secondsLeft } : {}),
         fps: job.fps,
         cached: Boolean(job.cached),
         renderedFrames: job.result?.renderedFrames ?? job.sequence?.frameCount ?? null,
@@ -470,6 +472,8 @@ export function createExportBatches({ mediaRoot, lifetime = 60 * 60 * 1000, maxB
       job.stage = "queue";
       job.queuePosition = null;
       job.progress = null;
+      job.drawing = null;
+      job.secondsLeft = null;
       job.error = "";
       job.cached = false;
       job.validation = null;
@@ -541,6 +545,11 @@ export function createExportBatches({ mediaRoot, lifetime = 60 * 60 * 1000, maxB
               job.stage = event.stage;
               job.progress = event.stage === "render" && event.total > 0 ? event.completed / event.total : null;
               batch.touchedAt = Date.now();
+              // The time left, from the frames drawn per second since drawing began (render-estimate.mjs).
+              if (event.stage === "render" && Number.isInteger(event.completed)) {
+                job.drawing ??= { since: batch.touchedAt, from: event.completed };
+                job.secondsLeft = secondsLeft({ ...job.drawing, completed: event.completed, total: event.total, now: batch.touchedAt });
+              }
               if (job.sequence && event.stage === "render" && Number.isInteger(event.completed)) {
                 job.sequence.readyFrames = event.completed;
                 job.sequence.frameCount = event.total;
