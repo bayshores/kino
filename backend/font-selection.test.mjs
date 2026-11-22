@@ -40,6 +40,14 @@ test("font preparation resolves sparse faces, keeps pinned versions and never ch
   assert.deepEqual(notes, ["QA Font has no weight 300: set 400, its nearest"]);
 });
 
+test("set_font with a class word (blackletter) points to the library search for that class", async () => {
+  const fonts = await loadBundledFonts();
+  const catalog = { list: async () => ({ families: [] }), loadInto: async () => {} };
+  const layer = createLayer("text", { id: "one", text: "Test", fontFamily: "Inter", fontWeight: 400 });
+  await assert.rejects(prepareFontPatches([layer], { family: "blackletter" }, { fonts, catalog }), /a kind of font, not a family name.*library \{topic:"fonts", search:"blackletter"\}/);
+  await assert.rejects(prepareFontPatches([layer], { family: "No Such Face" }, { fonts, catalog }), /“No Such Face” is unavailable/);
+});
+
 test("a failed font download is refused without changing layers", async () => {
   const targets = [createLayer("text", { id: "one", text: "Test", fontFamily: "Inter", fontWeight: 400, fontStyle: "normal" })];
   const before = JSON.stringify(targets);

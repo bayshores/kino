@@ -301,6 +301,12 @@ const adviceDetail = (rule, found) => {
       .map((finding) => `${String(finding.measured).replace(/ moments$/, "")}${Number.isFinite(finding.at) ? `, free moment ${finding.at} s` : ""}`);
     return places.length ? ` (${places.join("; ")})` : "";
   }
+  // A default sans nothing chose: the face, and 3 faces by kind that fit the brief's words, in the line itself.
+  if (rule === "unchosen_font") {
+    const first = found[0];
+    const offers = (first?.offers ?? []).map((offer) => `${offer.family} (${offer.kind})`);
+    return offers.length ? ` (${first.measured} on display text; try ${offers.join(", ")}; library {topic:"fonts", search:"${first.kinds?.[0] ?? "grotesk"}"} lists more)` : "";
+  }
   if (rule !== "deck_unused") return "";
   const cards = [...new Set(found.flatMap((finding) => finding.unused ?? []))];
   return cards.length ? ` (unused cards: ${cards.slice(0, SHOWN_CARDS).join(", ")}${cards.length > SHOWN_CARDS ? ", …" : ""})` : "";

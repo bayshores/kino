@@ -3,6 +3,7 @@ import { documentFontReferences, fontTextCharacters } from "../engine/fontDocume
 import { fallbackFontRequests } from "../engine/fontGlyphReferences.js";
 import { fallbackFaces } from "../engine/fontFallback.js";
 import { textGraphemes } from "../engine/textSource.js";
+import { classWord } from "./font-classes.mjs";
 
 const key = (value) => String(value ?? "").normalize("NFC").trim().toLowerCase();
 const supports = (face, weight) => face.weight === weight ||
@@ -130,7 +131,8 @@ export async function prepareFontPatches(layers, choice, { fonts, catalog, notes
         if (!local.some((entry) => entry.style === style)) style = local[0].style;
         face = local.filter((entry) => entry.style === style).sort((a, b) => Math.abs(a.weight - weight) - Math.abs(b.weight - weight))[0];
         weight = face.variableAxes?.wght ? Math.max(face.variableAxes.wght.min, Math.min(face.variableAxes.wght.max, weight)) : face.weight;
-      } else throw new Error(`Font “${choice.family}” is unavailable. Connect to download it, upload it, or choose a local font.`);
+      } else if (classWord(choice.family)) throw new Error(`“${choice.family}” is a kind of font, not a family name. library {topic:"fonts", search:"${choice.family}"} lists the families of that class; set_font takes one of their names.`);
+      else throw new Error(`Font “${choice.family}” is unavailable. Connect to download it, upload it, or choose a local font.`);
     }
     if (notes && choice.weight !== undefined && weight !== choice.weight) {
       const line = `${face.family} has no weight ${choice.weight}: set ${weight}, its nearest`;

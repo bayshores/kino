@@ -10,6 +10,7 @@ import { fontIgnorableCharacter, parseCatalogFontSource, parseUnicodeRange, unic
 import { fallbackCatalogIds } from "../../engine/fontFallback.js";
 import { KINO_OWN_FAMILIES } from "../../engine/footage/treatments.js";
 import { textGraphemes } from "../../engine/textSource.js";
+import { classWord } from "../font-classes.mjs";
 import { withTextStylePatches, withWholeTextStyle } from "../../engine/textStyleRanges.js";
 
 // Tried after the renderer's own fallback families for the characters: families with wide symbol coverage.
@@ -259,7 +260,9 @@ function lookOf(term) {
   // "japanese script" names a writing system; "script" alone is a handwriting face.
   const scripts = [...new Set(words.filter((word) => SUBSET_WORDS[word]).map((word) => SUBSET_WORDS[word]))];
   const kept = scripts.length ? words.filter((word) => word !== "script") : words;
-  const known = (word) => CLASS_WORDS[word] || NAME_WORDS.includes(word) || STYLE_NAMES[word] || SUBSET_WORDS[word] || RANK_NAMES[word];
+  // Class tags (font-classes.mjs) no other list above holds as a word: grotesk, editorial, caps, techno, quirky...
+  const tagOf = (word) => (CLASS_WORDS[word] || NAME_WORDS.includes(word) || STYLE_NAMES[word] || SUBSET_WORDS[word] || RANK_NAMES[word] || WEIGHT_WORDS[word] ? "" : classWord(word));
+  const known = (word) => CLASS_WORDS[word] || NAME_WORDS.includes(word) || STYLE_NAMES[word] || SUBSET_WORDS[word] || RANK_NAMES[word] || tagOf(word);
   if (!kept.some(known)) return null;
   const categories = [...new Set(kept.filter((word) => CLASS_WORDS[word]).map((word) => CLASS_WORDS[word]))];
   const weights = kept.filter((word) => WEIGHT_WORDS[word]);
@@ -267,8 +270,9 @@ function lookOf(term) {
   const styles = kept.filter((word) => STYLE_NAMES[word]);
   const boost = kept.flatMap((word) => BOOST_NAMES[word] ?? []);
   const ranks = kept.filter((word) => RANK_NAMES[word]);
+  const tags = [...new Set(kept.map(tagOf).filter(Boolean))];
   const ignored = kept.filter((word) => !known(word) && !WEIGHT_WORDS[word] && !FILLER_WORDS.includes(word));
-  return { categories, weights, names, styles, boost, ranks, scripts, ignored, single: words.length === 1 };
+  return { categories, weights, names, styles, boost, ranks, tags, scripts, ignored, single: words.length === 1 };
 }
 
 /**
@@ -294,7 +298,7 @@ export async function classFamilies(words, catalog) {
 }
 
 // library {topic:"fonts", search:"condensed bold sans"}: catalog families of that kind, by their category, weights, style words and scripts.
-async function lookMatches({ categories, weights, names, styles = [], boost = [], ranks = [], scripts = [] }, catalog) {
+async function lookMatches({ categories, weights, names, styles = [], boost = [], ranks = [], tags = [], scripts = [] }, catalog) {
   const { families: all, offline } = await catalog.list({ limit: 2500 });
   const hasName = (family, word) => family.family.toLowerCase().includes(word);
   const hasAny = (family, parts) => parts.some((part) => hasName(family, part));
@@ -307,6 +311,7 @@ async function lookMatches({ categories, weights, names, styles = [], boost = []
   const matches = all.filter((family) => picks(family)
     && weights.every((word) => WEIGHT_WORDS[word](family.weights))
     && styles.every((word) => hasAny(family, STYLE_NAMES[word]))
+    && tags.every((tag) => (family.classes ?? []).includes(tag))
     && scripts.every((script) => (family.subsets ?? []).some((subset) => subset.startsWith(script))));
   const own = new Set(KINO_OWN_FAMILIES);
   const named = (family) => names.filter((word) => hasName(family, word)).length + Number(hasAny(family, boost))
@@ -354,15 +359,15 @@ async function namedFamilies(ignored, catalog) {
 }
 
 async function lookFamilies(wanted, term, catalog) {
-  const { categories, weights, styles = [], scripts = [], ranks = [] } = wanted;
+  const { categories, weights, styles = [], scripts = [], ranks = [], tags = [] } = wanted;
   const { matches: categoryMatches, offline, own } = await lookMatches(wanted, catalog);
   // A family the search names comes first, then the category's matches.
   const { found: named, rest: ignored } = wanted.ignored.length ? await namedFamilies(wanted.ignored, catalog) : { found: [], rest: [] };
   const matches = [...named, ...categoryMatches.filter((family) => !named.some((hit) => hit.id === family.id))];
   const range = (family) => (family.weights[0] === family.weights.at(-1) ? `${family.weights[0]}` : `${family.weights[0]}-${family.weights.at(-1)}`);
-  const kind = [...(categories.length ? categories : ["all categories"]), ...weights.map((word) => WEIGHT_LABELS[word]), ...styles, ...ranks.map((word) => `${word} first`), ...scripts].join(", ");
+  const kind = [...(categories.length ? categories : ["all categories"]), ...weights.map((word) => WEIGHT_LABELS[word]), ...styles, ...tags.map((tag) => `class ${tag}`), ...ranks.map((word) => `${word} first`), ...scripts].join(", ");
   const listed = matches.slice(0, LISTED);
-  const label = (family) => `${family.family} ${range(family)}${own.has(family.family) ? " [kino's own]" : ""}`;
+  const label = (family) => `${family.family} ${range(family)}${family.foundry ? ` [${family.foundry}, OFL]` : ""}${own.has(family.family) ? " [kino's own]" : ""}`;
   return [
     `catalog${offline ? " (offline: cached list)" : ""}, look ${JSON.stringify(term)} (${kind}, ${matches.length} match${named.length ? `; named first: ${named.map((family) => family.family).join(", ")}` : ""}${ignored.length ? `; ignored: ${ignored.join(", ")}` : ""}): ${listed.map(label).join(", ") || "none match; use fewer words"}${matches.length > LISTED ? ` +${matches.length - LISTED} more` : ""}`,
     "Compare by eye with the reference strip, or library {topic:\"fonts\", like:\"<picture path, or yt:id with t>\", region:[x,y,w,h]} ranks faces by the measured letters; set_font {layerIds, family, weight} downloads the one you pick."

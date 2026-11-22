@@ -1,5 +1,6 @@
 // Generic-look warnings: gradient_text, neon_on_dark, pure_frame, default_font, gradient_banding.
-import { coversFrame, readingTexts } from "../analysis.js";
+import { coversFrame, drawnSize, readingTexts } from "../analysis.js";
+import { toneClasses, typeOffers } from "../typeClasses.js";
 import { KINO_OWN_FAMILIES } from "../../footage/treatments.js";
 import { namesFamily } from "../../styleSpec.js";
 import { hexRgba, isGradient, luminance, paintColors } from "../model.js";
@@ -146,8 +147,7 @@ export function defaultFont(model, ctx) {
     const name = items[0].fontFamily;
     // With a saved reference, the fonts like call measures its lettering (GAPS item 1): at the moment
     // labeled type when there is one.
-    const typed = (ctx.seenRefs ?? []).flatMap((ref) => (ref.seen ?? []).filter((moment) => moment.kinds?.includes("type")).map((moment) => ({ id: ref.id, at: moment.at })))
-      .sort((a, b) => a.at - b.at)[0];
+    const typed = typedMoment(ctx);
     const like = typed ? ` library {topic:"fonts", like:"${typed.id}", t:${typed.at}, region:[x,y,w,h]} ranks faces by the lettering there.`
       : withRefs ? ' library {topic:"fonts", like:"<saved reference id>", t:<seconds>, region:[x,y,w,h]} ranks faces by the lettering at that moment.' : "";
     return {
@@ -157,6 +157,43 @@ export function defaultFont(model, ctx) {
         ? `library {topic:"fonts", search:${search ?? '"<the type your reference strip shows, e.g. condensed bold sans>"'}}, then set_font {layerIds, family, weight}; to keep ${name}: notes {action:"brief", fields:{style:{lines:[{text:"${name} titles", ref:"<saved reference id>", at:<seconds>}]}}} (a line at a moment of a saved reference that shows it).${like}`
         : `${search ? `library {topic:"fonts", search:${search}} lists fonts like your references' type; then t` : "T"}ake the typeface from your references (notes brief: style fonts), or set ${name} there if a reference or the brand chose it.${like}`,
         ...(search ? { call: { tool: "library", input: { topic: "fonts", search: typeWords } } } : {}) },
+    };
+  });
+}
+
+// The first moment a saved reference labeled type: { id, at } or undefined. default_font's fix
+// points at it (the fonts like call measures that lettering), and unchosen_font stays quiet for it.
+const typedMoment = (ctx) => (ctx.seenRefs ?? []).flatMap((ref) => (ref.seen ?? []).filter((moment) => moment.kinds?.includes("type")).map((moment) => ({ id: ref.id, at: moment.at })))
+  .sort((a, b) => a.at - b.at)[0];
+
+/**
+ * Advice (level info, never a gate): display text set in a common default sans that nothing chose,
+ * with no reference moment of type to measure. It offers 3 faces by kind that fit the words of the
+ * brief (typeClasses.js). It reads the same choices as default_font (brand fonts, the style spec,
+ * reference lines, the person's words), so it never fires for a face somebody picked.
+ */
+export function unchosenFont(model, ctx) {
+  if (typedMoment(ctx)) return [];
+  const named = new Set([...(ctx.brandFonts ?? []).map((font) => familyOf(font)), ...chosenFamilies(ctx)]);
+  const shorter = Math.min(model.width, model.height);
+  const byFamily = new Map();
+  for (const item of readingTexts(model)) {
+    const family = familyOf(item.fontFamily);
+    if (!DEFAULT_FONTS.includes(family) || named.has(family) || drawnSize(model, item) < shorter * 0.06) continue;
+    if (!byFamily.has(family)) byFamily.set(family, []);
+    byFamily.get(family).push(item);
+  }
+  const words = [...(ctx.asks ?? []).filter((ask) => ask.field !== "never").map((ask) => ask.text), ctx.style?.type, ctx.style?.quote, ctx.style?.idea];
+  return [...byFamily].map(([family, items]) => {
+    const kinds = toneClasses(words);
+    const offers = typeOffers(kinds, [family, ...DEFAULT_FONTS]);
+    const name = items[0].fontFamily;
+    const list = items.slice(0, 3).map((item) => ctx.name(item)).join(", ");
+    return {
+      rule: "unchosen_font", severity: "info", itemId: items[0].id, itemIds: items.map((item) => item.id), measured: name, required: "a chosen face",
+      kinds, offers,
+      message: `${list} ${items.length === 1 ? "is" : "are"} set in ${name}, a default sans nothing in the brief chose. For this brief's words, faces to try: ${offers.map((offer) => `${offer.family} (${offer.kind})`).join(", ")}.`,
+      fix: { kind: "hint", text: `set_font {layerIds, family:"${offers[0]?.family ?? ""}"}; library {topic:"fonts", search:"${kinds[0]}"} lists more of that kind. Keep ${name} if it is the right call: this is advice, not a gate.` },
     };
   });
 }

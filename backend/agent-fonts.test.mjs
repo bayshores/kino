@@ -83,7 +83,8 @@ async function freshCatalog(t) {
   const dataRoot = await mkdtemp(path.join(tmpdir(), "kino-agent-fonts-"));
   t.after(() => rm(dataRoot, { recursive: true, force: true }));
   const calls = [];
-  const catalog = await createFontCatalog({ dataRoot, fetchImpl: fakeFetch(calls), enabled: true });
+  // foundryFile: null keeps the shipped foundry families out of these counted lists.
+  const catalog = await createFontCatalog({ dataRoot, fetchImpl: fakeFetch(calls), enabled: true, foundryFile: null });
   return { catalog, calls, dataRoot, fonts: await loadBundledFonts() };
 }
 
@@ -233,6 +234,27 @@ test("fonts library look search: sans serif is one category, condensed is a name
   // "brush script" is inside one family's name: the name result comes first, then the look's families.
   const brush = await fontsLibraryText("brush script", { fonts, catalog });
   assert.match(brush, /^installed: none match\ncatalog: Nanum Brush Script 400\n.*\ncatalog, look "brush script" \(handwriting, 2 match\): Nanum Brush Script 400, Zeyada 400\n/);
+});
+
+// A search word that is a class tag (grotesk, editorial, techno, pixel...) returns the faces that carry the tag.
+test("fonts library class search: a class tag word returns the families tagged with it, foundry faces say so, and tags join other words", async () => {
+  const entry = (family, category, weights, classes, foundry) => ({ family, category, weights, classes, subsets: ["latin"], ...(foundry ? { foundry } : {}) });
+  const families = [
+    entry("Apfel Grotezk", "sans-serif", [400, 700], ["grotesk", "sans", "quirky"], "Collletttivo"), entry("Ronzino", "sans-serif", [400], ["grotesk", "sans"], "Collletttivo"),
+    entry("Mazius Display", "serif", [400], ["editorial-serif", "serif", "display"], "Collletttivo"), entry("Playfair Display", "serif", [400, 900], ["editorial-serif", "serif"]),
+    entry("Inter", "sans-serif", [400, 900], ["sans"]), entry("Orbitron", "sans-serif", [400, 900], ["sans", "techno", "extended"]),
+  ];
+  const catalog = { list: async ({ search = "" } = {}) => {
+    const found = families.filter((family) => family.family.toLowerCase().includes(search.toLowerCase()));
+    return { families: found, total: found.length, offline: false };
+  } };
+  const fonts = { entries: () => [] };
+  const grotesk = await fontsLibraryText("grotesk", { fonts, catalog });
+  assert.match(grotesk, /\(all categories, class grotesk, 2 match\): Apfel Grotezk 400-700 \[Collletttivo, OFL\], Ronzino 400 \[Collletttivo, OFL\]\n/);
+  assert.match(await fontsLibraryText("editorial serif", { fonts, catalog }), /\(serif, class editorial-serif, 2 match\): Playfair Display 400-900, Mazius Display 400 \[Collletttivo, OFL\]\n/);
+  assert.match(await fontsLibraryText("techno sans", { fonts, catalog }), /\(sans-serif, class techno, 1 match\): Orbitron/);
+  assert.match(await fontsLibraryText("grotesque", { fonts, catalog }), /class grotesk, 2 match/, "grotesque means grotesk");
+  assert.match(await fontsLibraryText("techno grotesk", { fonts, catalog }), /0 match/, "every tag must be carried");
 });
 
 // The hand-lettering study found "brush", "marker", "stencil", "slab" and "japanese" matched nothing
