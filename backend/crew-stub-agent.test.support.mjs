@@ -14,9 +14,7 @@
 //                     names, if set (for a longer, realistic run of the crew screen)
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+import { fileURLToPath } from "node:url";
 
 /**
  * Writes stub `claude` and `codex` programs into `folder` (made if needed). Returns the env a
@@ -24,7 +22,10 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
  */
 export async function writeStubPrograms(folder) {
   await mkdir(folder, { recursive: true });
-  const stub = `#!/usr/bin/env node\nimport(${JSON.stringify(fileURLToPath(import.meta.url))}).then((m) => m.runStub(${JSON.stringify(path.join(root, "node_modules/@modelcontextprotocol/sdk"))})).catch((e) => { console.error(e); process.exit(3); });\n`;
+  // The MCP SDK's client files, found the way an import finds them (a worktree inside the
+  // checkout uses the checkout's node_modules), not at a fixed node_modules path.
+  const sdk = { client: import.meta.resolve("@modelcontextprotocol/sdk/client/index.js"), stdio: import.meta.resolve("@modelcontextprotocol/sdk/client/stdio.js") };
+  const stub = `#!/usr/bin/env node\nimport(${JSON.stringify(fileURLToPath(import.meta.url))}).then((m) => m.runStub(${JSON.stringify(sdk)})).catch((e) => { console.error(e); process.exit(3); });\n`;
   for (const name of ["claude", "codex"]) {
     await writeFile(path.join(folder, name), stub);
     await chmod(path.join(folder, name), 0o755);
@@ -32,9 +33,9 @@ export async function writeStubPrograms(folder) {
   return { KINO_CLAUDE: path.join(folder, "claude"), KINO_CODEX: path.join(folder, "codex") };
 }
 
-export async function runStub(sdkRoot) {
-  const { Client } = await import(pathToFileURL(path.join(sdkRoot, "dist/esm/client/index.js")).href);
-  const { StdioClientTransport } = await import(pathToFileURL(path.join(sdkRoot, "dist/esm/client/stdio.js")).href);
+export async function runStub(sdk) {
+  const { Client } = await import(sdk.client);
+  const { StdioClientTransport } = await import(sdk.stdio);
   const argv = process.argv.slice(2);
   const program = path.basename(process.argv[1]);
   let server;
