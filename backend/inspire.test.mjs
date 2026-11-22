@@ -873,6 +873,39 @@ test("the embedding models run on 2 sleeping onnxruntime threads, not one spinni
   assert.equal(onnxSessionOptions({ KINO_ONNX_THREADS: "99" }).intraOpNumThreads, 2);
 });
 
+test("a search result measures without the whisper pass; an agent's read or save of it runs the voice pass once", async () => {
+  const asked = [];
+  const inspire = createInspire({
+    directory: path.join(folder, "voice-later"), projectState: memoryProjects(),
+    search: async (query, { count }) => parseSearchLines(await readFile(RECORDED, "utf8")).slice(0, count),
+    async download(videoId, workFolder) {
+      const file = path.join(workFolder, "clip.mp4");
+      await (await import("node:fs/promises")).writeFile(file, "not really a video");
+      return file;
+    },
+    probe: async () => ({ duration: 30 }),
+    findShots: async () => ({ shots: [{ start: 0 }, { start: 10 }] }),
+    findBeats: async () => ({ beats: [0, 10], bpm: 6 }),
+    fingerprint: async () => ({ fingerprint: { seconds: 30, look: { brightness: 0.2, darkShare: 0.1 } }, prints: [] }),
+    heard: async (file, options) => { asked.push(options.voice); return options.voice ? { change: null, voice: [[0, 2]], by: "whisper" } : { change: null, voice: null, by: "none", voiceLater: true }; },
+    fetchThumb: async () => Buffer.from("jpeg bytes"),
+  });
+  const [first, second] = (await inspire.search("p1", "walking tour edit", { count: 2 })).results.map((result) => result.id);
+  const settled = async (id) => { for (let tries = 0; tries < 200; tries += 1) { const state = (await inspire.reference(id)).state; if (state === "measured") return; await new Promise((resolve) => setTimeout(resolve, 20)); } };
+  await settled(first);
+  await settled(second);
+  assert.deepEqual(asked.slice(0, 2), [false, false], "no voice pass for a search result");
+  // A plain read of a measured result asks for its voice once; a save of the other does too.
+  await inspire.reference(first);
+  await inspire.setSaved("p1", second);
+  for (let tries = 0; tries < 200 && asked.length < 4; tries += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(asked, [false, false, true, true]);
+  for (let tries = 0; tries < 200 && (await inspire.reference(first, { full: true })).heard?.voiceLater; tries += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual((await inspire.reference(first, { full: true })).heard, { change: null, voice: [[0, 2]], by: "whisper" });
+  await inspire.reference(first);
+  assert.equal(asked.length, 4, "heard once it is not asked again");
+});
+
 test("a sound effect search waits only behind other sounds, never behind queued videos", async () => {
   const directory = path.join(folder, "sound-first");
   const releases = [];
@@ -915,7 +948,7 @@ test("a whole measure through a stub yt-dlp: the generated video's cuts and beat
     const inspire = createInspire({ directory, projectState: memoryProjects(), ...(await inspireTools({ command: STUB })) });
     const found = await inspire.search("p1", "fast cut walking edit", { by: "you", count: 1 });
     const ref = await inspire.reference(found.results[0].id, { wait: 60_000 });
-    assert.equal(ref.state, "measured", ref.error);
+    assert.equal(ref.state, "measured", JSON.stringify(ref));
     assert.equal(ref.numbers.shots, 5);
     assert.deepEqual(ref.numbers.cuts.map((time) => Math.round(time * 4) / 4), [1, 2, 3.25, 4.5]);
     assert.deepEqual(ref.numbers.onBeat, [true, true, false, true]);
