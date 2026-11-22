@@ -9,6 +9,7 @@ import { isEditorUrl, serviceRequestAllowed } from "./navigation.mjs";
 import { installEditCommands } from "./edit-commands.mjs";
 import { installOpenSource } from "./open-source.mjs";
 import { installAgentConnect } from "./agent-connect.mjs";
+import { outsideShell, revealRender, underAutomation } from "./outside.mjs";
 import { installGpuFallback } from "./gpu-fallback.mjs";
 import { desktopLinkUrl, parseDesktopLink } from "../engine/shareUrls.js";
 import { SCRIPT_FRAME_PATH } from "../engine/scriptLayer.js";
@@ -111,8 +112,16 @@ if (!app.requestSingleInstanceLock()) {
       event.senderFrame?.url.startsWith(`${origin}/`);
   }
   installEditCommands({ ipcMain, trustedSender, isClosing: () => stopping || quitting });
-  installOpenSource({ ipcMain, shell, trustedSender, isClosing: () => stopping || quitting });
-  installAgentConnect({ ipcMain, shell, trustedSender, isClosing: () => stopping || quitting, bundle: path.join(root, "release/kino.mcpb") });
+  // Under automation (Playwright, a recorder's temporary profile) nothing opens outside the app.
+  const outside = outsideShell(shell, underAutomation({ argv: process.argv, env: process.env, hasSwitch: (name) => app.commandLine.hasSwitch(name) }));
+  installOpenSource({ ipcMain, shell: outside, trustedSender, isClosing: () => stopping || quitting });
+  installAgentConnect({ ipcMain, shell: outside, trustedSender, isClosing: () => stopping || quitting, bundle: path.join(root, "release/kino.mcpb") });
+  // A finished render's "Open" (frontend/dashboard/live.jsx): shown in Finder; its file comes from the local service.
+  ipcMain.handle("kino:reveal-render", (event, id) => revealRender({ shell: outside, trusted: trustedSender(event) && !stopping && !quitting, id, exists: existsSync,
+    where: async (job) => {
+      const response = await fetch(`${origin}/api/dashboard/renders/${encodeURIComponent(job)}/where`, { headers: { "X-Kino-Owner": ownerToken }, signal: AbortSignal.timeout(5000) });
+      return response.ok ? (await response.json()).path : null;
+    } }));
   // GPU drawing turned off after the GPU process quit: the dashboard says so and offers a restart.
   installGpuFallback({ app, ipcMain, trustedSender, windows, isClosing: () => stopping || quitting });
   ipcMain.on("kino:window-state", (event) => {
@@ -456,7 +465,7 @@ if (!app.requestSingleInstanceLock()) {
     const openBundledFolder = async (name) => {
       const directory = app.isPackaged ? path.join(process.resourcesPath, name) : path.join(root, ".local/macos-tools/dist", name);
       try {
-        const error = existsSync(directory) ? await shell.openPath(directory) : "Build the bundled media tools with npm run desktop:tools.";
+        const error = existsSync(directory) ? await outside.openPath(directory) : "Build the bundled media tools with npm run desktop:tools.";
         if (error) dialog.showErrorBox("kino could not open the bundled files", error);
       } catch (error) {
         dialog.showErrorBox("kino could not open the bundled files", error.message);

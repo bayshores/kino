@@ -103,6 +103,7 @@ Which file does what, for a first code change.
 | `engine/playback.js` and `engine/mediaPlay.js` | Media Play timing, Freeze, GIF frame clock and sync |
 | `backend/media-probe.mjs` and `backend/gif-frame-cache.mjs` | Media measurement, GIF frame timelines, and decoded frame cache |
 | `backend/check-proxy.mjs` | The 480 px proxy of each video that check and look pictures read (never a render), kept in cache/check-proxy |
+| `backend/posters.mjs` | A finished render's poster and each project card's poster, from its newest render or look frame, kept in cache/posters |
 | `backend/import-queue.mjs` | After an import, one background job at a time: compose's footage measure and song reading (service.mjs prepareImported), then the check proxy |
 | `backend/media-frames.mjs` and `backend/frames/kino-frames.swift` | Footage motion blur and in-between frames from Apple's VideoToolbox frame processor, made once per clip into the flow cache |
 | `backend/footage/sounds.mjs` | A clip's sounds besides words (the macOS sound classifier, kino-measure `--sounds`), kept beside the file as `.sounds-v1` |
@@ -145,6 +146,7 @@ Which file does what, for a first code change.
 | `desktop/mcp.mjs`                  | Agent connection through the packaged Electron runtime |
 | `desktop/mcp-launch.mjs`, `desktop/mcpb.mjs` and `scripts/mcpb-pack.mjs` | How an agent starts kino's MCP server from the app (one function), and the Claude Desktop `.mcpb` bundle built from it (`npm run mcpb:pack`) |
 | `desktop/agent-connect.mjs` and `engine/agentLinks.js` | Settings opens the Claude Desktop bundle or a Cursor or VS Code install link; the link builders |
+| `desktop/outside.mjs` | What leaves the app (a YouTube page, an install link, a render shown in Finder); under automation (Playwright, a temporary profile) none of it opens |
 | `desktop/settings.mjs` | The Mac app's private settings store |
 | `desktop/gpu-fallback.mjs` and `frontend/dashboard/gpuState.js` | Notices when the GPU process quit and Chromium draws on the CPU; the stage's "cpu drawing · restart" chip |
 

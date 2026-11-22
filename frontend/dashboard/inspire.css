@@ -94,6 +94,17 @@
 }
 .insp-thumb-play:hover { background: rgba(18, 18, 18, 0.88); transform: scale(1.04); }
 .insp-thumb-play .insp-icon { width: 22px; height: 22px; }
+/* No kept copy: the play mark says so and does nothing. */
+.insp-thumb-play.none { width: auto; height: 40px; margin: -20px 0 0; transform: translateX(-50%); grid-auto-flow: column; gap: 8px; padding: 0 14px; cursor: default; color: rgba(242, 240, 234, 0.75); }
+.insp-thumb-play.none:hover { background: rgba(18, 18, 18, 0.72); transform: translateX(-50%); }
+.insp-thumb-play.none .insp-icon { width: 16px; height: 16px; opacity: 0.6; }
+.insp-thumb-none { font-size: 12px; }
+/* The kept copy plays in place of the thumbnail; "source" is the one way to the outside page. */
+.insp-ref-clip { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; }
+.insp-thumb-source { position: absolute; right: 8px; bottom: 8px; padding: 2px 8px; border: 0; cursor: pointer; font: inherit; font-size: 11px;
+  color: #f2f0ea; background: rgba(18, 18, 18, 0.72); text-decoration: underline; text-underline-offset: 2px; }
+.insp-thumb-source:hover { background: rgba(18, 18, 18, 0.88); }
+.insp-ref-clip ~ .insp-thumb-source { bottom: auto; top: 8px; }
 .insp-ref { display: flex; flex-direction: column; min-width: 0; }
 .dash .screen .insp-ref-title { margin: 6px 0 0; font-size: 22px; line-height: 1.25; font-weight: 700; letter-spacing: -0.01em; color: var(--fg0); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 .insp-ref-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; margin-top: 12px !important; font-size: 13px; color: var(--fg1); }

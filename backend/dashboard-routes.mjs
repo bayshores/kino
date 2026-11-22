@@ -29,7 +29,11 @@
 //   GET  inspire/strip/<video id>/<NN.jpg>  one of its frame strips (6 small frames side by side)
 //   GET  inspire/sound/<video id> a measured sound effect's short preview (AAC in .m4a)
 //   GET  inspire/song/<key>       a measured song's preview (yt-, ov- or ia-<id>; backend/soundtrack.mjs)
+//   GET  inspire/clip/<video id>  a measured reference's kept small copy (Range works)
 //   GET  renders/<id>/file        download a finished render
+//   GET  renders/<id>/poster      a frame of a finished render (JPEG, posters.mjs)
+//   GET  renders/<id>/where       the file of a finished render, for the Mac app's "show in Finder"
+//   GET  project-poster?project&rev   a project card's poster from what kino made (JPEG, posters.mjs)
 //   POST review-key               a new review key (same-origin browser requests only)
 //   POST act/<verb>               an agent verb run by you (notes add, render, project, …)
 //   POST undo {project, turn}     revert a turn and every later turn, newest first
@@ -84,6 +88,7 @@ import { lowPriorityRender } from "./render-activity.mjs";
 import { openNeeds } from "./agent/needs.mjs";
 import { libraryCatalog } from "./agent/library-catalog.mjs";
 import { SONG_KEY } from "./soundtrack.mjs";
+import { createPosters } from "./posters.mjs";
 
 const PROJECT_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const NODE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -130,6 +135,9 @@ export function createDashboardRoutes(deps) {
   const findVideoEncoders = deps.listVideoEncoders ?? listVideoEncoders;
   const environment = deps.env ?? process.env;
   const graphicsFiles = deps.files ? { files: deps.files } : {};
+  // Render and project posters (posters.mjs), kept in the data folder's cache/posters.
+  const posters = deps.posters ?? (dataDirectory && deps.agentDirectory
+    ? createPosters({ directory: path.join(dataDirectory, "cache", "posters"), agentDirectory: deps.agentDirectory, renderJobs: () => agentService.renderJobs() }) : null);
   const prepared = new Map();
   const agents = new Map();
   // Sound mixes (GET mix): the WAV bytes by what they mix (null when silent), which of those each
@@ -813,6 +821,11 @@ export function createDashboardRoutes(deps) {
       if (!file) throw failure(404, "No sound preview for that reference.");
       return sendFile(req, res, file, "audio/mp4", true);
     }
+    if (parts[2] === "inspire" && parts[3] === "clip" && parts.length === 5 && ["GET", "HEAD"].includes(method)) {
+      const file = /^[A-Za-z0-9_-]{11}$/.test(parts[4]) && deps.inspire?.clipFile ? await deps.inspire.clipFile(`yt:${parts[4]}`) : null;
+      if (!file) throw failure(404, "No copy of that reference is kept.");
+      return sendFile(req, res, file, file.endsWith(".webm") ? "video/webm" : "video/mp4", true);
+    }
     if (parts[2] === "inspire" && parts[3] === "song" && parts.length === 5 && ["GET", "HEAD"].includes(method)) {
       const file = SONG_KEY.test(parts[4]) && deps.soundtrack?.songFile ? deps.soundtrack.songFile(parts[4]) : null;
       if (!file) throw failure(404, "No preview for that song: measure it again.");
@@ -832,6 +845,25 @@ export function createDashboardRoutes(deps) {
       if (!job?.path) throw failure(404, "That render has no finished file.");
       res.setHeader("Content-Disposition", attachmentName(path.basename(job.path)));
       return sendFile(req, res, job.path, { mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime", gif: "image/gif", png: "image/png", apng: "image/apng", "png-sequence": "application/zip", lottie: "application/json" }[job.format] ?? "application/octet-stream");
+    }
+    // The Mac app reveals a finished render in Finder (desktop/outside.mjs): it asks for the file
+    // here with the owner token; the page never shows it.
+    if (parts[2] === "renders" && parts.length === 5 && parts[4] === "where" && method === "GET") {
+      const job = (await agentService.renderJobs()).find((entry) => entry.id === parts[3]);
+      if (!job?.path) throw failure(404, "That render has no finished file.");
+      return json(res, 200, { path: job.path });
+    }
+    if (parts[2] === "renders" && parts.length === 5 && parts[4] === "poster" && ["GET", "HEAD"].includes(method)) {
+      const file = posters ? await posters.render(parts[3]) : null;
+      if (!file) throw failure(404, "That render has no poster.");
+      return sendFile(req, res, file, "image/jpeg", true);
+    }
+    if (route === "project-poster" && ["GET", "HEAD"].includes(method)) {
+      const projectId = url.searchParams.get("project") ?? "";
+      if (!PROJECT_ID.test(projectId)) throw failure(400, "Choose a project.");
+      const file = posters ? await posters.project(projectId, Number(url.searchParams.get("rev")) || 0) : null;
+      if (!file) throw failure(404, "That project has no poster yet.");
+      return sendFile(req, res, file, "image/jpeg", true);
     }
     if (route === "review-key" && method === "POST") {
       // Only a page of this app, in a browser, can ask: fetch() from the dashboard sends these.

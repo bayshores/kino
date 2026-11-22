@@ -4,8 +4,8 @@
 // motion (`still`) they appear without sliding.
 import React, { useEffect, useState } from "react";
 import { Bot } from "./bot.jsx";
-import { needWords, renderDock, specWords } from "./agentView.js";
-import { boardShotUrl, frameUrl, renderFileUrl } from "./api.js";
+import { needWords, renderDock, renderDoneFacts, specWords } from "./agentView.js";
+import { boardShotUrl, frameUrl, openRender, renderPosterUrl } from "./api.js";
 import { ago } from "./format.js";
 import { tickWhileShown } from "./visibleClock.js";
 import { keyTarget, needsYouRows, optionLabel, recommendedOption } from "./state.js";
@@ -32,6 +32,7 @@ const GLYPHS = {
   stop: <rect x="3.5" y="3.5" width="9" height="9" fill="none" stroke="currentColor" strokeWidth="1.3" />,
   message: <path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z" fill="none" stroke="currentColor" strokeWidth="1.3" />,
   check: <path d="M3 8.5 6.5 12 13 4.5" fill="none" stroke="currentColor" strokeWidth="1.5" />,
+  open: <path d="M9.5 2.5h4v4M13.5 2.5 8 8M11.5 9.5v4h-9v-9h4" fill="none" stroke="currentColor" strokeWidth="1.3" />,
   close: <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.4" />,
   ask: <path d="M5 8V4.5a1 1 0 0 1 2 0V7m0-3a1 1 0 0 1 2 0v3m0-2a1 1 0 0 1 2 0v4c0 2.5-1.5 4-4 4S4 12 3.5 10.5L2.5 8a1 1 0 0 1 2-.5" fill="none" stroke="currentColor" strokeWidth="1.2" />,
 };
@@ -53,20 +54,30 @@ function useShown(open, still, ms = 180) {
 
 // ---- the render dock --------------------------------------------------------------------------
 
-/** A running render: one chip on the frame, "Open when done" (its progress and Cancel are the line
- * under the frame); when it ends, a link to the file for a few seconds. */
+// A finished render's card stays this long (longer while the pointer is on it).
+const DONE_MS = 12_000;
+
+/** A running render: one chip on the frame, "Open when done", with its progress (the line under
+ * the frame may be answering something else); when it ends, a short card: the render's poster,
+ * its length and size, and Open (Finder in the Mac app). Its file's place is never shown. */
 export function RenderDock({ data, still }) {
   const now = useNow();
   const dock = renderDock(data, now);
   const [openWhenDone, setOpenWhenDone] = useState(null);
   const [ended, setEnded] = useState(null);
-  // When the job ends: "open" for a few seconds (and open it when asked to).
+  const [held, setHeld] = useState(false);
+  const [poster, setPoster] = useState(true);
+  const [error, setError] = useState("");
+  const open = async (id) => {
+    try { const result = await openRender(id); setError(result?.ok === false ? result.error ?? "It could not be opened." : ""); }
+    catch (cause) { setError(cause.message); }
+  };
+  // When the job ends: its card for a few seconds (and open it when asked to).
   useEffect(() => {
-    if (dock) return undefined;
-    if (!ended) return undefined;
-    const timer = setTimeout(() => setEnded(null), 8000);
+    if (dock || !ended || held) return undefined;
+    const timer = setTimeout(() => setEnded(null), DONE_MS);
     return () => clearTimeout(timer);
-  }, [Boolean(dock), ended]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [Boolean(dock), ended, held]); // eslint-disable-line react-hooks/exhaustive-deps
   const [last, setLast] = useState(null);
   useEffect(() => { if (dock) setLast(dock.job.id); }, [dock?.job.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -74,25 +85,38 @@ export function RenderDock({ data, still }) {
     const job = (data.renders ?? []).find((entry) => entry.id === last);
     setLast(null);
     if (job?.status === "done") {
-      setEnded(job);
-      if (openWhenDone === job.id) window.open(renderFileUrl(job.id), "_blank", "noopener");
+      setEnded(job); setPoster(true); setError("");
+      if (openWhenDone === job.id) open(job.id);
     }
   }, [Boolean(dock), last]); // eslint-disable-line react-hooks/exhaustive-deps
   const shown = useShown(Boolean(dock || ended), still);
   if (!shown) return null;
   if (!dock && ended) {
+    const facts = renderDoneFacts(ended);
     return (
-      <aside className={`live-dock done${still ? " still" : ""}`} onPointerDown={(event) => event.stopPropagation()} aria-label="Render done">
-        <a className="tb" href={renderFileUrl(ended.id)} target="_blank" rel="noopener noreferrer"><Glyph name="eye" /> Open the {ended.quality} render</a>
+      <aside className={`live-dock done render-done${still ? " still" : ""}`} onPointerDown={(event) => event.stopPropagation()}
+        onPointerEnter={() => setHeld(true)} onPointerLeave={() => setHeld(false)} onFocus={() => setHeld(true)} onBlur={() => setHeld(false)}
+        aria-label={`The ${ended.quality} render is done${facts.length ? `: ${facts.join(", ")}` : ""}`}>
+        {poster ? <img className="render-done-poster" src={renderPosterUrl(ended.id)} alt="" onError={() => setPoster(false)} /> : null}
+        <span className="render-done-facts">
+          <span className="render-done-mark"><Glyph name="check" /> {ended.quality === "final" ? "Final" : "Draft"}</span>
+          {facts.map((fact) => <span key={fact} className="render-done-fact">{fact}</span>)}
+        </span>
+        <button type="button" className="tb render-done-open" onClick={() => open(ended.id)} title={window.kinoDesktop?.revealRender ? "Show it in Finder" : "Open the file"}>
+          <Glyph name="open" /> Open</button>
+        {error ? <span className="sr-only" role="status">{error}</span> : null}
       </aside>
     );
   }
   if (!dock) return null;
   const { job, agent, fraction } = dock;
+  const percent = Math.round(fraction * 100);
   return (
-    <aside className={`live-dock in${still ? " still" : ""}`} onPointerDown={(event) => event.stopPropagation()} aria-label={`${agent?.name ?? "Your"} render ${job.id}, ${Math.round(fraction * 100)}%`}>
+    <aside className={`live-dock in${still ? " still" : ""}`} onPointerDown={(event) => event.stopPropagation()} aria-label={`${agent?.name ?? "Your"} render ${job.id}, ${percent}%`}>
       <button type="button" className="tb" aria-pressed={openWhenDone === job.id} onClick={() => setOpenWhenDone((value) => (value === job.id ? null : job.id))}>
         <Glyph name="eye" /> Open when done</button>
+      <span className="live-dock-percent" aria-hidden="true">{percent}%</span>
+      <span className="live-dock-bar" style={{ width: `${percent}%` }} aria-hidden="true" />
     </aside>
   );
 }

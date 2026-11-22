@@ -12,7 +12,7 @@
 // you (api.act), like the rest of the dashboard.
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import "./inspire.css";
-import { act } from "./api.js";
+import { act, referenceClipUrl } from "./api.js";
 import { Bot } from "./bot.jsx";
 import { theAgent } from "./agentLabels.js";
 import { ResolveImage } from "./resolve.jsx";
@@ -540,7 +540,7 @@ function Soundtrack({ rows, projectId, say, player, onPlay }) {
 }
 
 /** One video tile: pick it by clicking; save and open on hover; try again when it failed. */
-function Tile({ entry, picked, saved, looking, onPick, onSave, onOpen, onRetry }) {
+function Tile({ entry, picked, saved, looking, onPick, onSave, onRetry }) {
   if (!entry.id) return <li className="insp-tile s-searching" aria-hidden="true"><Thumb tile={entry} /></li>;
   const ref = entry.ref ?? {};
   const failed = entry.state === "failed";
@@ -560,7 +560,6 @@ function Tile({ entry, picked, saved, looking, onPick, onSave, onOpen, onRetry }
         </span>
       </button>
       <span className={`insp-over${saved ? " has-saved" : ""}`}>
-        <button type="button" className="insp-ibtn hover-only" onClick={onOpen} aria-label="open on YouTube" title="Open on YouTube"><Icon name="open" /></button>
         <button type="button" className={`insp-ibtn${saved ? " on" : ""}`} onClick={onSave} aria-pressed={saved} aria-label={saved ? "saved" : "save"} title={saved ? "Saved" : "Save"}><Icon name="star" filled={saved} /></button>
       </span>
       {failed ? <button type="button" className="insp-retry" onClick={onRetry}><Icon name="retry" /> Try again</button> : null}
@@ -591,6 +590,9 @@ function Breakdown({ data, projectId, onBack, say, onSimple }) {
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(null);
   const [player, setPlayer] = useState({ id: null, playing: false, t: 0, d: 0, loop: false });
+  // The reference whose kept copy plays in the big picture, and those whose copy failed to load.
+  const [clipShown, setClipShown] = useState(null);
+  const [clipGone, setClipGone] = useState([]);
   const audioRef = useRef(null);
   const searchRef = useRef(null);
   const saved = inspire?.saved ?? [];
@@ -700,7 +702,7 @@ function Breakdown({ data, projectId, onBack, say, onSimple }) {
   const lookingAt = (id) => (inspire?.looking?.id === id && inspire.looking.by?.id ? inspire.looking.by : null);
   const tileProps = (entry) => ({
     entry, picked: entry.id === tile?.id, saved: savedSet.has(entry.id), looking: lookingAt(entry.id),
-    onPick: () => pick(entry.id), onSave: () => toggleSave(entry.id, entry.ref?.title), onOpen: () => openSource(entry.ref), onRetry: () => measure(entry.id, entry.ref?.title),
+    onPick: () => pick(entry.id), onSave: () => toggleSave(entry.id, entry.ref?.title), onRetry: () => measure(entry.id, entry.ref?.title),
   });
   // A board is a chip: its name, its count for the two pinned ones; a search's chip forgets it on hover.
   const boardChip = (row) => (
@@ -805,8 +807,20 @@ function Breakdown({ data, projectId, onBack, say, onSimple }) {
             <p className="insp-axis" aria-hidden="true">{[0, 0.25, 0.5, 0.75, 1].map((x) => <span key={x}>{(Math.round(x * sound.seconds * 10) / 10).toFixed(1)}</span>)}</p>
           </div>
         ) : (
-          <span className="insp-ref-thumb"><Thumb tile={tile} />
-            <button type="button" className="insp-thumb-play" onClick={() => openSource(ref)} aria-label={`play ${ref?.title ?? ""} on YouTube`} title="Play on YouTube"><Icon name="play" /></button></span>
+          // Play shows kino's kept small copy here, in the app; the small "source" link is the
+          // only control that opens the outside page.
+          <span className="insp-ref-thumb">
+            {clipShown === tile.id ? (
+              <video key={tile.id} className="insp-ref-clip" src={referenceClipUrl(tile.id)} autoPlay controls playsInline preload="metadata"
+                onError={() => { setClipShown(null); setClipGone((value) => [...value, tile.id]); }} />
+            ) : <Thumb tile={tile} />}
+            {clipShown === tile.id ? null : ref?.clip && !clipGone.includes(tile.id) ? (
+              <button type="button" className="insp-thumb-play" onClick={() => setClipShown(tile.id)} aria-label={`play ${ref?.title ?? ""}`} title="Play"><Icon name="play" /></button>
+            ) : (
+              <span className="insp-thumb-play none" role="img" aria-label="No copy kept here to play" title="No copy kept here"><Icon name="play" /><span className="insp-thumb-none">No copy</span></span>
+            )}
+            {ref?.url ? <button type="button" className="insp-thumb-source" onClick={() => openSource(ref)} title="Open its page outside kino">source</button> : null}
+          </span>
         )}
         <section className="insp-ref" aria-labelledby="insp-ref-title">
           <h3 id="insp-ref-title" className="insp-ref-title" title={ref?.title}>{ref?.title ?? tile.id}</h3>
@@ -837,7 +851,7 @@ function Breakdown({ data, projectId, onBack, say, onSimple }) {
               <Icon name="star" filled={isSaved} /> {isSaved ? "Saved" : "Save"}</button>
             <span className="insp-actions-end">
               {!isSoundRef && ref?.numbers ? <button type="button" className="insp-ibtn" onClick={() => borrow(true)} disabled={busy === "borrow"} aria-label="borrow its rhythm, fit to the scene" title="Borrow, fit to the scene"><Icon name="fit" /></button> : null}
-              <button type="button" className="insp-ibtn" onClick={() => openSource(ref)} aria-label={isSoundRef ? "open the source" : "open on YouTube"} title={isSoundRef ? "Open the source" : "Open on YouTube"}><Icon name="open" /></button>
+              {isSoundRef ? <button type="button" className="insp-ibtn" onClick={() => openSource(ref)} aria-label="open the source" title="Open the source"><Icon name="open" /></button> : null}
               <button type="button" className="insp-ibtn" onClick={() => setClosed(true)} aria-label="close" title="Close"><Icon name="x" /></button>
             </span>
           </div>

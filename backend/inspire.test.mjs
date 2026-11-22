@@ -540,7 +540,7 @@ function memoryProjects() {
   };
 }
 
-test("the queue measures one reference at a time, keeps only the numbers and the thumbnail, and can be cancelled", async () => {
+test("the queue measures one reference at a time, keeps the numbers, the thumbnail and the small copy, and can be cancelled", async () => {
   const directory = path.join(folder, "queue");
   const events = [];
   let busy = 0;
@@ -596,13 +596,17 @@ test("the queue measures one reference at a time, keeps only the numbers and the
   assert.deepEqual([beatFit.cuts, beatFit.fps, beatFit.onBeat, beatFit.offsets["0"], beatFit.further], [2, 25, 0.5, 1, 1], "frames at the file's rate; 20 is 12 frames before 20.5");
   assert.equal(first.thumb, true);
   assert.equal(first.vertical, true, "the downloaded picture, taller than wide, says it is vertical");
+  // Its small copy is kept for the inspire screen's player; one never measured has none.
+  assert.equal(first.clip, true);
+  assert.equal(await readFile(await inspire.clipFile("yt:tgEWNHVbk3U"), "utf8"), "not really a video");
+  assert.equal(await inspire.clipFile("yt:J0ydlAqg6_8"), null);
   assert.equal(view.refs["yt:J0ydlAqg6_8"].state, "found", "a cancelled one waits to be asked again");
   // Cancelling the running one stops it.
   assert.equal(inspire.cancel(), 1);
   releases.shift()();
   await waitFor(() => !releases.length && busy === 0);
   assert.equal(most, 1, "never two at once");
-  // Only numbers and thumbnails stay; the work folder is empty.
+  // The numbers, thumbnails and kept copies stay; the work folder is empty.
   const files = (await readdir(directory)).sort();
   assert.ok(files.includes("tgEWNHVbk3U.json") && files.includes("tgEWNHVbk3U.jpg"));
   // A cancelled measure deletes its copy as it stops: wait for that, never longer than a second.
@@ -930,7 +934,7 @@ test("a sound effect search waits only behind other sounds, never behind queued 
   await new Promise((resolve) => setTimeout(resolve, 50));
 });
 
-test("a whole measure through a stub yt-dlp: the generated video's cuts and beat are found, and the copy is deleted", { skip: skipWithoutMediaTools }, async () => {
+test("a whole measure through a stub yt-dlp: the generated video's cuts and beat are found, and the copy is kept as its clip", { skip: skipWithoutMediaTools }, async () => {
   // 6 s: cuts at 1, 2, 3.24 and 4.52 s; a kick and a click every 0.5 s (120 bpm). The cuts at 1,
   // 2 and 4.5 are on the beat, the one at 3.24 is not.
   const video = path.join(folder, "generated.mp4");
@@ -962,7 +966,8 @@ test("a whole measure through a stub yt-dlp: the generated video's cuts and beat
     // The real listen also reads the copy's integrated loudness (render loudness "auto").
     assert.ok(Number.isFinite(full.heard?.lufs) && full.heard.lufs < 0, JSON.stringify(full.heard));
     assert.deepEqual((await readdir(path.join(directory, "strips", found.results[0].id.slice(3)))).length, ref.strips);
-    assert.deepEqual(await readdir(path.join(directory, "work")), [], "the downloaded copy is gone");
+    assert.deepEqual(await readdir(path.join(directory, "work")), [], "the work folder is empty");
+    assert.ok((await inspire.clipFile(found.results[0].id))?.endsWith(`clips/${found.results[0].id.slice(3)}.mp4`), "the copy plays on the inspire screen");
     // 10 stills at the copy's own size stay for judge rounds.
     await inspire.setSaved("p1", found.results[0].id);
     const [kept] = await inspire.savedStills("p1");

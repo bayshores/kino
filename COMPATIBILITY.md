@@ -2292,6 +2292,11 @@ edit by hand. Dark and light, no purple. Main tests: `backend/dashboard.test.mjs
 - **Inspire sound effects**: Stub-verified. `library {topic:"inspire", kind:"sounds"}` finds and
   measures YouTube sound effects of 60 s or less; `project import yt:<id>` brings one in with its credit.
   Evidence: `backend/inspire.test.mjs`, `backend/agent-inspire.test.mjs`. Gaps: not run live; no UI.
+- **A reference plays in the app**: Stub-verified and seen in the desktop app. A measure keeps its small copy
+  (360p, 90 s at most) in `inspire/clips` (512 MB, kept longest ago deleted first); play on the inspire screen's big
+  picture plays it there; without one the mark says "No copy"; a small "source" link is the only way to its page.
+  Evidence: `backend/inspire.test.mjs`. Gap: references measured before this have no copy until measured again; the
+  desktop check played a copy made from kept stills, not a real download.
 - **Seen in a reference, found by name**: Test-verified. `look {mode:"reference"}` ends with a
   search line; `library {topic:"search"}` starts with the kino names for plain words ("bloom",
   "subtitles", "shake") and the call that reads each; a common word inside a longer query ("green
@@ -2386,6 +2391,21 @@ edit by hand. Dark and light, no purple. Main tests: `backend/dashboard.test.mjs
   rebuilt with the cut-out helper; Dock icon not looked at.
 - **kino:// links**: Partly verified. `kino://open` opens the viewer in the running app. Not
   verified: opening a link while the app is closed.
+- **Nothing opens outside under automation**: Test-verified and seen in a hidden window. With Playwright's
+  debugging port, a `--user-data-dir` profile or `KINO_NO_OUTSIDE=1`, a YouTube page, an install link, the bundled
+  files folder and a render's "Open" refuse (`desktop/outside.mjs`); the top line says so. Evidence:
+  `backend/desktop-open-source.test.mjs`.
+- **Note box grows**: Seen in the desktop app. The agent pane's note grows with what is typed to 4 lines (26 to
+  86 px), then scrolls; Enter sends, Shift+Enter makes a new line. Gap: no automated test (CSS `field-sizing`).
+- **Render done card**: Test-verified and seen in the desktop app. While a render runs, the chip on the frame shows
+  its percent and a bar; when it ends, a card with a frame of the file, its length and size, and Open (Finder in the
+  Mac app, the file in a browser), never its folder; the top line's "R3 queued" goes. Evidence:
+  `frontend/dashboardAgentView.test.js`, `backend/posters.test.mjs`. Gap: a reused render ends in about 2 s, so it
+  shows 0% then done.
+- **Project card posters**: Test-verified and seen in the desktop app. Each card on the projects screen shows its
+  newest finished render's frame, else the newest single look frame, made once a revision as a 320 px JPEG
+  (cache/posters, 16 MB, used longest ago deleted first), loaded only for cards on screen; a project with neither
+  stays a plain tile. Evidence: `backend/posters.test.mjs`.
 - **Icon**: a chrome film strip in a Mobius loop on the dark macOS icon shape. `scripts/icon-art.py`
   (hand-run in Blender) renders `assets/kino-icon-art.png`; `node scripts/generate-icon.mjs`
   rebuilds `assets/kino-icon.png` and `.icns` from it.

@@ -1126,8 +1126,16 @@ export function Dashboard() {
       const reply = await server.act("render", { project: projectId, scene: scene.id, quality: options.quality ?? "final", ...(options.format ? { format: options.format } : {}) });
       // A refusal (stops_open, check_failed) says why and what to do, not its JSON.
       say(reply.isError && reply.data?.reason ? [reply.data.reason, reply.data.next].filter(Boolean).join(" ") : reply.text.split("\n")[0].replace(/\s+render \{.*$/, ""), reply.isError);
+      // "R3 queued: …" goes once R3 ends (the render's card on the frame says the rest).
+      const job = reply.isError ? null : /^(R\d+)\b/.exec(reply.text ?? "")?.[1];
+      if (job) setMessage((value) => (value ? { ...value, render: job } : value));
     } catch (cause) { fail(cause); }
   }, [projectId, scene, say, fail]);
+  useEffect(() => {
+    if (!message?.render) return;
+    const job = (data?.renders ?? []).find((entry) => entry.id === message.render);
+    if (job && ["done", "canceled", "failed", "error", "gone"].includes(job.status)) setMessage(null);
+  }, [data?.renders, message]);
 
   const cancelRender = useCallback(async (jobId) => {
     const running = (data?.renders ?? []).filter((job) => !["done", "canceled", "gone", "error", "failed"].includes(job.status));

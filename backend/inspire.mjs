@@ -38,6 +38,7 @@ import { beatSecondsOf, numbersWithMedian, shotStats } from "../engine/footage/r
 import { cutFacts } from "../engine/cutFacts.js";
 import { call, callText } from "./agent/next-call.mjs";
 import { referenceSkeleton, skeletonLine } from "./skeleton.mjs";
+import { trimFlowCache } from "./media-remap.mjs";
 
 /** Spoken lines a measured reference keeps (the first ones in time). */
 export const HEARD_LINES_KEPT = 12;
@@ -121,6 +122,9 @@ export const AUTO_MEASURE = 3;
 /** The part of each video kino measures, and the tallest picture it downloads. */
 export const MEASURE_SECONDS = 90;
 export const MAX_HEIGHT = 360;
+// The small copy a measure downloaded is kept in <inspire>/clips so the inspire screen plays it in
+// the app (90 s at 360p is 3 to 12 MB): under this many bytes, the ones kept longest ago go first.
+export const CLIPS_KEPT_BYTES = 512 * 1024 * 1024;
 /** A cut is on the beat when it is at most this far from one (two frames at 24 fps). */
 export const ON_BEAT_SECONDS = 0.08;
 /** The longest query kept. */
@@ -1253,6 +1257,26 @@ export function createInspire(deps) {
   const stripsOf = (id) => path.join(directory, "strips", id.slice(3));
   const stillsOf = (id) => path.join(directory, "stills", id.slice(3));
   const soundOf = (id) => path.join(directory, "sounds", `${id.slice(3)}.m4a`);
+  const clipsRoot = path.join(directory, "clips");
+  const clipOf = (id, ext = "mp4") => path.join(clipsRoot, `${id.slice(3)}.${ext}`);
+
+  // Keeps a measure's downloaded copy (mp4 or webm) as the reference's clip; returns its extension.
+  async function keepClip(record, file) {
+    const ext = path.extname(file).slice(1).toLowerCase();
+    if (!["mp4", "webm"].includes(ext)) return null;
+    await mkdir(clipsRoot, { recursive: true, mode: 0o700 });
+    await rename(file, clipOf(record.id, ext));
+    for (const extension of [".mp4", ".webm"]) await trimFlowCache(clipsRoot, { maxBytes: CLIPS_KEPT_BYTES, extension, keepMs: 0 }).catch(() => {});
+    return ext;
+  }
+
+  /** The kept small copy of reference `id`, or null (never measured here, or trimmed since). */
+  async function clipFile(id) {
+    const record = await load(id);
+    if (!record?.clip) return null;
+    const file = clipOf(id, record.clip);
+    return existsSync(file) ? file : null;
+  }
   const isSound = (record) => record?.kind === "sound";
   // A measured reference kept before stills were (a judge round measures it again).
   const needsStills = (record) => record?.state === "measured" && !record.stills?.length && Boolean(deps.stills);
@@ -1297,6 +1321,7 @@ export function createInspire(deps) {
     return {
       id: record.id, title: record.title, channel: record.channel, duration: record.duration, url: record.url,
       thumb: Boolean(record.thumb), kind: isSound(record) ? "sound" : "video", ...(record.vertical ? { vertical: true } : record.vertical === false ? { vertical: false } : {}),
+      ...(record.clip ? { clip: true } : {}),
       ...(record.views != null ? { views: record.views } : {}), ...(record.verified ? { verified: true } : {}), ...(record.followers != null ? { followers: record.followers } : {}),
       ...(record.doubt ? { doubt: record.doubt } : {}), ...(measured ? { measuredDoubt: measured } : {}), ...(record.same ? { same: true } : {}), ...(record.copies?.length ? { copies: record.copies } : {}),
       state: running?.id === record.id ? "measuring" : waiting >= 0 ? "queued" : isSound(record) && !record.sound && record.state === "measured" ? "found" : record.state,
@@ -1551,11 +1576,13 @@ export function createInspire(deps) {
       }
       Object.assign(record, { state: "measured", numbers, bpm: beat?.bpm ?? null, error: null, measuredAt: new Date(now()).toISOString(), version: INSPIRE_VERSION,
         fingerprint, strips, fingerprintError, stills, stillsEach: STILLS_EACH, seconds, ...(heard ? { heard } : {}), ...(look ? { look, same: sameFrames(look) } : {}) });
+      // The copy is kept for the inspire screen's player (keepClip); a failure only leaves it out.
+      try { const ext = await keepClip(record, file); if (ext) record.clip = ext; } catch { /* played on its page only */ }
     } catch (error) {
       if (signal.aborted) record.state = "found";
       else Object.assign(record, { state: "failed", error: String(error?.message ?? error).split("\n")[0].slice(0, 200) });
     } finally {
-      // The downloaded copy is never kept.
+      // The rest of the download (a copy that was not kept, partial files) goes.
       await rm(folder, { recursive: true, force: true }).catch(() => {});
     }
     await save(record).catch(() => {});
@@ -2260,7 +2287,7 @@ export function createInspire(deps) {
     catch { return []; }
   }
 
-  return { start, search, origin, searchView, soundTasteEntry, add, forget, importSound, soundFile, reference, remeasure, cancel, setSaved, setSeen, typeLabels, seenStatus, setTake, savedTakes, savedCount, labelsRevision, savedIds, savedKeys, setLooking, setIdeas, toggleIdea, answerIdeas, projectView, thumbFile, stripsFor, savedStills, savedFingerprints, savedRhythms, savedLoudness, savedPace, cachedIds, summary: (id) => summary(refs.get(id)) };
+  return { start, search, origin, searchView, soundTasteEntry, add, forget, importSound, soundFile, reference, remeasure, cancel, setSaved, setSeen, typeLabels, seenStatus, setTake, savedTakes, savedCount, labelsRevision, savedIds, savedKeys, setLooking, setIdeas, toggleIdea, answerIdeas, projectView, thumbFile, clipFile, stripsFor, savedStills, savedFingerprints, savedRhythms, savedLoudness, savedPace, cachedIds, summary: (id) => summary(refs.get(id)) };
 }
 
 /**
