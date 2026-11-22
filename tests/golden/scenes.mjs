@@ -556,7 +556,7 @@ const effect = (id, name, start, duration, from, to, extra = {}) => ({ id, name,
 function blurEffects() {
   const layers = tiles("blur", "#1d2433", (index, parentId) => {
     if (index === 0) {
-      const title = text("whip-text", "WHIP", { parentId, x: 44, y: 34, fontSize: 72, fontWeight: 800, textResize: "width-height", fill: "#FFFFFF" });
+      const title = text("whip-text", "WHIP", { parentId, x: 44, y: 34, fontSize: 72, fontWeight: 700, textResize: "width-height", fill: "#FFFFFF" });
       title.animations = [effect("whip-blur", "directional-blur", 0, 2, { length: 0, angle: 0 }, { length: 80, angle: 0 })];
       return [title];
     }
@@ -594,7 +594,7 @@ function edgeEffects() {
       return card;
     }
     if (index === 1) {
-      const word = text("tile-text", "TILE", { parentId, x: 108, y: 58, width: 80, height: 40, fontSize: 30, fontWeight: 800, textAlign: "center", fill: GREEN });
+      const word = text("tile-text", "TILE", { parentId, x: 108, y: 58, width: 80, height: 40, fontSize: 30, fontWeight: 700, textAlign: "center", fill: GREEN });
       word.animations = [effect("tile-fill", "edge-fill", 0, 2, { mode: "tile", extend: 2 }, { mode: "tile", extend: 2 }, still)];
       return [word];
     }

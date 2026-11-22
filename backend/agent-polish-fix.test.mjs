@@ -23,7 +23,7 @@ const rules = (check) => check.data.findings.map((finding) => finding.rule);
 test("check {fix:\"auto\"} fixes a fallback weight, an orphan and a held end card in one edit, then has nothing left", async () => {
   await agent("project", { action: "create", id: "polish", name: "Polish", width: 1920, height: 1080, duration: 6, background: "#101010" });
   const made = await agent("edit", { project: "polish", ops: [
-    text("title", "zuri.", { fontFamily: "Noto Serif", fontWeight: 600, fontSize: 200, x: 760, y: 120 }, shown(0, 2)),
+    text("title", "zuri.", { fontFamily: "Noto Serif", fontWeight: 1000, fontSize: 200, x: 760, y: 120 }, shown(0, 2)),
     text("caption", "this is lowkey the best project", { textResize: "height", width: 1020, x: 450, y: 700, textAlign: "center" }, shown(0, 2)),
     text("url", "github.com/someone/project", { fontSize: 64, x: 480, y: 480, textAlign: "center" }, [{ preset: "preset-fade", start: 2.2, duration: 0.5 }]),
   ] });
