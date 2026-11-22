@@ -226,6 +226,8 @@ test("delete_animation of one animation a move made names the partner it leaves;
   assert.match(both.notes[0], /^delete_animation flash\.to-in: pair:true also took A\d+ \(Settle\), made by the same move on Rectangle$/);
   assert.equal(both.translated.pair, true);
   assert.deepEqual(run({ op: "delete_animation", animation: "mine" }).notes, []);
+  // animationId is an accepted spelling of animation: it is not named as an ignored field.
+  assert.deepEqual(run({ op: "delete_animation", animationId: "mine" }).notes, []);
   // Given by its code, the receipt names what the code was: its name, kind, start and layer.
   const codeResolver = createResolver(document, assignCodes(emptyCodes(), document));
   const mineCode = codeResolver.codeOf("mine");
@@ -466,14 +468,16 @@ test("waivers: crop and shape need the person's words on layers; face-cut codes 
   assert.deepEqual(resolver.fixes, []);
 });
 
-test("mark_subject keeps part on the box (1-30 characters) and refuses a bad one in words", async () => {
+test("mark_subject keeps part on the box (1-80 characters) and refuses a bad one in words, naming the cap", async () => {
   const document = sceneDocument([{ type: "add_layer", layerType: "video", properties: { id: "clip", name: "clip", src: "/api/media/clip.mp4", x: 0, y: 0, width: 640, height: 360 } }]);
   const runner = createBlockRunner({ fontsFor: async () => [], listMedia: async () => [], fontCatalog: [], operationContext: {} });
   const mark = (extra) => runner.apply(document, translateBlock({ op: "mark_subject", layer: "clip", t: 1, box: [40, 40, 20, 8], ...extra }, createResolver(document), document), {});
   assert.deepEqual((await mark({ part: "eyes" })).scenes[0].layers[0].subjectBoxes.boxes, [{ at: 1, box: [40, 40, 20, 8], by: "agent", part: "eyes" }]);
   assert.equal("part" in (await mark({})).scenes[0].layers[0].subjectBoxes.boxes[0], false, "a whole-subject mark has no part");
-  for (const part of ["", "x".repeat(31), 5])
-    await assert.rejects(mark({ part }), /part is 1-30 characters naming the part you mean \(eyes\), or leave it out for the whole subject\./);
+  const plain = "the singer, the big type and the lit window behind them";
+  assert.equal((await mark({ part: plain })).scenes[0].layers[0].subjectBoxes.boxes[0].part, plain);
+  for (const part of ["", "x".repeat(81), 5])
+    await assert.rejects(mark({ part }), /part is 1-80 characters naming the part you mean \(eyes\), or leave it out for the whole subject; yours is \d+\./);
 });
 
 test("a move takes the general seed even when another move has a seed field of its own", async () => {
@@ -722,6 +726,21 @@ test("inspect shows at most 10 targets and names the rest", () => {
   assert.equal(result.count, 10);
   assert.equal(result.matched, 13);
   assert.match(result.text, /\+3 more matched \(box-10, box-11, box-12\); narrow the selector or name them\.$/);
+});
+
+test("inspect describes every layer the agent names, past 10, while the answer fits; the rest come with the call that gets them", () => {
+  const document = sceneDocument(Array.from({ length: 15 }, (_, index) => rectangle(`box-${index}`)));
+  const codes = assignCodes(emptyCodes(), document);
+  const names = Array.from({ length: 15 }, (_, index) => `box-${index}`);
+  const all = inspectTargets(createResolver(document, codes), codes, { targets: names });
+  assert.deepEqual([all.count, all.matched], [15, 15]);
+  assert.doesNotMatch(all.text, /more matched/);
+  // Over the size cap the leftover is named with the call.
+  const long = sceneDocument(Array.from({ length: 15 }, (_, index) => rectangle(`box-${index}`, { description: "x".repeat(2500) })));
+  const longCodes = assignCodes(emptyCodes(), long);
+  const cut = inspectTargets(createResolver(long, longCodes), longCodes, { targets: names });
+  assert.ok(cut.count >= 10 && cut.count < 15);
+  assert.match(cut.text, /more matched \(box-\d+.*\); Get them with inspect \{targets:\["box-\d+"/);
 });
 
 test("inspect names every other match, so one inspect \"*\" lists a whole scene", () => {

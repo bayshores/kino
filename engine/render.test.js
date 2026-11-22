@@ -348,6 +348,15 @@ test("blur uses the evaluated frame value", () => {
   assert.equal(smeared(2), false);
 });
 
+test("a 1-frame move draws no smear when the shutter is 0; with no shutter set, look's cheap smear still draws", () => {
+  const dash = { ...layer("dash", "rectangle", { width: 100, height: 100 }), animations: [{ id: "move", name: "Move", kind: "custom",
+    start: 0, duration: 0.02, easing: "linear", from: { x: 0 }, to: { x: 900 }, unit: "layer", stagger: 0, order: "forward" }] };
+  const scene = { id: "s", name: "s", width: 1000, height: 100, duration: 1, background: "#000000", layers: [dash] };
+  const smeared = (shutterAngle) => renderSceneSvg({ ...scene, ...(shutterAngle === undefined ? {} : { shutterAngle }) }, 0.01, { previewBlur: true }).includes("preview-blur");
+  assert.equal(smeared(undefined), true, "no project shutter: the cheap look smear");
+  assert.equal(smeared(0), false, "shutterAngle 0 keeps every drawing sharp");
+});
+
 test("interactive video uses only local media routes and normal rendering requires a frame", () => {
   const video = layer("clip", "video", { src: "/api/media/clip-123.mp4" });
   const preview = renderSceneSvg(

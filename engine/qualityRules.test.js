@@ -2014,6 +2014,11 @@ test("crop_no_subject: a face found whole in the file and cut by the crop is a g
   // own cut counts (touching one edge, wholly outside the window, a full-width close-up, a tall one).
   for (const box of [[5, 20, 90, 80], [0, 30, 50, 40], [0, 30, 20, 40], [0, 10, 100, 80], [10, 0, 60, 100]])
     assert.equal((await cropRun("crop_no_subject", tall(), facesFound(box))).findings[0].severity, "error", `face ${box}`);
+  // The file's own edge is not a crop: a face box running past the top (hair) on a layer showing the
+  // whole file is quiet; the same box cut by a real crop still counts only its part inside the file.
+  const whole = scene({ duration: 2, layers: [{ ...TALL_CROP, x: 0, y: 0, width: 1920, height: 1080 }] });
+  assert.deepEqual((await cropRun("crop_no_subject", whole, facesFound([40, -5, 20, 25]))).findings, []);
+  assert.equal((await cropRun("crop_no_subject", tall(), facesFound([20, -5, 15, 25]))).findings[0].severity, "error");
   // A saliency box is never a face. Real subjects-v1 samples keep plain faces in `faces` and the
   // tagged boxes in `subjects`: the saliency box in `subjects` is not read as one (its own finding below).
   const salient = { [TALL_CROP.src]: { samples: [0, 1, 2].map((t) => ({ t, faces: [], subjects: [{ box: [0.2, 0.3, 0.15, 0.25], kind: "saliency" }], people: [] })) } };

@@ -103,6 +103,10 @@ test("an agent searches YouTube, reads one reference's cuts and borrows its rhyt
   assert.match((await agent("look", { project: "insp", mode: "reference" })).text, /^saved references 1 \(.*\):\nyt:OAH0MoAv2CI "/);
   await agent("project", { action: "create", id: "insp-copy", name: "Inspire copy", width: 640, height: 360, duration: 3 });
   assert.match((await agent("look", { project: "insp-copy", mode: "reference" })).text, /^saved references: none/);
+  // versus with none saved names the call that copies another project's, with a project that has some.
+  const bare = await agent("look", { project: "insp-copy", mode: "versus" });
+  assert.equal(bare.isError, true);
+  assert.match(JSON.parse(bare.text).reason, /or copy the ones another project saved: library \{topic:"inspire", name:"copy insp"\} \(projects with saved references: insp\)/);
   const copied = await agent("library", { topic: "inspire", project: "insp-copy", name: "copy insp" });
   assert.match(copied.text, /^Copied 1 saved reference from insp to insp-copy \(1 saved\): yt:OAH0MoAv2CI\. Say what this edit takes from yt:OAH0MoAv2CI: library \{topic:"inspire", name:"save yt:OAH0MoAv2CI", take:"</, "a copied reference with no take in its source names the call that adds one");
   const help = await agent("library", { topic: "op", name: "borrow_rhythm" });

@@ -35,7 +35,7 @@ export function signatureFields(signature) {
 }
 
 // Fields every op may carry, and the short and long spellings of the ones translate.mjs renames.
-const ALWAYS = ["op", "type", "layer", "layerId", "layers", "layerIds", "scene", "sceneId", "parent", "parentId", "component", "componentSceneId"];
+const ALWAYS = ["op", "type", "layer", "layerId", "layers", "layerIds", "scene", "sceneId", "parent", "parentId", "component", "componentSceneId", "animationId"];
 // Building-block ops (isBlockOperation) refuse an unknown field in blocks.mjs. Ops whose own checks already refuse or lift an unknown field, or that take their fields in properties.
 const SKIPPED = new Set(["add_layer", "update_layer", "update_layers", "insert_component", "add_animation", "add_scene", "update_scene", "update_project"]);
 

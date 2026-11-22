@@ -6304,11 +6304,29 @@ export function createAgentService(deps) {
   function saveReference(search) {
     return `library {topic:"inspire", search:${JSON.stringify(search)}}, then library {topic:"inspire", name:"save yt:<id>", take:"<what this edit takes from it>"}`;
   }
+  // The newest other projects that saved references (looks at 8 projects at most, so the cost does
+  // not grow with the number of projects), for the call that copies theirs into this one.
+  async function siblingsWithReferences(projectId) {
+    const found = [];
+    try {
+      const others = (await store.listProjects()).filter((project) => project.id !== projectId)
+        .sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")));
+      for (const project of others.slice(0, 8)) {
+        if (found.length >= 3) break;
+        if ((await deps.inspire.savedCount(project.id).catch(() => 0)) > 0) found.push(project.id);
+      }
+    } catch { /* the answer names the call with a placeholder */ }
+    return found;
+  }
   async function versusLook(input, { record, codes, fonts, state }) {
     if (!deps.inspire) throw new AgentError("failed", "Inspire is not available here.");
     const document = record.document;
     const projectId = document.id;
-    if (!(await judge.hasSaved(projectId))) throw new AgentError("bad_input", `versus needs a saved reference: ${saveReference(await findSearchFor(projectId))}.`);
+    if (!(await judge.hasSaved(projectId))) {
+      const siblings = await siblingsWithReferences(projectId);
+      const copy = `library {topic:"inspire", name:"copy ${siblings[0] ?? "<project>"}"}`;
+      throw Object.assign(new AgentError("bad_input", `versus needs a saved reference: ${saveReference(await findSearchFor(projectId))}; or copy the ones another project saved: ${copy}${siblings.length ? ` (projects with saved references: ${siblings.join(", ")})` : ""}.`), { nextCall: siblings.length ? nextOf("library", { topic: "inspire", name: `copy ${siblings[0]}` }) : undefined });
+    }
     // A reference saved before kino kept stills is measured again first (one at a time).
     const refs = await deps.inspire.savedStills(projectId, { wait: INSPIRE_WAIT_MS });
     // The board's pinned keys are matched against every saved reference (key, id or title); only

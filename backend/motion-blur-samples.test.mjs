@@ -116,13 +116,13 @@ test("look stills with the project's shutter smear a turn that the cheap preview
   assert.ok(smeared > sharp * 4, `grey pixels: ${sharp} sharp, ${smeared} with the shutter`);
 });
 
-test("a fast move says once that motion blur is off, and turning the shutter on says what it does", () => {
+test("a fast move says once what blurs with no shutter set, and turning the shutter on says what it does", () => {
   const before = turnDocument();
   const after = turnDocument();
   const note = shutterNote(before, after, [], ["bar.turn"]);
-  assert.match(note, /^motion blur is off: project \{shutterAngle:180\} shows the smear/);
+  assert.match(note, /^no project shutter: look draws a cheap smear of fast moves.*drafts none, a final blurs 180 degrees; update_project \{properties:\{shutterAngle:180\}\}.*shutterAngle:0 keeps all sharp/);
   assert.equal(shutterNote(before, after, [], []), null, "an edit that made no fast move says nothing");
-  assert.match(shutterNote(before, after, [{ type: "move", name: "whip-pan" }], []), /motion blur is off/);
+  assert.match(shutterNote(before, after, [{ type: "move", name: "whip-pan" }], []), /no project shutter/);
   assert.match(shutterNote(before, turnDocument(180), [], ["bar.turn"]), /^shutterAngle 180: look frames, sheets and draft renders draw motion blur, up to 6 moments/);
   assert.equal(shutterNote(before, turnDocument(0), [], ["bar.turn"]), null, "0 is off on purpose");
 });

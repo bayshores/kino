@@ -8,11 +8,13 @@
 // where `at` is seconds into the file (not the scene), so a box stays on its moment of the
 // footage when the clip is moved or sped up. `src` is the file the boxes were marked on: after
 // replace_media they belong to another file and are not used. A box may also carry `part`
-// (1-30 characters, "eyes"): a deliberate part crop such as an eye strip.
+// (1-80 characters, "eyes"): a deliberate part crop such as an eye strip.
 import { evaluateLayer } from "./animation.js";
 import { inverse, point, worldMatrix } from "./geometry.js";
 
 export const MAX_SUBJECT_BOXES = 600;
+// The most characters a box's `part` (or an ask mark's `what`) keeps.
+export const MAX_PART = 80;
 // A box belongs to the source frame within this many seconds of its `at`.
 export const SAME_MOMENT = 0.02;
 // A box may reach this far past the frame's edge (rounding); it is pulled back to the edge.
@@ -51,7 +53,7 @@ export function normalizeSubjectBoxes(value, path, layerType) {
     if (!box) fail(`${label}.box`, "must be [x, y, w, h] in % of the source frame: x and y 0 or more, w and h above 0, x + w and y + h at most 100");
     if (entry.by !== "agent") fail(`${label}.by`, 'must be "agent"');
     const part = entry.part;
-    if (part !== undefined && (typeof part !== "string" || part.length < 1 || part.length > 30)) fail(`${label}.part`, "must be 1-30 characters naming the part marked (eyes)");
+    if (part !== undefined && (typeof part !== "string" || part.length < 1 || part.length > MAX_PART)) fail(`${label}.part`, `must be 1-${MAX_PART} characters naming the part marked (eyes)`);
     return { at: round(entry.at, 3), box, by: "agent", ...(part ? { part } : {}) };
   });
   return { src: value.src, boxes: boxes.sort((a, b) => a.at - b.at) };

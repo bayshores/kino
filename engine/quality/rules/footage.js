@@ -278,7 +278,11 @@ export function salientAt(found, second, from, to) {
  * edge) is judged by what the crop keeps of that box. Only a face touching three or more file
  * edges is a filmed strip (an eye or mouth close-up): null, the crop did not make that cut.
  */
-export function faceKept(face, bounds) {
+export function faceKept(whole, bounds) {
+  // A detector box can run past the file's own edge (hair above the top): that part is not in the
+  // file, so a crop showing the whole file does not cut it. Only the part inside the file counts.
+  const [fx0, fy0] = [Math.max(0, whole[0]), Math.max(0, whole[1])];
+  const face = [fx0, fy0, Math.min(100, whole[0] + whole[2]) - fx0, Math.min(100, whole[1] + whole[3]) - fy0];
   const [x, y, w, h] = face;
   const touching = [x <= FILE_EDGE, y <= FILE_EDGE, x + w >= 100 - FILE_EDGE, y + h >= 100 - FILE_EDGE].filter(Boolean).length;
   if (touching >= 3 || !(w > 0 && h > 0)) return null;
