@@ -520,7 +520,11 @@ test("type by job: two measured type labels give a subtitle line and a payoff wo
 // default display and caption faces (engine/typeKinds.js), and a face the agent names still wins.
 test("type by kind: a music-edit brief's default display and caption faces are not Inter, Montserrat or Anton; a named Inter stays Inter", async () => {
   const { jobFace } = await import("../engine/typeRoles.js");
-  const { briefWords, editKind, kindFaces } = await import("../engine/typeKinds.js");
+  const { KIND_FAMILIES, briefWords, editKind, kindFaces } = await import("../engine/typeKinds.js");
+  // A share link's viewer draws the project live and is never sent a Fontshare (ITF FFL) face: no default is one.
+  const machineOnly = JSON.parse(await (await import("node:fs/promises")).readFile(new URL("../assets/foundry-fonts.json", import.meta.url), "utf8")).families.filter((family) => (family.license?.type ?? family.license) === "ITF-FFL").map((family) => family.family);
+  assert.ok(machineOnly.includes("Satoshi"), machineOnly.join(", "));
+  assert.deepEqual(KIND_FAMILIES.filter((family) => machineOnly.includes(family)), []);
   const { lockCall } = await import("./agent/brief.mjs");
   const brief = (look_sound) => ({ fields: { message: { text: "the hardest fight moments", by: "guessed" }, look_sound: { text: look_sound, by: "guessed" } } });
   // The four v4 briefs' own words name their kinds.
@@ -543,8 +547,8 @@ test("type by kind: a music-edit brief's default display and caption faces are n
   }
   // The lock's fonts draft offers the kind's faces after the references', never a bare blank.
   const fonts = lockCall({ brief: { ...brief("hard anime edit: fast cuts on beats"), style: { idea: "fight card", by: "guessed" } } }).input.fields.style.fonts;
-  assert.match(fonts.display.family, /^<font: the face your references show; else for a hard music edit[^>]*: Tanker or Big Shoulders>$/);
-  assert.match(fonts.caption.family, /Cabinet Grotesk or Satoshi>$/);
+  assert.match(fonts.display.family, /^<font: the face your references show; else for a hard music edit[^>]*: Big Shoulders or Anybody>$/);
+  assert.match(fonts.caption.family, /Bricolage Grotesque or Schibsted Grotesk>$/);
 });
 
 // Replay of run b (rev 16): role hero with no label asked for Inter 900 (Inter has no 900: font_fallback)
