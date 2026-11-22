@@ -861,6 +861,44 @@ export function createAgentService(deps) {
       if (analysis?.bpm && songShapes?.get) await step(() => songShapes.get(file, analysis.bpm)).catch(() => null);
     }
   }
+  // When a project opens (project open, and the open project when the server starts: index.mjs),
+  // its clips a full check would otherwise wait on go on the import queue (deps.backgroundQueue: one
+  // file at a time, each step at low priority once calls pause): burned-in text not read by the
+  // current reader (the check's own test, quality.mjs mediaSizes) and people not found yet. The
+  // clips the agent looked at last go first, then the newest imports. Only this project's clips
+  // are read, one record each. Answers [{file, text, people}] as queued.
+  async function prepareOpened(projectId = null) {
+    if (!deps.backgroundQueue || !deps.mediaRoot) return [];
+    const wanted = projectId ?? await readCurrent();
+    const record = wanted ? await store.getProject(String(wanted)).catch(() => null) : null;
+    if (!record) return [];
+    const looks = (await agentState.read(record.document.id).catch(() => null))?.sourceLooks ?? {};
+    const lookedAt = Object.values(looks).map((look) => look?.src).reverse();
+    const clips = [];
+    const seen = new Set();
+    for (const scene of record.document.scenes) for (const layer of scene.layers) {
+      if (layer.type !== "video" || !layer.src || seen.has(layer.src)) continue;
+      seen.add(layer.src);
+      const media = await mediaRecord(layer.src);
+      if (!(media?.width > 0 && media?.height > 0) || media.hasVideo === false || media.recording) continue;
+      const file = path.join(deps.mediaRoot, mediaIdFromSource(layer.src));
+      const text = Boolean(deps.videoFacts) && !burnedTextCurrent(media);
+      const people = peopleCache.known ? !(await peopleCache.known(file)) : false;
+      if (!text && !people) continue;
+      const looked = lookedAt.indexOf(layer.src);
+      const imported = looked >= 0 ? 0 : await stat(file).then((info) => info.mtimeMs, () => 0);
+      clips.push({ file, id: mediaIdFromSource(layer.src), media, text, people, looked: looked >= 0 ? looked : Infinity, imported });
+    }
+    clips.sort((a, b) => a.looked - b.looked || b.imported - a.imported);
+    for (const clip of clips) {
+      const info = { width: clip.media.width, height: clip.media.height, duration: clip.media.duration };
+      deps.backgroundQueue(`prepare\n${clip.file}`, async (step) => {
+        if (clip.text) await step(() => deps.videoFacts(clip.id)).catch(() => null);
+        if (clip.people) await step(() => peopleCache.get(clip.file, info)).catch(() => null);
+      });
+    }
+    return clips.map(({ file, text, people }) => ({ file, text, people }));
+  }
   // The music map (engine/musicMap.js): each song's sections on the bar grid and the facts of every join.
   const musicMaps = createMusicMaps({ songShapes, beatAnalysis });
   // {src: map} of the songs a scene plays, from their kept .song results (no decode; `measure` measures an unmeasured one). At most 4 files.
@@ -10859,6 +10897,8 @@ export function createAgentService(deps) {
     if (action === "open") {
       const record = await projectFor({ project: input.id ?? input.project });
       await setCurrent(record.document.id);
+      // Its clips a full check would wait on are read in the background meanwhile (prepareOpened).
+      prepareOpened(record.document.id).catch(() => {});
       return status({ project: record.document.id });
     }
     if (action === "duplicate") {
@@ -11844,7 +11884,7 @@ export function createAgentService(deps) {
     return { rev: record.revision, sceneId, shots, voice: await voiceSentences(scene, record.document) };
   }
 
-  return { call, verbs: VERBS, prepareImported, appSeen, appSeenWithin, listeningTo: (projectId) => tries.listening(projectId), renderJobs, picks, lanes, librarySample, libraryStill, libraryWarm, soundtrackMeasuring: (projectId) => exploring.get(projectId) ?? Promise.resolve(), answerStop, reopenStop, afterYourStop, boardPage, boardData, boardShot, settleStop, currentProject: readCurrent, finalRefused };
+  return { call, verbs: VERBS, prepareImported, prepareOpened, appSeen, appSeenWithin, listeningTo: (projectId) => tries.listening(projectId), renderJobs, picks, lanes, librarySample, libraryStill, libraryWarm, soundtrackMeasuring: (projectId) => exploring.get(projectId) ?? Promise.resolve(), answerStop, reopenStop, afterYourStop, boardPage, boardData, boardShot, settleStop, currentProject: readCurrent, finalRefused };
 }
 
 /**

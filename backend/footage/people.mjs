@@ -18,7 +18,7 @@
 // they did not run, and never guess.
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFile, rename, rm, writeFile } from "node:fs/promises";
+import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { ffmpegCommand } from "../media-probe.mjs";
 import { endWithService } from "../child-exit.mjs";
 import { helperSession, measureAbilities, measureHelperPath, measureSize } from "../measure/measure.mjs";
@@ -185,6 +185,8 @@ export function createPeopleCache({ measure = measurePeople, now = () => Date.no
     return read(file, kind).then((found) => found ?? measuring(file, info).then((both) => both.unavailable ?? both[kind]));
   }
   return {
+    /** Whether a people answer is saved beside the file (a stat; the answer is not read). */
+    known: (file) => stat(sidecar(file, "people")).then(() => true, () => false),
     /** The saved people answer for a file, or null (a quick check does not measure). */
     saved: (file) => read(file, "people"),
     /** The people answer for a file, measured now when none is saved; `info` is {width, height, duration}. */
