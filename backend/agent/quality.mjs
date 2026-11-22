@@ -25,6 +25,8 @@ import { askLine } from "../../engine/quality/rules/ask.js";
 import { cropCounts, heldStill } from "../../engine/quality/rules/footage.js";
 import { judderBlurId, techniqueCounts, techniquesUsed } from "../../engine/quality/techniques.js";
 import { mediaIdFromSource } from "../../engine/replaceMedia.js";
+import { mediaAllowedIn } from "../media-use.mjs";
+import { footageShots } from "../../engine/quality/variety.js";
 import { SCREEN_NAME } from "../../engine/movePicks.js";
 import { BACKGROUND_OWNER_ID } from "../../engine/sceneBackground.js";
 import { refName, sec } from "./describe.mjs";
@@ -609,7 +611,7 @@ async function peopleIn(scene, peopleOf, make) {
  * long its renders wait after the last call or render (render-activity.mjs QUIET_MS; tests shorten it).
  */
 
-export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = null, factsWaitMs = FACTS_WAIT_MS, references = null, rhythms = null, measureRender = null, house = null, cacheBytes = CACHE_BYTES, reuseFrames = true, quietMs, scriptChanges = null } = {}) {
+export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = null, factsWaitMs = FACTS_WAIT_MS, references = null, rhythms = null, measureRender = null, house = null, cacheBytes = CACHE_BYTES, reuseFrames = true, quietMs, scriptChanges = null, listMedia = null } = {}) {
   const cache = new Map();
   // Frames rendered for earlier checks, reused where a changed scene looks the same (frame-reuse.mjs).
   const frameReuse = reuseFrames ? createFrameReuse() : null;
@@ -719,8 +721,25 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
       if (layer.type === "video" && (entry.burnedText?.marks?.length || entry.burnedText?.subtitles?.length)) textOf[layer.src] = entry.burnedText;
       if (layer.type === "video") (entry.found ? foundClips : ownClips).add(layer.src);
     }
+    // The project's imported videos no scene plays, by import name (clip_reuse: a dominant file while
+    // these sit unused). Read from the library list, which the service already keeps.
+    // The library is read only when one file plays over half of a scene (by its layers' play ranges,
+    // a loose gate), so an ordinary check reads no list of every file.
+    const idle = [];
+    const dominant = document.scenes.some((scene) => {
+      const seconds = new Map();
+      for (const shot of footageShots(scene)) if (!shot.still) seconds.set(shot.src, (seconds.get(shot.src) ?? 0) + shot.end - shot.at);
+      return scene.duration > 0 && Math.max(0, ...seconds.values()) / scene.duration > 0.5;
+    });
+    if (listMedia && dominant) {
+      const played = new Set(document.scenes.flatMap((scene) => scene.layers.filter((layer) => layer.type === "video").map((layer) => layer.src)));
+      for (const item of (await listMedia().catch(() => [])) ?? []) {
+        if (!String(item?.mime ?? "").startsWith("video/") || typeof item.name !== "string" || !mediaAllowedIn(item, document.id) || item.recording || item.hasVideo === false) continue;
+        if (!played.has(item.src ?? `/api/media/${item.id}`) && idle.length < 8) idle.push(item.name);
+      }
+    }
     // In each scene's key, so a check made before the facts came is not kept after.
-    return { sizes: found, names, burned, burnedText: textOf, shots: shotsOf, holds: holdsOf, pending: pending.join(","), foundTitles: [...foundClips].map((src) => names[src]).filter(Boolean), ownFootage: ownClips.size > 0 };
+    return { idle, sizes: found, names, burned, burnedText: textOf, shots: shotsOf, holds: holdsOf, pending: pending.join(","), foundTitles: [...foundClips].map((src) => names[src]).filter(Boolean), ownFootage: ownClips.size > 0 };
   }
 
   // A kept check, made the most recently used.
@@ -848,7 +867,7 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
       // The beat and onset cues: cut_motivation counts a cut on one as on the beat.
       beatCues: (document.cues ?? []).filter((cue) => cue.kind === "beat" || cue.kind === "onset"),
       // The raw scene and each picture's file size (soft_upscale, crop_no_subject).
-      scene, mediaSizes: media.sizes, mediaNames: media.names,
+      scene, mediaSizes: media.sizes, mediaNames: media.names, idleMedia: media.idle ?? [],
       // Logos burned into found clips (burned_in_mark): {src: [{where, box}]}.
       burnedMarks: media.burned, burnedText: media.burnedText, mediaShots: media.shots,
       // Each clip file's held-frame pattern {src: {repeated, frames, stills}} (frozen_footage, low_fps_motion).
@@ -938,7 +957,7 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
     let made = null;
     let ask = "";
     // What shape_guess and ask_unmet read besides the document: part of each scene's key.
-    const askStamp = JSON.stringify([origin?.words ?? null, origin?.top?.[0]?.title ?? null, playsOn?.by ?? null, playsOn?.text ?? null, media.ownFootage, media.foundTitles, sourceLooks]);
+    const askStamp = JSON.stringify([origin?.words ?? null, origin?.top?.[0]?.title ?? null, playsOn?.by ?? null, playsOn?.text ?? null, media.ownFootage, media.foundTitles, sourceLooks, media.idle]);
     // The story spine is the video's: only its scene is held to it (a format variant or a
     // component scene has other layers and times). The rest of the style spec counts everywhere.
     // The idea's signature ranges are the video's too (signature_missing).

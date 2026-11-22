@@ -123,8 +123,8 @@ function entranceOf(layer) {
   return familiesOf(first).join("+") || "none";
 }
 
-// The kinds of the facts: the shot list first, then each measure.
-function footageShots(scene) {
+/** The scene's footage shots {src, at, end, still, lo, hi, layer} in time order (twin layers of one file count once). */
+export function footageShots(scene) {
   const seconds = Number(scene?.duration) || 0;
   const layers = scene?.layers ?? [];
   const found = [];
