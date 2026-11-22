@@ -160,7 +160,11 @@ export function screenUnreadable(model, ctx) {
     const clip = item.kind === "video";
     // A recording kino made knows its frame in points; any other clip is read as a 2x capture (3x
     // when phone-shaped), so a 1x clip is never called smaller than it is.
-    const size = { ...found, width: clip ? clipPoints(found) : found.points ?? pointWidth(found) };
+    // An app that drew its UI larger than normal (uiZoom, 1 to 4: a page zoomed with CSS or a browser at
+    // 200%) fits that many times fewer points across the same pixels.
+    const uiZoom = clip && item.uiZoom > 1 ? item.uiZoom : 1;
+    const size = { ...found, width: clip ? clipPoints(found) / uiZoom : found.points ?? pointWidth(found) };
+    const zoomed = uiZoom > 1 ? ` (UI drawn at ${uiZoom}x)` : "";
     // The narrowest drawn width that reads: a share of a screenshot's points, px a point for a clip.
     const needed = clip ? (CLIP_READABLE * size.width * Math.min(model.width, model.height)) / 1080 : READABLE * size.width;
     const small = (index) => {
@@ -198,9 +202,9 @@ export function screenUnreadable(model, ctx) {
         : `{op:"move", name:"perceive-insert", layer:"${item.id}", region:${rect}, entry:"push"} or lift-focus {detail:{layer:"${item.id}", rect:${rect}}}${region ? " (its busiest part)" : ""}`;
       findings.push({
         ...span,
-        measured: `drawn at ${sec(perPoint)} px a screen point at 1080p (UI text about ${Math.round(perPoint * UI_POINTS)} px) for ${sec(seconds(model, longest))}s`,
+        measured: `drawn at ${sec(perPoint)} px a screen point at 1080p${zoomed} (UI text about ${Math.round(perPoint * UI_POINTS)} px) for ${sec(seconds(model, longest))}s`,
         required: `${CLIP_READABLE} px a point or more, a push past ${DETAIL_PUSH}x, or a zoom into a region`,
-        message: `${ctx.name(item)} is a screen recording shown whole at ${sec(perPoint)} px a screen point for ${sec(seconds(model, longest))}s: its UI text is too small to read.`,
+        message: `${ctx.name(item)} is a screen recording shown whole at ${sec(perPoint)} px a screen point${zoomed} for ${sec(seconds(model, longest))}s: its UI text is too small to read.`,
         fix: { kind: "hint", text: `Zoom into what matters: ${zoom}.` },
       });
       continue;

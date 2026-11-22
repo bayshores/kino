@@ -463,6 +463,14 @@ test("screen_unreadable: a screen recording shown whole under 2 px a screen poin
   const recorded = { mediaSizes: { [REC]: { width: 1920, height: 1242, screen: true, points: 1512 } } };
   const [own] = await fires("screen_unreadable", recording({ height: 1242, y: -81 }), recorded);
   assert.match(own.fix.text, /name:"screen-recording", layer:"rec"/);
+  // A page zoomed 2.4x in a 1440 pt window: full width it is 1.33 px a point at uiZoom 1, 3.2 (UI text about 41 px) at 2.4.
+  const window = { mediaSizes: { [REC]: { width: 2880, height: 1800, screen: true, points: 1440 } } };
+  const full = (uiZoom) => recording({ x: 0, y: -60, width: 1920, height: 1200, ...(uiZoom ? { uiZoom } : {}) });
+  const [flat] = await fires("screen_unreadable", full(), window);
+  assert.doesNotMatch(flat.measured, /UI drawn at/);
+  await silent("screen_unreadable", full(2), window);
+  const [still] = await fires("screen_unreadable", recording({ x: 480, y: 270, width: 960, height: 600, uiZoom: 2.4 }), window);
+  assert.match(still.measured, /\(UI drawn at 2\.4x\)/);
 });
 
 test("screen_unreadable: a phone recording is read as 3x; a blurred copy or a same-size twin is no insert", async () => {

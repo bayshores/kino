@@ -24,6 +24,15 @@ test("component references derive their size and reject missing sources and cycl
   assert.throws(()=>parseDocument(createDocument({scenes:[source]})), /cycle/);
 });
 
+test("uiZoom is a video layer's 1 to 4 and refuses other layers and values out of range", () => {
+  const parse = (type, extra) => parseDocument(createDocument({ scenes: [createScene({ layers: [createLayer(type, { id: "l", ...extra })] })] })).scenes[0].layers[0];
+  assert.equal(parse("video", { src: "/api/media/a.mp4", uiZoom: 2.4 }).uiZoom, 2.4);
+  assert.equal(Object.hasOwn(parse("video", { src: "/api/media/a.mp4", uiZoom: null }), "uiZoom"), false);
+  assert.throws(() => parse("video", { src: "/api/media/a.mp4", uiZoom: 5 }), /uiZoom: must be a finite number from 1 to 4/);
+  assert.throws(() => parse("video", { src: "/api/media/a.mp4", uiZoom: 0.5 }), /uiZoom/);
+  assert.throws(() => parse("image", { src: "/api/media/a.png", uiZoom: 2 }), /uiZoom: needs a video layer/);
+});
+
 test("morphs reject malformed paths and incompatible contours before saving",()=>{
   const layer=createLayer("path",{path:"M0 0L20 0L0 20Z",animations:[{id:"morph",name:"Morph",kind:"custom",start:0,duration:1,easing:"linear",from:{path:"M0 0L20 0L0 20Z"},to:{path:"M0 0L20 0"}}]});
   const doc=createDocument({scenes:[createScene({layers:[layer]})]});
