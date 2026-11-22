@@ -43,6 +43,11 @@ const CACHE_SIZE = 64;
 // The models kept are also bounded by the bytes of their samples: a ten-minute scene with a
 // caption page every 3 s has 402 items sampled 9,001 times, about 116 MB.
 const CACHE_BYTES = 512 * 1024 * 1024;
+// The checks one scene keeps: the quick check (an edit's receipt) and the full check of its two
+// newest versions. Each edit is a new version, and an older version's model is read again only
+// after an undo. Measured on a 40 s scene of 900 layers: about 20 MB of samples and 15 MB of
+// objects a model, and the kept models grew by 2 an edit until the 512 MB above (about 900 MB).
+export const SCENE_CHECKS = 4;
 // The longest a check waits, in all, on old videos' first frame facts (one FFmpeg run each).
 const FACTS_WAIT_MS = 8000;
 const TEXT_WAIT_MS = 90_000;
@@ -902,9 +907,12 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
       if (waiting.size > 16) waiting.delete(waiting.keys().next().value);
       return waitingEntry;
     }
-    const entry = { model, findings: result.findings, notes: result.notes, techniques: techniqueCounts(uses), uses, ms: Math.round(performance.now() - started), bytes: modelBytes(model) };
+    const entry = { model, findings: result.findings, notes: result.notes, techniques: techniqueCounts(uses), uses, ms: Math.round(performance.now() - started), bytes: modelBytes(model), scope: `${document.id}\n${scene.id}` };
     if (unfinished) return entry;
     cache.set(key, entry);
+    // This scene's older checks past SCENE_CHECKS go first, newest kept.
+    let same = 0;
+    for (const [oldKey, kept] of [...cache].reverse()) if (kept.scope === entry.scope && ++same > SCENE_CHECKS) cache.delete(oldKey);
     let bytes = 0;
     for (const kept of cache.values()) bytes += kept.bytes;
     // The oldest go first; the model just made stays even when it alone is over the budget.
