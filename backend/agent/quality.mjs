@@ -1053,8 +1053,8 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
  */
 export function qualityRulesText(full = false) {
   const shorten = (text) => {
-    if (full || text.length <= 170) return text;
-    return `${text.slice(0, text.lastIndexOf(" ", 160))} …`;
+    if (full || text.length <= 160) return text;
+    return `${text.slice(0, text.lastIndexOf(" ", 150))} …`;
   };
   const line = (entry) => `  ${entry.code}: ${shorten(entry.summary)}${entry.pixels ? " (rendered)" : ""}`;
   return [
