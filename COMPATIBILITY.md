@@ -2277,7 +2277,9 @@ edit by hand. Dark and light, no purple. Main tests: `backend/dashboard.test.mjs
   rebuilt with the cut-out helper; Dock icon not looked at.
 - **kino:// links**: Partly verified. `kino://open` opens the viewer in the running app. Not
   verified: opening a link while the app is closed.
-- **Icon**: `node scripts/generate-icon.mjs` rebuilds `assets/kino-icon.png` and `.icns`.
+- **Icon**: a chrome film strip in a Mobius loop on the dark macOS icon shape. `scripts/icon-art.py`
+  (hand-run in Blender) renders `assets/kino-icon-art.png`; `node scripts/generate-icon.mjs`
+  rebuilds `assets/kino-icon.png` and `.icns` from it.
 - **Not built**: automatic migration of the browser development workspace; release checks on other
   machines; direct provider OAuth.
 
