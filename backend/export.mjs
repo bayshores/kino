@@ -39,7 +39,7 @@ import { decodeLottieMediaFrame } from "./lottie-media-frames.mjs";
 import { ffmpegCommand, gifFrameFileName, pictureScale, probeMedia, videoGridArgs, videoGridCount, writeGifFrames } from "./media-probe.mjs";
 import { remappedPictures, remappedSource } from "./media-remap.mjs";
 import { remappedSoundClip } from "./sound-remap.mjs";
-import { MAX_VOLUME, isRemapped, mediaInterpolationOf } from "../engine/mediaTime.js";
+import { MAX_VOLUME, isRemapped, mediaInterpolationOf, mediaMotionBlurOf } from "../engine/mediaTime.js";
 import { gifDecodeSlots } from "./gif-decode-slots.mjs";
 import { parseGif, parseGifStart } from "../engine/gifDecode.js";
 import { evaluateLayer } from "../engine/animation.js";
@@ -553,7 +553,7 @@ async function extractVideoFrames(layer, videoPath, { folder, fps, sceneTimes, d
   if (!needed.length) return null;
   await mkdir(folder, { mode: 0o700 });
   const label = `Video layer “${layer.name ?? layer.id}”`;
-  const remapped = isRemapped(layer) || mediaInterpolationOf(layer) !== "nearest";
+  const remapped = isRemapped(layer) || mediaInterpolationOf(layer) !== "nearest" || mediaMotionBlurOf(layer) > 0;
   // A check render reads the pictures an earlier check render of the same timing kept
   // (check-pictures.mjs) instead of running FFmpeg again.
   const cacheKey = checkCache && !remapped ? await checkCache.keyFor(videoPath, { needed, width, height, fps, decoderArgs, design, limits }) : null;

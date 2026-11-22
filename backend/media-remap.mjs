@@ -24,7 +24,11 @@ import { ffmpegCommand, pictureScale, probeFrameRate, probeMedia, videoGridArgs 
 import { runExportProcess as runProcess } from "./export-process.mjs";
 import { sha256File } from "./voice/model.mjs";
 import { MEDIA_SAMPLE_TOLERANCE } from "../engine/playback.js";
-import { mediaInterpolationOf } from "../engine/mediaTime.js";
+import { mediaInterpolationOf, mediaMotionBlurOf, motionBlurStrength, speedAtFileTime } from "../engine/mediaTime.js";
+import { framesAbilities, framesProxy } from "./media-frames.mjs";
+
+// The frame processor and the proxy's encoder want even sides.
+const evenSize = ({ width, height }) => ({ width: Math.max(2, 2 * Math.round(width / 2)), height: Math.max(2, 2 * Math.round(height / 2)) });
 
 // Bump when a flow proxy made from the same input would change, so old cache files are not used.
 export const FLOW_FORMAT = 2;
@@ -311,6 +315,34 @@ export async function remappedSource(layer, videoPath, needed, { end = Infinity,
   // size: the pictures' own width and height (media-probe.mjs pictureScale keeps that size as it is).
   let source = { input: videoPath, fps: fileFps, first: 0, decoderArgs, size: fileSize ?? await probeMedia(videoPath, { signal }) };
   let flow = null;
+  // Motion blur from the footage's motion, and in-betweens from Apple's frame processor when this
+  // Mac has it (media-frames.mjs). A design view or a see-through clip keeps the plain frames.
+  const angle = design || decoderArgs.length ? 0 : mediaMotionBlurOf(layer);
+  const abilities = angle > 0 || mode === "flow" ? await framesAbilities() : { blur: false, inbetween: false };
+  // Flow without blur keeps FFmpeg's path, which first drops a file's repeated frames (held
+  // drawings, a screen recording's holds); the frame processor has no such step yet.
+  const native = mode === "flow" ? angle > 0 && abilities.inbetween && abilities.blur : angle > 0;
+  if (native) {
+    const factor = mode === "flow" ? flowFactor(needed.filter((item) => item.playing).map((item) => clamp(item.time)), fileFps) : 1;
+    let [earliest, latest] = [Infinity, -Infinity];
+    for (const item of needed) [earliest, latest] = [Math.min(earliest, clamp(item.time)), Math.max(latest, clamp(item.time))];
+    const first = Math.max(0, Math.floor(earliest * fileFps + MEDIA_SAMPLE_TOLERANCE * fileFps));
+    const last = Math.floor(latest * fileFps + MEDIA_SAMPLE_TOLERANCE * fileFps) + 1;
+    const size = evenSize(await flowSize(videoPath, width, height, signal));
+    // Each file frame's blur follows the speed it is shown at (a 2× stretch smears twice as far).
+    const strengths = [];
+    for (let index = first; index <= last; index += 1) strengths.push(angle > 0 ? motionBlurStrength(angle, speedAtFileTime(layer, index / fileFps)) : 0);
+    const cacheDir = flowCacheDir ?? defaultFlowCacheDir();
+    const proxy = await framesProxy(videoPath, { first, last, fileFps, factor, strengths, ...size, signal, cacheDir });
+    await trimFlowCache(cacheDir).catch(() => {});
+    source = { input: proxy.path, fps: fileFps * factor, first: first / fileFps, decoderArgs: [], size };
+    flow = { factor, built: proxy.built, seconds: Math.round(proxy.seconds * 10) / 10, engine: proxy.engine,
+      ...(angle > 0 ? { blur: angle, strengths: [Math.min(...strengths), Math.max(...strengths)] } : {}) };
+    if (mode === "flow") mode = "blend";
+    return { label, clamp, mode, source, flow };
+  }
+  if (angle > 0 && mode === "flow")
+    warnings?.push({ code: "video-blur-unavailable", message: `${label}: this Mac cannot make motion blur and in-between frames together (VideoToolbox frame processor, macOS 15.4); it got in-betweens without blur.` });
   if (mode === "flow") {
     // Made at any speed, even 1: a file that repeats frames gets new in-between pictures (FLOW_DECIMATE).
     const factor = flowFactor(needed.filter((item) => item.playing).map((item) => clamp(item.time)), fileFps);

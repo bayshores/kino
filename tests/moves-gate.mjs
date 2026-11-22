@@ -165,6 +165,7 @@ const USES = {
   "freeze-shutter": ["clip"],
   "masked-type": ["clip"],
   "speed-ramp": ["clip"],
+  velocity: ["clip"],
   "beat-repeat": ["clip"],
   roll: [],
   "type-on": [],

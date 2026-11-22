@@ -6,7 +6,9 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createLayer, createScene } from "../engine/model.js";
+import { createDocument, createLayer, createScene, parseDocument } from "../engine/model.js";
+import { createBlockRunner, translateBlock } from "./agent/blocks.mjs";
+import { createResolver } from "./agent/refs.mjs";
 import { exportScene } from "./export.mjs";
 import { makeAnimatedGif, makeVideo, readImage, skipWithoutMediaTools } from "./media.test.support.mjs";
 
@@ -115,6 +117,21 @@ test("a Speed animation ramps the clip: 1× then slowing to 0.25×, with the sam
   assert.deepEqual(levels, levels.map((_, index) => fileFrame(Math.min(source(Math.min(frameTime(index), 1)), source(1) - 0.002))));
   t.diagnostic(`ramp frames: ${levels.join(",")}`);
   assert.deepEqual(await exportedLevels(root, mediaRoot, scene).then((again) => again.map(Math.round)), levels, "the same frames again");
+});
+
+test("the velocity move, sent as an agent op, renders a clip that runs fast, slows on the key and runs fast again", { skip: skipWithoutMediaTools }, async (t) => {
+  const { root, mediaRoot } = await setup(t);
+  const document = parseDocument(createDocument({ scenes: [clipScene({ mediaSourceDuration: 2 })] }));
+  const runner = createBlockRunner({ fontsFor: async () => [], listMedia: async () => [], fontCatalog: [], operationContext: {} });
+  const work = {};
+  const op = { op: "move", name: "velocity", at: 0, layer: "clip", speeds: [2, 0.25, 2], times: [0, 0.4, 0.8], inbetween: "hold", sound: "mute" };
+  const edited = await runner.apply(document, translateBlock(op, createResolver(document), document), work);
+  assert.match(work.notes.join("\n"), /velocity on clip: 2x at 0 s, 0\.25x at 0\.4 s, 2x at 0\.8 s.*in-betweens hold.*its sound is muted/);
+  const levels = (await exportedLevels(root, mediaRoot, edited.scenes[0])).map(Math.round);
+  const steps = levels.slice(1).map((level, index) => level - levels[index]);
+  // 30 fps export of a 30 fps file: about 2 file frames a frame at the ends, under 1 around the slow key.
+  assert.ok(steps[1] >= 1 && steps.at(-1) >= 1, `fast at both ends: ${levels.join(",")}`);
+  assert.ok(steps.slice(10, 14).every((step) => step <= 1) && steps.slice(10, 14).some((step) => step === 0), `slow around 0.4 s: ${levels.join(",")}`);
 });
 
 test("a final render's motion blur keeps one footage frame per output frame, and still blurs movement", { skip: skipWithoutMediaTools }, async (t) => {

@@ -64,8 +64,7 @@ B-roll on the spoken word
   (a fade-out still ends with the clip); other layers stay where they are.
 - Later ops of the same edit can name the new piece or a `duplicate_layers` copy (`<name> copy`).
 - A receipt line `plays across a cut of its file` gives the cut's file second, the scene second
-  it lands on and the trim (`mediaDuration`, or `mediaOffset`, `mediaStart` and `mediaDuration`)
-  that ends the span before it: send that trim to drop the leaked frames. If both sides of the
+  it lands on and the trim that ends the span before it: send it to drop the leaked frames. If both sides of the
   cut show for 0.25 s or more, it adds `, or in X s begins after it (...)`: pick the trim that
   keeps the shot you planned.
 
@@ -85,16 +84,17 @@ B-roll on the spoken word
 - Ramp the speed with animations `from`/`to` `{speed}` (or `preset:"speed"`). Picture, sound,
   beats and captions (`add_captions` `layerId`) all follow it; `check` does not call it motion.
 - Sound: `mediaPitch:"keep"` (default) or `"follow"` (tape-like) at a constant speed; ramps always
-  follow. Video `mediaInterpolation`: `"nearest"` (default), `"blend"` or slow `"flow"` (renders only;
-  also smooths a screen recording that repeats frames, at any speed).
-- On a cue, two moves do it for you (`at:"cue:<name>"`). **speed-ramp** `{layer, before?,
-  after?, over?, land?}`: `before` (0.35) for `over` (0.6 s) into the cue, `after` (its own)
-  from it, then back. A slow stretch makes the footage after it run late (the receipt says how
-  much); `land:"moment"` moves `mediaOffset` so the cue keeps its file moment. A second ramp
-  over the first is refused. **beat-repeat** `{layer, from?, length?, times? | count + every?,
-  scaleStep?, flip?}`: one moment (`from`, file s; default what shows at `at`) replayed for
-  `length` (0.3 s) on each time, as muted copies in the clip's direction and speed there.
-  Reduced motion: no growth, flip or speed-up.
+  follow. Video `mediaInterpolation`: `"nearest"` (default), `"blend"` or `"flow"` (new frames, renders
+  only). `mediaMotionBlur` (0 to 360, a shutter angle): blur from the footage's own motion, more
+  where faster (renders only, made once a clip).
+- **velocity** `{layer, speeds, beats | times, blur?, inbetween?, sound?}`: speed keys eased
+  between (`speeds:[3,0.3,3]`, `beats:[0,1,2]` after `at`, or `times`).
+- On a cue (`at:"cue:<name>"`): **speed-ramp** `{layer, before?, after?, over?, land?}`:
+  `before` (0.35) for `over` (0.6 s) into the cue, `after` (its own) from it, then back; the
+  footage after a slow stretch runs late (the receipt says how much), `land:"moment"` moves
+  `mediaOffset` so the cue keeps its file moment. **beat-repeat** `{layer, from?, length?,
+  times? | count + every?, scaleStep?, flip?}`: one moment replayed for `length` (0.3 s) on each
+  time, as muted copies. Reduced motion: no growth, flip or speed-up.
 - Slow motion, 1× → 0.25× → 1× (slows from 1 s, stays at 0.25× until 2.5 s, 1× again at 3 s):
 
 ```json

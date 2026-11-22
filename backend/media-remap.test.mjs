@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLayer } from "../engine/model.js";
 import { atempoChain } from "./sound-remap.mjs";
+import { framesKey } from "./media-frames.mjs";
 import { extractRemappedFrames, flowFactor, framePosition, trimFlowCache } from "./media-remap.mjs";
 import { ffmpeg, readImage, run, skipWithoutMediaTools } from "./media.test.support.mjs";
 
@@ -51,6 +52,42 @@ test("framePosition finds the frame on screen and how far toward the next one a 
   assert.equal(atempoChain(2), "atempo=2");
   assert.equal(atempoChain(0.25), "atempo=0.5,atempo=0.5");
   assert.equal(atempoChain(0.05), "atempo=0.5,atempo=0.5,atempo=0.5,atempo=0.5,atempo=0.8");
+});
+
+test("mediaMotionBlur smears the square along its motion, more where faster, made once and kept by the file's size and modified time", { skip: skipWithoutMediaTools }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "kino-media-blur-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const video = join(root, "square.mp4");
+  await movingSquare(video);
+  const lit = async (path) => {
+    const picture = await readImage(await readFile(path));
+    return Array.from({ length: SIZE }, (_, x) => picture.pixel(x, 48)[0]).filter((value) => value > 24).length;
+  };
+  const cacheDir = join(root, "flow-cache");
+  const shown = async (fields, name) => {
+    const layer = createLayer("video", { id: "v", name: "Square", src: "/api/media/square.mp4", mediaDuration: 0.1, ...fields });
+    const needed = [0, 1, 2].map((index) => ({ time: (index * (fields.mediaSpeed ?? 1)) / 30, playing: true }));
+    const made = await extractRemappedFrames(layer, video, needed, { folder: join(root, name), end: 8 / 30, width: SIZE, height: SIZE, flowCacheDir: cacheDir });
+    return { made, width: await lit(made.frameFor((fields.mediaSpeed ?? 1) / 30)) };
+  };
+  const sharp = await shown({ mediaSpeed: 2, mediaInterpolation: "blend" }, "sharp");
+  const slow = await shown({ mediaMotionBlur: 180 }, "slow");
+  const fast = await shown({ mediaMotionBlur: 180, mediaSpeed: 2 }, "fast");
+  assert.equal(sharp.width, SQUARE, "no blur: the square's own 16 px");
+  assert.ok(slow.width > SQUARE && fast.width > slow.width, `blur widens the square along its motion, more at 2x: ${slow.width} px at 1x, ${fast.width} px at 2x`);
+  assert.deepEqual([fast.made.flow.blur, fast.made.flow.strengths[1], fast.made.flow.built], [180, 100, true]);
+  const again = await shown({ mediaMotionBlur: 180, mediaSpeed: 2 }, "again");
+  assert.equal(again.made.flow.built, false, "the same clip and settings read the kept proxy");
+  // A changed file (its modified time) is made again.
+  const key = { size: 10, mtimeMs: 1000, first: 0, last: 3, fileFps: 30, factor: 1, strengths: [50], width: 96, height: 96, engine: "videotoolbox" };
+  assert.equal(framesKey(key), framesKey({ ...key }));
+  assert.notEqual(framesKey(key), framesKey({ ...key, mtimeMs: 2000 }));
+  assert.notEqual(framesKey(key), framesKey({ ...key, strengths: [60] }));
+  await utimes(video, new Date(), new Date(Date.now() + 5000));
+  assert.equal((await shown({ mediaMotionBlur: 180, mediaSpeed: 2 }, "changed")).made.flow.built, true);
+  // The cache keeps within its byte limit, oldest first (the flow cache's own trim).
+  const kept = (await readdir(cacheDir)).length;
+  assert.deepEqual([kept, await trimFlowCache(cacheDir, { maxBytes: 0, keepMs: 0 }), (await readdir(cacheDir)).length], [3, 3, 0]);
 });
 
 test("flow draws the square halfway between two file frames, where blend shows two half-strength squares", { skip: skipWithoutMediaTools }, async (t) => {

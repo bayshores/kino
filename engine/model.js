@@ -57,7 +57,7 @@ import { DEFAULT_PERSPECTIVE, PERSPECTIVE_MAX, PERSPECTIVE_MIN, TILT_LIMIT } fro
 import { MASK_MODES } from "./maskVisibility.js";
 import { LOG_PROFILES } from "./footageLog.js";
 import {
-  MAX_MEDIA_FRAME_RATE, MAX_MEDIA_SPEED, MAX_VOLUME, MEDIA_INTERPOLATIONS, MEDIA_PITCHES, MEDIA_TIMING_TYPES, MIN_MEDIA_FRAME_RATE, MIN_MEDIA_SPEED,
+  MAX_MEDIA_FRAME_RATE, MAX_MEDIA_SPEED, MAX_SHUTTER_ANGLE, MAX_VOLUME, MEDIA_INTERPOLATIONS, MEDIA_PITCHES, MEDIA_TIMING_TYPES, MIN_MEDIA_FRAME_RATE, MIN_MEDIA_SPEED,
 } from "./mediaTime.js";
 import { normalizeAnimatedValues, normalizeScriptInputs, normalizeScriptValues, scriptProblem } from "./scriptLayer.js";
 
@@ -1102,6 +1102,8 @@ function normalizeMediaTiming(layer, path) {
     fail(`${path}.mediaInterpolation`, `must be ${MEDIA_INTERPOLATIONS.join(", ")}`);
   if (layer.mediaPitch !== undefined && !MEDIA_PITCHES.includes(layer.mediaPitch))
     fail(`${path}.mediaPitch`, `must be ${MEDIA_PITCHES.join(" or ")}`);
+  if (layer.mediaMotionBlur !== undefined)
+    layer.mediaMotionBlur = requireNumber(layer.mediaMotionBlur, `${path}.mediaMotionBlur`, 0, MAX_SHUTTER_ANGLE);
   if (layer.mediaReverse !== undefined) {
     requireBoolean(layer.mediaReverse, `${path}.mediaReverse`);
     // Backwards needs an end to start from: a Play duration, or the file's length.

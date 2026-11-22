@@ -39,7 +39,12 @@ export const MEDIA_TIMING_TYPES = Object.freeze({
   mediaFrameRate: Object.freeze(["video", "image"]),
   mediaInterpolation: Object.freeze(["video"]),
   mediaPitch: Object.freeze(["video", "audio"]),
+  mediaMotionBlur: Object.freeze(["video"]),
 });
+// mediaMotionBlur: motion blur from the footage's own motion (an export makes it once per clip,
+// backend/media-frames.mjs), as a shutter angle in degrees: 180 is a film camera's usual blur,
+// 360 the most. Where the clip plays faster the blur grows with the speed, where slower it shrinks.
+export const MAX_SHUTTER_ANGLE = 360;
 
 // The step in which a Speed animation is added up, in seconds.
 const STEP = 1 / 1000;
@@ -84,6 +89,34 @@ export function isRemapped(layer) {
 /** "nearest", "blend" or "flow" (mediaInterpolation; videos only). */
 export function mediaInterpolationOf(layer) {
   return layer?.type === "video" && MEDIA_INTERPOLATIONS.includes(layer.mediaInterpolation) ? layer.mediaInterpolation : "nearest";
+}
+
+/** The video's motion blur shutter angle (mediaMotionBlur), or 0 when it has none. */
+export function mediaMotionBlurOf(layer) {
+  const angle = layer?.type === "video" ? layer.mediaMotionBlur : undefined;
+  return typeof angle === "number" && Number.isFinite(angle) && angle > 0 ? Math.min(MAX_SHUTTER_ANGLE, angle) : 0;
+}
+
+/**
+ * The motion blur strength (0 to 100, VideoToolbox's scale: 50 is a 180° shutter at the file's own
+ * rate) for a file frame shown at `speed`: a 2× stretch moves twice as far each output frame, so
+ * its shutter smears twice as much; a 0.25× stretch a quarter. 0 when there is no blur.
+ */
+export function motionBlurStrength(angle, speed) {
+  const amount = (angle / 3.6) * Math.abs(speed);
+  if (!(amount > 0)) return 0;
+  return Math.max(1, Math.min(100, Math.round(amount)));
+}
+
+/**
+ * The clip's speed when Play shows file second `fileTime` (forward clips; a time Play never reaches
+ * gives the speed where Play ends). Used to scale motion blur by speed.
+ */
+export function speedAtFileTime(layer, fileTime) {
+  const offset = Math.max(0, finiteNumber(layer.mediaOffset));
+  const local = playSecondsFor(layer, Math.max(0, fileTime - offset));
+  const start = finiteNumber(layer.mediaStart);
+  return speedAtClock(layer, start + (Number.isFinite(local) ? local : 0));
 }
 
 /** "keep" or "follow" (mediaPitch). */
