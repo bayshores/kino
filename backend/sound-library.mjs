@@ -327,7 +327,8 @@ export function actionSoundsText({ scene, actions, more = 0, offers = {}, unmeas
     `${actions.length + more} visible actions in ${scene} (kino's moves and the clips' measured events)${clips}; sound effects on them now: ${placed}. Each with a CC0 sound:`,
     ...lines,
     ...(more ? [`${more} more after ${actions.at(-1).at.toFixed(2)} s.`] : []),
-    `Place any: edit {ops:[{op:"place_sounds", at:["${actions[0].id}"${actions[1] ? `, "${actions[1].id}"` : ""}]}]}: each lands its transient on the action, 3 LU under the song there (under).`,
+    `Place any: edit {ops:[{op:"place_sounds", at:["${actions[0].id}"${actions[1] ? `, "${actions[1].id}"` : ""}]}]}: each lands its transient on the action, under the song there by kind (impact and flash 0 LU, whoosh, whip and glitch 2, tap and click 5; under sets it).`,
+    'All, synced: edit {ops:[{op:"place_sounds", at:"all"}]} sounds each action on a song hit within 3 frames (on the hit), pumps the song 3 dB under each impact and swells the song into its strongest hits.',
     'Other moments or files: {at:8.4, what:"door"} or {at:8.4, sound:"<file>"}. None is also a mix: 5 of 9 studied edits add no effects.',
   ].join("\n");
 }

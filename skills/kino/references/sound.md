@@ -5,8 +5,9 @@ Import a file first: `project {action:"import", file:"/absolute/path.m4a"}` answ
 ## Sound effects: finding and placing them
 
 - Sources: the person's files first, else kino's CC0 effects: `library {topic:"sounds", search:"whoosh"}`, then `project {action:"import", file:"sfx:<id>"}`.
-- Place each on an action the picture shows, never every text entrance. `mediaStart` is the scene time it plays at (on the action's frame, or 1-2 frames before a cut); give it `mediaSourceDuration` from the import.
-- library {topic:"sounds"} (no search) lists the cut's visible actions, a sound each; edit {ops:[{op:"place_sounds", at:["a2","a5"]}]} lands each on its frame, 3 LU under the song.
+- Place each on an action the picture shows. `mediaStart` is when it plays (the action's frame, or 1-2 frames before a cut); give it `mediaSourceDuration` from the import.
+- library {topic:"sounds"} (no search) lists the cut's visible actions, a sound each; edit {ops:[{op:"place_sounds", at:["a2","a5"]}]} lands each on its frame, under the song by kind (impact 0 LU, whoosh 2, tap 5).
+- `at:"all"`: each action on a song hit (3 frames; others listed), the song pumped under hits, swelled into the top one.
 
 ```json
 {"op":"add_layer","layerType":"audio","name":"buzz","properties":{"src":"/api/media/<id>.mp3","mediaStart":3.2,"mediaSourceDuration":0.8,"volume":0.6}}
@@ -14,9 +15,9 @@ Import a file first: `project {action:"import", file:"/absolute/path.m4a"}` answ
 
 ## Sound: volume, fades and ducking
 
-- Video and audio layers have `volume`, 0 (silent) to 4 (+12 dB; 1 is unchanged). Animate it with `from`/`to` `{volume}` (or plain numbers: `property:"volume", from:1, to:0.2`; `update_animation` too): fade in `kind:"in"` from 0, fade out `kind:"out"` to 0. A `linear` fade from or to 0 is equal power, so a crossfade holds its level.
-- `duck_audio` dips music under the `under` layers (voices): by default 9 LU under the voice as measured, a transcribed voice for its words. List every voice-over in one `under`. A later `duck_audio` or `keep_line` adds its dips to the earlier ones (the summary lists all); `duck_audio` leaves lines `keep_line` kept as they are (receipt `keptLines`), and `replace:true` (send it after moving a voice-over) rebuilds those too. The receipt's `duck.summary` says where it dips. Several layers in one edit: `duck` is a list of reports (`duck[0].summary`). Depth, fades and section cues: `library {topic:"op", name:"duck_audio"}`. Without `to` each dip gets its own depth from its voices and the music under it: within 8 dB over 2 s unless a line needs more to stay 6 LU over the music; a line already 6 LU over gets none (`to:<volume>` dips it anyway). The music comes back up between two lines when both fades fit in a gap of 0.3 s or more. A dip crossing the song's drop ends on it (a line's last word running past it holds the dip to that word's end); the receipt's `payoff` gives the rise, or the line's level over the song at the drop and the volume that lifts it 6 LU over. Without `to` or `fadeUp`, lines 3 s apart or less that a dip per line would churn share one dip (receipt `joined`).
-- Fade out after the last dip: an animation starting inside a dip takes over from it.
+- Video and audio layers have `volume`, 0 (silent) to 4 (+12 dB; 1 is unchanged). Animate it with `from`/`to` `{volume}` (or plain numbers: `property:"volume", from:1, to:0.2`; `update_animation` too): fade in `kind:"in"` from 0, fade out `kind:"out"` to 0. A `linear` fade to or from 0 is equal power (a crossfade holds).
+- `duck_audio` dips music under the `under` layers (voices): by default 9 LU under the voice as measured, a transcribed voice for its words. List every voice-over in one `under`. A later `duck_audio` or `keep_line` adds its dips to the earlier ones (the summary lists all); `duck_audio` leaves lines `keep_line` kept as they are (receipt `keptLines`), and `replace:true` rebuilds those too. `duck.summary` says where it dips. Several layers in one edit: `duck` is a list of reports (`duck[0].summary`). Depth, fades and section cues: `library {topic:"op", name:"duck_audio"}`. Without `to` each dip gets its own depth from its voices and the music under it: within 8 dB over 2 s unless a line needs more to stay 6 LU over the music; a line already 6 LU over gets none (`to:<volume>` dips it anyway). The music comes back between lines 0.3 s or more apart. A dip crossing the song's drop ends on it (a line's last word running past it holds the dip to that word's end); the receipt's `payoff` gives the rise, or the line's level over the song at the drop and the volume that lifts it 6 LU over. Without `to` or `fadeUp`, lines 3 s apart or less that a dip per line would churn share one dip (receipt `joined`).
+- Fade out after the last dip: an animation starting inside a dip takes over.
 - Muffled until the drop: animate `lowpass` (Hz, 20-20000; none is off) 400 to 20000 over the bar before it, `kind:"in"`, `ease-in`.
 
 ```json

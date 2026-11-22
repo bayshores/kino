@@ -1256,14 +1256,21 @@ function checkKeepLine(operation) {
   if (typeof operation.layerId !== "string") throw new Error("keep_line needs layer: the video or audio layer with the spoken line.");
 }
 
-// place_sounds {sceneId, at, under?}: at lists action ids ("a2", from library sounds actions:true),
-// seconds, or {at, sound?, what?, under?}; the service resolves them (soundActions.js).
-const PLACE_SOUNDS_FIELDS = new Set(["type", "sceneId", "at", "under"]);
+// place_sounds {sceneId, at, under?, pump?, swell?}: at lists action ids ("a2", from library sounds
+// actions:true), seconds, or {at, sound?, what?, under?}, or is "all" (the synced pass: every
+// visible action on a song hit, with pumps and swells); the service resolves them (soundActions.js).
+const PLACE_SOUNDS_FIELDS = new Set(["type", "sceneId", "at", "under", "pump", "swell"]);
 const PLACE_SOUND_ENTRY = new Set(["at", "sound", "what", "under", "kind"]);
 function checkPlaceSounds(operation) {
   const extra = Object.keys(operation).filter((key) => !PLACE_SOUNDS_FIELDS.has(key));
-  if (extra.length) throw Object.assign(new Error(`place_sounds has no ${extra.join(", ")}; it takes at (action ids, seconds or {at, sound?, what?, under?}) and under.`), { suggestions: closest(extra[0], ["at", "under"]) });
-  if (operation.at === "all") throw new Error('place_sounds names each action: at:["a1","a3"] (library {topic:"sounds", actions:true} lists them).');
+  if (extra.length) throw Object.assign(new Error(`place_sounds has no ${extra.join(", ")}; it takes at (action ids, seconds, {at, sound?, what?, under?} or "all"), under, pump and swell.`), { suggestions: closest(extra[0], ["at", "under", "pump", "swell"]) });
+  for (const key of ["pump", "swell"]) if (operation[key] !== undefined && typeof operation[key] !== "boolean") throw new Error(`place_sounds ${key} is true or false (default true with at:"all").`);
+  if (typeof operation.at === "string" && operation.at.trim().toLowerCase() === "all") {
+    operation.at = "all";
+    if (operation.under !== undefined && !(typeof operation.under === "number" && operation.under >= -12 && operation.under <= 30)) throw new Error("under is the LU an effect sits under the song there, a number from -12 to 30 (default by kind: impact and flash 0, whip, whoosh and glitch 2, text-hit and click 5).");
+    return;
+  }
+  if (operation.pump !== undefined || operation.swell !== undefined) throw new Error('place_sounds pump and swell go with at:"all" (the synced pass).');
   if (!Array.isArray(operation.at)) operation.at = operation.at === undefined ? [] : [operation.at];
   if (!operation.at.length) throw new Error('place_sounds needs at: action ids from library {topic:"sounds", actions:true}, seconds, or {at, what}.');
   for (const entry of operation.at) {
@@ -1272,7 +1279,7 @@ function checkPlaceSounds(operation) {
     const unknown = entry && typeof entry === "object" ? Object.keys(entry).filter((key) => !PLACE_SOUND_ENTRY.has(key)) : [];
     if (unknown.length) throw new Error(`place_sounds at {${unknown.join(", ")}}: each takes at, sound, what and under.`);
     const under = entry && typeof entry === "object" ? entry.under : undefined;
-    for (const value of [under, operation.under]) if (value !== undefined && !(typeof value === "number" && value >= -12 && value <= 30)) throw new Error("under is the LU an effect sits under the song there, a number from -12 to 30 (default 3).");
+    for (const value of [under, operation.under]) if (value !== undefined && !(typeof value === "number" && value >= -12 && value <= 30)) throw new Error("under is the LU an effect sits under the song there, a number from -12 to 30 (default by kind: impact and flash 0, whip, whoosh and glitch 2, text-hit and click 5, others 3).");
   }
 }
 

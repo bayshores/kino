@@ -204,7 +204,7 @@ test("materialSteps: cut the slips, then captions, then the dip, then sounds on 
     { op: "cut_speech", layer: "vo", words: [0, 2], pauses: "natural" },
     { op: "add_captions", speech: "vo" },
     { op: "duck_audio", layer: "song", under: ["vo"] },
-    { op: "place_sounds", at: ["a1", "a2"] },
+    { op: "place_sounds", at: "all" },
   ]);
   assert.deepEqual(steps.map((step) => step.why), [
     "vo plays 1 repeat, 1 filler, 1 pause over 0.6 s (1.3 s)",

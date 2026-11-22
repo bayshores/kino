@@ -226,7 +226,7 @@ const WHEN = {
   "split-fields": "an edge moving across one shot, a color field each side: travel:-1 sweeps it left to right over the whole frame (a wipe), 1 right to left",
   "shape-wipe": "a shape growing from one point to the next shot (point, shape circle, rounded, diamond, clock)",
   keep_line: 'a clip\'s own sound heard over the music (sound:"laughter" keeps a sound the readout lists); on the board: shot sound {keep:"all" | [from, to] | "laughter"} (file seconds)',
-  place_sounds: 'a sound on a visible action, its transient on the frame, 3 LU under the song: library {topic:"sounds", actions:true} lists the actions',
+  place_sounds: 'a sound on a visible action, its transient on the frame, under the song by kind: at:"all" sounds every action on its song hit, pumps the song under each impact and swells it into the strongest hit',
 };
 // An op whose call needs a lookup first: a font is picked by its look.
 const OP_USE = { update_project: 'update_project {properties:{shutterAngle:180}} (motion blur on every move in look, sheets and drafts)', set_font:'library {topic:"fonts", search:"<the look: brush, handwritten, marker, stencil, slab, blackletter, condensed bold sans, a script such as japanese>"} (or like:"<picture path>", region:[x,y,w,h]: faces measured like its letters) then set_font {layerIds, family, weight}' };

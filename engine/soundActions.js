@@ -8,7 +8,8 @@
 // (.scratch/barwave/design/sounds-on-actions.md, REFERENCES); 5 of 9 studied edits add none, so
 // every sound here is an offer and zero sounds stays valid.
 import { createLayer } from "./model.js";
-import { bedLoudness } from "./mixLevels.js";
+import { uid, volumeAt } from "./animation.js";
+import { bedLoudness, heardLoudness } from "./mixLevels.js";
 import { mediaPlaybackRange } from "./playback.js";
 
 // Technique tag (engine/quality/techniques.js) → the kind of sound it can carry. Left out on purpose:
@@ -75,6 +76,109 @@ export function visibleActions(found = {}, events = [], cues = [], { fps = 30, m
 // The level an effect sits under the bed it plays over (LU), by default. A guess (lead decision):
 // the studied edits give no clean measure; the agent sets `under` per call or per sound.
 export const UNDER_BED = 3;
+// The level by the action's kind (lead decision 2026-11-22: at one 3 LU under, hits were barely
+// heard in a hot song): a hit or flash level with the song there, air moves 2 LU under, taps and
+// clicks 5 under. Any other kind (words: footstep, door) keeps UNDER_BED; an explicit under wins.
+export const KIND_UNDER = Object.freeze({ impact: 0, flash: 0, whip: 2, whoosh: 2, glitch: 2, "text-hit": 5, click: 5 });
+export const underFor = (kind) => KIND_UNDER[kind] ?? UNDER_BED;
+
+// ---------------------------------------------------------------- the at:"all" pass
+
+// An action this many frames or fewer from a song onset or accent is on that hit: its transient
+// lands on the cue's exact time. Farther off, the pass leaves it unsounded and names it.
+export const SYNC_FRAMES = 3;
+// Swells ride whoosh and whip actions (zoom-through is a whoosh) on hits in the top quarter by weight.
+const SWELL_KINDS = new Set(["whoosh", "whip"]);
+const SWELL_SHARE = 0.75;
+// At most one swell per this many bars (2 bars at 120 bpm when the project has no rhythm).
+const SWELL_BARS = 2;
+
+/**
+ * Which visible actions (`actions`: visibleActions' all) the at:"all" pass sounds, and where each
+ * transient lands. `cues` are the document's cues, `effects` the scene times of the transients of
+ * the scene's sfx-* layers. An action with an effect within MERGE s is covered. With song onset or
+ * accent cues, one within SYNC_FRAMES of a hit lands on the cue's time and one farther off is
+ * `off` (with its nearest hit); with none, each lands on its own frame. A whoosh or whip on a hit
+ * whose weight is in the top quarter of the scene's hits gets swell: true, strongest first, at most
+ * one per SWELL_BARS bars of `rhythm` {bpm}. Returns {place: [{action, at, cue?, swell?}], off: [{action, nearest}], covered: [action]}.
+ */
+export function planSoundPass(actions = [], cues = [], { fps = 30, duration = Infinity, effects = [], rhythm = null } = {}) {
+  const hits = (cues ?? []).filter((cue) => (cue?.kind === "onset" || cue?.kind === "accent") && Number.isFinite(cue.time) && cue.time >= 0 && cue.time < duration);
+  const reach = SYNC_FRAMES / fps + 1e-6;
+  const place = [], off = [], covered = [];
+  const landed = [...effects];
+  for (const action of actions) {
+    if (landed.some((time) => Math.abs(time - action.at) <= MERGE + 1e-9)) { covered.push(action); continue; }
+    let at = action.at, cue = null;
+    if (hits.length) {
+      const nearest = hits.reduce((best, item) => (Math.abs(item.time - action.at) < Math.abs(best.time - action.at) ? item : best));
+      if (Math.abs(nearest.time - action.at) > reach) { off.push({ action, nearest: nearest.time }); continue; }
+      cue = nearest;
+      at = nearest.time;
+      if (landed.some((time) => Math.abs(time - at) <= MERGE + 1e-9)) { covered.push(action); continue; }
+    }
+    landed.push(at);
+    place.push({ action, at, ...(cue ? { cue } : {}) });
+  }
+  const weights = hits.map((cue) => cue.weight).filter(Number.isFinite).sort((a, b) => a - b);
+  const top = weights.length ? weights[Math.floor(weights.length * SWELL_SHARE)] : Infinity;
+  const apart = SWELL_BARS * (rhythm?.bpm > 0 ? 240 / rhythm.bpm : 2);
+  const chosen = [];
+  for (const entry of place.filter((item) => item.cue && SWELL_KINDS.has(item.action.kind) && item.cue.weight >= top && item.at >= SWELL_SECONDS)
+    .sort((a, b) => b.cue.weight - a.cue.weight || a.at - b.at)) {
+    if (chosen.some((time) => Math.abs(time - entry.at) < apart - 1e-6)) continue;
+    chosen.push(entry.at);
+    entry.swell = true;
+  }
+  return { place, off, covered };
+}
+
+// A swell made from the song: the SWELL_SECONDS of the bed right after the hit, played backwards
+// over the SWELL_SECONDS before it, so the song itself rises into the hit, SWELL_UNDER LU under it.
+export const SWELL_SECONDS = 0.5;
+export const SWELL_UNDER = 6;
+// The song makes room for a hit: each bed dips PUMP_DB at an impact's or flash's transient (down
+// in PUMP_ATTACK s) and comes back over PUMP_RELEASE s, a sidechain pump (guesses from dance mixes).
+export const PUMP_DB = 3;
+const PUMP_ATTACK = 0.02;
+const PUMP_RELEASE = 0.25;
+const PUMP_KINDS = new Set(["impact", "flash"]);
+export const PUMP_NAMES = Object.freeze({ down: "Pump down", up: "Pump up" });
+/** True for an animation a pump made (volume_churn counts a pump as one move that comes back: no turn). */
+export const isPump = (animation) => animation?.name === PUMP_NAMES.down || animation?.name === PUMP_NAMES.up;
+const touchesVolume = (animation) => Object.hasOwn(animation?.from ?? {}, "volume") || Object.hasOwn(animation?.to ?? {}, "volume");
+
+// One pump on `layer` at `at`: {at} when added, {at, skipped} naming what already moves its volume there.
+function addPump(layer, range, at) {
+  const from = Math.max(range.start, at - PUMP_ATTACK), until = at + PUMP_RELEASE;
+  if (at < range.start || until > range.end) return { at, skipped: "it does not play through the pump" };
+  const busy = (layer.animations ?? []).find((animation) => touchesVolume(animation) && animation.start < until - 1e-6 && animation.start + (animation.duration ?? 0) > from + 1e-6);
+  if (busy) return { at, skipped: `it animates volume there (${busy.name ?? busy.kind})` };
+  const level = round3(volumeAt(layer, from));
+  if (!(level > 0)) return { at, skipped: "it is silent there" };
+  const low = round3(level * 10 ** (-PUMP_DB / 20));
+  layer.animations = [...(layer.animations ?? []),
+    { id: uid(), name: PUMP_NAMES.down, kind: "custom", easing: "linear", start: round3(from), duration: Math.max(0.001, round3(at - from)), from: { volume: level }, to: { volume: low } },
+    { id: uid(), name: PUMP_NAMES.up, kind: "custom", easing: "ease-out", start: round3(at), duration: PUMP_RELEASE, from: { volume: low }, to: { volume: level } }];
+  return { at };
+}
+
+// The swell layer into the hit at `at`, made from `bed` {layer, curve}: null when the song does not
+// play forward through the whole window.
+function swellLayer(scene, bed, at, id) {
+  const range = mediaPlaybackRange(bed.layer, scene.duration);
+  if (!range || range.remapped || at - SWELL_SECONDS < range.start - 1e-6 || at + SWELL_SECONDS > range.end + 1e-6) return null;
+  const before = heardLoudness(bed.curve, bed.layer, range, at - SWELL_SECONDS, at);
+  const after = heardLoudness(bed.curve, bed.layer, range, at, at + SWELL_SECONDS);
+  // The swell is the bed's own sound at the bed's volume: it sits SWELL_UNDER under the bed before the hit.
+  const shift = Number.isFinite(before) && Number.isFinite(after) ? before - after : 0;
+  const volume = Math.max(MIN_VOLUME, Math.min(MAX_VOLUME, volumeAt(bed.layer, at) * 10 ** ((shift - SWELL_UNDER) / 20)));
+  return createLayer("audio", {
+    id, name: id, src: bed.layer.src, mediaStart: round3(at - SWELL_SECONDS), mediaOffset: round3(range.offset + (at - range.start)),
+    mediaDuration: SWELL_SECONDS, mediaReverse: true, volume: round3(volume),
+    ...(bed.layer.mediaSourceDuration > 0 ? { mediaSourceDuration: bed.layer.mediaSourceDuration } : {}),
+  });
+}
 // Volume limits for a placed sound (a guess: 0.05 is about -26 dB, 2 is +6 dB).
 const MIN_VOLUME = 0.05;
 const MAX_VOLUME = 2;
@@ -88,6 +192,15 @@ export const UNMEASURED_VOLUME = 0.6;
 // A guess for other short sounds.
 export const PEAK_OVER_MOMENTARY = 12;
 
+/** A sound's transient: seconds into its file of its waveform's largest value (`peaks` {peaks, secondsPerPeak}), 0 without one. */
+export function transientOf(peaks) {
+  const values = Array.isArray(peaks?.peaks) ? peaks.peaks : [];
+  const each = peaks?.secondsPerPeak > 0 ? peaks.secondsPerPeak : 0.01;
+  let largest = 0;
+  values.forEach((value, index) => { if (value > values[largest]) largest = index; });
+  return values.length ? Math.round(largest * each * 1000) / 1000 : 0;
+}
+
 /**
  * Where and how loud one effect plays so its transient lands on `at` (scene s) `under` LU under the
  * beds there. `peaks` {peaks, secondsPerPeak} is the file's waveform (.peaks, 100 a second): the
@@ -96,11 +209,7 @@ export const PEAK_OVER_MOMENTARY = 12;
  * Returns {mediaStart, mediaOffset, transient, volume, level: "measured" | "peak" | "unmeasured", bed, effect}.
  */
 export function soundPlacement({ peaks = null, curve = null, peak = null, beds = [], at, under = UNDER_BED }) {
-  const values = Array.isArray(peaks?.peaks) ? peaks.peaks : [];
-  const each = peaks?.secondsPerPeak > 0 ? peaks.secondsPerPeak : 0.01;
-  let largest = 0;
-  values.forEach((value, index) => { if (value > values[largest]) largest = index; });
-  const transient = values.length ? Math.round(largest * each * 1000) / 1000 : 0;
+  const transient = transientOf(peaks);
   const start = at - transient;
   const mediaStart = start >= 0 ? round3(start) : 0;
   const mediaOffset = start >= 0 ? 0 : round3(-start);
@@ -150,30 +259,36 @@ const round1 = (value) => Math.round(value * 10) / 10;
 
 /**
  * place_sounds, resolved by the agent service: {sceneId, sounds: [{at, kind?, action?, tags?, src,
- * name?, duration?, peaks?, curve?, peak?, under?}], beds?: [layerId], levels?: {layerId: curve}}.
- * Adds one audio layer `sfx-<kind>-<n>` per sound and reports where each transient lands.
+ * name?, duration?, peaks?, curve?, peak?, under?, swell?}], beds?: [layerId], levels?: {layerId: curve}}.
+ * Adds one audio layer `sfx-<kind>-<n>` per sound and reports where each transient lands. The
+ * at:"all" pass adds pass {off, covered, unsounded, retime?} (said in the receipt), pump (the beds
+ * dip under each impact and flash) and song (the bed a sound with swell: true takes its swell from).
  */
 export function applyPlaceSounds(document, operation) {
   const scene = document.scenes.find((item) => item.id === operation.sceneId);
   if (!scene) throw new Error(`Scene ${operation.sceneId} was not found.`);
   const sounds = Array.isArray(operation.sounds) ? operation.sounds : [];
-  if (!sounds.length) throw new Error('place_sounds needs at: action ids from library {topic:"sounds", actions:true}, or seconds.');
+  if (!sounds.length && !operation.pass) throw new Error('place_sounds needs at: action ids from library {topic:"sounds", actions:true}, or seconds.');
   const byId = new Map(scene.layers.map((layer) => [layer.id, layer]));
-  const beds = (operation.beds ?? []).map((id) => byId.get(id)).filter(Boolean)
-    .map((layer) => ({ layer, curve: operation.levels?.[layer.id], range: mediaPlaybackRange(layer, scene.duration) }))
+  const bedLayers = (operation.beds ?? []).map((id) => byId.get(id)).filter(Boolean);
+  const beds = bedLayers.map((layer) => ({ layer, curve: operation.levels?.[layer.id], range: mediaPlaybackRange(layer, scene.duration) }))
     .filter((bed) => bed.curve && bed.range);
   const used = new Set(document.scenes.flatMap((item) => item.layers.map((layer) => layer.id)));
+  const nextId = (kind) => {
+    let n = 1;
+    while (used.has(`sfx-${kind}-${n}`)) n += 1;
+    used.add(`sfx-${kind}-${n}`);
+    return `sfx-${kind}-${n}`;
+  };
   const placed = [];
   for (const sound of sounds) {
     if (!Number.isFinite(sound?.at) || sound.at < 0 || sound.at >= scene.duration) throw new Error(`place_sounds at ${sound?.at} is outside the scene (0 to ${scene.duration} s).`);
     if (typeof sound.src !== "string" || !sound.src) throw new Error("place_sounds needs a sound file for each time.");
-    const under = Number.isFinite(sound.under) ? sound.under : Number.isFinite(operation.under) ? operation.under : UNDER_BED;
-    const where = soundPlacement({ peaks: sound.peaks, curve: sound.curve, peak: sound.peak, beds, at: sound.at, under });
     const kind = String(sound.kind ?? "hit").replace(/[^a-z0-9-]/gi, "").toLowerCase() || "hit";
-    let n = 1;
-    while (used.has(`sfx-${kind}-${n}`)) n += 1;
-    const id = `sfx-${kind}-${n}`;
-    used.add(id);
+    const fallback = underFor(kind);
+    const under = Number.isFinite(sound.under) ? sound.under : Number.isFinite(operation.under) ? operation.under : fallback;
+    const where = soundPlacement({ peaks: sound.peaks, curve: sound.curve, peak: sound.peak, beds, at: sound.at, under });
+    const id = nextId(kind);
     const playLength = Number.isFinite(sound.duration) && sound.duration > 0 ? round3(sound.duration - where.mediaOffset) : null;
     scene.layers.push(createLayer("audio", {
       id, name: id, src: sound.src, mediaStart: where.mediaStart, mediaOffset: where.mediaOffset, volume: where.volume,
@@ -182,13 +297,59 @@ export function applyPlaceSounds(document, operation) {
     }));
     // At the volume limit and still under its aim: the next louder sound of its kind, as one edit call.
     const louder = louderSound(where, under, Number.isFinite(sound.level) ? sound.level : where.effect, sound.pool);
-    const call = louder ? `edit {ops:[{op:"delete_layer", layer:"${id}"}, {op:"place_sounds", scene:"${scene.id}", at:[{at:${sound.action ? `"${sound.action}"` : sound.at}, sound:"sfx:${louder.id}"${under !== UNDER_BED ? `, under:${under}` : ""}}]}]}` : null;
-    placed.push({ layer: id, at: sound.at, ...(sound.action ? { action: sound.action } : {}), ...(sound.tags ? { tags: sound.tags } : {}), file: sound.name ?? sound.src, ...where, ...(louder ? { louder: { ...louder, call } } : {}) });
+    const call = louder ? `edit {ops:[{op:"delete_layer", layer:"${id}"}, {op:"place_sounds", scene:"${scene.id}", at:[{at:${sound.action ? `"${sound.action}"` : sound.at}, sound:"sfx:${louder.id}"${under !== fallback ? `, under:${under}` : ""}}]}]}` : null;
+    placed.push({ layer: id, at: sound.at, kind, ...(sound.action ? { action: sound.action } : {}), ...(sound.tags ? { tags: sound.tags } : {}), ...(sound.swell ? { swell: true } : {}), file: sound.name ?? sound.src, under, ...where, ...(louder ? { louder: { ...louder, call } } : {}) });
+  }
+  // The at:"all" pass: a swell from the song into each strong hit, then the beds' pumps (a swell
+  // is measured against the bed before the pumps change it).
+  const song = operation.song ? byId.get(operation.song) : null;
+  const swells = [], noSwell = [];
+  for (const entry of placed.filter((item) => item.swell)) {
+    const layer = song ? swellLayer(scene, { layer: song, curve: operation.levels?.[song.id] }, entry.at, nextId("swell")) : null;
+    if (!layer) { noSwell.push(entry.at); continue; }
+    scene.layers.push(layer);
+    swells.push({ layer: layer.id, into: entry.at, from: song.id, mediaOffset: layer.mediaOffset, volume: layer.volume });
+  }
+  const pumps = [];
+  if (operation.pump) {
+    for (const entry of placed.filter((item) => PUMP_KINDS.has(item.kind))) {
+      for (const layer of bedLayers) {
+        const range = mediaPlaybackRange(layer, scene.duration);
+        if (range) pumps.push({ layer: layer.id, ...addPump(layer, range, entry.at) });
+      }
+    }
   }
   // The scene's sound effects after this (layers named sfx-*), so the receipt says how many it now has.
   const effects = scene.layers.filter((layer) => layer.type === "audio" && /^sfx-/.test(layer.id)).length;
   const louder = placed.filter((entry) => entry.louder).map((entry) => ({ layer: entry.layer, sound: `sfx:${entry.louder.id}`, db: entry.louder.db, call: entry.louder.call }));
-  return { placed: placed.length, summary: `${placed.map(placedLine).join(" · ")} · ${effects} ${effects === 1 ? "effect" : "effects"} in ${round(scene.duration)} s`, ...(louder.length ? { louder } : {}) };
+  const total = `${effects} ${effects === 1 ? "effect" : "effects"} in ${round(scene.duration)} s`;
+  const pass = operation.pass ? passLines(operation.pass, placed, { pumps, swells, noSwell, song }) : [];
+  // Past MAX_LINES placed sounds the receipt counts the rest (the answer stays small).
+  const lines = placed.slice(0, MAX_LINES).map(placedLine);
+  if (placed.length > MAX_LINES) lines.push(`${placed.length - MAX_LINES} more placed (${placed.slice(MAX_LINES).map((entry) => entry.layer).join(", ")})`);
+  return {
+    placed: placed.length, summary: [...lines, ...pass, total].join(" · "), ...(louder.length ? { louder: louder.slice(0, MAX_LINES) } : {}),
+    ...(operation.pass ? { off: (operation.pass.off ?? []).slice(0, MAX_LINES), pumps: pumps.filter((pump) => !pump.skipped).length, swells: swells.slice(0, MAX_LINES), ...(operation.pass.retime ? { retime: operation.pass.retime } : {}) } : {}),
+  };
+}
+
+const MAX_LINES = 12;
+const listed = (items, line) => `${items.slice(0, MAX_LINES).map(line).join(", ")}${items.length > MAX_LINES ? ` and ${items.length - MAX_LINES} more` : ""}`;
+
+// The pass's lines after the placed sounds: what it left unsounded and why, the pumps and the swells.
+function passLines(pass, placed, { pumps, swells, noSwell, song }) {
+  const lines = [];
+  const synced = placed.filter((entry) => entry.action).length;
+  lines.push(`sounded ${synced} of ${synced + (pass.off?.length ?? 0) + (pass.covered?.length ?? 0) + (pass.unsounded?.length ?? 0)} visible actions${pass.synced ? `, ${pass.synced} on a song hit` : ""}`);
+  if (pass.off?.length) lines.push(`off the song: ${listed(pass.off, (entry) => `${entry.action} ${entry.at.toFixed(2)} s (nearest hit ${entry.nearest.toFixed(2)} s)`)}${pass.retime ? `; to move their cuts onto the song: ${pass.retime}` : ""}`);
+  if (pass.covered?.length) lines.push(`already sounded: ${listed(pass.covered, (entry) => `${entry.action} (${entry.layer})`)}`);
+  if (pass.unsounded?.length) lines.push(`no sound left: ${listed(pass.unsounded, (entry) => `${entry.action} ${entry.kind} (each offered file plays twice or is next door)`)}`);
+  const made = pumps.filter((pump) => !pump.skipped), skipped = pumps.filter((pump) => pump.skipped);
+  if (made.length) lines.push(`pump: ${[...new Set(made.map((pump) => pump.layer))].join(", ")} dips ${PUMP_DB} dB at ${listed(made, (pump) => `${round3(pump.at)}`)} s, back in ${PUMP_RELEASE} s`);
+  if (skipped.length) lines.push(`no pump: ${listed(skipped, (pump) => `${pump.layer} at ${round3(pump.at)} s (${pump.skipped})`)}`);
+  if (swells.length) lines.push(`swell: ${listed(swells, (swell) => `${swell.layer} into ${round3(swell.into)} s (${swell.from} from ${swell.mediaOffset} s backwards, volume ${swell.volume}, ${SWELL_UNDER} LU under)`)}`);
+  if (noSwell.length) lines.push(`no swell at ${listed(noSwell, (at) => `${round3(at)}`)} s (${song ? "the song does not play forward through it" : "no song bed"})`);
+  return lines;
 }
 
 const tagsOf = (entry) => (entry.action ? ` (${entry.action}${entry.tags?.length ? ` ${entry.tags.join("+")}` : ""}, transient at ${entry.at})` : ` (transient at ${entry.at})`);

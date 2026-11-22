@@ -1274,6 +1274,13 @@ How to read it:
   song's momentary reading, a 2.5 s riser 1.4, a whoosh held at volume 2 at 6.5 (the receipt said 6.2). No search with a project
   open lists the actions; the sound stop says `Sound effects: N on M visible actions`. Evidence:
   `engine/audioDucking.test.js`, `backend/sound-search.test.mjs`, `backend/audio-levels.test.mjs`. Gap: no listening test.
+- **Synced sound pass** (`place_sounds {at:"all"}`, levels by kind, pump, swell): Engine-tested and run once through the
+  agent path on a 6 s tone song with a zoom-through and two shakes: the whoosh and the first impact land their
+  transients on the accent and onset 0.05 and 0.03 s after them, the shake 0.3 s off the song is listed with a retime
+  call, the impact sits 0 LU and the whoosh 2 LU under the song, the song dips 3 dB at the impact and back in 0.25 s
+  (no volume_churn from 5 pumps in 5 s), and a reversed 0.5 s of the song swells into the accent. Evidence:
+  `engine/audioDucking.test.js`, `backend/sound-search.test.mjs`. Gap: not rendered or heard; the levels by kind and
+  the 3 dB pump are guesses.
 - **Kept line over music** (`keep_line` default, `dropout`): Engine-tested and rendered once through the agent path
   on a song plus a quiet clip, and a spoken line over a quiet bed. Over measured music the line is leveled against
   the 2 s around it (`voiceLevel`, never under -16), the dip puts the music 6 LU under it (voice_under_bed's 6), the
