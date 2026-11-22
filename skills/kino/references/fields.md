@@ -117,7 +117,7 @@ Contents: Building blocks · Layers · Layout · Text · Animations · Scenes ·
 - `keep_line {scene?, layer, line? | from?, to? | sound?, text?, subtitle?, look?, name?, duck?, dip?, lift?, dropout?, wait?, even?, level?}`
 - `frame_shot {layer | layers}`
 - `place_sounds {scene?, at, under?, pump?, swell?, song?}`
-- `song_move {scene?, layer?, move, at, beats?, slice?} or {moves:[...]} or {move:"auto"}`
+- `song_move {scene?, layer?, move, at, beats?, slice?} or {moves} or {move:"auto"}`
 - `match_color {scene?, layer | layers, to, at?}`
 - `track {scene?, layer, at, point | box, name?}`
 - `pin {scene?, layer, to, offset?, scale?}`
