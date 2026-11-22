@@ -688,6 +688,8 @@ test("a measured reference keeps what was heard in it (loudest change, voice) an
   // savedRhythms hands the pacing rules every cut and the flash count, not only the lent cuts.
   const [rhythm] = await listen.savedRhythms("p1");
   assert.deepEqual([rhythm.seconds, rhythm.allCuts, rhythm.flashes], [30, [10], 0]);
+  // savedPace hands the sketch receipt each saved reference's kept median shot and cuts a second.
+  assert.deepEqual(await listen.savedPace("p1"), [{ id, median: 15, cutsPerSecond: 0.03 }]);
   // A listen that measured the copy's integrated loudness hands it to the render's "auto" (savedLoudness).
   const loud = make("heard-lufs", async () => ({ change: null, voice: null, by: "none", lufs: -9.4 }));
   const loudId = (await loud.search("p2", "walking tour edit", { count: 1 })).results[0].id;

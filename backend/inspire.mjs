@@ -2185,6 +2185,20 @@ export function createInspire(deps) {
   }
 
   /**
+   * The pace of a project's saved, measured video references, from their kept numbers (never
+   * measured again): [{id, median, cutsPerSecond}], median shot in seconds. For the sketch receipt.
+   */
+  async function savedPace(projectId) {
+    const state = { ...emptyProject(), ...(await projectState.read(projectId)) };
+    const found = [];
+    for (const id of state.saved) {
+      const numbers = numbersWithMedian((await load(id))?.numbers);
+      if (numbers?.median > 0) found.push({ id, median: numbers.median, cutsPerSecond: Number.isFinite(numbers.cutsPerSecond) ? numbers.cutsPerSecond : null });
+    }
+    return found;
+  }
+
+  /**
    * The lent cuts of a project's saved, measured references: [{id, seconds, cuts, fps, allCuts, flashes}]
    * (for the reference_closeness check: their shot lengths in order are what an edit must not copy;
    * allCuts and flashes give the pacing rules the references' cut and flash rate and shot spread).
@@ -2212,7 +2226,7 @@ export function createInspire(deps) {
     catch { return []; }
   }
 
-  return { start, search, origin, searchView, soundTasteEntry, add, forget, importSound, soundFile, reference, remeasure, cancel, setSaved, setSeen, typeLabels, seenStatus, setTake, savedTakes, savedCount, savedIds, savedKeys, setLooking, setIdeas, toggleIdea, answerIdeas, projectView, thumbFile, stripsFor, savedStills, savedFingerprints, savedRhythms, savedLoudness, cachedIds, summary: (id) => summary(refs.get(id)) };
+  return { start, search, origin, searchView, soundTasteEntry, add, forget, importSound, soundFile, reference, remeasure, cancel, setSaved, setSeen, typeLabels, seenStatus, setTake, savedTakes, savedCount, savedIds, savedKeys, setLooking, setIdeas, toggleIdea, answerIdeas, projectView, thumbFile, stripsFor, savedStills, savedFingerprints, savedRhythms, savedLoudness, savedPace, cachedIds, summary: (id) => summary(refs.get(id)) };
 }
 
 /**

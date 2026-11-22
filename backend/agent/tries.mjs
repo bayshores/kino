@@ -202,7 +202,8 @@ export const pickQuote = (round, option) => `sketch ${option.letter} (${option.n
  * sound), now. For sketch rounds: briefOf(state) → {treatments, known} (the saved treatments and
  * whether D can be named), measureSketch(document, sceneId, from, to, file) → the clip's numbers
  * (sketches.mjs clipFacts), pickTreatment(state, round, option) saves the treatment pick on the
- * draft state (throws its words when it cannot), and cacheDirectory holds the clips by key.
+ * draft state (throws its words when it cannot), cacheDirectory holds the clips by key, and
+ * referencePace(projectId) → the saved references' [{id, median, cutsPerSecond}] the receipt compares.
  */
 export function createTries(deps) {
   const { agentState, directory } = deps;
@@ -213,6 +214,8 @@ export function createTries(deps) {
   const waiters = new Map();
   const listeningIn = (projectId) => new Set([...waiters.keys()].filter((key) => key.startsWith(`${projectId}\n`)).map((key) => key.slice(projectId.length + 1)));
   const publish = async (projectId) => deps.emit?.(projectId, { kind: "tries", tries: triesView(await agentState.read(projectId), listeningIn(projectId)) });
+  // The saved references' median shot and cuts a second ([{id, median, cutsPerSecond}], [] without any): the receipt sets each sketch beside them.
+  const referencePace = async (projectId) => (deps.referencePace ? await deps.referencePace(projectId).catch(() => []) : []) ?? [];
 
   async function change(projectId, id, edit) {
     const round = await agentState.update(projectId, (state) => {
@@ -349,12 +352,8 @@ export function createTries(deps) {
    * lines go to the inbox once they are (tellWhenReady), so they are told exactly once.
    */
   async function sketchReceipt(projectId, id) {
-    let lines = null;
-    await change(projectId, id, (found) => {
-      if (found.status === "rendering") found.tellWhenReady = true;
-      else lines = sketchLines(found);
-    });
-    return lines;
+    const round = await change(projectId, id, (found) => { if (found.status === "rendering") found.tellWhenReady = true; });
+    return round && round.status !== "rendering" ? sketchLines(round, await referencePace(projectId)) : null;
   }
 
   // One option after another (one render at a time), each clip shown as soon as it is ready.
@@ -378,11 +377,12 @@ export function createTries(deps) {
         await change(projectId, round.id, (found) => { found.options[index].error = said; });
       }
     }
+    const refs = keys && made >= 2 ? await referencePace(projectId) : [];
     await change(projectId, round.id, (found, state) => {
       if (found.status !== "rendering") return;
       if (made >= 2) {
         found.status = "waiting";
-        if (found.tellWhenReady) state.inbox.push({ kind: "try", text: [`sketches ${found.id} are ready on the dashboard:`, ...sketchLines(found)].join("\n") });
+        if (found.tellWhenReady) state.inbox.push({ kind: "try", text: [`sketches ${found.id} are ready on the dashboard:`, ...sketchLines(found, refs)].join("\n") });
         return;
       }
       found.status = "failed";

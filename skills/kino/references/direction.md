@@ -105,8 +105,8 @@ studied reference prints a `skeleton:` line (its shots, holds, fast runs and cha
   (letters, clips, lines), also under "just start": choose each `song` and `font`. One round per
   set of treatments; without a pick the pick is yours, with why.
 - The receipt prints per sketch: render seconds per sketch second, picture changes, median
-  shot, lettering share, LUFS and top colors, then the closest pair and their color overlap.
-  They are facts: kino never warns on them. Details: `library {topic:"rules", name:"sketches"}`.
+  shot (beside the saved references'), lettering share, LUFS and top colors, then the closest
+  pair. Facts: kino never warns on them. Details: `library {topic:"rules", name:"sketches"}`.
 
 ## Replies
 

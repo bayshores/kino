@@ -784,6 +784,8 @@ export function createAgentService(deps) {
     // Sketch rounds (sketches.mjs): the shown treatments, the clip's numbers, and the pick saved as their typed pick is.
     briefOf: (state) => ({ treatments: state.brief?.treatments ?? null, known: Boolean(state.brief?.treatments?.list && knownDropped(state.brief.treatments, state.origin, asksOf(state.brief).map((entry) => entry.text))) }),
     measureSketch,
+    // The saved references' kept pace numbers (never measured again): each sketch's median shot is set beside them.
+    referencePace: async (projectId) => (await deps.inspire?.savedPace?.(projectId)) ?? [],
     buildSketch: (record, round, option) => buildSketch(record, round, option),
     pickTreatment(state, round, option) {
       const quote = pickQuote(round, option);
