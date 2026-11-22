@@ -77,6 +77,7 @@ import { projectOutline } from "./outline.mjs";
 import { applyBrief, aspectLabel, asksOf, plainWordsProblem, storedQuoteProblem,BriefError, briefChanges, briefData, briefText, compareNeed, compareStep, hasBrief, isSettled, lengthTarget, lockNeeded, notBuilt, orderSteps, pickOpen, referenceSearches, SUBJECT_SLOT, songTitleOf, REFERENCE_SKIP_UNDER, realEdit, REFERENCES_WANTED, savedText, TREATMENTS_WAIVER, videoFacts } from "./brief.mjs";
 import { createFootageFacts, MAX_FOOTAGE } from "./footage.mjs";
 import { createFootageCache } from "../footage/analyze.mjs";
+import { createHeroCache, fileMoments, heroLine, heroPlaces, heroPlacesLine, HEROES_PLACED, rankHeroes } from "../footage/heroes.mjs";
 import { burnedTextCurrent, burnedTextLine } from "../footage/burned-text.mjs";
 import { createPeopleCache } from "../footage/people.mjs";
 import { createSoundsCache } from "../footage/sounds.mjs";
@@ -766,6 +767,8 @@ export function createAgentService(deps) {
   };
   // compose {footage}: each clip's faces, motion and text, and each sound's loudness, kept beside the file.
   const footageCache = deps.footageCache ?? createFootageCache();
+  // Each clip's hero moments (footage/heroes.mjs), made once from its footage measure, in a .heroes-v1 file beside it.
+  const heroCache = deps.heroCache ?? createHeroCache();
   // The people in each clip (head_cut_off, overlay_covers_subject), in a .people-v1 file beside it.
   const peopleCache = deps.peopleCache ?? createPeopleCache();
   // A clip's sounds besides words (a laugh, steps, a door), in a .sounds-v1 file beside it.
@@ -5023,6 +5026,9 @@ export function createAgentService(deps) {
       noteLive({ sceneId: layerScene?.id ?? null, layerIds, time: Number.isFinite(input.t) ? input.t : null }, [{ sceneId: layerScene?.id, layerIds }]);
     } else if (mode === "reference") {
       ({ image = {}, text, extra, nextCall = null } = await referenceLook(input, projectId));
+    } else if (mode === "heroes") {
+      noteLive({ sceneId: null });
+      ({ image, text, extra } = await heroesLook(input, { document, fonts, state }));
     } else if (mode === "board") {
       noteLive({ sceneId: null });
       // Page 1 adds the pace lines (board-pace.mjs): saved files only, so a failure leaves them out.
@@ -5031,7 +5037,9 @@ export function createAgentService(deps) {
       const paced = (input.page ?? 1) === 1 ? await boardPaceFor(document).catch(() => null) : null;
       // The Move Bank's picks for the board's song cues follow the cue lines (engine/moveBank.js).
       const human = paced?.shows ? bankCueLines(paced.shows, { used: await editUses(document) }) : [];
-      const pace = (input.page ?? 1) === 1 ? [...boardPaceLines(paced), ...human, ...(picture ? [`footage: ${picture}`] : [])] : [];
+      // And where the top 3 heroes are in the edit (kept moments only).
+      const heroes = (input.page ?? 1) === 1 ? await heroesLines(document, state, { places: true }).catch(() => []) : [];
+      const pace = (input.page ?? 1) === 1 ? [...boardPaceLines(paced), ...human, ...(picture ? [`footage: ${picture}`] : []), ...heroes] : [];
       try { ({ image, text, extra, nextCall } = await boardLook(input, { document, look, fontsFor, mediaRecord, soundFiles: await soundFilesFor(document), soundSearch: soundSearchOn(), pace })); }
       catch (error) {
         if (error instanceof BoardLookError) throw new AgentError(error.code, error.message);
@@ -7178,6 +7186,8 @@ export function createAgentService(deps) {
     heard.sort((a, b) => (a.end - a.start) - (b.end - b.start));
     const heardShown = heard.slice(0, 4);
     if (heardShown.length) lines.splice(lines.length - 1, 0, `heard (shortest first): ${heardShown.map((entry) => `${entry.clip} "${entry.text.replaceAll('"', "'")}" ${entry.start.toFixed(1)}-${entry.end.toFixed(1)} s`).join(" · ")}`);
+    // The best moments, ranked once the clips are measured (look {mode:"heroes"}).
+    lines.splice(lines.length - 1, 0, ...await heroesLines(document, state).catch(() => []));
     const clipFacts = (clip) => ({ src: clip.src, name: clip.name, ...(clip.video ? { duration: clip.record.duration } : {}), layers: clip.layers });
     return { image: { png }, text: lines.join("\n"), extra: {
       ...(heardShown.length ? { heard: heardShown } : {}),
@@ -7185,6 +7195,96 @@ export function createAgentService(deps) {
         ? { group: entry.group, shots: entry.clips.map((clip) => ({ code: clip.tag.label, ...clipFacts(clip) })) }
         : { n: index + 1, ...clipFacts(entry.clips[0]) })),
       page: pageNumber, pages: pages.length } };
+  }
+
+  // Selects (footage/heroes.mjs): the project's video files (imported for it or on a layer), each
+  // with its moments. measure true measures a clip not measured yet (the footage measure, once,
+  // kept beside the file); otherwise only kept moments count. Answers {heroes, files, unmeasured}.
+  async function projectHeroes(document, state, { measure = false, lines = false } = {}) {
+    if (!deps.mediaRoot) return { heroes: [], files: 0, unmeasured: 0 };
+    const used = new Set();
+    for (const scene of document.scenes) for (const layer of scene.layers) if (layer.type === "video" && typeof layer.src === "string") used.add(layer.src);
+    const media = ((await deps.listMedia?.().catch(() => [])) ?? []).filter((item) => /^video\//.test(String(item.mime ?? ""))
+      && item.hasVideo !== false && item.duration > 0 && (mediaAllowedIn(item, document.id) || used.has(sourceSrc(item))));
+    const files = [];
+    let unmeasured = 0;
+    for (const item of media) {
+      const file = path.join(deps.mediaRoot, item.id);
+      const make = measure ? async () => {
+        const measured = await footageCache.video(file, { width: item.width, height: item.height, duration: item.duration });
+        const loudness = item.hasAudio === false ? null : await footageCache.sound(file).catch(() => null);
+        return fileMoments(measured, { loudness });
+      } : null;
+      const moments = await heroCache.moments(file, make).catch(() => null);
+      if (!moments) { unmeasured += 1; continue; }
+      const src = sourceSrc(item);
+      files.push({ src, name: foundClipTag(item, state?.footage)?.label ?? item.name, moments,
+        ...(lines ? { lines: await savedLinesOf(src, document, Infinity) } : {}) });
+    }
+    return { heroes: rankHeroes(files), files: media.length, unmeasured };
+  }
+
+  // Where the edit plays each file: [{src, from, to (file s), at (file s → scene s)}].
+  function filePlays(document) {
+    const scene = videoScene(document);
+    if (!scene) return [];
+    return scene.layers.filter((layer) => layer.type === "video" && layer.src && layer.enabled !== false).flatMap((layer) => {
+      const range = mediaPlaybackRange(layer, scene.duration);
+      if (!range) return [];
+      const slowed = isRemapped(layer);
+      const ends = slowed ? [range.offset, mediaSoundTime(layer, range.end)] : [range.offset, range.offset + range.duration];
+      return [{ src: layer.src, from: Math.min(...ends), to: Math.max(...ends), at: (file) => (slowed ? mediaSceneTime(layer, file) : range.start + file - range.offset) }];
+    });
+  }
+
+  // The heroes: block of look source (kept moments only, never a measure): the top 5. With
+  // places (the board, whose extra lines have a small budget): only where the top 3 are in the
+  // edit, and nothing before they are ranked.
+  async function heroesLines(document, state, { places = false } = {}) {
+    const { heroes, files, unmeasured } = await projectHeroes(document, state);
+    if (!files) return [];
+    if (places) {
+      const line = heroes.length ? heroPlacesLine(heroPlaces(heroes, filePlays(document))) : null;
+      return line ? [line] : [];
+    }
+    if (!heroes.length) return [`heroes: not ranked yet (${files} clip${files === 1 ? "" : "s"} not measured): look {mode:"heroes"} measures them once and ranks their best moments.`];
+    return [`heroes (best moments, file s; ${heroes.length} ranked${unmeasured ? `, ${unmeasured} clip${unmeasured === 1 ? "" : "s"} not measured: look {mode:"heroes"}` : ""}):`,
+      ...heroes.slice(0, 5).map((hero, index) => `  ${heroLine(hero, index)}`)];
+  }
+
+  // look {mode:"heroes"}: the project's best moments, ranked (footage/heroes.mjs), measuring each
+  // clip not measured yet once; strips of the top HERO_STRIPS (3 frames each, 0.3 s apart).
+  const HERO_STRIPS = 10;
+  async function heroesLook(input, { document, fonts, state }) {
+    const started = Date.now();
+    const { heroes, files, unmeasured } = await projectHeroes(document, state, { measure: true, lines: true });
+    if (!files) throw new AgentError("not_found", 'No video clips in this project yet: project {action:"import", file} brings one in.');
+    if (!heroes.length) throw new AgentError("failed", `None of the ${files} clips could be measured, so no moments are ranked.`);
+    const shown = heroes.slice(0, HERO_STRIPS);
+    const tile = { width: 256, height: 144 };
+    const tiles = [];
+    for (const [index, hero] of shown.entries()) {
+      const record = await mediaRecord(hero.src);
+      if (!(record?.width > 0 && record?.height > 0 && record?.duration > 0)) continue;
+      const scene = parseDocument(createDocument({ id: "source-view", name: "source", scenes: [createScene({
+        id: "hero", name: "hero", width: record.width, height: record.height, duration: record.duration, background: "#000000",
+        layers: [createLayer("video", { id: "source", name: "source", src: hero.src, x: 0, y: 0, width: record.width, height: record.height, mediaStart: 0, mediaOffset: 0, mediaSourceDuration: record.duration, volume: 0 })],
+      })] })).scenes[0];
+      const last = Math.max(0, record.duration - 1 / 30);
+      const times = [hero.t - 0.3, hero.t, hero.t + 0.3].map((time) => sec(Math.min(last, Math.max(0, time))));
+      const frames = await look.frames({ scene, fonts, key: sceneKey(scene, fonts) }, times, tile.width);
+      // Each frame cut to 16:9 from its middle, so no clip is stretched.
+      const wide = record.width / record.height > 16 / 9;
+      const crop = wide ? { x: (record.width - (record.height * 16) / 9) / 2, y: 0, width: (record.height * 16) / 9, height: record.height }
+        : { x: 0, y: (record.height - (record.width * 9) / 16) / 2, width: record.width, height: (record.width * 9) / 16 };
+      frames.forEach((frame, at) => tiles.push({ png: frame.png, crop: { ...crop, sceneWidth: record.width }, label: at === 1 ? `${index + 1} ${hero.name} ${times[1]}s` : `${times[at]}s` }));
+    }
+    const image = await look.tilesImage(tiles, { tile, columns: 6 });
+    const seconds = Math.round((Date.now() - started) / 100) / 10;
+    const text = [`heroes: the ${heroes.length} best moments of ${files - unmeasured} clip${files - unmeasured === 1 ? "" : "s"} (file s), ranked by measured signals; each % is its rank among all moments. Strips: the top ${shown.length}, 3 frames 0.3 s apart (${seconds} s${unmeasured ? `; ${unmeasured} clip${unmeasured === 1 ? "" : "s"} could not be measured` : ""}).`,
+      ...heroes.map(heroLine),
+      `Put the top ${HEROES_PLACED} on the hook, the turn and the payoff (the song's pivots when a song is set); the board says where they are.`].join("\n");
+    return { image, text, extra: { heroes: heroes.map(({ src, name, t, score, reason }) => ({ src, name, t, score, reason })) } };
   }
 
   // look {mode:"source", ref:"F1"}: a scanned found video's saved shot sheet, labeled F1.<shot>.

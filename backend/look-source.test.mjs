@@ -293,6 +293,22 @@ test("library media lists every shot of one video by its id when two uploads sha
   ]);
 });
 
+test("look heroes measures the clips once and ranks their best moments; look source then lists them", { skip: skipWithoutMediaTools, timeout: 120_000 }, async () => {
+  await agent("project", { action: "create", id: "heroes", name: "Heroes", width: 1920, height: 1080, duration: 4.4 });
+  const made = await agent("edit", { project: "heroes", ops: [{ op: "add_layer", layerType: "video", name: "footage", properties: { src: clip.src, x: 0, y: 0, width: 1920, height: 1080, mediaSourceDuration: 4.417 } }] });
+  assert.equal(made.isError, undefined, made.text);
+  const before = await agent("look", { project: "heroes", mode: "source" });
+  assert.match(before.text, /heroes: not ranked yet \(1 clip not measured\): look \{mode:"heroes"\}/);
+  const heroes = await agent("look", { project: "heroes", mode: "heroes" });
+  assert.equal(heroes.isError, undefined, heroes.text);
+  assert.match(heroes.text, /^heroes: the \d+ best moments of 1 clip \(file s\)/);
+  assert.match(heroes.text, /^1 sintel-village-dragon\.mp4 \d+\.\d s · \d+ · /m);
+  assert.ok(heroes.data.heroes.length >= 1 && heroes.data.heroes.every((hero) => hero.src === clip.src));
+  assert.ok(existsSync(path.join(server.dataDir ?? "", "media", `${clip.id}.heroes-v1`)) || !server.dataDir, "kept beside the file");
+  const after = await agent("look", { project: "heroes", mode: "source" });
+  assert.match(after.text, /^heroes \(best moments, file s; \d+ ranked\):\n {2}1 sintel-village-dragon\.mp4 /m);
+});
+
 test("look source and mark_subject refuse what they cannot do, in words", { skip: skipWithoutMediaTools, timeout: 120_000 }, async () => {
   await agent("project", { action: "create", id: "refusals", name: "Refusals", width: 1080, height: 1920, duration: 4.4 });
   const made = await agent("edit", { project: "refusals", ops: [
