@@ -75,7 +75,9 @@ before(async () => {
   const CC0 = { license: "CC0 1.0", licenseUrl: "https://creativecommons.org/publicdomain/zero/1.0/" };
   await writeFile(library, JSON.stringify({
     sources: { tones: { title: "Tones", author: "kino tests", page: "https://example.org/tones", url: `${base}/files/door.wav`, sha256, ...CC0 } },
-    sounds: [{ id: "whoosh-1", words: "whoosh swoosh transition", seconds: 1.2, lufs: -20, peak: -3, source: "tones" }, { id: "click-1", words: "click tap button ui", seconds: 0.2, lufs: -18, peak: -2, source: "tones" }],
+    sounds: [{ id: "whoosh-1", words: "whoosh swoosh transition", seconds: 1.2, lufs: -20, peak: -3, source: "tones" }, { id: "click-1", words: "click tap button ui", seconds: 0.2, lufs: -18, peak: -2, source: "tones" },
+      // Hits made in code (no download) for the at:"all" pass: two impacts so neighbors differ.
+      ...["footstep-1", "footstep-2"].map((synth, index) => ({ id: `hit-${index + 1}`, words: "impact hit", seconds: 0.36, lufs: -70, peak: -1, synth }))],
     music: ["one", "two", "three", "four"].map((id, index) => ({ id, title: `Track ${id}`, moods: index % 2 ? ["calm"] : ["uplifting", "bright"], energy: index % 2 ? "low" : "high", bpm: 100 + index * 10, genre: "electronic", instruments: "Synths",
       seconds: 120, lufs: -14, peak: -1, drop: index === 0 ? 32.5 : null, url: `${base}/files/door.wav`, sha256, page: "https://example.org/track", license: "CC BY 4.0", licenseUrl: "https://creativecommons.org/licenses/by/4.0/", credit: `"Track ${id}" Kevin MacLeod (incompetech.com), CC BY 4.0` })),
   }));
@@ -268,6 +270,59 @@ test("the cut's visible actions each get a library sound, low sounds only on imp
   const line = "Sound effects: 0 on 2 visible actions.";
   assert.match(askText({ id: "C4", kind: "sound", video: { seconds: 15, effectsLine: line }, checked: { errors: 0, warnings: 0 } }), /Sound effects: 0 on 2 visible actions\./);
   assert.doesNotMatch(askText({ id: "C3", kind: "color", video: { seconds: 15, effectsLine: line }, checked: { errors: 0, warnings: 0 } }), /Sound effects/);
+});
+
+test("place_sounds at:\"all\" sounds every visible action on its song hit, by kind, pumps the song under the hit and swells into the strong one", async () => {
+  // A 6 s tone is the song; a zoom-through (whoosh) and two shakes (impacts) are the actions.
+  const file = path.join(folder, "pass-song.wav");
+  await run("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=44100:duration=6", "-c:a", "pcm_s16le", file]);
+  const song = await (await server.api("/api/media", { method: "POST", headers: { "content-type": "audio/wav", "x-file-name": "pass-song.wav" }, body: await readFile(file) })).json();
+  const pass = (body) => agent("edit", { project: "pass", ...body });
+  await agent("project", { action: "create", id: "pass", name: "Pass", width: 640, height: 360, duration: 6 });
+  const full = { x: 0, y: 0, width: 640, height: 360 };
+  assert.equal((await pass({ ops: [
+    { op: "add_layer", layerType: "audio", name: "song", properties: { src: song.src ?? song.media?.src, mediaDuration: 6 } },
+    { op: "add_layer", layerType: "rectangle", name: "shot-b", properties: { ...full, fill: "#204060" } },
+    { op: "add_layer", layerType: "rectangle", name: "shot-a", properties: { ...full, fill: "#c04020" } },
+    { op: "move", name: "zoom-through", from: "shot-a", to: "shot-b", at: 2 },
+    { op: "add_animation", layer: "shot-b", effect: "wiggle", start: 1, duration: 0.3 },
+    { op: "add_animation", layer: "shot-b", effect: "wiggle", start: 4.5, duration: 0.3 },
+  ] })).isError, undefined);
+  const { actions } = (await agent("library", { project: "pass", topic: "sounds", actions: true })).data;
+  const whoosh = actions.find((action) => action.kind === "whoosh"), [first, second] = actions.filter((action) => action.kind === "impact");
+  assert.ok(whoosh && second, JSON.stringify(actions));
+  // The song's hits: just after the whoosh (the heaviest) and the first shake, 0.3 s off the second (9 frames).
+  const record = await (await server.api("/api/projects/pass")).json();
+  const r3 = (value) => Math.round(value * 1000) / 1000;
+  const cues = [{ name: "onset-1", time: r3(first.at + 0.03), kind: "onset", weight: 0.5 }, { name: "accent-1", time: r3(whoosh.at + 0.05), kind: "accent", weight: 0.95, rank: 1 },
+    { name: "onset-2", time: r3(second.at + 0.3), kind: "onset", weight: 0.4 }, { name: "onset-3", time: 5.9, kind: "onset", weight: 0.3 }].sort((a, b) => a.time - b.time);
+  assert.equal((await server.api("/api/projects/pass", { method: "PUT", body: { document: { ...record.document, cues }, revision: record.revision } })).status, 200);
+
+  const placed = await pass({ ops: [{ op: "place_sounds", at: "all" }] });
+  assert.equal(placed.isError, undefined, placed.text);
+  const { sounds } = placed.data;
+  assert.equal(sounds.placed, 2, sounds.summary);
+  assert.deepEqual(sounds.off, [{ action: second.id, at: second.at, nearest: cues.find((cue) => cue.name === "onset-2").time }]);
+  assert.match(sounds.summary, new RegExp(`off the song: ${second.id} ${second.at.toFixed(2)} s \\(nearest hit [\\d.]+ s\\); to move their cuts onto the song: edit \\{ops:\\[\\{op:"retime", scene:"[^"]+", snap:"song", from:`));
+  const layers = (await (await server.api("/api/projects/pass")).json()).document.scenes[0].layers;
+  const byId = (id) => layers.find((layer) => layer.id === id);
+  // Each transient lands on its cue, not on the move's frame; an impact level with the song, a whoosh 2 LU under.
+  for (const [id, cue, under] of [["sfx-impact-1", "onset-1", 0], ["sfx-whoosh-1", "accent-1", 2]]) {
+    const time = cues.find((item) => item.name === cue).time;
+    assert.match(sounds.summary, new RegExp(`${id} at ${byId(id).mediaStart} \\([^)]*transient at ${time}\\), volume [\\d.]+, ${under} LU under the song`));
+    assert.ok(byId(id).mediaStart <= time);
+  }
+  // The song dips 3 dB at the impact's hit and is back in 0.25 s; the swell is the song's 0.5 s after the accent, backwards.
+  const songLayer = layers.find((layer) => layer.name === "song");
+  const hit = cues.find((cue) => cue.name === "onset-1").time;
+  assert.deepEqual(songLayer.animations.map((animation) => [animation.name, animation.start, animation.to.volume]), [["Pump down", r3(hit - 0.02), 0.708], ["Pump up", hit, 1]]);
+  const swell = byId("sfx-swell-1"), accent = cues.find((cue) => cue.name === "accent-1").time;
+  assert.deepEqual([swell.src, swell.mediaStart, swell.mediaOffset, swell.mediaDuration, swell.mediaReverse], [songLayer.src, r3(accent - 0.5), accent, 0.5, true]);
+  assert.match(sounds.summary, new RegExp(`pump: ${songLayer.id} dips 3 dB at ${hit} s, back in 0\\.25 s · swell: sfx-swell-1 into ${accent} s .* 6 LU under\\) · 3 effects in 6 s$`));
+  // Again: every action has its sound now, so nothing more is placed.
+  const again = await pass({ ops: [{ op: "place_sounds", at: "all", pump: false }] });
+  assert.equal(again.data.sounds.placed, 0, again.data.sounds.summary);
+  assert.match(again.data.sounds.summary, /already sounded: /);
 });
 
 test("the board's sound line offers files or the built-in library, never the switch", () => {

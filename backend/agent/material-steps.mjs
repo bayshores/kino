@@ -13,9 +13,6 @@ import { DUCK_NAMES } from "../../engine/audioDucking.js";
 import { mediaPlaybackRange } from "../../engine/playback.js";
 import { round } from "../../engine/numbers.js";
 
-// The most action ids one place_sounds is filled with: what library {topic:"sounds", actions:true} lists.
-const MOST_ACTIONS = 12;
-
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 const sceneField = (facts) => (facts.scene ? { scene: facts.scene } : {});
 
@@ -121,9 +118,10 @@ export function materialSteps(facts = {}) {
   // 4. Visible actions and no sound effect on any (sound effects only on visible actions).
   const actions = facts.actions ?? [];
   if (actions.length && !(facts.effects > 0)) {
+    // at:"all": every action on the song's hits, levels by kind, the song pumped and swelled (soundActions.js).
     steps.push({ key: "place_sounds", sig: facts.soundsSig ?? layerSig(actions), step: "put sounds on the visible actions",
       why: `${plural(actions.length, "visible action")} (${actions.slice(0, 3).map((action) => `${action.id} ${action.kind ? `${action.kind} ` : ""}${action.at} s`).join(", ")}${actions.length > 3 ? ", ..." : ""}), 0 sound effects`,
-      call: { tool: "edit", input: { ops: [{ op: "place_sounds", ...sceneField(facts), at: actions.slice(0, MOST_ACTIONS).map((action) => action.id) }] } } });
+      call: { tool: "edit", input: { ops: [{ op: "place_sounds", ...sceneField(facts), at: "all" }] } } });
   }
   return steps;
 }

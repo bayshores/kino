@@ -25,7 +25,7 @@ import { cuts, sec } from "../analysis.js";
 import { area, dimmedAt, intersection, visibleBoxAt } from "../model.js";
 import { coveredAt, techniquesUsed } from "../techniques.js";
 import { elementPlaces, SAME_PLACE } from "../returns.js";
-import { ACTION_KINDS } from "../../soundActions.js";
+import { ACTION_KINDS, isPump } from "../../soundActions.js";
 import { blurred } from "./people.js";
 import { levelBetween, soundLevels } from "../loudness.js";
 import { FRAGMENT_WORDS, TALKING_BEFORE, breakAfter, continues, heardEdges, isFiller } from "./speech.js";
@@ -489,7 +489,10 @@ export function volumeTurns(layer, start, end) {
 export function churnRun(layer, scene) {
   const range = mediaPlaybackRange(layer, scene.duration);
   if (!range || range.end - range.start < BED_SECONDS) return null;
-  const turns = volumeTurns(layer, range.start, range.end);
+  // A pump (place_sounds at:"all": 3 dB down at a hit, back in 0.25 s) is one move that comes back
+  // to its level, so it makes no turn: the bed is read without its pumps.
+  const steady = (layer.animations ?? []).some(isPump) ? { ...layer, animations: layer.animations.filter((animation) => !isPump(animation)) } : layer;
+  const turns = volumeTurns(steady, range.start, range.end);
   let worst = null;
   for (let i = 0, j = 0; i < turns.length; i += 1) {
     while (j + 1 < turns.length && turns[j + 1].time - turns[i].time <= CHURN_SECONDS) j += 1;

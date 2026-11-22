@@ -7,7 +7,7 @@ import { volumeAt } from "./animation.js";
 import { duckStretches } from "./audioDucking.js";
 import { voiceUnderBed, volumeChurn } from "./quality/rules/sound.js";
 import { leveledVoice, levelAt, lineWays, noiseUnder, voiceLeveling, withOwnLevel } from "./mixLevels.js";
-import { louderSound, soundPlacement, visibleActions } from "./soundActions.js";
+import { louderSound, planSoundPass, soundPlacement, underFor, visibleActions } from "./soundActions.js";
 
 const sound = (id, values = {}) => createLayer("audio", { id, name: id, src: `/api/media/${id}.wav`, ...values });
 
@@ -352,8 +352,9 @@ test("an effect lands its transient on its action, under the song", () => {
   const reports = new Map();
   const next = applyOperations(documentWith([music]), [operation], { reports });
   const layer = next.scenes[0].layers.find((item) => item.id === "sfx-whip-1");
-  assert.deepEqual([layer.type, layer.mediaStart, layer.mediaOffset, layer.volume], ["audio", 1.95, 0, 0.562]);
-  assert.match(reports.get(operation).summary, /sfx-whip-1 at 1\.95 \(a1, transient at 2\), volume 0\.562, 3 LU under the song \(-12 LUFS\)/);
+  assert.deepEqual([layer.type, layer.mediaStart, layer.mediaOffset, layer.volume], ["audio", 1.95, 0, 0.631]);
+  // A whip sits 2 LU under the song by default (KIND_UNDER), not 3.
+  assert.match(reports.get(operation).summary, /sfx-whip-1 at 1\.95 \(a1, transient at 2\), volume 0\.631, 2 LU under the song \(-12 LUFS\)/);
 });
 
 test("an effect's bed is measured where its own loudest window falls, not at the action", () => {
@@ -373,13 +374,13 @@ test("an effect's bed is measured where its own loudest window falls, not at the
 test("a sound at the volume limit short of its aim is offered the next louder sound of its kind, one call", () => {
   const music = sound("music", { mediaDuration: 10 });
   const pool = [{ id: "soft", level: -19 }, { id: "mid", level: -12 }, { id: "loud", level: -5 }];
-  // Needs +15 dB at volume 1 (song -12, effect -30, aim 3 LU under): volume 2 leaves it 9 LU short.
+  // Needs +16 dB at volume 1 (song -12, effect -30, a whoosh's aim 2 LU under): volume 2 leaves it 10 LU short.
   const operation = { type: "place_sounds", sceneId: "s", sounds: [{ at: 2, kind: "whoosh", action: "a1", src: "/api/media/air.wav", duration: 1, level: -20, pool, curve: { step: 0.1, momentary: [-30] } }], beds: ["music"], levels: { music: { step: 0.1, momentary: Array(100).fill(-12) } } };
   const reports = new Map();
   applyOperations(documentWith([music]), [operation], { reports });
   const report = reports.get(operation);
   assert.deepEqual(report.louder, [{ layer: "sfx-whoosh-1", sound: "sfx:loud", db: 15, call: 'edit {ops:[{op:"delete_layer", layer:"sfx-whoosh-1"}, {op:"place_sounds", scene:"s", at:[{at:"a1", sound:"sfx:loud"}]}]}' }]);
-  assert.match(report.summary, /volume 2, 12 LU under the song .*at the volume limit, 9 LU short of the aim: sfx:loud measures 15 dB louder/);
+  assert.match(report.summary, /volume 2, 12 LU under the song .*at the volume limit, 10 LU short of the aim: sfx:loud measures 15 dB louder/);
   // Within reach of the limit: no offer.
   assert.equal(louderSound({ level: "measured", volume: 1.5, bed: -12, effect: -18 }, 3, -20, pool), null);
   // The call keeps an under the agent set on the whole op (6 LU under: 6 LU short, so the +8 dB one).
@@ -387,6 +388,58 @@ test("a sound at the volume limit short of its aim is offered the next louder so
   const deeper = { ...operation, under: 6 };
   applyOperations(documentWith([music]), [deeper], { reports: reports2 });
   assert.match(reports2.get(deeper).louder[0].call, /sound:"sfx:mid", under:6\}/);
+});
+
+test("the at:\"all\" pass lands each action on a song hit within 3 frames, names the ones off it, and swells into the strongest", () => {
+  const cues = [{ name: "onset-1", time: 1.03, kind: "onset", weight: 0.4 }, { name: "accent-1", time: 2.05, kind: "accent", weight: 0.95 }, { name: "beat-1", time: 4.2, kind: "beat" },
+    { name: "onset-2", time: 3, kind: "onset", weight: 0.5 }, { name: "onset-3", time: 4.3, kind: "onset", weight: 0.3 }, { name: "accent-2", time: 6, kind: "accent", weight: 0.9 }];
+  const actions = [{ id: "a1", at: 1, kind: "impact", tags: ["shake"] }, { id: "a2", at: 2, kind: "whoosh", tags: ["zoom-through"] },
+    { id: "a3", at: 4.15, kind: "text-hit", tags: ["type-giant"] }, { id: "a4", at: 5, kind: "glitch", tags: ["glitch-hit"] }, { id: "a5", at: 6.02, kind: "whip", tags: ["whip-pan"] }];
+  // a4 has an effect 0.05 s off already; a3 is 0.15 s (4.5 frames) from its nearest hit (a beat is no hit).
+  const plan = planSoundPass(actions, cues, { fps: 30, duration: 10, effects: [5.05], rhythm: { bpm: 120 } });
+  assert.deepEqual(plan.place.map((entry) => [entry.action.id, entry.at, entry.swell ?? false]), [["a1", 1.03, false], ["a2", 2.05, true], ["a5", 6, false]]);
+  assert.deepEqual(plan.off.map((entry) => [entry.action.id, entry.nearest]), [["a3", 4.3]]);
+  assert.deepEqual(plan.covered.map((action) => action.id), ["a4"]);
+  // a5's hit is in the top quarter too, but 3.95 s after a2's (2 bars at 120 bpm is 4 s); at 240 bpm it swells.
+  assert.equal(planSoundPass(actions, cues, { fps: 30, duration: 10, effects: [5.05], rhythm: { bpm: 240 } }).place.at(-1).swell, true);
+  // No song cues: every action on its own frame, no swell.
+  assert.deepEqual(planSoundPass(actions, [], { effects: [5.05] }).place.map((entry) => [entry.action.id, entry.at, entry.swell ?? false]), [["a1", 1, false], ["a2", 2, false], ["a3", 4.15, false], ["a5", 6.02, false]]);
+  // Levels by kind; an under the agent gives wins (applyPlaceSounds reads it first).
+  assert.deepEqual(["impact", "flash", "whip", "whoosh", "glitch", "text-hit", "click", "footstep"].map(underFor), [0, 0, 2, 2, 2, 5, 5, 3]);
+});
+
+test("the pass pumps the bed under each impact and swells into a strong hit with the song played backwards; pumps make no volume_churn", () => {
+  const levels = { music: { step: 0.1, momentary: Array(100).fill(-12) } };
+  const peaks = { peaks: [0, 1, 0.2], secondsPerPeak: 0.01 };
+  const effect = (at, kind, action, more = {}) => ({ at, kind, action, tags: [kind], src: `/api/media/${kind}.wav`, duration: 0.5, peaks, curve: { step: 0.1, momentary: [-10] }, ...more });
+  const operation = { type: "place_sounds", sceneId: "s", beds: ["music"], levels, song: "music", pump: true,
+    pass: { off: [{ action: "a3", at: 4.15, nearest: 4.3 }], covered: [], unsounded: [], synced: 2, retime: 'edit {ops:[{op:"retime", scene:"s", snap:"song", from:4.05, to:4.25}]}' },
+    sounds: [effect(1.03, "impact", "a1"), effect(2.05, "whoosh", "a2", { swell: true })] };
+  const reports = new Map();
+  const next = applyOperations(documentWith([sound("music", { mediaDuration: 10 })]), [operation], { reports });
+  const layers = next.scenes[0].layers;
+  const byId = (id) => layers.find((layer) => layer.id === id);
+  // An impact level with the song (0 LU under: 10^(-2/20)), a whoosh 2 LU under (10^(-4/20)).
+  assert.deepEqual([byId("sfx-impact-1").mediaStart, byId("sfx-impact-1").volume, byId("sfx-whoosh-1").mediaStart, byId("sfx-whoosh-1").volume], [1.02, 0.794, 2.04, 0.631]);
+  const music = byId("music");
+  assert.deepEqual(music.animations.map((animation) => [animation.name, animation.start, animation.duration, animation.from.volume, animation.to.volume]),
+    [["Pump down", 1.01, 0.02, 1, 0.708], ["Pump up", 1.03, 0.25, 0.708, 1]]);
+  // The swell plays the song's 0.5 s after the hit backwards over the 0.5 s before it, 6 LU under (a flat song: x0.501).
+  const swell = byId("sfx-swell-1");
+  assert.deepEqual([swell.src, swell.mediaStart, swell.mediaOffset, swell.mediaDuration, swell.mediaReverse, swell.volume], [music.src, 1.55, 2.05, 0.5, true, 0.501]);
+  const report = reports.get(operation);
+  assert.match(report.summary, /sounded 2 of 3 visible actions, 2 on a song hit · off the song: a3 4\.15 s \(nearest hit 4\.30 s\); to move their cuts onto the song: edit \{ops:\[\{op:"retime"/);
+  assert.match(report.summary, /pump: music dips 3 dB at 1\.03 s, back in 0\.25 s · swell: sfx-swell-1 into 2\.05 s \(music from 2\.05 s backwards, volume 0\.501, 6 LU under\) · 3 effects in 10 s$/);
+  // A bed already moving its volume at the hit gets no pump, and the receipt says so.
+  const ducked = sound("music", { mediaDuration: 10, animations: [{ id: "d", name: "Duck down", kind: "custom", easing: "smooth", start: 0.9, duration: 0.3, from: { volume: 1 }, to: { volume: 0.5 } }] });
+  const busy = { ...operation, sounds: [effect(1.03, "impact", "a1")] };
+  const busyReports = new Map();
+  applyOperations(documentWith([ducked]), [busy], { reports: busyReports });
+  assert.match(busyReports.get(busy).summary, /no pump: music at 1\.03 s \(it animates volume there \(Duck down\)\)/);
+  // Five pumps in 5 s each turn the bed's level down and up, but a pump comes back to its level: no churn.
+  const pumped = applyOperations(documentWith([sound("music", { mediaDuration: 10 })]), [{ ...operation, pass: { off: [] }, sounds: [1, 2, 3, 4, 5].map((at) => effect(at, "impact", `a${at}`)) }]);
+  assert.equal(pumped.scenes[0].layers[0].animations.length, 10);
+  assert.equal(volumeChurn(null, { scene: pumped.scenes[0] }).length, 0);
 });
 
 test("a sound kept at its own level stays at 0 dB inside a leveled voice", () => {
