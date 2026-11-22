@@ -1,9 +1,11 @@
 // How much one edit repeats itself, as facts for check's answer and an edit's receipt: never a
 // rule, a finding or a gate. Four measures, read from the saved layers (nothing is rendered):
-//   source breadth   how many files the footage comes from, how evenly, the longest run of shots from one
-//   reshown stretches shots whose file time overlaps an earlier shot's (crops of one file and time count
+//   source breadth   how many sources the footage comes from (a source is a file, or one found video that
+//                    many shot files were cut from), how evenly, the longest run of shots from one
+//   reshown stretches shots whose source time overlaps an earlier shot's (crops of one file and time count
 //                    as one footage; two layers of one file on screen at once are one shot)
-//   move stacks      the effect, move and animation kinds on each shot (kinds, never values)
+//   move stacks      the effect, move and animation kinds on each shot (kinds, never values; a color
+//                    grade is one look for the whole video, so it is not a kind)
 //   card styles      text layers by role: face, weight, size band and how they come in
 //
 // Why: the owner's note on a trailer ("the same tropes over and over, the same clips and visuals")
@@ -71,11 +73,17 @@ const familiesOf = (animation) => {
   return [...new Set([...keys].map((key) => FAMILY[key] ?? "other"))].sort();
 };
 
+// Color-grade effects: a grade on every shot of an edit is one deliberate look for the whole video,
+// not a stack of moves, so it is left out of a shot's kinds (moves, transitions and visible effects count).
+const GRADE_EFFECTS = new Set(["curves", "hue-saturation", "levels", "lut", "color-look", "color-grade", "color-filter", "color-wheels", "color-ranges",
+  "exposure", "white-balance", "brightness", "contrast", "saturation", "vibrance", "tint"]);
+const isGrade = (name) => GRADE_EFFECTS.has(String(name ?? "").toLowerCase().replaceAll("_", "-"));
+
 // The kinds of one animation: an effect by name, a move or entrance by each family it changes
-// ("move:size", "in:fade"); none for a plain Show or Hide (not a stack part).
+// ("move:size", "in:fade"); none for a plain Show or Hide (not a stack part) or a color grade.
 function animationKinds(animation) {
   if (!animation || animation.kind === "show" || animation.kind === "hide") return [];
-  if (animation.kind === "effect") return [`effect:${animation.effect ?? "effect"}`];
+  if (animation.kind === "effect") return isGrade(animation.effect) ? [] : [`effect:${animation.effect ?? "effect"}`];
   const word = animation.kind === "custom" ? "move" : animation.kind ?? "move";
   const families = familiesOf(animation);
   return (families.length ? families : ["none"]).map((family) => `${word}:${family}`);
@@ -151,45 +159,58 @@ export function shotsChanged(was, scene) {
 /**
  * The variety facts of a scene: {shots, files, breadth, reshown, stacks, cards}. `declared`: the style
  * bible's moves and moments, as technique tags (and move names).
- * breadth  {files: [{src, seconds, share, shots}] most first, effective, run: {src, shots}}
+ * `originOf(src)`: {id, title, offset} of the video a file was cut from (offset: where the file starts in it, null if unknown), or null.
+ * breadth  {files: [{src, title, files, seconds, share, shots}] sources, most first, effective, run: {src, title, shots}}; `files` is the source count, `fileCount` the file count
  * reshown  {shots, seconds, list: [{layer, src, at, seconds, from, lo, hi, still}] most first}
  * stacks   {distinct, top: {kinds, count, declared, undeclared}, common: [kinds on COMMON_SHARE of shots]}
  * cards    [{role, count, styles, top: {style, count}}] most cards first (roles with 2+ texts)
  */
-export function varietyFacts(scene, { declared = [] } = {}) {
-  const shots = footageShots(scene);
+export function varietyFacts(scene, { declared = [], originOf = null } = {}) {
+  // A shot's source: the video it was cut from when `originOf(src)` knows it ({id, title, offset}: offset is
+  // where the file starts in that video, null when unknown), else its file. Clip times then count in the video.
+  const shots = footageShots(scene).map((shot) => {
+    const origin = originOf?.(shot.src) ?? null;
+    if (!origin?.id) return { ...shot, key: shot.src, known: true };
+    const known = shot.still || Number.isFinite(origin.offset);
+    const shift = shot.still || !known ? 0 : origin.offset;
+    return { ...shot, key: `origin:${origin.id}`, title: origin.title || null, known, ...(shot.still ? {} : { lo: shot.lo + shift, hi: shot.hi + shift }) };
+  });
   const layers = scene?.layers ?? [];
   const known = new Set(declared);
-  const facts = { shots: shots.length, files: 0, breadth: null, reshown: { shots: 0, seconds: 0, list: [] }, stacks: null, cards: [] };
+  const facts = { shots: shots.length, files: 0, fileCount: 0, breadth: null, reshown: { shots: 0, seconds: 0, list: [] }, stacks: null, cards: [] };
 
-  // 1. Source breadth: time per file (the union of its shots' edit times), share and effective number.
+  // 1. Source breadth: time per source (the union of its shots' edit times), share and effective number.
   if (shots.length) {
     const byFile = new Map();
     for (const shot of shots) {
-      const entry = byFile.get(shot.src) ?? { src: shot.src, times: [], shots: 0 };
+      const entry = byFile.get(shot.key) ?? { key: shot.key, src: shot.src, title: shot.title ?? null, srcs: new Set(), times: [], shots: 0 };
       entry.times.push([shot.at, shot.end]);
       entry.shots += 1;
-      byFile.set(shot.src, entry);
+      entry.srcs.add(shot.src);
+      byFile.set(shot.key, entry);
     }
-    const files = [...byFile.values()].map((entry) => ({ src: entry.src, shots: entry.shots, seconds: unionLength(entry.times) }));
+    const files = [...byFile.values()].map((entry) => ({ key: entry.key, src: entry.src, title: entry.title, files: entry.srcs.size, shots: entry.shots, seconds: unionLength(entry.times) }));
     const total = files.reduce((sum, file) => sum + file.seconds, 0) || 1;
     for (const file of files) file.share = file.seconds / total;
     files.sort((a, b) => b.seconds - a.seconds);
-    let run = { src: shots[0].src, shots: 0 }, now = { src: null, shots: 0 };
+    const titles = new Map(files.map((file) => [file.key, file.title]));
+    let run = { key: shots[0].key, src: shots[0].src, title: shots[0].title ?? null, shots: 0 }, now = { key: null, shots: 0 };
     for (const shot of shots) {
-      now = shot.src === now.src ? { src: now.src, shots: now.shots + 1 } : { src: shot.src, shots: 1 };
+      now = shot.key === now.key ? { ...now, shots: now.shots + 1 } : { key: shot.key, src: shot.src, title: titles.get(shot.key) ?? null, shots: 1 };
       if (now.shots > run.shots) run = now;
     }
     facts.files = files.length;
+    facts.fileCount = new Set(shots.map((shot) => shot.src)).size;
     facts.breadth = { files, effective: 1 / files.reduce((sum, file) => sum + file.share ** 2, 0), run };
   }
 
-  // 2. Reshown stretches: file time (or the same picture) that an earlier shot already showed.
+  // 2. Reshown stretches: source time (or the same picture) that an earlier shot already showed.
   for (const [position, shot] of shots.entries()) {
     const ranges = [];
     let first = null;
     for (const other of shots.slice(0, position)) {
-      if (other.src !== shot.src) continue;
+      // Another file of the same video counts when both files' places in it are known.
+      if (other.key !== shot.key || (other.src !== shot.src && (!other.known || !shot.known || shot.still || other.still))) continue;
       // A picture shown again is the same picture; a clip overlaps by file time. Starts within
       // SAME_SHOT file seconds are one shot, even when the lengths differ a little.
       let overlap = null;
@@ -204,7 +225,7 @@ export function varietyFacts(scene, { declared = [] } = {}) {
     }
     const seconds = unionLength(ranges);
     if (seconds <= EPS) continue;
-    facts.reshown.list.push({ layer: shot.layer.name || shot.layer.id, src: shot.src, at: shot.at, seconds, from: first, still: shot.still,
+    facts.reshown.list.push({ layer: shot.layer.name || shot.layer.id, src: shot.src, title: shot.title ?? null, video: shot.key !== shot.src, at: shot.at, seconds, from: first, still: shot.still,
       lo: shot.still ? null : Math.min(...ranges.map((range) => range[0])), hi: shot.still ? null : Math.max(...ranges.map((range) => range[1])) });
   }
   facts.reshown.shots = facts.reshown.list.length;
@@ -273,7 +294,7 @@ export function varietyNarrow(facts) {
 
 const pct = (share) => `${Math.round(share * 100)}%`;
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
-const fileRange = (entry) => (entry.still ? "the same picture" : `file ${round(entry.lo)}-${round(entry.hi)} s`);
+const fileRange = (entry) => (entry.still ? "the same picture" : `${entry.video ? "video" : "file"} ${round(entry.lo)}-${round(entry.hi)} s`);
 
 /**
  * The line: `variety: 36 shots from 5 files ... · reshown ... · stacks ... · cards ... · offer ...`, or ""
@@ -285,11 +306,14 @@ export function varietyLine(facts, { nameOf = (src) => String(src).split("/").po
   const parts = [];
   if (facts.breadth && facts.shots >= 2) {
     const { files, effective, run } = facts.breadth;
-    const top = files.slice(0, FILES_SHOWN).map((file) => `${nameOf(file.src)} ${plural(file.shots, "shot")}, ${pct(file.share)}`).join(", ");
-    parts.push(`${plural(facts.shots, "shot")} from ${plural(facts.files, "file")} (${round(effective)} effective; longest run ${run.shots} from ${nameOf(run.src)}; most time: ${top})`);
+    // A source is a video (its title) or a file; shots cut from one video count as one source.
+    const label = (entry) => entry.title || nameOf(entry.src);
+    const merged = facts.fileCount > facts.files;
+    const top = files.slice(0, FILES_SHOWN).map((file) => `${label(file)} ${plural(file.shots, "shot")}, ${pct(file.share)}`).join(", ");
+    parts.push(`${plural(facts.shots, "shot")} from ${plural(facts.files, merged ? "source" : "file")} (${merged ? `${plural(facts.fileCount, "file")}${facts.files === 1 ? " all cut from one video" : ", some cut from the same video"}; ` : ""}${round(effective)} effective; longest run ${run.shots} from ${label(run)}; most time: ${top})`);
     const { reshown } = facts;
     parts.push(reshown.shots
-      ? `reshown: ${plural(reshown.shots, "shot")} show ${round(reshown.seconds)} s again (${reshown.list.slice(0, RESHOWN_SHOWN).map((entry) => `${entry.layer} repeats ${round(entry.seconds)} s of ${nameOf(entry.src)}, ${fileRange(entry)}, first shown at ${round(entry.from)} s`).join("; ")}${reshown.shots > RESHOWN_SHOWN ? `; +${reshown.shots - RESHOWN_SHOWN} more` : ""})`
+      ? `reshown: ${plural(reshown.shots, "shot")} show ${round(reshown.seconds)} s again (${reshown.list.slice(0, RESHOWN_SHOWN).map((entry) => `${entry.layer} repeats ${round(entry.seconds)} s of ${entry.title || nameOf(entry.src)}, ${fileRange(entry)}, first shown at ${round(entry.from)} s`).join("; ")}${reshown.shots > RESHOWN_SHOWN ? `; +${reshown.shots - RESHOWN_SHOWN} more` : ""})`
       : "reshown: none");
   }
   if (facts.stacks) {
@@ -303,12 +327,14 @@ export function varietyLine(facts, { nameOf = (src) => String(src).split("/").po
   const narrow = varietyNarrow(facts);
   if (narrow.length) {
     const other = pool.slice(0, 3).map((entry) => entry.label);
-    const offer = other.length ? `unused scanned shots to try first: ${other.join(", ")} (look {mode:"source"} shows one)`
-      : "no other scanned material: notes {action:\"needs\"} asks for more footage";
+    const oneVideo = facts.files === 1 && facts.fileCount > 1;
+    const offer = oneVideo ? `every shot comes from one video${facts.breadth.files[0].title ? ` (${facts.breadth.files[0].title})` : ""}: notes {action:"needs"} asks for other footage, and library {topic:"footage", search} finds other sources${other.length ? `; unused scanned shots: ${other.join(", ")}` : ""}`
+      : other.length ? `unused scanned shots to try first: ${other.join(", ")} (look {mode:"source"} shows one)`
+        : "no other scanned material: notes {action:\"needs\"} asks for more footage";
     parts.push(`offer (advice, never a gate): ${offer}${narrow.includes("stack") ? "; library {topic:\"moves\"} lists other moves for the shots that share a stack" : ""}`);
   }
   return `variety: ${parts.join(" · ")}`;
 }
 
 /** The line for a saved scene (see varietyFacts, varietyLine). */
-export const sceneVarietyLine = (scene, { declared = [], nameOf, pool } = {}) => varietyLine(varietyFacts(scene, { declared }), { nameOf, pool });
+export const sceneVarietyLine = (scene, { declared = [], originOf, nameOf, pool } = {}) => varietyLine(varietyFacts(scene, { declared, originOf }), { nameOf, pool });

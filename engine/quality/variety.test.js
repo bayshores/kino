@@ -46,6 +46,48 @@ test("variety: a move stack is the kinds on a shot, not their values, and a decl
   assert.match(line, /no other scanned material: notes \{action:"needs"\}/);
 });
 
+test("variety: shot files cut from one video are one source, and overlapping video time is reshown", () => {
+  // Three files cut from video "v" (offsets 100, 200, 100.5 in it) and one other file.
+  const layers = ["p", "q", "r", "s", "t", "u"].map((name, index) => clip(name, `/api/media/${name}`, index * 2, 2, 0));
+  layers.push(clip("o", "/api/media/o", 12, 2, 0));
+  const offsets = { p: 100, q: 200, r: 100.5, s: 300, t: 400, u: 500 };
+  const originOf = (src) => { const name = src.slice(-1); return offsets[name] === undefined ? null : { id: "clip:v", title: "Found Video", offset: offsets[name] }; };
+  const facts = varietyFacts(scene(layers), { originOf });
+  assert.equal(facts.files, 1 + 1);
+  assert.equal(facts.fileCount, 7);
+  assert.equal(facts.breadth.files[0].title, "Found Video");
+  assert.equal(facts.breadth.files[0].shots, 6);
+  assert.equal(facts.breadth.run.shots, 6);
+  // r (video 100.5-102.5) overlaps p (video 100-102) though they are different files.
+  assert.deepEqual(facts.reshown.list.map((entry) => [entry.layer, entry.title]), [["r", "Found Video"]]);
+  const line = varietyLine(facts, { nameOf });
+  assert.match(line, /7 shots from 2 sources \(7 files, some cut from the same video; .*longest run 6 from Found Video; most time: Found Video 6 shots, 86%, o 1 shot, 14%\)/);
+  assert.match(line, /r repeats 1\.5 s of Found Video, video 100\.5-102 s/);
+  // Without origins the same layers are 7 files and nothing is reshown.
+  assert.equal(varietyFacts(scene(layers)).files, 7);
+  assert.equal(varietyFacts(scene(layers)).reshown.shots, 0);
+  // Every shot from one video: one source, narrow, and the offer says so.
+  const one = varietyFacts(scene(layers.slice(0, 6)), { originOf });
+  assert.equal(one.files, 1);
+  assert.deepEqual(varietyNarrow(one), ["file"]);
+  assert.match(varietyLine(one, { nameOf }), /6 shots from 1 source \(6 files all cut from one video; .*offer \(advice, never a gate\): every shot comes from one video \(Found Video\): notes \{action:"needs"\} asks for other footage, and library \{topic:"footage", search\} finds other sources/);
+  // A file whose place in the video is unknown joins the source but is never matched by time to other files.
+  const unknown = varietyFacts(scene(layers.slice(0, 2)), { originOf: (src) => ({ id: "clip:v", title: "V", offset: src.endsWith("p") ? 100 : null }) });
+  assert.equal(unknown.files, 1);
+  assert.equal(unknown.reshown.shots, 0);
+});
+
+test("variety: a color grade on every shot is not a stack, a move or a visible effect still is", () => {
+  const graded = [0, 1, 2, 3, 4, 5, 6].map((index) => clip(`g${index}`, `/api/media/g${index}`, index * 2, 2, 0, [effect("curves"), effect("hue-saturation"), effect("color_look"), effect("LUT")]));
+  const facts = varietyFacts(scene(graded));
+  assert.deepEqual(facts.stacks.top.kinds, []);
+  assert.deepEqual(facts.stacks.common, []);
+  assert.deepEqual(varietyNarrow(facts), []);
+  assert.match(varietyLine(facts, { nameOf }), /1 distinct stack, the commonest on 7 of 7 shots \(no animation; no declared motif\)/);
+  const kinds = varietyFacts(scene([clip("m", "/api/media/m", 0, 2, 0, [effect("curves"), effect("rgb-shift"), move({ x: 0 }, { x: 9 })])])).stacks.top.kinds;
+  assert.deepEqual(kinds, ["effect:rgb-shift", "move:place"]);
+});
+
 test("variety: card styles are counted per role, with the share in the commonest style", () => {
   const text = (name, family, role, size = 200) => ({ id: name, name, type: "text", text: name, fontFamily: family, fontSize: size, role, animations: [] });
   const facts = varietyFacts(scene([text("t1", "Inter", "headline"), text("t2", "Inter", "headline"), text("t3", "Lora", "headline"), text("c1", "Inter", "caption", 30), text("solo", "Inter", "cta")]));
