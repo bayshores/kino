@@ -278,6 +278,9 @@ const agentService = createAgentService({
   // (measured again once a whisper model is there, when the file was measured without one).
   songShapes: createSongShapeCache({ vocals: (file, seconds) => songVocals(file, { seconds }), vocalsReady: whisperModelReady }),
   videoFacts: (id) => videoFactsOf(id),
+  // An opened project's clips a full check would wait on, read on the import queue (prepareOpened);
+  // off where imports are not prepared either (a test measures what it asks for).
+  ...(process.env.KINO_PREPARE_IMPORTS !== "0" ? { backgroundQueue: (key, work) => queueImportWork(key, () => work(backgroundStep)) } : {}),
   // seen_before: the layouts kino rendered in each project, in <data>/house (house-memory.mjs).
   house: createHouseMemory(path.join(dataRoot, "house")),
   recorder,
@@ -2122,6 +2125,8 @@ server.listen(port, host, () => {
   // processes expose the same startup handshake through their parent port.
   process.send?.(ready);
   process.parentPort?.postMessage(ready);
+  // The project that was open: its clips a full check would wait on go on the import queue.
+  agentService.prepareOpened().catch(() => {});
   // Temporary folders an earlier kino left when it was stopped part-way (temp-folders.mjs).
   // KINO_TEMP_SWEEP=off skips it.
   if (process.env.KINO_TEMP_SWEEP !== "off") {

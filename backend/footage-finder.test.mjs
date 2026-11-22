@@ -1311,6 +1311,40 @@ test("after an import the queue measures what compose {footage} and a full check
   assert.deepEqual(order, ["a", "a done", "b"]);
 });
 
+test("project open queues its clips with an older text read or no people, the last looked at first; fresh clips and other projects' clips are left", async (t) => {
+  const dataRoot = await mkdtemp(path.join(tmpdir(), "kino-test-opened-"));
+  t.after(() => rm(dataRoot, { recursive: true, force: true }));
+  const mediaRoot = path.join(dataRoot, "media");
+  await mkdir(mediaRoot, { recursive: true });
+  const ids = { stale: "0a0a0a0a-0000-4000-8000-000000000001.mp4", fresh: "0a0a0a0a-0000-4000-8000-000000000002.mp4",
+    unmeasured: "0a0a0a0a-0000-4000-8000-000000000003.mp4", elsewhere: "0a0a0a0a-0000-4000-8000-000000000004.mp4" };
+  for (const [name, id] of Object.entries(ids)) {
+    await writeFile(path.join(mediaRoot, id), "");
+    await writeFile(path.join(mediaRoot, `${id}.json`), JSON.stringify({ id, src: `/api/media/${id}`, name: `${name}.mp4`, mime: "video/mp4", width: 2560, height: 1440,
+      duration: 20, hasVideo: true, busy: [0, 1, 1, 1], edges: 0, flat: 0, burnedText: { version: name === "stale" ? 2 : 3, read: 4, marks: [], subtitles: [], overlays: [] } }));
+  }
+  // The stale clip is the oldest import, but the agent looked at it last: it goes first.
+  await utimes(path.join(mediaRoot, ids.stale), new Date(1_000_000), new Date(1_000_000));
+  const queued = [], measured = [];
+  const peopleCache = { known: async (file) => !file.endsWith(ids.unmeasured), get: async (file) => { measured.push(["people", path.basename(file)]); return {}; } };
+  const agentState = createAgentStateStore(dataRoot);
+  const store = await openStore(dataRoot);
+  const service = createAgentService({ store, agentState, agentDirectory: path.join(dataRoot, "agent"), mediaRoot, exportBatches: {}, fontCatalog: { async loadInto() {} },
+    loadFonts: async () => [], listMedia: async () => [], peopleCache, videoFacts: async (id) => { measured.push(["text", id]); return {}; },
+    backgroundQueue: (key, work) => queued.push({ key, work }) });
+  const shot = (id, at) => createLayer("video", { id: `shot-${at}`, name: `shot ${at}`, src: `/api/media/${id}`, mediaStart: at, mediaDuration: 1, mediaSourceDuration: 20, x: 0, y: 0, width: 1920, height: 1080 });
+  await store.createProject(createDocument({ id: "p", name: "p", scenes: [createScene({ id: "s", duration: 3, layers: [shot(ids.fresh, 0), shot(ids.stale, 1), shot(ids.unmeasured, 2)] })] }));
+  await store.createProject(createDocument({ id: "q", name: "q", scenes: [createScene({ id: "s", duration: 1, layers: [shot(ids.elsewhere, 0)] })] }));
+  await agentState.update("p", (state) => { state.sourceLooks = { "shot-1": { src: `/api/media/${ids.stale}`, at: [3] } }; });
+  await service.call("project", { action: "open", id: "p" });
+  for (let wait = 0; wait < 50 && queued.length < 2; wait++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(queued.map((entry) => path.basename(entry.key)), [ids.stale, ids.unmeasured]);
+  // (The open's status asked for the stale read too, without waiting: quality.mjs mediaSizes.)
+  measured.length = 0;
+  for (const entry of queued) await entry.work((work) => work());
+  assert.deepEqual(measured, [["text", ids.stale], ["people", ids.unmeasured]]);
+});
+
 test("import refuses a bare F1 of a 23 min video, an unscanned video and a stretch over 60 s; yt: names the footage scan", async (t) => {
   const dataRoot = await mkdtemp(path.join(tmpdir(), "kino-test-footage-"));
   t.after(() => rm(dataRoot, { recursive: true, force: true }));
