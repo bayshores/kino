@@ -179,6 +179,24 @@ test("a Freeze hold less than 1 ms before a grid sample shows its own frame, not
   assert.equal(await extractionRuns(), 3, "one grid, plus one extraction for each held frame");
 });
 
+test("a frozen shot that Show and Hide keep to its Play range extracts only its playing grid", {
+  skip: skipWithoutMediaTools,
+}, async (t) => {
+  // A cut-up edit's shot: Freeze both, shown only from its Play start to its Play end. The held first
+  // and last frames are never drawn, so they cost no FFmpeg run (two a shot before).
+  const { root, extractionRuns } = await setup(t, 2);
+  const animations = [{ id: "show", name: "Show", kind: "show", start: 0.4995 }, { id: "hide", name: "Hide", kind: "hide", start: 0.8995 }];
+  const scene = createScene({
+    id: "shot", name: "Shot", width: SIZE, height: SIZE, duration: 1, background: "#ffffff",
+    layers: [videoLayer({ mediaStart: 0.4995, mediaDuration: 0.4, mediaOffset: 0.0155, mediaFreeze: "both", animations })],
+  });
+  const { shown } = await exportSequence(root, scene, { fps: 30, duration: 1 });
+  const expected = exportFrameTimes(1, 30, { format: "png-sequence" }).map((time) =>
+    time + 0.001 < 0.4995 || time + 0.001 >= 0.8995 ? "background" : sourceFrame(0.0155 + time - 0.4995));
+  assert.deepEqual(shown, expected);
+  assert.equal(await extractionRuns(), 1, "one grid for the playing frames, no held frame");
+});
+
 test("exports written to a file or a folder report when the frame extraction caps were reached", {
   skip: skipWithoutMediaTools,
 }, async (t) => {
