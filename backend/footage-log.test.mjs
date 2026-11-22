@@ -87,4 +87,8 @@ test("the agent sets, clears and is refused log through edit ops", { skip: skipW
   const wrong = await call("edit", { ops: [{ op: "update_layer", layer: "clip", properties: { log: "slog3" } }] });
   assert.equal(wrong.isError, true);
   assert.match(wrong.text, /apple-log/);
+  // uiZoom, another video-only field, goes through update_layer too (the take's own page zoom).
+  assert.equal((await call("edit", { ops: [{ op: "update_layer", layer: "clip", properties: { uiZoom: 2.4 } }] })).isError, undefined);
+  assert.match((await call("inspect", { layer: "clip", fields: "uiZoom" })).text, /uiZoom 2\.4/);
+  assert.equal((await call("edit", { ops: [{ op: "update_layer", layer: "clip", properties: { uiZoom: 9 } }] })).isError, true);
 });
