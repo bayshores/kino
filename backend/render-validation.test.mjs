@@ -126,9 +126,19 @@ test("a tiny real MP4 is decoded and checked against dimensions, codec, frames, 
   ]);
   const report = await validateRenderFile(file, { ...videoExpected, expectedVideoCodec: "mpeg4" });
   assert.equal(report.ok, true, JSON.stringify(report.checks));
+  assert.equal(report.method, "ffprobe -count_frames");
   assert.equal(report.facts.frameCount, 2);
   assert.equal(report.facts.hasAudio, false);
   assert.equal(report.checks.audio.status, "pass");
+
+  // A draft's motion read already decoded the frames: its packets are counted instead, and a file
+  // whose frames did not all decode fails.
+  const counted = await validateRenderFile(file, { ...videoExpected, expectedVideoCodec: "mpeg4", decodedFrames: 2 });
+  assert.equal(counted.ok, true, JSON.stringify(counted.checks));
+  assert.equal(counted.method, "ffprobe -count_packets, frames decoded by the motion read");
+  assert.equal(counted.facts.frameCount, 2);
+  const unreadable = await validateRenderFile(file, { ...videoExpected, expectedVideoCodec: "mpeg4", decodedFrames: 1 });
+  assert.deepEqual([unreadable.ok, unreadable.checks.decodedFrames.status, unreadable.checks.frameCount.status], [false, "fail", "pass"]);
 });
 
 test("APNG duration falls back to the real FFmpeg packet timestamp and duration span", {

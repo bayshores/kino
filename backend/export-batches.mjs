@@ -258,6 +258,10 @@ function validationOptions(job, output) {
     ...size,
     ...(isStillFormat(format) ? {} : { fps, frameCount, duration: frameCount / fps }),
     ...(typeof output.hasAudio === "boolean" ? { hasAudio: output.hasAudio } : {}),
+    // A draft MP4's motion read (export.mjs inspectMotion) decoded every frame of this file, so the
+    // check counts its packets instead of decoding them again. A final keeps its full decode.
+    ...(format === "mp4" && job.options.renderQuality === "draft" && Array.isArray(output.motion?.luma)
+      ? { decodedFrames: output.motion.luma.length } : {}),
     // The sound's loudness target, so the file check warns when the encoded master misses it.
     // The target the export used (a song-led mix's is the song's own, not in LOUDNESS_TARGETS).
     ...(output.hasAudio && (output.loudness?.targetLufs ?? LOUDNESS_TARGETS[job.options.loudness]) !== undefined
