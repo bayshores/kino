@@ -23,6 +23,7 @@
 //
 // Running add_captions again with the same name replaces that group and its cues.
 import { createLayer, uid } from "./model.js";
+import { applyPlaceholderLyrics } from "./lyrics.js";
 import { layoutText } from "./textLayout.js";
 import { presetAnimation } from "./animation.js";
 import { createVisibilityOperation } from "./visibilityOps.js";
@@ -189,12 +190,16 @@ function fromSpeech(scene, operation) {
   const pieces = checkSpeechLayer(scene, scene.layers.find((item) => item.id === operation.speechId), "add_captions");
   const found = captionWordsFromSpeech(speechWords(scene, pieces, checkTranscript(operation.transcript, "add_captions")), operation.fix ?? {});
   if (!found.words.length) fail(`no words of "${pieces[0].name}" play in this scene.`);
-  const { speechId, transcript, fix, ...rest } = operation;
+  // from and to (scene seconds): only the words that start in that stretch (a song's chorus, one verse).
+  const { speechId, transcript, fix, from, to, ...rest } = operation;
+  for (const [key, value] of [["from", from], ["to", to]]) if (value !== undefined && (typeof value !== "number" || !Number.isFinite(value) || value < 0)) fail(`${key} must be a number of seconds, 0 or more.`);
+  const words = found.words.filter((word) => (from === undefined || word.start >= from - 1e-6) && (to === undefined || word.start < to - 1e-6));
+  if (!words.length) fail(`"${pieces[0].name}" has no sung or spoken words between ${round(from ?? 0)} s and ${round(to ?? scene.duration)} s of this scene.`);
   return {
-    operation: { ...rest, words: found.words },
+    operation: { ...rest, words },
     speech: {
       layer: pieces[0].name,
-      words: found.words.length,
+      words: words.length,
       ...(found.fixed ? { fixed: found.fixed } : {}),
       ...(found.left ? { leftOut: `${found.left} filler or unclear` } : {}),
       ...(found.unused ? { notFound: found.unused } : {}),
@@ -334,6 +339,8 @@ function removeCaptionGroup(scene, name) {
 export function applyAddCaptions(document, operation, { fonts, fps, span } = {}) {
   const scene = document.scenes.find((item) => item.id === operation.sceneId);
   if (!scene) throw new Error(`Scene ${operation.sceneId} was not found.`);
+  // replace:"placeholders": the sung or spoken words go on the stand-in text layers, no new layers (lyrics.js).
+  if (operation.replace !== undefined) return applyPlaceholderLyrics(document, operation, { fonts });
   const plan = planCaptions(document, scene, operation, { fonts, fps, span });
   const replaced = removeCaptionGroup(scene, plan.report.name);
   scene.layers.push(...plan.layers);

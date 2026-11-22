@@ -1498,6 +1498,25 @@ test("stock_copy: no stock phrases, three-beat slogans or emoji", async () => {
   await silent("stock_copy", titled("Seamstress © 2026"));
 });
 
+test("placeholder_text: stand-ins block a final render, real words that contain 'line' stay quiet", async () => {
+  const titled = (...values) => scene({ layers: values.map((value, index) => text(`t${index}`, value, { fontSize: 64, y: 100 + index * 200 })) });
+  const [finding] = await fires("placeholder_text", titled("lyric line 1", "lyric line 2", "lyric line 3"));
+  assert.equal(finding.severity, "error");
+  assert.ok(blocksFinal(finding, true), "an error blocks a final render");
+  assert.match(finding.message, /3 texts are a stand-in/);
+  assert.match(finding.fix.text, /"op":"add_captions".*"replace":"placeholders"|write the real words/);
+  for (const value of ["Caption 3", "Title 1", "text 2", "Headline", "Lorem ipsum dolor sit amet", "Text here", "Your title", "placeholder", "TBD", "[lyrics]", "<name>"])
+    await fires("placeholder_text", titled(value));
+  // The same stand-in repeated with only a number changing.
+  await fires("placeholder_text", titled("Item 1", "Item 2"));
+  // Real words: a word that contains "line", a lone numbered item, a sentence, a decimal.
+  for (const value of ["Timeline", "Hotline 24/7", "Text me", "The headline is clear", "Line 6 to Boston", "Item 1", "Espresso, move it up, down, left, right", "Title fight 2026"])
+    await silent("placeholder_text", titled(value));
+  await silent("placeholder_text", titled("Item 1", "Plan the week"));
+  // A stand-in that never shows is not on screen.
+  await silent("placeholder_text", scene({ layers: [text("t", "lyric line 1", { fontSize: 64, opacity: 0 })] }));
+});
+
 test("same_entrance: 4+ texts do not all enter with one preset", async () => {
   const preset = (id, start) => ({ kind: "in", start, duration: 0.5, easing: "smooth", preset: { id, mode: "in" }, from: { opacity: 0 }, to: { opacity: 1 } });
   const lines = (ids, more = []) => scene({ duration: 6, layers: [...ids.map((id, index) => text(`line${index}`, `Line ${index}`, { y: 100 + index * 200, animations: [preset(id, 0.2 + index)] })), ...more] });

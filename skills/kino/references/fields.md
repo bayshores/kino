@@ -94,7 +94,7 @@ Contents: Building blocks · Layers · Layout · Text · Animations · Scenes ·
 - `duck_audio {scene?, layer, under, to?, fade?, fadeUp?, replace?}`
 - `isolate_voice {scene?, layer, keep?, engine?, amount?}`
 - `cut_out {scene?, layer, output?, engine?, grow?, feather?, color?, invert?, points?, exclude?, time?, above?, behind?, name?, refine?, fillHoles?, openEdges?, edge?, width?, step?, detail?, keepInside?}`
-- `add_captions {scene?, text | file | words | speech, fix?, offset? | layer?, timing?, name?, start?, end?, fontSize?, fontFamily?, fontWeight?, fill?, box?, position?, appear?, look?, accent?, keywords?, hook?, reduced?}`
+- `add_captions {scene?, text | file | words | speech | song, fix?, replace?, from?, to?, offset? | layer?, timing?, name?, start?, end?, fontSize?, fontFamily?, fontWeight?, fill?, box?, position?, appear?, look?, accent?, keywords?, hook?, reduced?}`
 - `detect_beats {scene?, layer, onsets?, rhythm?}`
 - `set_cues {cues?, replace?, remove?}`
 

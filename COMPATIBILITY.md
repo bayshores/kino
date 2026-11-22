@@ -1488,6 +1488,7 @@ How to read it:
   common subtitle limits and writes `line` and `word` cues; renders write `.srt` and `.vtt` beside videos.
   Evidence: `engine/subtitles.test.js`, `engine/captionPaging.js`, `engine/captionLayers.test.js`,
   `backend/agent-captions.test.mjs`. Karaoke and word-pop: `caption-words` (its own bullet above).
+- **Sung words and stand-in text**: Verified on a copy of a lyric-video run. `placeholder_text` (error, blocks a final render) finds "lyric line 1", lorem ipsum, "your title", [lyrics] and a line repeated with only a number changed; its fix is `add_captions {song, replace:"placeholders"}`, which puts the song's own sung lines (transcript kept beside the file, never made twice) on those layers in their style and time. A found song with a beat grid counts as music. Evidence: `engine/qualityRules.test.js`, `engine/speech.test.js`, `backend/audio-analysis.test.mjs`. Gap: whisper's word times on sung audio can be compressed.
 - **Caption looks**: Verified in unit tests and rendered frames. `add_captions {look}`: subtitle,
   editorial, clean, pop, word, highlight, bold; phrases, keyword pop, hidden in silences, hook
   title; every phrase look passes the gates on 170-words-a-minute speech, under 0.65 s behind
