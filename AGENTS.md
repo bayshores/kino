@@ -50,6 +50,9 @@ npm run desktop                    # the Mac app; check UI changes here
 - Nothing grows on disk without a size limit and oldest-first deletion.
 - Per-frame work is only what changes in that frame. No encode-then-decode between kino's own
   steps.
+- Background work (preview segments, thumbnails, the dashboard's own checks) follows what the
+  person can see: near the playhead, the newest revision only, one job at a time, at low OS
+  priority, and none while the window is hidden. An idle app uses almost no CPU; a spike is a bug.
 - A change to the store, the call path or the render path reports `npm run perf` before and
   after (`--baseline <json>` prints both).
 
