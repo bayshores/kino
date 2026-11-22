@@ -6,7 +6,7 @@ import test from "node:test";
 import { defaultFonts } from "../engine/fonts.js";
 import { createDocument, createLayer, createScene, parseDocument } from "../engine/model.js";
 import { createFrameReuse } from "./agent/frame-reuse.mjs";
-import { createQualityChecker } from "./agent/quality.mjs";
+import { SCENE_CHECKS, createQualityChecker } from "./agent/quality.mjs";
 import { renderSceneFrames } from "./export.mjs";
 
 function project(sceneId, words) {
@@ -51,6 +51,20 @@ test("a check of an unchanged scene is kept, and past the byte budget the oldest
   await checkOf(tight.checker, second);
   await checkOf(tight.checker, first);
   assert.equal(tight.counter.renders, rendered * 3, "the first scene was checked again");
+});
+
+test("a scene keeps only its newest checks, so each edit does not keep another model", async () => {
+  const other = project("two", "Other words");
+  const versions = Array.from({ length: SCENE_CHECKS + 1 }, (_, index) => Object.assign(project("one", `Version ${index}`), { id: "film" }));
+  const { checker, counter } = countingChecker(64 * 1024 * 1024);
+  await checkOf(checker, other);
+  for (const version of versions) await checkOf(checker, version);
+  const rendered = counter.renders;
+  await checkOf(checker, other);
+  await checkOf(checker, versions.at(-1));
+  assert.equal(counter.renders, rendered, "another scene's check and the newest version's are kept");
+  await checkOf(checker, versions[0]);
+  assert.ok(counter.renders > rendered, `the oldest of ${versions.length} versions was dropped and checked again`);
 });
 
 test("a check after a change renders only the frames where a changed layer shows, with the same findings", async () => {

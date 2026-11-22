@@ -2502,6 +2502,9 @@ sessions and optional display names; sharing uses revocable view, comment and ed
   do. Kept in the data folder's cache/check-proxy under 1 GB, oldest first
   (`backend/video-frame-grid.test.mjs`). With the sound probes kept by file, check fix on a 35-shot
   edit of four 1080p VP9 clips: 20.6 to 13.5 s.
+- **Check memory**: a scene keeps its newest 4 checks (quick and full, two versions), not one per
+  edit until 512 MB of samples (`backend/quality-cache.test.mjs`). 5 rounds of edit, look, check and
+  draft on a 40 s, 900-layer scene with footage: server heap and buffers after GC 725 to 410 MB.
 - **Import queue**: after an import, one background job at a time measures what compose {footage}
   reads (each clip's footage measure and sound loudness, a song's loudness, beats and sections) with
   compose's own inputs, then makes the check proxy (`backend/import-queue.mjs`,
