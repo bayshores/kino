@@ -56,7 +56,7 @@ Contents: Check · Looking · Review before final · Building in order
 
 ## Looking
 
-- CLI: `kino look frame t=3 width=720`; a list is one word (`fields=x,width`).
+- CLI: pictures print as `image <path>`: Read all in one message. `next:` is on line 2 too.
 - `sheet` (default): about 12 tiles a scene; with cuts, a tile or more a shot, labeled
   `2 · 1.42s` (24 shots at most; `from` shows the rest); several scenes: one frame each.
   `sheet {from, to}`: one stretch.
@@ -64,7 +64,7 @@ Contents: Check · Looking · Review before final · Building in order
   layer, word, image, move or shot shown at 2+ places, and what the first second and last frame
   share, ending `first and last picture alike: 0.85 (1 is the same picture)` with pixels on. A fact. A group, or layers named by number, counts as
   one device: `tread (4 layers) at 1 2 3 ×3`.
-- `check` and `status` print `made: X% of the time, Y% of the frame area (N frames at 30 fps; footage and found clips never count; by time: type, graphic, cutout, particle, matte)` after `returns:`. Made: lettering that is not a caption, drawn shapes, layers a move placed, cut-outs on a new plate or with a look, particles, mattes. A caption and its pill print as `captions (not made): X% of the time, Y% of the area`; a cut-out over its own clip is not made. Then `deck: N of M cards unused (names)` and `your references' made labels by eye: a of b moments (p%)`. Area counts layer boxes (a cut-out's subject box), an upper bound; a turned panel counts its turned rectangle; a look on a cut-out over its own clip counts as made time but a guessed quarter of its box in area (`thin ink at a guessed quarter of its box`).
+- `check` and `status` print `made: X% of the time, Y% of the frame area (N frames at 30 fps; footage and found clips never count; by time: type, graphic, cutout, particle, matte)` after `returns:`. Made: lettering that is not a caption, drawn shapes, layers a move placed, cut-outs on a new plate or with a look, particles, mattes. A caption and its pill print as `captions (not made): X% of the time, Y% of the area`; a cut-out over its own clip is not made. Then `deck: N of M cards unused (names)` and `your references' made labels by eye: a of b moments (p%)`. Area counts layer boxes (a cut-out's subject box), an upper bound; a turned panel counts its turned rectangle; a look on a cut-out over its own clip counts as made time but a guessed quarter of its box in area.
 - `frame {t, width?}` (up to 1280 px; `zoom` for detail), `zoom {layer, t?}`, `strip {anim}`
   `compare {rev}`, `variants`. `changed` after an edit of several spans shows a frame in each, labeled `<t>s in <from>-<to>s`, and prints `N changed spans (scanned the whole scene against rev R)`; spans left out come back as a `look {mode:"frames", times:[...]}` call.
 - `motion {from?, to?}` (graph and trace, no render), `frames {from, to?}` (each 30 fps frame):

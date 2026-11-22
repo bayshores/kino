@@ -32,6 +32,27 @@ export const earlyNextLine = (next) => {
   return `next: ${full.length <= EARLY_NEXT_MAX ? full : `${next.tool} (the exact call is on the last line)`}`;
 };
 
+/**
+ * The ops of every open error finding that carries a ready fix (an op, or a list of ops), in
+ * finding order, for one edit: one call settles them, not one call per finding. Two ops that
+ * change the same thing (same op and same target) are not both sent: the first one stays. At most
+ * `most` ops. Empty when no finding has a fix.
+ */
+export function fixOpsOf(findings, most = 6) {
+  const ops = [];
+  const seen = new Set();
+  for (const finding of findings ?? []) {
+    if (finding.severity !== "error" || finding.waived || !finding.fix || typeof finding.fix !== "object") continue;
+    for (const op of Array.isArray(finding.fix) ? finding.fix : [finding.fix]) {
+      const key = `${op?.op}:${op?.layerId ?? op?.layer ?? op?.animationId ?? op?.animation ?? op?.sceneId ?? op?.scene ?? JSON.stringify(op)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      ops.push(op);
+    }
+  }
+  return ops.slice(0, most);
+}
+
 /** Every answer can always fall back to this: read the project. */
 export const STATUS_CALL = call("status");
 

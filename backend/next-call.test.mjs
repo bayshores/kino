@@ -11,7 +11,7 @@ import { createAgentService } from "./agent/service.mjs";
 import { createAgentStateStore } from "./agent/state.mjs";
 import { openStore } from "./store.mjs";
 import { createDocument, createScene } from "../engine/model.js";
-import { answerText, callText, missingFieldCall, opWithName, originFootage, originFootageNext, unfilledSlot, withSuggestion } from "./agent/next-call.mjs";
+import { answerText, callText, fixOpsOf, missingFieldCall, opWithName, originFootage, originFootageNext, unfilledSlot, withSuggestion } from "./agent/next-call.mjs";
 import { originReferenceLine } from "./agent/seen-names.mjs";
 import { briefSaysNoCaptions, materialSteps, musicFact, offeredOpen, voiceFact } from "./agent/material-steps.mjs";
 import { briefText, lockCall } from "./agent/brief.mjs";
@@ -34,6 +34,20 @@ test("answerText: a text answer ends with one next line after its inbox; a JSON 
   const retry = { tool: "edit", input: { retry: "E1", fix: { 0: example } } };
   const refused = JSON.parse(answerText({ data: { error: "op_failed", reason: "no such preset", example, retry: "E1", next: "Nothing was saved. edit {retry…}" }, json: true }, retry));
   assert.deepEqual(refused, { error: "op_failed", reason: "no such preset", retry: "E1", hint: "Nothing was saved. The next call resends the edit with the fix.", next: callText(retry) });
+});
+
+test("fixOpsOf: every open error with a ready fix goes in one edit; the same target twice, a waived error, a prose fix and a warning do not", () => {
+  const scene = (id, duration) => ({ severity: "error", rule: "past_scene_end", fix: { op: "update_scene", sceneId: id, properties: { duration } } });
+  const findings = [
+    scene("s1", 5), scene("s2", 6), scene("s1", 7),
+    { severity: "error", rule: "missing_media", fix: "Import the file again." },
+    { ...scene("s3", 4), waived: true },
+    { severity: "warn", rule: "off_canvas", fix: { op: "update_layer", layerId: "box", properties: { x: 1 } } },
+    { severity: "error", rule: "x", fix: [{ op: "update_layer", layerId: "a", properties: { x: 1 } }, { op: "update_layer", layerId: "b", properties: { x: 2 } }] },
+  ];
+  assert.deepEqual(fixOpsOf(findings).map((op) => op.sceneId ?? op.layerId), ["s1", "s2", "a", "b"], "one edit, 4 ops, not 4 calls");
+  assert.equal(fixOpsOf(findings, 2).length, 2);
+  assert.deepEqual(fixOpsOf([]), []);
 });
 
 test("answerText early: the inbox and a short next sit at the early line; a long call is named, not printed twice", () => {

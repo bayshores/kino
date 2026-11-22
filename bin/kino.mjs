@@ -536,13 +536,37 @@ async function runVerb(argv) {
   if (options.json) {
     const images = (reply.images ?? []).map(({ data, ...image }) => image);
     console.log(JSON.stringify({ ...reply, ...(images.length ? { images } : {}) }, null, 2));
-  } else console.log(reply.text);
+  } else console.log(cliText(reply.text, { tty: Boolean(process.stdout.isTTY) }));
   // `kino ... | head -5` cuts the answer before its last line: say the next call on stderr too.
   const nextLine = finalNextLine(reply.text);
   if (nextLine && outputsDiffer()) console.error(nextLine);
   if (reply.isError && guesses) console.error(await guessNote(guesses));
   const code = exitCodeFor(verb, input, reply);
   if (code) process.exitCode = code;
+}
+
+// A first `next:` line longer than this says only the tool: the exact call is still the last line.
+const FIRST_NEXT_MAX = 300;
+
+/**
+ * What the command prints for a text answer. Two things for an agent that pipes the output:
+ * - `next:` comes second (after the headline line) as well as last, unless one is already in the
+ *   first 3 lines, so `| head -3` keeps it. Skipped for a person at a terminal and for JSON
+ *   answers (one line).
+ * - Two or more `image <path>` lines: one line says to Read them all in one message, not one
+ *   per turn (each extra turn costs a round trip and the whole context again).
+ * Exported for tests.
+ */
+export function cliText(text, { tty = false } = {}) {
+  const lines = String(text ?? "").split("\n");
+  const imageAt = lines.flatMap((line, index) => (line.startsWith("image ") ? [index] : []));
+  if (imageAt.length > 1) lines.splice(imageAt.at(-1) + 1, 0, `Read all ${imageAt.length} images above in one message (parallel Read calls), not one per turn.`);
+  const last = finalNextLine(lines.join("\n"));
+  const json = lines[0].trimStart().startsWith("{");
+  if (!last || tty || json || lines.slice(0, 3).some((line) => line.startsWith("next: "))) return lines.join("\n");
+  const first = last.length <= FIRST_NEXT_MAX ? last : `next: ${last.slice(6).split(" ")[0]} (the exact call is on the last line)`;
+  // After the answer's first line (the headline a script may read), as the service's early line does.
+  return [lines[0], first, ...lines.slice(1)].join("\n");
 }
 
 /**

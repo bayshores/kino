@@ -293,6 +293,10 @@ test("an unconfirmed brief: status and notes say play it back, other answers nam
   assert.equal(animation.op, "update_animation");
   assert.ok(!animation.animation.startsWith("<"));
   assert.deepEqual(animation.properties, { duration: "<new value>" });
+  // Two layers inspected: one edit with an op each (1 edit call, not 2).
+  await agent("edit", { project: "brief-hint", ops: [{ op: "add_layer", layerType: "text", name: "subhead", properties: { text: "Go" } }] });
+  const both = nextCallOf(await agent("inspect", { project: "brief-hint", targets: ["headline", "subhead"], fields: ["fontSize"] })).input.ops;
+  assert.deepEqual(both.map((op) => op.layer), ["headline", "subhead"]);
   assert.equal(playback(await agent("status", { project: "brief-hint" })), "playback");
   assert.equal(playback(await brief("brief-hint")), "playback");
   assert.deepEqual(nextCallOf(await agent("inspect", { project: "brief-hint", targets: ["text"], fields: ["fontSize"] })).input,
