@@ -7,6 +7,7 @@ import { volumeAt } from "./animation.js";
 import { voiceLines } from "./mixLevels.js";
 import { mediaPlaybackRange } from "./playback.js";
 import { defaultFonts } from "./fonts.js";
+import { repairSungWords } from "./lyrics.js";
 import { clipSoundsText, SOUND_LISTED, soundEvents } from "./speech.js";
 import { findLine, keptRanges, lowerKeptLine } from "./keepLine.js";
 import { captionWordsFromSpeech, clipLines, clipLinesText, clipSoundText, readClipSound, cutSpeechIndices, fileWords, shiftScene, speechFlags, speechPieces, speechText, speechWords } from "./speech.js";
@@ -298,6 +299,27 @@ test("add_captions {replace:'placeholders'} puts the sung lines on the stand-in 
   // Nothing to replace, or a word range with no words, is refused with the way out.
   assert.throws(() => applyOperations(next, [{ ...operation, transcript: song }], { fonts: defaultFonts }), /no text layer .* holds a stand-in/);
   assert.throws(() => applyOperations(document, [{ ...operation, from: 10.5, to: 11.5 }], { fonts: defaultFonts }), /no sung or spoken words between 10.5 s and 11.5 s/);
+});
+
+test("sung lyrics: a layer shows only the words sung while it shows (2 lines at most); a looped chorus with collapsed times is dropped, collapsed new words are spread", () => {
+  const at = (text, start, end) => word(text, start, end);
+  const chorus = ["Espresso", "move", "it", "up", "down", "left", "right", "oh"];
+  const words = [...chorus.map((text, index) => at(text, index * 0.4, index * 0.4 + 0.35)), at("That's", 3.2, 3.6), at("me.", 3.6, 4)];
+  const looped = [...chorus.map((text, index) => at(text, 5 + index * 0.05, 5.05 + index * 0.05)), at("Holy", 5.4, 5.45), at("shit.", 5.45, 5.5), at("Oh,", 5.5, 5.55), at("wow.", 5.55, 5.6), at("Fine", 5.6, 5.65), at("then.", 5.65, 5.7), at("Well", 5.7, 5.75), at("done.", 5.75, 6.2)];
+  const fixed = repairSungWords([...words, ...looped]);
+  assert.equal(fixed.looped, 8, "the second Espresso run came earlier word for word");
+  assert.ok(fixed.spread >= 7, "the new words are kept and spread");
+  assert.ok(fixed.words.every((item) => item.end - item.start >= 0.1), "no word is left collapsed");
+  assert.deepEqual(fixed.words.slice(0, 10).map((item) => item.text), ["Espresso", "move", "it", "up", "down", "left", "right", "oh", "That's", "me."]);
+  // Three sung lines in one window: the layer takes the first two.
+  const sung = [at("One.", 1, 1.4), at("Two.", 1.5, 1.9), at("Three.", 2, 2.4), at("Four.", 4, 4.4)];
+  const line = (id, text, from, to) => createLayer("text", { id, name: id, text, x: 100, y: 800, width: 1200, height: 300, fontSize: 64, fontFamily: "Inter", animations: [{ id: `${id}.a`, name: "Show", kind: "show", start: from }, { id: `${id}.b`, name: "Hide", kind: "hide", start: to }] });
+  const document = documentWith([voice(), line("l1", "lyric line 1", 0.8, 3), line("l2", "lyric line 2", 3.2, 3.9)]);
+  const reports = new Map();
+  const operation = { type: "add_captions", sceneId: "s", speechId: "vo", replace: "placeholders", transcript: { version: 1, model: "test", duration: 12, words: sung, tail: 5 } };
+  const next = applyOperations(document, [operation], { reports, fonts: defaultFonts });
+  assert.deepEqual(next.scenes[0].layers.filter((layer) => layer.type === "text").map((layer) => layer.text), ["One\nTwo", "lyric line 2"]);
+  assert.match(reports.get(operation).unfilled, /l2 .*no sung word while shown|no sung word while shown \(l2\)/);
 });
 
 test("place_broll puts each clip on the word that says its concept, from a shot of its own, and reports misses", () => {
