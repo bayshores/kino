@@ -775,6 +775,7 @@ function cropHoldsShot(ctx, scene, layer, fit, size, times) {
 // ranking, subtitled moments already discounted), the same file first, then by score; never a stretch another shot of the scene plays
 // (no reshown). Each is the layer's new src and in-point (a different file also gets a frame-filling fit).
 const SWAP_NEAR = 0.25;
+const BLANK_LUMA = [0.06, 0.92];
 function swapsFor(ctx, scene, layer, shot, claimed = []) {
   const length = shot.shown[1] - shot.shown[0];
   if (!(length > 0) || !ctx.heroMoments?.length || !plainParents(scene, layer)) return [];
@@ -783,6 +784,8 @@ function swapsFor(ctx, scene, layer, shot, claimed = []) {
   const order = [...ctx.heroMoments].sort((a, b) => (b.src === layer.src) - (a.src === layer.src) || b.score - a.score);
   const picks = [];
   for (const hero of order) {
+    // A near-white or near-black moment (a flash, a fade, a blank card) is no shot to swap in: its measured mean brightness is outside BLANK_LUMA.
+    if (Number.isFinite(hero.luma) && (hero.luma < BLANK_LUMA[0] || hero.luma > BLANK_LUMA[1])) continue;
     const size = ctx.mediaSizes?.[hero.src];
     if (!size || size.screen || size.named || !(size.width > 0 && size.height > 0)) continue;
     // The stretch stays inside the one source shot the moment is in, so no cut of the file shows in it.
