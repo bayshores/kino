@@ -2,7 +2,9 @@
 // The taste ladder (evals/taste/README.md): Bradley-Terry ratings over every judged pair in
 // evals/taste/results/*.jsonl plus the owner's picks (evals/taste/picks.jsonl, and the desktop app's
 // pick box: <data>/taste/picks.jsonl, see picks.md), and how often the
-// judge agrees with the owner's held-out picks.
+// judge agrees with the owner's held-out picks. The app's taste log (<data>/taste/choices.jsonl:
+// try, sketch and ask answers, backend/agent/taste-log.mjs) is read as pairwise labels (fromChoices)
+// and counted in the summary; it is not rated yet.
 //
 //   node evals/taste/ladder.mjs [--owner-weight 3]
 //
@@ -43,6 +45,33 @@ export function fromAppPick(line, idOf) {
   return { at: line.at, left: idOf(line.a), right: idOf(line.b), pick, part: line.mode === "audio" ? "sound" : "all", words: line.words, blind: true, ...(line.pick === "neither" ? { bothBad: true } : {}) };
 }
 
+/**
+ * The taste log's choices (<data>/taste/choices.jsonl, backend/agent/taste-log.mjs) as pairwise
+ * labels: the picked option beats each other option shown; "none of these" (or their own words,
+ * "other") makes every pair a both-bad tie. Each option's id is "<project>@<rev>/<round>-<letter>".
+ * The latest answer to a round wins (the person may change it). Blind pairs ("pickbox") are left
+ * out: picks.jsonl already brings them. Answers {pairs:[{at, kind, left, right, pick, part, words, bothBad?}], byKind}.
+ */
+export function fromChoices(lines) {
+  const latest = new Map();
+  for (const line of lines) if (line?.v === 1 && line.kind !== "pickbox" && Array.isArray(line.options)) latest.set(`${line.project}/${line.round}`, line);
+  const pairs = [];
+  const byKind = {};
+  for (const line of latest.values()) {
+    byKind[line.kind] = (byKind[line.kind] ?? 0) + 1;
+    const idOf = (option) => `${line.project}@${line.rev}/${line.round}-${option.letter}`;
+    const base = { at: line.at, kind: line.kind, part: "choice", words: line.note ?? null };
+    const picked = line.options.find((option) => option.letter === line.picked);
+    if (picked) {
+      for (const other of line.options) if (other !== picked) pairs.push({ ...base, left: idOf(picked), right: idOf(other), pick: "left" });
+    } else if (line.picked === "none" || line.picked === "other") {
+      for (let i = 0; i < line.options.length; i += 1)
+        for (let j = i + 1; j < line.options.length; j += 1) pairs.push({ ...base, left: idOf(line.options[i]), right: idOf(line.options[j]), pick: "same", bothBad: true });
+    }
+  }
+  return { pairs, byKind };
+}
+
 /** The ladder summary: {ratings, names, judged, ownerPicks, agreement}. A both-bad pick is a tie: half a win each, never decisive. */
 export function ladder(records, picks, { ownerWeight = 3 } = {}) {
   const whole = picks.filter((pick) => (pick.part ?? "all") === "all" && pick.pick !== "skip");
@@ -69,9 +98,15 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   for (const line of appLines) for (const file of [line.a, line.b]) if (!ids.has(file)) ids.set(file, await hashOf(file).catch(() => file));
   const picks = [...await readLines(path.join(HERE, "picks.jsonl")), ...appLines.map((line) => fromAppPick(line, (file) => ids.get(file)))];
   const summary = ladder(records, picks, { ownerWeight });
+  // The app's other choices (try, sketch and ask rounds): counted, not rated yet (their options are
+  // not packets the judge has seen).
+  const choices = fromChoices(await readLines(path.join(dataDir, "taste", "choices.jsonl")));
+  summary.choices = { pairs: choices.pairs.length, byKind: choices.byKind, bothBad: choices.pairs.filter((pair) => pair.bothBad).length };
   await mkdir(folder, { recursive: true });
   await writeFile(path.join(folder, "ladder.json"), `${JSON.stringify({ at: new Date().toISOString(), ownerWeight, ...summary }, null, 1)}\n`);
   console.log(`${summary.judged} judged pairs, ${summary.ownerPicks.all} owner picks (${summary.ownerPicks.examples} examples, ${summary.ownerPicks.heldOut} held out${summary.ownerPicks.bothBad ? `; ${summary.ownerPicks.bothBad} both bad, counted as ties` : ""})`);
+  const kinds = Object.entries(choices.byKind).map(([kind, count]) => `${count} ${kind}`).join(", ");
+  console.log(`taste log: ${choices.pairs.length} pairwise labels from ${kinds || "no rounds"} (not rated yet)`);
   for (const [id, rating] of Object.entries(summary.ratings)) console.log(`  ${String(rating).padStart(7)}  ${summary.names[id] ?? id}`);
   const { matched, compared, missing } = summary.agreement;
   const seen = summary.examplesAgreement;

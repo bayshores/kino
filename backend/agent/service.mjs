@@ -145,6 +145,7 @@ import { boxAt } from "../../engine/quality/model.js";
 import { drawnSize } from "../../engine/quality/analysis.js";
 import { boardRefKeys, createJudge, judgeLine, judgeLost, pairCount, pinnedPairs, refForKey, resultText, roundView, tally, VERSUS_ROWS } from "./judge.mjs";
 import { createPicks, SITTING_PICKS } from "./picks.mjs";
+import { createTasteLog, pairChoice, roundChoice } from "./taste-log.mjs";
 import { rendererIsProcessor } from "../render-devices.mjs";
 import { plannedFrameCount } from "../export-batches.mjs";
 import { planClips } from "./clips-sheet.mjs";
@@ -780,9 +781,25 @@ export function createAgentService(deps) {
   // Judge rounds (judge.mjs): the person picks blind between edit and reference frames.
   const judge = createJudge({ agentState, inspire: deps.inspire, directory: path.join(agentDirectory, "judge"), emit: (...args) => deps.emit?.(...args),
     editFrame: async (document, sceneId, time, width) => (await look.frame(await prepare(document, sceneId, await fontsFor(document)), time, width)).png });
+  // The taste log (taste-log.mjs): every answer that is a preference, kept in <data>/taste/choices.jsonl (capped).
+  const tasteDirectory = deps.tasteDirectory ?? path.join(agentDirectory, "taste");
+  const tasteLog = createTasteLog({ directory: tasteDirectory });
   // Try rounds (tries.mjs): 2 to 4 versions of one moment of the video; the person picks one.
   const tries = createTries({ agentState, directory: path.join(agentDirectory, "try"), cacheDirectory: path.join(agentDirectory, "try-cache"), emit: (...args) => deps.emit?.(...args),
     documentWith: (record, ops) => documentWith(record, ops),
+    label: (projectId, round) => tasteLog.append(roundChoice(projectId, round, new Date(now()).toISOString())),
+    // A question option's reference or song: one kino keeps, a sound (its preview plays) or a picture (its frame strips).
+    async resolveClip(clip, field) {
+      if (clip.kind === "song") {
+        if (!deps.soundtrack?.songFile?.(clip.song)) throw new Error(`${field}.song ${clip.song} has no preview kept here: measure it first (library {topic:"soundtrack"}).`);
+        return { media: "sound" };
+      }
+      if (await deps.inspire?.soundFile?.(clip.ref)) return { media: "sound" };
+      const kept = await deps.inspire?.stripsFor?.(clip.ref);
+      if (kept?.strips?.length) return { media: "video", strips: kept.strips.slice(0, 8).map((strip) => strip.file) };
+      if (await deps.inspire?.thumbFile?.(clip.ref)) return { media: "video" };
+      throw new Error(`${field}.ref ${clip.ref} is not a reference kino keeps: find and measure it with library {topic:"inspire"} first.`);
+    },
     renderClip: async (document, sceneId, from, to, outputPath, { sound = false } = {}) => look.clip(await prepare(document, sceneId, await fontsFor(document)), { from, to, outputPath, sound }),
     // Sketch rounds (sketches.mjs): the shown treatments, the clip's numbers, and the pick saved as their typed pick is.
     briefOf: (state) => ({ treatments: state.brief?.treatments ?? null, known: Boolean(state.brief?.treatments?.list && knownDropped(state.brief.treatments, state.origin, asksOf(state.brief).map((entry) => entry.text))) }),
@@ -796,7 +813,7 @@ export function createAgentService(deps) {
       applyBrief(state, changes, { now: now(), client: "dashboard" });
     } });
   // The blind pick box (picks.mjs): two videos side by side; the person picks, the ladder reads picks.jsonl.
-  const picks = createPicks({ directory: deps.tasteDirectory ?? path.join(agentDirectory, "taste"), mediaRoot: deps.mediaRoot,
+  const picks = createPicks({ directory: tasteDirectory, mediaRoot: deps.mediaRoot, label: (record) => tasteLog.append(pairChoice(record)),
     emit: (view) => deps.emit?.(null, { kind: "picks", picks: view }) });
   const manageExports = createReachExports({ exportBatches, agentDirectory, fontsFor, draftWidth: () => deps.renderDefaults?.()?.draftWidth, async checkFinal(document, sceneIds, options) {
     const fonts = await fontsFor(document);
@@ -1175,8 +1192,10 @@ export function createAgentService(deps) {
     const ids = made.rounds.map((round) => round.id);
     const first = ids[0];
     const replaced = made.replaced.length ? ` It replaces ${made.replaced.join(", ")}, not answered.` : "";
+    const clips = made.rounds.reduce((sum, round) => sum + round.options.filter((option) => option.clip).length, 0);
+    const shown = clips ? ` ${clips} option${clips === 1 ? "" : "s"} show${clips === 1 ? "s" : ""} as a tile to play${made.rendered ? " (stretches render now, one after another)" : ""}.` : "";
     const text = [
-      `asked ${ids.join(", ")} in the kino app: ${made.rounds.length > 1 ? `${made.rounds.length} questions, shown one after another` : `"${made.rounds[0].question}"`}.${replaced}`,
+      `asked ${ids.join(", ")} in the kino app: ${made.rounds.length > 1 ? `${made.rounds.length} questions, shown one after another` : `"${made.rounds[0].question}"`}.${replaced}${shown}`,
       `Tell the person in one line that it waits for them in kino (the app opens it by itself), then wait: notes {action:"ask", id:"${first}"} returns as soon as they answer (up to ${Math.round((deps.askWaitMs ?? ASK_WAIT_MS) / 1000)} s a call); in a shell, \`kino notes ask id=${first}\` waits until they do (run it in the background if your app can).`,
     ].join("\n");
     return done(projectId, { text, nextCall: nextOf("notes", { action: "ask", id: first }), data: { ids, status: "waiting" } });

@@ -19,6 +19,11 @@ import { ToolIcon } from "./voice.jsx";
 import "./tries.css";
 
 const clipUrl = (projectId, file) => `/api/dashboard/try/${encodeURIComponent(projectId)}/${encodeURIComponent(file)}`;
+// A question option's reference or song (backend/dashboard-routes.mjs inspire routes).
+const refUrl = (part, id, file = "") => `/api/dashboard/inspire/${part}/${encodeURIComponent(id)}${file ? `/${encodeURIComponent(file)}` : ""}`;
+// A reference's frame strips hold 6 frames side by side, cut at 12 frames a second.
+const STRIP_FRAMES = 6;
+const STRIP_FPS = 12;
 const MARKS = { "✓": "done", "●": "open", "!": "failed" };
 
 const PlayIcon = ({ playing }) => (
@@ -55,7 +60,7 @@ export function TryScreen({ projectId, tries, shots = [], onAnswer }) {
     return (
       <section ref={ref} className="screen try-screen ask-screen" tabIndex={-1} aria-labelledby="screen-title">
         <h2 id="screen-title" className="sr-only">A question from your agent</h2>
-        <QuestionRound key={`${round.id}-${round.id === back ? "back" : "first"}`} round={round} group={questionGroup(tries, round)} onAnswer={answer}
+        <QuestionRound key={`${round.id}-${round.id === back ? "back" : "first"}`} projectId={projectId} round={round} group={questionGroup(tries, round)} onAnswer={answer}
           again={round.id === back} onGo={going} />
       </section>
     );
@@ -312,17 +317,41 @@ const OWN_MOST = 500;
  * that answer; Enter or a click picks it. After the pick the row fills, the others step back, and
  * the line under them says whether the agent has it now (it waits on this question) or will
  * with its next call. Questions asked together show as steps on top.
+ *
+ * Options with a clip show as tiles instead (ClipTile): a still picture with its name as a chip
+ * and "Pick A" under it. Nothing plays or sounds until the person presses play on one; only one
+ * plays at a time.
  */
-function QuestionRound({ round, group, onAnswer, again = false, onGo }) {
+function QuestionRound({ projectId, round, group, onAnswer, again = false, onGo }) {
   const [sent, setSent] = useState(null);
   const [own, setOwn] = useState(again && round.pick === "other" ? round.words ?? "" : "");
   const buttons = useRef(new Map());
+  const media = useRef(new Map());
+  const [playing, setPlaying] = useState(null);
+  const tiles = round.options.some((option) => option.clip);
   // Open while it waits, or when the person went back to change an answer they gave.
   const open = (round.status === "waiting" || (again && ANSWERED_NOW.has(round.status))) && !sent;
   const pick = sent?.pick ?? round.pick;
   const words = sent ? sent.words : round.words;
+  const stopAll = () => { for (const element of media.current.values()) element.pause(); setPlaying(null); };
+  useEffect(() => () => { for (const element of media.current.values()) element.pause(); }, []);
+  // Play one tile (the others stop): a video or sound plays from its start with its sound, a reference's strips step through.
+  const toggle = (letter) => {
+    if (playing === letter) { stopAll(); return; }
+    stopAll();
+    const element = media.current.get(letter);
+    if (element) {
+      if (element.ended || element.currentTime >= (element.duration || Infinity) - 0.05 || element.dataset.started !== "1") element.currentTime = 0;
+      element.dataset.started = "1";
+      element.muted = false;
+      element.play().then(() => setPlaying(letter)).catch(() => setPlaying(null));
+      return;
+    }
+    setPlaying(letter);
+  };
   const choose = (value, text = "") => {
     if (!open) return;
+    stopAll();
     setSent({ pick: value, words: text, listening: Boolean(round.listening) });
     onAnswer(round, value, text);
   };
@@ -345,7 +374,7 @@ function QuestionRound({ round, group, onAnswer, again = false, onGo }) {
       : sent?.listening || round.listening ? "Sent. Your agent has it now."
         : sent ? "Sent. Your agent reads it with its next call." : null;
   return (
-    <div className={`ask-round${open ? " open" : " closed"}${pick ? ` has-${pick === "other" || pick === "yours" ? pick : "pick"}` : ""}`} onKeyDown={onKeyDown}>
+    <div className={`ask-round${open ? " open" : " closed"}${tiles ? " has-tiles" : ""}${pick ? ` has-${pick === "other" || pick === "yours" ? pick : "pick"}` : ""}`} onKeyDown={onKeyDown}>
       {group.length > 1 ? (
         <ol className="ask-steps" aria-label="Questions">
           {group.map((entry, index) => {
@@ -373,6 +402,15 @@ function QuestionRound({ round, group, onAnswer, again = false, onGo }) {
         <h3 className="ask-question" id={`ask-${round.id}`}><span>{round.question}</span></h3>
         {round.context ? <p className="ask-context">{round.context}</p> : null}
       </header>
+      {tiles ? (
+        <ul className={`ask-tiles count-${round.options.length}`} aria-labelledby={`ask-${round.id}`}>
+          {round.options.map((option, index) => (
+            <ClipTile key={option.letter} projectId={projectId} option={option} index={index} open={open} chosen={pick === option.letter}
+              recommended={round.recommend === option.letter} plays={playing === option.letter} onToggle={() => toggle(option.letter)} onEnd={() => setPlaying((now) => (now === option.letter ? null : now))}
+              onPick={() => choose(option.letter)} media={media} buttons={buttons} />
+          ))}
+        </ul>
+      ) : (
       <ul className="ask-options" aria-labelledby={`ask-${round.id}`}>
         {round.options.map((option, index) => {
           const chosen = pick === option.letter;
@@ -394,6 +432,7 @@ function QuestionRound({ round, group, onAnswer, again = false, onGo }) {
           );
         })}
       </ul>
+      )}
       {open ? (
         <div className="ask-foot">
           <form className="ask-own" onSubmit={(event) => { event.preventDefault(); if (own.trim()) choose("other", own.trim()); }}>
@@ -411,5 +450,78 @@ function QuestionRound({ round, group, onAnswer, again = false, onGo }) {
       )}
       {open && round.listening ? <p className="ask-listening"><span className="ask-dot" aria-hidden="true" />Your agent is waiting for your answer</p> : null}
     </div>
+  );
+}
+
+/** A reference's frame strips stepped through once at 12 frames a second while it plays; nothing when it does not. */
+function StripPlayer({ id, strips, plays, onEnd }) {
+  const [step, setStep] = useState(0);
+  useEffect(() => {
+    setStep(0);
+    if (!plays) return undefined;
+    const total = strips.length * STRIP_FRAMES;
+    let at = 0;
+    const timer = setInterval(() => {
+      at += 1;
+      if (at >= total) { clearInterval(timer); onEnd(); return; }
+      setStep(at);
+    }, 1000 / STRIP_FPS);
+    return () => clearInterval(timer);
+  }, [plays]);
+  if (!plays) return null;
+  const strip = strips[Math.floor(step / STRIP_FRAMES)];
+  return <span className="ask-strip" aria-hidden="true" style={{ backgroundImage: `url("${refUrl("strip", id, strip)}")`, backgroundPosition: `${((step % STRIP_FRAMES) / (STRIP_FRAMES - 1)) * 100}% 0` }} />;
+}
+
+/**
+ * One option with a clip: its picture (a stretch of the video at its middle frame, a reference's
+ * thumbnail, or a mark for a song), still and muted; play on it plays that one with its sound.
+ * Under it the letter and name as chips and its "Pick" button (the letter keys reach it).
+ */
+function ClipTile({ projectId, option, index, open, chosen, recommended, plays, onToggle, onEnd, onPick, media, buttons }) {
+  const clip = option.clip;
+  const keep = (element) => { if (element) media.current.set(option.letter, element); else media.current.delete(option.letter); };
+  const sound = clip?.kind === "song" || clip?.media === "sound";
+  const playable = clip && (clip.kind !== "stretch" || clip.ready) && (clip.kind !== "ref" || sound || clip.strips?.length);
+  let picture = null;
+  if (clip?.kind === "stretch") {
+    picture = clip.ready ? (
+      <video ref={keep} src={clipUrl(projectId, clip.file)} muted playsInline preload="metadata" aria-hidden="true"
+        onLoadedMetadata={(event) => { if (event.currentTarget.dataset.started !== "1") event.currentTarget.currentTime = (event.currentTarget.duration || 0) / 2; }}
+        onEnded={onEnd} />
+    ) : <span className="try-missing">{clip.error ? "Could not be made" : "Making it"}</span>;
+  } else if (clip?.kind === "ref") {
+    picture = (<>
+      <img src={refUrl("thumb", clip.ref)} alt="" loading="lazy" onError={(event) => { event.currentTarget.hidden = true; }} />
+      {sound ? <audio ref={keep} src={refUrl("sound", clip.ref)} preload="none" onEnded={onEnd} /> : clip.strips?.length ? <StripPlayer id={clip.ref} strips={clip.strips} plays={plays} onEnd={onEnd} /> : null}
+    </>);
+  } else if (clip?.kind === "song") {
+    picture = (<>
+      <svg className="ask-wave" viewBox="0 0 40 16" aria-hidden="true" focusable="false">{[3, 9, 5, 13, 7, 11, 4, 8].map((h, i) => <rect key={i} x={2 + i * 5} y={8 - h / 2} width="2" height={h} />)}</svg>
+      <audio ref={keep} src={refUrl("song", clip.song)} preload="none" onEnded={onEnd} />
+    </>);
+  } else picture = <span className="ask-tile-words">{option.name}</span>;
+  return (
+    <li className={`ask-tile${chosen ? " chosen" : ""}${recommended ? " recommended" : ""}${plays ? " playing" : ""}`} style={{ "--i": index }}>
+      <div className={`ask-media kind-${clip?.kind ?? "words"}`}>
+        {picture}
+        {playable ? (
+          <button type="button" className="try-play" aria-pressed={plays} onClick={onToggle}
+            aria-label={`${plays ? "Pause" : "Play"} ${option.letter}: ${option.name}${sound || clip.kind === "stretch" ? ", with sound" : ""}`}>
+            <PlayIcon playing={plays} />
+          </button>
+        ) : null}
+      </div>
+      <div className="ask-tile-foot">
+        <span className="ui-chip ask-tile-letter" aria-hidden="true">{chosen ? <Icon name="check" /> : option.letter}</span>
+        <span className="ui-chip ask-tile-name" title={option.detail ?? option.name}>{option.name}</span>
+        {recommended ? <span className="ask-rec">Recommended</span> : null}
+        <button type="button" className="ask-tile-pick" aria-disabled={open ? undefined : true} tabIndex={open ? undefined : -1} aria-pressed={chosen}
+          ref={(element) => { if (element) buttons.current.set(option.letter, element); else buttons.current.delete(option.letter); }}
+          aria-label={`Pick ${option.letter}: ${option.name}${recommended ? ", recommended" : ""}${option.detail ? `. ${option.detail}` : ""}`} onClick={onPick}>
+          {chosen ? "Picked" : `Pick ${option.letter}`}
+        </button>
+      </div>
+    </li>
   );
 }

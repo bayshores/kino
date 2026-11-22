@@ -2066,6 +2066,14 @@ How to read it:
   app shows "Your agent is waiting for your answer" while it does; a chat answer is recorded with `{id, pick, words}`
   (`backend/tries.test.mjs` server path, `frontend/dashboardBoard.test.js`; seen in the desktop app at 820x900, 1100x700,
   1440x900 and 1728x800, both themes, with a waiting agent answered at once).
+- **Questions that play**: Partly verified. An ask option's `clip` (a 0.5 to 10 s stretch of the video, a kept reference
+  `{ref}` or a measured song `{song}`) shows as a tile, still and muted until play; a stretch renders with its sound
+  and is measured (`backend/tries.test.mjs`: stubbed and server path; desktop screenshot of 3 tiles). Gap: reference
+  and song tiles not seen in the app with real kept media.
+- **Taste log**: Verified (tests). Every preference answer (ask, try, sketch, blind pair; not skip or your call) adds
+  one line to `<data>/taste/choices.jsonl` (options with ops or clip, stretch, measured pace, cuts/s, effects, sound;
+  pick; note; date), capped at 4 MB, oldest lines dropped; `evals/taste/ladder.mjs` reads it as pairwise labels
+  (`backend/tries.test.mjs` server path, `tests/taste-harness.test.mjs`). Gap: nothing is trained on it yet.
 - **Library screen** (F4): Partly verified. Every move, effect, animation, recipe, look and video format, by what it
   does or by kind, each with a sample built through the edit path and drawn by the renderer; what this video uses;
   "ask for this" on a shot becomes one note. Evidence: `backend/dashboard.test.mjs`, `frontend/dashboardBoard.test.js`.
