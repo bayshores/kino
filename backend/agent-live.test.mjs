@@ -659,6 +659,13 @@ test("a per-call launcher above the kino command is walked past like a shell", (
   assert.equal(agentSession({ env, table, ppid: 301, platform: "darwin" }), "agent-100", "a perl one-liner launcher too");
   assert.equal(agentSession({ env, table, ppid: 200, platform: "darwin" }), "agent-100", "the same agent without a launcher");
   assert.equal(agentSession({ env, table, ppid: 500, platform: "darwin" }), "agent-500", "another agent keeps its own session");
+  // A KINO_AGENT_SESSION name kino would reject (a space, a dot, over 32 characters) still names one agent, the same in every process.
+  const odd = (KINO_AGENT_SESSION) => agentSession({ env: { KINO_AGENT_SESSION }, table, ppid: 300, platform: "darwin" });
+  assert.equal(odd("Orion 2 (a17)"), "Orion-2-a17");
+  assert.equal(odd("Orion 2 (a17)"), odd("Orion 2 (a17)"));
+  const long = "trailer-build-session-for-the-forty-second-cut";
+  assert.match(odd(long), /^trailer-build-session-f-[0-9a-f]{8}$/);
+  assert.equal(odd(long), odd(long));
 });
 
 // Review round 2: your answer to a stop on the dashboard ends the agent's turn, as your undo does,

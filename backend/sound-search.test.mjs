@@ -12,6 +12,7 @@ import { after, before, test } from "node:test";
 import { promisify } from "node:util";
 import { boardAsk } from "./agent/board-text.mjs";
 import { askText } from "./agent/stops.mjs";
+import { themesCalledFor } from "../engine/sfxFeatures.js";
 import { defaultSettings, mergeSettings } from "./agent/dashboard.mjs";
 import { startTestServer } from "./media.test.support.mjs";
 import { actionSoundsText, createSoundLibrary, curlBytes, librarySoundsText, musicDrop, reversedWav } from "./sound-library.mjs";
@@ -281,6 +282,15 @@ test("the cut's visible actions each get a library sound, low sounds only on imp
   assert.match(librarySoundsText(heardLib.searchSounds("swish")), /^sfx:air-1 0\.4s peak -1 dB: air swish \[whoosh: airy swish\]$/m);
   assert.deepEqual(heardLib.offerSounds("whoosh", { edit: ["whoosh"] }).map((sound) => sound.id), ["air-1"], "a sci-fi sound is never offered for a move");
   assert.match(actionSoundsText({ scene: "s1", actions: [{ id: "a1", at: 1, kind: "whoosh", tags: ["whip-pan"] }], offers: { a1: [air] } }), /sfx:air-1 \(whoosh: airy swish\)/);
+  // A free-text pick (place_sounds what:"click") with the brief's never line: a game or laser sound is hidden unless the brief asks, and the edit kit comes first.
+  const click = { id: "click-1", words: "click shutter", seconds: 0.2, lufs: -70, peak: -1, source: "edit-kit" };
+  const gameClick = { id: "ding-1", words: "click ding game", seconds: 0.2, lufs: -70, peak: -1, heard: heard("game ding", "game") };
+  const laserClick = { id: "blast-1", words: "click laser blast", seconds: 0.2, lufs: -70, peak: -1 };
+  const clickLib = createSoundLibrary({ directory: "/nowhere", catalog: { sources: {}, music: [], sounds: [gameClick, laserClick, click] } });
+  assert.deepEqual(clickLib.offerSounds("click", { themes: [] }).map((sound) => sound.id), ["click-1"], "no game or laser sound without the brief asking");
+  assert.deepEqual(clickLib.offerSounds("click", { themes: ["game"] }).map((sound) => sound.id), ["click-1", "ding-1"], "the edit kit first, the asked family allowed");
+  assert.deepEqual(themesCalledFor({ said: "a retro arcade ad", never: "no game sounds" }), { asked: [], refused: ["game"] });
+  assert.deepEqual(themesCalledFor({ said: "no lasers, a funny ad", never: "" }), { asked: ["cartoon"], refused: ["sci-fi"] });
   // An edit-kit cut's record is found by its pack and where it was cut, the same on any machine.
   assert.equal(kitHeardKey("abcdefghijk", { from: 1.5, seconds: 0.25 }), "abcdefghijk:1500:1750");
 });

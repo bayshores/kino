@@ -96,7 +96,7 @@ test("changedParts: a layer is held by its top-level group, sound is music, scen
   assert.deepEqual(changedParts(before, removed), [{ key: "layer:s1/t2", label: "title" }]);
 });
 
-test("locks: a held part answers waiting, lists the waiter, and frees after 2 quiet minutes or a release", () => {
+test("locks: a held part answers waiting, lists the waiter, and frees after 90 quiet seconds or a release", () => {
   const clock = { now: START };
   const locks = createLocks({ now: () => clock.now });
   const part = { key: "layer:s1/g1", label: "card-5 caption" };
@@ -110,14 +110,26 @@ test("locks: a held part answers waiting, lists the waiter, and frees after 2 qu
   // The holder keeps calling: its hold lasts.
   clock.now += LOCK_QUIET_MS - 1000;
   locks.touch("a1");
-  clock.now += 60_000;
+  clock.now += LOCK_QUIET_MS / 2;
   assert.ok(locks.claim("p", "a2", [part]).waiting);
-  // Quiet for 2 minutes: free.
+  // Quiet for LOCK_QUIET_MS (90 s): free.
   clock.now += LOCK_QUIET_MS;
   locks.touch("a2");
   assert.ok(locks.claim("p", "a2", [part]).ok);
   assert.deepEqual(locks.release("a2", { projectId: "p" }), ["card-5 caption"]);
   assert.equal(locks.list().filter((entry) => entry.projectId === "p").length, 0);
+});
+
+test("a hold is not renewed by a call that only waits (render wait, notes ask)", async () => {
+  const { crew, clock, cleanup } = await makeCrew();
+  try {
+    const other = { id: "a2", name: "Juno", color: "#c05050", kind: "claude-code" };
+    await crew.gate({ agent: NOVA, verb: "edit", write: true, projectId: "p" });
+    assert.equal(crew.claim(NOVA, "p", [MUSIC]), null);
+    for (let n = 0; n < 4; n += 1) { clock.now += 30_000; await crew.gate({ agent: NOVA, verb: "notes", write: false, projectId: "p", poll: true }); }
+    // 2 minutes of waiting polls later, the music is free for the other agent.
+    assert.equal(crew.claim(other, "p", [MUSIC]), null);
+  } finally { crew.close(); await cleanup(); }
 });
 
 test("gate: agents join as leads; look only, hold, stop and budget limit every call", async () => {
