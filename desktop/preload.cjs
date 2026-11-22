@@ -43,6 +43,14 @@ contextBridge.exposeInMainWorld("kinoDesktop", {
     beforeServiceReload = callback;
     return () => { if (beforeServiceReload === callback) beforeServiceReload = async () => true; };
   },
+  // GPU drawing turned off for this session (desktop/gpu-fallback.mjs): {software}; relaunch restarts kino.
+  onGpuState: (callback) => {
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on("kino:gpu-state", listener);
+    callback(ipcRenderer.sendSync("kino:gpu-state") || { software: false });
+    return () => ipcRenderer.removeListener("kino:gpu-state", listener);
+  },
+  relaunch: () => ipcRenderer.invoke("kino:relaunch"),
   editText: (action) => ipcRenderer.invoke("kino:edit-text", action),
   // Inspire's "o open the source": a YouTube page in the default browser (desktop/open-source.mjs).
   openSource: (url) => ipcRenderer.invoke("kino:open-source", url),

@@ -143,6 +143,7 @@ Which file does what, for a first code change.
 | `desktop/mcp-launch.mjs`, `desktop/mcpb.mjs` and `scripts/mcpb-pack.mjs` | How an agent starts kino's MCP server from the app (one function), and the Claude Desktop `.mcpb` bundle built from it (`npm run mcpb:pack`) |
 | `desktop/agent-connect.mjs` and `engine/agentLinks.js` | Settings opens the Claude Desktop bundle or a Cursor or VS Code install link; the link builders |
 | `desktop/settings.mjs` | The Mac app's private settings store |
+| `desktop/gpu-fallback.mjs` and `frontend/dashboard/gpuState.js` | Notices when the GPU process quit and Chromium draws on the CPU; the stage's "cpu drawing · restart" chip |
 
 ## A first change
 

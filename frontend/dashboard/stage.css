@@ -67,6 +67,9 @@
   gap: 6px; opacity: 0; transition: opacity var(--quick) var(--ease-in); pointer-events: none;
 }
 .screening .p-stage:hover .stage-toolbar, .screening .stage-toolbar:focus-within, .screening.zoomed .stage-toolbar { opacity: 1; }
+/* GPU drawing turned off (gpuState.js): the chip stays in sight until kino restarts. */
+.screening .stage-toolbar:has(.gpu-chip) { opacity: 1; }
+.stage-toolbar .tb-box.gpu-chip, .screening .stage-toolbar .tb-box.gpu-chip { color: var(--err); border-color: var(--err); }
 .screening .stage-toolbar > * { pointer-events: auto; }
 .screening .stage-toolbar .toolbar-gap { pointer-events: none; }
 .screening .stage-toolbar .menu-button, .screening .stage-toolbar .scene-name, .screening .stage-toolbar .icon-button, .screening .stage-toolbar .stage-label, .screening .stage-toolbar .tb-box {

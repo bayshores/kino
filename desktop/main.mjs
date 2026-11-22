@@ -9,6 +9,7 @@ import { isEditorUrl, serviceRequestAllowed } from "./navigation.mjs";
 import { installEditCommands } from "./edit-commands.mjs";
 import { installOpenSource } from "./open-source.mjs";
 import { installAgentConnect } from "./agent-connect.mjs";
+import { installGpuFallback } from "./gpu-fallback.mjs";
 import { desktopLinkUrl, parseDesktopLink } from "../engine/shareUrls.js";
 import { SCRIPT_FRAME_PATH } from "../engine/scriptLayer.js";
 import { createRestartPolicy, ownerSessionCookie, restartPort, relocatedEditorUrl } from "./service-restart.mjs";
@@ -112,6 +113,8 @@ if (!app.requestSingleInstanceLock()) {
   installEditCommands({ ipcMain, trustedSender, isClosing: () => stopping || quitting });
   installOpenSource({ ipcMain, shell, trustedSender, isClosing: () => stopping || quitting });
   installAgentConnect({ ipcMain, shell, trustedSender, isClosing: () => stopping || quitting, bundle: path.join(root, "release/kino.mcpb") });
+  // GPU drawing turned off after the GPU process quit: the dashboard says so and offers a restart.
+  installGpuFallback({ app, ipcMain, trustedSender, windows, isClosing: () => stopping || quitting });
   ipcMain.on("kino:window-state", (event) => {
     const window = BrowserWindow.fromWebContents(event.sender);
     event.returnValue = trustedSender(event) ? {

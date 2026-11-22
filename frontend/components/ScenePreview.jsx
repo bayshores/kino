@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { renderSceneSvg } from "../../engine/render.js";
+import { LIVE_BLUR_COPIES } from "../../engine/effects/motionBlurs.js";
 import { lowpassSampler, volumeAt } from "../../engine/animation.js";
 import { applyMediaLowpass } from "../mediaLowpass.js";
 import { previewFontScene } from "../../engine/fontDocuments.js";
@@ -126,6 +127,8 @@ export function ScenePreview({ document, scene: originalScene, time, design, pla
   const videoCapture = useVideoFrames(videoLayers, { active: mediaActive, playing: Boolean(playing) && !design, displaySide, capture: wantsCapture });
   useEffect(() => { if (wantedKey) videoCapture.refresh(); }, [wantedKey, videoCapture.refresh]);
   const ownSound = audio !== "external";
+  // While playing, zoom and spin blurs draw fewer copies (motionBlurs.js LIVE_BLUR_COPIES).
+  const liveBlurCopies = playing && !design ? LIVE_BLUR_COPIES : undefined;
   // Sound as the export mixes it: an audio layer only when it and its groups are shown, and a
   // video only while it is drawn (not hidden by a Hide or by a group around it).
   const audioLayers = useMemo(() => (ownSound ? scene.layers.filter((layer) => layer.type === "audio" && layer.src && shownWithGroups(scene.layers, layer)) : []), [scene, ownSound]);
@@ -153,16 +156,16 @@ export function ScenePreview({ document, scene: originalScene, time, design, pla
       }
       return { html: renderSceneSvg(scene, time, { design, interactiveMedia: mediaActive, canvas: true, embedMedia,
         imageFrames: mediaActive ? imageFrames : staticImages, videoFrames, idPrefix, luts, calmLight, liveScripts: scripts.liveScripts,
-        decodedVideos: mediaActive ? videoLayerIds : undefined, videoLead, previewBlur: true }) };
+        decodedVideos: mediaActive ? videoLayerIds : undefined, videoLead, previewBlur: true, liveBlurCopies }) };
     } catch (error) {
       return { error: error.message };
     }
-  }, [scene, time, design, resolved.error, fontVersion, imageFrames, videoCapture.videoFrames, idPrefix, mediaActive, luts, calmLight, captureWindows, videoLayerIds, scripts.liveScripts]);
+  }, [scene, time, design, resolved.error, fontVersion, imageFrames, videoCapture.videoFrames, idPrefix, mediaActive, luts, calmLight, captureWindows, videoLayerIds, scripts.liveScripts, liveBlurCopies]);
   const html = rendered.html;
   const warm = useRef(null);
   useFilterPrewarm(warm, scene, { active: mediaActive && !design && !resolved.error,
     options: { embedMedia: new Map(scene.layers.filter((layer) => layer.src).map((layer) => [layer.id, authorizedMediaUrl(layer.src)])),
-      imageFrames, idPrefix: `${idPrefix}warm`, luts, calmLight }, skip: skipPrewarm });
+      imageFrames, idPrefix: `${idPrefix}warm`, luts, calmLight, liveBlurCopies }, skip: skipPrewarm });
   useLayoutEffect(() => {
     if (!html || !container.current) {
       videoCapture.acknowledgePaint(videoCapture.videoFrames, false);
