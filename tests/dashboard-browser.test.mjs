@@ -3346,7 +3346,7 @@ const moveTitle = (y) => ({ op: "update_layer", layer: "title", properties: { y 
 const politeText = `(document.querySelector('[aria-live="polite"][aria-atomic="true"]')?.textContent ?? "")`;
 const assertiveText = `(document.querySelector('[role="alert"][aria-live="assertive"]')?.textContent ?? "")`;
 const topMessage = `(${q(".topline .message")}?.textContent ?? "")`;
-const GO_ON = ' Tell your agent "go on": it hears your answer with its next call.';
+const GO_ON = ' Tell your agent "go on".';
 /** The button that opens a stop's sheet from its "needs you" row, and that row. */
 const stopOpen = (id) => `document.querySelector(${JSON.stringify(`#section-needs-you [aria-label^="Stop ${id}:"]`)})`;
 const stopRow = (id) => `[...document.querySelectorAll("#section-needs-you .needs-you")].find((row) => row.querySelector(${JSON.stringify(`[aria-label^="Stop ${id}:"]`)}))`;
@@ -3527,7 +3527,7 @@ test("a on a stop approves it: the dashboard answer is saved, the agent hears it
   const clock = await pageClock(at);
   await browser.waitFor(pageHas(`C1 rough cut · approved on the dashboard · ${afterSeconds} s after asking · ${clock}`, "#section-stops"), { what: "C1's line under stops" });
   // Until the agent's next call takes the answer from its inbox, the line says to tell the agent.
-  assert.ok(await browser.evaluate(pageHas(`tell your agent "go on": it hears your answer with its next call`, "#section-stops")), "the line says to tell the agent");
+  assert.ok(await browser.evaluate(pageHas(`tell your agent "go on"`, "#section-stops")), "the line says to tell the agent");
   assert.equal(await browser.evaluate(`!!${stopRow("C1")}`), false, "C1 left needs you");
   assert.match(await browser.evaluate("document.title"), /^(?!\d+ awaiting)/, "the title no longer counts it");
   // The agent's next call carries the answer; then the line says the agent has it.
@@ -4258,8 +4258,8 @@ test("storyboard screen: the rough cut, the shot box and the shot stills show ev
   })()`);
   assert.equal(card.heading, "C1, the storyboard, waits for you");
   assert.deepEqual(card.head, [], "no purpose line: the brief has none");
-  assert.equal(card.title, "C1, board r1");
-  assert.deepEqual(card.chips, ["5 shots", "8.8 s", "9:16", "Vertical", "No music", "Fresh eyes: not reported"]);
+  assert.equal(card.title, "C1");
+  assert.deepEqual(card.chips, ["5 shots", "8.8 s", "9:16", "No music"]);
   assert.deepEqual(card.calls, ["Agent's calls\n1", false, [["the dragon first: it is the news", "false"]]], "folded away; each call takes a no");
   assert.deepEqual(card.cut, { play: "Play the rough cut (no sound)", clock: "0:00.0 / 0:08.8", covered: ["", "App (unverified)"] }, "the rough cut, with the app's covered areas on it");
   assert.deepEqual(card.videos, [[true, true, data.shots[0].media.src]], "one file, muted, still until play");
@@ -4387,8 +4387,8 @@ test("storyboard screen: c leaves a note on shot 2 and Enter sends it with the c
   assert.deepEqual([round.answer.read_as, round.answer.words, round.answer.shots], ["approve with notes", "warmer", [{ id: "S2", n: 2, words: "tighter" }]]);
   // The answered board's status line says how it was answered and when; the card's note is its own
   // line, and the shot with a note has the note mark on its still (the seconds after asking are no longer drawn).
-  const line = await browser.waitFor(`(() => { const text = ${textOf(".board-status .voice-line")}; return text.startsWith("Answered") && text; })()`, { what: "C1's board status line" });
-  assert.match(line, /^Answered: approved with notes on the dashboard at \d\d:\d\d/);
+  const line = await browser.waitFor(`(() => { const text = ${textOf(".board-status .voice-line")}; return text.startsWith("Approved") && text; })()`, { what: "C1's board status line" });
+  assert.match(line, /^Approved with notes at \d\d:\d\d/);
   assert.equal(await browser.evaluate(textOf(".board-answer-note")), 'Your note: "warmer"');
   assert.equal(await browser.evaluate(`${boardClips}.filter((clip) => clip.querySelector(".mark-note")).map((clip) => clip.dataset.shot).join()`), "S2", "the note on shot 2 is marked on its still");
   const heard = await agent("status", { project: id });
@@ -4442,9 +4442,9 @@ test("storyboard screen: an option, a new length and remove shot are sent as cha
   const again = await askStop(id, "board");
   assert.equal(again.id, "C2", again.reply.text);
   // The open stop screen follows the new ask.
-  await browser.waitFor(`!!document.querySelector('article.stop-card[aria-labelledby="stop-C2"]') && ${pageHas("C2, board r2", ".board-title")}`, { what: "C2's card" });
+  await browser.waitFor(`!!document.querySelector('article.stop-card[aria-labelledby="stop-C2"]') && ${pageHas("C2", ".board-title")}`, { what: "C2's card" });
   const head = await browser.evaluate(`[...document.querySelectorAll(".board-head .board-change")].map((line) => line.innerText.trim())`);
-  assert.deepEqual(head, ["Changed as you asked in C1: shot 2", "Changed without being asked: shot 1 (text)", "Named but not changed: shot 3"]);
+  assert.deepEqual(head, ["Changed as you asked in C1: shot 2", "Changed without being asked: shot 1", "Named but not changed: shot 3"]);
   // The shot box is closed (or on another shot) after the new ask: open shot 1's.
   if (!(await browser.evaluate(`${boardPanel}?.dataset.shot === "S1"`))) await pickShot("S1");
   await browser.evaluate(openCropDetails);
@@ -4650,7 +4650,7 @@ test("storyboard screen: :board shows the board not asked yet, read only; after 
   await browser.waitFor(`${textOf("#screen-title")} === "Storyboard" && ${boardClips}.length === 5`, { what: "the board not asked yet" });
   const before = await browser.evaluate(`({ head: [document.querySelector(".board-facts .board-title").innerText.trim(), document.querySelector(".board-status .voice-line").innerText.trim()],
     directs: document.querySelectorAll("[data-notes], [data-note-open], .board-note, .stepper, button.board-option, .shot-actions button").length, answers: document.querySelectorAll(".stop-card").length })`);
-  assert.deepEqual(before, { head: ["Not asked yet, board r1", "Not asked yet: the agent has not shown you this board"], directs: 0, answers: 0 });
+  assert.deepEqual(before, { head: ["Not asked yet", "Not asked yet: the agent has not shown you this board"], directs: 0, answers: 0 });
   assert.equal(await browser.evaluate(`document.querySelectorAll(".call-no").length`), 0, "no no on a board not asked yet");
   await pickShot("S1");
   await browser.waitFor(boardPictures, { timeout: 60_000, what: "shot 1's pictures" });
@@ -4667,7 +4667,7 @@ test("storyboard screen: :board shows the board not asked yet, read only; after 
   await browser.waitFor(`${textOf("#screen-title")} === "Storyboard, C1" && ${boardClips}.length === 5`, { what: "C1's screen with the board" });
   const after = await browser.evaluate(`({ status: document.querySelector(".board-status .voice-line").innerText.trim(), directs: document.querySelectorAll("[data-notes], [data-note-open], .board-note, .stepper").length,
     answers: document.querySelectorAll(".stop-card, .stop-card button").length })`);
-  assert.match(after.status, /^Answered: approved on the dashboard at \d\d:\d\d$/);
+  assert.match(after.status, /^Approved at \d\d:\d\d$/);
   assert.deepEqual([after.directs, after.answers], [0, 0]);
   await pickShot("S2");
   await browser.evaluate(`${boardRow("S2")}.focus()`);

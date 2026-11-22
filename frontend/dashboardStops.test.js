@@ -137,7 +137,7 @@ test("every stop line reads as the plan says, newest first", () => {
   // A dashboard answer: no quote without a note, and whether the agent has heard it yet.
   const approved = line({ status: "answered", answer: dashboard() });
   assert.equal(approved.text, "C2 rough cut · approved on the dashboard · 42 s after asking · 14:05");
-  assert.equal(approved.note, 'tell your agent "go on": it hears your answer with its next call');
+  assert.equal(approved.note, 'tell your agent "go on"');
   assert.equal(line({ status: "answered", answer: dashboard({ read_as: "redo", words: "the ding is too loud", afterSeconds: 3 }) }).text,
     'C2 rough cut · redo on the dashboard: "the ding is too loud" · 3 s after asking · 14:05');
   // The server marks the answer heardAt when the agent's next call takes it from the inbox.
@@ -215,7 +215,7 @@ test("what each answer sends: approve, approve with a note and redo with a note"
   assert.deepEqual(stopAnswer(waiting, { press: "enter", mode: "redo", text: "" }), { error: "Say what to redo first: type it in the note, then press Enter." });
   assert.ok(stopAnswer(waiting, { press: "enter", mode: "notes", text: " " }).error);
   // What the dashboard says after kino took it.
-  const go = ' Tell your agent "go on": it hears your answer with its next call.';
+  const go = ' Tell your agent "go on".';
   assert.equal(stopAnswered({ id: "C2", read_as: "approve" }), `C2 approved.${go}`);
   assert.equal(stopAnswered({ id: "C2", read_as: "approve with notes" }), `C2 approved with your note.${go}`);
   assert.equal(stopAnswered({ id: "C2", read_as: "redo" }), `C2: redo sent with your note.${go}`);
@@ -286,7 +286,7 @@ test("the ask's offer is named in words", () => {
 
 test("whether the agent heard a dashboard answer comes from the server (heardAt), never from the times of its calls", () => {
   const heard = (answer, calls) => stopRows(withStops({ rounds: [round({ status: "answered", answer })] }, { calls }))[0].note;
-  const go = 'tell your agent "go on": it hears your answer with its next call';
+  const go = 'tell your agent "go on"';
   // A call stamped after the answer (the wall clock jumped ahead here) does not mean it took the inbox.
   assert.equal(heard(dashboard(), [{ verb: "status", at: at(14, 7), client: "claude-code" }]), go);
   // A call stamped before the answer (the wall clock stepped back) that took it does.
