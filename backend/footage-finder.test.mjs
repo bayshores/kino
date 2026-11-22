@@ -1287,15 +1287,16 @@ test("after an import the queue measures what compose {footage} reads, with comp
   const songShapes = { get: async (file, bpm) => { calls.push(["song", file, bpm]); return {}; } };
   const service = createAgentService({ store: await openStore(dataRoot), agentState: createAgentStateStore(dataRoot), agentDirectory: path.join(dataRoot, "agent"),
     mediaRoot: path.join(dataRoot, "media"), exportBatches: {}, fontCatalog: { async loadInto() {} }, loadFonts: async () => [], listMedia: async () => [],
-    footageCache, beatAnalysis, songShapes });
+    footageCache, beatAnalysis, songShapes, videoFacts: async (id) => { calls.push(["burned text", id]); return {}; } });
   let steps = 0;
   const step = (work) => { steps += 1; return work(); };
   await service.prepareImported("/m/clip.mp4", { mime: "video/mp4", width: 1920, height: 1080, duration: 70, hasAudio: true }, { step });
   await service.prepareImported("/m/silent.mp4", { mime: "video/mp4", width: 1280, height: 720, duration: 5, hasAudio: false }, { step });
   await service.prepareImported("/m/song.m4a", { mime: "audio/mp4", duration: 116 }, { step });
   // footageFacts asks the same caches with the media record's size and length (agent/footage.mjs).
-  assert.deepEqual(calls, [["video", "/m/clip.mp4", { width: 1920, height: 1080, duration: 70 }], ["sound", "/m/clip.mp4"],
-    ["video", "/m/silent.mp4", { width: 1280, height: 720, duration: 5 }], ["sound", "/m/song.m4a"], ["beats", "/m/song.m4a"], ["song", "/m/song.m4a", 120]]);
+  // The burned-in text (subtitles) is read once per video, right after its footage measure.
+  assert.deepEqual(calls, [["video", "/m/clip.mp4", { width: 1920, height: 1080, duration: 70 }], ["burned text", "clip.mp4"], ["sound", "/m/clip.mp4"],
+    ["video", "/m/silent.mp4", { width: 1280, height: 720, duration: 5 }], ["burned text", "silent.mp4"], ["sound", "/m/song.m4a"], ["beats", "/m/song.m4a"], ["song", "/m/song.m4a", 120]]);
   assert.equal(steps, calls.length, "each measure is its own background step");
   // The queue runs one job at a time and takes a key once while it waits or runs.
   const order = [];

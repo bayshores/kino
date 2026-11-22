@@ -818,6 +818,8 @@ export function createAgentService(deps) {
     const kind = String(mime).split("/")[0];
     if (kind === "video" && duration > 0) {
       await step(() => footageCache.video(file, { width: width || 1920, height: height || 1080, duration })).catch(() => null);
+      // The burned-in text read (subtitles, marks) is kept on the record once, so check and heroes find it saved.
+      if (deps.videoFacts) await step(() => deps.videoFacts(path.basename(file))).catch(() => null);
       if (hasAudio) await step(() => footageCache.sound(file)).catch(() => null);
     } else if (kind === "audio") {
       await step(() => footageCache.sound(file)).catch(() => null);
