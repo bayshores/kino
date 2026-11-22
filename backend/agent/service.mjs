@@ -135,7 +135,8 @@ import { scriptPictureChanges, testDrawScriptLayers } from "../script-layer-fram
 import { autoGlowRamp, GLOW_PERCENTILES } from "../../engine/effects/glow.js";
 import { animationTreeEntries } from "../../engine/animationTree.js";
 import { decodeMono } from "../audio-analysis.mjs";
-import { songShape } from "../song-shape.mjs";
+import { createMusicMaps } from "../music-map.mjs";
+import { joinsText, musicMapText, songJoins } from "../../engine/musicMap.js";
 import { barGrid } from "../../engine/fitMusic.js";
 import { makeTempFolder, removeTempFolder } from "../temp-folders.mjs";
 import { heardLines as soundLines, sectionsInVideo, soundMapImage, soundMapText, volumeDips } from "./sound-map.mjs";
@@ -793,6 +794,50 @@ export function createAgentService(deps) {
   // gains "footage" with importing), so its next call validates; deps.footageStep sets it in tests.
   const footageStepShown = deps.footageStep ?? LIBRARY_TOPICS.includes("footage");
   const footageFacts = createFootageFacts({ listMedia: async () => (await deps.listMedia?.()) ?? [], mediaRoot: deps.mediaRoot, transcripts, beatAnalysis, footageCache, songShapes, peopleCache });
+  // The music map (engine/musicMap.js): each song's sections on the bar grid and the facts of every join.
+  const musicMaps = createMusicMaps({ songShapes, beatAnalysis });
+  // {src: map} of the songs a scene plays, from their kept .song results (no decode; `measure` measures an unmeasured one). At most 4 files.
+  async function musicMapsFor(scene, { measure = false } = {}) {
+    const maps = {};
+    for (const layer of scene?.layers ?? []) {
+      if (layer.type !== "audio" || !layer.src || layer.src in maps || /^sfx-/.test(String(layer.id)) || Object.keys(maps).length >= 4) continue;
+      let file;
+      try { file = mediaFileOf(layer); } catch { continue; }
+      const name = (await mediaRecord(layer.src))?.name ?? "the song";
+      const map = await (measure ? musicMaps.get(file, name) : musicMaps.saved(file, name)).catch(() => null);
+      if (map) maps[layer.src] = map;
+    }
+    return maps;
+  }
+  // status's one line: the song's sections and how many joins sit off the phrase grid. "" without a measured song.
+  async function musicLineFor(document, scene) {
+    if (!scene || scene.isComponent) return "";
+    const maps = await musicMapsFor(scene);
+    const map = Object.values(maps)[0];
+    if (!map) return "";
+    const joins = songJoins(scene, maps);
+    const off = joins.filter((join) => join.flags.length).length;
+    const parts = map.sections.slice(0, 8).map((part) => `${part.kind} ${part.from.toFixed(0)}`).join(", ");
+    return `music: ${map.name} ${map.bpm} bpm${map.key ? ` ${map.key.name}` : ""}, ${parts}${map.sections.length > 8 ? ", ..." : ""} (song seconds)${joins.length ? `; ${joins.length} song ${joins.length === 1 ? "join" : "joins"}${off ? `, ${off} off the phrase edge` : ""}` : ""}: look {mode:"motion", ref:"sound"}`;
+  }
+  // The joins this edit made or changed in the song (facts, never a refusal): the lines for the receipt.
+  async function songJoinNotes(before, after, touched, nameOf) {
+    const notes = [];
+    for (const scene of after.scenes ?? []) {
+      if (scene.isComponent) continue;
+      const was = (before.scenes ?? []).find((item) => item.id === scene.id);
+      const songPiece = (layer) => layer.type === "audio" && layer.src && !/^sfx-/.test(String(layer.id));
+      const gone = (was?.layers ?? []).some((layer) => songPiece(layer) && !(scene.layers ?? []).some((item) => item.id === layer.id));
+      if (!gone && !(scene.layers ?? []).some((layer) => songPiece(layer) && touched.has(layer.id))) continue;
+      const maps = await musicMapsFor(scene);
+      if (!Object.keys(maps).length) continue;
+      const signature = (join) => `${join.kind} ${join.left?.t} ${join.right?.t} ${join.click.risk}`;
+      const old = new Set(was ? songJoins(was, maps, { ref: (layer) => nameOf(layer.id) }).map(signature) : []);
+      const fresh = songJoins(scene, maps, { ref: (layer) => nameOf(layer.id) }).filter((join) => !old.has(signature(join)));
+      if (fresh.length) notes.push(joinsText(fresh, { limit: 4 }));
+    }
+    return notes;
+  }
   // sync_clips: each file's sound curves, kept in a .sync file beside it.
   const syncCurves = deps.syncCurves ?? createSyncEnvelopeCache();
   const manageWorkspace = createReachWorkspace(deps);
@@ -4182,6 +4227,8 @@ export function createAgentService(deps) {
         // How much the scene repeats itself, when this edit added, removed or moved a shot (a fact, never a finding).
         if (shotsChanged(was, scene)) { const variety = await varietyLineFor(after, scene, { onlyNarrow: true }); if (variety) work.notes.push(variety); }
       }
+      // The song joins this edit made or changed: bar phase, phrase edges, energy step, key, click risk (music map).
+      work.notes.push(...await songJoinNotes(before, after, new Set([...changes.created, ...changes.changed]), nameOf).catch(() => []));
       // A script layer this edit added or changed is drawn at 3 times; a failure or an empty
       // picture is one line (script-layer-frames.mjs testDrawScriptLayers). Silent when it drew fine.
       const scriptLines = await testDrawScriptLayers(before, after, { renderer: deps.scriptRenderer,
@@ -4298,6 +4345,8 @@ export function createAgentService(deps) {
     const focusScene = document.scenes.find((scene) => scene.id === focus.id && !scene.isComponent);
     const silentCount = focusScene ? await silentHitsIn(document, focusScene, checkedNow.uses?.[focus.id], state).catch(() => 0) : 0;
     const soundLine = silentCount >= SILENT_MIN ? `sound: ${silentLine(silentCount, refName(focus.id, codes), songMovesOffered(document, focusScene, checkedNow.uses?.[focus.id]))}` : "";
+    // The song's sections and its joins off the phrase grid, from its kept .song result (the music map).
+    const musicLine = await musicLineFor(document, focusScene).catch(() => "");
     // What waits for the person: approvals, and a hold on agent writes.
     const waiting = deps.approvals?.pending?.(projectId) ?? [];
     const extra = [
@@ -4310,7 +4359,7 @@ export function createAgentService(deps) {
     // after the direction block, before the plan and the layer rows.
     const outline = projectOutline(record, {
       codes, focus: focus.id, page: input.page ?? 1, seen: state.seen ?? {}, full: input.full === true, notices: extra,
-      plan: state.plan, checks: `${checkSummary(findings, { unchecked, real: await isRealEdit(document) })}${finalNote ? ` · ${finalNote}` : ""}`, pointing, direction: [...statusLines(state, await directionFacts(document), stopRulesNow()), ...(controlsLine(state.brief?.controls) ? [controlsLine(state.brief.controls)] : []), ...(takes ? [takes] : []), ...(toFinal ? [toFinal] : []), ...(deckLine ? [deckLine] : []), ...(madeText ? [madeText] : []), ...(always ? [always] : []), ...(needs ? [needs] : []), ...(lineNote ? [lineNote.text] : []), ...(soundLine ? [soundLine] : [])],
+      plan: state.plan, checks: `${checkSummary(findings, { unchecked, real: await isRealEdit(document) })}${finalNote ? ` · ${finalNote}` : ""}`, pointing, direction: [...statusLines(state, await directionFacts(document), stopRulesNow()), ...(controlsLine(state.brief?.controls) ? [controlsLine(state.brief.controls)] : []), ...(takes ? [takes] : []), ...(toFinal ? [toFinal] : []), ...(deckLine ? [deckLine] : []), ...(madeText ? [madeText] : []), ...(always ? [always] : []), ...(needs ? [needs] : []), ...(lineNote ? [lineNote.text] : []), ...(soundLine ? [soundLine] : []), ...(musicLine ? [musicLine] : [])],
     });
     const stop = waitingStop(state);
     noteLive({ sceneId: focus.id });
@@ -6643,14 +6692,16 @@ export function createAgentService(deps) {
       // Each line's own layer alone (the first SOUND_LINE_LAYERS layers), so a line is not read off another voice.
       const voices = {};
       if (music.length) for (const id of [...new Set(lines.map((line) => line.layerId))].slice(0, SOUND_LINE_LAYERS)) voices[id] = await curveOf(only((layer) => layer.id === id));
+      // The songs' sections from the kept .song result (one measure per song, never a decode per look).
       const sections = [];
       for (const layer of music) {
         const kind = kinds.find((entry) => entry.layer === layer && entry.music);
         if (!kind) continue;
         try {
-          const beats = JSON.parse(await readFile(`${kind.file}.beats`, "utf8"));
-          const { samples, sampleRate } = await decodeMono(kind.file);
-          sections.push(...sectionsInVideo(layer, songShape(samples, sampleRate, { bpm: beats.bpm }).sections, duration).map((part) => ({ layer: refName(layer.id, codes), ...part })));
+          const analysis = await beatAnalysis.saved?.(kind.file);
+          if (!(analysis?.bpm > 0)) continue;
+          const shape = await songShapes.get(kind.file, analysis);
+          sections.push(...sectionsInVideo(layer, shape.sections, duration).map((part) => ({ layer: refName(layer.id, codes), ...part })));
         } catch { /* no shape: the graph shows the loudness only */ }
       }
       const spine = state.brief?.style?.spine;
@@ -6675,7 +6726,12 @@ export function createAgentService(deps) {
     const peaks = await mixPeaksOf(scene, { projectId: document.id, heard: true });
     const readout = peaks ? await mixReadoutFor(document, scene, peaks).catch(() => ({ lines: [], quiet: "" })) : { lines: [], quiet: "" };
     const limiter = peaks ? `\n${describeMixPeaks(peaks, { limit: 6, label: "limiter", tail: ` (${peaks.places.length - 6} more)` })}${readout.quiet}${readout.lines.map((line) => `\n${line}`).join("")}` : "";
-    return { image: { png: soundMapImage(map) }, text: `${soundMapText(map, { scene: refName(scene.id, codes) })}${limiter}` };
+    // The music map and the song joins (engine/musicMap.js), from the same kept song results.
+    const maps = await musicMapsFor(scene, { measure: true }).catch(() => ({}));
+    const found = Object.values(maps);
+    const joins = joinsText(songJoins(scene, maps, { ref: (layer) => refName(layer.id, codes) }));
+    const musicBlock = found.length ? `\n${found.map((item) => musicMapText(item, { limit: found.length > 1 ? 6 : 15 })).join("\n")}${joins ? `\n${joins}` : ""}` : "";
+    return { image: { png: soundMapImage(map) }, text: `${soundMapText(map, { scene: refName(scene.id, codes) })}${musicBlock}${limiter}` };
   }
   // Whether the person turned on sound search in Settings (backend/sound-search.mjs).
   const soundSearchOn = () => Boolean(deps.soundSearch?.enabled?.());
