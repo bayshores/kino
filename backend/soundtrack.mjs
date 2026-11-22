@@ -275,6 +275,8 @@ function songCandidate(entry) {
   return {
     id: entry.id, source: "youtube", title: clean(entry.title, "untitled"), creator: clean(String(entry.channel ?? "").replace(/\s+-\s+Topic$/i, ""), "unknown"),
     seconds: round(Number(entry.duration), 1), page: entry.url ?? null, license: null,
+    // Kept in the credit for the publish line: a "- Topic" channel is a label's own upload.
+    ...(/\s+-\s+Topic$/i.test(String(entry.channel ?? "")) ? { topic: true } : {}), ...(entry.verified ? { verified: true } : {}),
   };
 }
 
@@ -793,6 +795,7 @@ export function createSoundtrack(deps) {
         const file = await fromYouTube(candidate, folder, { whole: true });
         const type = path.extname(file).slice(1).toLowerCase();
         const credit = { source: "youtube", id: candidate.id, title: candidate.title, creator: candidate.creator, page: candidate.page, license: "unknown",
+          ...(candidate.topic ? { topic: true } : {}), ...(candidate.verified ? { verified: true } : {}),
           line: `"${candidate.title}" by ${candidate.creator} (${candidate.page ?? "YouTube"})`, file: `${type.toUpperCase()} from YouTube` };
         return await deps.addMedia(file, { name: `${candidate.title}.${type}`.slice(0, 200), mime: TYPES[type] ?? "audio/wav", extra: { credit } });
       } finally {

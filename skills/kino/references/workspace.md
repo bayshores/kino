@@ -52,3 +52,10 @@ Copying between projects, many variants from a CSV, imports, and workspace actio
   `options`. Its `out` must be an absolute folder.
 - A png-sequence never replaces a file it did not write: it takes the next free name.
 - Big final exports may answer `awaiting_approval`, as `render` does.
+
+## Publishing: what in the video is someone else's
+
+Never ask about rights, warn or swap while editing: found clips, songs and show footage are the person's call. At upload time kino says the facts, once:
+
+- Every final render's answer ends with one `publish:` line: the found sources by kind (song, clips from verified channels, YouTube uploads, CC BY items) and what the platform usually does (a claim, a mute, a block, a takedown). The platform is the brief's `plays_on`; with none named, YouTube, TikTok and Instagram, one each. A final mp4, webm or mov also gets `<name>.credits.txt` beside it: a description block with each source's title, author, license and link. Facts only, never a gate.
+- The person says where it goes: `notes {action:"publish", where:"youtube"}` (also shorts, tiktok, instagram, facebook, x, snapchat, twitch, vimeo; none: the brief's). It answers the platform's facts (its music library, length and shape limits, where credits go) and swaps as ready calls: the song for a library track near its tempo, a long clip trimmed or replaced by another scanned shot. Tell the person; send a swap only on their yes.

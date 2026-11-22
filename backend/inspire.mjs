@@ -1886,7 +1886,7 @@ export function createInspire(deps) {
     try {
       const copy = path.join(folder, "sound.m4a");
       await writeFile(copy, await readFile(soundOf(id)), { mode: 0o600 });
-      const credit = { source: "youtube", id, title: record.title, channel: record.channel, url: record.url, license: "unknown",
+      const credit = { source: "youtube", id, title: record.title, channel: record.channel, url: record.url, license: "unknown", ...(record.verified ? { verified: true } : {}),
         line: `"${record.title}" by ${record.channel || "unknown"} (YouTube) ${record.url}`, file: "AAC from YouTube" };
       return await deps.addMedia(copy, { name: `${record.title}.m4a`.slice(0, 200), mime: "audio/mp4", extra: { credit } });
     } finally {
