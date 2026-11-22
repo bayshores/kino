@@ -313,6 +313,17 @@ test("look heroes measures the clips once and ranks their best moments; look sou
   assert.match(after.text, /^hero candidates \(measured rank, file s; \d+ ranked; picked: sintel-village-dragon\.mp4 \d+\.\d s\):\n {2}1 sintel-village-dragon\.mp4 /m);
 });
 
+test("look source answers with an older reader's burned-in text and reads it again in the background, without waiting", { skip: skipWithoutMediaTools, timeout: 60_000 }, async () => {
+  const media = await upload(server, await makeClip("stale-text.mp4", "testsrc2=size=320x180:rate=15", 2));
+  const recordPath = path.join(server.dataDirectory, "media", `${media.src.replace(/^\/api\/media\//, "")}.json`);
+  const record = JSON.parse(await readFile(recordPath, "utf8"));
+  await writeFile(recordPath, JSON.stringify({ ...record, burnedText: { version: 2, step: 0.25, read: 5, marks: [], subtitles: [], overlays: [] } }));
+  await agent("project", { action: "create", id: "stale-text", name: "Stale text", width: 1920, height: 1080, duration: 2 });
+  await agent("edit", { project: "stale-text", ops: [{ op: "add_layer", layerType: "video", name: "clip", properties: { src: media.src, x: 0, y: 0, width: 1920, height: 1080, mediaSourceDuration: 2 } }] });
+  const seen = await agent("look", { project: "stale-text", mode: "source", layer: "clip", t: 1 });
+  assert.match(seen.text, /^burned-in text: none \(5 frames read\)\.$/m);
+});
+
 test("look source and mark_subject refuse what they cannot do, in words", { skip: skipWithoutMediaTools, timeout: 120_000 }, async () => {
   await agent("project", { action: "create", id: "refusals", name: "Refusals", width: 1080, height: 1920, duration: 4.4 });
   const made = await agent("edit", { project: "refusals", ops: [

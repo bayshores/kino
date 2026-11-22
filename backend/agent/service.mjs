@@ -850,6 +850,10 @@ export function createAgentService(deps) {
       await step(() => footageCache.video(file, { width: width || 1920, height: height || 1080, duration })).catch(() => null);
       // The burned-in text read (subtitles, marks) is kept on the record once, so check and heroes find it saved.
       if (deps.videoFacts) await step(() => deps.videoFacts(path.basename(file))).catch(() => null);
+      // And the people a full check finds (people-v1, subjects-v1): the first full check measured
+      // every clip, one at a time (20 1440p screen recordings: 41 s of a 63 s check). Read from the
+      // file: Vision's boxes on the check proxy's pictures differ (saliency median 1.5% of the frame).
+      if (width > 0 && height > 0) await step(() => peopleCache.get(file, { width, height, duration })).catch(() => null);
       if (hasAudio) await step(() => footageCache.sound(file)).catch(() => null);
     } else if (kind === "audio") {
       await step(() => footageCache.sound(file)).catch(() => null);
@@ -7197,6 +7201,14 @@ export function createAgentService(deps) {
     const id = mediaIdFromSource(src);
     // A record read before static overlays were measured (version 1) is read again once.
     const kept = burnedTextCurrent(record) ? record.burnedText : null;
+    // A record read by an older reader answers with that read while it is read again in the
+    // background: a read decodes the whole file and reads are one at a time, so look waited for its
+    // file and every file a check had queued (5 to 7 s each for 24 to 30 s 1440p clips). Only a
+    // file never read is waited for.
+    if (!kept && record?.burnedText && id && deps.videoFacts) {
+      Promise.resolve(deps.videoFacts(id, record)).catch(() => null);
+      return burnedTextLine(record.burnedText);
+    }
     const burned = kept ?? (id && deps.videoFacts ? (await Promise.resolve(deps.videoFacts(id, record)).catch(() => null))?.burnedText : null) ?? record?.burnedText;
     return burnedTextLine(burned);
   }
