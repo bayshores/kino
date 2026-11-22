@@ -183,7 +183,8 @@ test("lut: two 3D LUTs back to back draw in one shader pass in exports, within a
   const shader = pixelsOf(await chromium.renderPixels(svg, colors.length, 1));
   const drawn = pixelsOf(await lattice.renderPixels(svg, colors.length, 1));
   const exact = colors.map((rgb) => toByte(sampleLut(second, sampleLut(first, toUnit(rgb)))));
-  assert.ok(maxDifference(shader, exact) <= 2, `the shader is off by ${maxDifference(shader, exact)}/255`);
+  // 3 levels, as for one look LUT above: CI's software GL filters 8-bit textures a level coarser than this Mac's GPU.
+  assert.ok(maxDifference(shader, exact) <= 3, `the shader is off by ${maxDifference(shader, exact)}/255`);
   assert.ok(maxDifference(shader, drawn) <= 5, `the shader is ${maxDifference(shader, drawn)}/255 from the lattice`);
   // The lattice rounds to 8 bits at each of its steps, so the two are not the same pixels.
   assert.ok(maxDifference(shader, drawn) > 0);
