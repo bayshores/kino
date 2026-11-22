@@ -77,7 +77,7 @@ import { projectOutline } from "./outline.mjs";
 import { applyBrief, aspectLabel, asksOf, plainWordsProblem, storedQuoteProblem,BriefError, briefChanges, briefData, briefText, compareNeed, compareStep, hasBrief, isSettled, lengthTarget, lockNeeded, notBuilt, orderSteps, pickOpen, referenceSearches, SUBJECT_SLOT, songTitleOf, REFERENCE_SKIP_UNDER, realEdit, REFERENCES_WANTED, savedText, TREATMENTS_WAIVER, videoFacts } from "./brief.mjs";
 import { createFootageFacts, MAX_FOOTAGE } from "./footage.mjs";
 import { createFootageCache } from "../footage/analyze.mjs";
-import { createHeroCache, fileMoments, heroLine, heroPlaces, heroPlacesLine, HEROES_PLACED, rankHeroes } from "../footage/heroes.mjs";
+import { createHeroCache, fileMoments, heroLine, heroPlaces, heroPlacesLine, HEROES_PLACED, rankHeroes, songPlaces } from "../footage/heroes.mjs";
 import { burnedTextCurrent, burnedTextLine } from "../footage/burned-text.mjs";
 import { createPeopleCache } from "../footage/people.mjs";
 import { createSoundsCache } from "../footage/sounds.mjs";
@@ -137,7 +137,7 @@ import { autoGlowRamp, GLOW_PERCENTILES } from "../../engine/effects/glow.js";
 import { animationTreeEntries } from "../../engine/animationTree.js";
 import { decodeMono } from "../audio-analysis.mjs";
 import { createMusicMaps } from "../music-map.mjs";
-import { joinsText, musicMapText, songJoins } from "../../engine/musicMap.js";
+import { joinsText, musicMapText, songJoins, songPieces } from "../../engine/musicMap.js";
 import { barGrid } from "../../engine/fitMusic.js";
 import { makeTempFolder, removeTempFolder } from "../temp-folders.mjs";
 import { heardLines as soundLines, sectionsInVideo, soundMapImage, soundMapText, volumeDips } from "./sound-map.mjs";
@@ -7213,7 +7213,7 @@ export function createAgentService(deps) {
       const make = measure ? async () => {
         const measured = await footageCache.video(file, { width: item.width, height: item.height, duration: item.duration });
         const loudness = item.hasAudio === false ? null : await footageCache.sound(file).catch(() => null);
-        return fileMoments(measured, { loudness });
+        return fileMoments(measured, { loudness, shots: item.shots });
       } : null;
       const moments = await heroCache.moments(file, make).catch(() => null);
       if (!moments) { unmeasured += 1; continue; }
@@ -7244,7 +7244,11 @@ export function createAgentService(deps) {
     const { heroes, files, unmeasured } = await projectHeroes(document, state);
     if (!files) return [];
     if (places) {
-      const line = heroes.length ? heroPlacesLine(heroPlaces(heroes, filePlays(document))) : null;
+      if (!heroes.length) return [];
+      // The song's sections under the edit, from its kept music map (no decode).
+      const scene = videoScene(document);
+      const maps = scene ? await musicMapsFor(scene).catch(() => ({})) : {};
+      const line = heroPlacesLine(heroPlaces(heroes, filePlays(document)), { song: scene ? songPlaces(songPieces(scene, maps), maps) : null });
       return line ? [line] : [];
     }
     if (!heroes.length) return [`heroes: not ranked yet (${files} clip${files === 1 ? "" : "s"} not measured): look {mode:"heroes"} measures them once and ranks their best moments.`];
