@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import test from "node:test";
 
 const require = createRequire(import.meta.url);
-const { capturePage, captureFrame, drawingRenderer, exitOnUncaught, exitWithParent, frameMarker, rgbaPixels } = require("../desktop/raster-worker.cjs");
+const { capturePage, captureFrame, drawingRenderer, exitOnUncaught, exitWithParent, frameMarker, rgbaPixels, windowHeight } = require("../desktop/raster-worker.cjs");
 
 // A stand-in for Electron's webContents whose first `failures` captures reject with `message`.
 function contentsThatFail(failures, message = "UnknownVizError") {
@@ -55,10 +55,22 @@ test("the grey row is read under an empty row, which a picture past the bottom e
   // Measured on a 1920x1080 frame with a zoomed video past the bottom: the row right under the
   // picture read 201 for the grey 208, so frames with that grey ran out of time.
   const marker = frameMarker(11);
-  const contents = { captures: 0, async capturePage() { this.captures += 1; return capturedImage(4, 3, marker, 201); }, invalidate() {} };
+  const contents = { captures: 0, async capturePage(rect) { this.captures += 1; this.rect = rect; return capturedImage(4, 3, marker, 201); }, invalidate() {} };
   const image = await captureFrame(contents, { width: 4, height: 3, marker, wait: noWait });
   assert.deepEqual(image.picture, { x: 0, y: 0, width: 4, height: 3 });
   assert.equal(contents.captures, 1);
+  // Only the frame and its two rows are copied, not the empty window below them (windowHeight).
+  assert.deepEqual(contents.rect, { x: 0, y: 0, width: 4, height: 5 });
+});
+
+test("on the graphics card the window is 4 frames tall, so each frame is rasterized as one tile", () => {
+  // Chromium's card tiles are a quarter of the window high: a 1080p frame and its 2 marker rows.
+  assert.equal(windowHeight(1080), 4 * 1082);
+  // The processor's tiles have a fixed size, so its window stays one frame tall.
+  assert.equal(windowHeight(1080, true), 1082);
+  // Never taller than Chromium's largest texture side.
+  assert.equal(windowHeight(5000), 3 * 5002);
+  assert.equal(windowHeight(16000), 16002);
 });
 
 test("an export frame is captured only once the page shows this request's grey row", async () => {

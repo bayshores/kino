@@ -1,7 +1,7 @@
 // The page side of the export worker (desktop/raster-worker.cjs loads this file as its page's
-// preload). The worker sends each frame here as an IPC message, {id, svg, marker}; this file checks
-// the SVG, puts it in the page, waits until Chromium can draw it, and answers {id, rendererKB}
-// (the renderer's memory) or {id, error}.
+// preload). The worker sends each frame here as an IPC message, {id, svg, marker, draft, width,
+// height}; this file checks the SVG, puts it in the page, waits until Chromium can draw it, and
+// answers {id, rendererKB} (the renderer's memory) or {id, error}.
 //
 // Why a message: the worker used to paint by running executeJavaScript with the whole SVG written
 // into the script's source, and Chromium kept every such source. The renderer then grew by 2 to 4
@@ -248,7 +248,7 @@ let sinceCollect = 0;
 // load, so the early drawing happens every time.
 const EARLY_FRAME = process.env.KINO_RASTER_TEST_EARLY_FRAME === "1";
 
-async function paintSvg(markup, marker, id, draft = false) {
+async function paintSvg(markup, marker, id, draft = false, width, height) {
   if (typeof markup !== "string") throw new Error("The frame SVG must be text.");
   sinceCollect += markup.length;
   if (sinceCollect > COLLECT_AFTER && typeof gc === "function") {
@@ -257,6 +257,7 @@ async function paintSvg(markup, marker, id, draft = false) {
   }
   if (!Number.isInteger(marker) || marker < 0 || marker > 255) throw new Error("The frame marker must be a byte.");
   if (!Number.isSafeInteger(id) || id < 1) throw new Error("The frame request number must be a whole number.");
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1) throw new Error("The frame size must be whole pixels.");
   const { parsed, svg } = checkedSvg(markup);
   paintLinks(parsed, id);
   const pictures = await loadPictures(parsed);
@@ -266,6 +267,10 @@ async function paintSvg(markup, marker, id, draft = false) {
   const loaded = Promise.all([linkedImagesLoaded(node), flatImagesLoaded(node)]);
   const root = document.getElementById("root");
   root.style.visibility = "hidden";
+  // The frame takes the top of the window, which is taller than the frame (raster-worker.cjs
+  // GPU_TILE_ROWS), and the marker row comes right under it.
+  document.documentElement.style.setProperty("--kino-width", `${width}px`);
+  document.documentElement.style.setProperty("--kino-height", `${height}px`);
   root.replaceChildren(node);
   shownPictures = pictures;
   if (EARLY_FRAME) await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -280,7 +285,7 @@ async function paintSvg(markup, marker, id, draft = false) {
 ipcRenderer.on("kino:paint", async (_event, frame) => {
   const id = frame?.id;
   try {
-    await paintSvg(frame?.svg, frame?.marker, id, frame?.draft);
+    await paintSvg(frame?.svg, frame?.marker, id, frame?.draft, frame?.width, frame?.height);
     // The renderer's private memory footprint in KB (on a Mac, what Activity Monitor shows).
     const memory = await process.getProcessMemoryInfo();
     ipcRenderer.send("kino:painted", { id, rendererKB: Math.round(memory.private) });

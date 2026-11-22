@@ -1853,6 +1853,11 @@ How to read it:
   final said "about 35s" and took 241 s; now "about 5 min". Evidence: `backend/render-estimate.test.mjs`.
 - **Several raster workers** (`KINO_RASTER_WORKERS`, 2 to 8): Opt-in. About twice as fast with 4
   workers; off by default because GPU drawing can differ by 1 level between workers.
+- **One GPU tile per frame**: Verified on a Mac on a 15 s footage edit with two LUT looks. The raster
+  window is 4 frames tall, so the card rasterizes each frame (and its filter steps) once instead of
+  in 4 to 5 tiles: GPU process 65.5 to 22.9 CPU s (draft), 209.5 to 78.8 (final); frames at most
+  4 of 255 apart. Evidence: `backend/raster-capture.test.mjs`, `backend/raster-workers.test.mjs`.
+  Gap: a 1080p final is still bound by the card running about 1,850 LUT filter passes per drawing.
 - **Render settings** (dashboard): Verified on macOS and WSL 2. Graphics card, encoder, quality and
   cache settings reach every render path (VideoToolbox, libx264 and NVENC verified). Evidence:
   `backend/dashboard-render-settings.test.mjs`, `backend/render-devices.test.mjs`,
