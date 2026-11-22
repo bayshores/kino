@@ -730,9 +730,10 @@ async function measureMedia(filename, mime, { afterImport = false } = {}) {
     await decodeOneMediaUnit(filename, mime);
     // A video's frame facts tell a screen recording from camera footage (screen_unreadable).
     const frame = mime.startsWith("video/") && probe.hasVideo ? await videoFrameFacts(filename, probe.duration) : {};
-    // In the background, on the import queue (import-queue.mjs): what compose {footage} reads first
-    // (the footage measure, the sound's loudness, a song's beats and sections: service.mjs
-    // prepareImported), then check and look's small proxy of the video (check-proxy.mjs).
+    // In the background, on the import queue (import-queue.mjs): what compose {footage} and a full
+    // check read first (the footage measure, the burned-in text, the people, the sound's loudness, a
+    // song's beats and sections: service.mjs prepareImported), then check and look's small proxy of
+    // the video (check-proxy.mjs).
     // Only after an upload: an older record measured again later queues nothing.
     if (afterImport && process.env.KINO_PREPARE_IMPORTS !== "0" && ((mime.startsWith("video/") && probe.hasVideo) || mime.startsWith("audio/")))
       queueImportWork(`prepare\n${filename}`, () => agentService.prepareImported(filename,

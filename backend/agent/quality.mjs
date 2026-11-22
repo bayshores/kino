@@ -658,7 +658,7 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
   const sizes = new Map();
   // Frame facts measured here for a record saved without them: asked once per file.
   const factsOf = new Map();
-  async function mediaSizes(document) {
+  async function mediaSizes(document, { waitText = true } = {}) {
     const found = {};
     const names = {};
     const burned = {};
@@ -682,17 +682,22 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
       records.set(layer.src, record);
       if (record && layer.type === "video" && videoFacts && record.hasVideo !== false && (!Object.hasOwn(record, "busy") || !burnedTextCurrent(record)) && !record.recording && !factsOf.has(layer.src)) {
         const facts = {};
-        asked.set(layer.src, { facts, job: Promise.resolve().then(() => videoFacts(id, record)).then((value) => Object.assign(facts, value), () => {}) });
+        const entry = { facts, done: false, textOnly: Object.hasOwn(record, "busy"), stale: Boolean(record.burnedText) && !burnedTextCurrent(record) };
+        entry.job = Promise.resolve().then(() => videoFacts(id, record)).then((value) => Object.assign(facts, value), () => {}).finally(() => { entry.done = true; });
+        asked.set(layer.src, entry);
       }
     }
     if (asked.size) {
       let timer;
-      await Promise.race([Promise.all([...asked.values()].map((entry) => entry.job)), new Promise((done) => { timer = setTimeout(done, factsWaitMs); })]);
+      // A quick check (status, an edit's receipt) waits only for frame facts, never for a text read:
+      // 20 screen recordings read again after a reader update held status 86 s (measured 2026-11-22).
+      const waited = [...asked.values()].filter((entry) => waitText || !entry.textOnly).map((entry) => entry.job);
+      if (waited.length) await Promise.race([Promise.all(waited), new Promise((done) => { timer = setTimeout(done, factsWaitMs); })]);
       clearTimeout(timer);
       // A record whose burned-in text was read by an older reader is read again once (videoFacts); its old subtitle ranges are not used
-      // while that read runs, so the check waits for it, up to textWaitMs (a file is read once, the next check finds it saved).
-      const stale = [...asked].filter(([src]) => { const record = records.get(src); return record?.burnedText && !burnedTextCurrent(record); }).map(([, entry]) => entry.job);
-      if (stale.length) {
+      // while that read runs, so a full check waits for it, up to textWaitMs (a file is read once, the next check finds it saved).
+      const stale = [...asked.values()].filter((entry) => entry.stale).map((entry) => entry.job);
+      if (stale.length && waitText) {
         await Promise.race([Promise.all(stale), new Promise((done) => { timer = setTimeout(done, textWaitMs); })]);
         clearTimeout(timer);
       }
@@ -717,7 +722,9 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
         const shots = Array.isArray(record?.shots) ? record.shots.filter((shot) => Number.isFinite(shot?.start) && Number.isFinite(shot?.end)) : [];
         // `holds`: how the file holds its pictures (shot-detection.mjs holdPattern): drawn on 3s, held poses.
         const holds = record?.holds && Number.isFinite(record.holds.frames) ? record.holds : null;
-        entry = { size, name: typeof record?.name === "string" ? record.name : null, found: Boolean(record?.footage), marks, shots, holds, burnedText: record?.burnedText?.read ? record.burnedText : null };
+        // A quick check judges a file whose burned-in text is being read again without the old read.
+        const rereading = !waitText && asked.get(layer.src)?.stale && !asked.get(layer.src).done;
+        entry = { size, name: typeof record?.name === "string" ? record.name : null, found: Boolean(record?.footage), marks, shots, holds, burnedText: record?.burnedText?.read && !rereading ? record.burnedText : null };
         // Unmeasured (failed or still running): not kept, so the next check reads the saved facts.
         // A video whose held frames are not measured yet (a look finds them) is read again next check.
         if (!measured || Object.hasOwn(measured, "busy")) { if (layer.type !== "video" || holds) sizes.set(layer.src, entry); }
@@ -966,7 +973,7 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
     // what a render makes; component and variant scenes are left out).
     const lengthScene = length ? videoScene(document) : null;
     const videoLength = lengthScene ? { ...length, video: lengthScene.duration } : null;
-    const media = await mediaSizes(document);
+    const media = await mediaSizes(document, { waitText: pixels });
     // Stale waivers are judged only when every rule had what it measures (media sizes, transcripts, people, drift).
     let measuredAll = !media.pending;
     // The video scene's narrow crops, counted as narrow_window judges them (a stop's ask shows the line).

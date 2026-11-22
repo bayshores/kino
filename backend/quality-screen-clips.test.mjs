@@ -73,14 +73,22 @@ test("a failed or slow frame measure is asked again next check, and check waits 
   assert.ok(unreadable(await slow.check(clip(1920), { fonts: defaultFonts, pixels: false })));
 });
 
-test("a burned-in text read by an older reader is read again and waited on, not judged on its old subtitle ranges", async (t) => {
+test("a burned-in text read by an older reader is read again and waited on by a full check, not judged on its old subtitle ranges; a quick check does not wait", async (t) => {
   const mediaRoot = await mkdtemp(path.join(tmpdir(), "kino-screen-clips-"));
   t.after(() => rm(mediaRoot, { recursive: true, force: true }));
   const text = (version, subtitles) => ({ version, step: 0.25, read: 16, marks: [], subtitles, overlays: [] });
   const record = { id: ID, src: `/api/media/${ID}`, name: "ep.mp4", mime: "video/mp4", width: 1920, height: 1080, duration: 10, hasVideo: true, busy: [0, 1, 1, 1], edges: 0, flat: 0 };
+  const subtitle = { from: 0, to: 4, box: [0.3, 0.85, 0.4, 0.08], words: "hello there" };
+  const subtitles = /shows subtitles burned into the footage/;
+  // A quick check (status, an edit's receipt) does not wait for the re-read, nor judge the old read's subtitle.
+  await writeFile(path.join(mediaRoot, `${ID}.json`), JSON.stringify({ ...record, burnedText: text(2, [subtitle]) }));
+  const never = createQualityChecker({ mediaRoot, factsWaitMs: 5000, videoFacts: () => new Promise(() => {}) });
+  const started = Date.now();
+  assert.doesNotMatch(JSON.stringify(await never.check(clip(1920), { fonts: defaultFonts, codes: ["burned_subtitles"], pixels: false })), subtitles);
+  assert.ok(Date.now() - started < 2000, "the quick check went on without the read");
+  // The re-read takes longer than the frame-facts wait; a full check still waits for it and sees the subtitle the old read missed.
   await writeFile(path.join(mediaRoot, `${ID}.json`), JSON.stringify({ ...record, burnedText: text(2, []) }));
-  // The re-read takes longer than the frame-facts wait; the check still waits for it and sees the subtitle the old read missed.
-  const videoFacts = () => new Promise((done) => setTimeout(() => done({ burnedText: text(3, [{ from: 0, to: 4, box: [0.3, 0.85, 0.4, 0.08], words: "hello there" }]) }), 150));
+  const videoFacts = () => new Promise((done) => setTimeout(() => done({ burnedText: text(3, [subtitle]) }), 150));
   const checker = createQualityChecker({ mediaRoot, factsWaitMs: 20, videoFacts });
-  assert.match(JSON.stringify(await checker.check(clip(1920), { fonts: defaultFonts, codes: ["burned_subtitles"], pixels: false })), /shows subtitles burned into the footage/);
+  assert.match(JSON.stringify(await checker.check(clip(1920), { fonts: defaultFonts, codes: ["burned_subtitles"], pixels: true })), subtitles);
 });
