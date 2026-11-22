@@ -1833,7 +1833,7 @@ test("speed-ramp slows the clip into the cue, lands the new speed on it and come
 
 test("velocity eases the clip's speed between keys on beats, reads the area under that curve, and sets in-betweens, blur and sound", () => {
   const scene = sceneFor(1920, 1080);
-  const run = (fields, { bpm = null, reduced = false, holds = () => null } = {}) => runMove(MOVES.velocity, { id: "vel", input: readMoveInput(MOVES.velocity, { layer: "clip", ...fields }), scene, reduced, bpm, holds, style: styleFor({ look: "crisp", frame: { width: 1920, height: 1080 } }), fonts: defaultFonts, start: 1, media });
+  const run = (fields, { bpm = null, reduced = false, holds = () => null, on = scene } = {}) => runMove(MOVES.velocity, { id: "vel", input: readMoveInput(MOVES.velocity, { layer: "clip", ...fields }), scene: on, reduced, bpm, holds, style: styleFor({ look: "crisp", frame: { width: 1920, height: 1080 } }), fonts: defaultFonts, start: 1, media });
   // Drawn footage (its file holds each drawing 2 frames) holds its drawings unless inbetween says otherwise.
   const drawn = run({ speeds: [2, 0.3], times: [0, 0.5] }, { holds: () => ({ frames: 2, fps: 23.976, repeated: 0.48 }) });
   assert.deepEqual(drawn.sets, [], "the clip already shows each frame whole (nearest)");
@@ -1861,6 +1861,9 @@ test("velocity eases the clip's speed between keys on beats, reads the area unde
   assert.throws(() => run({ speeds: [2, 0.5], beats: [0, 1] }), /no tempo/);
   assert.throws(() => run({ speeds: [2, 0.5, 2], times: [0, 1] }), /3 speeds need 3 times/);
   assert.throws(() => run({ speeds: [16, 16], times: [0, 1.5] }), /must play from .* to the last key/);
+  // A clip that starts exactly at `at` plays from the first key: it is not read 2 frames earlier.
+  const flush = { ...scene, layers: scene.layers.map((layer) => (layer.id === "clip" ? { ...layer, mediaStart: 1, mediaOffset: 0 } : layer)) };
+  assert.ok(run({ speeds: [2, 0.5], times: [0, 1] }, { on: flush }).animations.length, "a clip that starts exactly at at plays from the first key");
   // Reduced motion never runs the clip faster than its own speed; sound follows by default.
   const calm = run({ speeds: [3, 0.5], times: [0, 0.5] }, { reduced: true });
   assert.deepEqual(calm.animations.map(({ animation }) => animation.to.speed), [0.5]);

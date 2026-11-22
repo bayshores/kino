@@ -13,6 +13,7 @@ import { FOOTAGE_VERSION } from "./footage/analyze.mjs";
 import { MOVES, MOVE_NAMES } from "../engine/blocks/moves/index.js";
 import { startTestServer } from "./media.test.support.mjs";
 import { decodePng } from "../tests/golden/compare.mjs";
+import { moveRetry } from "./agent/move-retry.mjs";
 import { jsonBlocks, skillSection } from "./skill.test.support.mjs";
 import { libraryExample, movesApi, movesGate, sampleMoveCases, setUpProject, uploadClip, uploadSong } from "../tests/moves-gate.mjs";
 
@@ -281,6 +282,10 @@ test("a bad move op saves nothing and says what to change", async () => {
   assert.deepEqual(await retryOf({ ...through, reduced: "yes" }), { ...through, reduced: true });
   const words = { op: "move", name: "caption-words", words: [{ text: "hi", at: 0.5 }] };
   assert.deepEqual(await retryOf({ ...words, text: "hi there" }), words);
+  // Beats on a project with no tempo: the retry asks for times in seconds, never beats again.
+  const keyed = { op: "move", name: "velocity", layer: "clip", at: 1, speeds: [3, 0.3], beats: [0, 1] };
+  const timed = moveRetry(keyed, "velocity beats: this project has no tempo (detect_beats or fit_music sets one); give times in seconds instead.");
+  assert.deepEqual(timed, { op: "move", name: "velocity", layer: "clip", at: 1, speeds: [3, 0.3], times: "<your times in seconds>" });
   assert.equal(JSON.stringify((await saved("bad")).document), before, "nothing was saved");
 });
 
