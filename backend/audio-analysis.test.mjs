@@ -149,6 +149,16 @@ test("music is never sent to whisper: a layer named music, or one with a steady 
     assert.equal(await isSoundEffect(typing), true);
     assert.equal(await isSoundEffect(voice), false);
     assert.equal(await soundIsMusic({ type: "audio", name: "typing" }, typing, { listen: true, beats: beats({ bpm: 140, confidence: 0.9 }) }), false);
+    // A found song (credit yt: or music:, a .song sidecar, a beat grid) is music whatever its vocals,
+    // also at a low beat confidence (Espresso 0.4); a voice from a yt: video with no .song is not.
+    const sung = path.join(folder, "espresso.wav");
+    await writeFile(`${sung}.json`, JSON.stringify({ name: "Espresso.wav", credit: { source: "youtube", id: "yt:51zjlMhdSTE" } }));
+    await writeFile(`${sung}.beats`, JSON.stringify({ bpm: 102, confidence: 0.4 }));
+    assert.equal(await soundIsMusic({ type: "audio", name: "Espresso.wav" }, sung, { beats: beats(null) }), false);
+    await writeFile(`${sung}.song`, JSON.stringify({ version: 7, sections: [] }));
+    assert.equal(await soundIsMusic({ type: "audio", name: "Espresso.wav" }, sung, { beats: beats(null) }), true);
+    await writeFile(`${sung}.json`, JSON.stringify({ name: "talk.wav", credit: { source: "upload" } }));
+    assert.equal(await soundIsMusic({ type: "audio", name: "Espresso.wav" }, sung, { beats: beats(null) }), false);
   } finally {
     await rm(folder, { recursive: true, force: true });
   }

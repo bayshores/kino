@@ -134,6 +134,11 @@ function applyAliases(operation, fixes) {
     operation.speechId = operation.speech;
     delete operation.speech;
   }
+  // add_captions {song}: the song layer whose sung words are the text (the same field as speech: a sound layer).
+  if (operation.type === "add_captions" && operation.song !== undefined && operation.speechId === undefined) {
+    operation.speechId = operation.song;
+    delete operation.song;
+  }
   // keep_line {duck}: the music layer to dip ("none" or false: no dip); {subtitle:false} stays as it is.
   if (operation.type === "keep_line" && operation.duck !== undefined && operation.duckId === undefined) {
     if (operation.duck === "none" || operation.duck === false) operation.duckNone = true;

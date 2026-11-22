@@ -202,7 +202,7 @@ import { applyLinePeak, capLinePeak } from "../line-peak.mjs";
 import { hearKeptLines, keptLines, languageGuessOf, linesHeardText, sceneMixSamples } from "../lines-heard.mjs";
 import { peakTrims } from "../../engine/peakTrim.js";
 import { mediaIdFromSource } from "../../engine/replaceMedia.js";
-import { createBeatAnalysisCache, isSoundEffect, soundIsMusic, steadyBeat } from "../audio-analysis.mjs";
+import { createBeatAnalysisCache, foundSong, isSoundEffect, soundIsMusic, steadyBeat } from "../audio-analysis.mjs";
 import { createSongShapeCache } from "../song-shape.mjs";
 import { createAudioPeaksCache } from "../audio-peaks.mjs";
 import { createLoudnessCurves, measureLoudnessCurve } from "../loudness-curve.mjs";
@@ -2511,7 +2511,10 @@ export function createAgentService(deps) {
   // A song (a file kino found a steady beat in: a tempo it is sure of) is music, not speech.
   async function isMusicFile(file) {
     if (await isSoundEffect(file)) return false;
-    try { return steadyBeat(JSON.parse(await readFile(`${file}.beats`, "utf8"))); } catch { return false; }
+    try {
+      const beats = JSON.parse(await readFile(`${file}.beats`, "utf8"));
+      return steadyBeat(beats) || await foundSong(file, beats);
+    } catch { return false; }
   }
 
   async function runWithTranscript(document, operation, work) {
@@ -2564,7 +2567,9 @@ export function createAgentService(deps) {
       const file = mediaFileOf(layer);
       // keep_line finds the line in the transcript the agent was shown (linesToName, look source),
       // also one heard before the brief's names changed, instead of hearing the clip again.
-      const shown = operation.type === "keep_line" && transcripts.saved ? await transcripts.saved(file, document, layer, { any: true }).catch(() => null) : null;
+      // add_captions {replace}: the words of a song are the ones kino already kept beside the file (the first
+      // pass heard them): any saved transcript counts, and only a file with none is heard, once.
+      const shown = (operation.type === "keep_line" || (operation.type === "add_captions" && operation.replace !== undefined)) && transcripts.saved ? await transcripts.saved(file, document, layer, { any: true }).catch(() => null) : null;
       try { operation.transcript = shown ?? await transcripts.get(file, document, layer); } catch (error) { if (!wordsOptional) throw error; }
     }
     const context = await operationContext(document, [operation]);

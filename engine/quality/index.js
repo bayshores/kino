@@ -32,6 +32,7 @@ import { outOfSync } from "./rules/sync.js";
 import { beatKick, cutMotivation, deckUnused, fewTechniques, flatSections, metronome, plainBeats, styleAvoided, styleWanted, techniqueRepeat, textSlides } from "./rules/style.js";
 import { TASTE_WARNINGS, accentBudget, brandConsistency, endingCount, hookReadable, templateEnd, textOnlyOpen, overlayCoversSubject, pacingJump, roleFontDrift, storyStall, vocabularyBudget } from "./rules/consistency.js";
 import { rejectedText, spineDrift } from "./rules/spine.js";
+import { placeholderText } from "./rules/placeholder.js";
 import { signatureMissing } from "./rules/signature.js";
 import { scriptLayerEmpty, scriptLayerError } from "./rules/script.js";
 import { busyEdit, restraint } from "./rules/restraint.js";
@@ -73,6 +74,7 @@ export const RULES = [
   rule("style_avoided", "error", styleAvoided, "no technique the style spec avoids (an error only when the avoids are the person's words, by:\"you\" with a quote; a guessed avoid warns); waive_check a deliberate use"),
   rule("spine_drift", "error", spineDrift, "with a story spine (style.spine): no stretch over 2 s in no beat, the problem beat by 15% of the runtime (3 s at least), one payoff with only the end after it (a second payoff warns), beats (none past the end) and their used layers in the spine's order"),
   rule("rejected_text", "error", rejectedText, "no on-screen text (one layer, or two shown together) nearly saying what the person turned down (style.rejected; case, punctuation and spelled numbers ignored)"),
+  rule("placeholder_text", "error", placeholderText, "no visible text is a stand-in (\"lyric line 1\", \"caption 2\", \"headline\", \"lorem ipsum\", \"your title\", \"TBD\", \"[lyrics]\", \"<...>\", or one stand-in repeated with the number changing); the fix over a song or speech is add_captions {song, replace:\"placeholders\"}"),
   rule("overlay_covers_subject", "error", overlayCoversSubject, "a layer over footage covers at most 30% of the marked subject for 0.5 s (full-clip frames and scrims aside); a gate for an opaque layer or caption over its middle (auto: moved aside), a warning for light tints and big type; unmarked, a warning over a found face or raised hands"),
   rule("out_of_sync", "error", outOfSync, "a line heard from one file over the picture (25% of the frame) of a file filmed with it (sync_clips) is from the same moment, within 0.25 s; J or L cuts under 1 s and slowed or reversed clips pass; the fix retimes the picture's mediaOffset (auto when nothing else depends on it)"),
   rule("covered_layer", "warn", coveredLayer, "a layer that its own timing and opacity put on screen is not hidden all that time by an opaque layer above it (a flash or fade added before the footage sits under it and never shows; the source of a cut_out and a mask helper are left alone); the fix moves it above the layer that covers it (auto for a full-frame overlay: a flash, a fade to black, a tint or vignette)"),

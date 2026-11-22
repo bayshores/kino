@@ -77,6 +77,16 @@ const SONG_CONFIDENCE = 0.65;
 /** A song: a tempo the beat analysis is sure of, beyond what a speaking voice reaches. */
 export const steadyBeat = (beats) => Number(beats?.bpm) > 0 && Number(beats?.confidence ?? 1) >= SONG_CONFIDENCE;
 
+// A file kino took from a song search (music:<id> library track, yt:<id> YouTube song) and then
+// measured as a song (.song sidecar) with a beat grid is music whatever its vocals: a sung chorus
+// can score a low beat confidence (Espresso: 0.4) and its transcript is the lyrics, not a voice.
+const SONG_CREDIT = /^(music|yt):/;
+/** Whether `beats` (the parsed .beats of `file`) plus the file's .song sidecar and credit say it is a found song. */
+export async function foundSong(file, beats) {
+  if (!(Number(beats?.bpm) > 0) || !existsSync(`${file}.song`)) return false;
+  try { return SONG_CREDIT.test(JSON.parse(await readFile(`${file}.json`, "utf8"))?.credit?.id ?? ""); } catch { return false; }
+}
+
 /**
  * Whether `file` is a sound effect from kino's sound library (its media record's credit is
  * sfx:<id>): no words to transcribe and not a song, even when it repeats steadily (typing).
@@ -94,7 +104,9 @@ export async function isSoundEffect(file) {
 export async function soundIsMusic(layer, file, { listen = false, beats = null } = {}) {
   if (MUSIC_NAME.test(String(layer?.name ?? ""))) return true;
   if (await isSoundEffect(file)) return false;
-  try { return steadyBeat(JSON.parse(await readFile(`${file}.beats`, "utf8"))); } catch { /* not analyzed yet */ }
+  let saved = null;
+  try { saved = JSON.parse(await readFile(`${file}.beats`, "utf8")); } catch { /* not analyzed yet */ }
+  if (saved) return steadyBeat(saved) || await foundSong(file, saved);
   if (!listen || !beats || layer?.type !== "audio" || existsSync(`${file}.beats`)) return false;
   try { return steadyBeat(await beats.get(file)); } catch { return false; }
 }

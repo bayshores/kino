@@ -16,6 +16,7 @@
 import { randomUUID } from "node:crypto";
 import { applyOperations } from "../../engine/operations.js";
 import { createLayer, createScene, parseDocument } from "../../engine/model.js";
+import { placeholderText } from "../../engine/placeholderText.js";
 import { hasMediaPlay, mediaFrameState, mediaPlaybackRange } from "../../engine/playback.js";
 import { MAX_ASK_SHOWS, MAX_SUBJECT_BOXES, SAME_MOMENT, subjectBox, subjectOnScene } from "../../engine/sourceView.js";
 import { FACE_PARTS, facePartPoint, pickFace } from "../../engine/footage/faceParts.js";
@@ -2707,6 +2708,9 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
     const last = board.shots.at(-1);
     work.notes.push(`board r${document.board.rev}: ${board.shots.length} shot${board.shots.length === 1 ? "" : "s"}, ${sec(board.shots[0].cue)}–${sec(last.cue + last.dur)} s, ${span.music ? `music ${span.music}` : "no music"} · look {mode:"board"} shows it`);
     work.notes.push(...cutNotes, ...typeNotes);
+    // A shot's words that are a stand-in ("lyric line 1"): check blocks the final render (placeholder_text); the song's own words fill them.
+    const standIns = board.shots.map((shot, index) => ({ n: index + 1, text: shot.text?.text })).filter((shot) => typeof shot.text === "string" && placeholderText(shot.text));
+    if (standIns.length) work.notes.push(`board shot${standIns.length === 1 ? "" : "s"} ${standIns.map((shot) => shot.n).join(", ")} say${standIns.length === 1 ? "s" : ""} a stand-in (${standIns.slice(0, 3).map((shot) => `"${shot.text}"`).join(", ")}): for a lyric video the words are the song's own: once the board is built, edit {ops:[{op:"add_captions", scene:"<scene>", song:"<song layer>", replace:"placeholders"}]} puts them on those text layers, in their style and time (no typing by hand)`);
     // What plays on the song's drop and section starts, and whether it was shown before (facts only).
     work.notes.push(...boardCueLines(await Promise.resolve(boardPace?.(document, { cuesOnly: true })).catch(() => null)));
   }

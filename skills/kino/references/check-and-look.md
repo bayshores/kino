@@ -36,6 +36,8 @@ Contents: Check · Looking · Review before final · Building in order
   Reason names: `ask_unmet` the origin word; `default_font`, `type_seen` a moment you
   labeled type (`yt:<id> @4.4`); `reference_range` its rows (dark footage: its fix is `lift_dark
   {layer}`). `shape_guess`: never. A second `reference_range` waiver for other rows keeps the first; any other code keeps two on one target when each passes `detail:"<word>"`.
+- `placeholder_text` is an error ("lyric line 1", lorem ipsum, "your title"): its fix is
+  `add_captions {song, replace:"placeholders"}` or real words.
 - AI tells warn: `own_words` (no `source`), `stock_copy`,
   `same_entrance`, `word_by_word`, `soft_cuts`, `blurred_backdrop`, `text_glow`, `page_chrome`,
   `split_card_layout`, `seen_before`, `type_seen` (like a recent project's: set from references).

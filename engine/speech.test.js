@@ -277,6 +277,29 @@ test("captions from speech follow the cut, leave out fillers and apply fixes", (
   assert.equal(we.time, 1.3);
 });
 
+test("add_captions {replace:'placeholders'} puts the sung lines on the stand-in text layers, keeping their style and time", () => {
+  const sung = (text, start) => word(text, start, start + 0.4);
+  const song = { version: 1, model: "test", duration: 12, words: [
+    sung("Espresso,", 1), sung("move", 1.5), sung("it", 1.9), sung("up,", 2.2), sung("down,", 2.6),
+    sung("Switch", 4), sung("it", 4.4), sung("up", 4.8), sung("like", 5.2), sung("Nintendo.", 5.6),
+    sung("I'm", 8), sung("working", 8.4), sung("late.", 8.8),
+  ], tail: 9.2 };
+  const line = (id, text, from, to) => createLayer("text", { id, name: id, text, x: 100, y: 800, width: 1200, height: 160, fontSize: 64, fill: "#ff3366", fontFamily: "Inter", animations: [{ id: `${id}.a`, name: "Show", kind: "show", start: from }, { id: `${id}.b`, name: "Hide", kind: "hide", start: to }] });
+  const document = documentWith([voice(), line("l1", "lyric line 1", 0.8, 3.5), line("l2", "lyric line 2", 3.8, 6.5), line("l3", "lyric line 3", 7.8, 9.8)]);
+  const operation = { type: "add_captions", sceneId: "s", speechId: "vo", replace: "placeholders", transcript: song };
+  const reports = new Map();
+  const next = applyOperations(document, [operation], { reports, fonts: defaultFonts });
+  const layers = next.scenes[0].layers.filter((layer) => layer.type === "text");
+  assert.deepEqual(layers.map((layer) => layer.text), ["Espresso, move it up, down", "Switch it up like Nintendo", "I'm working late"]);
+  assert.deepEqual(layers.map((layer) => layer.fill), ["#ff3366", "#ff3366", "#ff3366"], "the layer's own style stays");
+  assert.deepEqual(layers.map((layer) => layer.animations.map((item) => item.start)), [[0.8, 3.5], [3.8, 6.5], [7.8, 9.8]], "its own times stay");
+  assert.equal(reports.get(operation).replaced, 3);
+  assert.equal(reports.get(operation).layers[0].was, "lyric line 1");
+  // Nothing to replace, or a word range with no words, is refused with the way out.
+  assert.throws(() => applyOperations(next, [{ ...operation, transcript: song }], { fonts: defaultFonts }), /no text layer .* holds a stand-in/);
+  assert.throws(() => applyOperations(document, [{ ...operation, from: 10.5, to: 11.5 }], { fonts: defaultFonts }), /no sung or spoken words between 10.5 s and 11.5 s/);
+});
+
 test("place_broll puts each clip on the word that says its concept, from a shot of its own, and reports misses", () => {
   const clip = (id) => createLayer("video", { id, name: id, src: `/api/media/${id}.mp4`, mediaSourceDuration: 9 });
   const document = documentWith([voice(), clip("phone"), clip("effort"), clip("rocket")]);
