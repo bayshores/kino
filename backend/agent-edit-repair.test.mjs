@@ -13,6 +13,7 @@ import path from "node:path";
 import { createCanvas } from "@napi-rs/canvas";
 import { coverNotes, liftFootage, liftNotes, raiseHiddenCopies, textUnderNotes } from "./agent/silent-receipts.mjs";
 import { seeThrough } from "./agent/picture-alpha.mjs";
+import { estimateTextTokens } from "./meter.mjs";
 
 let server;
 before(async () => {
@@ -195,6 +196,13 @@ test("a rebuild in place that deletes every listed name works with groups: a gro
   // A layer that never was there is still refused.
   const ghost = await agent("edit", { project: "nest", ops: [{ op: "delete_layer", layer: "ghost" }] });
   assert.equal(ghost.isError, true);
+  // A mask group goes with its layers the same way.
+  const rect = (name) => ({ op: "add_layer", layerType: "rectangle", name, properties: { width: 40, height: 20 } });
+  const masked = await agent("edit", { project: "nest", ops: [rect("pic"), rect("hole"), { op: "create_mask", layers: ["pic", "hole"], maskLayerId: "hole", name: "cutout" }] });
+  assert.equal(masked.isError, undefined, masked.text);
+  const wiped = await agent("edit", { project: "nest", ops: [{ op: "delete_layer", layer: "cutout" }, { op: "delete_layer", layer: "pic" }, { op: "delete_layer", layer: "hole" }] });
+  assert.equal(wiped.isError, undefined, wiped.text);
+  assert.match(wiped.data.notes.join(" "), /pic and hole went with cutout/);
 });
 
 test("the receipt lists every taken name in renamed and counts the changed and removed it leaves out", async () => {
@@ -710,4 +718,81 @@ test("after a check fix:auto that applied nothing, next: names a plain check, no
   assert.equal(second.data.applied?.ops, 0, second.text);
   const edited = await agent("edit", { ops: [{ op: "add_layer", scene: "quiet", layerType: "rectangle", name: "calm", properties: { x: 20, y: 20, width: 40, height: 40 } }] });
   assert.deepEqual(nextCallOf(edited), { tool: "check", input: {} }, edited.text);
+});
+
+// A short mono WAV (a tone) for a song: song_move needs a real audio layer.
+function toneWav(seconds) {
+  const rate = 8000, count = rate * seconds, bytes = Buffer.alloc(44 + count * 2);
+  bytes.write("RIFF", 0); bytes.writeUInt32LE(36 + count * 2, 4); bytes.write("WAVEfmt ", 8); bytes.writeUInt32LE(16, 16);
+  bytes.writeUInt16LE(1, 20); bytes.writeUInt16LE(1, 22); bytes.writeUInt32LE(rate, 24); bytes.writeUInt32LE(rate * 2, 28);
+  bytes.writeUInt16LE(2, 32); bytes.writeUInt16LE(16, 34); bytes.write("data", 36); bytes.writeUInt32LE(count * 2, 40);
+  for (let index = 0; index < count; index += 1) bytes.writeInt16LE(Math.round(Math.sin(index / 9) * 8000), 44 + index * 2);
+  return bytes;
+}
+async function songProject(id) {
+  await agent("project", { action: "create", id, name: id, width: 640, height: 360, duration: 8 });
+  const upload = async (seconds) => (await (await server.api("/api/media", { method: "POST", headers: { "content-type": "audio/wav", "x-file-name": `tone-${seconds}.wav` }, body: toneWav(seconds) })).json());
+  const [song, voice] = [await upload(6), await upload(3)];
+  const made = await agent("edit", { project: id, ops: [
+    { op: "add_layer", layerType: "audio", name: "song", properties: { src: song.src ?? song.media?.src, mediaDuration: 6 } },
+    { op: "add_layer", layerType: "audio", name: "voice", properties: { src: voice.src ?? voice.media?.src, mediaStart: 2, mediaDuration: 3 } }] });
+  assert.equal(made.isError, undefined, made.text);
+}
+
+test("ops later in the same edit use the pieces a song_move makes, and deleting the song then its pieces is no refusal", { skip: skipWithoutMediaTools }, async () => {
+  await songProject("pieces");
+  const ducked = await agent("edit", { project: "pieces", ops: [
+    { op: "song_move", layer: "song", move: "stutter", at: 4 },
+    { op: "duck_audio", layer: "song-part-2", under: ["voice"], to: 0.2 },
+    { op: "update_layer", layer: "song-stutter-1", properties: { volume: 0.5 } }] });
+  assert.equal(ducked.isError, undefined, ducked.text);
+  const piece = (await (await server.api("/api/projects/pieces")).json()).document.scenes[0].layers.find((layer) => layer.id === "song-part-2");
+  assert.ok(piece.animations.length > 0, "the duck reached the piece");
+  // A name that no move makes is still refused.
+  const ghost = await agent("edit", { project: "pieces", ops: [{ op: "delete_layer", layer: "ghost-part-9" }] });
+  assert.equal(ghost.isError, true);
+  // The song's delete takes its pieces and move layers: naming them too is a note, not a refusal.
+  const wiped = await agent("edit", { project: "pieces", ops: [{ op: "delete_layer", layer: "song" }, { op: "delete_layer", layer: "song-part-2" }, { op: "delete_layer", layer: "song-stutter-1" }] });
+  assert.equal(wiped.isError, undefined, wiped.text);
+  assert.match(wiped.data.notes.join(" "), /song-part-2 and song-stutter-1 went with song \(op 0\): deleting a song deletes its pieces and move layers/);
+  const left = (await (await server.api("/api/projects/pieces")).json()).document.scenes[0].layers.map((layer) => layer.name);
+  assert.deepEqual(left, ["voice"]);
+});
+
+test("a receipt over the answer limit stays JSON: long lists are cut into their More counts", async () => {
+  await agent("project", { action: "create", id: "big", name: "Big", width: 640, height: 360, duration: 4 });
+  // 200 layers sent with CSS color text: each one is a line in fixed, and renamed lists the repeated names in full.
+  const name = `layer-${"x".repeat(150)}`;
+  const response = await server.api("/api/agent/edit", { method: "POST", body: { project: "big", ops: Array.from({ length: 200 }, (_, index) => ({ op: "add_layer", layerType: "rectangle", name, properties: { width: 20, height: 20, fill: `rgb(${index}, 10, 20)`, stroke: `rgb(10, ${index}, 20)`, strokeWidth: 2 } })) } });
+  const text = await response.text();
+  const receipt = JSON.parse(text);
+  assert.equal(typeof receipt.data, "object", "the receipt is JSON, not a cut string");
+  assert.ok(estimateTextTokens(receipt.text ?? text) <= 8000, "under the answer limit");
+  assert.ok(receipt.data.createdMore > 0 || receipt.data.renamedMore > 0, JSON.stringify(receipt.data).slice(0, 300));
+  assert.equal((await (await server.api("/api/projects/big")).json()).document.scenes[0].layers.length, 200, "the edit itself saved all 200");
+});
+
+test("an edit that changes nothing saves no revision, and says so", async () => {
+  await agent("project", { action: "create", id: "still", name: "Still", width: 640, height: 360, duration: 2 });
+  const revision = async () => (await (await server.api("/api/projects/still")).json()).revision;
+  const before = await revision();
+  const reply = await agent("edit", { project: "still", ops: [{ op: "unwaive_check", code: "reading_time", target: "*" }] });
+  assert.equal(reply.isError, undefined, reply.text);
+  assert.equal(reply.data.unchanged, true);
+  assert.equal(reply.data.rev, before);
+  assert.match(reply.data.notes[0], /nothing changed/);
+  assert.equal(await revision(), before, "no revision was written");
+});
+
+test("a negative width or height in an animation is set to 0 with a note; other bad values are still refused", async () => {
+  await agent("project", { action: "create", id: "mask", name: "Mask", width: 640, height: 360, duration: 2 });
+  const made = await agent("edit", { project: "mask", ops: [
+    { op: "add_layer", layerType: "rectangle", name: "box", properties: { x: 10, y: 10, width: 100, height: 50 } },
+    { op: "add_animation", layer: "box", kind: "custom", start: 0, duration: 1, from: { width: 100 }, to: { width: -40 } }] });
+  assert.equal(made.isError, undefined, made.text);
+  assert.ok(made.data.notes.some((note) => /negative width set to 0/.test(note)), made.text);
+  const layer = (await (await server.api("/api/projects/mask")).json()).document.scenes[0].layers.find((item) => item.id === "box");
+  assert.equal(layer.animations[0].to.width, 0);
+  const huge = await agent("edit", { project: "mask", ops: [{ op: "add_animation", layer: "box", kind: "custom", start: 1, duration: 0.5, to: { width: 70000 } }] });
+  assert.equal(huge.isError, true);
 });

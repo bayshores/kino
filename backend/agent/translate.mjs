@@ -604,6 +604,36 @@ function normalizeValues(value, fixes, depth = 0, parentKey = null) {
   return result;
 }
 
+// song_move splits a song into <song>-part-<n> pieces and adds song-<stutter|reverse|tapestop|echo>-<n>
+// layers (engine/songMoves.js); their numbers are known only when the move runs, so any number is
+// taken as an audio layer of the scene and checked then (the resolver's layer prefixes).
+function declareSongPieces(operation, resolver) {
+  const songs = typeof operation.layerId === "string" ? [operation.layerId]
+    : resolver.objects.layers.filter((entry) => entry.layer.type === "audio" && entry.scene.id === operation.sceneId).map((entry) => entry.id);
+  const extra = { sceneId: operation.sceneId ?? null, type: "audio" };
+  for (const song of songs) resolver.declarePrefix(`${String(song).replace(/-part-\d+$/, "")}-part-`, extra);
+  for (const kind of ["stutter", "reverse", "tapestop", "echo"]) resolver.declarePrefix(`song-${kind}-`, extra);
+}
+
+// A Resize that closes a box past nothing (a mask box sliding fully off-frame) asks for a negative
+// width or height: it is set to 0 and the receipt says so. Any other out-of-range value is still
+// refused by the engine. Works on the copy normalizeValues made, in from, to and each key's value.
+function clampNegativeBox(operation, notes) {
+  if (!["add_animation", "update_animation", "update_animations"].includes(operation.type)) return;
+  const clamped = new Set();
+  const clamp = (values) => {
+    if (!values || typeof values !== "object") return;
+    for (const key of ["width", "height"]) if (typeof values[key] === "number" && values[key] < 0) { values[key] = 0; clamped.add(key); }
+  };
+  for (const holder of [operation, operation.animation, operation.properties]) {
+    if (!holder || typeof holder !== "object") continue;
+    clamp(holder.from);
+    clamp(holder.to);
+    for (const entry of Array.isArray(holder.keys) ? holder.keys : []) clamp(entry?.value);
+  }
+  if (clamped.size) notes.push(`${operation.type}: negative ${[...clamped].join(" and ")} set to 0 (the box closes fully; a box cannot be smaller than nothing)`);
+}
+
 // ---- IDs ------------------------------------------------------------------------------------
 function idFromName(name, kind, resolver) {
   // Accents are dropped ("Ünïcode" → unicode) rather than turned into dashes.
@@ -752,6 +782,7 @@ function translateOne(raw, resolver, document) {
     checkLayerProperties(operation, resolver.fixes, resolver, document);
     checkMediaSource(operation, resolver, document);
     operation = normalizeValues(operation, resolver.fixes);
+    clampNegativeBox(operation, resolver.notes);
     resolveReferences(operation, type, resolver, document);
     if (type === "delete_animation") {
       paired = pairedNote(operation, resolver);
@@ -806,6 +837,8 @@ function translateOne(raw, resolver, document) {
       resolver.declare("scene", operation.componentSceneId);
       resolver.declare("layer", operation.instanceId, { sceneId, type: "component" });
     }
+    // The pieces and move layers a song_move makes (song-part-2, song-stutter-1): a later op of this edit may name them.
+    if (!failure && type === "song_move") declareSongPieces(operation, resolver);
     // What a delete removes is free again for the operations after it (same name, no "-2").
     if (!failure && type === "delete_layer") resolver.forget("layer", operation.layerId);
     if (!failure && type === "delete_animation") {

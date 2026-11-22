@@ -14,6 +14,7 @@ import { callStarted } from "../render-activity.mjs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { uptime } from "node:os";
+import { isDeepStrictEqual } from "node:util";
 import { EASINGS, lowpassSampler, PRESETS, speedAnimations } from "../../engine/animation.js";
 import { addNeeds, answerNeed, emptyNeeds, finishNeed, needsCall, needsLine, needState, NEEDS_WAIVER, openNeeds, parseNeedItems, splitImported } from "./needs.mjs";
 import { LIBRARY_TOPICS, NOTES_ACTIONS } from "./actions.mjs";
@@ -121,7 +122,7 @@ import { bareGaps, bareStrips, closeGap } from "../../engine/quality/bareGaps.js
 import { madeLine } from "../../engine/quality/madeShare.js";
 import { catalogLevel, KIND_WORDS as SOUND_KIND_WORDS, planSoundPass, transientOf, visibleActions } from "../../engine/soundActions.js";
 import { centroidAt, centroidTrack, EDIT_KINDS, MATCH_BRIGHTNESS, pickForHit, themesCalledFor, THEMED_FAMILIES } from "../../engine/sfxFeatures.js";
-import { planSongMoves } from "../../engine/songMoves.js";
+import { planSongMoves, songPieceOperations } from "../../engine/songMoves.js";
 import { movesChanged, noEffectsAsked, SILENT_MIN, silentHitCount, silentLine, songHits, soundsCall } from "./silent-hits.mjs";
 import { footageCueTime } from "../../engine/footageCues.js";
 import { FOOTAGE_VERSION } from "../footage/analyze.mjs";
@@ -422,6 +423,34 @@ const checkCall = (state) => (state?.autoApplied === false ? nextOf("check", {})
 // A refusal names every name it did not find (`missing`), up to this many.
 const MISSING_LIST = 100;
 const ANSWER_TOKEN_LIMIT = 8000;
+
+// A receipt over the answer limit stays JSON: each long list or map (also one inside a map, such
+// as renamed) keeps its first entries, and the number left out goes in the top-level `<key>More`
+// count (createdMore, timesMore), the way the receipt already counts what it leaves out. The lists
+// are cut to 30, 15, 7, 3, 1 entries until the receipt fits with room for its next call; long note
+// lines are cut once the lists are short.
+export function fitReceipt(data, limit = ANSWER_TOKEN_LIMIT - 1000) {
+  if (!data || typeof data !== "object" || estimateTextTokens(compact(data)) <= limit) return data;
+  let trimmed = data;
+  for (let keep = 30; keep >= 1; keep = Math.floor(keep / 2)) {
+    trimmed = {};
+    const left = {};
+    const cut = (value, key, depth) => {
+      if (typeof value === "string") return keep <= 7 && value.length > 400 ? `${value.slice(0, 399)}…` : value;
+      if (!value || typeof value !== "object" || depth > 2) return value;
+      const list = Array.isArray(value);
+      const entries = list ? value : Object.entries(value);
+      if (entries.length > keep) left[key] = (left[key] ?? 0) + entries.length - keep;
+      const kept = entries.slice(0, keep);
+      return list ? kept.map((entry) => cut(entry, key, depth + 1)) : Object.fromEntries(kept.map(([name, entry]) => [name, cut(entry, key, depth + 1)]));
+    };
+    for (const [key, value] of Object.entries(data)) if (!key.endsWith("More")) trimmed[key] = cut(value, key, 0);
+    for (const [key, value] of Object.entries(data)) if (key.endsWith("More")) trimmed[key] = value;
+    for (const [key, count] of Object.entries(left)) trimmed[`${key}More`] = (Number.isInteger(data[`${key}More`]) ? data[`${key}More`] : 0) + count;
+    if (estimateTextTokens(compact(trimmed)) <= limit) break;
+  }
+  return trimmed;
+}
 // The narrower form of each verb's call, named when its answer is too long to send.
 const NARROWER_CALL = {
   status: "status {scene} (one scene), page:2 for the next layers",
@@ -2117,9 +2146,10 @@ export function createAgentService(deps) {
       const by = deleted.get(operation.layerId);
       if (by) {
         const key = `${by.layerId}\u0000${by.index}`;
-        if (!wentWith.has(key)) wentWith.set(key, { ...by, names: [] });
-        const { names } = wentWith.get(key);
-        if (!names.includes(operation.layerId)) names.push(operation.layerId);
+        if (!wentWith.has(key)) wentWith.set(key, { ...by, names: [], song: false });
+        const entry = wentWith.get(key);
+        if (by.song && operation.layerId !== by.layerId) entry.song = true;
+        if (!entry.names.includes(operation.layerId)) entry.names.push(operation.layerId);
         return true;
       }
       const layers = next.scenes.flatMap((scene) => scene.layers);
@@ -2128,7 +2158,10 @@ export function createAgentService(deps) {
         grew = false;
         for (const layer of layers) if (ids.has(layer.parentId) && !ids.has(layer.id)) { ids.add(layer.id); grew = true; }
       }
-      for (const id of ids) if (!deleted.has(id)) deleted.set(id, { layerId: operation.layerId, index });
+      // Deleting a song also deletes its pieces and the layers its moves made (songPieceOperations).
+      const parts = songPieceOperations(next, operation).slice(1).map((copy) => copy.layerId);
+      for (const id of parts) ids.add(id);
+      for (const id of ids) if (!deleted.has(id)) deleted.set(id, { layerId: operation.layerId, index, song: parts.includes(id) });
       return false;
     };
     let position = 0;
@@ -2316,12 +2349,12 @@ export function createAgentService(deps) {
         next = probe;
       }
     }
-    for (const { layerId, index, names } of wentWith.values()) {
+    for (const { layerId, index, names, song } of wentWith.values()) {
       const others = names.filter((name) => name !== layerId);
       const list = (items) => (items.length < 2 ? items.join("")
         : items.length > 8 ? `${items.slice(0, 6).join(", ")} and ${items.length - 6} more`
         : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`);
-      if (others.length) (fontsCache.notes ??= []).push(`${list(others)} went with ${layerId} (op ${index}): deleting a group deletes its layers, so ${others.length === 1 ? "that delete was" : "those deletes were"} skipped.`);
+      if (others.length) (fontsCache.notes ??= []).push(`${list(others)} went with ${layerId} (op ${index}): deleting ${song ? "a song deletes its pieces and move layers" : "a group deletes its layers"}, so ${others.length === 1 ? "that delete was" : "those deletes were"} skipped.`);
       if (others.length < names.length) (fontsCache.notes ??= []).push(`${layerId} was already deleted by op ${index}; the second delete was skipped.`);
     }
     if (waiting.length) {
@@ -4428,6 +4461,11 @@ export function createAgentService(deps) {
       if (input.dry_run) {
         const finish = await finishCall(projectId);
         return { receipt: true, project: projectId, data: { ...receipt, rev: record.revision, turn: finish.turn, inbox: finish.inbox } };
+      }
+      // An edit that changes nothing saves no revision (a read-only call never writes the project).
+      if (isDeepStrictEqual(before, after)) {
+        const finish = await finishCall(projectId);
+        return { receipt: true, project: projectId, data: { rev: record.revision, ...receipt, unchanged: true, notes: ["nothing changed, so no revision was saved", ...(receipt.notes ?? [])], turn: finish.turn, inbox: finish.inbox } };
       }
       const actor = byYou() ? "you" : "agent";
       let updated;
@@ -11630,6 +11668,7 @@ export function createAgentService(deps) {
     const inbox = !reply.receipt && finish?.inbox?.length ? finish.inbox : [];
     // early: where the inbox (and a short next) go in a text answer, so the first 8 lines hold them.
     const early = reply.early;
+    if (reply.receipt && reply.data) reply = { ...reply, data: fitReceipt(reply.data) };
     reply = { text: reply.receipt ? compact(reply.data) : reply.text, ...(reply.data ? { data: reply.data } : {}), ...(reply.images?.length ? { images: reply.images } : {}), ...(reply.isError ? { isError: true } : {}) };
     // A material step (material-steps.mjs) is the step: line's words too, so the answer names one call.
     if (next.why && next.step && !json && typeof reply.text === "string") reply.text = reply.text.replace(/^step: .*$/m, `step: ${next.step} (${next.why})`);
