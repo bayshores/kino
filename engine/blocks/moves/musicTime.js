@@ -176,7 +176,7 @@ export const velocity = {
     if (clash) throw new Error(`velocity: ${layer.id} already changes speed from ${round(clash.start ?? 0)} s to ${round((clash.start ?? 0) + (clash.duration ?? 0))} s (${clash.name ?? clash.id}); give an at outside it, or remove that ramp first.`);
     const made = velocityAnimations(keys, own, ctx.ease(VELOCITY_CURVE));
     const ramped = { ...layer, animations: [...(layer.animations ?? []), ...made] };
-    if (!plays(layer, Math.max(0, from)) || !plays(ramped, end)) throw new Error(`velocity: ${layer.id} must play from ${Math.max(0, from)} s to the last key at ${end} s at these speeds (its file or Play range ends first); give lower speeds, fewer keys or an earlier mediaOffset.`);
+    if (!plays(layer, keys[0].time) || !plays(ramped, end)) throw new Error(`velocity: ${layer.id} must play from ${keys[0].time} s (the first key) to the last key at ${end} s at these speeds (its file or Play range ends first); give lower speeds, fewer keys or an earlier mediaOffset.`);
     made.forEach((animation, index) => ctx.animate(layer.id, `key${index}`, animation, "layer"));
     const slowest = Math.min(...keys.map((key) => key.speed));
     // Without inbetween, the clip's file decides: drawn footage (its record holds each drawing 2

@@ -74,6 +74,9 @@ export function moveRetry(operation, message, suggestions = []) {
   const said = flag ? String(operation[flag]).toLowerCase() : "";
   if (flag && (YES.has(said) || NO.has(said))) return { ...operation, [flag]: YES.has(said) };
 
+  // Beats sent on a project with no tempo: the same op with times in seconds, not beats again.
+  if (/ beats: this project has no tempo/.test(text) && "times" in definition.fields) return { ...without(operation, "beats"), times: "<your times in seconds>" };
+
   // The refusal only names a field: the op as sent, that field in words for the agent to fill.
   const missing = /\bneeds (\w+)\b/.exec(text)?.[1];
   const candidates = new Set([...fields, ...SHARED]);
