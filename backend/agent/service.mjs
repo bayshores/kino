@@ -116,6 +116,7 @@ import { bareGaps, bareStrips, closeGap } from "../../engine/quality/bareGaps.js
 import { madeLine } from "../../engine/quality/madeShare.js";
 import { catalogLevel, KIND_WORDS as SOUND_KIND_WORDS, planSoundPass, transientOf, visibleActions } from "../../engine/soundActions.js";
 import { centroidAt, centroidTrack, EDIT_KINDS, MATCH_BRIGHTNESS, pickForHit } from "../../engine/sfxFeatures.js";
+import { planSongMoves } from "../../engine/songMoves.js";
 import { movesChanged, noEffectsAsked, SILENT_MIN, silentHitCount, silentLine, songHits, soundsCall } from "./silent-hits.mjs";
 import { footageCueTime } from "../../engine/footageCues.js";
 import { FOOTAGE_VERSION } from "../footage/analyze.mjs";
@@ -2483,9 +2484,18 @@ export function createAgentService(deps) {
       if (!movesChanged((before.scenes ?? []).find((item) => item.id === scene.id), scene, changes)) continue;
       saved ??= await agentState.read(after.id).catch(() => null);
       const count = await silentHitsIn(after, scene, uses[scene.id], saved);
-      if (count >= SILENT_MIN && count > (best?.count ?? 0)) best = { count, scene: refName(scene.id, codes) };
+      if (count >= SILENT_MIN && count > (best?.count ?? 0)) best = { count, scene: refName(scene.id, codes), songMoves: songMovesOffered(after, scene, uses[scene.id]) };
     }
     return best;
+  }
+
+  // The song pass's picks in `scene` (engine/songMoves.js), which place_sounds {at:"all"} makes: the
+  // sound line names them. The picture's actions come from the check's uses; nothing is measured.
+  function songMovesOffered(document, scene, uses) {
+    try {
+      const fps = projectFps(document);
+      return planSongMoves(document, scene, { actions: visibleActions(uses, [], [], { fps }).all, fps }).moves;
+    } catch { return []; }
   }
 
   // The sound stop's fact line (lead decision): effects placed against the visible actions found, in
@@ -2741,7 +2751,9 @@ export function createAgentService(deps) {
       sounds.push(await soundOf(file, { at, kind, action, tags, what: entry.what, under: entry.under }));
     }
     const resolved = { type: "place_sounds", sceneId: scene.id, sounds, beds, levels: await levelsOf(document, beds), ...(Number.isFinite(operation.under) ? { under: operation.under } : {}),
-      ...(pass ? { pass, pump: operation.pump !== false, ...(song ? { song } : {}) } : {}) };
+      ...(pass ? { pass, pump: operation.pump !== false, ...(song ? { song } : {}) } : {}),
+      // The song pass (engine/songMoves.js) after the effects, on by default: song:false stops it.
+      ...(pass && operation.song !== false ? { songMoves: { actions: all.map((action) => ({ at: action.at, kind: action.kind })), fps: projectFps(document) } } : {}) };
     const context = await operationContext(document, [resolved]);
     if (work.reports) context.reports = work.reports;
     const next = parseDocument(applyOperations(document, [resolved], context));
@@ -2985,7 +2997,7 @@ export function createAgentService(deps) {
           : `the saved board ends at ${board.from} s and the song or video now ends at ${board.to} s: a change over 1 s is not followed. One call: edit {ops:[{op:"board", end:${board.to}}]}` };
         continue;
       }
-      const key = { add_captions: "captions", detect_beats: "beats", fit_music: "music", add_sequence: "sequence", duck_audio: "duck", isolate_voice: "voice", cut_out: "cutout", track: "track", pin: "pin", stabilize: "stabilize", cut_speech: "speech", sync_clips: "sync", match_color: "color", place_broll: "broll", keep_line: "keepLine", place_sounds: "sounds" }[operation.type];
+      const key = { add_captions: "captions", detect_beats: "beats", fit_music: "music", add_sequence: "sequence", duck_audio: "duck", isolate_voice: "voice", cut_out: "cutout", track: "track", pin: "pin", stabilize: "stabilize", cut_speech: "speech", sync_clips: "sync", match_color: "color", place_broll: "broll", keep_line: "keepLine", place_sounds: "sounds", song_move: "songMoves" }[operation.type];
       if (!key) continue;
       if (operation.type === "duck_audio" && lastDuck.get(duckOf(operation)) !== operation) continue;
       let report = found.cuesMoved
@@ -4112,7 +4124,7 @@ export function createAgentService(deps) {
         ...reportFields(editBag.reports, afterCodes, translation.operations),
         check: checkSummary(findings, { unchecked, real: await isRealEdit(after) }),
         ...(newFindings ? { newFindings } : {}),
-        ...(silent ? { sound: silentLine(silent.count, silent.scene) } : {}),
+        ...(silent ? { sound: silentLine(silent.count, silent.scene, silent.songMoves) } : {}),
         ...(work.warnings?.length ? { warnings: [...new Set(work.warnings)] } : {}),
         ...(work.summaries?.length ? { summaries: work.summaries.map((summary) => ({ ...summary, ...(input.dry_run ? { preview: true } : {}) })) } : {}),
       };
@@ -4198,7 +4210,7 @@ export function createAgentService(deps) {
     // The open scene's moves on the song's hits with no sound (silent-hits.mjs), from this check's uses.
     const focusScene = document.scenes.find((scene) => scene.id === focus.id && !scene.isComponent);
     const silentCount = focusScene ? await silentHitsIn(document, focusScene, checkedNow.uses?.[focus.id], state).catch(() => 0) : 0;
-    const soundLine = silentCount >= SILENT_MIN ? `sound: ${silentLine(silentCount, refName(focus.id, codes))}` : "";
+    const soundLine = silentCount >= SILENT_MIN ? `sound: ${silentLine(silentCount, refName(focus.id, codes), songMovesOffered(document, focusScene, checkedNow.uses?.[focus.id]))}` : "";
     // What waits for the person: approvals, and a hold on agent writes.
     const waiting = deps.approvals?.pending?.(projectId) ?? [];
     const extra = [

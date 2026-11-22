@@ -11,6 +11,7 @@ import { createLayer } from "./model.js";
 import { uid, volumeAt } from "./animation.js";
 import { bedLoudness, heardLoudness } from "./mixLevels.js";
 import { mediaPlaybackRange } from "./playback.js";
+import { applySongMoveOperation } from "./songMoves.js";
 
 // Technique tag (engine/quality/techniques.js) → the kind of sound it can carry. Left out on purpose:
 // dissolve, fade-black, slow-push, drift, hold, parallax, depth-blur, particles, speed-lines, grain,
@@ -328,8 +329,14 @@ export function applyPlaceSounds(document, operation) {
   // Past MAX_LINES placed sounds the receipt counts the rest (the answer stays small).
   const lines = placed.slice(0, MAX_LINES).map(placedLine);
   if (placed.length > MAX_LINES) lines.push(`${placed.length - MAX_LINES} more placed (${placed.slice(MAX_LINES).map((entry) => entry.layer).join(", ")})`);
+  // The song pass (songMoves.js) last: it splits the song, so nothing above reads the scene after it.
+  // It says nothing without a rhythm and weighted hits, and only names what it moved otherwise.
+  const songMoves = operation.songMoves && operation.pass
+    ? applySongMoveOperation(document, { sceneId: scene.id, move: "auto", layerId: operation.song ?? null, actions: operation.songMoves.actions ?? [], fps: operation.songMoves.fps ?? 30 }) : null;
+  const moved = songMoves?.moves?.length ? [songMoves.summary] : [];
   return {
-    placed: placed.length, summary: [...lines, ...pass, total].join(" · "), ...(louder.length ? { louder: louder.slice(0, MAX_LINES) } : {}),
+    placed: placed.length, summary: [...lines, ...pass, ...moved, total].join(" · "), ...(louder.length ? { louder: louder.slice(0, MAX_LINES) } : {}),
+    ...(moved.length ? { songMoves: songMoves.moves } : {}),
     ...(operation.pass ? { off: (operation.pass.off ?? []).slice(0, MAX_LINES), pumps: pumps.filter((pump) => !pump.skipped).length, swells: swells.slice(0, MAX_LINES), ...(operation.pass.retime ? { retime: operation.pass.retime } : {}) } : {}),
   };
 }

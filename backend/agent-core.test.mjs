@@ -199,6 +199,15 @@ test("keep_line takes lift through the agent's edit", () => {
   assert.deepEqual([kept.type, kept.layerId, kept.lift], ["keep_line", "card", true]);
 });
 
+test("song_move takes one move or a list through the agent's edit, and names its moves when one is wrong", () => {
+  const { document, resolver } = titleAndCard();
+  const [one] = translateOperations([{ op: "song_move", layer: "card", move: "stutter", at: 2, slice: "1/16" }], resolver, document);
+  assert.deepEqual([one.type, one.layerId, one.moves], ["song_move", "card", [{ move: "stutter", at: 2, slice: "1/16" }]]);
+  const [auto] = translateOperations([{ op: "song_move", move: "auto" }], resolver, document);
+  assert.equal(auto.move, "auto");
+  assert.throws(() => translateOperations([{ op: "song_move", move: "scratch", at: 2 }], resolver, document), /song_move move is gap, stutter, reverse, muffle, tape_stop, echo_out or "auto"/);
+});
+
 test("delete_animation of one animation a move made names the partner it leaves; pair:true takes it, and your own animation says nothing", () => {
   const made = (id, name) => ({ id, name, kind: "custom", start: 1, duration: 0.2, easing: "linear", from: { opacity: 0 }, to: { opacity: 1 } });
   const document = sceneDocument([rectangle("shot"), ...[made("flash.to-in", "Appear"), made("flash.to-settle", "Settle"), made("mine", "Mine"), made("shot.lift-deblock", "Deblock"), made("shot.lift-grain", "Grain")]

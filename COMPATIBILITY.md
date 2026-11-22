@@ -1291,6 +1291,17 @@ How to read it:
   `engine/sfxFeatures.test.js`, `backend/sound-search.test.mjs`, `.scratch/sfx-kit/STUDY.md`. Gap: not heard; the
   limiter cap pulls booms 2 to 13 dB under their aim; the CC0 swishes measure as pitched (0.82-0.96), so offline has
   no whoosh.
+- **Song moves** (`song_move` gap, stutter, reverse, muffle, tape_stop, echo_out; `move:"auto"` and `place_sounds
+  {at:"all"}` pick them): Engine-tested and rendered once through the agent path (one edit, one MP4 draft, measured
+  on the left channel by `scripts/song-moves-proof.mjs`) on a 14 s 120 bpm synthetic song after detect_beats; every
+  move snapped to a detected onset 3 ms after its beat. Gap: -64.5 dBFS peak inside, the hit back at 2.004 s (hit
+  2.003). Stutter: 8 slices, each correlating 1.0 with the first, attacks on 2.003 + n x 0.25 s, largest sample step
+  at a join 0.050 against the song's own 0.070 (0.553 without the 4 ms fades). Reverse: correlation 1.0 with the
+  hit's beat backwards, 2 ms in from its end (kino's hold before a clip's end). Tape stop: 1020 to 10 Hz over its
+  0.1 s windows (the song 1095 Hz). Muffle: a tenth of the song's highs inside, the same highs from the hit on.
+  Echo out: repeats at -21, -27, -33.2, -39.2, -45.4 dBFS RMS. Mix peak -4.6 dBFS. Evidence:
+  `engine/songMoves.test.js`, `backend/agent-core.test.mjs`. Gap: not heard; the pass's cut counts, the 450 Hz
+  muffle and the echo's 6 dB repeats are guesses; no highpass "thin" move yet.
 - **Kept line over music** (`keep_line` default, `dropout`): Engine-tested and rendered once through the agent path
   on a song plus a quiet clip, and a spoken line over a quiet bed. Over measured music the line is leveled against
   the 2 s around it (`voiceLevel`, never under -16), the dip puts the music 6 LU under it (voice_under_bed's 6), the

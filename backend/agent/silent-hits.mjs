@@ -88,5 +88,10 @@ export const noEffectsAsked = (asks) => asksNo(asks, "sound effects");
 /** The call that sounds every silent action of `scene` (its name or code), as a next call. */
 export const soundsCall = (scene) => ({ tool: "edit", input: { ops: [{ op: "place_sounds", scene, at: "all" }] } });
 
-/** The receipt's sound line: "9 moves on the song's hits play silent: edit {ops:[...]}". */
-export const silentLine = (count, scene) => `${count} moves on the song's hits play silent: edit {ops:[{op:"place_sounds", scene:"${scene}", at:"all"}]}`;
+/**
+ * The receipt's sound line: "9 moves on the song's hits play silent: edit {ops:[...]}". `songMoves`
+ * are the song pass's picks there (engine/songMoves.js planSongMoves), which the same call makes:
+ * "... play silent, and the song pass offers a gap into 8.01 s, a stutter into 12.01 s: edit ...".
+ */
+export const silentLine = (count, scene, songMoves = []) => `${count} moves on the song's hits play silent${songMoves.length
+  ? `, and the song pass offers ${songMoves.map((move) => `${move.move.replace("_", " ")} ${["tape_stop", "echo_out"].includes(move.move) ? "from" : "into"} ${move.at} s`).join(", ")}` : ""}: edit {ops:[{op:"place_sounds", scene:"${scene}", at:"all"}]}`;

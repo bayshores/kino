@@ -761,6 +761,7 @@ function translateOne(raw, resolver, document) {
     if (type === "place_broll") checkPlaceBroll(operation);
     if (type === "keep_line") checkKeepLine(operation);
     if (type === "place_sounds") checkPlaceSounds(operation);
+    if (type === "song_move") checkSongMove(operation);
     if (type === "color_filter") checkColorFilter(operation);
     if (type === "sync_clips") checkSyncClips(operation);
     if (type === "match_color") checkMatchColor(operation);
@@ -1259,18 +1260,18 @@ function checkKeepLine(operation) {
 // place_sounds {sceneId, at, under?, pump?, swell?}: at lists action ids ("a2", from library sounds
 // actions:true), seconds, or {at, sound?, what?, under?}, or is "all" (the synced pass: every
 // visible action on a song hit, with pumps and swells); the service resolves them (soundActions.js).
-const PLACE_SOUNDS_FIELDS = new Set(["type", "sceneId", "at", "under", "pump", "swell"]);
+const PLACE_SOUNDS_FIELDS = new Set(["type", "sceneId", "at", "under", "pump", "swell", "song"]);
 const PLACE_SOUND_ENTRY = new Set(["at", "sound", "what", "under", "kind"]);
 function checkPlaceSounds(operation) {
   const extra = Object.keys(operation).filter((key) => !PLACE_SOUNDS_FIELDS.has(key));
-  if (extra.length) throw Object.assign(new Error(`place_sounds has no ${extra.join(", ")}; it takes at (action ids, seconds, {at, sound?, what?, under?} or "all"), under, pump and swell.`), { suggestions: closest(extra[0], ["at", "under", "pump", "swell"]) });
-  for (const key of ["pump", "swell"]) if (operation[key] !== undefined && typeof operation[key] !== "boolean") throw new Error(`place_sounds ${key} is true or false (default true with at:"all").`);
+  if (extra.length) throw Object.assign(new Error(`place_sounds has no ${extra.join(", ")}; it takes at (action ids, seconds, {at, sound?, what?, under?} or "all"), under, pump, swell and song.`), { suggestions: closest(extra[0], ["at", "under", "pump", "swell", "song"]) });
+  for (const key of ["pump", "swell", "song"]) if (operation[key] !== undefined && typeof operation[key] !== "boolean") throw new Error(`place_sounds ${key} is true or false (default true with at:"all").`);
   if (typeof operation.at === "string" && operation.at.trim().toLowerCase() === "all") {
     operation.at = "all";
     if (operation.under !== undefined && !(typeof operation.under === "number" && operation.under >= -12 && operation.under <= 30)) throw new Error("under is the LU an effect sits under the song there, a number from -12 to 30 (default by kind: impact and flash 0, whip, whoosh and glitch 2, text-hit and click 5).");
     return;
   }
-  if (operation.pump !== undefined || operation.swell !== undefined) throw new Error('place_sounds pump and swell go with at:"all" (the synced pass).');
+  if (operation.pump !== undefined || operation.swell !== undefined || operation.song !== undefined) throw new Error('place_sounds pump, swell and song go with at:"all" (the synced pass).');
   if (!Array.isArray(operation.at)) operation.at = operation.at === undefined ? [] : [operation.at];
   if (!operation.at.length) throw new Error('place_sounds needs at: action ids from library {topic:"sounds", actions:true}, seconds, or {at, what}.');
   for (const entry of operation.at) {
@@ -1281,6 +1282,35 @@ function checkPlaceSounds(operation) {
     const under = entry && typeof entry === "object" ? entry.under : undefined;
     for (const value of [under, operation.under]) if (value !== undefined && !(typeof value === "number" && value >= -12 && value <= 30)) throw new Error("under is the LU an effect sits under the song there, a number from -12 to 30 (default by kind: impact and flash 0, whip, whoosh and glitch 2, text-hit and click 5, others 3).");
   }
+}
+
+// song_move {sceneId, layerId?, move, at, beats?, slice?} or {moves:[{move, at, beats?, slice?}]}, or
+// move:"auto" (the song pass): the song itself edited (engine/songMoves.js). Checked here, before
+// anything is applied; the engine checks the song and the times.
+const SONG_MOVE_FIELDS = new Set(["type", "sceneId", "layerId", "move", "moves", "at", "beats", "slice"]);
+const SONG_MOVE_ENTRY = new Set(["move", "at", "beats", "slice"]);
+const SONG_MOVE_KINDS = ["gap", "stutter", "reverse", "muffle", "tape_stop", "echo_out"];
+function checkSongMove(operation) {
+  const extra = Object.keys(operation).filter((key) => !SONG_MOVE_FIELDS.has(key));
+  if (extra.length) throw Object.assign(new Error(`song_move has no ${extra.join(", ")}; it takes layer, move, at, beats and slice (or moves:[{move, at, beats?, slice?}]).`), { suggestions: closest(extra[0], ["layer", "move", "at", "beats", "slice", "moves"]) });
+  if (operation.move === "auto" || operation.moves === "auto") {
+    operation.move = "auto";
+    delete operation.moves;
+    return;
+  }
+  const single = operation.moves === undefined;
+  const entries = single ? [{ move: operation.move, at: operation.at, ...(operation.beats !== undefined ? { beats: operation.beats } : {}), ...(operation.slice !== undefined ? { slice: operation.slice } : {}) }] : operation.moves;
+  if (!Array.isArray(entries) || !entries.length) throw new Error('song_move moves is a list of {move, at, beats?, slice?}, or move:"auto".');
+  for (const entry of entries) {
+    const unknown = entry && typeof entry === "object" ? Object.keys(entry).filter((key) => !SONG_MOVE_ENTRY.has(key) && entry[key] !== undefined) : [];
+    if (unknown.length) throw new Error(`song_move moves {${unknown.join(", ")}}: each takes move, at, beats and slice.`);
+    if (!SONG_MOVE_KINDS.includes(entry?.move)) throw Object.assign(new Error(`song_move move is ${SONG_MOVE_KINDS.join(", ")} or "auto".`), { suggestions: closest(String(entry?.move ?? ""), SONG_MOVE_KINDS) });
+    if (!(typeof entry.at === "number" && entry.at >= 0)) throw new Error(`song_move at is the hit in scene seconds (gap, stutter, reverse and muffle lead into it; tape_stop and echo_out start on it).`);
+    if (entry.beats !== undefined && !(typeof entry.beats === "number" && entry.beats > 0 && entry.beats <= 32)) throw new Error("song_move beats is the move's length in beats, above 0 and up to 32 (0.5 is half a beat).");
+    if (entry.slice !== undefined && !["1/4", "1/8", "1/16"].includes(entry.slice)) throw new Error('song_move slice is "1/4", "1/8" or "1/16" (the stutter\'s slice, the echo\'s delay).');
+  }
+  operation.moves = entries;
+  for (const key of ["move", "at", "beats", "slice"]) delete operation[key];
 }
 
 // color_filter {sceneId, layerId | layerIds, filter, strength?}: checked by the engine (engine/colorFilter.js).
