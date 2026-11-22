@@ -4,8 +4,8 @@
 // labeled references join the bank with their source.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BANK_BEATS, BANK_EVENTS, BANK_SECTIONS, BANK_SOUNDS, bankIndex, cueOfWords, nearestMoves } from "../engine/moveBank.js";
-import { moveBank, moveBankData, ownMoves } from "./move-bank.mjs";
+import { BANK_BEATS, BANK_EVENTS, BANK_SECTIONS, BANK_SOUNDS, bankIndex, cueOfWords, nearestMoves, usedNames } from "../engine/moveBank.js";
+import { moveBankData, ownMoves, OWN_MOMENTS, projectMoveBank } from "./move-bank.mjs";
 import { TECHNIQUES } from "../engine/techniques.js";
 import { MOVE_NAMES } from "../engine/blocks/moves/index.js";
 import { EFFECTS } from "../engine/effects/catalog.js";
@@ -50,14 +50,25 @@ test("picks differ from each other and from the moves the edit already uses", ()
   const again = nearestMoves(bank, cue, { used });
   assert.equal(again.length, 3);
   assert.ok(again.every((move) => !used.includes(move.kino[0])), again.map((move) => move.kino[0]).join(" "));
+  // The scene's transitions check found count as used (a cut never does): no fade-black or dissolve pick.
+  const gap = nearestMoves(bank, cueOfWords("build stop still gap"), { used: usedNames(["glow"], { "fade-black": 2, dissolve: 1, cut: 9 }) });
+  assert.ok(gap.length && gap.every((move) => !["fade-black", "dissolve", "glow"].includes(move.kino[0])), gap.map((move) => move.kino[0]).join(" "));
 });
 
-test("the person's labeled references join the bank with their source", () => {
+test("the person's labeled references join the bank with their source, capped and read again only when they change", async () => {
   const refs = [{ id: "yt:abc", heard: { change: { at: 10 } }, seen: [{ at: 12.5, kinds: ["overlay"], words: "a light leak over the hit" }, { at: 3, kinds: ["plain"], words: "nothing named" }] }];
   const own = ownMoves(refs);
   assert.equal(own.length, 1);
   assert.deepEqual([own[0].ref, own[0].at, own[0].section, own[0].event, own[0].own], ["yt:abc", 12.5, "drop", "light", true]);
   assert.ok(own[0].kino.includes("light-leaks"), own[0].kino.join(" "));
-  const picks = nearestMoves(moveBank(refs), cueOfWords("drop light"));
+  let reads = 0;
+  const read = async () => { reads += 1; return refs; };
+  const picks = nearestMoves(await projectMoveBank("p1", 4, read), cueOfWords("drop light"));
   assert.equal(picks[0].ref, "yt:abc");
+  await projectMoveBank("p1", 4, read);
+  assert.equal(reads, 1, "the same labels revision reads the references once");
+  // At most OWN_MOMENTS labeled moments a project, the last ones kept.
+  const many = [{ id: "yt:many", seen: Array.from({ length: OWN_MOMENTS + 50 }, (_, index) => ({ at: index, kinds: ["overlay"], words: "glow" })) }];
+  const capped = ownMoves(many);
+  assert.deepEqual([capped.length, capped[0].at], [OWN_MOMENTS, 50]);
 });

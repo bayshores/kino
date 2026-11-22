@@ -1887,6 +1887,10 @@ export function createInspire(deps) {
   async function savedCount(projectId) {
     return (await savedIds(projectId)).length;
   }
+  /** A number that changes whenever a label is set or a reference saved or unsaved (cheap: no reference is loaded). */
+  async function labelsRevision(projectId) {
+    return ({ ...emptyProject(), ...(await projectState.read(projectId)) }).labelsRev ?? 0;
+  }
   /**
    * What the edit takes from a saved reference (a save's take: "pacing: cuts on every beat in the
    * chorus"), kept beside the saved list in the project's state.takes {id: text}. "" removes it.
@@ -1926,6 +1930,8 @@ export function createInspire(deps) {
       const keys = Object.fromEntries(Object.entries(state.keys ?? {}).filter(([, ref]) => state.saved.includes(ref)));
       if (on && key) keys[key.toLowerCase()] = id;
       state.keys = keys;
+      // The labeled references changed (labelsRevision): the Move Bank builds their moves again.
+      state.labelsRev = (state.labelsRev ?? 0) + 1;
       return state.saved.length;
     });
   }
@@ -1969,6 +1975,7 @@ export function createInspire(deps) {
     const seen = await updateProject(projectId, (current) => {
       const others = (current.seen?.[id] ?? []).filter((entry) => entry.at !== moment);
       current.seen = { ...(current.seen ?? {}), [id]: [...others, { at: moment, kinds: kept, words: text }].sort((a, b) => a.at - b.at) };
+      current.labelsRev = (current.labelsRev ?? 0) + 1;
       return current.seen[id];
     });
     // The kept frame that stands for an off-list time: the nearest strip's.
@@ -2226,7 +2233,7 @@ export function createInspire(deps) {
     catch { return []; }
   }
 
-  return { start, search, origin, searchView, soundTasteEntry, add, forget, importSound, soundFile, reference, remeasure, cancel, setSaved, setSeen, typeLabels, seenStatus, setTake, savedTakes, savedCount, savedIds, savedKeys, setLooking, setIdeas, toggleIdea, answerIdeas, projectView, thumbFile, stripsFor, savedStills, savedFingerprints, savedRhythms, savedLoudness, savedPace, cachedIds, summary: (id) => summary(refs.get(id)) };
+  return { start, search, origin, searchView, soundTasteEntry, add, forget, importSound, soundFile, reference, remeasure, cancel, setSaved, setSeen, typeLabels, seenStatus, setTake, savedTakes, savedCount, labelsRevision, savedIds, savedKeys, setLooking, setIdeas, toggleIdea, answerIdeas, projectView, thumbFile, stripsFor, savedStills, savedFingerprints, savedRhythms, savedLoudness, savedPace, cachedIds, summary: (id) => summary(refs.get(id)) };
 }
 
 /**

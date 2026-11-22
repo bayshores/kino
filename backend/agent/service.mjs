@@ -82,8 +82,8 @@ import { createPeopleCache } from "../footage/people.mjs";
 import { createSoundsCache } from "../footage/sounds.mjs";
 import { applySwap, cardCall, dealDue, deckData, deckInputs, deckRequest, deckStatusLine, deckText, loadMoves, mediaKeys, newDeal, RECENT_PROJECTS, swapProblem } from "./deck.mjs";
 import { madeNamesIn } from "../../engine/deck.js";
-import { BANK_BEATS, BANK_EVENTS, BANK_SECTIONS, BANK_SOUNDS, bankCueLine, bankMoveText, bankSection, cueOfWords, cueWords, nearestMoves } from "../../engine/moveBank.js";
-import { moveBank } from "../move-bank.mjs";
+import { BANK_BEATS, BANK_EVENTS, BANK_SECTIONS, BANK_SOUNDS, bankCueLine, bankMoveText, bankSection, cueOfWords, cueWords, nearestMoves, usedNames } from "../../engine/moveBank.js";
+import { moveBank, projectMoveBank } from "../move-bank.mjs";
 import { answerStep, checkpointStep, dashboardAnswerStep, finalRefusal, openStops, reopenStep, openWords, reviseWaitingBoard, settleWaiting, statusLines, statusMove, StopError, stopRules, stopsSummary, topRules, waitingData, waitingStop, waivedLine, workPrint } from "./stops.mjs";
 import { finishLog, logCall, stepNameOf, stepRows, stepsLine, stepsTable } from "./step-log.mjs";
 import { controlsLine } from "./controls.mjs";
@@ -4467,7 +4467,7 @@ export function createAgentService(deps) {
     // And how much it repeats itself (files, reshown stretches, move stacks, card styles): facts and an offer, never a finding.
     if (returnsScene) { const variety = await varietyLineFor(record.document, returnsScene); if (variety) lines.push(variety); }
     // What plays on the song's drop and section starts, and whether it was shown before: facts.
-    if (returnsScene) lines.push(...await sceneCueLinesFor(record.document, returnsScene).catch(() => []));
+    if (returnsScene) lines.push(...await sceneCueLinesFor(record.document, returnsScene, { techniques: result.techniques }).catch(() => []));
     // Where the mix passes the limiter, measured without a render: a fact line when the scene has sound.
     const mix = returnsScene && options.listen ? await mixPeaksOf(returnsScene, { projectId, heard: true }) : null;
     // What check {fix:"auto"} would turn down (peakTrims planned on the places as measured; its own
@@ -4981,7 +4981,7 @@ export function createAgentService(deps) {
       const picture = (input.page ?? 1) === 1 && footageActions ? await footageActions.pictureLine((await agentState.read(document.id)).footage ?? null).catch(() => "") : "";
       const paced = (input.page ?? 1) === 1 ? await boardPaceFor(document).catch(() => null) : null;
       // The Move Bank's picks for the board's song cues follow the cue lines (engine/moveBank.js).
-      const human = paced ? bankCueLines(paced.shows, { used: madeNamesIn(mainScene(document)) }) : [];
+      const human = paced?.shows ? bankCueLines(paced.shows, { used: await editUses(document) }) : [];
       const pace = (input.page ?? 1) === 1 ? [...boardPaceLines(paced), ...human, ...(picture ? [`footage: ${picture}`] : [])] : [];
       try { ({ image, text, extra, nextCall } = await boardLook(input, { document, look, fontsFor, mediaRecord, soundFiles: await soundFilesFor(document), soundSearch: soundSearchOn(), pace })); }
       catch (error) {
@@ -9114,18 +9114,20 @@ export function createAgentService(deps) {
 
   // ---- the Move Bank (engine/moveBank.js, backend/move-bank.mjs) -------------------------------
   // library {topic:"moves", search:"drop downbeat impact"}: the 3 nearest moves human editors made at
-  // such a cue, none this edit's main scene already uses, from different references. With a project,
-  // its labeled references count too (their seen labels).
+  // such a cue, none this edit's main scene already uses, from different makers. With a project, its
+  // labeled references count too (their seen labels, read again only when they change).
   async function bankSearch(input, search) {
     const cue = cueOfWords(search);
     if (!cue.section && !cue.beat && !cue.event && !cue.sound) {
       throw new AgentError("bad_input", `search names a cue: a section (${BANK_SECTIONS.join(", ")}), a beat (${BANK_BEATS.join(", ")}), what the footage does (${BANK_EVENTS.join(", ")}) or the sound (${BANK_SOUNDS.join(", ")}).`);
     }
     const record = await projectFor(input).catch(() => null);
-    const scene = record ? mainScene(record.document) : null;
-    const used = scene ? madeNamesIn(scene) : [];
-    const refs = record && deps.inspire?.savedFingerprints ? await deps.inspire.savedFingerprints(record.document.id, { labeled: true }).catch(() => []) : [];
-    const bank = moveBank(refs);
+    const used = record ? await editUses(record.document) : [];
+    const projectId = record?.document.id;
+    const revision = projectId && deps.inspire?.labelsRevision ? await deps.inspire.labelsRevision(projectId).catch(() => null) : null;
+    const bank = revision !== null && deps.inspire?.savedFingerprints
+      ? await projectMoveBank(projectId, revision, () => deps.inspire.savedFingerprints(projectId, { labeled: true }).catch(() => []))
+      : moveBank();
     const picks = nearestMoves(bank, cue, { used });
     const away = used.length ? `; away from this edit's ${used.slice(0, 4).join(", ")}` : "";
     const head = `Move Bank: ${picks.length} of ${bank.moves.length} moves human editors made, nearest ${cueWords(cue)}${away}.`;
@@ -9133,6 +9135,13 @@ export function createAgentService(deps) {
       : "None near this cue: drop a word (a section alone reads widest).";
     return { text: [head, ...picks.map((move) => `- ${bankMoveText(move, bank.refs)}`), tail].join("\n"),
       data: { cue, moves: picks.map(({ id, ref, at, kino, what }) => ({ id, ref, at, kino, what })) } };
+  }
+
+  // What the edit already uses, for the Move Bank's picks (usedNames): the main scene's made names and
+  // the techniques the last whole-video check recorded with the deck (its transitions among them).
+  async function editUses(document) {
+    const state = await agentState.read(document.id).catch(() => null);
+    return usedNames(madeNamesIn(mainScene(document)), Object.fromEntries((state?.deck?.used ?? []).map((tag) => [tag, 1])));
   }
 
   // The Move Bank's line for each song cue of a board or scene (cueShows rows {at, kind}): the drop
@@ -9864,7 +9873,8 @@ export function createAgentService(deps) {
 
   // check's cue lines for a built scene: the song's cues (sceneSong) and the story's: the board's
   // payoff and longest shot when the board has footage, else the spine's payoff beat.
-  async function sceneCueLinesFor(document, scene) {
+  // `techniques` ({tag: count}, this check's): the scene's transitions count as used for the Move Bank.
+  async function sceneCueLinesFor(document, scene, { techniques = {} } = {}) {
     const song = await sceneSong(document, scene);
     const spine = await spineOf(document);
     // The board's times are the main scene's, read from the layers compose built (builtBoard), so a
@@ -9875,7 +9885,7 @@ export function createAgentService(deps) {
     if (!song && !story.length) return [];
     const shows = sceneCueShows({ scene, music: song?.layer ?? null, shape: song?.shape ?? null, media: await cueMediaFor(document), document, story });
     // The drop's human moves (one line) after the cue lines, away from what the scene already uses.
-    const lines = [...boardCueLines({ shows }), ...bankCueLines(shows, { used: madeNamesIn(scene), most: 1, dropOnly: true })];
+    const lines = [...boardCueLines({ shows }), ...bankCueLines(shows, { used: usedNames(madeNamesIn(scene), techniques), most: 1, dropOnly: true })];
     // The saved board and the built scene can say different things about one cue (the scene was edited
     // after compose): one line names both and the call that builds the scene from the board again.
     const saved = fromBoard.length && shows ? await boardPaceFor(document, { cuesOnly: true }).catch(() => null) : null;
