@@ -4308,7 +4308,9 @@ export function createAgentService(deps) {
       const fontWas = new Map((before.scenes ?? []).flatMap((scene) => scene.layers ?? []).map((layer) => [layer.id, ["fontFamily", "fontWeight", "fontStyle", "fontSource"].map((field) => layer[field] ?? "").join("|")]));
       const namedFaces = (after.scenes ?? []).flatMap((scene) => scene.layers ?? []).filter((layer) => layer.type === "text"
         && fontWas.get(layer.id) !== ["fontFamily", "fontWeight", "fontStyle", "fontSource"].map((field) => layer[field] ?? "").join("|"));
-      work.notes.push(...await faceAtCallNotes(namedFaces, { fonts, catalog: fontCatalog, nameOf: (layer) => refName(layer.id, afterCodes) }));
+      // A catalog face at exactly the weight a layer names is loaded here (set_font's own load), not left to a second call.
+      const loadFace = async (layer, off) => (await prepareFontPatches([layer], { family: off.family, weight: off.weight, style: off.style }, { fonts, catalog: fontCatalog }))[0];
+      work.notes.push(...await faceAtCallNotes(namedFaces, { fonts, catalog: fontCatalog, nameOf: (layer) => refName(layer.id, afterCodes), load: loadFace }));
       const { findings, unchecked, stale: staleWaivers, uses } = await findingsFor(after, { fonts, codes: afterCodes, lookMoves: work.pictureMoves });
       // Moves this edit made or changed that land on the song's hits with no sound (silent-hits.mjs):
       // one line, and the call that sounds them all as the next unless something outranks it.

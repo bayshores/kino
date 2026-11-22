@@ -69,8 +69,10 @@ export const loadedWeights = (off) => (off.loaded.length ? ` (${off.family} load
  * The receipt lines for the text layers `layers` of an edit (the ones it made or changed), at most
  * `limit`, one per asked face. A face loaded locally that the layer's fontSource did not reach (it
  * names another file) is set on the layer in place (`layer.fontSource`, `layer.fontFamily`) and said.
+ * `load(layer, off)` (optional) fetches the face from the catalog and answers the layer's font patch
+ * ({fontFamily, fontSource, fontWeight, fontStyle}) or null; it is used only when the weight is exact.
  */
-export async function faceAtCallNotes(layers, { fonts, catalog = null, nameOf = (layer) => layer.name ?? layer.id, limit = 3 } = {}) {
+export async function faceAtCallNotes(layers, { fonts, catalog = null, nameOf = (layer) => layer.name ?? layer.id, limit = 3, load = null } = {}) {
   const lines = [];
   const byFace = new Map();
   for (const layer of layers) {
@@ -81,6 +83,15 @@ export async function faceAtCallNotes(layers, { fonts, catalog = null, nameOf = 
     if (local && local.src && local.src !== layer.fontSource && !faceOff({ ...layer, fontFamily: local.family, fontSource: local.src }, fonts)) {
       Object.assign(layer, { fontFamily: local.family, fontSource: local.src });
       lines.push(`font: ${nameOf(layer)} ${off.asked} loaded from ${faceOrigin(local)} (its fontSource named another face, so it drew in ${off.drawn})`);
+      continue;
+    }
+    // A face kino's font catalog has at exactly this weight is loaded now (what set_font does), so a
+    // heavy weight named on the layer draws without a second call (Inter 800 stayed Inter 700 until set_font).
+    const loaded = load ? await load(layer, off).catch(() => null) : null;
+    if (loaded && loaded.fontWeight === off.weight && key(loaded.fontFamily) === key(off.family) && (loaded.fontStyle ?? "normal") === off.style) {
+      const { id, ...patch } = loaded;
+      Object.assign(layer, patch);
+      lines.push(`font: ${nameOf(layer)} ${off.asked} loaded from kino's font catalog (it drew in ${off.drawn} until now)`);
       continue;
     }
     const face = `${key(off.family)}|${off.weight}|${off.style}`;

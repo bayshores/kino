@@ -577,6 +577,14 @@ test("face at the call: a face that is not loaded names the face drawn and the c
     `font: heavy asks Inter 900, not loaded: drawn in Inter 700 now (Inter loaded here: 400, 500, 600, 700); kino's font catalog lists no Inter 900: weight 700 draws as asked, or project {action:"import", file:"<a Inter 900 font file>"} loads it`,
   ]);
   assert.equal(pinned.fontSource, "/api/fonts/Inter-600.ttf");
+  // With a loader (set_font's own catalog load), a catalog face at exactly the asked weight is set on the layer at once;
+  // a nearest weight is never set silently (the note stays).
+  const asked = [text("round", { fontFamily: "Round Display", fontWeight: 800 }), text("heavy", { fontFamily: "Inter", fontWeight: 900 })];
+  const load = async (layer, off) => (off.family === "Round Display" ? { id: layer.id, fontFamily: "Round Display", fontSource: "catalog:round-display@1/800/normal", fontWeight: 800, fontStyle: "normal" } : { id: layer.id, fontFamily: "Inter", fontSource: "", fontWeight: 700, fontStyle: "normal" });
+  const loadedLines = await faceAtCallNotes(asked, { fonts, catalog, load });
+  assert.equal(loadedLines[0], "font: round Round Display 800 loaded from kino's font catalog (it drew in Inter 700 until now)");
+  assert.deepEqual([asked[0].fontSource, asked[0].fontWeight, asked[1].fontWeight], ["catalog:round-display@1/800/normal", 800, 900]);
+  assert.match(loadedLines[1], /^font: heavy asks Inter 900, not loaded/);
   // A payoff with no type label takes the project's largest text's size (printed), else the starting guess (printed as one).
   const scene = { width: 1280, height: 720, background: "#fafaf7", layers: [] };
   const big = jobTreatment("payoff", { scene, text: "KILL", largest: { size: 180, name: "title" } });
