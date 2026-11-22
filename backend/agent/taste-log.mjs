@@ -66,7 +66,7 @@ function opsPart(ops) {
 }
 
 /** How the round's kind is named in the log: "ask", "sketch" or "try". */
-const kindOf = (round) => (round.kind === "question" ? "ask" : round.sketch ? "sketch" : "try");
+const kindOf = (round) => (round.radio ? "sound" : round.kind === "question" ? "ask" : round.sketch ? "sketch" : "try");
 
 /**
  * The log line for an answered round (tries.mjs, as kept in agent state), or null when the answer
@@ -77,6 +77,8 @@ export function roundChoice(projectId, round, at) {
   if (!pick || pick === "skip" || pick === "yours") return null;
   const kind = kindOf(round);
   const options = round.options.map((option) => {
+    // A radio edit's version (radio.mjs): its one-line summary and the ops that make it (or their hash), no picture.
+    if (kind === "sound") return { letter: option.letter, name: option.name, ...(option.summary ? { summary: option.summary } : {}), ...opsPart(option.ops), clip: { kind: "radio", file: `${round.id}-${option.letter}.m4a` }, facts: optionFacts(option, 0) };
     if (kind === "ask") {
       const clip = option.clip ?? null;
       const length = clip?.kind === "stretch" ? clip.to - clip.from : 0;

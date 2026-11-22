@@ -131,7 +131,9 @@ import { TYPE_VERSION } from "../../engine/quality/typeSignature.js";
 import { blocksFinal, FINAL_GATES, tasteNotes } from "../../engine/quality/index.js";
 import { ideaLines, signatureRanges } from "../../engine/quality/rules/signature.js";
 import { hasMusic, isMusicLayer } from "../../engine/quality/rules/sound.js";
-import { measureLayerBrightness, measureMixPeaks, measurePeakWindows, readMediaSource, readsBrightness, renderSceneFrames, sceneSoundClips, soundCurve } from "../export.mjs";
+import { measureLayerBrightness, measureMixPeaks, measurePeakWindows, readMediaSource, readsBrightness, renderSceneFrames, sceneSoundClips, soundCurve, soundMixArgs, soundMixDuration } from "../export.mjs";
+import { runExportProcess } from "../export-process.mjs";
+import { buildVersions, radioCache, radioKey, radioLines, radioPhase, radioQuestion, songMarks } from "./radio.mjs";
 import { scriptPictureChanges, testDrawScriptLayers } from "../script-layer-frames.mjs";
 import { autoGlowRamp, GLOW_PERCENTILES } from "../../engine/effects/glow.js";
 import { animationTreeEntries } from "../../engine/animationTree.js";
@@ -279,6 +281,8 @@ const INSPIRE_WAIT_MS = 50_000;
 const ORIGIN_WAIT_MS = 20_000;
 // How long a sketch round's call waits for its clips before its numbers go to the inbox instead.
 const SKETCH_WAIT_MS = 150_000;
+// How long a radio edit's answer waits for its audio files (they render one after another).
+const RADIO_WAIT_MS = 40_000;
 // How long one notes {action:"ask", id} holds for the answer (MCP clients time a call out after a few minutes).
 const ASK_WAIT_MS = 50_000;
 // A skipped origin search (a bot check, a timeout, yt-dlp briefly missing) is tried again on a later
@@ -1223,6 +1227,98 @@ export function createAgentService(deps) {
     return done(projectId, { text, data: { id: round.id, rev: round.rev, status: round.status, options: round.options.map((option) => option.letter) } });
   }
 
+  // The song layer of a scene: its first audio layer that is not a sound effect (kino's own are named sfx-),
+  // the board's music layer first. null without one.
+  function radioSongOf(document, scene = null) {
+    const scenes = scene ? [scene] : document.scenes.filter((each) => !each.isComponent);
+    for (const each of scenes) {
+      const audio = (each.layers ?? []).filter((layer) => layer.type === "audio" && layer.src && !/^sfx-/.test(String(layer.id)));
+      const layer = audio.find((entry) => entry.id === document.board?.music) ?? audio[0];
+      if (layer) return { scene: each, layer };
+    }
+    return null;
+  }
+
+  // One version's audio as an m4a (agent/radio.mjs): the scene's sound mixed as an export mixes it
+  // (sceneSoundClips, soundMixArgs), then AAC. Kept by revision and ops in <agent>/radio-cache (12 files a project, oldest first out).
+  async function renderRadioClip(record, version, seconds, sceneId, outputPath) {
+    const cache = radioCache(path.join(agentDirectory, "radio-cache", encodeURIComponent(record.document.id)), { copy: copyFile });
+    const key = radioKey(record.revision, version, seconds);
+    if (await cache.take(key, outputPath)) return;
+    const scene = version.document.scenes.find((each) => each.id === sceneId) ?? version.document.scenes[0];
+    const duration = soundMixDuration(scene, 30);
+    const directory = await makeTempFolder("kino-mix-");
+    try {
+      const clips = await sceneSoundClips(scene, { mediaRoot: deps.mediaRoot, directory, duration });
+      const wav = path.join(directory, "mix.wav");
+      const args = soundMixArgs(clips, duration, wav);
+      if (!args) throw new Error("nothing is heard in this version");
+      const ffmpeg = process.env.KINO_FFMPEG ?? process.env.OPEN_MOTION_FFMPEG ?? "ffmpeg";
+      await runExportProcess(ffmpeg, args);
+      await runExportProcess(ffmpeg, ["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-i", wav, "-c:a", "aac", "-b:a", "160k", "-f", "ipod", outputPath]);
+      await cache.keep(key, outputPath).catch(() => {});
+    } finally { await removeTempFolder(directory); }
+  }
+
+  // notes {action:"radio", length?, scene?, recommend?}: the sound-first step. Builds 2 or 3 audio-only
+  // versions of the soundtrack (agent/radio.mjs) on copies of the project, renders each once and asks
+  // the person to pick one blind in the app (a question round of audio tiles). {apply: "T3"} applies
+  // the picked version (or the recommended one under "your call") to the project: its song layers,
+  // song moves and sound effects, with its cut points as the cues song-* the picture follows.
+  async function notesRadio(record, input, meta) {
+    if (meta.by === "you") throw new AgentError("bad_input", "The agent builds the soundtracks; the person picks one in the app.");
+    const projectId = record.document.id;
+    if (input.apply !== undefined) return radioApply(record, input);
+    const found = radioSongOf(record.document, input.scene === undefined ? null : record.document.scenes.find((each) => each.id === input.scene || each.name === input.scene));
+    if (!found) throw new AgentError("bad_input", 'radio needs a song in the video: import one first (library {topic:"soundtrack"} finds real songs).', { safeToRetry: true });
+    const { scene, layer } = found;
+    const length = input.length === undefined ? null : Number(input.length);
+    if (length !== null && !(length >= 5 && length <= 600)) throw new AgentError("bad_input", "length is the video's length in seconds, 5 to 600.");
+    const seconds = length ?? scene.duration;
+    // fit_music measures the song and keeps what it measured (the beats, the shape), which the music map reads.
+    let map = Object.values(await musicMapsFor(scene, { measure: false }))[0];
+    if (!map) {
+      await documentWith(record, [{ op: "detect_beats", layer: layer.name ?? layer.id }, { op: "fit_music", layer: layer.name ?? layer.id, plan: "stretch" }]).catch(() => {});
+      map = Object.values(await musicMapsFor(scene, { measure: true }))[0];
+    }
+    if (!map) throw new AgentError("bad_input", `kino could not measure the song on ${layer.name ?? layer.id}: import it again or use another.`);
+    const { versions, skipped } = await buildVersions({ record, scene, layer: layer.name ?? layer.id, map, seconds, documentWith: (rec, ops) => documentWith(rec, ops),
+      before: length !== null && length !== scene.duration ? [{ op: "update_scene", scene: scene.id, properties: { duration: length } }] : [] });
+    if (versions.length < 2) throw new AgentError("bad_input", `only ${versions.length} soundtrack could be built (${skipped.join("; ") || "no other structure fits this song"}): the song is too short or too even for a choice; go on with the song as it is.`);
+    let made;
+    const ask = radioQuestion(versions, input.recommend ? String(input.recommend).toUpperCase() : null);
+    try { made = await tries.ask(record, ask, { by: "agent", radio: { versions, render: (version, outputPath) => renderRadioClip(record, version, seconds, scene.id, outputPath) } }); }
+    catch (error) { throw new AgentError("bad_input", error.message, { safeToRetry: true }); }
+    const round = made.rounds[0];
+    await Promise.race([made.rendered, new Promise((resolve) => setTimeout(resolve, RADIO_WAIT_MS).unref())]);
+    // A version whose audio could not be made says why on its tile and here.
+    const failed = ((await agentState.read(projectId)).tries ?? []).find((entry) => entry.id === round.id)?.options.filter((option) => option.clip?.error) ?? [];
+    const text = [`radio edit ${round.id}: ${versions.length} audio-only soundtracks of ${Math.round(seconds)} s, before any picture is cut (the tiles play in the kino app):`,
+      ...radioLines(versions, skipped), ...failed.map((option) => `${option.letter} could not be rendered: ${option.clip.error}`),
+      `Tell the person in one line that it waits for them in kino, then wait: notes {action:"ask", id:"${round.id}"}. "Your call" takes ${round.recommend}. Then notes {action:"radio", apply:"${round.id}"} puts it in the project, and the picture is cut on its cues (song-*).`].join("\n");
+    return done(projectId, { text, nextCall: nextOf("notes", { action: "ask", id: round.id }), data: { id: round.id, status: "waiting", versions: versions.map((version) => ({ letter: version.letter, key: version.key, summary: version.summary })) } });
+  }
+
+  // The picked version's ops, through the agent's own edit path (one revision), then the cut points.
+  async function radioApply(record, input) {
+    const projectId = record.document.id;
+    const id = String(input.apply).trim().toUpperCase();
+    const state = await agentState.read(projectId);
+    const round = (state.tries ?? []).find((entry) => entry.id === id && entry.radio);
+    if (!round) throw new AgentError("not_found", `No radio edit ${id}: notes {action:"radio"} builds one.`);
+    if (round.status === "waiting") throw new AgentError("bad_input", `${id} still waits for their pick in the app: notes {action:"ask", id:"${id}"} waits for it.`);
+    const letter = round.pick === "yours" ? round.recommend : round.pick;
+    const option = round.options.find((entry) => entry.letter === letter);
+    if (!option) throw new AgentError("bad_input", `They answered ${id} in their own words ("${round.words ?? ""}"): build the soundtracks again with notes {action:"radio"} after reading it.`);
+    const reply = await edit({ project: projectId, ops: option.ops, why: `soundtrack ${letter}, picked blind` });
+    if (reply.isError) return reply;
+    await agentState.update(projectId, (draft) => { const kept = (draft.tries ?? []).find((entry) => entry.id === id); if (kept) kept.applied = true; });
+    const after = await store.getProject(projectId);
+    const marks = songMarks(after.document);
+    const cuts = marks.length ? `its cut points (cues): ${marks.map((mark) => `${mark.kind} ${mark.at} s`).join(", ")}. Cut the picture on these (board a move per cue)` : "it has no section cues: cut on the bar lines (look {mode:\"sound\"})";
+    return { ...reply, text: [`soundtrack ${letter} applied${round.pick === "yours" ? " (their call: your recommendation)" : ""}: ${option.summary ?? option.name}`, reply.text, cuts].filter(Boolean).join("\n") };
+  }
+
   // notes {action:"ask"}: the agent asks the person a question with 2 to 4 answers in the app
   // (tries.mjs readQuestions). {id}: waits up to ASK_WAIT_MS for the answer (the CLI's `kino notes
   // ask id=` repeats it until they answer). {id, pick, words}: records an answer the person gave
@@ -1496,6 +1592,8 @@ export function createAgentService(deps) {
     }
     // The song is a step of its own before the plan when nothing chose one (nextMove).
     if (deps.soundtrack && brief?.treatments?.picked && notBuilt(document)) facts.songNeeded = await songNeeded(document);
+    // Sound first (radio.mjs): a song is in the project, nothing is cut yet and someone is at the app.
+    if (brief?.treatments?.picked && !facts.songNeeded && notBuilt(document) && appSeenWithin() && radioSongOf(document)) facts.radio = radioPhase(await agentState.read(document.id));
     // A measured song puts the drafted payoff on its drop (draftSpine); read only while the spine is next.
     if (brief?.treatments?.picked) {
       const song = await songFactsFor(document.id);
@@ -7781,6 +7879,7 @@ export function createAgentService(deps) {
     if (action === "reactions") return notesReactions(record, input, meta, codes);
     if (action === "helper" || action === "release") return notesCrew(projectId, input, meta, action);
     if (action === "judge") return notesJudge(record, input, meta);
+    if (action === "radio") return notesRadio(record, input, meta);
     // The tool schema lists `fields` and not try's own keys, so an agent on MCP puts options,
     // question and seconds inside fields: read them from there (a run's first sketch call was
     // refused with "try needs question" for it).

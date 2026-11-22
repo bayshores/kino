@@ -481,10 +481,18 @@ function StripPlayer({ id, strips, plays, onEnd }) {
 function ClipTile({ projectId, option, index, open, chosen, recommended, plays, onToggle, onEnd, onPick, media, buttons }) {
   const clip = option.clip;
   const keep = (element) => { if (element) media.current.set(option.letter, element); else media.current.delete(option.letter); };
-  const sound = clip?.kind === "song" || clip?.media === "sound";
-  const playable = clip && (clip.kind !== "stretch" || clip.ready) && (clip.kind !== "ref" || sound || clip.strips?.length);
+  // The radio edit (agent/radio.mjs): audio only, and blind: no recommendation and no summary until the pick.
+  const radio = clip?.kind === "radio";
+  const sound = clip?.kind === "song" || clip?.media === "sound" || radio;
+  const playable = clip && (clip.kind !== "stretch" || clip.ready) && (!radio || clip.ready) && (clip.kind !== "ref" || sound || clip.strips?.length);
+  if (radio) recommended = false;
   let picture = null;
-  if (clip?.kind === "stretch") {
+  if (radio) {
+    picture = clip.ready ? (<>
+      <svg className="ask-wave" viewBox="0 0 40 16" aria-hidden="true" focusable="false">{[3, 9, 5, 13, 7, 11, 4, 8].map((h, i) => <rect key={i} x={2 + i * 5} y={8 - h / 2} width="2" height={h} />)}</svg>
+      <audio ref={keep} src={clipUrl(projectId, clip.file)} preload="metadata" onEnded={onEnd} />
+    </>) : <span className="try-missing">{clip.error ? "Could not be made" : "Making it"}</span>;
+  } else if (clip?.kind === "stretch") {
     picture = clip.ready ? (
       <video ref={keep} src={clipUrl(projectId, clip.file)} muted playsInline preload="metadata" aria-hidden="true"
         onLoadedMetadata={(event) => { if (event.currentTarget.dataset.started !== "1") event.currentTarget.currentTime = (event.currentTarget.duration || 0) / 2; }}
@@ -514,11 +522,11 @@ function ClipTile({ projectId, option, index, open, chosen, recommended, plays, 
       </div>
       <div className="ask-tile-foot">
         <span className="ui-chip ask-tile-letter" aria-hidden="true">{chosen ? <Icon name="check" /> : option.letter}</span>
-        <span className="ui-chip ask-tile-name" title={option.detail ?? option.name}>{option.name}</span>
+        <span className="ui-chip ask-tile-name" title={radio ? option.name : option.detail ?? option.name}>{option.name}</span>
         {recommended ? <span className="ask-rec">Recommended</span> : null}
         <button type="button" className="ask-tile-pick" aria-disabled={open ? undefined : true} tabIndex={open ? undefined : -1} aria-pressed={chosen}
           ref={(element) => { if (element) buttons.current.set(option.letter, element); else buttons.current.delete(option.letter); }}
-          aria-label={`Pick ${option.letter}: ${option.name}${recommended ? ", recommended" : ""}${option.detail ? `. ${option.detail}` : ""}`} onClick={onPick}>
+          aria-label={`Pick ${option.letter}: ${option.name}${recommended ? ", recommended" : ""}${option.detail && !radio ? `. ${option.detail}` : ""}`} onClick={onPick}>
           {chosen ? "Picked" : `Pick ${option.letter}`}
         </button>
       </div>
