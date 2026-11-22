@@ -4,7 +4,7 @@
 // It also checks held frames (component holds, Freeze) and the warning when the frame runs hit their caps.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDocument, createLayer, createScene, parseDocument } from "../engine/model.js";
@@ -12,6 +12,7 @@ import { createComponentInstance, expandComponents } from "../engine/linkedCompo
 import { exportFrameTimes } from "../engine/exportOptions.js";
 import { exportScene, extractVideoJobs, gridSamplesKept, renderSceneFrames, renderStills, selectSamples } from "./export.mjs";
 import { createCheckPictures } from "./check-pictures.mjs";
+import { setProxyCacheDir, startProxy } from "./check-proxy.mjs";
 import { ffmpeg, makeVideo, readImage, readVideoFrames, skipWithoutMediaTools } from "./media.test.support.mjs";
 
 const SIZE = 16;
@@ -287,6 +288,35 @@ test("a dozen frames spread over a ten-minute video extract a dozen pictures, no
   assert.deepEqual(shown, times.map((time) => sourceFrame(time, 4)), "each frame shows the source frame for its time");
   assert.equal(await extractionRuns(), 12, "one short run for each frame far from the others");
   t.diagnostic(`12 frames of a 600 s video in ${seconds.toFixed(2)} s`);
+});
+
+test("check reads a wide video's proxy once it is made, the same frame for each time; a render reads the file", {
+  skip: skipWithoutMediaTools,
+}, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "kino-video-proxy-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const mediaRoot = join(root, "media");
+  await mkdir(mediaRoot, { mode: 0o700 });
+  const file = await realpath(await makeVideo(join(mediaRoot, "numbered.mp4"), { width: 960, height: 540, fps: SOURCE_FPS, frames: SOURCE_FPS * 2, frameColor }));
+  setProxyCacheDir(join(root, "proxies"));
+  t.after(() => setProxyCacheDir(null));
+  await countFfmpegRuns(t, root);
+  const fromProxy = async () => (await readFile(join(root, "ffmpeg.log"), "utf8")).split("\n")
+    .filter((line) => line.includes("tpad=stop=-1")).map((line) => line.includes(join(root, "proxies")));
+  const scene = createScene({ id: "s", width: SIZE, height: SIZE, duration: 2, background: "#ffffff", layers: [videoLayer({})] });
+  const times = [0.1, 0.55, 1.3];
+  const center = (SIZE / 2 * SIZE + SIZE / 2) * 4;
+  const shown = (frames) => frames.map((frame) => frameNumber([...frame.pixels.subarray(center, center + 3)]));
+  // The first check reads the file and starts the proxy in the background.
+  const first = await renderSceneFrames(scene, times, { mediaRoot, width: SIZE, checkCache: createCheckPictures() });
+  await startProxy(file);
+  const second = await renderSceneFrames(scene, times, { mediaRoot, width: SIZE, checkCache: createCheckPictures() });
+  assert.deepEqual(shown(second), times.map((time) => sourceFrame(time)), "the proxy keeps each frame's time");
+  assert.deepEqual(shown(second), shown(first));
+  // Two stretches of times: two runs on the file, then two on the proxy.
+  assert.deepEqual(await fromProxy(), [false, false, true, true]);
+  await exportSequence(root, createScene({ ...scene, duration: 0.1 }), { fps: 30 });
+  assert.equal((await fromProxy()).at(-1), false, "a render reads the file");
 });
 
 test("a check render keeps the video pictures it drew, so checking the same timing again runs no FFmpeg", {

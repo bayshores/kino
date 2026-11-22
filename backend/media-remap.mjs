@@ -180,12 +180,12 @@ const FLOW_CACHE_BYTES = 4 * 1024 ** 3;
  * it). A proxy that went is made again by the next export that needs it. Returns how many were
  * deleted.
  */
-export async function trimFlowCache(cacheDir, { maxBytes = FLOW_CACHE_BYTES, keepMs = 60 * 60 * 1000, now = Date.now() } = {}) {
+export async function trimFlowCache(cacheDir, { maxBytes = FLOW_CACHE_BYTES, keepMs = 60 * 60 * 1000, now = Date.now(), extension = ".mkv" } = {}) {
   let names;
   try { names = await readdir(cacheDir); }
   catch (error) { if (error.code === "ENOENT") return 0; throw error; }
   const files = [];
-  for (const name of names.filter((entry) => entry.endsWith(".mkv"))) {
+  for (const name of names.filter((entry) => entry.endsWith(extension))) {
     const file = join(cacheDir, name);
     const info = await stat(file).catch(() => null);
     if (info) files.push({ file, time: info.mtimeMs, size: info.size });
