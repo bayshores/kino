@@ -105,11 +105,13 @@ export const speedRamp = {
 // velocity: a speed graph over a run of hits (a "velocity edit"): keys of clip speed at beats or
 // seconds after at, eased from one to the next, so a shot runs fast, slows on the hit and runs
 // fast again. Built on Speed animations like speed-ramp, so the picture, its sound and its beats
-// follow. Slow keys get new in-between frames (mediaInterpolation "flow": Apple's frame processor
+// follow. Slow keys get new in-between frames (mediaInterpolation "flow"; drawn footage holds its
+// drawings instead, "nearest"; flow uses Apple's frame processor
 // when the Mac has it, else FFmpeg's), and blur sets mediaMotionBlur (a shutter angle, stronger
 // where the clip runs faster). Both are made once per clip when an export draws it.
 const VELOCITY_CURVE = [0.65, 0, 0.35, 1];
 const INBETWEENS = { flow: "flow", blend: "blend", hold: "nearest" };
+const DRAWN_ON = { 2: "twos", 3: "threes", 4: "fours" };
 
 /**
  * The Speed animations of a velocity curve: keys [{time (scene s), speed}] in time order, each
@@ -144,11 +146,13 @@ export const velocity = {
     times: { kind: "times", min: 2, most: 16, about: "or: seconds after at for each key; with a tempo they snap to the nearest half beat (snap)" },
     snap: { kind: "choice", values: ["half", "beat", "none"], about: "with times and a tempo: snap each key to the nearest half beat (default), whole beat, or not" },
     blur: { kind: "number", low: 0, high: 360, about: "footage motion blur as a shutter angle (180 a film camera's; default none); stronger where faster, made once when the clip is exported" },
-    inbetween: { kind: "choice", values: ["flow", "blend", "hold"], about: "how slow keys get pictures between file frames: flow makes new frames (default when a key is under 1x), blend cross-fades, hold repeats each frame (drawn footage keeps its drawings)" },
+    inbetween: { kind: "choice", values: ["flow", "blend", "hold"], about: "how slow keys get pictures between file frames: flow makes new frames, blend cross-fades, hold shows each frame whole; default: hold for drawn footage (on twos or threes), else flow" },
     sound: { kind: "choice", values: ["follow", "mute"], about: "the clip's own sound follows the speed (default; pitch by mediaPitch) or is muted" },
   },
   example: { layer: "clip", at: 1, speeds: [3, 0.3, 3, 0.3], times: [0, 0.5, 1, 1.5], blur: 180 },
   setup: "clip, a full-frame video",
+  // The agent service gives it the clip's held-drawing measure (ctx.holdsOf).
+  readsHolds: true,
   build(ctx, input) {
     const layer = videoOf(ctx, input.layer);
     const t = ctx.start;
@@ -175,7 +179,14 @@ export const velocity = {
     if (!plays(layer, Math.max(0, from)) || !plays(ramped, end)) throw new Error(`velocity: ${layer.id} must play from ${Math.max(0, from)} s to the last key at ${end} s at these speeds (its file or Play range ends first); give lower speeds, fewer keys or an earlier mediaOffset.`);
     made.forEach((animation, index) => ctx.animate(layer.id, `key${index}`, animation, "layer"));
     const slowest = Math.min(...keys.map((key) => key.speed));
-    const inbetween = input.inbetween ?? (slowest < 1 ? "flow" : null);
+    // Without inbetween, the clip's file decides: drawn footage (its record holds each drawing 2
+    // frames or more) holds its drawings, since new frames between two drawings tear their lines
+    // (measured on drawn anime: VideoToolbox in-betweens smear outlines, mouths and burned-in text);
+    // other footage gets new frames.
+    const holds = ctx.holdsOf(layer.src);
+    const drawn = holds?.frames >= 2 ? DRAWN_ON[holds.frames] ?? `${holds.frames}s` : null;
+    const inbetween = input.inbetween ?? (slowest < 1 ? (drawn ? "hold" : "flow") : null);
+    const why = input.inbetween ? "" : drawn ? ` (drawn on ${drawn}: holds each drawing whole; new frames between drawings tear their lines)` : holds ? " (the file holds no drawings: new frames)" : " (no held drawings measured: new frames)";
     const sets = {};
     if (inbetween && (layer.mediaInterpolation ?? "nearest") !== INBETWEENS[inbetween]) sets.mediaInterpolation = INBETWEENS[inbetween];
     if (input.blur !== undefined && input.blur !== (layer.mediaMotionBlur ?? 0)) sets.mediaMotionBlur = input.blur;
@@ -184,7 +195,7 @@ export const velocity = {
     if (Object.keys(sets).length) ctx.set(layer.id, sets);
     const read = [mediaFrameState(ramped, keys[0].time).sourceTime, mediaFrameState(ramped, end).sourceTime].map((time) => round(time, 2));
     const snapped = grid && input.times ? `, keys snapped to ${input.snap === "beat" ? "beats" : "half beats"} of ${ctx.bpm} bpm` : input.beats ? ` (${ctx.bpm} bpm)` : "";
-    const interpolation = inbetween ? `; in-betweens ${inbetween}${inbetween === "flow" ? " (VideoToolbox when this Mac has it, else FFmpeg; made once when exported)" : ""}` : "";
+    const interpolation = inbetween ? `; in-betweens ${inbetween}${why}${inbetween === "flow" ? ", made once when exported" : ""}` : "";
     const blurNote = input.blur ? `; motion blur ${input.blur}° from the footage's motion, stronger where faster (made once when exported; the live preview shows the clip without it)` : "";
     ctx.note(`velocity on ${layer.id}: ${keys.map((key) => `${key.speed}x at ${key.time} s`).join(", ")}${snapped}; file ${read[0]} s to ${read[1]} s${interpolation}${blurNote}; its sound ${sound === "mute" ? "is muted (volume 0)" : `follows the speed (pitch ${layer.mediaPitch ?? "keep"})`}`);
     return { start: Math.max(0, from), end: round(end + FRAME), tags: ["speed-ramp"] };

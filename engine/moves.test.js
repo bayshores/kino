@@ -1782,7 +1782,13 @@ test("speed-ramp slows the clip into the cue, lands the new speed on it and come
 
 test("velocity eases the clip's speed between keys on beats, reads the area under that curve, and sets in-betweens, blur and sound", () => {
   const scene = sceneFor(1920, 1080);
-  const run = (fields, { bpm = null, reduced = false } = {}) => runMove(MOVES.velocity, { id: "vel", input: readMoveInput(MOVES.velocity, { layer: "clip", ...fields }), scene, reduced, bpm, style: styleFor({ look: "crisp", frame: { width: 1920, height: 1080 } }), fonts: defaultFonts, start: 1, media });
+  const run = (fields, { bpm = null, reduced = false, holds = () => null } = {}) => runMove(MOVES.velocity, { id: "vel", input: readMoveInput(MOVES.velocity, { layer: "clip", ...fields }), scene, reduced, bpm, holds, style: styleFor({ look: "crisp", frame: { width: 1920, height: 1080 } }), fonts: defaultFonts, start: 1, media });
+  // Drawn footage (its file holds each drawing 2 frames) holds its drawings unless inbetween says otherwise.
+  const drawn = run({ speeds: [2, 0.3], times: [0, 0.5] }, { holds: () => ({ frames: 2, fps: 23.976, repeated: 0.48 }) });
+  assert.deepEqual(drawn.sets, [], "the clip already shows each frame whole (nearest)");
+  assert.match(drawn.notes.join(" "), /in-betweens hold \(drawn on twos: holds each drawing whole; new frames between drawings tear their lines\)/);
+  assert.equal(run({ speeds: [2, 0.3], times: [0, 0.5], inbetween: "flow" }, { holds: () => ({ frames: 3 }) }).sets[0].properties.mediaInterpolation, "flow");
+  assert.match(run({ speeds: [2, 0.3], times: [0, 0.5] }, { holds: () => ({ frames: 1 }) }).notes.join(" "), /in-betweens flow \(the file holds no drawings: new frames\)/);
   // 120 bpm: beats [0, 1, 2] after 1 s are 1, 1.5 and 2 s; the clip reaches 3x in 2 frames ending on the first key.
   const made = run({ speeds: [3, 0.25, 3], beats: [0, 1, 2], blur: 180, sound: "mute" }, { bpm: 120 });
   assert.deepEqual(made.animations.map(({ animation }) => [round3(animation.start), round3(animation.start + animation.duration), animation.from.speed, animation.to.speed]),

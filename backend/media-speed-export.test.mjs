@@ -122,11 +122,12 @@ test("a Speed animation ramps the clip: 1× then slowing to 0.25×, with the sam
 test("the velocity move, sent as an agent op, renders a clip that runs fast, slows on the key and runs fast again", { skip: skipWithoutMediaTools }, async (t) => {
   const { root, mediaRoot } = await setup(t);
   const document = parseDocument(createDocument({ scenes: [clipScene({ mediaSourceDuration: 2 })] }));
-  const runner = createBlockRunner({ fontsFor: async () => [], listMedia: async () => [], fontCatalog: [], operationContext: {} });
+  // The library record says the file holds each picture 2 frames (drawn on twos), so the move holds them.
+  const runner = createBlockRunner({ fontsFor: async () => [], listMedia: async () => [{ id: "grey.mp4", src: "/api/media/grey.mp4", holds: { frames: 2, fps: 30 } }], fontCatalog: [], operationContext: {} });
   const work = {};
-  const op = { op: "move", name: "velocity", at: 0, layer: "clip", speeds: [2, 0.25, 2], times: [0, 0.4, 0.8], inbetween: "hold", sound: "mute" };
+  const op = { op: "move", name: "velocity", at: 0, layer: "clip", speeds: [2, 0.25, 2], times: [0, 0.4, 0.8], sound: "mute" };
   const edited = await runner.apply(document, translateBlock(op, createResolver(document), document), work);
-  assert.match(work.notes.join("\n"), /velocity on clip: 2x at 0 s, 0\.25x at 0\.4 s, 2x at 0\.8 s.*in-betweens hold.*its sound is muted/);
+  assert.match(work.notes.join("\n"), /velocity on clip: 2x at 0 s, 0\.25x at 0\.4 s, 2x at 0\.8 s.*in-betweens hold \(drawn on twos: holds each drawing whole.*its sound is muted/);
   const levels = (await exportedLevels(root, mediaRoot, edited.scenes[0])).map(Math.round);
   const steps = levels.slice(1).map((level, index) => level - levels[index]);
   // 30 fps export of a 30 fps file: about 2 file frames a frame at the ends, under 1 around the slow key.

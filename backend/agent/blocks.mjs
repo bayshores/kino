@@ -1516,10 +1516,13 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
     const fontFaces = typeof input.font === "string" ? { [input.font]: await askedFace(document, input.font, copyText(input), work) }
       : typeof weightFamily === "string" ? { [weightFamily]: await askedFace(document, weightFamily, copyText(input), work, input.fontWeight ?? 600) } : {};
     const cueFacts = definition.needsCue ? await cueFactsOf(document, scene, settings.at) : null;
+    // A move that picks by how a clip holds its drawings (velocity) reads the library records.
+    if (definition.readsHolds) work.mediaList ??= await listMedia();
     let made;
     try {
       made = runMove(definition, {
         cueFacts, fps: document.fps ?? null,
+        holds: (src) => work.mediaList?.find((entry) => entry.src === src || `/api/media/${entry.id}` === src)?.holds ?? null,
         id: operation.id, input, scene, style, fonts, start, align: settings.align ?? "start", dur: settings.dur ?? null, media, logo: logoOf(brand, media),
         reduced: settings.reduced ?? composition.reduced ?? false, seed: settings.seed ?? 1, brandFonts: Boolean(faces), bpm: document.rhythm?.bpm ?? null,
         alpha: (src) => alphas.get(src) ?? null, samples: (layerId) => subjects.get(layerId) ?? [], shotColor: (layerId) => hues.get(layerId) ?? null, fontFaces: Object.fromEntries(Object.entries(fontFaces).filter(([, face]) => face)),

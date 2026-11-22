@@ -27,7 +27,9 @@ const CUTOUT_HELPER_SOURCE = join(ROOT, "backend", "cutout", "kino-cutout.swift"
 // macOS sound classifier (a clip's sounds besides words, backend/footage/sounds.mjs).
 const MEASURE_HELPER_SOURCE = join(ROOT, "backend", "measure", "kino-measure.swift");
 const RECORDER_HELPER_SOURCE = join(ROOT, "backend", "recorder", "kino-recorder.swift");
-const BINARIES = ["ffmpeg", "ffprobe", "gifski", "kino-voice", "kino-cutout", "kino-measure", "kino-recorder"];
+// kino's own Swift helper for footage motion blur and in-between frames (VideoToolbox frame processor, backend/media-frames.mjs).
+const FRAMES_HELPER_SOURCE = join(ROOT, "backend", "frames", "kino-frames.swift");
+const BINARIES = ["ffmpeg", "ffprobe", "gifski", "kino-voice", "kino-cutout", "kino-measure", "kino-recorder", "kino-frames"];
 const MANIFEST_SCHEMA = 6;
 const JOBS = 2;
 const MAX_ARCHIVE_BYTES = 32 * 1024 * 1024;
@@ -56,6 +58,7 @@ function printPlan() {
   console.log("kino-cutout: kino's Swift helper for Apple Vision subject masks, compiled from server/cutout/kino-cutout.swift.");
   console.log("kino-measure: kino's Swift helper for Apple Vision measures (flow, text, feature prints) and the macOS sound classifier, compiled from server/measure/kino-measure.swift.");
   console.log("kino-recorder: kino's Swift helper for screen recordings (ScreenCaptureKit), compiled from backend/recorder/kino-recorder.swift.");
+  console.log("kino-frames: kino's Swift helper for footage motion blur and in-between frames (VideoToolbox frame processor), compiled from backend/frames/kino-frames.swift.");
   console.log(`Output: ${OUTPUT_PATH}`);
   console.log("Run with --build to download hash-pinned upstream sources, verify FFmpeg's signature, and build only inside .local/macos-tools.");
   console.log("Run with --verify to check a previously built bundle without changing it.");
@@ -155,6 +158,7 @@ async function assertCurrentRebuildInputs(rebuildRoot) {
     ["cut-out helper source", CUTOUT_HELPER_SOURCE, join(rebuildRoot, "backend", "cutout", "kino-cutout.swift")],
     ["measure helper source", MEASURE_HELPER_SOURCE, join(rebuildRoot, "backend", "measure", "kino-measure.swift")],
     ["recorder helper source", RECORDER_HELPER_SOURCE, join(rebuildRoot, "backend", "recorder", "kino-recorder.swift")],
+    ["frames helper source", FRAMES_HELPER_SOURCE, join(rebuildRoot, "backend", "frames", "kino-frames.swift")],
   ];
   for (const [label, currentPath, bundledPath] of inputs) {
     await assertRegularFile(bundledPath, `rebuild source ${label}`);
@@ -648,6 +652,10 @@ async function build() {
     await run("xcrun", recorderHelperArgs, { env: envBase });
     await chmod(join(binDir, "kino-recorder"), 0o755);
     const recorderHelperVersion = (await run(join(binDir, "kino-recorder"), ["--version"], { capture: true })).trim();
+    const framesHelperArgs = ["swiftc", "-O", "-target", `arm64-apple-macos${CONFIG.target.minimumMacOS}`, "-o", join(binDir, "kino-frames"), FRAMES_HELPER_SOURCE];
+    await run("xcrun", framesHelperArgs, { env: envBase });
+    await chmod(join(binDir, "kino-frames"), 0o755);
+    const framesHelperVersion = (await run(join(binDir, "kino-frames"), ["--version"], { capture: true })).trim();
     const detectedCodecCapabilities = await assertRequiredFfmpegCodecs(join(binDir, "ffmpeg"), CONFIG.requiredCodecs);
 
     const licenseEntries = [
@@ -680,6 +688,8 @@ async function build() {
     await copyFile(MEASURE_HELPER_SOURCE, join(rebuildRoot, "backend", "measure", "kino-measure.swift"));
     await mkdir(join(rebuildRoot, "backend", "recorder"), { recursive: true });
     await copyFile(RECORDER_HELPER_SOURCE, join(rebuildRoot, "backend", "recorder", "kino-recorder.swift"));
+    await mkdir(join(rebuildRoot, "backend", "frames"), { recursive: true });
+    await copyFile(FRAMES_HELPER_SOURCE, join(rebuildRoot, "backend", "frames", "kino-frames.swift"));
 
     const cargoMetadataText = await run("cargo", ["metadata", "--format-version", "1", "--locked", "--offline"], { cwd: gifskiSource, env: envBase, capture: true });
     const cargoMetadata = JSON.parse(cargoMetadataText);
@@ -702,6 +712,7 @@ async function build() {
       "kino-cutout: part of kino (MIT), compiled from ../sources/rebuild/backend/cutout/kino-cutout.swift; it calls the Vision framework that macOS provides and contains no Apple code or model files.",
       "kino-measure: part of kino (MIT), compiled from ../sources/rebuild/backend/measure/kino-measure.swift; it calls the Vision and SoundAnalysis frameworks that macOS provides and contains no Apple code or model files.",
       "kino-recorder: part of kino (MIT), compiled from ../sources/rebuild/backend/recorder/kino-recorder.swift; it calls the ScreenCaptureKit and AVFoundation frameworks that macOS provides and contains no Apple code.",
+      "kino-frames: part of kino (MIT), compiled from ../sources/rebuild/backend/frames/kino-frames.swift; it calls the VideoToolbox framework that macOS provides and contains no Apple code or model files.",
       "The exact configure arguments, source checksums, toolchain details, and system dylib closure are recorded in ../build-manifest.json.",
       "",
     ].join("\n");
@@ -750,6 +761,7 @@ async function build() {
         cutoutHelper: { version: cutoutHelperVersion, sourceSha256: await sha256File(CUTOUT_HELPER_SOURCE), swiftcArgs: cutoutHelperArgs.slice(1, 4) },
         measureHelper: { version: measureHelperVersion, sourceSha256: await sha256File(MEASURE_HELPER_SOURCE), swiftcArgs: measureHelperArgs.slice(1, 4) },
         recorderHelper: { version: recorderHelperVersion, sourceSha256: await sha256File(RECORDER_HELPER_SOURCE), swiftcArgs: recorderHelperArgs.slice(1, 4) },
+        framesHelper: { version: framesHelperVersion, sourceSha256: await sha256File(FRAMES_HELPER_SOURCE), swiftcArgs: framesHelperArgs.slice(1, 4) },
         configureArgs: Object.fromEntries(["pkgconf", "x264", "libvpx", "opus", "ffmpeg"].map((name) => [name, CONFIG.tools[name].configureArgs])),
         ffmpegConfigureArgs: ffmpegArgs.map((arg) => arg.replaceAll(stage, "{stage}").replaceAll(pkgConfig, "{pkgConfig}")),
         gifskiCargoArgs: CONFIG.tools.gifski.cargoArgs,

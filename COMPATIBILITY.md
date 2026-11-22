@@ -1003,7 +1003,8 @@ How to read it:
   count|times}` replays one file moment as muted move-made copies in the clip's direction and speed; reduced
   motion drops speed-ups, growth and flips. Evidence: `engine/moves.test.js`. Not rendered or judged yet.
 - **velocity move (speed graph over hits)**: Verified. `move {name:"velocity", layer, speeds, beats|times}` eases
-  speed keys on beats (times snap to half beats), sets flow, blur and mute; an agent op renders fast, slow, fast.
+  speed keys on beats (times snap to half beats); drawn footage holds its drawings, other footage gets flow; sets
+  blur and mute; an agent op renders fast, slow, fast; a slow key on anime drawn on twos was checked frame by frame.
   Evidence: `engine/moves.test.js`, `backend/media-speed-export.test.mjs`.
 - **Footage motion blur (`mediaMotionBlur`)**: Verified. A shutter angle; VideoToolbox motion blur (macOS 15.4)
   or a neighbor blend, scaled by speed, made once per clip and kept by size and modified time.
