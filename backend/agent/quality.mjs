@@ -45,6 +45,7 @@ const CACHE_SIZE = 64;
 const CACHE_BYTES = 512 * 1024 * 1024;
 // The longest a check waits, in all, on old videos' first frame facts (one FFmpeg run each).
 const FACTS_WAIT_MS = 8000;
+const TEXT_WAIT_MS = 90_000;
 
 // Bytes of a model's samples (typed arrays; a plain array counts 8 bytes a slot).
 function modelBytes(model) {
@@ -612,7 +613,7 @@ async function peopleIn(scene, peopleOf, make) {
  * long its renders wait after the last call or render (render-activity.mjs QUIET_MS; tests shorten it).
  */
 
-export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = null, factsWaitMs = FACTS_WAIT_MS, references = null, rhythms = null, measureRender = null, house = null, cacheBytes = CACHE_BYTES, reuseFrames = true, quietMs, scriptChanges = null, listMedia = null } = {}) {
+export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = null, factsWaitMs = FACTS_WAIT_MS, textWaitMs = TEXT_WAIT_MS, references = null, rhythms = null, measureRender = null, house = null, cacheBytes = CACHE_BYTES, reuseFrames = true, quietMs, scriptChanges = null, listMedia = null } = {}) {
   const cache = new Map();
   // Frames rendered for earlier checks, reused where a changed scene looks the same (frame-reuse.mjs).
   const frameReuse = reuseFrames ? createFrameReuse() : null;
@@ -683,6 +684,13 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
       let timer;
       await Promise.race([Promise.all([...asked.values()].map((entry) => entry.job)), new Promise((done) => { timer = setTimeout(done, factsWaitMs); })]);
       clearTimeout(timer);
+      // A record whose burned-in text was read by an older reader is read again once (videoFacts); its old subtitle ranges are not used
+      // while that read runs, so the check waits for it, up to textWaitMs (a file is read once, the next check finds it saved).
+      const stale = [...asked].filter(([src]) => { const record = records.get(src); return record?.burnedText && !burnedTextCurrent(record); }).map(([, entry]) => entry.job);
+      if (stale.length) {
+        await Promise.race([Promise.all(stale), new Promise((done) => { timer = setTimeout(done, textWaitMs); })]);
+        clearTimeout(timer);
+      }
     }
     for (const scene of document.scenes) for (const layer of scene.layers) {
       if (!["image", "video", "audio"].includes(layer.type) || !layer.src || layer.src in names) continue;

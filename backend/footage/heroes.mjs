@@ -268,7 +268,7 @@ export function rankHeroes(files, { most = HEROES_MOST, perFile = null } = {}) {
     const reason = [...looked, ...top.map((signal) => `${signal.says(moment)} (top ${Math.max(1, Math.round((1 - signals[signal.key]) * 100))}%)`)].slice(0, 3).join(" · ") || "no strong signal";
     const scale = 0.6 + 0.8 * lookRank[index];
     const kept = moment.subtitled ? SUBTITLED : 1;
-    return { src: moment.src, name: moment.name, t: moment.t, score: Math.round((100 * (0.5 * mean + 0.5 * best) * scale * kept) / 1.4),
+    return { src: moment.src, name: moment.name, t: moment.t, luma: Array.isArray(moment.look) ? moment.look[0] : null, score: Math.round((100 * (0.5 * mean + 0.5 * best) * scale * kept) / 1.4),
       reason: moment.subtitled ? `${reason} · a subtitle is burned in here` : reason, signals: { ...signals, highlight: r2(lookRank[index]) } };
   }).sort((a, b) => b.score - a.score || a.t - b.t);
   const fileCount = new Set(all.map((moment) => moment.src)).size;

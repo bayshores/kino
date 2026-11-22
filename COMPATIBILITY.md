@@ -1237,7 +1237,7 @@ How to read it:
   named, all 6 with a ready fix: a crop, an in-point move inside the source shot, or a swap to a clean moment of
   other footage; applying them left none of the 6 and no reshown). Frames are read at most 160 a clip; check lists the
   shots whose subtitle shows 0.2 s; heroes rank them lower. Evidence: `engine/qualityRules.test.js` (burned_subtitles).
-  Gap: a Mac only; a swap changes the shot and can land on a flash frame or add a jump_cut.
+  Gap: a Mac only; a swap changes the shot (near-white and near-black moments are skipped by mean brightness, a pale fade-in can still pass) and can add a jump_cut.
 - **Burned-in text on any clip** (`burned_text`, info): Stub-verified, measured on 3 round-4 clips. Each clip's
   frames are read at 960 px (every 0.25 s plus the last frame); look source prints the marks and subtitles;
   check names a kino text beside a burned-in subtitle and a mark in the frame, each with one crop call
