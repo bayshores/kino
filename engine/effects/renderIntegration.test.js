@@ -298,3 +298,39 @@ test("contained effects entirely outside the scene do not abort the native rende
   `], { input: svg, encoding: "utf8", timeout: 10_000, maxBuffer: 64 * 1024 });
   assert.equal(child.status, 0, child.stderr || String(child.error ?? child.signal));
 });
+
+test("sharpen steepens a soft edge and never passes the flat levels beside it (no halo); deband smooths a stepped ramp", () => {
+  // A gray ramp from 0x40 to 0xC0 over the middle fifth, flat on both sides.
+  const ramp = (animations, stops) => scene([createLayer("rectangle", { id: "ramp", name: "ramp", x: 0, y: 0, width: WIDTH, height: HEIGHT,
+    fill: { type: "linear", angle: 0, stops }, animations })]);
+  const soft = [{ offset: 0, color: "#404040" }, { offset: 0.4, color: "#404040" }, { offset: 0.6, color: "#C0C0C0" }, { offset: 1, color: "#C0C0C0" }];
+  const row = (svg) => { const values = pixels(svg); return Array.from({ length: WIDTH }, (_, x) => values[(Math.floor(HEIGHT / 2) * WIDTH + x) * 4]); };
+  const plain = row(renderSceneSvg(ramp([], soft), 0.5));
+  const sharp = row(renderSceneSvg(ramp([effect("s", "sharpen", { to: { amount: 2, radius: 2 } })], soft), 0.5));
+  assert.ok(Math.min(...sharp) >= 0x40 - 1 && Math.max(...sharp) <= 0xC0 + 1, `held inside the flat levels (${Math.min(...sharp)} to ${Math.max(...sharp)})`);
+  const steepest = (values) => Math.max(...values.slice(1).map((value, x) => Math.abs(value - values[x])));
+  assert.ok(steepest(sharp) > steepest(plain) * 1.3, `the edge is steeper (${steepest(plain)} -> ${steepest(sharp)} a pixel)`);
+  // Four flat steps of 3 levels each: deband leaves fewer distinct steps between them.
+  const steps = [0, 1, 2, 3].flatMap((index) => [{ offset: index / 4, color: `#${(0x60 + 3 * index).toString(16).repeat(3)}` }, { offset: (index + 1) / 4 - 0.001, color: `#${(0x60 + 3 * index).toString(16).repeat(3)}` }]);
+  const stepped = row(renderSceneSvg(ramp([], steps), 0.5));
+  const smooth = row(renderSceneSvg(ramp([effect("d", "deband", { to: { radius: 10, threshold: 0.03, grain: 0 } })], steps), 0.5));
+  const jumps = (values) => values.slice(1).filter((value, x) => Math.abs(value - values[x]) >= 3).length;
+  assert.ok(jumps(stepped) >= 3 && jumps(smooth) < jumps(stepped), `steps smoothed (${jumps(stepped)} -> ${jumps(smooth)} jumps of 3 levels)`);
+});
+
+test("echo draws the layer as it was count x every seconds before, oldest first at decay^k, blended by its mode; a clip asks for its earlier file frames", () => {
+  const moving = createLayer("rectangle", { id: "dot", name: "dot", x: 0, y: 20, width: 8, height: 8, fill: "#ffffff",
+    animations: [{ id: "move", name: "move", kind: "custom", start: 0, duration: 2, easing: "linear", from: { x: 0 }, to: { x: 60 } },
+      effect("echo", "echo", { start: 0, duration: 1.5, keepStill: "off", to: { count: 3, every: 0.2, decay: 0.5, mode: "screen" } })] });
+  const svg = renderSceneSvg(scene([moving]), 1);
+  const echoes = [...svg.matchAll(/<g opacity="([\d.]+)" style="mix-blend-mode:screen">.*?translate\(([\d.]+)/g)].map((match) => [Number(match[1]), Number(match[2])]);
+  assert.deepEqual(echoes, [[0.125, 12], [0.25, 18], [0.5, 24]], "oldest first, each at its earlier place");
+  assert.ok(!renderSceneSvg(scene([moving]), 1.8).includes("mix-blend-mode:screen"), "none after its window");
+  const asked = [];
+  const clip = createLayer("video", { id: "clip", name: "clip", x: 0, y: 0, width: WIDTH, height: HEIGHT, src: "/api/media/clip.mp4", mediaDuration: 4,
+    animations: [effect("echo", "echo", { start: 0, duration: 2, keepStill: "off", to: { count: 2, every: 0.1, decay: 0.6, mode: "add" } })] });
+  const frame = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const added = renderSceneSvg(scene([clip]), 1, { videoFrames: { clip: ({ sourceTime }) => { asked.push(Math.round(sourceTime * 100) / 100); return frame; } } });
+  assert.deepEqual(asked, [1, 0.8, 0.9], "the frame's own picture, then the echoes' earlier ones");
+  assert.match(added, /mix-blend-mode:plus-lighter/);
+});

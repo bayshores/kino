@@ -87,6 +87,8 @@ export const TECHNIQUES = Object.freeze([
   technique("syncopated", "rhythm", "cuts or accents placed between beats on purpose", "variety in music-led edits"),
   technique("roll", "rhythm", "a run of words, pictures or clips in one place that speeds up and lands on one", "a list that builds to the product's name; a montage into the payoff"),
   technique("hold", "rhythm", "a long still moment with nothing changing", "letting something land; contrast after a fast run"),
+  // Never dealt: a strong look that only fits a hype section (move hue-cycle builds it).
+  Object.freeze({ ...technique("hue-cycle", "rhythm", "one shot changes to a new color on each beat", "a hype section of a music or anime edit, a held or repeated shot"), deal: false }),
 ]);
 
 export const TECHNIQUE_GROUPS = Object.freeze(["transition", "camera", "type", "texture", "set-piece", "rhythm"]);

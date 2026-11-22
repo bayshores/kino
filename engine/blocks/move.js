@@ -129,7 +129,8 @@ function readField(move, key, field, value) {
       if (typeof value !== "string" || !HEX.test(value)) throw new Error(`${where} is a hex color such as #FFFFFF${field.auto ? ', or "auto"' : ""}.`);
       return value.toUpperCase();
     }
-    case "colors": return list(value).map((entry) => {
+    case "colors": if (field.auto && value === "auto") return "auto";
+      return list(value).map((entry) => {
       if (typeof entry !== "string" || !HEX.test(entry)) throw new Error(`${where} is a list of hex colors such as ["#3BEA7A", "#E0308F"].`);
       return entry.toUpperCase();
     });
