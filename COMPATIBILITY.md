@@ -2040,9 +2040,9 @@ How to read it:
   and on run b's 3 real labels the reader read none (all 3 left out); the reader is macOS only; a picture added by add_layer in
   the same edit is not sampled for the fill.
 - **Type by kind of edit** (board text, `add_layer` with `role`, `add_captions {speech}`, the lock's fonts draft): Unit-tested. With a
-  brief and no type label or project text, a payoff or subtitle takes the style bible's face, else a catalog face for the brief's
-  kind (hard music edit, lyric, spoken captions, product spot; two pairs, the project's seed picks one), not Inter; a family the
-  agent names wins. Evidence: `backend/agent-fonts.test.mjs` ("type by kind"). Gap: the test calls jobFace and lockCall; no test
+  brief and no type label or project text, a payoff or subtitle takes the style bible's face, else an OFL catalog face for the
+  brief's kind (hard music edit, lyric, spoken captions, product spot; two pairs, the project's seed picks one; none a Fontshare
+  face, which a share link's live viewer is never sent), not Inter; a family the agent names wins. Evidence: `backend/agent-fonts.test.mjs` ("type by kind"). Gap: the test calls jobFace and lockCall; no test
   server run, as its catalog has downloads off and no kind face cached.
 - **Face at the call** (board, `add_layer`, `set_font`, compose): Test-verified. A face named but not loaded is said in that
   edit's notes with the face drawn now and the one call that loads it (set_font from the catalog, else import); a local face the

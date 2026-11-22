@@ -2,8 +2,11 @@
 // display and caption faces kino offers come from what kind of edit the brief describes (a hard music
 // edit, a lyric video, spoken-word captions, a product or car spot), not from one plain default face.
 // Each kind has two pairs; the project's seed picks one, so two projects of one kind differ. Every
-// family is in kino's font catalog (Fontshare and Google families). A face the agent, a reference or
-// the bible names always wins, and every family stays available by name: nothing here bans a face.
+// family is an SIL OFL Google family in kino's font catalog: a share link's viewer draws the project
+// live and is never sent a Fontshare face (ITF FFL, this machine only), so a default in one would
+// show its viewers a fallback. A Fontshare face comes in only when the brief's bible, a reference's
+// measured lettering or the agent names it. A face the agent, a reference or the bible names always
+// wins, and every family stays available by name: nothing here bans a face.
 // GUESS: pairs picked by eye per kind (2026-11-22, after the owner called first passes in Inter,
 // Montserrat and Anton "google slides"); library {topic:"fonts", like} measures a reference's letters.
 
@@ -19,29 +22,29 @@ export const KIND_FACES = Object.freeze({
   music: {
     about: "a hard music edit (cut on the beat, AMV, hype)",
     pairs: [
-      { display: { family: "Tanker", weight: 400 }, caption: { family: "Cabinet Grotesk", weight: 800 }, why: "condensed heavy caps that land like a hit, a grotesk with an edge for lines" },
-      { display: { family: "Big Shoulders", weight: 900 }, caption: { family: "Satoshi", weight: 900 }, why: "tall compressed black caps for one word a beat, a black geometric sans for lines" },
+      { display: { family: "Big Shoulders", weight: 900 }, caption: { family: "Bricolage Grotesque", weight: 800 }, why: "tall compressed black caps for one word a beat, a grotesk with ink traps for lines" },
+      { display: { family: "Anybody", weight: 900 }, caption: { family: "Schibsted Grotesk", weight: 800 }, why: "a heavy display grotesk with sharp, odd joins that lands like a hit, a newspaper grotesk for lines" },
     ],
   },
   lyric: {
     about: "a lyric or kinetic type video",
     pairs: [
-      { display: { family: "Boska", weight: 900 }, caption: { family: "Satoshi", weight: 700 }, why: "a high-contrast display serif reads like a record sleeve, not a slide" },
-      { display: { family: "Clash Display", weight: 600 }, caption: { family: "General Sans", weight: 600 }, why: "a tight display grotesk with sharp joins for words that move" },
+      { display: { family: "Bodoni Moda", weight: 900 }, caption: { family: "Syne", weight: 600 }, why: "a high-contrast didone reads like a record sleeve, not a slide" },
+      { display: { family: "Young Serif", weight: 400 }, caption: { family: "Familjen Grotesk", weight: 600 }, why: "a soft heavy retro serif with a quirky grotesk for words that move" },
     ],
   },
   captions: {
     about: "spoken-word captions (podcast, talk, interview)",
     pairs: [
-      { display: { family: "Clash Display", weight: 700 }, caption: { family: "Cabinet Grotesk", weight: 800 }, why: "a heavy grotesk with character carries word-by-word captions without the stock caption look" },
-      { display: { family: "Zodiak", weight: 800 }, caption: { family: "Satoshi", weight: 900 }, why: "a black geometric sans for the words, an editorial serif for the hook" },
+      { display: { family: "Syne", weight: 800 }, caption: { family: "Bricolage Grotesque", weight: 800 }, why: "a heavy grotesk with ink traps carries word-by-word captions without the stock caption look" },
+      { display: { family: "Gloock", weight: 400 }, caption: { family: "Schibsted Grotesk", weight: 900 }, why: "a black newspaper grotesk for the words, a sharp serif for the hook" },
     ],
   },
   product: {
     about: "a product, car or app spot, or a trailer",
     pairs: [
-      { display: { family: "Panchang", weight: 700 }, caption: { family: "Switzer", weight: 500 }, why: "wide extended caps read engineered and premium, a quiet grotesk for small lines" },
-      { display: { family: "Clash Grotesk", weight: 600 }, caption: { family: "General Sans", weight: 500 }, why: "a confident grotesk headline over clean small type" },
+      { display: { family: "Unbounded", weight: 700 }, caption: { family: "Instrument Sans", weight: 500 }, why: "wide caps read engineered and premium, a quiet grotesk for small lines" },
+      { display: { family: "Syne", weight: 700 }, caption: { family: "Hanken Grotesk", weight: 500 }, why: "a wide geometric headline over clean small type" },
     ],
   },
 });

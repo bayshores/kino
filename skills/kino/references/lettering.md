@@ -50,12 +50,12 @@ Every face carries class tags: grotesk, editorial-serif, mono, condensed, heavy,
 
 ## Faces by kind of edit
 
-With a brief and no reference lettering, style bible face or project text, a payoff or subtitle with no family (board text, a text with a role, `add_captions {speech}` in a stand-in sans look) takes a face for the brief's kind of edit, and the receipt says which and why. Two pairs a kind, the project picks one (display / captions):
-- hard music edit (beat cuts, AMV, hype): Tanker / Cabinet Grotesk, or Big Shoulders / Satoshi. Condensed heavy caps land like a hit.
-- lyric or kinetic type video: Boska / Satoshi, or Clash Display / General Sans. A display serif reads like a record sleeve.
-- spoken-word captions (podcast, interview): Clash Display / Cabinet Grotesk, or Zodiak / Satoshi. A heavy grotesk with character, not the stock caption look.
-- product, car or app spot, trailer: Panchang / Switzer, or Clash Grotesk / General Sans. Wide caps read engineered.
-A family you name always wins (Inter for UI text or a brand that asks for it). These are kino's picks: with saved references, `default_font` flags them until a reference moment shows the face.
+With a brief and no reference lettering, bible face or project text, a payoff or subtitle with no family (board text, role text, `add_captions {speech}` in a plain sans look) takes a face for the brief's kind of edit; the receipt says which. Pairs (display / captions):
+- hard music edit (beat cuts, AMV, hype): Big Shoulders / Bricolage Grotesque, or Anybody / Schibsted Grotesk. Heavy compressed caps land like a hit.
+- lyric or kinetic type video: Bodoni Moda / Syne, or Young Serif / Familjen Grotesk. A high-contrast serif reads like a record sleeve.
+- spoken-word captions (podcast, interview): Syne / Bricolage Grotesque, or Gloock / Schibsted Grotesk. A heavy grotesk with character, not the stock caption look.
+- product, car or app spot, trailer: Unbounded / Instrument Sans, or Syne / Hanken Grotesk. Wide caps read engineered.
+All are OFL faces a share link draws; a Fontshare face only when the bible, a reference or you name it. A family you name wins (Inter for UI text or a brand). With saved references, `default_font` flags these picks until a reference moment shows the face.
 
 ## Fonts like a reference
 
