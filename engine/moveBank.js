@@ -11,6 +11,7 @@
 //   sound    hit | riser | gap | silence | word | bed
 //   kino     the kino names that build it (techniques, moves, effects, made cards)
 // Plain data in and out; backend/move-bank.mjs reads the file once.
+import { PLAIN_TAGS } from "./techniques.js";
 
 export const BANK_SECTIONS = Object.freeze(["intro", "build", "drop", "break", "outro"]);
 export const BANK_BEATS = Object.freeze(["downbeat", "bar", "phrase", "stop", "word", "free"]);
@@ -99,6 +100,17 @@ export function nearestMoves(bank, cue, { used = [], count = PICKS } = {}) {
     }
   }
   return picks;
+}
+
+/**
+ * What an edit already uses, as the names picks stay away from: the scene's made names (moves,
+ * effects, cut-outs: deck.js madeNamesIn) and the techniques check found ({tag: count}, its
+ * transitions among them: fade-black, dissolve, blur-through). Plain techniques (a cut, a hold) are
+ * in every edit and never count, as in the deck's own record of use.
+ */
+export function usedNames(made = [], techniques = {}) {
+  const found = Object.keys(techniques ?? {}).filter((tag) => techniques[tag] > 0 && !PLAIN_TAGS.includes(tag));
+  return [...new Set([...(made ?? []), ...found])];
 }
 
 const at = (value) => Math.round(Number(value) * 100) / 100;
