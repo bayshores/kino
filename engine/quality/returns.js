@@ -15,7 +15,7 @@ import { selectionStart } from "../duplicate.js";
 const SAME_PLACE = 0.25;
 // Two uses of one file within this many file seconds are one shot (a guess: half a second of
 // footage reads as the same moment).
-const SAME_SHOT = 0.5;
+export const SAME_SHOT = 0.5;
 const CHANGE_KEYS = ["scaleX", "scaleY", "rotation", "opacity", "fill", "fontSize", "width", "height"];
 const round = (value) => Math.round(value * 100) / 100 + 0;
 
