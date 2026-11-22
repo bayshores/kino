@@ -226,8 +226,9 @@ export function createSoundLibrary({ directory, addMedia, fetch = globalThis.fet
     return (near.length ? near : ["swish", "click", "impact"]).slice(0, count);
   }
 
-  // The edit kit, fetched once (sound-kit.mjs ensure); a no-op without one.
-  const ensureKit = async () => (kit && !kit.ready() ? kit.ensure() : { fetched: 0, failed: [] });
+  // The edit kit's state, starting its background fetch when it is missing (sound-kit.mjs start):
+  // never waits. null without a kit.
+  const ensureKit = () => kit?.start() ?? null;
   return { searchSounds, offerSounds, nearestKinds, listMusic, importItem, ensureKit, catalog: read };
 }
 

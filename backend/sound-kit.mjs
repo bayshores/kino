@@ -1,5 +1,5 @@
 // The edit kit: the sound effects video editors use (whooshes, impacts, hits, shutters, glitches,
-// risers), fetched on first use from free edit sound effect pack videos, never bundled. Each pack's
+// risers), fetched in the background on first use from free edit sound effect pack videos, never bundled. Each pack's
 // first 4 minutes download as audio only (yt-dlp), are cut at their silences, measured and
 // classified (engine/sfxFeatures.js), and kept as 16-bit mono WAV cuts in <data>/sound-kit with a
 // kit.json index. The automatic sound pass (place_sounds at:"all") picks from these first.
@@ -8,7 +8,7 @@
 // KIT_LIMITS.bytes on disk: past it the pack fetched longest ago is deleted first. kit.json is read
 // once per size and modified time. Nothing about the project is sent: only fixed video ids.
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { classifyEffect, soundFeatures } from "../engine/sfxFeatures.js";
 import { makeTempFolder, removeTempFolder } from "./temp-folders.mjs";
@@ -25,7 +25,11 @@ export const KIT_PACKS = Object.freeze([
   { id: "eCs8w3aAdSg", key: "amv", title: "12 SFX for AMV edits", channel: "Rasmx AMV" },
 ].map(Object.freeze));
 // keepSeconds: a longer sound (a boom rings 4 to 13 s) is kept to its first 2.5 s, faded over the last 0.3 s.
-export const KIT_LIMITS = Object.freeze({ bytes: 40 * 1024 * 1024, cutsPerPack: 60, minSeconds: 0.04, maxSeconds: 15, keepSeconds: 2.5 });
+// downloadBytes: one pack's audio download at most (the studied ones are 0.1 to 2.4 MB); fetchSeconds:
+// no new pack starts after this long in one background fetch.
+export const KIT_LIMITS = Object.freeze({ bytes: 40 * 1024 * 1024, cutsPerPack: 60, minSeconds: 0.04, maxSeconds: 15, keepSeconds: 2.5, downloadBytes: 30 * 1024 * 1024, fetchSeconds: 600 });
+// After a fetch fails, the next one waits this long (a pass every few seconds would retry YouTube each time).
+const RETRY_MS = 30 * 60 * 1000;
 const TRIM_FADE = 0.3;
 const RATE = 44100;
 // A silence: 0.25 s or more at least 40 dB under the pack's loudest 5 ms window.
@@ -108,7 +112,7 @@ export function createSoundKit({ directory, downloadAudio, decode, packs = KIT_P
   // kit.json, read once per size and modified time.
   function read() {
     let stamp = null;
-    try { const stat = statSync(index); stamp = `${stat.size}:${stat.mtimeMs}`; } catch { return { version: 1, packs: {} }; }
+    try { const info = statSync(index); stamp = `${info.size}:${info.mtimeMs}`; } catch { return { version: 1, packs: {} }; }
     if (cached?.stamp === stamp) return cached.data;
     let data = { version: 1, packs: {} };
     try { data = JSON.parse(readFileSync(index, "utf8")); } catch { /* unreadable: fetched again */ }
@@ -132,6 +136,7 @@ export function createSoundKit({ directory, downloadAudio, decode, packs = KIT_P
     const folder = await makeTempFolder("kino-sound-");
     try {
       const file = await downloadAudio(pack.id, folder);
+      if ((await stat(file)).size > limits.downloadBytes) throw new SoundKitError("too_big", `the pack's audio is over ${Math.round(limits.downloadBytes / 1048576)} MB`);
       const { samples, sampleRate } = await decode(file, { sampleRate: RATE });
       const counts = {}, cuts = [];
       let bytes = 0;
@@ -174,25 +179,52 @@ export function createSoundKit({ directory, downloadAudio, decode, packs = KIT_P
     }
   }
 
-  let pending = null;
+  let pending = null, failure = null;
+  // A pack trimmed for the byte limit stays out (data.dropped), so a full kit is not fetched again and again.
+  const missingPacks = (data) => packs.filter((pack) => !data.packs?.[pack.id] && !(data.dropped ?? []).includes(pack.id));
   async function ensureNow() {
     const data = read();
-    const missing = packs.filter((pack) => !data.packs?.[pack.id]);
+    const missing = missingPacks(data);
     if (!missing.length) return { fetched: 0, failed: [] };
     if (!downloadAudio || !decode) throw new SoundKitError("unavailable", "kino cannot fetch its edit sound kit here (no downloader).");
     const failed = [];
     let fetched = 0;
+    const started = Date.now();
     for (const pack of missing) {
-      try { data.packs = { ...(data.packs ?? {}), [pack.id]: await fetchPack(pack) }; fetched += 1; }
-      catch (error) { failed.push({ id: pack.id, reason: String(error?.message ?? error).split("\n")[0].slice(0, 160) }); }
+      // The time cap: no new pack starts after limits.fetchSeconds; the rest wait for the next pass.
+      if (Date.now() - started > limits.fetchSeconds * 1000) { failed.push({ id: pack.id, reason: `stopped after ${limits.fetchSeconds} s` }); continue; }
+      try {
+        data.packs = { ...(data.packs ?? {}), [pack.id]: await fetchPack(pack) };
+        fetched += 1;
+        // Saved after each pack, so the next pass uses what is on disk while the rest download.
+        const before = Object.keys(data.packs);
+        await trim(data);
+        data.dropped = [...new Set([...(data.dropped ?? []), ...before.filter((id) => !data.packs[id])])];
+        await save(data);
+      } catch (error) { failed.push({ id: pack.id, reason: String(error?.message ?? error).split("\n")[0].slice(0, 160) }); }
     }
-    if (fetched) { await trim(data); await save(data); }
+    if (failed.length) failure = { at: now(), reason: failed[0].reason, fetched };
     if (!fetched && failed.length === missing.length) throw new SoundKitError("offline", `kino could not fetch its edit sound kit (${failed[0].reason}); until it can, the pass places only the library sounds that measure edit-grade (key clicks: the CC0 swishes measure as pitched blips), so most moves stay silent.`);
     return { fetched, failed };
   }
-  // One fetch at a time: a second caller waits for the first.
+  // One fetch at a time: a second caller waits for the first (scripts and tests await it).
   const ensure = () => (pending ??= ensureNow().finally(() => { pending = null; }));
-  const ready = () => packs.length > 0 && packs.every((pack) => read().packs?.[pack.id]);
+  const ready = () => packs.length > 0 && !missingPacks(read()).length;
+  const onDisk = () => packs.filter((pack) => read().packs?.[pack.id]).length;
+  /**
+   * The call path's way in: never waits. The first need starts one background fetch (one pack at a
+   * time through the shared YouTube gate, each download capped at limits.downloadBytes, no new pack
+   * after limits.fetchSeconds) and answers at once with what is on disk now: {state: "ready"} or
+   * {state: "downloading" | "failed", have, of, reason?}. After a failure the next fetch waits RETRY_MS.
+   */
+  function start() {
+    if (ready()) return { state: "ready" };
+    const status = { have: onDisk(), of: packs.length };
+    if (pending) return { state: "downloading", ...status };
+    if (failure && now() - failure.at < RETRY_MS) return { state: "failed", ...status, reason: failure.reason };
+    ensure().catch(() => { /* kept in failure; the receipt names it on the next pass */ });
+    return { state: "downloading", ...status };
+  }
 
   function file(id) {
     for (const pack of Object.values(read().packs ?? {})) {
@@ -209,5 +241,5 @@ export function createSoundKit({ directory, downloadAudio, decode, packs = KIT_P
     return { source: "kino edit kit", id: `sfx:${id}`, title: id, creator: found.channel, page, license: "unknown (YouTube)", licenseUrl: "",
       line: `"${id}" cut from "${found.title}" by ${found.channel} (${page}), license unknown (YouTube)` };
   }
-  return { entries, ensure, ready, file, credit, packs };
+  return { entries, ensure, start, ready, file, credit, packs };
 }

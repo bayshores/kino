@@ -270,6 +270,8 @@ export async function startTestServer({ ownerToken = "kino-test-owner", allow = 
     // Nor the origin search of a brief's about line: it would reach YouTube from a test.
     KINO_YTDLP: path.join(dataDirectory, "no-yt-dlp"),
     KINO_LOOK_DOWNLOAD: "0",
+    // Nor the edit sound kit's YouTube packs (backend/sound-kit.mjs).
+    KINO_SOUND_KIT: "0",
     // It stops when this test process dies (backend/index.mjs), even one killed mid-run.
     KINO_EXIT_WITH_PARENT: "1",
   }, extraEnv);
