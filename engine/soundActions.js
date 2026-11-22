@@ -255,6 +255,23 @@ export function louderSound(where, under, own, pool = []) {
   return pick ? { id: pick.id, db: round1(pick.level - own), short } : null;
 }
 
+/** How many LU a sound at the volume limit still sits under its aim (0 when it reaches it or is not measured). */
+export function shortOf(where, under) {
+  if (where.level === "unmeasured" || where.volume < MAX_VOLUME) return 0;
+  const short = round1(where.bed - where.effect - 20 * Math.log10(where.volume) - under);
+  return short > 0.05 ? short : 0;
+}
+// A sound short of its aim by more than this many LU is offered a dip of the song under it (a short
+// one: DUCK_FADE s down, DUCK_FADE_UP s back), by at most DUCK_MAX_DB.
+export const DUCK_AFTER = 6;
+const DUCK_MAX_DB = 12, DUCK_FADE = 0.05, DUCK_FADE_UP = 0.4;
+/** The song's dip under a sound `short` LU under its aim: {db, to, call}, a duck_audio call that dips the song to `to` under layer `id`. */
+export function duckOffer(sceneId, song, id, short) {
+  const db = Math.min(DUCK_MAX_DB, short);
+  const to = Math.round(10 ** (-db / 20) * 100) / 100;
+  return { db: round1(db), to, call: `edit {ops:[{op:"duck_audio", scene:"${sceneId}", layer:"${song}", under:["${id}"], to:${to}, fade:${DUCK_FADE}, fadeUp:${DUCK_FADE_UP}}]}` };
+}
+
 /** A library sound's measured level for louderSound: its LUFS when it has one, else its peak less PEAK_OVER_MOMENTARY. */
 export const catalogLevel = (sound) => (Number.isFinite(sound?.lufs) && sound.lufs > -70 ? sound.lufs : Number.isFinite(sound?.peak) ? sound.peak - PEAK_OVER_MOMENTARY : null);
 const round3 = (value) => Math.round(value * 1000) / 1000;
@@ -300,12 +317,15 @@ export function applyPlaceSounds(document, operation) {
     }));
     // At the volume limit and still under its aim: the next louder sound of its kind, as one edit call.
     const louder = louderSound(where, under, Number.isFinite(sound.level) ? sound.level : where.effect, sound.pool);
+    const short = shortOf(where, under);
+    const duckLayer = operation.song ?? bedLayers[0]?.id;
+    const duck = short > DUCK_AFTER && duckLayer ? duckOffer(scene.id, duckLayer, id, short) : null;
     const call = louder ? `edit {ops:[{op:"delete_layer", layer:"${id}"}, {op:"place_sounds", scene:"${scene.id}", at:[{at:${sound.action ? `"${sound.action}"` : sound.at}, sound:"sfx:${louder.id}"${under !== fallback ? `, under:${under}` : ""}}]}]}` : null;
     // A game, sci-fi or cartoon sound nobody asked for: advice with the next call (never a refusal).
     const calmer = sound.pool?.find((other) => !THEMED_FAMILIES.includes(other.family));
     const themed = THEMED_FAMILIES.includes(sound.heard?.family) && !sound.themeAsked
       ? { family: sound.heard.family, call: calmer ? `edit {ops:[{op:"delete_layer", layer:"${id}"}, {op:"place_sounds", scene:"${scene.id}", at:[{at:${sound.action ? `"${sound.action}"` : sound.at}, sound:"sfx:${calmer.id}"${under !== fallback ? `, under:${under}` : ""}}]}]}` : null } : null;
-    placed.push({ layer: id, at: sound.at, kind, ...(sound.action ? { action: sound.action } : {}), ...(sound.tags ? { tags: sound.tags } : {}), ...(sound.swell ? { swell: true } : {}), file: sound.name ?? sound.src, under, ...where, ...(louder ? { louder: { ...louder, call } } : {}),
+    placed.push({ layer: id, at: sound.at, kind, ...(sound.action ? { action: sound.action } : {}), ...(sound.tags ? { tags: sound.tags } : {}), ...(sound.swell ? { swell: true } : {}), file: sound.name ?? sound.src, under, ...where, ...(short ? { short } : {}), ...(duck ? { duck } : {}), ...(louder ? { louder: { ...louder, call } } : {}),
       ...(sound.heard ? { heard: heardText(sound.heard) } : {}), ...(themed ? { themed } : {}) });
   }
   // The at:"all" pass: a swell from the song into each strong hit, then the beds' pumps (a swell
@@ -370,8 +390,10 @@ const tagsOf = (entry) => (entry.action ? ` (${entry.action}${entry.tags?.length
 function placedLine(entry) {
   const level = entry.level === "unmeasured" ? `volume ${entry.volume} (${entry.bed === null ? "no song measured there" : "the sound's loudness was not measured"})`
     : `volume ${entry.volume}, ${round1(entry.bed - entry.effect - 20 * Math.log10(entry.volume))} LU under the song (${entry.bed} LUFS)${entry.level === "peak" ? ", level from peak" : ""}`;
-  const louder = entry.louder ? `; at the volume limit, ${entry.louder.short} LU short of the aim: sfx:${entry.louder.id} measures ${entry.louder.db} dB louder: ${entry.louder.call}` : "";
+  const louder = entry.louder ? `; at the volume limit, ${entry.louder.short} LU short of the aim: sfx:${entry.louder.id} measures ${entry.louder.db} dB louder: ${entry.louder.call}`
+    : entry.short ? `; at the volume limit, ${entry.short} LU short of the aim, and no louder sound of its kind` : "";
+  const duck = entry.duck ? `${entry.louder ? "; or" : "; to be heard,"} dip the song ${entry.duck.db} dB under it: ${entry.duck.call}` : "";
   const heard = entry.heard ? `; heard ${entry.heard}` : "";
   const themed = entry.themed ? `; sound: this is a ${entry.themed.family} sound and the brief and song do not call for one${entry.themed.call ? `: a calmer one: ${entry.themed.call}` : ""}` : "";
-  return `${entry.layer} at ${round3(entry.mediaStart)}${entry.mediaOffset ? ` (head trimmed ${entry.mediaOffset} s)` : ""}${tagsOf(entry)}, ${level}${heard}${themed}${louder}`;
+  return `${entry.layer} at ${round3(entry.mediaStart)}${entry.mediaOffset ? ` (head trimmed ${entry.mediaOffset} s)` : ""}${tagsOf(entry)}, ${level}${heard}${themed}${louder}${duck}`;
 }

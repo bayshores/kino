@@ -3,12 +3,12 @@
 // child layer counts as its top-level group), "music" for any sound layer, a scene's own
 // settings, and "render" while it renders. Another agent's save that touches a held part is
 // refused before it saves anything ({waiting, holder}) and the waiting agent is listed.
-// A hold lasts until the holder has been quiet for LOCK_QUIET_MS (its turn ended), until it
+// A hold lasts until the holder has made no call for LOCK_QUIET_MS (90 s: its turn ended; a wait or an ask poll is not a call that renews it), until it
 // releases it (notes {action:"release"}), until the person frees it on the dashboard, or until
 // the agent stops. The person's own changes never take or wait for a part.
 // Kept in memory only: a restart frees every part.
 
-export const LOCK_QUIET_MS = 2 * 60 * 1000;
+export const LOCK_QUIET_MS = 90 * 1000;
 export const MUSIC = Object.freeze({ key: "music", label: "music" });
 export const RENDER = Object.freeze({ key: "render", label: "render" });
 const PARTS_KEPT = 500;

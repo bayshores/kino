@@ -328,12 +328,13 @@ export async function createCrew({ directory, now = Date.now, publish = () => nu
    * Runs before an agent's call. Returns null to go ahead, or {crew, text, data} for the agent:
    * crew is "stopped", "denied" (it may only look), "budget" (held past its budget) or "held".
    */
-  async function gate({ agent, verb, write, projectId }) {
+  // `poll`: a call that only waits (render wait, notes ask): it shows the agent is there but does not renew its holds.
+  async function gate({ agent, verb, write, projectId, poll = false }) {
     const member = join(agent, projectId);
     if (!member) return null;
     const at = now();
     member.lastAt = iso(at);
-    locks.touch(member.id);
+    if (!poll) locks.touch(member.id);
     changed();
     if (ended(member) || member.status === "asleep") {
       return refusal("stopped", member, { stopped: true, next: `The person stopped you (${member.endReason ?? "stopped"}). Nothing was done. End your turn now.` });

@@ -120,7 +120,7 @@ import { varietyFacts, varietyLine, varietyNarrow, shotsChanged } from "../../en
 import { bareGaps, bareStrips, closeGap } from "../../engine/quality/bareGaps.js";
 import { madeLine } from "../../engine/quality/madeShare.js";
 import { catalogLevel, KIND_WORDS as SOUND_KIND_WORDS, planSoundPass, transientOf, visibleActions } from "../../engine/soundActions.js";
-import { centroidAt, centroidTrack, EDIT_KINDS, MATCH_BRIGHTNESS, pickForHit, THEMED_FAMILIES } from "../../engine/sfxFeatures.js";
+import { centroidAt, centroidTrack, EDIT_KINDS, MATCH_BRIGHTNESS, pickForHit, themesCalledFor, THEMED_FAMILIES } from "../../engine/sfxFeatures.js";
 import { planSongMoves } from "../../engine/songMoves.js";
 import { movesChanged, noEffectsAsked, SILENT_MIN, silentHitCount, silentLine, songHits, soundsCall } from "./silent-hits.mjs";
 import { footageCueTime } from "../../engine/footageCues.js";
@@ -1856,7 +1856,7 @@ export function createAgentService(deps) {
     }
   }
   const lockData = (wait) => ({ crew: "waiting", ...wait,
-    next: `Nothing was saved: ${wait.holder} is changing ${wait.parts.join(", ")}. Work on another part, or try again in a while (a part is free when its holder releases it or has been quiet 2 minutes). If ${wait.holder} is you from an earlier command, give your kino commands one name: KINO_AGENT_SESSION=<name> kino ...` });
+    next: `Nothing was saved: ${wait.holder} is changing ${wait.parts.join(", ")}. Work on another part, or try again in a while (a part is free when its holder releases it or has made no call for 90 s). If ${wait.holder} is you from an earlier command, give your kino commands one name: KINO_AGENT_SESSION=<name> kino ...` });
 
   // The answer to a call the crew refused (crew.mjs gate, or a held part): nothing changed, and
   // the call counts in the turn. "stopped" and "denied" are errors the agent must not repeat.
@@ -1876,7 +1876,8 @@ export function createAgentService(deps) {
     if (!deps.crew || !agent || meta.live.replay || meta.by === "you" || meta.reviewed || meta.approved) return null;
     const named = verb === "project" ? input.id ?? input.project : input.project;
     const projectId = typeof named === "string" ? named : await readCurrent();
-    return deps.crew.gate({ agent, verb, write: isWrite(verb, input), projectId: projectId ?? null });
+    const poll = (verb === "render" && input.action === "wait") || (verb === "notes" && input.action === "ask");
+    return deps.crew.gate({ agent, verb, write: isWrite(verb, input), projectId: projectId ?? null, poll });
   }
 
   // A render start holds "render" for the agent while it renders. Render starts still on their
@@ -2839,12 +2840,15 @@ export function createAgentService(deps) {
   // CLAP labels, once per file size and modified time (backend/sound-heard.mjs), at most 64 files.
   const heardCache = createHeardCache({ embed: (samples, rate) => deps.embedSound?.(samples, rate), decode: decodeMono });
   // Words in the brief, the person's messages or the song's name that call for a game, sci-fi or cartoon sound.
-  const THEME_WORDS = { game: /\b(games?|gaming|arcade|8-?bit|retro|pixel)\b/i, "sci-fi": /\b(sci-?fi|science fiction|lasers?|space|futur\w*|cyber\w*|robots?|aliens?)\b/i, cartoon: /\b(cartoons?|toons?|silly|goofy|comedy|funny|meme)\b/i };
+  // The brief's never line refuses a family ("no game sounds"), and a refused family is never asked (themesCalledFor).
   async function themesAskedFor(document, scene) {
     const saved = await agentState.read(document.id).catch(() => null);
-    const said = [...Object.values(saved?.brief?.fields ?? {}).flatMap((value) => (Array.isArray(value) ? value : [value]).map((entry) => (typeof entry === "string" ? entry : entry?.text))),
+    const lines = (value) => (Array.isArray(value) ? value : [value]).map((entry) => (typeof entry === "string" ? entry : entry?.text));
+    const fields = Object.entries(saved?.brief?.fields ?? {});
+    const said = [...fields.filter(([name]) => name !== "never").flatMap(([, value]) => lines(value)),
       ...scene.layers.filter((layer) => layer.type === "audio" && !/^sfx-/.test(layer.id)).map((layer) => `${layer.name ?? ""} ${String(layer.src ?? "").split("/").pop()}`)].filter(Boolean).join("\n");
-    return Object.entries(THEME_WORDS).filter(([, pattern]) => pattern.test(said)).map(([family]) => family);
+    const never = fields.filter(([name]) => name === "never").flatMap(([, value]) => lines(value)).filter(Boolean).join("\n");
+    return themesCalledFor({ said, never });
   }
   // Each action's offers ({id: [sound]}): the nth action of a kind starts n places further along its
   // kind's list, so three impacts are offered three files, and place_sounds places what was offered.
@@ -2928,6 +2932,11 @@ export function createAgentService(deps) {
     // Each file is measured once per call (a file placed twice reads its waveform and loudness once).
     const measured = new Map();
     let themesCalled = null;
+    // The game, sci-fi or cartoon families this pass may offer: the brief's (never refuses one) and the ones the words of this entry name ("what: laser zap"), unless the brief's never line refuses them.
+    async function themesFor(what) {
+      const called = (themesCalled ??= await themesAskedFor(document, scene));
+      return [...new Set([...called.asked, ...themesCalledFor({ said: String(what ?? "") }).asked])].filter((family) => !called.refused.includes(family));
+    }
     // One sound entry for the engine: the file's transient, its loudness and its kind's louder pool.
     async function soundOf(file, { at, kind, action = null, tags = null, what, under, swell = false }) {
       const src = file.src ?? `/api/media/${file.id}`;
@@ -2950,13 +2959,13 @@ export function createAgentService(deps) {
       // offers the next louder one when this sound reaches the volume limit short of its aim.
       const kindWords = what ?? SOUND_KIND_WORDS[kind];
       const edit = what === undefined && EDIT_KINDS[kind] ? { edit: EDIT_KINDS[kind] } : {};
-      const pool = kindWords ? (deps.soundLibrary?.offerSounds?.(kindWords, { seed: document.id, low: kind === "impact" || what !== undefined, count: 40, ...edit }) ?? [])
+      const pool = kindWords ? (deps.soundLibrary?.offerSounds?.(kindWords, { seed: document.id, low: kind === "impact" || what !== undefined, count: 40, themes: await themesFor(what), ...edit }) ?? [])
         .filter((sound) => sound.id !== libraryId).map((sound) => ({ id: sound.id, level: catalogLevel(sound), family: sound.heard?.family })).filter((sound) => Number.isFinite(sound.level)) : [];
       const level = catalogLevel(listed);
       // What it sounds like: the catalog's stored record, else measured now (a file under 10 s only).
       const heard = listed?.heard ?? (Number(file.duration) <= HEARD_MAX_SECONDS ? await heardCache.get(fileOnDisk).catch(() => null) : null);
       let themeAsked = false;
-      if (heard?.family && THEMED_FAMILIES.includes(heard.family)) themeAsked = (themesCalled ??= await themesAskedFor(document, scene)).includes(heard.family);
+      if (heard?.family && THEMED_FAMILIES.includes(heard.family)) themeAsked = (themesCalled ??= await themesAskedFor(document, scene)).asked.includes(heard.family);
       return { at, kind: kind ?? "hit", ...(action ? { action: action.id, tags } : {}), src, name: file.name, duration: file.duration, peaks, curve, peak: listed?.peak,
         ...(heard ? { heard } : {}), ...(themeAsked ? { themeAsked } : {}),
         ...(Number.isFinite(level) ? { level } : {}), ...(pool.length ? { pool } : {}), ...(Number.isFinite(under) ? { under } : {}), ...(swell ? { swell: true } : {}) };
@@ -3010,7 +3019,7 @@ export function createAgentService(deps) {
         const played = new Set(scene.layers.filter((layer) => !/^sfx-/.test(layer.id)).map((layer) => mediaIdFromSource(layer.src)).filter(Boolean));
         file = entry.what !== undefined ? heldSoundFor(words, media, { skip: played, all: true }) : null;
         const pool = file ? [] : entry.what !== undefined
-          ? deps.soundLibrary?.offerSounds?.(entry.what, { seed: document.id, low: true, count: 6 }) ?? []
+          ? deps.soundLibrary?.offerSounds?.(entry.what, { seed: document.id, low: true, count: 6, themes: await themesFor(entry.what) }) ?? []
           : action ? [...(offered[action.id] ?? []), ...offersFor(kind, document, scene, media, 6)] : offersFor(kind, document, scene, media, 6);
         const pick = pool.find((sound) => !taken.has(sound.id)) ?? pool[0];
         if (pick) {

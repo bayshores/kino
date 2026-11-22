@@ -270,6 +270,30 @@ export const SOUND_FAMILIES = Object.freeze(["whoosh", "impact", "riser", "hit",
 // them and a placed one gets a note (the owner, 2026-11-22: a laser on every flash "sounds like a
 // fucking laser gun is shooting"), unless the brief or the song calls for them.
 export const THEMED_FAMILIES = Object.freeze(["game", "sci-fi", "cartoon"]);
+// Words that call for a game, sci-fi or cartoon sound.
+const THEME_WORDS = Object.freeze({ game: /\b(games?|gaming|arcade|8-?bit|retro|pixel)\b/i, "sci-fi": /\b(sci-?fi|science fiction|lasers?|zaps?|space|futur\w*|cyber\w*|robots?|aliens?)\b/i, cartoon: /\b(cartoons?|toons?|silly|goofy|comedy|funny|meme)\b/i });
+// A clause that says no ("no game sounds", "never lasers", "without zaps") up to its end.
+const NO_CLAUSE = /\b(?:no|never|without|avoid|skip|nor|not|don'?t(?: use)?|do not(?: use)?)\b[^.;,\n]*/gi;
+
+/**
+ * The themed families (THEMED_FAMILIES) that words call for and that the person refused:
+ * {asked, refused}. `said` is text that may ask (a brief line, the song's name); a clause that says
+ * no in it asks for nothing. `never` is the brief's never line: every family named there is refused,
+ * and a refused family is not asked, whatever else says it ("no game sounds" is not a game brief).
+ */
+export function themesCalledFor({ said = "", never = "" } = {}) {
+  const refused = Object.keys(THEME_WORDS).filter((family) => THEME_WORDS[family].test(String(never)) || [...String(said).matchAll(NO_CLAUSE)].some((match) => THEME_WORDS[family].test(match[0])));
+  const asking = String(said).replace(NO_CLAUSE, " ");
+  const asked = Object.keys(THEME_WORDS).filter((family) => THEME_WORDS[family].test(asking) && !refused.includes(family));
+  return { asked, refused };
+}
+/** The family a sound is: its heard record's, else a themed one its words name (a "click laser blast" is a laser), else the one its words point to. */
+export function familyOfSound(sound) {
+  if (sound?.heard?.family) return sound.heard.family;
+  const text = `${sound?.id ?? ""} ${sound?.words ?? ""}`;
+  const themed = FAMILY_WORDS.find(([family, pattern]) => THEMED_FAMILIES.includes(family) && pattern.test(text.toLowerCase()));
+  return themed ? themed[0] : soundFamily({ words: text });
+}
 
 // CLAP's closed label list for one sound, each with the family it points to.
 export const SOUND_LABELS = Object.freeze([

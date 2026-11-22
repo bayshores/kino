@@ -388,6 +388,11 @@ test("a sound at the volume limit short of its aim is offered the next louder so
   const deeper = { ...operation, under: 6 };
   applyOperations(documentWith([music]), [deeper], { reports: reports2 });
   assert.match(reports2.get(deeper).louder[0].call, /sound:"sfx:mid", under:6\}/);
+  // No louder sound: the receipt still says how far short it is and offers a short dip of the song under it.
+  const quiet = { ...operation, sounds: [{ ...operation.sounds[0], pool: [] }] };
+  const reports3 = new Map();
+  applyOperations(documentWith([music]), [quiet], { reports: reports3 });
+  assert.match(reports3.get(quiet).summary, /at the volume limit, 10 LU short of the aim, and no louder sound of its kind; to be heard, dip the song 10 dB under it: edit \{ops:\[\{op:"duck_audio", scene:"s", layer:"music", under:\["sfx-whoosh-1"\], to:0\.32, fade:0\.05, fadeUp:0\.4\}\]\}/);
 });
 
 test("the receipt says what each placed sound is, and a sci-fi sound nobody asked for gets a one-line note with the swap call", () => {

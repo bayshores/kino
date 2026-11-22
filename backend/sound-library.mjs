@@ -19,7 +19,7 @@ import { promisify } from "node:util";
 import { makeTempFolder, removeTempFolder } from "./temp-folders.mjs";
 import { synthEntries, synthWav } from "./sound-synth.mjs";
 import { KIT_WORDS } from "./sound-kit.mjs";
-import { heardText, THEMED_FAMILIES } from "../engine/sfxFeatures.js";
+import { familyOfSound, heardText, THEMED_FAMILIES } from "../engine/sfxFeatures.js";
 
 const run = promisify(execFile);
 
@@ -192,8 +192,10 @@ export function createSoundLibrary({ directory, addMedia, fetch = globalThis.fet
   // out, low sounds (sub, low, rumble) only when `low` is true (impacts: never on a dim or a fade).
   // `edit` (effect kinds, best first: engine/sfxFeatures.js EDIT_KINDS) offers for a move instead:
   // only measured sounds of those kinds (sound.fx), never a pitched tone or a game pack's, the edit
-  // kit's before the CC0 fallback, then by kind, then this project's order.
-  function offerSounds(text, { seed = "", skip = new Set(), low = false, count = 3, maxSeconds = 3, edit = null } = {}) {
+  // kit's before the CC0 fallback, then by kind, then this project's order. Without `edit` the edit
+  // kit's sounds come first too, and `themes` (the families the brief asks for) hides every other
+  // game, sci-fi or cartoon sound (null: none hidden).
+  function offerSounds(text, { seed = "", skip = new Set(), low = false, count = 3, maxSeconds = 3, edit = null, themes = null } = {}) {
     if (Array.isArray(edit)) {
       const rank = (sound) => (sound.source === "edit-kit" ? 0 : 10) + edit.indexOf(sound.fx.kind);
       // A catalog sound counts only when its own words agree with its measured kind (typing measures
@@ -208,8 +210,11 @@ export function createSoundLibrary({ directory, addMedia, fetch = globalThis.fet
     const isLow = (sound) => words(`${sound.id} ${sound.words}`).some((word) => LOW_WORDS.includes(word));
     const asked = words(text).map(stem);
     const score = (sound) => asked.filter((word) => words(`${sound.id} ${sound.words}`).map(stem).includes(word)).length;
-    return found.filter((sound) => !skip.has(sound.id) && (low || !isLow(sound)))
-      .sort((a, b) => score(b) - score(a) || hash(`${seed}:${a.id}`) - hash(`${seed}:${b.id}`))
+    // `themes` (the families a brief asks for) hides a game, sci-fi or cartoon sound not in it; null hides none.
+    const themed = (sound) => Array.isArray(themes) && THEMED_FAMILIES.includes(familyOfSound(sound)) && !themes.includes(familyOfSound(sound));
+    const kit = (sound) => (sound.source === "edit-kit" ? 0 : 1);
+    return found.filter((sound) => !skip.has(sound.id) && (low || !isLow(sound)) && !themed(sound))
+      .sort((a, b) => kit(a) - kit(b) || score(b) - score(a) || hash(`${seed}:${a.id}`) - hash(`${seed}:${b.id}`))
       .slice(0, count);
   }
 

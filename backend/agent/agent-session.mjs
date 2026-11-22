@@ -10,6 +10,7 @@
 // next call waited 2 minutes for the hold the last one took (stems study, 2026-11-12). Those are
 // walked past like shells; the session is the program that outlives the command.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import path from "node:path";
 
 // Programs that only pass a command along (shells, npm, sandboxes, per-call launchers): the agent is above them.
@@ -51,13 +52,29 @@ export function processChain(processes, ppid) {
 }
 
 /**
- * This process's agent session: KINO_AGENT_SESSION when set and valid (an agent kino started,
+ * The session a KINO_AGENT_SESSION name stands for, the same for every process that sets it: the name
+ * itself when valid (3 to 32 of A-Z a-z 0-9 _ -), else made valid ("Orion 2" is "Orion-2", a name over
+ * 32 characters keeps its first 23 and a hash of the whole), so a name with a space or a dot is never
+ * dropped and each command taken for a new agent. null when unset or empty.
+ */
+export function namedSession(value) {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (!text) return null;
+  if (VALID.test(text)) return text;
+  const tag = createHash("sha256").update(text).digest("hex").slice(0, 8);
+  const clean = text.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+  return clean.length >= 3 && clean.length <= 32 ? clean : `${(clean || "agent").slice(0, 23)}-${tag}`;
+}
+
+/**
+ * This process's agent session: KINO_AGENT_SESSION when set (namedSession) (an agent kino started,
  * or one that names itself), else "agent-<pid>" of the nearest program above this one that is
  * not a shell, npm, a sandbox or a per-call launcher (found with `ps`), else `fallback` (Windows,
  * or no `ps`). `table` and `ppid` are for tests (a stubbed `ps` answer).
  */
 export function agentSession({ fallback, env = process.env, table = null, ppid = process.ppid, platform = process.platform } = {}) {
-  if (VALID.test(env.KINO_AGENT_SESSION ?? "")) return env.KINO_AGENT_SESSION;
+  const named = namedSession(env.KINO_AGENT_SESSION);
+  if (named) return named;
   if (platform === "win32" && table == null) return fallback;
   if (table == null) {
     try { table = execFileSync("ps", ["-A", "-o", "pid=,ppid=,args="], { encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] }); } catch { return fallback; }

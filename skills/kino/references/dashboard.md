@@ -95,7 +95,7 @@ screen, F2). Each one gets its own name, a task, what it may do (`all`, or
   in your inbox as `◆ Juno (k3) handed back: …`. The person's rules cap the helpers per lead
   and the agents at once; past them it is refused (`not_allowed`, `at_limit`). A helper cannot start helpers.
 - When you edit a layer or group, you hold that top-level part (sound layers are `music`, a
-  render is `render`) until you have been quiet 2 minutes. Another agent's edit of it answers
+  render is `render`) until you make no call for 90 s. Another agent's edit of it answers
   `{crew:"waiting", waiting:"<part>", holder}` and saves nothing: work on another part or try
   later. `notes {action:"release"}` frees what you hold in this project at once. The person's
   own changes never wait.
