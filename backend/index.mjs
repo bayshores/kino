@@ -3,6 +3,8 @@ import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { copyFile, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import { PROXY_WIDTH, setProxyCacheDir, startProxy } from "./check-proxy.mjs";
+import { queueImportWork } from "./import-queue.mjs";
+import { backgroundStep } from "./render-activity.mjs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -702,7 +704,8 @@ function pictureFacts(image) {
 }
 
 // Length, picture size, stream kind, and a decodable picture or audio sample for uploaded media.
-async function measureMedia(filename, mime) {
+// `afterImport` (an upload): the import queue prepares the file for compose, check and look.
+async function measureMedia(filename, mime, { afterImport = false } = {}) {
   if (!/^(?:image|video|audio)\//.test(mime)) return {};
   // SVG uploads are sanitized and parsed by prepareSvgAsset before they reach this function.
   if (mime === "image/svg+xml") return { measurementVersion: 1, measurementSucceeded: true };
@@ -727,8 +730,14 @@ async function measureMedia(filename, mime) {
     await decodeOneMediaUnit(filename, mime);
     // A video's frame facts tell a screen recording from camera footage (screen_unreadable).
     const frame = mime.startsWith("video/") && probe.hasVideo ? await videoFrameFacts(filename, probe.duration) : {};
-    // Check and look's small proxy of the video is made now, in the background (check-proxy.mjs).
-    if (mime.startsWith("video/") && probe.hasVideo && probe.width > PROXY_WIDTH) startProxy(filename);
+    // In the background, on the import queue (import-queue.mjs): what compose {footage} reads first
+    // (the footage measure, the sound's loudness, a song's beats and sections: service.mjs
+    // prepareImported), then check and look's small proxy of the video (check-proxy.mjs).
+    // Only after an upload: an older record measured again later queues nothing.
+    if (afterImport && process.env.KINO_PREPARE_IMPORTS !== "0" && ((mime.startsWith("video/") && probe.hasVideo) || mime.startsWith("audio/")))
+      queueImportWork(`prepare\n${filename}`, () => agentService.prepareImported(filename,
+        { mime, width: probe.width, height: probe.height, duration: probe.duration, hasAudio: probe.hasAudio }, { step: backgroundStep }));
+    if (afterImport && mime.startsWith("video/") && probe.hasVideo && probe.width > PROXY_WIDTH) startProxy(filename);
     return {
       ...(frame ?? {}),
       duration: probe.duration,
@@ -1715,7 +1724,7 @@ const server = http.createServer(async (req, res) => {
         }
         const measurements = svgAsset
           ? { ...svgAsset.measurements, measurementVersion: 1, measurementSucceeded: true }
-          : await measureMedia(path.join(mediaRoot, id), mime);
+          : await measureMedia(path.join(mediaRoot, id), mime, { afterImport: true });
         const shots = mime.startsWith("video/") && measurements.measurementSucceeded === true
           ? await uploadShots(path.join(mediaRoot, id), measurements.duration) : {};
         let name = String(req.headers["x-file-name"] || id);

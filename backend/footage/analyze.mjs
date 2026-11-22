@@ -27,6 +27,7 @@ import { decodeMono } from "../audio-analysis.mjs";
 import { energyFrames, silenceLevel } from "../speech/transcribe.mjs";
 import { round as round3 } from "../../engine/numbers.js";
 import { heavyDecodeSlot } from "../process-slots.mjs";
+import { lowerIfBackground } from "../render-activity.mjs";
 
 export const FOOTAGE_VERSION = 2;
 export const LOUDNESS_VERSION = 1;
@@ -106,6 +107,8 @@ async function measureFootageNow(file, { width, height, duration, signal, events
   const decode = spawn(ffmpegCommand(), ["-hide_banner", "-nostdin", "-v", "error", "-threads", "2", "-i", file, "-map", "0:V:0", "-an", "-sn", "-dn",
     "-vf", `fps=${FOOTAGE_FPS},scale=${size.width}:${size.height}:flags=area,format=bgra`, "-f", "rawvideo", "pipe:1"], { stdio: ["ignore", "pipe", "pipe"] });
   endWithService(decode);
+  // Low priority when the import queue measures it (backend/import-queue.mjs).
+  lowerIfBackground(decode);
   let decodeError = "";
   decode.stderr.setEncoding("utf8").on("data", (chunk) => { decodeError = (decodeError + chunk).slice(-1000); });
   const samples = [];
@@ -210,6 +213,7 @@ async function decodeGray(file, start, length, size, signal, keep = (gray) => re
     "-map", "0:V:0", "-an", "-sn", "-dn", "-fps_mode", "passthrough", "-vf", `scale=${size.width}:${size.height}:flags=area,format=gray`, "-f", "rawvideo", "pipe:1"],
   { stdio: ["ignore", "pipe", "pipe"], signal });
   endWithService(decode);
+  lowerIfBackground(decode);
   let decodeError = "";
   decode.stderr.setEncoding("utf8").on("data", (chunk) => { decodeError = (decodeError + chunk).slice(-1000); });
   decode.on("error", () => {});
