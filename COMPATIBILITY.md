@@ -2532,3 +2532,15 @@ the ten tools and `kino`; the 27 open audit rows above are not counted as passed
 - **Publish facts, no nagging**: Verified with stubs. A final render's answer ends with one `publish:` line (found songs, official or fan footage, CC BY items, and what YouTube, TikTok, Instagram and 6 other platforms usually do; the brief's `plays_on` picks the platform) and a final mp4, webm or mov gets `<name>.credits.txt`; `notes {action:"publish", where}` answers the platform's facts and ready swap calls, applying none. Edits, drafts and checks print nothing. Evidence: `backend/publish.test.mjs`, `backend/footage-finder.test.mjs` (the skill's footage calls). Gap: `engine/platforms.js` keeps a source page per confirmed fact (checked 2026-11-22); the rest are marked unconfirmed, and the answer says which.
 
 - **Sound first (radio edit)**: Verified with stubs, plus one real-song run. `notes {action:"radio"}` builds 2 or 3 audio-only soundtracks (song cut on the music map, a song move on the drop, sfx density), renders each once as an m4a, and asks them blind as audio tiles; a pick is a taste label of kind "sound" and `radio {apply}` makes it the scene song layers and sfx, the picture then cutting on its `song-*` cues. A repeat call on the same revision shows the open round and renders nothing. Evidence: `backend/tries.test.mjs` (versions, tiles, reuse, apply through the service), `backend/next-call.test.mjs` (the step), MIRAGE PIPE on a copy of the data (3 versions, 40 s each), the tiles in the desktop window.
+
+- **place_sounds honors the never line**: Verified with unit tests. No game, laser or zap sound unless the brief asks for one (a "no game sounds" line refuses it), edit kit first. Evidence: `backend/sound-search.test.mjs`.
+
+- **Sound level against the song**: Verified with unit tests. A placed sound is set from the song's measured loudness at that moment; when no louder sound exists the receipt says it is short and offers a `duck_audio`. Evidence: `engine/audioDucking.test.js`.
+
+- **Crew holds end when the holder goes quiet**: Verified with unit tests. A hold ends 90 s after its holder's last call (a wait or ask poll does not renew it); a `KINO_AGENT_SESSION` name with a space or over 32 characters is still one agent. Evidence: `backend/crew.test.mjs`, `backend/agent-live.test.mjs`.
+
+- **velocity reads from its first key**: Verified with unit tests. A clip starting exactly at `at` plays; with no tempo the retry asks for `times` in seconds, not beats again. Evidence: `engine/moves.test.js`, `backend/agent-moves.test.mjs`.
+
+- **Screen recordings and crop_no_subject**: Verified with unit tests. A screen recording's subject is its pointer or its `mark_subject` box (no look needed), never a saliency box; the fix offers that mark, not `frame_shot`. Evidence: `engine/qualityRules.test.js`.
+
+- **A named font weight loads**: Verified with unit tests. A catalog face at exactly the weight a text layer names loads in the same edit (no second `set_font`); a nearest weight is never set silently. Evidence: `backend/agent-fonts.test.mjs`.
