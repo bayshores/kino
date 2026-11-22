@@ -35,6 +35,8 @@ const NAME_MOST = 60;
 
 // A question round's answers besides a letter: their own words, or "your call".
 export const QUESTION_ANSWERS = ["other", "yours"];
+// The states of an answered question: the person may go back and answer it again.
+const QUESTION_DONE = ["picked", "answered", "yours"];
 const QUESTIONS_MOST = 4;
 const DETAIL_MOST = 160;
 const CONTEXT_MOST = 240;
@@ -159,9 +161,11 @@ export function answerText(round) {
     const head = `question ${round.id} "${round.question}"`;
     const via = round.via === "chat" ? " in the chat" : "";
     const note = round.pick !== "other" && round.words ? ` (their note: "${round.words}")` : "";
-    if (round.pick === "yours") return `${head}: the person left it to you${via}${note}. Decide yourself${round.recommend ? `; you recommended ${round.recommend}` : ""}.`;
-    if (round.pick === "other") return `${head}: the person answered in their own words${via}: "${round.words}".`;
-    return `${head}: the person picked ${questionAnswer(round)}${via}${note}.`;
+    // A changed answer says what it was, so an agent that acted on the first one can undo that.
+    const who = round.changedFrom ? `the person changed their answer (it was ${round.changedFrom}) and` : "the person";
+    if (round.pick === "yours") return `${head}: ${who} left it to you${via}${note}. Decide yourself${round.recommend ? `; you recommended ${round.recommend}` : ""}.`;
+    if (round.pick === "other") return `${head}: ${who} answered in their own words${via}: "${round.words}".`;
+    return `${head}: ${who} picked ${questionAnswer(round)}${via}${note}.`;
   }
   const head = `try ${round.id} "${round.question}"`;
   const said = round.words ? ` (their note: "${round.words}")` : "";
@@ -410,6 +414,7 @@ export function createTries(deps) {
     pick = String(pick ?? "").trim();
     if (TRY_LETTERS.includes(pick.toUpperCase())) pick = pick.toUpperCase();
     let refusal = null;
+    let unchanged = false;
     const round = await change(projectId, id, (found, state) => {
       const question = found.kind === "question";
       if (!question && via) { refusal = `${id} is a round of versions: only the person picks one, on the dashboard.`; return; }
@@ -417,11 +422,19 @@ export function createTries(deps) {
         refusal = question ? `pick is a letter (A to ${found.options.at(-1).letter}), other (their own words in words) or yours (they leave it to you).` : "pick is a letter (A to D), none or skip.";
         return;
       }
-      if (found.status !== "waiting") { refusal = `${question ? "question" : "try"} ${id} is ${found.status}, not waiting.`; return; }
+      // An answered question can be answered again (the person went back to it); a round of versions cannot.
+      const again = question && QUESTION_DONE.includes(found.status);
+      if (found.status !== "waiting" && !again) { refusal = `${question ? "question" : "try"} ${id} is ${found.status}, not waiting.`; return; }
       const option = found.options.find((entry) => entry.letter === pick);
       if (TRY_LETTERS.includes(pick) && !option?.ready && !question) { refusal = `try ${id} has no option ${pick} to pick.`; return; }
       if (TRY_LETTERS.includes(pick) && !option) { refusal = `question ${id} has no option ${pick}: A to ${found.options.at(-1).letter}.`; return; }
       if (question && pick === "other" && !words(note, NOTE_MOST)) { refusal = `other is their own answer: put their words in ${via ? "words" : "note"}.`; return; }
+      if (again) {
+        if (found.pick === pick && (found.words ?? "") === (words(note, NOTE_MOST) || "")) { refusal = null; unchanged = true; return; }
+        found.changedFrom = questionAnswer(found);
+        // The first answer's line, if the agent has not read it yet, goes: the new one replaces it.
+        state.inbox = state.inbox.filter((item) => !(item.kind === "try" && item.round === found.id));
+      }
       found.pick = pick;
       found.words = words(note, NOTE_MOST) || null;
       found.status = pick === "none" ? "none" : pick === "skip" ? "skipped" : pick === "other" ? "answered" : pick === "yours" ? "yours" : "picked";
@@ -448,6 +461,7 @@ export function createTries(deps) {
     });
     if (!round) throw new Error(`No round ${id}.`);
     if (refusal) throw new Error(refusal);
+    if (unchanged) return round;
     // An agent waiting on this question hears it now (wait).
     const key = `${projectId}\n${round.id}`;
     for (const wake of waiters.get(key) ?? []) wake();

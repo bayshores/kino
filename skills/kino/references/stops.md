@@ -85,4 +85,5 @@ picks: `notes {action:"ask", question, options:[{name, detail}], recommend:"A", 
 `notes {action:"ask", id:"T1"}` waits and returns the moment they answer (about a minute a call;
 a shell: `kino notes ask id=T1`, in the background if your app can). Answers: a letter, their own
 words (`other`) or `yours` (your call: decide). An answer given in the chat: `notes {action:"ask",
-id:"T1", pick:"A", words:"<their words>"}` closes it in the app.
+id:"T1", pick:"A", words:"<their words>"}` closes it in the app. The person can go back and change an
+answer: the inbox then says `changed their answer (it was A ...)`; undo what the first one led to.

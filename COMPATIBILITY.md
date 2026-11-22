@@ -2017,6 +2017,8 @@ How to read it:
 - **Questions in the app**: Verified. `notes {action:"ask", question, options:[{name, detail}], recommend, context}` (or
   `questions:[...]`, up to 4) opens a question screen in the app: the question large in the agent's color, lettered answer
   rows with a "Pick" button each, "Something else" and "Your call"; questions asked together show as steps.
+  The steps on top go back to an answered question to change it (and on to the open one); the agent hears
+  "changed their answer (it was A ...)" and the first answer's unread line goes.
   `notes {action:"ask", id}` waits and returns the moment the person answers (`kino notes ask id=` waits until then); the
   app shows "Your agent is waiting for your answer" while it does; a chat answer is recorded with `{id, pick, words}`
   (`backend/tries.test.mjs` server path, `frontend/dashboardBoard.test.js`; seen in the desktop app at 820x900, 1100x700,
