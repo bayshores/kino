@@ -48,6 +48,11 @@ test("library moves lists every move in a line and gives one move's fields and e
   const hand = await api.agent("lib", "edit", { ops: [{ op: "set_cues", cues: [{ name: "song-drop-1", time: 1 }] }, { op: "move", name: "impact-accent", kind: "flash", at: "cue:song-drop-1" }] });
   assert.equal(hand.isError, true);
   assert.match(hand.text, /set by hand, not measured: song seams and rests come from fit_music/);
+  // search: the Move Bank, the moves human editors made nearest a cue, each named by its source.
+  const bank = await api.agent("lib", "library", { topic: "moves", search: "drop downbeat impact" });
+  assert.equal(bank.isError, undefined, bank.text);
+  assert.match(bank.text, /^Move Bank: 3 of \d+ moves human editors made, nearest drop, downbeat, impact/);
+  assert.equal(bank.text.split("\n").filter((line) => /^- [a-z-]+.*\(from yt:[\w-]+ @[\d.]+, /.test(line)).length, 3);
   const unknown = await api.agent("lib", "library", { topic: "moves", name: "zoom-thru" });
   assert.equal(unknown.isError, true);
   assert.match(unknown.text, /zoom-through/);
