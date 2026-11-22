@@ -4896,14 +4896,22 @@ export function createAgentService(deps) {
   // the line names); the scanned shots no layer plays are read only when the edit is narrow (the offer).
   // A receipt (onlyNarrow) prints it only when the edit is narrow, so a small edit's answer stays small.
   async function varietyLineFor(document, scene, { onlyNarrow = false } = {}) {
-    const plain = varietyFacts(scene);
-    if (!plain.shots && !plain.cards.length) return "";
+    const first = varietyFacts(scene);
+    if (!first.shots && !first.cards.length) return "";
+    // Where each footage file came from, read once from its saved media record (no decoding): a found
+    // video's id and title, and where the file starts in it. Files cut from one video are one source.
+    const names = new Map(), origins = new Map();
+    for (const { src } of first.breadth?.files ?? []) {
+      const record = await mediaRecord(src);
+      names.set(src, record?.name ?? String(src).split("/").pop());
+      const id = record?.footage?.candidate ?? record?.credit?.id;
+      if (id) origins.set(src, { id, title: record.credit?.title ?? null, offset: Number.isFinite(record.footage?.start) ? record.footage.start : record.footage ? null : 0 });
+    }
+    const originOf = (src) => origins.get(src) ?? null;
+    const plain = varietyFacts(scene, { originOf });
     if (onlyNarrow && !varietyNarrow(plain).length) return "";
     const style = (await agentState.read(document.id).catch(() => null))?.brief?.style;
-    const facts = varietyFacts(scene, { declared: [...(style?.moves ?? []), ...(style?.moments ?? [])].map((entry) => entry?.tag).filter(Boolean) });
-    const srcs = new Set([...(facts.breadth?.files.slice(0, 2) ?? []).map((file) => file.src), facts.breadth?.run.src, ...facts.reshown.list.slice(0, 2).map((entry) => entry.src)].filter(Boolean));
-    const names = new Map();
-    for (const src of srcs) names.set(src, (await mediaRecord(src))?.name ?? String(src).split("/").pop());
+    const facts = varietyFacts(scene, { originOf, declared: [...(style?.moves ?? []), ...(style?.moments ?? [])].map((entry) => entry?.tag).filter(Boolean) });
     const pool = varietyNarrow(facts).length ? (await cueMediaFor(document).catch(() => null))?.pool ?? [] : [];
     return varietyLine(facts, { nameOf: (src) => names.get(src) ?? String(src).split("/").pop(), pool });
   }
