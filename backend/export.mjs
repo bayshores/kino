@@ -69,6 +69,7 @@ import { createLoudnessCurves, readMomentary, savedWordsOf } from "./loudness-cu
 import { leveledVoice, liftCap, loudnessOver, voiceLeveling, withOwnLevel } from "../engine/mixLevels.js";
 import { keptRanges } from "../engine/keepLine.js";
 import { maskStyle, maskSwitchedOff } from "../engine/maskVisibility.js";
+import { visibleByOperations } from "../engine/visibilityOps.js";
 import { captureLayerSvg, escapeXml, EXPORT_FRAME_URL, heldSceneTime, layerClocks, normalizeMediaHref, renderSceneSvg } from "../engine/render.js";
 import { hasMaterial } from "../engine/typeMaterial.js";
 import { backgroundLayer, backgroundPaintAt, isBackgroundEnabled, withoutBackground } from "../engine/sceneBackground.js";
@@ -358,16 +359,22 @@ async function mediaStep(signal, step) {
  * blends or flows between its file frames (mediaInterpolation) shows the blend of `frameTime` too.
  * A layer on held clocks (`clocks`, render.js layerClocks: frameRate on it or a group around it)
  * is drawn at its held times, so its picture comes from them too.
+ * With `operations`, a time the layer's Hide and Show hide (at the drawn time and at the picture's
+ * time, as render.js draws a shutter sample at its frame's pose) is skipped too: a cut-up shot that
+ * freezes its first and last frame for the whole scene and shows only between its Show and Hide
+ * needs no picture outside them (two FFmpeg runs a shot, 62 of a 35-shot render's 140).
  * Returns [{at (the scene time the picture is taken at), clock (resolvePlayback), state (mediaFrameState)}].
  */
-function mediaMoments(layer, sceneTimes, clocks = []) {
+function mediaMoments(layer, sceneTimes, clocks = [], operations = false) {
   const moments = [];
+  const animations = operations ? layer.animations ?? [] : null;
   for (const entry of sceneTimes) {
     const time = heldSceneTime(typeof entry === "number" ? entry : entry.time, clocks);
     const drawn = resolvePlayback(layer, time);
     if (!drawn.visible || !mediaFrameState(layer, drawn.time).visible) continue;
     const at = typeof entry === "number" ? time : heldSceneTime(entry.frameTime, clocks);
     const clock = at === time ? drawn : resolvePlayback(layer, at);
+    if (animations && !visibleByOperations(animations, drawn.time) && !visibleByOperations(animations, clock.time)) continue;
     moments.push({ at, clock, state: mediaFrameState(layer, clock.time) });
   }
   return moments;
@@ -430,12 +437,14 @@ export async function gifPlayFrames(layers, gif, { folder, sceneTimes, design = 
  * The times inside a video file (seconds) that the given scene times (see mediaMoments) show,
  * skipping hidden times. `playing` is true only while the video really plays; Freeze and component
  * holds give held frames. The design view (`design`) shows one held frame where Play starts, as
- * the Design canvas does.
+ * the Design canvas does. `shown` skips the times the layer's Hide and Show hide (mediaMoments);
+ * the grade's level samples keep them, so a shot's levels still come from its frozen first and last
+ * frames.
  */
-function videoSourceTimes(layer, sceneTimes, design = false, clocks = []) {
+function videoSourceTimes(layer, sceneTimes, design = false, clocks = [], shown = false) {
   if (design) return [{ time: mediaDesignTime(layer), playing: false }];
   const times = [];
-  for (const { at, clock, state } of mediaMoments(layer, sceneTimes, clocks)) {
+  for (const { at, clock, state } of mediaMoments(layer, sceneTimes, clocks, shown)) {
     // A component hold stops the clock before or after its window, so the video shows one held
     // frame there. Any change counts, even a tiny one: a time held by less than 1 ms is not on the
     // playing frames' grid, and anchoring the grid on it would shift every playing frame.
@@ -548,8 +557,8 @@ function videoStretches(sortedTimes) {
  */
 const UNCOMPRESSED_FROM_PIXELS = 640 * 360;
 
-async function extractVideoFrames(layer, videoPath, { folder, fps, sceneTimes, design = false, width, height, decoderArgs, signal, warnings, limits = VIDEO_LIMITS, flowCacheDir, shared = {}, allNeeded, checkCache = null, clocks = [] }) {
-  const needed = videoSourceTimes(layer, sceneTimes, design, clocks);
+async function extractVideoFrames(layer, videoPath, { folder, fps, sceneTimes, design = false, width, height, decoderArgs, signal, warnings, limits = VIDEO_LIMITS, flowCacheDir, shared = {}, allNeeded, checkCache = null, clocks = [], shown = true }) {
+  const needed = videoSourceTimes(layer, sceneTimes, design, clocks, shown);
   if (!needed.length) return null;
   await mkdir(folder, { mode: 0o700 });
   const label = `Video layer “${layer.name ?? layer.id}”`;
@@ -1300,7 +1309,7 @@ async function prepareMedia(
         videoSources.set(layer.id, { layer, videoPath, extraction });
         // A long export whose video shows more pictures than one window holds extracts them a
         // window at a time while it draws (videoPictureWindows); the others are extracted now.
-        const allNeeded = windowFrames ? videoSourceTimes(layer, samples, design, extraction.clocks) : null;
+        const allNeeded = windowFrames ? videoSourceTimes(layer, samples, design, extraction.clocks, true) : null;
         if (allNeeded && new Set(allNeeded.map((item) => sampleKey(item.time))).size > windowFrames) {
           videoPlans.push({ layer, videoPath, folder, extraction: { ...extraction, shared: {}, allNeeded } });
         } else {
@@ -1535,7 +1544,7 @@ async function measureSceneLevels(scene, videoSources, { directory, signal, warn
 
 // One picture of a video layer at scene time `time`, as {width, height, data} RGBA.
 async function videoPictureAt({ layer, videoPath, extraction }, time, folder) {
-  const frames = await extractVideoFrames(layer, videoPath, { ...extraction, folder, sceneTimes: [time] });
+  const frames = await extractVideoFrames(layer, videoPath, { ...extraction, folder, sceneTimes: [time], shown: false });
   const source = frames && videoSourceTimes(layer, [time], false, extraction.clocks)[0];
   if (!source) return null;
   const image = await loadImage(await readFile(frames.frameFor(source.time)));
