@@ -646,20 +646,51 @@ const builtText = (option) => {
   return `; ${song}; font ${option.font ?? "the default"}; ${line}${type}; ${option.cuts ?? 0} cut${option.cuts === 1 ? "" : "s"}${option.cuts && option.song?.src ? " on the song's beats" : ""}${move}${option.lineFix ? `; ${option.lineFix}` : ""}`;
 };
 
+// Every sketch's median shot this many times the slowest saved reference's (or more): the round is
+// calmer than anything the person saved, said as one line of advice (the round still shows).
+export const CALMER_THAN_REFS = 1.5;
+// References named one by one in a sketch's pace clause; more are said as a range.
+const REFS_NAMED = 4;
+const tenth = (value) => Math.round(value * 10) / 10;
+
+/**
+ * One sketch's pace beside the saved references' (refs [{id, median, cutsPerSecond}], sorted by
+ * median shot): their median shots, their cuts a second and the sketch's (picture changes over its
+ * length), and how its median shot stands to the slowest and fastest. "" without a reference.
+ */
+function paceText(facts, length, refs) {
+  if (!refs.length || !(facts.shot > 0)) return "";
+  const fastest = refs[0], slowest = refs.at(-1);
+  const named = refs.length <= REFS_NAMED ? `${refs.map((ref) => `${ref.id} ${ref.median} s`).join(", ")} median shot`
+    : `${refs.length} references, median shot ${fastest.id} ${fastest.median} s to ${slowest.id} ${slowest.median} s`;
+  const rates = refs.map((ref) => ref.cutsPerSecond).filter(Number.isFinite);
+  const low = Math.min(...rates), high = Math.max(...rates);
+  const cuts = rates.length ? `; ${low === high ? low : `${low} to ${high}`} cuts/s, this sketch ${sec(facts.changes / length)}` : "";
+  const slower = tenth(facts.shot / slowest.median), faster = tenth(fastest.median / facts.shot);
+  const verdict = slower > 1 ? `${slower}x slower than the slowest` : faster > 1 ? `${faster}x faster than the fastest` : "inside their range";
+  return `; vs your references (${named}${cuts}): ${verdict}`;
+}
+
 /**
  * The receipt lines of a rendered sketch round: one per sketch (render seconds per sketch second,
- * measured, or cached) and the closest pair side by side. `options` [{letter, name, treatment,
- * renderSeconds, cached, facts, error}].
+ * measured, or cached; its pace beside the saved references' when there are any) and the closest
+ * pair side by side. `options` [{letter, name, treatment, renderSeconds, cached, facts, error}];
+ * `refs` the saved references' pace [{id, median, cutsPerSecond}] (inspire savedPace).
  */
-export function sketchLines(round) {
+export function sketchLines(round, refs = []) {
   const length = Math.max(0.01, round.to - round.from);
+  const paced = (refs ?? []).filter((ref) => ref?.median > 0).sort((a, b) => a.median - b.median);
   const lines = round.options.map((option) => {
     const head = option.treatment ? `${option.letter} (treatment ${option.treatment}, ${option.name})` : `${option.letter} (${option.name})`;
     if (option.error) return `${head}: could not be made: ${option.error}`;
     if (!option.facts) return `${head}: still rendering`;
     const made = option.cached ? "cached, not rendered again" : `rendered in ${sec(option.renderSeconds)} s, ${sec(option.renderSeconds / length)} s per sketch second (measured on this machine)`;
-    return `${head}: ${made}; ${factText(option.facts)}${builtText(option)}`;
+    return `${head}: ${made}; ${factText(option.facts)}${paceText(option.facts, length, paced)}${builtText(option)}`;
   });
+  // Facts and advice only: a round calmer than every reference still shows.
+  const measured = round.options.filter((option) => option.facts?.shot > 0);
+  if (paced.length && measured.length && measured.every((option) => option.facts.shot >= CALMER_THAN_REFS * paced.at(-1).median))
+    lines.push(`All sketches cut slower than every saved reference (each median shot ${CALMER_THAN_REFS}x the slowest reference's or more): push pace (cuts on the song's onsets) before the person picks, or save references that match the pace you want.`);
   // Two sketches on one song, one font, one type setting (size, place, how the line appears) or one move: said once, as a fact.
   for (const [key, label] of [["song", "song"], ["font", "font"], ["set", "type setting"], ["move", "move"]]) {
     const named = round.options.filter((option) => option.built).map((option) => [option.letter, key === "song" ? option.song?.src ?? null : key === "font" ? option.font : key === "move" ? option.moveName ?? null : option.line ? option.typeSet ?? null : null]).filter(([, value]) => value);

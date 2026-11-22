@@ -143,6 +143,15 @@ test("sketch numbers: block changes in a row count once, the closest pair is set
   assert.match(lines[2], /C \(treatment C, nC\): cached, not rendered again/);
   assert.match(lines[3], /^closest pair: A and C: picture changes 2 vs 2, .* colors overlap 100% of the picture$/);
   assert.equal(Math.round(colorOverlap({ colors: [{ hex: "#020302", share: 0.97 }, { hex: "#2f3138", share: 0.02 }] }, { colors: [{ hex: "#0f1514", share: 0.7 }, { hex: "#3a4444", share: 0.18 }] }) * 100), 72, "share-weighted, not a count");
+  // Beside the saved references' pace: each median shot against theirs, and one line of advice when every sketch is 1.5x the slowest or more.
+  const refs = [{ id: "yt:def", median: 0.55, cutsPerSecond: 1.4 }, { id: "yt:abc", median: 0.42, cutsPerSecond: 2.1 }];
+  const paced = (letter, shot, changes) => ({ letter, name: `n${letter}`, renderSeconds: 3, facts: { changes, shot, lettering: null, lufs: -14, colors: [] } });
+  const calm = sketchLines({ from: 0, to: 6, options: [paced("A", 1.95, 3), paced("B", 3, 1)] }, refs);
+  assert.match(calm[0], /-14 LUFS; vs your references \(yt:abc 0\.42 s, yt:def 0\.55 s median shot; 1\.4 to 2\.1 cuts\/s, this sketch 0\.5\): 3\.5x slower than the slowest$/);
+  assert.ok(calm.includes("All sketches cut slower than every saved reference (each median shot 1.5x the slowest reference's or more): push pace (cuts on the song's onsets) before the person picks, or save references that match the pace you want."));
+  const mixed = sketchLines({ from: 0, to: 6, options: [paced("A", 0.5, 11), paced("B", 0.3, 19), paced("C", 1.95, 3)] }, refs);
+  assert.deepEqual([mixed[0].split(": ").at(-1), mixed[1].split(": ").at(-1), mixed.some((line) => line.startsWith("All sketches"))], ["inside their range", "1.4x faster than the fastest", false]);
+  assert.equal(sketchLines({ from: 0, to: 6, options: [paced("A", 3, 1), paced("B", 3, 1)] }, []).some((line) => /vs your references|All sketches/.test(line)), false, "no saved reference, no comparison");
   const document = { id: "p", scenes: [] };
   assert.equal(sketchKey(document, [], "s1", 0, 6), sketchKey(structuredClone(document), [], "s1", 0, 6));
   assert.notEqual(sketchKey(document, [], "s1", 0, 6), sketchKey(document, [{ op: "x" }], "s1", 0, 6));
@@ -158,12 +167,16 @@ test("a sketch round renders each sketch once (cached by its ops), and a pick sa
     briefOf: (saved) => ({ treatments: saved.brief.treatments }), documentWith: async (record, ops) => ({ ...record.document, ops }),
     renderClip: async (_document, _scene, _from, _to, outputPath, { sound }) => { rendered.push(sound); await writeFile(outputPath, "clip"); },
     measureSketch: async () => ({ changes: 1, shot: 3, lettering: 0, lufs: -12, colors: [] }),
+    referencePace: async () => [{ id: "yt:abc", median: 0.5, cutsPerSecond: 2 }],
     pickTreatment: (draft, round, option) => { picks.push(option.treatment); draft.brief.treatments = { ...draft.brief.treatments, picked: { label: option.treatment, by: "you" } }; } });
   const record = { revision: 3, document: { id: "p", scenes: SCENES } };
   const first = await tries.start(record, { from: 1, to: 7, options: SKETCHES.slice(0, 2) });
   await first.rendered;
   assert.deepEqual(rendered, [true, true], "with sound");
-  assert.match((await tries.sketchReceipt("p", first.id)).join("\n"), /A \(treatment A, move 3\): rendered in 1\.5 s, 0\.25 s per sketch second/);
+  const receipt = (await tries.sketchReceipt("p", first.id)).join("\n");
+  assert.match(receipt, /A \(treatment A, move 3\): rendered in 1\.5 s, 0\.25 s per sketch second/);
+  assert.match(receipt, /-12 LUFS; vs your references \(yt:abc 0\.5 s median shot; 2 cuts\/s, this sketch 0\.17\): 6x slower than the slowest\n/);
+  assert.match(receipt, /\nAll sketches cut slower than every saved reference/);
   const again = await tries.start(record, { from: 1, to: 7, options: SKETCHES.slice(0, 2) });
   await again.rendered;
   assert.equal(rendered.length, 2, "the same sketches are not rendered again");
