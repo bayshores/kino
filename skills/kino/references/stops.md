@@ -2,6 +2,8 @@
 
 The brief comes first (direction reference); its examples include a checkpoint and an answer.
 
+Contents: Stops · Asking · Their answer · Fresh-eyes check · After the storyboard · Finishing · Questions (and the sound-first pick)
+
 ## Stops
 
 At a stop you show the person the work and wait. In order: `board` (the storyboard: from 8 s,
@@ -87,6 +89,7 @@ a shell: `kino notes ask id=T1`, in the background if your app can). Answers: a 
 words (`other`) or `yours` (your call: decide). An answer given in the chat: `notes {action:"ask",
 id:"T1", pick:"A", words:"<their words>"}` closes it in the app. The person can go back and change an
 answer: the inbox then says `changed their answer (it was A ...)`; undo what the first one led to.
+Sound first: when `next:` says "sound first", `notes {action:"radio"}` makes 3 audio-only soundtracks they pick blind; after the pick, `notes {action:"radio", apply:"<id>"}` and cut the picture on its `song-*` cues.
 
 People pick a picture or a sound better than words: for looks, cuts or songs give each option a
 `clip`, a tile they play (still and muted until they press play): `{from, to, scene?}` (0.5 to 10 s

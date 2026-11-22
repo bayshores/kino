@@ -161,6 +161,10 @@ test("the pick: someone at the app gets a filled sketch round (also under just s
   assert.match(statusMove({ brief: sound }, { ...video, songNeeded: true }).call.input.explore.want, /^<.*\(the brief says: slow piano\)>$/, "the brief's line is a hint, the agent writes the music words");
   // Candidates found, no song in the project: list them; the list's own next measures, waits, imports or falls back.
   assert.deepEqual([statusMove({ brief: picked }, { ...video, songNeeded: "pick" }).step, statusMove({ brief: picked }, { ...video, songNeeded: "pick" }).call.input], ["pick the song: list the candidates ranked, import the best fit", { topic: "soundtrack" }]);
+  // Sound first: a song in the project and someone at the app names the radio call, then the wait, then the apply.
+  assert.deepEqual([statusMove({ brief: picked }, { ...video, radio: { phase: "ask" } }).call.input.action, statusMove({ brief: picked }, { ...video, radio: { phase: "ask" } }).step.startsWith("sound first")], ["radio", true]);
+  assert.deepEqual(statusMove({ brief: picked }, { ...video, radio: { phase: "wait", id: "T2" } }).call.input, { action: "ask", id: "T2" });
+  assert.deepEqual(statusMove({ brief: picked }, { ...video, radio: { phase: "apply", id: "T2" } }).call.input, { action: "radio", apply: "T2" });
   const song = (id, more = {}) => ({ id, title: id.toUpperCase(), ...more });
   const moves = [
     songListMove([song("a"), song("b")], []),

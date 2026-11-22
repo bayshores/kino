@@ -188,6 +188,9 @@
 .ask-strip { position: absolute; inset: 0; background-size: 600% 100%; background-repeat: no-repeat; }
 .ask-wave { width: 40%; fill: var(--fg2); }
 .ask-tile.playing .ask-wave { fill: var(--yellow); }
+/* An audio-only tile: the play button sits in the upper part, the wave below it, so neither covers the other. */
+.ask-media.kind-radio .ask-wave { position: absolute; left: 25%; bottom: 10%; width: 50%; }
+.ask-media.kind-radio .try-play { inset: 0 0 40% 0; }
 .ask-tile-words { padding: 12px; font-size: 18px; font-weight: 600; color: var(--fg0); text-align: center; }
 .ask-tile.chosen .ask-media { box-shadow: inset 0 0 0 2px var(--yellow); }
 .ask-tile-foot { display: flex; align-items: center; gap: 8px; min-width: 0; }
