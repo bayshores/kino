@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { centroidAt, centroidTrack, classifyEffect, EDIT_KINDS, pickForHit, soundFeatures, TONAL } from "./sfxFeatures.js";
+import { centroidAt, centroidTrack, classifyEffect, EDIT_KINDS, isLaserSweep, LASER_FALL, heardText, nameAndUse, pickForHit, soundFamily, soundFeatures, TONAL } from "./sfxFeatures.js";
 
 const RATE = 22050;
 let seed = 7;
@@ -20,6 +20,34 @@ test("a laser reads as a pitched tone, a whoosh, a boom and a shutter tick as th
   assert.ok(measured.whoosh.attack > 0.1 && measured.boom.attack <= 0.03 && measured.tick.centroid > 3000);
   // No move kind ever takes a tone.
   assert.equal(Object.values(EDIT_KINDS).flat().includes("tone"), false);
+});
+
+test("a fast pitch fall of 12 semitones or more marks a laser; a steady tone and a whoosh do not fall", () => {
+  // 5000 Hz down to 400 Hz in 0.12 s (30 semitones), the zap the rejected trailer used.
+  const zap = make(0.12, (t) => Math.sin(2 * Math.PI * (5000 * t - 19167 * t * t)) * Math.exp(-t * 6) * 0.8);
+  const beep = make(0.25, (t) => Math.sin(2 * Math.PI * 1000 * t) * Math.exp(-t * 6) * 0.8);
+  let air = 0;
+  const whoosh = make(0.6, (t) => { air = 0.85 * air + 0.15 * noise(); return air * Math.sin((Math.PI * t) / 0.6) ** 2 * 2; });
+  const [zapFx, beepFx, whooshFx] = [zap, beep, whoosh].map((samples) => soundFeatures(samples, RATE));
+  assert.ok(zapFx.fall >= LASER_FALL && isLaserSweep(zapFx), JSON.stringify(zapFx));
+  assert.ok(beepFx.fall < 3 && !isLaserSweep(beepFx) && !isLaserSweep(whooshFx), JSON.stringify([beepFx, whooshFx]));
+});
+
+test("a sound's family comes from its words, CLAP's labels and its pitch fall, and reads as one line", () => {
+  const laser = { words: "Laser blast", clap: [["laser zap", 0.66], ["sci-fi computer blip", 0.43], ["whoosh", 0.2]], facts: { tonality: 0.98, fall: 28 } };
+  // The model called a whoosh "a buzzer", a glitch "a gavel": CLAP's top label wins over one wrong word.
+  const swish = { words: "A buzzer, used in game shows", clap: [["whoosh", 0.53], ["swish", 0.4], ["riser", 0.2]], facts: { tonality: 0.1, fall: 0, kind: "whoosh" } };
+  const glitch = { words: "A gavel hitting a block", clap: [["glitch noise", 0.4], ["digital stutter", 0.3], ["snap", 0.2]], facts: { tonality: 0.05, fall: 0 } };
+  assert.deepEqual([laser, swish, glitch].map(soundFamily), ["sci-fi", "whoosh", "glitch"]);
+  assert.equal(soundFamily({}), "other");
+  // The pitch fall alone points at a laser when the words and labels are vague.
+  assert.equal(soundFamily({ words: "a sharp sound", facts: { tonality: 0.9, fall: 22 } }), "sci-fi");
+  assert.equal(heardText({ words: "airy swish", family: "whoosh", facts: { tonality: 0.9, fall: 3 } }), "whoosh: airy swish, falls 3 st");
+  assert.equal(heardText({ words: "airy swish", family: "whoosh", facts: { tonality: 0.1, fall: 9 } }), "whoosh: airy swish");
+  assert.equal(heardText(null), null);
+  assert.deepEqual(nameAndUse("Laser blast, commonly used in sci-fi movies or video games."), { words: "Laser blast", use: "commonly used in sci-fi movies or video games" });
+  assert.deepEqual(nameAndUse("**Sound:** Laser blast.  \n**Use:** Sci-fi weapon effects."), { words: "Laser blast", use: "Sci-fi weapon effects" });
+  assert.deepEqual(nameAndUse("**Whoosh.** Used for transitions."), { words: "Whoosh", use: "Used for transitions" });
 });
 
 test("each hit takes the sound nearest the song's brightness there, never the same file twice in a row", () => {

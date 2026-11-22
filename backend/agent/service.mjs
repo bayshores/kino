@@ -116,7 +116,7 @@ import { varietyFacts, varietyLine, varietyNarrow, shotsChanged } from "../../en
 import { bareGaps, bareStrips, closeGap } from "../../engine/quality/bareGaps.js";
 import { madeLine } from "../../engine/quality/madeShare.js";
 import { catalogLevel, KIND_WORDS as SOUND_KIND_WORDS, planSoundPass, transientOf, visibleActions } from "../../engine/soundActions.js";
-import { centroidAt, centroidTrack, EDIT_KINDS, MATCH_BRIGHTNESS, pickForHit } from "../../engine/sfxFeatures.js";
+import { centroidAt, centroidTrack, EDIT_KINDS, MATCH_BRIGHTNESS, pickForHit, THEMED_FAMILIES } from "../../engine/sfxFeatures.js";
 import { planSongMoves } from "../../engine/songMoves.js";
 import { movesChanged, noEffectsAsked, SILENT_MIN, silentHitCount, silentLine, songHits, soundsCall } from "./silent-hits.mjs";
 import { footageCueTime } from "../../engine/footageCues.js";
@@ -171,6 +171,7 @@ import { visionBoxes } from "../cutout/cutout.mjs";
 import { shotsLine } from "../shot-detection.mjs";
 import { isFreesoundId, isOpenverseId, SOUND_LIMITS, SoundSearchError, soundsText } from "../sound-search.mjs";
 import { actionSoundsText, isLibraryId, librarySoundsText, musicText, SoundLibraryError } from "../sound-library.mjs";
+import { createHeardCache, HEARD_MAX_SECONDS } from "../sound-heard.mjs";
 import { songListMove } from "./song-step.mjs";
 import { sketchTail } from "./sketch-step.mjs";
 import { compareText, compareToStory, exploreLanes, importableId, junkTitle, keepCandidates, licenseTag, SoundtrackError } from "../soundtrack.mjs";
@@ -2638,6 +2639,17 @@ export function createAgentService(deps) {
     }
     return songBrightness.get(key);
   }
+  // What a sound with no stored record (the person's own file, a changed kit cut) sounds like: facts and
+  // CLAP labels, once per file size and modified time (backend/sound-heard.mjs), at most 64 files.
+  const heardCache = createHeardCache({ embed: (samples, rate) => deps.embedSound?.(samples, rate), decode: decodeMono });
+  // Words in the brief, the person's messages or the song's name that call for a game, sci-fi or cartoon sound.
+  const THEME_WORDS = { game: /\b(games?|gaming|arcade|8-?bit|retro|pixel)\b/i, "sci-fi": /\b(sci-?fi|science fiction|lasers?|space|futur\w*|cyber\w*|robots?|aliens?)\b/i, cartoon: /\b(cartoons?|toons?|silly|goofy|comedy|funny|meme)\b/i };
+  async function themesAskedFor(document, scene) {
+    const saved = await agentState.read(document.id).catch(() => null);
+    const said = [...Object.values(saved?.brief?.fields ?? {}).flatMap((value) => (Array.isArray(value) ? value : [value]).map((entry) => (typeof entry === "string" ? entry : entry?.text))),
+      ...scene.layers.filter((layer) => layer.type === "audio" && !/^sfx-/.test(layer.id)).map((layer) => `${layer.name ?? ""} ${String(layer.src ?? "").split("/").pop()}`)].filter(Boolean).join("\n");
+    return Object.entries(THEME_WORDS).filter(([, pattern]) => pattern.test(said)).map(([family]) => family);
+  }
   // Each action's offers ({id: [sound]}): the nth action of a kind starts n places further along its
   // kind's list, so three impacts are offered three files, and place_sounds places what was offered.
   function offersForActions(actions, document, scene, media) {
@@ -2719,6 +2731,7 @@ export function createAgentService(deps) {
     const sounds = [];
     // Each file is measured once per call (a file placed twice reads its waveform and loudness once).
     const measured = new Map();
+    let themesCalled = null;
     // One sound entry for the engine: the file's transient, its loudness and its kind's louder pool.
     async function soundOf(file, { at, kind, action = null, tags = null, what, under, swell = false }) {
       const src = file.src ?? `/api/media/${file.id}`;
@@ -2742,9 +2755,14 @@ export function createAgentService(deps) {
       const kindWords = what ?? SOUND_KIND_WORDS[kind];
       const edit = what === undefined && EDIT_KINDS[kind] ? { edit: EDIT_KINDS[kind] } : {};
       const pool = kindWords ? (deps.soundLibrary?.offerSounds?.(kindWords, { seed: document.id, low: kind === "impact" || what !== undefined, count: 40, ...edit }) ?? [])
-        .filter((sound) => sound.id !== libraryId).map((sound) => ({ id: sound.id, level: catalogLevel(sound) })).filter((sound) => Number.isFinite(sound.level)) : [];
+        .filter((sound) => sound.id !== libraryId).map((sound) => ({ id: sound.id, level: catalogLevel(sound), family: sound.heard?.family })).filter((sound) => Number.isFinite(sound.level)) : [];
       const level = catalogLevel(listed);
+      // What it sounds like: the catalog's stored record, else measured now (a file under 10 s only).
+      const heard = listed?.heard ?? (Number(file.duration) <= HEARD_MAX_SECONDS ? await heardCache.get(fileOnDisk).catch(() => null) : null);
+      let themeAsked = false;
+      if (heard?.family && THEMED_FAMILIES.includes(heard.family)) themeAsked = (themesCalled ??= await themesAskedFor(document, scene)).includes(heard.family);
       return { at, kind: kind ?? "hit", ...(action ? { action: action.id, tags } : {}), src, name: file.name, duration: file.duration, peaks, curve, peak: listed?.peak,
+        ...(heard ? { heard } : {}), ...(themeAsked ? { themeAsked } : {}),
         ...(Number.isFinite(level) ? { level } : {}), ...(pool.length ? { pool } : {}), ...(Number.isFinite(under) ? { under } : {}), ...(swell ? { swell: true } : {}) };
     }
     // Beds: what the effect plays over. A voice (a saved transcript) is not a bed; a sound effect is

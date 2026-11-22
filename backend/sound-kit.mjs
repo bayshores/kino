@@ -12,6 +12,7 @@ import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { classifyEffect, soundFeatures } from "../engine/sfxFeatures.js";
 import { makeTempFolder, removeTempFolder } from "./temp-folders.mjs";
+import { kitHeardFor } from "./sound-heard.mjs";
 
 // The packs, from the study (.scratch/sfx-kit/STUDY.md, 2026-11-22): popular free edit packs whose
 // sounds sit between silences (packs with music under the effects cut as one long sound and are
@@ -129,6 +130,8 @@ export function createSoundKit({ directory, downloadAudio, decode, packs = KIT_P
     const data = read();
     return packs.flatMap((pack) => (data.packs?.[pack.id]?.cuts ?? []).map((cut) => ({
       id: cut.id, words: KIT_WORDS[cut.kind] ?? cut.kind, seconds: cut.seconds, lufs: -70, peak: cut.peak, source: "edit-kit", kit: { pack: pack.id, file: cut.file }, fx: { kind: cut.kind, ...cut.fx },
+      // What the cut sounds like, from the shipped record of the same cut of the same pack (sound-heard.mjs).
+      ...(kitHeardFor(pack.id, cut) ? { heard: kitHeardFor(pack.id, cut) } : {}),
     })));
   }
 

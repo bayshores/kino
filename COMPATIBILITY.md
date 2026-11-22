@@ -1298,6 +1298,11 @@ How to read it:
   `engine/sfxFeatures.test.js`, `backend/sound-search.test.mjs`, `.scratch/sfx-kit/STUDY.md`. Gap: not heard; the
   limiter cap pulls booms 2 to 13 dB under their aim; the CC0 swishes measure as pitched (0.82-0.96), so offline has
   no whoosh.
+- **Sounds heard in words** (`heard` on every library sound and edit-kit cut; `place_sounds` receipt, library search,
+  `sound:` note): Test-verified; `scripts/hear-sounds.mjs` (hand-run, local audio model plus CLAP) wrote 152 library
+  and 66 kit records in 2 min 15 s; a 12-semitone fall in 0.15 s marks a laser. No model runs at edit time. The pass
+  never picks game, sci-fi or cartoon sounds; the note is advice only. Evidence: `engine/sfxFeatures.test.js`,
+  `engine/audioDucking.test.js`, `backend/sound-search.test.mjs`. Gap: words are one local model's; no mix is judged.
 - **Song moves** (`song_move` gap, stutter, reverse, muffle, tape_stop, echo_out; `move:"auto"` and `place_sounds
   {at:"all"}` pick them): Engine-tested and rendered once through the agent path (one edit, one MP4 draft, measured
   on the left channel by `scripts/song-moves-proof.mjs`) on a 14 s 120 bpm synthetic song after detect_beats; every
