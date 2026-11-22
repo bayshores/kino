@@ -223,7 +223,7 @@ export function BoardView({ projectId, stop = null, rev = null, version = null, 
       ) : null}
       {below}
       <div className="board-facts">
-        <p className="board-title" ref={headRef} tabIndex={-1}>{data.stop ?? "Not asked yet"}, board r{data.header?.board ?? "?"}</p>
+        <p className="board-title" ref={headRef} tabIndex={-1}>{data.stop ?? "Not asked yet"}</p>
         <Btn className="board-play" aria-pressed={playing} onClick={() => { if (playing) setPlaying(false); else { if (!open) openShot(index); setPlaying(true); } }}
           aria-label={playing ? "Pause the rough cut" : "Play the rough cut (no sound)"} title="The rough cut, muted"><PlayIcon playing={playing} />{playing ? "Pause" : "Play"}</Btn>
         <ul className="board-chips" aria-label="The board">
@@ -235,7 +235,7 @@ export function BoardView({ projectId, stop = null, rev = null, version = null, 
           </Btn>
         ) : null}
         <StyleFrame key={data.rev} data={data} projectId={projectId} />
-        <details className="board-calls-box">
+        {data.calls?.length || data.open?.length ? <details className="board-calls-box">
           <summary>Agent's calls <span className="ui-chip">{data.calls?.length ?? 0}</span>{data.open?.length ? <> Open questions <span className="ui-chip">{Math.min(3, data.open.length)}</span></> : null}</summary>
           {data.calls?.length ? (
             <ul className="board-list board-calls">
@@ -259,7 +259,7 @@ export function BoardView({ projectId, stop = null, rev = null, version = null, 
               <ul className="board-list">{data.open.slice(0, 3).map((item) => <li key={item}>{item}</li>)}</ul>
             </>
           ) : null}
-        </details>
+        </details> : null}
       </div>
     </div>
   );

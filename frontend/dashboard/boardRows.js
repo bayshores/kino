@@ -60,6 +60,9 @@ export function freshLine(data) {
 
 const placeOf = (data, id) => data.shots.find((shot) => shot.id === id)?.n ?? id;
 const removedWords = (removed = []) => removed.map((shot) => `the shot at ${seconds(shot.start)}–${seconds(shot.end)} s (removed)`);
+// The person reads a short summary; each shot says its own change. Up to 3 shots by number, then a count.
+const fewOrCount = (numbers) => (numbers.length > 3 ? `${numbers.length} shots` : shotList(numbers));
+const removedSummary = (removed = []) => (removed.length > 2 ? `${removed.length} removed` : removedWords(removed).join(", "));
 
 // A new shot order or new music since the board they answered: "the shot order and the music".
 function boardWide(redone) {
@@ -78,17 +81,20 @@ export function changeLines(data) {
   if (data?.lapsed?.why?.length) lines.push(`changed since you approved${data.lapsed.approved ? ` ${data.lapsed.approved}` : " it"}: ${data.lapsed.why.join("; ")}`);
   const redone = data?.redone;
   if (!redone) return lines;
-  const removed = removedWords(redone.removed);
   const wide = boardWide(redone);
   if (redone.named?.length) {
-    if (redone.asked?.length) lines.push(`changed as you asked in ${redone.stop}: ${shotList(redone.asked.map((id) => placeOf(data, id)))}`);
-    const unasked = [...(redone.unasked ?? []).map(({ id, what }) => `shot ${placeOf(data, id)} (${what.join(", ")})`), ...removed];
+    if (redone.asked?.length) lines.push(`changed as you asked in ${redone.stop}: ${fewOrCount(redone.asked.map((id) => placeOf(data, id)))}`);
+    const unaskedShots = (redone.unasked ?? []).map(({ id }) => placeOf(data, id));
+    const unasked = [unaskedShots.length ? fewOrCount(unaskedShots) : "", removedSummary(redone.removed)].filter(Boolean);
     if (unasked.length) lines.push(`changed without being asked: ${unasked.join(", ")}`);
     if (redone.missed?.length) lines.push(`named but not changed: ${shotList(redone.missed.map((id) => placeOf(data, id)))}`);
     if (wide) lines.push(`also changed: ${wide}`);
     return lines;
   }
-  const changed = [...data.shots.filter((shot) => shot.change).map((shot) => `shot ${shot.n} (${shot.change.what.join(", ")})`), ...removed, ...(wide ? [wide] : [])];
+  const isNew = (shot) => shot.change.what.includes("added");
+  const edited = data.shots.filter((shot) => shot.change && !isNew(shot)).map((shot) => shot.n);
+  const added = data.shots.filter((shot) => shot.change && isNew(shot)).length;
+  const changed = [edited.length ? fewOrCount(edited) : "", added ? `${added} new` : "", removedSummary(redone.removed), wide].filter(Boolean);
   lines.push(changed.length ? `changed since ${redone.stop}: ${changed.join(", ")}` : `nothing changed since ${redone.stop}`);
   return lines;
 }
@@ -270,7 +276,7 @@ export function overlayBoxes(shot) {
 
 /**
  * Where a board stands, for the read-only screen, in the stop line's words (state.js): "waits for
- * you", "answered: approved with notes on the dashboard at 14:03", "not asked yet: the agent has
+ * you", "approved with notes at 14:03", "not asked yet: the agent has
  * not shown you this board", … `time` turns an ISO time into "14:03" (format.js timeOfDay).
  */
 export function statusWords(data, time = (iso) => iso ?? "") {
@@ -280,7 +286,7 @@ export function statusWords(data, time = (iso) => iso ?? "") {
     case "answered": {
       const at = answer?.at ? ` at ${time(answer.at)}` : "";
       const read = READ_WORDS[answer?.read_as] ?? answer?.read_as ?? "answered";
-      return `answered: ${read} ${answer?.via === "dashboard" ? "on the dashboard" : "in chat"}${at}`;
+      return `${read}${answer?.via === "dashboard" ? "" : " in chat"}${at}`;
     }
     case "allowed": return "allowed: no stop (your settings or \"stop asking\")";
     case "lapsed": return "lapsed: the work changed after it was asked; the agent asks again";
@@ -332,15 +338,13 @@ export function shotTags(shot, data) {
   return tags;
 }
 
-/** The header's facts as chips: ["5 shots", "8.8 s", "9:16", "TikTok", "no music", "fresh eyes: ran"]. */
+/** The header's facts as chips: ["5 shots", "8.8 s", "9:16", "no music"]. */
 export function headChips(data) {
   const header = data?.header ?? {};
   const count = Number(header.shots) || 0;
   const chips = [`${count} shot${count === 1 ? "" : "s"}`, `${seconds(header.seconds)} s`, aspectWords(header)];
-  if (header.platform) chips.push(header.platform);
   chips.push(data?.music && data.music !== NONE ? `music: ${data.music}` : "no music");
   if (data?.audio?.length) chips.push(`sound files: ${data.audio.join(", ")}`);
-  if (data?.stop) chips.push({ ran: "fresh eyes: ran", skipped: "fresh eyes: skipped" }[data.fresh] ?? "fresh eyes: not reported");
   return chips;
 }
 

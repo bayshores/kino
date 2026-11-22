@@ -633,7 +633,7 @@ export function stopRows(state) {
       row.text = `${name} · ${answerWords(answer)}${shots}${after} · ${timeOfDay(answer?.at)}${answer?.via === "dashboard" ? "" : " · recorded by the agent"}`;
       row.recorded = answer?.via !== "dashboard";
       if (answer?.via === "dashboard") {
-        row.note = answer.heardAt ? `the agent has your answer (${timeOfDay(answer.heardAt)})` : 'tell your agent "go on": it hears your answer with its next call';
+        row.note = answer.heardAt ? `the agent has your answer (${timeOfDay(answer.heardAt)})` : 'tell your agent "go on"';
       }
       if (answer && !rounds.slice(index + 1).some((later) => later.kind === round.kind)) row.reopen = reopenFor(round, stops?.waiting);
     } else if (round.status === "allowed") row.text = `${name} · allowed by ${round.allowedBy === "chat" ? '"stop asking"' : "your settings"} · ${timeOfDay(round.allowedAt ?? round.askedAt)}`;
@@ -676,7 +676,7 @@ export function stopAnswer(round, { press, mode = "notes", text = "", shots = []
 /** What the dashboard says once kino took your answer (POST stops answer → 200). */
 export function stopAnswered(send) {
   const done = { approve: `${send.id} approved.`, "approve with notes": `${send.id} approved with your note.`, redo: `${send.id}: redo sent with your note.` }[send.read_as];
-  return `${done} Tell your agent "go on": it hears your answer with its next call.`;
+  return `${done} Tell your agent "go on".`;
 }
 
 /**

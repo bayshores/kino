@@ -160,18 +160,18 @@ test("after a redo the board says what changed as asked, without being asked, an
   const redone = { stop: "C1", named: ["S2", "S3"], asked: ["S2"], unasked: [{ id: "S1", what: ["crop"] }], missed: ["S3"], removed: [{ id: "S9", start: 8, end: 9 }],
     changed: [{ id: "S1", what: ["crop"] }, { id: "S2", what: ["text"] }] };
   const after = { ...data, redone, shots: data.shots.map((shot) => ({ ...shot, change: shot.id === "S1" ? { asked: false, what: ["crop"] } : shot.id === "S2" ? { asked: true, what: ["text"] } : null })) };
-  assert.deepEqual(changeLines(after), ["changed as you asked in C1: shot 2", "changed without being asked: shot 1 (crop), the shot at 8–9 s (removed)", "named but not changed: shot 3"]);
+  assert.deepEqual(changeLines(after), ["changed as you asked in C1: shot 2", "changed without being asked: shot 1, the shot at 8–9 s (removed)", "named but not changed: shot 3"]);
   assert.deepEqual(after.shots.slice(0, 4).map((shot) => changeWords(shot, after)), ["changed without being asked: crop", "changed as you asked: text", "named but not changed", null]);
   assert.match(shotSentence(after.shots[0], after), / Changed without being asked: crop\.$/);
   assert.equal(shotLines(after.shots[1], after).at(-1).tone, "change");
   // Nothing named: every change; none at all.
   const unnamed = { ...after, redone: { ...redone, named: [], asked: [], unasked: [], missed: [], removed: [] } };
-  assert.deepEqual(changeLines(unnamed), ["changed since C1: shot 1 (crop), shot 2 (text)"]);
+  assert.deepEqual(changeLines(unnamed), ["changed since C1: shots 1 and 2"]);
   assert.equal(changeWords(unnamed.shots[0], unnamed), "changed since C1: crop");
   assert.deepEqual(changeLines({ ...data, redone: { stop: "C1", named: [], asked: [], unasked: [], missed: [], removed: [] } }), ["nothing changed since C1"]);
   // A new shot order or new music is a change too: after the shots, or on its own line.
   assert.deepEqual(changeLines({ ...data, redone: { stop: "C1", named: [], asked: [], unasked: [], missed: [], removed: [], order: true, music: true } }), ["changed since C1: the shot order and the music"]);
-  assert.deepEqual(changeLines({ ...unnamed, redone: { ...unnamed.redone, music: true } }), ["changed since C1: shot 1 (crop), shot 2 (text), the music"]);
+  assert.deepEqual(changeLines({ ...unnamed, redone: { ...unnamed.redone, music: true } }), ["changed since C1: shots 1 and 2, the music"]);
   assert.deepEqual(changeLines({ ...after, redone: { ...redone, order: true } }).at(-1), "also changed: the shot order");
   assert.deepEqual(changeLines({ ...data, lapsed: { why: ["shot 2's crop changed"], approved: "C1" } }), ["changed since you approved C1: shot 2's crop changed"]);
   // The phone's card: the changed and named shots first, then the flagged one, then the rest; 2 at
@@ -182,8 +182,8 @@ test("the read-only board says where it stands", () => {
   const data = board();
   const time = () => "14:05";
   assert.equal(statusWords(data, time), "waits for you");
-  assert.equal(statusWords({ ...data, status: "answered", answer: { via: "dashboard", read_as: "approve with notes", at: "x" } }, time), "answered: approved with notes on the dashboard at 14:05");
-  assert.equal(statusWords({ ...data, status: "answered", answer: { via: "chat", read_as: "approve", at: "x" } }, time), "answered: approved in chat at 14:05");
+  assert.equal(statusWords({ ...data, status: "answered", answer: { via: "dashboard", read_as: "approve with notes", at: "x" } }, time), "approved with notes at 14:05");
+  assert.equal(statusWords({ ...data, status: "answered", answer: { via: "chat", read_as: "approve", at: "x" } }, time), "approved in chat at 14:05");
   assert.equal(statusWords({ ...data, status: "not asked yet" }), "not asked yet: the agent has not shown you this board");
 });
 
@@ -232,7 +232,7 @@ test("the playhead's shot and clock; the head's chips and each shot's tags say t
   const data = board();
   assert.deepEqual([shotIndexAt(data, 0), shotIndexAt(data, 1.3), shotIndexAt(data, 5), shotIndexAt(data, 99)], [0, 1, 2, 4]);
   assert.deepEqual([clockWords(0), clockWords(4.42), clockWords(65.5)], ["0:00.0", "0:04.4", "1:05.5"]);
-  assert.deepEqual(headChips(data), ["5 shots", "8.8 s", "9:16", "TikTok", "no music", "fresh eyes: ran"]);
+  assert.deepEqual(headChips(data), ["5 shots", "8.8 s", "9:16", "no music"]);
   assert.deepEqual(headChips({ ...data, stop: null, header: { ...data.header, platform: null } }), ["5 shots", "8.8 s", "9:16", "no music"]);
   const [, two, three] = data.shots;
   assert.deepEqual(shotTags(two, data).map((tag) => [tag.kind, tag.text, tag.tone ?? null]), [
