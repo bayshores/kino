@@ -33,6 +33,23 @@ test("an old video record gets its frame facts once; a clip kino recorded needs 
   assert.equal(asked, 1);
 });
 
+// clip_reuse: a file over 60% of the video while an imported video is never played names both by import name.
+test("clip_reuse names files as the library lists them, and an unused import of the project makes a dominant file a warning", async (t) => {
+  const mediaRoot = await mkdtemp(path.join(tmpdir(), "kino-screen-clips-"));
+  t.after(() => rm(mediaRoot, { recursive: true, force: true }));
+  const other = "1a1a1a1a-1111-2222-3333-444444444444.mp4";
+  const record = (id, name, projectId) => ({ id, src: `/api/media/${id}`, name, mime: "video/mp4", width: 1920, height: 1080, duration: 60, hasVideo: true, projectId, busy: [0, 1, 1, 1], edges: 0, flat: 0 });
+  const library = [record(ID, "01-chainsaw-vs-katana.mp4", "p"), record(other, "02-eternity-devil.mp4", "p"), record("2b2b2b2b-1111-2222-3333-444444444444.mp4", "elsewhere.mp4", "q")];
+  for (const entry of library) await writeFile(path.join(mediaRoot, `${entry.id}.json`), JSON.stringify(entry));
+  const shot = (id, at, offset) => createLayer("video", { id, name: id, src: `/api/media/${ID}`, mediaSourceDuration: 60, mediaStart: at, mediaDuration: 10, mediaOffset: offset, x: 0, y: 0, width: 1920, height: 1080 });
+  const document = parseDocument(createDocument({ id: "p", scenes: [createScene({ id: "s", name: "s", width: 1920, height: 1080, duration: 20, layers: [shot("a", 0, 0), shot("b", 10, 30)] })] }));
+  const asked = async (list) => JSON.stringify(await createQualityChecker({ mediaRoot, listMedia: async () => list }).check(document, { fonts: defaultFonts, codes: ["clip_reuse"], pixels: false }));
+  const text = await asked(library);
+  assert.match(text, /01-chainsaw-vs-katana\.mp4 \(a, b\) is 100% of the video; imported and never played: 02-eternity-devil\.mp4"/);
+  assert.ok(!text.includes("elsewhere.mp4"));
+  assert.ok(!(await asked([library[0], library[2]])).includes("never played"));
+});
+
 test("a failed or slow frame measure is asked again next check, and check waits on it only so long", async (t) => {
   const mediaRoot = await mkdtemp(path.join(tmpdir(), "kino-screen-clips-"));
   t.after(() => rm(mediaRoot, { recursive: true, force: true }));

@@ -681,6 +681,8 @@ export function createAgentService(deps) {
       readImage: (src, label) => readMediaSource(src, deps.mediaRoot, label) }),
     // screen_unreadable: a video measured before kino read its picture facts gets them once.
     videoFacts: deps.videoFacts ?? null,
+    // clip_reuse: the project's imported videos that no scene plays.
+    listMedia: deps.listMedia ? () => deps.listMedia() : null,
     // reference_drift: the project's saved Inspire references, measured like a render.
     references: deps.inspire ? (projectId, options) => deps.inspire.savedFingerprints(projectId, options) : null,
     // reference_closeness: the saved references' lent cuts (an edit must not copy their order).

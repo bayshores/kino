@@ -29,7 +29,8 @@
 // from its library record) and ctx.scene (the raw scene). Without them the rules do not run
 // (jump_cut needs only ctx.scene).
 import { boxesAt, cropOnSource, insideShare } from "../../sourceView.js";
-import { effectiveMediaDuration, mediaFrameState, mediaPlaybackRange } from "../../playback.js";
+import { effectiveMediaDuration, mediaFrameState, mediaPlaybackRange, mediaSoundTime } from "../../playback.js";
+import { SAME_SHOT } from "../returns.js";
 import { sec } from "../analysis.js";
 import { constantSpeed, isReversed } from "../../mediaTime.js";
 import { LOW_CONFIDENCE, lowRuns } from "../../pin.js";
@@ -1133,23 +1134,43 @@ export function trackLost(model, ctx) {
 }
 
 // ---------------------------------------------------------------- clip_reuse
-// One clip filling the frame again and again reads as a short reel stretched: three first passes
-// in a row cut back to the same red dancer clip about six times. A hero shot returning twice or
-// three times is a motif; four times, or a third of the video, is a loop. Only once the video
-// shows 4 or more files full frame (with fewer there is no other clip to cut to).
+// The same moment of a file on screen again and again reads as a short reel stretched: three first
+// passes in a row cut back to the same red dancer clip about six times. Different moments of one
+// long file are different shots (35 shots from 4 episodes must return to each file about 9 times),
+// so a file's share of the video alone never fires; only the same file time shown again does
+// (shots whose file ranges overlap by half of the shorter one, or start within SAME_SHOT of each
+// other). A moment returning twice or three times is a motif; four times, or a third of the video
+// spent on repeats, is a loop. A file over REUSE_DOMINANT of the video while another imported file
+// is never played is also a warning (the unused file is the fix). Only once the video shows 4 or
+// more files full frame (with fewer there is no other clip to cut to), except for that last case.
 const REUSE_USES = 4;
-const REUSE_SHARE = 0.35;
+const REUSE_REPEAT_SHARE = 0.35;
+const REUSE_DOMINANT = 0.6;
 const REUSE_FILES = 4;
 const REUSE_SECONDS = 15;
-// A gap this short (a flash frame, a glimpse) does not split one use into two.
+// A gap this short (a flash frame, a glimpse) does not split one shot into two.
 const REUSE_GAP = 0.25;
 
+// The file seconds a shot plays, as [lo, hi]; null when the layer is not found or is not a clip.
+function shotRange(layer, from, to) {
+  if (!layer || layer.type !== "video") return null;
+  const a = mediaSoundTime(layer, from), b = mediaSoundTime(layer, to);
+  return [Math.min(a, b), Math.max(a, b)];
+}
+
+// True when two file ranges show the same moment.
+function sameMoment(one, two) {
+  const overlap = Math.min(one[1], two[1]) - Math.max(one[0], two[0]);
+  return overlap >= 0.5 * Math.min(one[1] - one[0], two[1] - two[0]) || Math.abs(one[0] - two[0]) <= SAME_SHOT;
+}
+
 export function clipReuse(model, ctx) {
-  if (model.duration < REUSE_SECONDS) return [];
+  if (model.duration < REUSE_SECONDS || !ctx.scene) return [];
+  const layersById = new Map((ctx.scene.layers ?? []).map((layer) => [layer.id, layer]));
   const frame = { x0: 0, y0: 0, x1: model.width, y1: model.height };
   const whole = model.width * model.height;
   const videos = model.items.filter((item) => item.kind === "video" && item.src && !item.isMask);
-  // The file that fills the frame at each sample: the topmost playing video covering 90% of it.
+  // The video that fills the frame at each sample: the topmost playing one covering 90% of it.
   const shown = model.times.map((_, index) => {
     let best = null;
     for (const item of videos) {
@@ -1159,34 +1180,59 @@ export function clipReuse(model, ctx) {
       if (Math.max(0, inside.x1 - inside.x0) * Math.max(0, inside.y1 - inside.y0) < 0.9 * whole) continue;
       if (!best || item.z > best.z) best = item;
     }
-    return best?.src ?? null;
+    return best;
   });
+  // Each file's shots: a run of samples of one layer; the file time it plays comes from its layer.
   const files = new Map();
   const gap = Math.round(REUSE_GAP * model.fps);
+  const step = 1 / model.fps;
   for (let index = 0; index < shown.length; index += 1) {
-    const src = shown[index];
-    if (!src) continue;
-    const entry = files.get(src) ?? { samples: 0, uses: [], last: -Infinity };
+    const item = shown[index];
+    if (!item) continue;
+    const entry = files.get(item.src) ?? { samples: 0, shots: [] };
     entry.samples += 1;
-    if (index - entry.last > gap + 1) entry.uses.push(index);
-    entry.last = index;
-    files.set(src, entry);
+    const last = entry.shots.at(-1);
+    if (last && last.item === item && index - last.last <= gap + 1) { last.last = index; last.samples += 1; }
+    else entry.shots.push({ item, first: index, last: index, samples: 1 });
+    files.set(item.src, entry);
   }
-  if (files.size < REUSE_FILES) return [];
+  const nameOf = (src) => ctx.mediaNames?.[src] ?? src.split("/").pop();
+  const unused = (ctx.idleMedia ?? []).filter((name) => typeof name === "string");
   const findings = [];
   for (const [src, entry] of files) {
     const share = entry.samples / shown.length;
-    if (entry.uses.length < REUSE_USES && share <= REUSE_SHARE) continue;
+    // Group the shots by moment: a shot joins the first group it shows the same moment as.
+    const groups = [];
+    for (const shot of entry.shots) {
+      const layer = layersById.get(shot.item.source?.layerId ?? shot.item.id);
+      shot.range = shotRange(layer, model.times[shot.first], model.times[shot.last] + step);
+      if (!shot.range) continue;
+      const group = groups.find((other) => other.some((member) => sameMoment(member.range, shot.range)));
+      if (group) group.push(shot); else groups.push([shot]);
+    }
+    const again = groups.filter((group) => group.length > 1);
+    const most = again.reduce((top, group) => (group.length > (top?.length ?? 0) ? group : top), null);
+    const repeated = again.reduce((sum, group) => sum + group.slice(1).reduce((total, shot) => total + shot.samples, 0), 0) / shown.length;
     const layers = [...new Set(videos.filter((item) => item.src === src).map((item) => item.name))];
-    const name = layers.length === 1 ? layers[0] : `${src.split("/").pop()} (${layers.slice(0, 3).join(", ")})`;
-    const at = entry.uses.map((index) => sec(model.times[index]));
-    findings.push({
-      rule: "clip_reuse", severity: "warn", itemId: videos.find((item) => item.src === src).id, at: at[0], media: src,
-      measured: `${name} fills the frame ${entry.uses.length === 1 ? "once" : `${entry.uses.length} times`} (${at.slice(0, 6).map((time) => `${time}s`).join(", ")}), ${Math.round(share * 100)}% of the video`,
-      required: `under ${REUSE_USES} returns and at most ${Math.round(REUSE_SHARE * 100)}% of the video for one clip`,
-      message: `${ctx.sceneName} keeps cutting back to ${name}: ${entry.uses.length} times, ${Math.round(share * 100)}% of the video.`,
-      fix: { kind: "hint", text: "Keep its strongest return or two; cut the others to other clips (look source shows them all)." },
-    });
+    const name = `${nameOf(src)} (${layers.slice(0, 3).join(", ")})`;
+    if (files.size >= REUSE_FILES && most && (most.length >= REUSE_USES || repeated > REUSE_REPEAT_SHARE)) {
+      const at = most.map((shot) => sec(model.times[shot.first]));
+      findings.push({
+        rule: "clip_reuse", severity: "warn", itemId: most[0].item.id, at: at[0], media: src,
+        measured: `${name} shows the same moment of the file (${sec(most[0].range[0])}-${sec(most[0].range[1])} s) ${most.length} times (${at.slice(0, 6).map((time) => `${time}s`).join(", ")}); repeats are ${Math.round(repeated * 100)}% of the video`,
+        required: `the same moment under ${REUSE_USES} times and repeats at most ${Math.round(REUSE_REPEAT_SHARE * 100)}% of the video`,
+        message: `${ctx.sceneName} shows the same moment of ${name} ${most.length} times: ${Math.round(repeated * 100)}% of the video is repeats.`,
+        fix: { kind: "hint", text: "Keep its strongest return or two; cut the others to other moments of the file or to other clips (look source shows them all)." },
+      });
+    } else if (share > REUSE_DOMINANT && unused.length) {
+      findings.push({
+        rule: "clip_reuse", severity: "warn", itemId: entry.shots[0].item.id, at: sec(model.times[entry.shots[0].first]), media: src,
+        measured: `${name} is ${Math.round(share * 100)}% of the video; imported and never played: ${unused.slice(0, 4).join(", ")}${unused.length > 4 ? ` (${unused.length - 4} more)` : ""}`,
+        required: `no file over ${Math.round(REUSE_DOMINANT * 100)}% of the video while an imported file sits unused`,
+        message: `${ctx.sceneName} takes ${Math.round(share * 100)}% of its picture from ${name} while ${unused.slice(0, 3).join(", ")} ${unused.length === 1 ? "is" : "are"} imported and never played.`,
+        fix: { kind: "hint", text: `Cut some of its shots to ${unused[0]} (look source shows it).` },
+      });
+    }
   }
   return findings;
 }
