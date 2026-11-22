@@ -34,6 +34,7 @@ import { IDEA_SPINE, STYLE_LIMITS, addRejected, cleanStyle, mergeStyle, stylePro
 import { leavesItToYou } from "./board.mjs";
 import { pickStep, sketchPhase } from "./sketch-step.mjs";
 import { SONG_LIST_CALL, SONG_PICK_STEP, songCall } from "./song-step.mjs";
+import { radioStep } from "./radio.mjs";
 import { pickedSketch } from "./sketches.mjs";
 import { PICK_QUESTION, cleanTreatments, originLine, pickedIdea, pickedSignature, pickedType, treatmentsProblem, treatmentsText, wordsOnly } from "./treatments.mjs";
 import { directionLock, styleContext, styleLine } from "../../engine/styleSpec.js";
@@ -736,6 +737,9 @@ export function nextMove(state, video = {}, stop = null) {
   if (video.songNeeded && !planned && !isBuilt(state, video)) {
     return video.songNeeded === "pick" ? { step: SONG_PICK_STEP, call: SONG_LIST_CALL } : { step: "choose the song (real songs first)", call: songCall(brief) };
   }
+  // Sound first (radio.mjs): with a song in the project and someone at the app, the soundtrack is picked
+  // blind before any picture is cut (video.radio is the service's phase; left out otherwise).
+  if (video.radio && !isBuilt(state, video)) return radioStep(video.radio);
   if (stop === "board") {
     const askBoard = { tool: "notes", input: { action: "checkpoint", id: "board" } };
     if (planned) return { step: "ask board, then follow the plan", call: askBoard };

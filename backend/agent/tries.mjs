@@ -129,7 +129,7 @@ export function questionAnswer(round) {
 }
 
 /** The clip file of option `letter` of round `id`: "T1-B.mp4". */
-export const clipName = (id, letter) => `${id}-${letter}.mp4`;
+export const clipName = (id, letter, ext = "mp4") => `${id}-${letter}.${ext}`;
 
 /**
  * Reads notes {action:"try"} (throws its words when a field is wrong): {question, topic, sceneId,
@@ -179,6 +179,7 @@ function clipView(round, option) {
   const clip = option.clip;
   if (clip.kind === "stretch") return { kind: "stretch", from: clip.from, to: clip.to, ready: Boolean(clip.ready), file: clipName(round.id, option.letter), ...(clip.error ? { error: clip.error } : {}) };
   if (clip.kind === "ref") return { kind: "ref", ref: clip.ref.slice(3), media: clip.media ?? "video", ...(clip.strips?.length ? { strips: clip.strips } : {}) };
+  if (clip.kind === "radio") return { kind: "radio", ready: Boolean(clip.ready), file: clipName(round.id, option.letter, "m4a"), ...(clip.error ? { error: clip.error } : {}) };
   return { kind: "song", song: clip.song };
 }
 
@@ -210,6 +211,10 @@ export function answerText(round) {
     const note = round.pick !== "other" && round.words ? ` (their note: "${round.words}")` : "";
     // A changed answer says what it was, so an agent that acted on the first one can undo that.
     const who = round.changedFrom ? `the person changed their answer (it was ${round.changedFrom}) and` : "the person";
+    if (round.radio && round.pick !== "other") {
+      const what = round.pick === "yours" ? `${who} left it to you${via}; your recommendation ${round.recommend} is the one` : `${who} picked ${questionAnswer(round)}${via}`;
+      return `${head}: ${what}${note}. Apply it: notes {action:"radio", apply:"${round.id}"}; the picture then follows its cut points (cues song-*).`;
+    }
     if (round.pick === "yours") return `${head}: ${who} left it to you${via}${note}. Decide yourself${round.recommend ? `; you recommended ${round.recommend}` : ""}.`;
     if (round.pick === "other") return `${head}: ${who} answered in their own words${via}: "${round.words}".`;
     return `${head}: ${who} picked ${questionAnswer(round)}${via}${note}.`;
@@ -315,9 +320,10 @@ export function createTries(deps) {
    * Asks 1 to 4 questions (readQuestions): each a round that waits at once, shown one after
    * another. Questions still waiting from an earlier ask are replaced (answers `replaced`, their ids).
    */
-  async function ask(record, input, { by = "agent" } = {}) {
+  async function ask(record, input, { by = "agent", radio = null } = {}) {
     const projectId = record.document.id;
     const read = readQuestions(input);
+    if (radio && (read.length !== 1 || read[0].options.length !== radio.versions.length)) throw new Error("a radio round is one question with one option per version.");
     // Clips: a stretch is placed in its scene; a reference or song must be one kino keeps (deps.resolveClip
     // answers what it is, {media, strips?}, or throws its words).
     for (const [number, entry] of read.entries()) {
@@ -337,6 +343,11 @@ export function createTries(deps) {
         }
       }
     }
+    // The radio edit's options are audio tiles: each keeps the ops that make its version (applied on the pick).
+    if (radio) {
+      read[0].radio = true;
+      for (const [index, option] of read[0].options.entries()) Object.assign(option, { clip: { kind: "radio", ready: false }, ops: radio.versions[index].ops, summary: radio.versions[index].summary });
+    }
     const made = await agentState.update(projectId, (state) => {
       const all = state.tries ?? [];
       const replaced = all.filter((entry) => entry.kind === "question" && entry.status === "waiting").map((entry) => entry.id);
@@ -352,7 +363,23 @@ export function createTries(deps) {
     await publish(projectId);
     if (made.rounds.some((round) => round.options.some((option) => option.clip?.kind === "stretch")))
       made.rendered = renderStretches(record, made.rounds).catch(() => {});
+    if (radio) made.rendered = renderRadio(projectId, made.rounds[0], radio).catch(() => {});
     return made;
+  }
+
+  // The radio edit's versions: one audio file each, rendered one after another (radio.render writes
+  // the m4a, from the cache when this version was made before), each shown as soon as it is ready.
+  async function renderRadio(projectId, round, radio) {
+    const folder = await sweep(projectId);
+    for (const [index, option] of round.options.entries()) {
+      try {
+        await radio.render(radio.versions[index], path.join(folder, clipName(round.id, option.letter, "m4a")));
+        await change(projectId, round.id, (found) => { found.options[index].clip.ready = true; });
+      } catch (error) {
+        const said = String(error?.message ?? error).split("\n")[0].slice(0, 200);
+        await change(projectId, round.id, (found) => { found.options[index].clip.error = said; });
+      }
+    }
   }
 
   // A question's stretches of the video: rendered one after another with their sound, each
@@ -573,7 +600,7 @@ export function createTries(deps) {
 
   /** The file of one option's clip, or null. */
   function file(projectId, name) {
-    return /^T\d+-[A-D]\.mp4$/.test(name) ? path.join(folderOf(projectId), name) : null;
+    return /^T\d+-[A-D]\.(mp4|m4a)$/.test(name) ? path.join(folderOf(projectId), name) : null;
   }
 
   return { start, ask, wait, answer, file, sketchReceipt, listening: listeningIn };

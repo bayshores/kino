@@ -13,6 +13,7 @@ import { legibleFix } from "../engine/quality/legible.js";
 import { coverBox } from "../engine/footage/layout.js";
 import { answerText, createTries, readQuestions, readTry, triesView } from "./agent/tries.mjs";
 import { createTasteLog, pairChoice, roundChoice } from "./agent/taste-log.mjs";
+import { buildVersions, radioPhase, radioQuestion } from "./agent/radio.mjs";
 import { skipWithoutMediaTools as skip, startTestServer } from "./media.test.support.mjs";
 
 const SCENES = [{ id: "s1", name: "Scene 1", duration: 8.8 }];
@@ -137,6 +138,54 @@ test("a question's options carry clips: a stretch rendered with sound and measur
   assert.deepEqual(line.options[0], { letter: "A", name: "Cold open", clip: { kind: "stretch", scene: "s1", from: 0, to: 4, file: "T1-A.mp4" },
     facts: { pace: 1.2, cutsPerSecond: 0.75, effects: [], sound: { lufs: -14.2 }, colors: ["#101010"] } });
   assert.deepEqual(line.options[1].clip, { kind: "ref", ref: "yt:abcdefghijk", media: "video" });
+});
+
+// The radio edit (agent/radio.mjs): a stand-in for the edit path that makes each structure's cues and
+// sound effects, so the test is about what the versions are and how the round carries them.
+const RADIO_DOCUMENT = { id: "p", cues: [], scenes: [{ id: "s1", name: "Scene 1", duration: 20, layers: [{ id: "L1", name: "music", type: "audio", src: "/m.m4a", mediaStart: 0, mediaOffset: 0, mediaDuration: 20 }] }] };
+const RADIO_MAP = { bar: 2, seconds: 20, sections: [{ kind: "intro", from: 0, to: 8 }, { kind: "drop", from: 8, to: 20 }] };
+const DROPS = { stretch: [["intro", 0], ["drop", 8]], stop: [["intro", 0], ["break", 6], ["drop", 12]], recut: [["intro", 0], ["build", 2], ["verse", 5], ["drop", 4.5]] };
+async function radioEdit(record, ops) {
+  const document = structuredClone(record.document);
+  const scene = document.scenes[0];
+  for (const op of ops) {
+    if (op.op === "fit_music") document.cues = DROPS[op.plan].map(([kind, time], index) => ({ name: `song-${kind}-${index + 1}`, time, kind: "marker" }));
+    if (op.op === "place_sounds") scene.layers.push(...op.at.map((entry, index) => ({ id: `sfx-${scene.layers.length + index}`, type: "audio", src: `/${entry.what}.wav`, mediaStart: entry.at })));
+  }
+  return document;
+}
+
+test("radio edit: 3 audio-only versions that differ in structure, each with a one-line summary", async () => {
+  const { versions } = await buildVersions({ record: { revision: 3, document: RADIO_DOCUMENT }, scene: RADIO_DOCUMENT.scenes[0], layer: "music", map: RADIO_MAP, seconds: 20, documentWith: radioEdit });
+  assert.deepEqual(versions.map((version) => [version.letter, version.key, version.move]), [["A", "stretch", "gap"], ["B", "stop", "muffle"], ["C", "recut", "stutter"]]);
+  assert.equal(new Set(versions.map((version) => version.signature)).size, 3, "each cuts the song at other places");
+  assert.equal(new Set(versions.map((version) => JSON.stringify(version.ops))).size, 3);
+  assert.ok(versions[0].sfxCount < versions[1].sfxCount && versions[1].sfxCount < versions[2].sfxCount, "sparse, medium, dense");
+  assert.match(versions[0].summary, /^A: intro 4 bars, one unbroken stretch, gap before the drop at 8 s, 20 s; 2 sfx$/);
+  const question = radioQuestion(versions);
+  assert.deepEqual([question.options.map((option) => option.name), question.recommend, question.options[1].detail.startsWith("B: ")], [["Soundtrack A", "Soundtrack B", "Soundtrack C"], "B", true]);
+});
+
+test("radio edit: the round's options are audio tiles rendered once each, the pick is a sound label, and the answer says how to apply it", async () => {
+  const { versions } = await buildVersions({ record: { revision: 3, document: RADIO_DOCUMENT }, scene: RADIO_DOCUMENT.scenes[0], layer: "music", map: RADIO_MAP, seconds: 20, documentWith: radioEdit });
+  let state = { inbox: [] };
+  const agentState = { read: async () => structuredClone(state), update: async (_id, edit) => edit(state) };
+  const folder = await mkdtemp(path.join(tmpdir(), "kino-radio-"));
+  after(() => rm(folder, { recursive: true, force: true }));
+  const labels = [];
+  const tries = createTries({ agentState, directory: folder, quietMs: 0, documentWith: radioEdit, label: (projectId, round) => labels.push(roundChoice(projectId, round, "2026-11-22T10:00:00.000Z")) });
+  const made = await tries.ask({ revision: 3, document: RADIO_DOCUMENT }, radioQuestion(versions), { radio: { versions, render: async (version, file) => { await writeFile(file, version.letter); } } });
+  await made.rendered;
+  assert.deepEqual(triesView(state).rounds[0].options.map((option) => option.clip), ["A", "B", "C"].map((letter) => ({ kind: "radio", ready: true, file: `T1-${letter}.m4a` })));
+  assert.equal(await readFile(tries.file("p", "T1-B.m4a"), "utf8"), "B", "the audio file is served by name");
+  assert.deepEqual(radioPhase(state), { phase: "wait", id: "T1" });
+  await tries.answer("p", { id: "T1", pick: "B" });
+  assert.match(state.inbox.at(-1).text, /picked B \(Soundtrack B\)\. Apply it: notes \{action:"radio", apply:"T1"\}/);
+  assert.deepEqual(radioPhase(state), { phase: "apply", id: "T1" });
+  const [line] = labels;
+  assert.deepEqual([line.kind, line.picked, line.options[1].summary, line.options[1].ops.map((op) => op.op), line.options[1].clip], ["sound", "B", versions[1].summary, ["detect_beats", "fit_music", "song_move", "place_sounds"], { kind: "radio", file: "T1-B.m4a" }]);
+  state.tries[0].applied = true;
+  assert.equal(radioPhase(state), null, "applied: the step is done");
 });
 
 test("the taste log: a try pick keeps its ops, effects and stretch, none of these is a label, skip and your call are not, and the cap drops the oldest lines", async () => {

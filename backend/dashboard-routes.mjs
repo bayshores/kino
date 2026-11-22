@@ -787,8 +787,9 @@ export function createDashboardRoutes(deps) {
     }
     // GET try/<project>/<T1-B.mp4>: one option's clip of a try round (agent/tries.mjs; Range works).
     if (parts[2] === "try" && parts.length === 5 && ["GET", "HEAD"].includes(method)) {
-      if (!PROJECT_ID.test(parts[3]) || !/^T\d+-[A-D]\.mp4$/.test(parts[4])) throw failure(400, "That is not a try clip.");
-      return sendFile(req, res, path.join(deps.agentDirectory, "try", encodeURIComponent(parts[3]), parts[4]), "video/mp4");
+      if (!PROJECT_ID.test(parts[3]) || !/^T\d+-[A-D]\.(mp4|m4a)$/.test(parts[4])) throw failure(400, "That is not a try clip.");
+      // A radio edit's version (agent/radio.mjs) is audio only.
+      return sendFile(req, res, path.join(deps.agentDirectory, "try", encodeURIComponent(parts[3]), parts[4]), parts[4].endsWith(".m4a") ? "audio/mp4" : "video/mp4");
     }
     // GET picks/<P3>/<left|right>: one video of a waiting blind pair (agent/picks.mjs). The name
     // never says which file it is.
