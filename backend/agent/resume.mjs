@@ -195,12 +195,13 @@ export function createResumer({ agentState, directory, publish = () => {}, proje
     child.once("exit", async (code) => {
       run.child = null;
       if (runs.get(projectId) !== run || !alive(run)) return;
-      // Marked at once (stop waits for this exit), then the log says why when it failed.
       const ok = run.stopped || code === 0;
-      Object.assign(run, { state: ok ? "ended" : "failed", error: ok ? null : `Your agent stopped (exit code ${code}).`, endedAt: iso() });
-      const output = await readFile(log, "utf8").catch(() => "");
-      if (!ok) run.error = failureWords(output, code);
-      else if (run.called && !run.stopped) run.reply = replyWords(output) || null;
+      // A stopped run is marked at once (stop waits for this exit). Any other end reads the log
+      // first, so a run never shows as ended or failed without its reply or the reason.
+      const output = run.stopped ? "" : await readFile(log, "utf8").catch(() => "");
+      if (runs.get(projectId) !== run) return;
+      Object.assign(run, { state: ok ? "ended" : "failed", error: ok ? null : failureWords(output, code), endedAt: iso() });
+      if (ok && run.called && !run.stopped) run.reply = replyWords(output) || null;
       await tell(projectId);
     });
     await tell(projectId);
