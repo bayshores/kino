@@ -750,7 +750,7 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
     return hit;
   }
 
-  async function sceneFindings(document, scene, { fonts, codes, pixels, outputFps, signal, refs = [], seenRefs = refs, closeRefs = [], houseMoments = [], styleSpec = null, deck = null, briefFonts = [], length = null, asks = null, speech = [], sceneLines = [], savedLines = [], people = null, soundSearch = false, media = { sizes: {}, names: {} }, isVideo = false, origin = null, playsOn = null, sourceLooks = null, base = sceneBase(document, scene, { fonts, codes, styleSpec, deck, briefFonts, length, asks }) }) {
+  async function sceneFindings(document, scene, { fonts, codes, pixels, outputFps, signal, refs = [], seenRefs = refs, closeRefs = [], houseMoments = [], styleSpec = null, deck = null, briefFonts = [], length = null, asks = null, speech = [], sceneLines = [], savedLines = [], people = null, soundSearch = false, media = { sizes: {}, names: {} }, isVideo = false, heroMoments = null, origin = null, playsOn = null, sourceLooks = null, base = sceneBase(document, scene, { fonts, codes, styleSpec, deck, briefFonts, length, asks }) }) {
     const key = keyOf(base, { pixels, outputFps });
     if (pixels && renderFrames) {
       const at = baseKey(base);
@@ -853,7 +853,7 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
       // Whether sound search is on in Settings: no_music says the next call by it.
       soundSearch,
       // The people Apple Vision found in each clip (head_cut_off, overlay_covers_subject).
-      ...(people ? { people } : {}),
+      ...(people ? { people } : {}), ...(heroMoments?.length ? { heroMoments } : {}),
       // The person's subject searched (state.origin) and where they said the video plays (the
       // brief's plays_on line): ask_unmet and shape_guess. ownFootage and foundTitles are what kino
       // recorded about the clips: the person's own, and the titles of the ones it found.
@@ -919,7 +919,7 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
    * that check. `unchecked` lists the IDs of the scenes whose rendered rules did not run, so a
    * count can say what it leaves out; it stays empty when this checker cannot render at all.
    */
-  async function check(document, { fonts, codes, sceneId = null, pixels = false, listen = true, outputFps = 30, signal, styleSpec = null, deck = null, briefFonts = [], length = null, asks = null, transcriptOf = null, loudnessOf = null, levelsOf = null, songOf = null, clipLines = null, peopleOf = null, soundSearch = false, origin = null, playsOn = null, sourceLooks = null } = {}) {
+  async function check(document, { fonts, codes, sceneId = null, pixels = false, listen = true, outputFps = 30, signal, styleSpec = null, deck = null, briefFonts = [], length = null, asks = null, transcriptOf = null, loudnessOf = null, levelsOf = null, songOf = null, clipLines = null, peopleOf = null, heroesOf = null, soundSearch = false, origin = null, playsOn = null, sourceLooks = null } = {}) {
     const started = performance.now();
     const scenes = document.scenes.filter((scene) => (sceneId ? scene.id === sceneId : !scene.isComponent));
     const waivers = document.checkWaivers ?? [];
@@ -983,6 +983,9 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
       const linesStamp = savedLines.length ? createHash("sha256").update(JSON.stringify(savedLines.map((line) => [line.layerId, line.text, line.from, line.to, line.slowed ?? false]))).digest("hex").slice(0, 12) : "";
       const { people, stamp: peopleStamp, why: peopleWhy } = await peopleIn(scene, peopleOf, pixels);
       if (peopleWhy && !notes.includes(peopleWhy)) notes.push(peopleWhy);
+      // burned_subtitles' swap offers: the project's ranked moments (saved ones, no measuring), asked only when a clip shows subtitles and kept in the key.
+      const swaps = isVideo && heroesOf && Object.values(media.burnedText ?? {}).some((entry) => entry.subtitles?.length) ? await heroesOf(document).catch(() => []) : [];
+      const swapStamp = swaps.length ? `\nswaps:${createHash("sha256").update(JSON.stringify(swaps.map((hero) => [hero.src, hero.t, hero.score]))).digest("hex").slice(0, 12)}` : "";
       if (isVideo) {
         crops = cropCounts(scene, { mediaSizes: media.sizes, sourceLooks, people });
         // The stop asks' line: what the ask points to and which shot shows it, as ask_unmet judges it
@@ -990,7 +993,7 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
         const waived = waivers.find((waiver) => waiver.code === "ask_unmet" && (waiver.target === "*" || waiver.target === scene.id || waiver.target === scene.name || waiver.target === refName(scene.id, codes)));
         ask = askLine(scene, origin, sourceLooks, { board: document.board?.shots ?? null, own: Boolean(media.ownFootage), waived: waived?.reason ?? null });
       }
-      const base = `${sceneBase(document, scene, { fonts, codes, styleSpec: sceneStyle, deck: sceneDeck, briefFonts, length: sceneLength, asks: sceneAsks })}\n${refStamp}${closeRefs.length ? `\nlent:${closeRefs.map((ref) => `${ref.id}:${ref.cuts.length}:${ref.allCuts?.length ?? 0}:${ref.flashes ?? ""}`).join(",")}` : ""}\nhouse:${houseStamp}\nvideo:${isVideo}\n${speechStamp}\nlines:${linesStamp}\n${peopleStamp}\nsearch:${soundSearch}${media.pending ? `\nunmeasured:${media.pending}` : ""}\nsubject:${askStamp}`;
+      const base = `${sceneBase(document, scene, { fonts, codes, styleSpec: sceneStyle, deck: sceneDeck, briefFonts, length: sceneLength, asks: sceneAsks })}\n${refStamp}${closeRefs.length ? `\nlent:${closeRefs.map((ref) => `${ref.id}:${ref.cuts.length}:${ref.allCuts?.length ?? 0}:${ref.flashes ?? ""}`).join(",")}` : ""}\nhouse:${houseStamp}\nvideo:${isVideo}\n${speechStamp}\nlines:${linesStamp}\n${peopleStamp}${swapStamp}\nsearch:${soundSearch}${media.pending ? `\nunmeasured:${media.pending}` : ""}\nsubject:${askStamp}`;
       const latestFps = fullCheckFps.get(baseKey(base));
       const full = !pixels && renderFrames
         ? kept(keyOf(base, { pixels: true, outputFps })) ?? (latestFps != null ? kept(keyOf(base, { pixels: true, outputFps: latestFps })) : null) ?? null
@@ -998,7 +1001,7 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
       if (!pixels && !full && renderFrames) unchecked.push(scene.id);
       // A rule without its input (a transcript, the people found) finds nothing: no waiver is judged stale then.
       if (speech.some((entry) => entry.missing) || peopleWhy) measuredAll = false;
-      const { model, findings: found, notes: sceneNotes, techniques: used = {}, uses: sceneUses, pending } = full ?? await sceneFindings(document, scene, { fonts, codes, pixels, outputFps, signal, refs, seenRefs: listed, closeRefs, houseMoments, styleSpec: sceneStyle, deck: sceneDeck, briefFonts, length: sceneLength, asks: sceneAsks, speech, sceneLines, savedLines, people, soundSearch, media, isVideo, origin, playsOn, sourceLooks, base });
+      const { model, findings: found, notes: sceneNotes, techniques: used = {}, uses: sceneUses, pending } = full ?? await sceneFindings(document, scene, { fonts, codes, pixels, outputFps, signal, refs, seenRefs: listed, closeRefs, houseMoments, styleSpec: sceneStyle, deck: sceneDeck, briefFonts, length: sceneLength, asks: sceneAsks, speech, sceneLines, savedLines, people, soundSearch, media, isVideo, heroMoments: swaps, origin, playsOn, sourceLooks, base });
       if (pending) measuredAll = false;
       // How much of the video scene (or the one scene asked for) is designed: a fact, with the references' own.
       // The deck part counts the cards deck_unused counts, from this scene's own techniques and made cards.

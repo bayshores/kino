@@ -2258,8 +2258,22 @@ test("burned_subtitles: shots that show a subtitle burned into the footage warn 
   assert.ok(Math.abs(low[0].fix.changes[0].properties.mediaOffset - 1.7) < 0.05);
   // Inside a short shot with no clean moment and a face a crop would cut: named, with no ready fix.
   const stuck = await run([full], { people: faceAt([45, 80, 10, 18]), mediaShots: { [TALL_CROP.src]: [{ start: 2.4, end: 3.6 }] } });
-  assert.match(stuck[0].message, /no ready fix \(no clean moment within 1 s in the same shot; a crop is ready once its subject is marked: look source, then mark_subject\)/);
+  assert.match(stuck[0].message, /no ready fix \(no clean stretch in its source shot, no clean moment of the project.s other footage; a crop is ready once its subject is marked/);
   assert.equal(stuck[0].fix.kind, "hint");
+  // The whole source shot is searched, the least move wins (here a shot 0 to 10 s).
+  const wide = await run([full], { people: faceAt([45, 80, 10, 18]), mediaShots: { [TALL_CROP.src]: [{ start: 0, end: 10 }] } });
+  assert.match(wide[0].message, /in-point earlier by 0\.[78]\d* s \(a clean stretch of the same source shot\)/);
+  const late = await run([{ ...full, mediaOffset: 3.2 }], { people: faceAt([45, 80, 10, 18]), mediaShots: { [TALL_CROP.src]: [{ start: 2.9, end: 10 }] } });
+  assert.match(late[0].message, /in-point later by [\d.]+ s \(a clean stretch of the same source shot\)/);
+  // No clean stretch in the source shot: up to 2 clean moments of the project's footage, the same file first, each a ready op, and the line says it changes the shot.
+  const other = "/api/media/other.mp4";
+  const heroMoments = [{ src: other, name: "other", t: 20, score: 90 }, { src: TALL_CROP.src, name: "keeper", t: 8, score: 50 }, { src: TALL_CROP.src, name: "keeper", t: 3, score: 99 }, { src: other, name: "other", t: 40, score: 80 }];
+  const swapped = await run([full], { people: faceAt([45, 80, 10, 18]), heroMoments, mediaSizes: { ...keeperSizes, [other]: { width: 1280, height: 720 } }, mediaShots: { [TALL_CROP.src]: [{ start: 2.4, end: 3.6 }, { start: 3.6, end: 12 }], [other]: [{ start: 0, end: 60 }] } });
+  assert.match(swapped[0].message, /no clean stretch in its source shot: swap in keeper at 8 s or other at 20 s \(this changes the shot; the first is in the fix\); the second as an op: \{"op":"update_layer","layerId":"keeper","properties":\{"src":"\/api\/media\/other.mp4","mediaOffset":19\.\d+,"x":0,"y":0,"width":1920,"height":1080\}\}/);
+  assert.ok(Math.abs(swapped[0].fix.changes[0].properties.mediaOffset - 7.5) < 0.05 && Object.keys(swapped[0].fix.changes[0].properties).length === 1);
+  // A stretch another shot of the scene plays is not offered (no reshown); with none left, no ready fix.
+  const taken = await run([full, ...[["again", TALL_CROP.src, 7.6], ["again2", other, 19], ["again3", other, 39]].map(([id, src, mediaOffset]) => ({ ...full, id, name: id, src, mediaOffset, mediaSourceDuration: 60, width: 64, height: 36 }))], { people: faceAt([45, 80, 10, 18]), heroMoments, mediaSizes: { ...keeperSizes, [other]: { width: 1280, height: 720 } }, mediaShots: { [TALL_CROP.src]: [{ start: 2.4, end: 3.6 }, { start: 3.6, end: 12 }], [other]: [{ start: 0, end: 60 }] } });
+  assert.match(taken[0].message, /keeper".*no ready fix \(no clean stretch in its source shot, no clean moment of the project.s other footage/);
   // Quiet: the crop already hides the band (the window ends above it), no subtitle in the played stretch, no subtitle read, a screen recording.
   assert.deepEqual(await quiet([{ ...full, y: -200, height: 1480, width: 2631, x: -355 }]), []);
   assert.deepEqual(await quiet([{ ...full, mediaOffset: 6 }]), []);

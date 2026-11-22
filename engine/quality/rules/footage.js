@@ -771,6 +771,36 @@ function cropHoldsShot(ctx, scene, layer, fit, size, times) {
   return true;
 }
 
+// A swap for a shot whose source shot has no clean stretch: up to 2 clean moments of the project's footage (ctx.heroMoments, the hero
+// ranking, subtitled moments already discounted), the same file first, then by score; never a stretch another shot of the scene plays
+// (no reshown). Each is the layer's new src and in-point (a different file also gets a frame-filling fit).
+const SWAP_NEAR = 0.25;
+function swapsFor(ctx, scene, layer, shot, claimed = []) {
+  const length = shot.shown[1] - shot.shown[0];
+  if (!(length > 0) || !ctx.heroMoments?.length || !plainParents(scene, layer)) return [];
+  const taken = scene.layers.filter((entry) => entry.type === "video" && entry.src && entry.enabled !== false)
+    .map((entry) => ({ src: entry.src, range: entry.id === layer.id ? [shot.shown[0], shot.shown[1]] : playedStretch(scene, entry) })).concat(claimed);
+  const order = [...ctx.heroMoments].sort((a, b) => (b.src === layer.src) - (a.src === layer.src) || b.score - a.score);
+  const picks = [];
+  for (const hero of order) {
+    const size = ctx.mediaSizes?.[hero.src];
+    if (!size || size.screen || size.named || !(size.width > 0 && size.height > 0)) continue;
+    // The stretch stays inside the one source shot the moment is in, so no cut of the file shows in it.
+    const inside = (ctx.mediaShots?.[hero.src] ?? []).find((entry) => entry.start <= hero.t + 1e-6 && entry.end >= hero.t - 1e-6);
+    const [floor, end] = inside ? [inside.start, inside.end] : [0, Infinity];
+    const start = Math.round(Math.max(floor, Math.min(hero.t - length / 2, end - length)) * 1000) / 1000;
+    if (!(start + length <= end + 1e-6) || subtitlesIn(subtitleRanges(ctx.burnedText?.[hero.src]), start, start + length).length) continue;
+    if (taken.some((entry) => entry.src === hero.src && entry.range[0] < start + length + SWAP_NEAR && entry.range[1] > start - SWAP_NEAR)) continue;
+    if (picks.some((pick) => pick.src === hero.src && Math.abs(pick.start - start) < length)) continue;
+    const same = hero.src === layer.src;
+    const scale = Math.max(scene.width / size.width, scene.height / size.height);
+    const fit = same ? {} : { x: Math.round((scene.width - size.width * scale) / 2), y: Math.round((scene.height - size.height * scale) / 2), width: Math.round(size.width * scale), height: Math.round(size.height * scale) };
+    picks.push({ src: hero.src, start, name: hero.name, t: Math.round(hero.t * 10) / 10, properties: { ...(same ? {} : { src: hero.src }), mediaOffset: start, ...fit } });
+    if (picks.length === 2) break;
+  }
+  return picks;
+}
+
 /**
  * burned_subtitles (warning): shots that show a subtitle burned into their footage, the lettering a
  * source episode carries for its own dialogue (backend/footage/burned-text.mjs reads each clip once;
@@ -814,6 +844,8 @@ export function burnedSubtitles(model, ctx) {
   }
   if (!shots.length) return [];
   const changes = [];
+  // The stretches the fixes above already move shots to, so a later swap never shows one again.
+  const claimed = [];
   const lines = shots.map((shot) => {
     const { item, layer, size, ranges, hits } = shot;
     const name = ctx.name(item);
@@ -832,13 +864,23 @@ export function burnedSubtitles(model, ctx) {
     }
     const sameShot = (ctx.mediaShots?.[item.src] ?? []).find((entry) => entry.start <= shot.second + 1e-6 && entry.end >= shot.second - 1e-6);
     const fileEnd = ctx.mediaShots?.[item.src]?.at(-1)?.end ?? Infinity;
-    const move = isReversed(layer) ? null : cleanShift(ranges, shot.shown[0], shot.shown[1], sameShot ? [sameShot.start, sameShot.end] : [0, fileEnd]);
+    // The whole source shot is searched for a clean stretch as long as this one (the least move wins); without the scan's shots, only SHIFT_MOST around it.
+    const move = isReversed(layer) ? null : cleanShift(ranges, shot.shown[0], shot.shown[1], sameShot ? [sameShot.start, sameShot.end] : [0, fileEnd], sameShot ? Infinity : SHIFT_MOST);
     const offset = Math.max(0, layer.mediaOffset ?? 0) + (move ?? 0);
     if (move !== null && offset >= 0) {
       changes.push({ kind: "layer", layerId: layer.id, properties: { mediaOffset: Math.round(offset * 1000) / 1000 } });
-      return `${said}: in-point ${move > 0 ? "later" : "earlier"} by ${Math.abs(move)} s`;
+      claimed.push({ src: layer.src, range: [shot.shown[0] + move, shot.shown[1] + move] });
+      return `${said}: in-point ${move > 0 ? "later" : "earlier"} by ${Math.abs(move)} s (a clean stretch of the same source shot)`;
     }
-    return `${said}, no ready fix (no clean moment within ${SHIFT_MOST} s in the same shot; a crop is ready once its subject is marked: look source, then mark_subject)`;
+    const swaps = isReversed(layer) ? [] : swapsFor(ctx, scene, layer, shot, claimed);
+    if (swaps.length) {
+      changes.push({ kind: "layer", layerId: layer.id, properties: swaps[0].properties });
+      claimed.push({ src: swaps[0].src, range: [swaps[0].start, swaps[0].start + shot.shown[1] - shot.shown[0]] });
+      const spoken = swaps.map((swap) => `${swap.name} at ${swap.t} s`).join(" or ");
+      const other = swaps[1] ? `; the second as an op: ${JSON.stringify({ op: "update_layer", layerId: ctx.name(item).replace(/^"(.*)"$/, "$1"), properties: swaps[1].properties })}` : "";
+      return `${said}, no clean stretch in its source shot: swap in ${spoken} (this changes the shot; the first is in the fix)${other}`;
+    }
+    return `${said}, no ready fix (no clean stretch in its source shot, no clean moment of the project's other footage; a crop is ready once its subject is marked: look source, then mark_subject)`;
   });
   const listed = lines.slice(0, SUBTITLES_LISTED).join("; ");
   const more = lines.length > SUBTITLES_LISTED ? `; +${lines.length - SUBTITLES_LISTED} more` : "";
