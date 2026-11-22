@@ -80,6 +80,7 @@ Which file does what, for a first code change.
 | `backend/svg-asset.mjs` | Normalize static SVG image uploads, outline bundled-font text and rasterize assets for export |
 | `backend/export.mjs`                | Rasterization, video encoding, and Lottie conversion |
 | `backend/video-windows.mjs`         | A long export's video pictures, extracted a window of frames at a time and deleted when drawn |
+| `backend/export-segments.mjs`       | An MP4 cut into 2 s segments kept in the render cache by key, so a render after an edit draws only what changed |
 | `backend/export-document.mjs` | Recognize version 3 scene-only exports while keeping older requests' letter-spacing contract |
 | `backend/lottie-images.mjs`         | Real bitmap decoding, density selection, and resizing |
 | `backend/lottie-png.mjs`            | Lossless RGBA PNG encoding for embedded Lottie assets |

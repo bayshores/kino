@@ -47,8 +47,9 @@ absolute folder (the `kino` command resolves a relative one or `~`).
 {"action":"start","quality":"final","format":"png","options":{"time":1.2,"shutterAngle":180,"motionSamples":8}}
 ```
 - `scene:"all"` exports up to 20 scenes as separate files. Unchanged scenes reuse checked
-  segments, including after app restart. `wait` reports `cachedScenes`, `redrawnScenes` and
-  `files` with checks (reused files: zero newly rendered frames). Use the returned job ID:
+  files, even after a restart, and a draft mp4 redraws only the 2 s segments an edit reaches
+  (`R of T segments reused`). `wait` reports `cachedScenes`, `redrawnScenes` and `files` with
+  checks. Use the returned job ID:
 
 ```json
 {"action":"start","scene":"all","quality":"draft","format":"mp4"}
@@ -100,7 +101,7 @@ absolute folder (the `kino` command resolves a relative one or `~`).
 - Final video audits compare each decoded frame with its renderer frame and measure audio;
   unsupported checks are explicit. GIF can merge frames; PNG ZIPs have no timing metadata.
   Details: `library {topic:"rules",name:"render"}`.
-- It also compares each decoded frame with the renderer frames just before and after it.
+- It also compares each decoded frame with the renderer frames beside it.
   When 8 or more frames in a row look like a neighbour, the file runs a frame early or late
   (a frame was dropped or repeated) and the render fails, naming the first and last frame.
   A picture that does not change cannot show a shift. That is an encoding fault, not your scene:
