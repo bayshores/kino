@@ -254,7 +254,7 @@ export function createPosters({ directory, agentDirectory, renderJobs, run = (co
     const job = (await allJobs()).find((entry) => entry.id === id);
     const source = renderSource(job);
     if (!source || !(await stat(source.file).catch(() => null))) return null;
-    return make(`render-${id}-mid`, source.file, source.times);
+    return make(`render-${id}-v3`, source.file, source.times);
   }
 
   /**
@@ -263,7 +263,8 @@ export function createPosters({ directory, agentDirectory, renderJobs, run = (co
    * flat (else the newest), else null.
    */
   async function project(projectId, revision) {
-    const key = `project-${encodeURIComponent(projectId)}-r${Number(revision) || 0}-mid`;
+    // "-v3": posters picked before flat frames were skipped are made again once.
+    const key = `project-${encodeURIComponent(projectId)}-r${Number(revision) || 0}-v3`;
     const kept = await make(key, null);
     if (kept) return kept;
     const jobs = [...(await allJobs()).filter((job) => job.projectId === projectId), ...(await loggedJobs(projectId))].filter((job) => renderSource(job));
