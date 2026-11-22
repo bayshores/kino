@@ -202,6 +202,7 @@ import { applyLinePeak, capLinePeak } from "../line-peak.mjs";
 import { hearKeptLines, keptLines, languageGuessOf, linesHeardText, sceneMixSamples } from "../lines-heard.mjs";
 import { peakTrims } from "../../engine/peakTrim.js";
 import { mediaIdFromSource } from "../../engine/replaceMedia.js";
+import { lookupLyrics } from "../lyrics-lookup.mjs";
 import { createBeatAnalysisCache, foundSong, isSoundEffect, soundIsMusic, steadyBeat } from "../audio-analysis.mjs";
 import { createSongShapeCache } from "../song-shape.mjs";
 import { createAudioPeaksCache } from "../audio-peaks.mjs";
@@ -2519,6 +2520,7 @@ export function createAgentService(deps) {
 
   async function runWithTranscript(document, operation, work) {
     delete operation.transcript;
+    delete operation.lyrics;
     if (operation.type === "duck_audio") {
       operation.speech = await savedSpeechOf(document, operation.under);
       // The music's level sets the depth (without `to`); each under layer's says when it is loud.
@@ -2569,8 +2571,14 @@ export function createAgentService(deps) {
       // also one heard before the brief's names changed, instead of hearing the clip again.
       // add_captions {replace}: the words of a song are the ones kino already kept beside the file (the first
       // pass heard them): any saved transcript counts, and only a file with none is heard, once.
-      const shown = (operation.type === "keep_line" || (operation.type === "add_captions" && operation.replace !== undefined)) && transcripts.saved ? await transcripts.saved(file, document, layer, { any: true }).catch(() => null) : null;
-      try { operation.transcript = shown ?? await transcripts.get(file, document, layer); } catch (error) { if (!wordsOptional) throw error; }
+      // add_captions {replace}: a found song's synced lyrics (LRCLIB, kept beside the file) are its words,
+      // whole lines with their start times; whisper on the mixed song is the fallback (offline, no lyrics).
+      if (operation.type === "add_captions" && operation.replace !== undefined) {
+        const lyrics = await (deps.lyricsLookup ?? lookupLyrics)(file).catch(() => null);
+        if (lyrics) operation.lyrics = lyrics;
+      }
+      const shown = !operation.lyrics && (operation.type === "keep_line" || (operation.type === "add_captions" && operation.replace !== undefined)) && transcripts.saved ? await transcripts.saved(file, document, layer, { any: true }).catch(() => null) : null;
+      if (!operation.lyrics) try { operation.transcript = shown ?? await transcripts.get(file, document, layer); } catch (error) { if (!wordsOptional) throw error; }
     }
     const context = await operationContext(document, [operation]);
     if (work.reports) context.reports = work.reports;

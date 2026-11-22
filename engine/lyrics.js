@@ -1,11 +1,14 @@
 // The words a song sings (or a voice says) as lines, and add_captions {replace:"placeholders"}:
 // those lines put on the text layers that hold a stand-in ("lyric line 1"), in the style and the
-// time those layers already have. The words come from the transcript the agent service puts in
-// (whisper, kept beside the file), so nothing is typed by hand and nothing is transcribed twice.
+// time those layers already have. The words come from what the agent service puts in: the song's
+// synced lyrics (LRCLIB, kept beside the file: whole lines, the layers retimed to them), else the
+// whisper transcript (kept beside the file, repaired here). Nothing is typed by hand or heard twice.
 import { layoutText } from "./textLayout.js";
 import { placeholdersIn } from "./placeholderText.js";
 import { captionWordsFromSpeech, checkSpeechLayer, checkTranscript, speechWords } from "./speech.js";
 import { round } from "./numbers.js";
+import { uid } from "./model.js";
+import { createVisibilityOperation } from "./visibilityOps.js";
 
 const MAX_LINE_WORDS = 8;
 const MAX_LINE_CHARACTERS = 44;
@@ -38,6 +41,26 @@ export function sungLines(words) {
   }
   close();
   return lines.filter((entry) => entry.text);
+}
+
+const MAX_SYNCED_LINES = 400;
+const MAX_SYNCED_CHARACTERS = 200;
+
+/**
+ * Synced lyrics in LRC form ("[01:23.45] line", one or more stamps a line, [ar:..] tags and "<..>"
+ * word stamps ignored) as [{text, start}] in seconds, earliest first. Lines with no letter (a
+ * music note for an instrumental) are left out.
+ */
+export function parseSyncedLyrics(lrc) {
+  const lines = [];
+  for (const row of String(lrc ?? "").split(/\r?\n/)) {
+    const stamps = [...row.matchAll(/\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g)];
+    if (!stamps.length) continue;
+    const text = row.replace(/\[[^\]]*\]|<\d+:\d+(?:[.:]\d+)?>/g, "").replace(/\s+/g, " ").trim().replace(/[.,;:]+$/, "").slice(0, MAX_SYNCED_CHARACTERS);
+    if (!/\p{L}/u.test(text)) continue;
+    for (const stamp of stamps) lines.push({ text, start: round(Number(stamp[1]) * 60 + Number(stamp[2]) + (stamp[3] ? Number(`0.${stamp[3]}`) : 0)) });
+  }
+  return lines.sort((a, b) => a.start - b.start).slice(0, MAX_SYNCED_LINES);
 }
 
 const COLLAPSE_RUN = 7; // words looked at together
@@ -112,12 +135,72 @@ function fitted(layer, text, fonts) {
   }
 }
 
+// `layer` shown from `start` to `end` (scene seconds; no Hide when that is the scene's end): its Show
+// and Hide move there, and its other animations go with them (an In with the Show, an Out with the Hide).
+function retime(layer, was, start, end, scene) {
+  const hadHide = (layer.animations ?? []).some((item) => item.kind === "hide");
+  let show = null;
+  let hide = null;
+  const rest = [];
+  for (const item of layer.animations ?? []) {
+    if (item.kind === "show") show ??= { ...item, start };
+    else if (item.kind === "hide") hide ??= { ...item, start: end };
+    else {
+      const moveBy = hadHide && item.start >= was.end - 1e-6 ? end - was.end : start - was.start;
+      rest.push({ ...item, start: round(Math.min(Math.max(item.start + moveBy, 0), scene.duration)) });
+    }
+  }
+  layer.animations = [show ?? createVisibilityOperation("show", start, uid()), ...(end < scene.duration - 1e-6 ? [hide ?? createVisibilityOperation("hide", end, uid())] : []), ...rest];
+}
+
+// Whole sung lines from synced lyrics (operation.lyrics, file seconds): the stand-ins, earliest shown
+// first, take the lines the scene plays, in order, one each, and are retimed to show from the line's
+// start to the next line's start. A line is never split; a layer with no line left is named, and a
+// line with no layer is listed with the call that places it.
+function syncedLines(scene, pieces, layers, operation, fonts) {
+  const from = operation.from ?? Math.min(...layers.map((entry) => entry.start));
+  const to = operation.to ?? scene.duration;
+  for (const [key, value] of [["from", from], ["to", to]]) if (typeof value !== "number" || !Number.isFinite(value) || value < 0) fail(`${key} must be a number of seconds, 0 or more.`);
+  const played = speechWords(scene, pieces, { words: operation.lyrics.lines.map((line) => ({ text: line.text, start: line.start, end: line.start })) });
+  const lines = played.map((word, index) => ({ text: word.text, start: word.start, end: Math.min(played[index + 1]?.start ?? scene.duration, scene.duration) }))
+    .filter((line) => line.start >= from - 1e-6 && line.start < to - 1e-6);
+  if (!lines.length) fail(`the song's lyrics have no line sung between ${round(from)} s and ${round(to)} s of this scene.`);
+  const replaced = [];
+  const tight = [];
+  layers.slice(0, lines.length).forEach((entry, index) => {
+    const line = lines[index];
+    const { size, fits } = fitted(entry.layer, line.text, fonts);
+    const before = entry.layer.text;
+    entry.layer.text = line.text;
+    if (size !== entry.layer.fontSize) entry.layer.fontSize = size;
+    if (!fits) tight.push(entry.layer.id);
+    retime(entry.layer, entry, line.start, line.end, scene);
+    replaced.push({ layer: entry.layer.id, was: before, text: line.text, shown: `${round(entry.start)}-${round(entry.end)} s`, sung: `${round(line.start)}-${round(line.end)} s` });
+  });
+  const unfilled = layers.slice(lines.length).map((entry) => entry.layer.id);
+  const more = lines.slice(layers.length);
+  return {
+    replaced: replaced.length,
+    layers: replaced,
+    ...(unfilled.length ? { unfilled: `${unfilled.length} stand-in${unfilled.length === 1 ? " has" : "s have"} no sung line left (${unfilled.join(", ")}): delete_layer, or write the words with update_layer` } : {}),
+    ...(more.length ? { more: `${more.length} sung line${more.length === 1 ? " has" : "s have"} no stand-in: add_captions {"sceneId":"${scene.id}","text":"<line>","start":<s>,"end":<s>} for each`, moreLines: more.slice(0, 8).map((line) => ({ text: line.text, start: round(line.start), end: round(line.end) })) } : {}),
+    ...(tight.length ? { tight: `${tight.length} line${tight.length === 1 ? "" : "s"} too long for the box at ${Math.round(SMALLEST * 100)}% size (${tight.join(", ")}): make the box taller or wider with update_layer` } : {}),
+    source: operation.lyrics.source,
+    ...(operation.lyrics.title ? { song: `${operation.lyrics.artist ? `${operation.lyrics.artist} - ` : ""}${operation.lyrics.title}` } : {}),
+    sound: pieces[0].name,
+    from: round(from),
+    to: round(to),
+    lines: lines.length,
+  };
+}
+
 /**
  * add_captions {sceneId, speechId, replace:"placeholders", from?, to?}: each text layer in the scene
  * that holds a stand-in gets the lines sung or said by the sound layer `speechId` between `from`
- * and `to` (scene seconds; by default the stretch the stand-ins are on screen). A layer takes the
- * lines that start while it is shown (the line sung at that moment when none starts), the box and
- * style it had, and a size that fits. Returns the report.
+ * and `to` (scene seconds; by default the stretch the stand-ins are on screen). With synced lyrics
+ * (operation.lyrics) each layer becomes one whole sung line, in order, shown until the next line
+ * starts (syncedLines). With a whisper transcript a layer takes the lines that start while it is
+ * shown (the line sung at that moment when none starts). The box and style stay, the size fits.
  */
 export function applyPlaceholderLyrics(document, operation, { fonts } = {}) {
   const scene = document.scenes.find((item) => item.id === operation.sceneId);
@@ -131,6 +214,7 @@ export function applyPlaceholderLyrics(document, operation, { fonts } = {}) {
   const layers = standIns.map((entry) => texts.find((layer) => layer.id === entry.id)).map((layer) => ({ layer, ...windowOf(layer, scene) }))
     .sort((a, b) => a.start - b.start || a.end - b.end);
   const pieces = checkSpeechLayer(scene, scene.layers.find((item) => item.id === operation.speechId), "add_captions");
+  if (operation.lyrics) return syncedLines(scene, pieces, layers, operation, fonts);
   const transcript = checkTranscript(operation.transcript, "add_captions");
   const repair = repairSungWords(transcript.words);
   const heard = captionWordsFromSpeech(speechWords(scene, pieces, { ...transcript, words: repair.words }), {});
@@ -174,7 +258,8 @@ export function applyPlaceholderLyrics(document, operation, { fonts } = {}) {
     replaced: replaced.length,
     layers: replaced,
     ...(unfilled.length ? { unfilled: `${unfilled.length} stand-in${unfilled.length === 1 ? " has" : "s have"} no sung word while shown (${unfilled.join(", ")}): delete_layer, or write the words with update_layer` } : {}),
-    source: pieces[0].name,
+    source: "whisper",
+    sound: pieces[0].name,
     from: round(from),
     to: round(to),
     lines: lines.length,
