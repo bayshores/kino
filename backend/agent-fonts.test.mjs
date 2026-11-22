@@ -515,6 +515,38 @@ test("type by job: two measured type labels give a subtitle line and a payoff wo
   assert.ok(advance("WWWWWWWW", "Montserrat", 600).em * named.properties.fontSize <= named.properties.width, "the named face's line fits its box");
 });
 
+// The v4 first passes (2026-11-22) set board text in Inter 700 by default, then the agent typed Anton
+// or Montserrat itself: the owner called both "google slides". A brief's kind of edit now picks the
+// default display and caption faces (engine/typeKinds.js), and a face the agent names still wins.
+test("type by kind: a music-edit brief's default display and caption faces are not Inter, Montserrat or Anton; a named Inter stays Inter", async () => {
+  const { jobFace } = await import("../engine/typeRoles.js");
+  const { briefWords, editKind, kindFaces } = await import("../engine/typeKinds.js");
+  const { lockCall } = await import("./agent/brief.mjs");
+  const brief = (look_sound) => ({ fields: { message: { text: "the hardest fight moments", by: "guessed" }, look_sound: { text: look_sound, by: "guessed" } } });
+  // The four v4 briefs' own words name their kinds.
+  assert.deepEqual(["hard anime edit: fast cuts on beats, phonk-style track", "original audio; bold heavy caption type, captioned word by word",
+    "warm summery retro, bold kinetic type synced to the real song", "dark grade, found driving footage, fast cuts on the beat"].map((words) => editKind(briefWords(brief(words)))),
+  ["music", "captions", "lyric", "product"]);
+  const plainFaces = ["inter", "montserrat", "anton"];
+  const faces = (await loadBundledFonts()).faces;
+  for (const id of ["v4-anime-hard0528", "another-edit"]) {
+    const kind = kindFaces(editKind(briefWords(brief("hard anime edit: fast cuts on beats"))), id);
+    const picks = { payoff: { ...kind.display, from: "kind" }, subtitle: { ...kind.caption, from: "kind" } };
+    const display = jobFace("payoff", { faces, pick: picks.payoff });
+    const caption = jobFace("subtitle", { faces, pick: picks.subtitle });
+    assert.ok(![display.family, caption.family].some((family) => plainFaces.includes(family.toLowerCase())), `${display.family} / ${caption.family}`);
+    assert.deepEqual([display.family, display.weight], [kind.display.family, kind.display.weight]);
+    // The agent asks for Inter: it gets Inter, not the kind's face.
+    assert.equal(jobFace("payoff", { faces, family: "Inter", pick: picks.payoff }).family, "Inter");
+    // The project's own text still leads (a reference or the agent set it).
+    assert.equal(jobFace("payoff", { layers: [{ type: "text", text: "RIP", fontFamily: "Inter", fontWeight: 700, fontSize: 200 }], faces, pick: picks.payoff }).family, "Inter");
+  }
+  // The lock's fonts draft offers the kind's faces after the references', never a bare blank.
+  const fonts = lockCall({ brief: { ...brief("hard anime edit: fast cuts on beats"), style: { idea: "fight card", by: "guessed" } } }).input.fields.style.fonts;
+  assert.match(fonts.display.family, /^<font: the face your references show; else for a hard music edit[^>]*: Tanker or Big Shoulders>$/);
+  assert.match(fonts.caption.family, /Cabinet Grotesk or Satoshi>$/);
+});
+
 // Replay of run b (rev 16): role hero with no label asked for Inter 900 (Inter has no 900: font_fallback)
 // while the project's display face was another family, and took #111111 from the scene's #fafaf7
 // background under full-frame dark footage. Now the face follows the project's own text (else a face

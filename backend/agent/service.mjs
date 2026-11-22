@@ -128,7 +128,9 @@ import { footageCueTime } from "../../engine/footageCues.js";
 import { FOOTAGE_VERSION } from "../footage/analyze.mjs";
 import { PLAIN_TAGS, TECHNIQUE_TAGS, techniquesText } from "../../engine/techniques.js";
 import { namesFamily, styleContext } from "../../engine/styleSpec.js";
-import { freshSkips, jobFace, jobTreatment, payoffEntrance, picturesUnder, skipKey, textJob } from "../../engine/typeRoles.js";
+import { freshSkips, jobFace, jobTreatment, labelsByJob, payoffEntrance, picturesUnder, skipKey, textJob } from "../../engine/typeRoles.js";
+import { CAPTION_LOOKS } from "../../engine/captionLooks.js";
+import { briefWords, editKind, kindFaces } from "../../engine/typeKinds.js";
 import { TYPE_VERSION } from "../../engine/quality/typeSignature.js";
 import { blocksFinal, FINAL_GATES, tasteNotes } from "../../engine/quality/index.js";
 import { ideaLines, signatureRanges } from "../../engine/quality/rules/signature.js";
@@ -759,8 +761,10 @@ export function createAgentService(deps) {
       // The project's largest text: a payoff with no measured label takes its share of the frame.
       const largest = layers.filter((layer) => layer.type === "text" && String(layer.text ?? "").trim() && Number(layer.fontSize) > 0)
         .sort((a, b) => Number(b.fontSize) - Number(a.fontSize))[0];
-      return { labels: measured, skipped: await unsaidSkips(document.id, skipped, work?.labelSkips, 2), spine: (await agentState.read(document.id).catch(() => null))?.brief?.style?.spine ?? null, advance: await faceAdvance(),
-        follow: (job, family = null) => jobFace(job, { layers, faces, family }),
+      const brief = (await agentState.read(document.id).catch(() => null))?.brief;
+      const picks = await briefPicks(document, brief, faces);
+      return { labels: measured, skipped: await unsaidSkips(document.id, skipped, work?.labelSkips, 2), spine: brief?.style?.spine ?? null, advance: await faceAdvance(),
+        follow: (job, family = null) => jobFace(job, { layers, faces, family, pick: picks[job] }),
         largest: largest ? { size: Number(largest.fontSize), name: largest.name ?? largest.id } : null,
         // A shot's own picture behind its words (shot-color.mjs boxColor on one small frame).
         behind: (picture, box) => boxColor(deps.mediaRoot, picture, 0, box) };
@@ -2618,6 +2622,20 @@ export function createAgentService(deps) {
   async function runWithTranscript(document, operation, work) {
     delete operation.transcript;
     delete operation.lyrics;
+    // add_captions that names no face, in a look drawn in a bundled stand-in sans (Inter, Montserrat)
+    // or no look: a saved reference's measured subtitle lettering, else the brief's caption face (the
+    // style bible's, else its kind of edit's). A family the agent names, and a look with its own face
+    // (editorial's serif), stay as they are.
+    if (operation.type === "add_captions" && operation.fontFamily === undefined
+      && ["inter", "montserrat"].includes(String(CAPTION_LOOKS[operation.look]?.fontFamily ?? "Inter").toLowerCase())) {
+      const label = labelsByJob((await measuredTypeLabels(document.id).catch(() => null))?.measured ?? []).subtitle;
+      const pick = label ? { family: label.family, weight: label.weight, from: `label ${label.ref} @${label.labelAt ?? label.at} (${label.family} ${label.weight})` }
+        : (await briefPicks(document, (await agentState.read(document.id).catch(() => null))?.brief, (await loadFonts()).faces ?? [])).subtitle;
+      if (pick) {
+        Object.assign(operation, { fontFamily: pick.family, ...(operation.fontWeight === undefined && pick.weight ? { fontWeight: pick.weight } : {}) });
+        if (Array.isArray(work?.notes)) work.notes.push(`add_captions face from ${pick.from}; fontFamily changes it`);
+      }
+    }
     if (operation.type === "duck_audio") {
       operation.speech = await savedSpeechOf(document, operation.under);
       // The music's level sets the depth (without `to`); each under layer's says when it is loud.
@@ -4122,10 +4140,30 @@ export function createAgentService(deps) {
   }
   const skippedLabelLines = (skipped) => skipped.slice(0, 3).map((entry) => `type label ${entry.ref} @${entry.at} not used: ${entry.why}`);
   // The face a job takes with no measured label (engine/typeRoles.js jobFace): the project's own text
-  // for that job, else an installed face with the job's weight.
-  async function followFace(document, scene, job, role) {
+  // for that job, else the brief's face for it (`picks`: briefPicks, worked out once a call), else an
+  // installed face with the job's weight.
+  async function followFace(document, scene, job, role, picks = {}) {
     const layers = [...(scene?.layers ?? []), ...(document.scenes ?? []).filter((one) => one !== scene).flatMap((one) => one.layers ?? [])];
-    return jobFace(job, { layers, role, faces: (await loadFonts()).faces ?? [] });
+    return jobFace(job, { layers, role, faces: (await loadFonts()).faces ?? [], pick: picks[job] });
+  }
+  // The face a payoff or subtitle takes from the brief when no type label or project text gives one
+  // (engine/typeRoles.js jobFace pick): the style bible's display or caption font, else the face for
+  // the kind of edit the brief describes (engine/typeKinds.js), and only a family kino has (installed,
+  // or listed in its font catalog: the edit's face-at-call load fetches it). No brief: no pick.
+  async function briefPicks(document, brief, faces) {
+    if (!brief) return {};
+    const installed = new Set(faces.map((face) => String(face.family ?? "").toLowerCase()));
+    const has = async (family) => installed.has(String(family).toLowerCase())
+      || ((await fontCatalog?.list?.({ search: family, limit: 20 }).catch(() => null))?.families ?? []).some((entry) => entry.family.toLowerCase() === String(family).toLowerCase());
+    const kind = kindFaces(editKind(briefWords(brief)), document.id);
+    const picks = {};
+    for (const [job, role] of [["payoff", "display"], ["subtitle", "caption"]]) {
+      const saved = brief.style?.fonts?.[role];
+      if (saved?.family && await has(saved.family)) picks[job] = { family: saved.family, ...(Number(saved.weight) ? { weight: Number(saved.weight) } : {}), from: `the style bible's ${role} font ${saved.family}` };
+      else if (kind?.[role] && await has(kind[role].family))
+        picks[job] = { ...kind[role], from: `${kind[role].family} ${kind[role].weight}, kino's ${role} face for ${kind.about} (${kind.why})` };
+    }
+    return picks;
   }
   // The picture behind a text box at its time (engine/typeRoles.js pictureUnder), its mean color
   // measured on one small frame (shot-color.mjs boxColor): {color, from} or null when nothing covers it.
@@ -4252,6 +4290,7 @@ export function createAgentService(deps) {
     if (!bare.length) return [];
     const { measured, skipped } = await measuredTypeLabels(projectId, labels);
     const advance = await faceAdvance();
+    const picks = await briefPicks(document, (await agentState.read(projectId).catch(() => null))?.brief, (await loadFonts()).faces ?? []);
     const said = [];
     const lines = Object.assign(skippedLabelLines(await unsaidSkips(projectId, skipped, said)), { said });
     // A show's time as seconds: a number, or "cue:<name>" read from the project's cues; else null.
@@ -4271,7 +4310,7 @@ export function createAgentService(deps) {
       const windowStart = [view.mediaStart, view.startTime, view.playStart].find((value) => value !== undefined);
       const starts = [...showStarts, ...(windowStart !== undefined ? [secondsOf(windowStart)] : [])];
       const shownAt = starts.filter((value) => value !== null).length ? Math.min(...starts.filter((value) => value !== null)) : 0;
-      const follow = await followFace(document, scene, job, view.role);
+      const follow = await followFace(document, scene, job, view.role, picks);
       const base = { scene, labels: measured, text: wordsOf(view), advance, follow };
       let { properties: chosen, from } = jobTreatment(job, base);
       // The fill (and a subtitle's edge) against the picture behind the box at the text's own time.

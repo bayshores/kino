@@ -46,7 +46,8 @@ Beats in story order, each `{role, from, to, uses?, purpose}`:
 ## The style bible
 
 - `fonts`: one `{family, size}` per text role (caption, display, label, stat, quote: a voice
-  or pull-quote face; quoted lines in it keep it at any size).
+  or pull-quote face; quoted lines in it keep it at any size): your references' face first, else
+  the draft's faces for the brief's kind of edit (lettering.md); unnamed board text follows it.
 - `accent`: `{color, share}`, the most of the frame the accent may cover.
 - `moves`: at most 4 techniques (library techniques), each with `where` it recurs; they count
   as wanted techniques. Moves drafted from the deck are `sources:{moves:"dealt"}`: suggestions,
