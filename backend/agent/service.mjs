@@ -115,6 +115,7 @@ import { sceneReturnsLine } from "../../engine/quality/returns.js";
 import { bareGaps, bareStrips, closeGap } from "../../engine/quality/bareGaps.js";
 import { madeLine } from "../../engine/quality/madeShare.js";
 import { catalogLevel, KIND_WORDS as SOUND_KIND_WORDS, planSoundPass, transientOf, visibleActions } from "../../engine/soundActions.js";
+import { movesChanged, noEffectsAsked, SILENT_MIN, silentHitCount, silentLine, songHits, soundsCall } from "./silent-hits.mjs";
 import { footageCueTime } from "../../engine/footageCues.js";
 import { FOOTAGE_VERSION } from "../footage/analyze.mjs";
 import { PLAIN_TAGS, TECHNIQUE_TAGS, techniquesText } from "../../engine/techniques.js";
@@ -964,7 +965,7 @@ export function createAgentService(deps) {
     const findings = mergeFindings(basic, checked.findings, { document, codes });
     const missed = checked.unchecked ?? [];
     const unchecked = missed.length && missed.length === checked.scenes ? "all" : missed.map((id) => refName(id, codes));
-    return { findings: rules ? findings.filter((finding) => rules.includes(finding.rule)) : findings, notes: checked.notes, ms: checked.ms, unchecked, techniques: checked.techniques ?? {}, styleSpec, stale: listen ? checked.stale ?? [] : [], crops: checked.crops ?? null, ask: checked.ask ?? "", made: checked.made ?? null };
+    return { findings: rules ? findings.filter((finding) => rules.includes(finding.rule)) : findings, notes: checked.notes, ms: checked.ms, unchecked, techniques: checked.techniques ?? {}, uses: checked.uses ?? {}, styleSpec, stale: listen ? checked.stale ?? [] : [], crops: checked.crops ?? null, ask: checked.ask ?? "", made: checked.made ?? null };
   }
 
   // The made line (engine/quality/madeShare.js) of a findingsFor result: "" with nothing measured.
@@ -981,10 +982,11 @@ export function createAgentService(deps) {
   }
 
   // What the person asked for, in their own words, for request_unmet: the brief lines they said
-  // (by "you"; never is checked the other way round) and their notes still open.
-  function askedItems(saved) {
+  // (by "you"; never is checked the other way round) and their notes still open. `guessed` adds
+  // the brief's guessed lines too (the sound line keeps quiet when any line says no sound effects).
+  function askedItems(saved, { guessed = false } = {}) {
     const fields = saved?.brief?.fields ?? {};
-    const brief = ["message", "look_sound", "key_moment", "never"].filter((name) => fields[name]?.by === "you")
+    const brief = ["message", "look_sound", "key_moment", "never"].filter((name) => fields[name]?.by === "you" || (guessed && fields[name]?.text))
       .map((name) => ({ id: `brief ${name}`, field: name, text: fields[name].quote || fields[name].text }));
     const notes = (saved?.notes ?? []).filter((note) => note.from === "you" && note.text && !["dismissed", "rejected", "deleted"].includes(note.status))
       .map((note) => ({ id: note.id, note: true, text: note.text }));
@@ -2430,6 +2432,14 @@ export function createAgentService(deps) {
   async function sceneSoundActions(document, scene) {
     const fonts = await fontsFor(document);
     const model = kinoTimeline(document, scene.id, { fonts, fps: projectFps(document) });
+    const { events, unmeasured } = await savedClipEvents(document, scene);
+    const found = visibleActions(techniquesUsed(model), events, document.cues ?? [], { fps: model.fps || 30 });
+    return { ...found, unmeasured };
+  }
+
+  // The scene's clips' impacts and light in scene time, from their saved measurements only (up to
+  // 12 clips): {events: [{kind, at, layer, from?}], unmeasured}.
+  async function savedClipEvents(document, scene) {
     const events = [];
     let unmeasured = 0;
     for (const layer of scene.layers.filter((item) => item.type === "video" && item.src).slice(0, 12)) {
@@ -2447,8 +2457,34 @@ export function createAgentService(deps) {
         } catch { /* an animated speed has no steady time: left out */ }
       }
     }
-    const found = visibleActions(techniquesUsed(model), events, document.cues ?? [], { fps: model.fps || 30 });
-    return { ...found, unmeasured };
+    return { events, unmeasured };
+  }
+
+  // The sound line's count (silent-hits.mjs): the scene's visible actions on the song's hits with no
+  // sound effect. `uses` is the check's {tag: [{at, itemId}]} for the scene (findingsFor uses), so
+  // no timeline is built again; the clips' events are their saved measurements. 0 without a song
+  // kino heard a beat in, or when the brief or the person's notes say no sound effects.
+  async function silentHitsIn(document, scene, uses, saved) {
+    const hits = uses ? songHits(document, scene) : [];
+    if (!hits.length || noEffectsAsked(askedItems(saved, { guessed: true }))) return 0;
+    const fps = projectFps(document);
+    const { events } = await savedClipEvents(document, scene);
+    return silentHitCount(visibleActions(uses, events, [], { fps }).all, hits, scene, { fps });
+  }
+
+  // The scene this edit changed the moves of with the most silent hits (at least SILENT_MIN), as
+  // {count, scene: its name or code}; null when none.
+  async function silentMovesOf(before, after, changes, uses, codes) {
+    let best = null;
+    let saved;
+    for (const scene of after.scenes ?? []) {
+      if (scene.isComponent || !uses?.[scene.id] || !songHits(after, scene).length) continue;
+      if (!movesChanged((before.scenes ?? []).find((item) => item.id === scene.id), scene, changes)) continue;
+      saved ??= await agentState.read(after.id).catch(() => null);
+      const count = await silentHitsIn(after, scene, uses[scene.id], saved);
+      if (count >= SILENT_MIN && count > (best?.count ?? 0)) best = { count, scene: refName(scene.id, codes) };
+    }
+    return best;
   }
 
   // The sound stop's fact line (lead decision): effects placed against the visible actions found, in
@@ -3933,7 +3969,11 @@ export function createAgentService(deps) {
       const namedFaces = (after.scenes ?? []).flatMap((scene) => scene.layers ?? []).filter((layer) => layer.type === "text"
         && fontWas.get(layer.id) !== ["fontFamily", "fontWeight", "fontStyle", "fontSource"].map((field) => layer[field] ?? "").join("|"));
       work.notes.push(...await faceAtCallNotes(namedFaces, { fonts, catalog: fontCatalog, nameOf: (layer) => refName(layer.id, afterCodes) }));
-      const { findings, unchecked, stale: staleWaivers } = await findingsFor(after, { fonts, codes: afterCodes, lookMoves: work.pictureMoves });
+      const { findings, unchecked, stale: staleWaivers, uses } = await findingsFor(after, { fonts, codes: afterCodes, lookMoves: work.pictureMoves });
+      // Moves this edit made or changed that land on the song's hits with no sound (silent-hits.mjs):
+      // one line, and the call that sounds them all as the next unless something outranks it.
+      const silent = input.dry_run === true ? null : await silentMovesOf(before, after, changes, uses, afterCodes).catch(() => null);
+      const soundNext = silent && !findings.some((finding) => finding.severity === "error" && !finding.waived) ? soundsCall(silent.scene) : null;
       // mark_subject: whether crop_no_subject still holds for each layer this edit marked, and what it needs.
       for (const [layerId, mark] of work.marks ?? []) {
         const open = findings.find((finding) => finding.rule === "crop_no_subject" && !finding.waived && finding.ref === refName(layerId, afterCodes));
@@ -4031,6 +4071,7 @@ export function createAgentService(deps) {
         ...reportFields(editBag.reports, afterCodes, translation.operations),
         check: checkSummary(findings, { unchecked, real: await isRealEdit(after) }),
         ...(newFindings ? { newFindings } : {}),
+        ...(silent ? { sound: silentLine(silent.count, silent.scene) } : {}),
         ...(work.warnings?.length ? { warnings: [...new Set(work.warnings)] } : {}),
         ...(work.summaries?.length ? { summaries: work.summaries.map((summary) => ({ ...summary, ...(input.dry_run ? { preview: true } : {}) })) } : {}),
       };
@@ -4071,7 +4112,7 @@ export function createAgentService(deps) {
       });
       const board = await settleBoardAfter(projectId, before, updated);
       const finish = await finishCall(projectId, { edit: { before: record.revision, after: updated.revision, ops: ops.length, at: new Date(now()).toISOString() } });
-      return { receipt: true, project: projectId, ...(hideCall ? { nextCall: hideCall } : {}), data: { rev: updated.revision, ...receipt, ...(board ? { board } : {}), ...(finish.turn ? { turn: finish.turn } : {}), inbox: finish.inbox } };
+      return { receipt: true, project: projectId, ...(hideCall ? { nextCall: hideCall } : {}), ...(soundNext ? { suggestion: soundNext } : {}), data: { rev: updated.revision, ...receipt, ...(board ? { board } : {}), ...(finish.turn ? { turn: finish.turn } : {}), inbox: finish.inbox } };
     }
   }
 
@@ -4113,6 +4154,10 @@ export function createAgentService(deps) {
     const finalNote = hasLayers(document) ? await finalNeedsNote(record, findings) : "";
     const toFinal = hasLayers(document) && state.checked && !prebuild ? await finalGates(record).then(toFinalLine, () => "") : "";
     const takes = await takesLine(projectId);
+    // The open scene's moves on the song's hits with no sound (silent-hits.mjs), from this check's uses.
+    const focusScene = document.scenes.find((scene) => scene.id === focus.id && !scene.isComponent);
+    const silentCount = focusScene ? await silentHitsIn(document, focusScene, checkedNow.uses?.[focus.id], state).catch(() => 0) : 0;
+    const soundLine = silentCount >= SILENT_MIN ? `sound: ${silentLine(silentCount, refName(focus.id, codes))}` : "";
     // What waits for the person: approvals, and a hold on agent writes.
     const waiting = deps.approvals?.pending?.(projectId) ?? [];
     const extra = [
@@ -4125,7 +4170,7 @@ export function createAgentService(deps) {
     // after the direction block, before the plan and the layer rows.
     const outline = projectOutline(record, {
       codes, focus: focus.id, page: input.page ?? 1, seen: state.seen ?? {}, full: input.full === true, notices: extra,
-      plan: state.plan, checks: `${checkSummary(findings, { unchecked, real: await isRealEdit(document) })}${finalNote ? ` · ${finalNote}` : ""}`, pointing, direction: [...statusLines(state, await directionFacts(document), stopRulesNow()), ...(controlsLine(state.brief?.controls) ? [controlsLine(state.brief.controls)] : []), ...(takes ? [takes] : []), ...(toFinal ? [toFinal] : []), ...(deckLine ? [deckLine] : []), ...(madeText ? [madeText] : []), ...(always ? [always] : []), ...(needs ? [needs] : []), ...(lineNote ? [lineNote.text] : [])],
+      plan: state.plan, checks: `${checkSummary(findings, { unchecked, real: await isRealEdit(document) })}${finalNote ? ` · ${finalNote}` : ""}`, pointing, direction: [...statusLines(state, await directionFacts(document), stopRulesNow()), ...(controlsLine(state.brief?.controls) ? [controlsLine(state.brief.controls)] : []), ...(takes ? [takes] : []), ...(toFinal ? [toFinal] : []), ...(deckLine ? [deckLine] : []), ...(madeText ? [madeText] : []), ...(always ? [always] : []), ...(needs ? [needs] : []), ...(lineNote ? [lineNote.text] : []), ...(soundLine ? [soundLine] : [])],
     });
     const stop = waitingStop(state);
     noteLive({ sceneId: focus.id });
@@ -10442,7 +10487,7 @@ export function createAgentService(deps) {
   // advice (a playback, guessed lines, the plan, references, material, a stop before the
   // check): status and notes say it. A video with no brief, a waiting stop's answer and a
   // redo's fix still come first.
-  async function buildNext(projectId, { advice = true } = {}) {
+  async function buildNext(projectId, { advice = true, suggestion = null } = {}) {
     const record = projectId ? await store.getProject(String(projectId)).catch(() => null) : null;
     if (!record || record.trashedAt) return nextOf("project", { action: "list" });
     const document = record.document;
@@ -10462,6 +10507,10 @@ export function createAgentService(deps) {
     // footage compose here, after the board was saved and before it was asked).
     if (document.board?.shots?.length && move.call?.input?.action === "checkpoint" && move.call.input.id === "board") return move.call;
     if (!hasLayers(document)) return await composeCall(document, state);
+    // An edit receipt's own suggestion (its sound line's place_sounds, silent-hits.mjs): after the
+    // direction's steps and the build, before the check of the new revision. A receipt whose
+    // check has errors carries none.
+    if (suggestion) return suggestion;
     if (state.checked?.rev !== record.revision) return checkCall(state);
     const codes = await syncCodes(document.id, document);
     const fonts = await fontsFor(document);
@@ -10809,7 +10858,7 @@ export function createAgentService(deps) {
       if (state.checked?.rev !== record.revision) return checkCall(state);
       return changeCall(record, asked.anim ?? asked.layer);
     }
-    return buildNext(projectId, { advice: ADVICE_VERBS.includes(verb) || (verb === "library" && asked.topic === "guide") });
+    return buildNext(projectId, { advice: ADVICE_VERBS.includes(verb) || (verb === "library" && asked.topic === "guide"), suggestion: reply.suggestion ?? null });
   }
 
   const SLOW_CALL_MS = 20_000;

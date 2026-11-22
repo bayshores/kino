@@ -1424,6 +1424,10 @@ How to read it:
   `onset-N` cues and `rhythm` (click tracks 70 to 200 BPM: worst beat 0.1 ms). Evidence:
   `backend/audio-analysis.test.mjs`, `engine/beatDetection.test.js`, `engine/beatCues.test.js`,
   `backend/agent-captions.test.mjs`. Gap: assumes one steady tempo; not measured on commercial music.
+- **Silent moves on the song's hits** (edit receipt `sound:`, status): Test-verified. An edit that changes the
+  moves over a song with onset cues names how many land on its hits with no effect and makes place_sounds
+  {at:"all"} its next; a rename or a brief saying no sound effects says nothing. Evidence:
+  `backend/next-call.test.mjs`. Gap: not run on a real project.
 - **Weighted hits**: Verified on generated audio. Onset cues carry `weight` and `band`, bar
   starts `downbeat`, and `accent-N` cues mark each section's hardest hits (kick plus hi-hat track:
   kicks low, hats high and under 0.3, accents on the loud bar kicks; the band is by energy gain,

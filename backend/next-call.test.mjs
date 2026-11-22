@@ -3,7 +3,7 @@
 // builder and of the calls the direction steps name; backend/agent-edit-repair.test.mjs follows
 // a refusal's call on a live server.
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -244,6 +244,47 @@ test("voiceFact and musicFact: a muted clip says no heard speech; a Duck dip cou
   const song = { id: "m", name: "song", type: "audio", src: "/api/media/song.m4a", volume: 1, mediaStart: 0, mediaSourceDuration: 10, animations: [{ id: "d1", name: "Duck down", type: "volume", start: 0.3, duration: 0.15, to: { volume: 0.3 } }] };
   assert.equal(musicFact(scene, song).ducked, true);
   assert.equal(musicFact(scene, { ...song, animations: [] }).ducked, false);
+});
+
+// The sound line (silent-hits.mjs): moves this edit made or changed on the song's hits with no
+// sound effect are counted in the receipt, and its next call sounds them all; status says the count.
+test("an edit that adds a move on the song's hits names the silent ones and sounds them next; a rename or 'no sound effects' says nothing", async (t) => {
+  const dataRoot = await mkdtemp(path.join(tmpdir(), "kino-test-next-sound-"));
+  t.after(() => rm(dataRoot, { recursive: true, force: true }));
+  const store = await openStore(dataRoot);
+  const agentState = createAgentStateStore(dataRoot);
+  const shake = (id, start) => ({ id, name: id, kind: "effect", effect: "wiggle", start, duration: 0.1, easing: "linear", keepStill: "both", to: { wiggleX: 20, wiggleY: 0, speed: 8 } });
+  // The two sounds' library records (no file is read: the check runs on saved facts only).
+  const [song, hit] = ["11111111-1111-4111-8111-111111111111.mp3", "22222222-2222-4222-8222-222222222222.wav"];
+  await mkdir(path.join(dataRoot, "media"), { recursive: true });
+  for (const id of [song, hit]) await writeFile(path.join(dataRoot, "media", `${id}.json`), JSON.stringify({ id, name: id, kind: "audio", mime: "audio/mpeg", duration: 8 }));
+  // Onsets at 1, 2, 3 and 4 s; shakes at 1, 2 and 4 (an effect plays at 4) and 5 (off the song's hits).
+  await store.createProject(createDocument({ id: "p", name: "p", cues: [1, 2, 3, 4].map((time, index) => ({ name: `onset-${index + 1}`, time, kind: "onset" })), scenes: [createScene({ id: "s1", name: "main", duration: 8, layers: [
+    { id: "box", name: "box", type: "rectangle", x: 0, y: 0, width: 640, height: 360, fill: "#202020", animations: [shake("w1", 1), shake("w2", 2), shake("w4", 4), shake("w5", 5)] },
+    { id: "song", name: "song", type: "audio", src: `/api/media/${song}`, mediaDuration: 8 },
+    { id: "sfx-hit-1", name: "sfx-hit-1", type: "audio", src: `/api/media/${hit}`, mediaStart: 3.95, mediaDuration: 0.3 },
+  ] })] }));
+  const service = createAgentService({ store, agentState, agentDirectory: path.join(dataRoot, "agent"), mediaRoot: path.join(dataRoot, "media"),
+    exportBatches: {}, fontCatalog: { async loadInto() {} }, loadFonts: async () => [], listMedia: async () => [], operationContext: async () => ({}),
+    saveDocument: (projectId, before, saved, revision, options) => store.updateProject(projectId, saved, revision, options) });
+  await service.call("edit", { project: "p", ops: ["reference", "treatments"].map((code) => ({ op: "waive_check", code, target: "*", reason: "a next-call test" })) });
+  await service.call("notes", { project: "p", action: "brief", fields: { message: { text: "The keeper is back", by: "guessed" } } });
+  const receipt = async (ops) => { const reply = await service.call("edit", { project: "p", ops }); assert.equal(reply.isError, undefined, reply.text); return JSON.parse(reply.text); };
+  const sounds = 'edit {"ops":[{"op":"place_sounds","scene":"s1","at":"all"}]}';
+  // A shake at 3.03 s (1 frame from the onset at 3): 1, 2 and 3 play silent; 4 has its effect, 5 is off the hits.
+  const added = await receipt([{ op: "add_animation", layer: "box", animation: shake("w3", 3.03) }]);
+  assert.equal(added.sound, '3 moves on the song\'s hits play silent: edit {ops:[{op:"place_sounds", scene:"s1", at:"all"}]}');
+  assert.equal(added.next, sounds, JSON.stringify(added));
+  assert.match((await service.call("status", { project: "p" })).text, /^sound: 3 moves on the song's hits play silent/m);
+  // A rename leaves the moves as they were: no line, and the next call is kino's own.
+  const renamed = await receipt([{ op: "update_layer", layer: "box", properties: { name: "plate" } }]);
+  assert.equal(renamed.sound, undefined);
+  assert.notEqual(renamed.next, sounds);
+  // The brief says no sound effects: a new move on a hit says nothing.
+  await service.call("notes", { project: "p", action: "brief", fields: { look_sound: { text: "the song alone, no sound effects", by: "guessed" } } });
+  const quiet = await receipt([{ op: "update_animation", animation: "w3", properties: { start: 3 } }]);
+  assert.equal(quiet.sound, undefined);
+  assert.notEqual(quiet.next, sounds);
 });
 
 // The first compose: the shape the person named, else the shape most listed clips share, else the

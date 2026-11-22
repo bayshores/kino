@@ -28,6 +28,23 @@ const KINDS = [
 // The texts on screen, folded, as one string per text.
 const onScreen = (model) => readingTexts(model).map((item) => fold(item.text));
 
+// "no music", "remove the sound effects": a negating word up to 2 words before one of `words`.
+const negates = (plain, words) => new RegExp(`\\b${NEGATE}\\b(?:\\s+\\S+){0,2}?\\s+(?:${words})\\b`).test(plain);
+
+/**
+ * Whether the asks ([{text, field?}], as ctx.asks holds them) say no `kind` (a KINDS kind such as
+ * "sound effects"): "no sfx" in a line or note, or the brief's never line naming it.
+ */
+export function asksNo(asks, kind) {
+  const entry = KINDS.find((item) => item.kind === kind);
+  if (!entry) return false;
+  const word = new RegExp(`\\b(?:${entry.words})\\b`);
+  return (asks ?? []).some((ask) => {
+    const plain = String(ask?.text ?? "").replace(QUOTED, " ").toLowerCase();
+    return ask?.field === "never" ? word.test(plain) : negates(plain, entry.words);
+  });
+}
+
 /** The checkable items of one ask: [{what, ok, negated}], or [] when it names nothing checkable. */
 export function askItems(text, model, ctx, { never = false } = {}) {
   const items = [];
@@ -45,7 +62,7 @@ export function askItems(text, model, ctx, { never = false } = {}) {
   for (const entry of KINDS) {
     const word = new RegExp(`\\b(?:${entry.words})\\b`);
     if (!word.test(plain)) continue;
-    const negated = new RegExp(`\\b${NEGATE}\\b(?:\\s+\\S+){0,2}?\\s+(?:${entry.words})\\b`).test(plain);
+    const negated = negates(plain, entry.words);
     const present = entry.has(model, ctx);
     items.push({ what: `${negated ? "no " : ""}${entry.kind}`, ok: negated ? !present : present });
   }
