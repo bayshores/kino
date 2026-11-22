@@ -637,6 +637,10 @@ async function main() {
   // Person mode: the `kino` command finds the app's server (and its owner token) in the app's runtime file.
   const env = { ...process.env, PATH: `${path.dirname(shim)}:${process.env.PATH}`, ...(person ? { KINO_RUNTIME_FILE: app.runtimeFile } : { MOTION_API_URL: where.url }) };
   for (const key of ["KINO_OWNER_TOKEN", "KINO_SHARE_TOKEN", "KINO_PUBLIC_URL", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", ...(person ? ["MOTION_API_URL"] : [])]) delete env[key];
+  // A first pass's calls come seconds apart (5 of 4,818 gaps were over 5 minutes in 17 runs), so the
+  // 5-minute prompt cache costs about 11% less than the 1-hour one. Person mode waits for the
+  // person between turns, so it keeps Claude Code's default.
+  if (!person && !env.CLAUDE_CODE_PROMPT_CACHE_TTL) env.CLAUDE_CODE_PROMPT_CACHE_TTL = "5m";
   // One agent for the whole run, as in a person's Claude Code session. Each reply here is a new
   // `claude -p` process, so kino saw a new crew member every turn, and the last turn's holds
   // (2 quiet minutes) refused this agent's own edits and renders.
