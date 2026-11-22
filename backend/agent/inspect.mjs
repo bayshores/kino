@@ -22,6 +22,10 @@ import { closest, ReferenceError } from "./refs.mjs";
 
 export const MAX_INSPECT = 10;
 const MAX_NAMED = 200;
+// Past MAX_INSPECT, layers the agent named are described while the answer is under this many
+// characters (about 3,000 tokens); the leftover names go into one call when there are at most MAX_REPEAT.
+const INSPECT_CHARS = 12000;
+const MAX_REPEAT = 20;
 const LAYER_TYPES = new Set(["rectangle", "ellipse", "star", "path", "text", "image", "video", "audio", "group", "component", "script"]);
 const SELECTOR = /^(?:(\S+)\s+)?([a-z*]*)((?:\[[^\]]+\])*)$/i;
 const CONDITION = /\[\s*([a-zA-Z.]+)\s*(!=|>=|<=|~=|=|>|<)\s*([^\]]*?)\s*\]/g;
@@ -210,9 +214,11 @@ export function inspectTargets(resolver, codes, { targets, fields }) {
   const { objects } = resolver;
   const picked = [];
   const seen = new Set();
+  const named = new Set();
   let first = null;
-  const add = (kind, entry) => {
+  const add = (kind, entry, byName = false) => {
     const key = `${kind}:${entry.id}`;
+    if (byName) named.add(key);
     if (!seen.has(key)) { seen.add(key); picked.push({ kind, entry }); }
   };
   for (const raw of targets) {
@@ -262,16 +268,32 @@ export function inspectTargets(resolver, codes, { targets, fields }) {
       continue;
     }
     const list = resolved.kind === "layer" ? objects.layers : objects.animations;
-    add(resolved.kind, list.find((entry) => entry.id === resolved.id));
+    add(resolved.kind, list.find((entry) => entry.id === resolved.id), true);
   }
-  const shown = picked.slice(0, MAX_INSPECT);
+  // The first MAX_INSPECT matches are always described. A target the agent named itself (not a
+  // selector's match) is described past that too, while the answer stays under INSPECT_CHARS, so
+  // asking for 15 layers by name returns 15. What does not fit is named, with the call that gets it.
   const unknown = new Map();
-  const parts = shown.map(({ kind, entry }) => (kind === "layer" ? describeLayer(entry, codes, fields, unknown) : describeAnimation(entry, codes, fields, unknown)));
+  const parts = [];
+  const shown = [];
+  const left = [];
+  let size = 0;
+  for (const [index, item] of picked.entries()) {
+    const { kind, entry } = item;
+    if (index >= MAX_INSPECT && (!named.has(`${kind}:${entry.id}`) || size >= INSPECT_CHARS)) { left.push(item); continue; }
+    const text = kind === "layer" ? describeLayer(entry, codes, fields, unknown) : describeAnimation(entry, codes, fields, unknown);
+    shown.push(item);
+    parts.push(text);
+    size += text.length;
+  }
   parts.push(...unknownLines(unknown));
-  if (picked.length > MAX_INSPECT)
+  if (left.length) {
     // Every other match by name (up to MAX_NAMED), so one inspect "*" lists a whole scene's
     // layers: a script that rebuilds a section needs them all, and names are short.
-    parts.push(`+${picked.length - MAX_INSPECT} more matched (${picked.slice(MAX_INSPECT, MAX_INSPECT + MAX_NAMED).map(({ entry }) => refName(entry.id, codes)).join(", ")}${picked.length > MAX_INSPECT + MAX_NAMED ? ", …" : ""}); narrow the selector or name them.`);
+    const names = left.slice(0, MAX_NAMED).map(({ entry }) => refName(entry.id, codes));
+    const call = left.length <= MAX_REPEAT && left.some(({ kind, entry }) => named.has(`${kind}:${entry.id}`)) ?` Get them with inspect {targets:${JSON.stringify(names)}}${fields?.length ? ` (same fields)` : ""}.` : " narrow the selector or name them.";
+    parts.push(`+${left.length} more matched (${names.join(", ")}${left.length > MAX_NAMED ? ", …" : ""});${call}`);
+  }
   if (!picked.length) parts.push("Nothing matched.");
   return { text: parts.join("\n"), count: shown.length, matched: picked.length, first };
 }

@@ -34,5 +34,7 @@ export function shutterNote(before, after, operations, createdIds = []) {
   const fastMove = operations.some((operation) => operation?.type === "move" && !operation.remove && FAST_MOVES.has(operation.name));
   const fastAnimation = !fastMove && (after?.scenes ?? []).some((scene) => (scene.layers ?? []).some((layer) =>
     (layer.animations ?? []).some((animation) => created.has(animation.id) && movesFast(animation))));
-  return fastMove || fastAnimation ? "motion blur is off: project {shutterAngle:180} shows the smear (update_project {properties:{shutterAngle:180}})" : null;
+  // No shutter set: look draws only a cheap smear along a layer's path (no turns or scale pops), a
+  // draft none, a final its default 180 degrees. Setting it makes all three agree; 0 keeps them sharp.
+  return fastMove || fastAnimation ? "no project shutter: look draws a cheap smear of fast moves (not turns or scale pops), drafts none, a final blurs 180 degrees; update_project {properties:{shutterAngle:180}} draws it the same in all, shutterAngle:0 keeps all sharp" : null;
 }

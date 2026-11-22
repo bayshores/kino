@@ -1700,8 +1700,9 @@ export function renderSceneSvg(
     levels,
     // Reduced motion in the dashboard preview: short Light bursts are drawn calmly (light.js).
     calmLight: Boolean(calmLight),
-    // The motion-blur preview's shutter in seconds, 0 when off (previewBlur.js). Never in Design.
-    previewBlur: design ? 0 : previewShutter(previewBlur),
+    // The motion-blur preview's shutter in seconds, 0 when off (previewBlur.js). Never in Design,
+    // and not where the project or scene set shutterAngle 0 (sharp, as drafts and finals draw it).
+    previewBlur: design || scene.shutterAngle === 0 ? 0 : previewShutter(previewBlur),
     blurCopies: Number.isFinite(liveBlurCopies) && liveBlurCopies >= 2 ? liveBlurCopies : undefined,
     duration: Number.isFinite(scene.duration) && scene.duration > 0 ? scene.duration : Infinity,
   };

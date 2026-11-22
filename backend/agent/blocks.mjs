@@ -18,7 +18,7 @@ import { applyOperations } from "../../engine/operations.js";
 import { createLayer, createScene, parseDocument } from "../../engine/model.js";
 import { placeholderText } from "../../engine/placeholderText.js";
 import { hasMediaPlay, mediaFrameState, mediaPlaybackRange } from "../../engine/playback.js";
-import { MAX_ASK_SHOWS, MAX_SUBJECT_BOXES, SAME_MOMENT, subjectBox, subjectOnScene } from "../../engine/sourceView.js";
+import { MAX_ASK_SHOWS, MAX_PART, MAX_SUBJECT_BOXES, SAME_MOMENT, subjectBox, subjectOnScene } from "../../engine/sourceView.js";
 import { FACE_PARTS, facePartPoint, pickFace } from "../../engine/footage/faceParts.js";
 import { AROUND_SIDES, cutoutOnScene } from "../../engine/subjectRoom.js";
 import { duplicateLayers } from "../../engine/layerClipboard.js";
@@ -2355,9 +2355,9 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
     const box = subjectBox(operation.box);
     if (!box) throw problem('box is [x, y, w, h] in % of the source frame (look {mode:"source"} draws the grid), such as [40, 10, 25, 80]: each from 0 to 100, w and h above 0, x + w and y + h at most 100.');
     if (others.length >= MAX_SUBJECT_BOXES) throw problem(`${name} has ${MAX_SUBJECT_BOXES} subject boxes, the most kept; remove some with box:null.`);
-    // part names a deliberate part crop (an eye strip): 1 to 30 characters, kept on the box.
+    // part names a deliberate part crop (an eye strip) or the subject in words: 1 to MAX_PART characters, kept on the box.
     const part = operation.part === undefined || operation.part === null ? null : typeof operation.part === "string" ? operation.part.trim() : "";
-    if (part !== null && (part.length < 1 || part.length > 30)) throw problem("part is 1-30 characters naming the part you mean (eyes), or leave it out for the whole subject.");
+    if (part !== null && (part.length < 1 || part.length > MAX_PART)) throw problem(`part is 1-${MAX_PART} characters naming the part you mean (eyes), or leave it out for the whole subject; yours is ${part.length}.`);
     if (shows && askOthers.length >= MAX_ASK_SHOWS) throw problem(`${name} has ${MAX_ASK_SHOWS} shows marks, the most kept.`);
     layer.subjectBoxes = { src: layer.src, boxes: [...others, { at, box, by: "agent", ...(part ? { part } : {}) }].sort((a, b) => a.at - b.at) };
     if (shows) layer.askShows = { src: layer.src, marks: [...askOthers, { at, what: shows }].sort((a, b) => a.at - b.at) };
