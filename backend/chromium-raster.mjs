@@ -32,7 +32,9 @@ const TERMINATE_GRACE_MS = 1_000;
 // The worker's ready message gives this; desktop/raster-worker.cjs must send the same number.
 // Version 3: the page paints from an IPC message (no longer from JavaScript source), may load the
 // export's own PNG files by kino-frame://media/ link, and each answer gives the renderer's memory.
-const PROTOCOL_VERSION = 3;
+// Version 4: a request may name its own picture folder (`media`), for the still-frame worker that
+// lives across calls (still-raster.mjs).
+const PROTOCOL_VERSION = 4;
 const require = createRequire(import.meta.url);
 const workerEntryPath = fileURLToPath(new URL("../desktop/raster-worker.cjs", import.meta.url));
 
@@ -78,7 +80,7 @@ export function claimRasterWorkers(count) {
 // pixels. Tests read it to check which one an export used.
 export const rasterFrameCounts = { png: 0, pixels: 0 };
 
-function abortError(reason) {
+export function abortError(reason) {
   const message = typeof reason?.message === "string" && reason.message.trim()
     ? reason.message.trim().slice(0, 300)
     : "Chromium rasterization was cancelled.";
@@ -189,6 +191,13 @@ function createLaunch(directory, dependencies, mediaDirectory, graphics) {
 
 function reserve(client) {
   if (client.closing) return;
+  // The still-frame worker (still-raster.mjs) takes no queue slot: it lives across calls, and
+  // there are at most two of them.
+  if (client.shared) {
+    client.dropClaim();
+    client.launch();
+    return;
+  }
   if (client.extra) {
     // A pool's extra worker never waits: it starts now if the process-wide total allows it.
     if (activeClients + extraClients >= MAX_RASTER_WORKERS) {
@@ -250,6 +259,9 @@ class ChromiumRasterClient {
     this.signal = options.signal;
     // An extra worker of a pool (createPool): it starts without waiting for a queue slot.
     this.extra = options.extra === true;
+    // The still-frame worker (startSharedRasterClient): no queue slot, and while it draws nothing
+    // it does not keep the server's process alive.
+    this.shared = options.shared === true;
     // Its export's claim (claimRasterWorkers), given back once this worker has a slot or stops.
     this.claim = typeof options.claim === "function" ? options.claim : null;
     // Called once when the worker has stopped, with the reason (a pool stops its other workers).
@@ -343,6 +355,16 @@ class ChromiumRasterClient {
       void this.stop(new Error("Chromium raster worker did not become ready within 15 seconds."));
     }, this.dependencies.startupTimeoutMs ?? STARTUP_TIMEOUT_MS);
     this.startupTimer?.unref?.();
+  }
+
+  // A shared worker keeps the server's process alive only while it has frames to draw (ref), so
+  // a server or test that is done can exit; the worker quits when its input closes.
+  holdProcess(hold) {
+    const child = this.child;
+    if (!child) return;
+    for (const item of [child, child.stdin, child.stdout, child.stderr]) {
+      try { if (hold) item?.ref?.(); else item?.unref?.(); } catch { /* a stream that is gone */ }
+    }
   }
 
   setTimer(callback, delay) {
@@ -489,6 +511,7 @@ class ChromiumRasterClient {
         close: () => this.close(),
       });
       this.pump();
+      if (this.shared) this.holdProcess(Boolean(this.inFlight));
       return;
     }
 
@@ -561,26 +584,37 @@ class ChromiumRasterClient {
   // worker's media folder, without its bytes going into the SVG (desktop/raster-worker.cjs answers
   // it); null for any other file.
   mediaUrl(file) {
-    if (!this.mediaDirectory || typeof file !== "string" || !path.isAbsolute(file)) return null;
-    const relative = path.relative(this.mediaDirectory, file);
-    if (!relative || relative.startsWith("..") || path.isAbsolute(relative) || !/\.(?:png|jpe?g|webp|gif|avif)$/i.test(file)) return null;
-    return `kino-frame://media${pathToFileURL(file).pathname}`;
+    return mediaLink(this.mediaDirectory, file);
   }
 
   // Answers { buffer, width, height } with a PNG file, or with `pixels: true`
   // { pixels, width, height }: RGBA bytes with premultiplied alpha, row by row. `label` names the
   // frame (for example "frame 151 at 5.033 s") in a time-limit error. `draft` (check and look
   // frames) lets the page draw a tilted layer's shared bitmap no bigger than the output needs.
-  render(svg, width, height, { pixels = false, label, draft = false } = {}) {
+  // `media` (absolute): this frame's picture folder, for the still-frame worker; `job` marks the
+  // still call it belongs to (dropWaiting).
+  render(svg, width, height, { pixels = false, label, draft = false, media, job } = {}) {
     if (this.closing || this.closed) return Promise.reject(new Error("Chromium rasterizer is closed."));
     try { validateFrame(svg, width, height); }
     catch (error) { return Promise.reject(error); }
+    if (media !== undefined && (typeof media !== "string" || !path.isAbsolute(media))) return Promise.reject(new TypeError("The Chromium media folder must be an absolute path."));
     rasterFrameCounts[pixels ? "pixels" : "png"] += 1;
     const timeoutMs = frameTimeLimitMs(width, height, this.dependencies.frameTimeoutMs ?? FRAME_TIMEOUT_MS);
     return new Promise((resolve, reject) => {
-      this.requests.push({ svg, width, height, pixels, draft: draft === true, timeoutMs, label: typeof label === "string" ? label.slice(0, 120) : null, resolve, reject });
+      this.requests.push({ svg, width, height, pixels, draft: draft === true, media, job, timeoutMs, label: typeof label === "string" ? label.slice(0, 120) : null, resolve, reject });
       this.pump();
     });
+  }
+
+  // Takes the frames that wait (not the one being drawn) for which `test(request)` is true out of
+  // the queue and rejects them with `reason`: a still call that was cancelled.
+  dropWaiting(test, reason) {
+    const kept = [];
+    for (const request of this.requests) {
+      if (test(request)) request.reject(reason);
+      else kept.push(request);
+    }
+    this.requests = kept;
   }
 
   // Which frame a request is, for an error: its label (or request number), size and SVG length.
@@ -594,6 +628,7 @@ class ChromiumRasterClient {
     const request = this.requests.shift();
     request.id = this.nextRequestId++;
     this.inFlight = request;
+    if (this.shared) this.holdProcess(true);
     this.frameTimer = this.setTimer(() => {
       void this.stop(retryable(new Error(`Chromium raster frame exceeded the ${secondsText(request.timeoutMs)} second time limit (${this.describe(request)}).`)));
     }, request.timeoutMs);
@@ -612,7 +647,8 @@ class ChromiumRasterClient {
     request.onDrain = onDrain;
     stdin.once("drain", onDrain);
     // `timeoutMs` tells the worker how long it may try to capture the frame (raster-worker.cjs).
-    const line = `${JSON.stringify({ id: request.id, svg: request.svg, width: request.width, height: request.height, pixels: request.pixels, ...(request.draft ? { draft: true } : {}), timeoutMs: request.timeoutMs })}\n`;
+    const line = `${JSON.stringify({ id: request.id, svg: request.svg, width: request.width, height: request.height, pixels: request.pixels, ...(request.draft ? { draft: true } : {}),
+      ...(request.media ? { media: request.media } : {}), timeoutMs: request.timeoutMs })}\n`;
     try {
       accepted = stdin.write(line, (error) => {
         callbackDone = true;
@@ -651,6 +687,7 @@ class ChromiumRasterClient {
     if (request.response.error) request.reject(request.response.error);
     else request.resolve(request.response.value);
     this.pump();
+    if (this.shared && !this.inFlight) this.holdProcess(false);
   }
 
   exitError(code, childSignal) {
@@ -759,6 +796,26 @@ class ChromiumRasterClient {
   close() {
     return this.stop(new Error("Chromium rasterizer is closed."));
   }
+}
+
+// The link by which the page loads `file`, a picture (PNG, JPEG, WebP, GIF or AVIF) inside the
+// media folder `folder`, without its bytes going into the SVG (desktop/raster-worker.cjs answers
+// it); null for any other file.
+export function mediaLink(folder, file) {
+  if (!folder || typeof file !== "string" || !path.isAbsolute(file)) return null;
+  const relative = path.relative(folder, file);
+  if (!relative || relative.startsWith("..") || path.isAbsolute(relative) || !/\.(?:png|jpe?g|webp|gif|avif)$/i.test(file)) return null;
+  return `kino-frame://media${pathToFileURL(file).pathname}`;
+}
+
+/**
+ * Starts the still-frame worker of still-raster.mjs: one Electron worker in `directory` that takes
+ * no queue slot, draws each frame with the picture folder its request names (render's `media`),
+ * and keeps the process alive only while it draws. Answers { client, ready }: `ready` gives the
+ * handle once the page is ready; client.stop() ends it.
+ */
+export function startSharedRasterClient({ directory, graphics, dependencies = {} }) {
+  return startClient({ directory, graphics, shared: true }, dependencies);
 }
 
 // Starts one worker. `client` is there at once; `ready` gives its handle once the page is ready.
@@ -992,6 +1049,21 @@ function createPool(first, options, dependencies) {
 }
 
 /**
+ * What a graphics setting ("auto", "processor" or a card's name) starts a worker with:
+ * { graphics: {env, args} (graphicsLaunch), graphicsKey (graphicsCacheInput: frames drawn with
+ * another are not the same pixels) }.
+ */
+export async function rasterGraphics(setting = "auto", dependencies = {}) {
+  if (typeof setting !== "string" || !setting.trim() || setting.length > 120) throw new TypeError("The graphics setting must be \"auto\", \"processor\" or a card's name.");
+  const env = dependencies.env ?? process.env;
+  const platform = dependencies.platform ?? hostPlatform({ env });
+  const cards = graphicsNeedsCards(setting, platform) && env.KINO_RASTER_GPU !== "off"
+    ? (await (dependencies.listGraphics ?? listGraphics)()).cards : [];
+  const files = dependencies.files ? { files: dependencies.files } : {};
+  return { graphics: graphicsLaunch(setting, { platform, env, cards, ...files }), graphicsKey: graphicsCacheInput(setting, env, files) };
+}
+
+/**
  * Starts isolated Electron workers that rasterize SVG frames: one by default, which draws one SVG
  * at a time, or `workers` (1 to MAX_RASTER_WORKERS) that draw that many frames at the same time.
  */
@@ -1022,19 +1094,14 @@ export async function createChromiumRasterizer(options = {}) {
     const info = await lstat(directory);
     if (!info.isDirectory() || info.isSymbolicLink()) throw new Error("The Chromium export directory must be a real directory.");
     if (signal?.aborted) throw abortError(signal.reason);
-    if (typeof setting !== "string" || !setting.trim() || setting.length > 120) throw new TypeError("The graphics setting must be \"auto\", \"processor\" or a card's name.");
-    const env = dependencies.env ?? process.env;
-    const platform = dependencies.platform ?? hostPlatform({ env });
-    const cards = graphicsNeedsCards(setting, platform) && env.KINO_RASTER_GPU !== "off"
-      ? (await (dependencies.listGraphics ?? listGraphics)()).cards : [];
+    const { graphics, graphicsKey } = await rasterGraphics(setting, dependencies);
     if (signal?.aborted) throw abortError(signal.reason);
-    const graphics = graphicsLaunch(setting, { platform, env, cards, ...(dependencies.files ? { files: dependencies.files } : {}) });
     let ready;
     ({ client, ready } = startClient({ directory, signal, mediaDirectory, graphics, claim }, dependencies));
     handle = await ready;
     // Extra workers give back their places in the claim as they start or give up (createPool).
     if (workers === 1) claim?.(Infinity);
-    return createPool({ client, handle }, { directory, signal, mediaDirectory, graphics, graphicsKey: graphicsCacheInput(setting, env, dependencies.files ? { files: dependencies.files } : {}),
+    return createPool({ client, handle }, { directory, signal, mediaDirectory, graphics, graphicsKey,
       workers, claim, onWorkerStopped }, dependencies);
   } catch (error) {
     // No worker of this export starts any more: every place still claimed goes back.

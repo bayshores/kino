@@ -8,7 +8,7 @@
 
 // Thumbnails loading at once, at most.
 export const MOST_LOADING = 2;
-// Loaded addresses remembered, at most (each names a revision, so they never go stale).
+// Loaded addresses remembered, at most (each names what it shows, its still key or a revision, so they never go stale).
 const MOST_REMEMBERED = 2000;
 
 /**

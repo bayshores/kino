@@ -5,7 +5,9 @@
 //   GET  snapshot?project=        everything the dashboard shows, in one answer
 //   GET  stream?since=&boot=      server-sent events; replays what a reconnecting window missed
 //   GET  frame?project&scene&t&w&rev   one stage frame from the export renderer (PNG, cached);
-//                                      low=1: a thumbnail, drawn only while no other frame is
+//                                      low=1: a thumbnail, drawn only while no other frame is;
+//                                      k: its still key (frame-keys) in place of rev
+//   GET  frame-keys?project&scene&w&t  what the frames at times t show, as still keys (JSON)
 //   GET  mix?project&scene&rev&fps     the scene's sound, mixed as an MP4 export mixes it, for live
 //                                      playback (WAV, cached; 204 when nothing is heard)
 //   GET  preview?project&scene&rev&playing   the scene's preview segments (preview-scheduler.mjs):
@@ -438,9 +440,12 @@ export function createDashboardRoutes(deps) {
       nextLow();
     }
     const etag = `"${result.key}"`;
+    // ?k names what the frame shows (GET frame-keys): an address with the key it was drawn at is
+    // kept by the browser for good, as one with a revision is.
+    const kept = rev !== null || url.searchParams.get("k") === result.key;
     const headers = {
       ETag: etag,
-      "Cache-Control": rev !== null ? "private, max-age=31536000, immutable" : "no-cache",
+      "Cache-Control": kept ? "private, max-age=31536000, immutable" : "no-cache",
       "X-Content-Type-Options": "nosniff",
       "X-Frame-Rev": String(revision),
       "X-Frame-Cached": result.cached ? "1" : "0",
@@ -449,6 +454,26 @@ export function createDashboardRoutes(deps) {
     if (req.headers["if-none-match"] === etag) { res.writeHead(304, headers); res.end(); return; }
     res.writeHead(200, { ...headers, "Content-Type": "image/png", "Content-Length": result.png.length });
     res.end(result.png);
+  }
+
+  // GET frame-keys: what the frames of the newest revision at times `t` (comma separated, at most
+  // 200) and width `w` show, as their still keys (look.mjs frameKey: only the layers that may show
+  // then count). The timeline puts each key in its thumbnail's address (?k) in place of the
+  // revision, so after an edit the thumbnails that show the same are neither fetched nor decoded.
+  async function frameKeys(url) {
+    const projectId = url.searchParams.get("project");
+    const record = await projectRecord(projectId);
+    const sceneId = url.searchParams.get("scene");
+    const width = Math.round(Number(url.searchParams.get("w") ?? 960));
+    const times = String(url.searchParams.get("t") ?? "").split(",").filter(Boolean).map(Number);
+    if (!sceneId || !NODE_ID.test(sceneId)) throw failure(400, "Choose a scene.");
+    if (!Number.isFinite(width) || width < 64 || width > 1920) throw failure(400, "w is a width from 64 to 1920 pixels.");
+    if (!times.length || times.length > 200 || times.some((time) => !Number.isFinite(time) || time < 0)) throw failure(400, "t is 1 to 200 times in seconds, comma separated.");
+    const { revision, document } = await revisionDocument(new URL("http://kino/"), projectId, record, sceneId);
+    const scene = await preparedScene(projectId, revision, document, sceneId);
+    const keys = [];
+    for (const time of times) keys.push(await look.frameKey(scene, Math.min(time, scene.scene.duration), width));
+    return { revision, keys };
   }
 
   // GET board: one page of the storyboard of revision `rev` (the one a board stop showed), 4 shots
@@ -731,6 +756,7 @@ export function createDashboardRoutes(deps) {
     }
     if (route === "stream" && method === "GET") return stream(req, res, url);
     if (route === "frame" && ["GET", "HEAD"].includes(method)) return frame(req, res, url);
+    if (route === "frame-keys" && method === "GET") return json(res, 200, await frameKeys(url));
     if (route === "mix" && ["GET", "HEAD"].includes(method)) return mix(req, res, url);
     if (route === "preview" && method === "GET") return json(res, 200, await previewList(url));
     if (parts[2] === "preview" && parts.length === 4 && ["GET", "HEAD"].includes(method)) return previewFile(req, res, parts[3]);

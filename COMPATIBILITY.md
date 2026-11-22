@@ -2103,6 +2103,11 @@ edit by hand. Dark and light, no purple. Main tests: `backend/dashboard.test.mjs
   A still frame's key holds only the layers that may show at its time, so a one-layer edit redrew 1
   timeline thumbnail of 42, not all; none load while the window is hidden. Tests:
   `backend/render-look-cache.test.mjs`, `frontend/dashboardLanes.test.js`.
+- **Still frames share one raster worker**: Verified in a hidden desktop window on a 40 s trailer.
+  Thumbnails, stage, look and check frames draw on a long-lived Chromium worker (one normal, one low
+  priority; restarts after 200 calls or 1 GB, quits after 10 s idle) instead of starting Electron
+  each; thumbnail addresses carry their still key, so an edit fetches only the tiles it changed.
+  Tests: `backend/chromium-media-links.test.mjs`, `backend/dashboard.test.mjs`.
 - **Background work yields to calls**: Partly verified. Preview segments, Inspire measuring and
   `reference_drift` wait 1 s after the last agent call (60 s at most); a step under way still finishes
   (`scripts/background-timing.mjs`). Tests: `backend/preview-scheduler.test.mjs`, `backend/inspire.test.mjs`.

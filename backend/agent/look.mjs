@@ -676,6 +676,8 @@ export function createLook({ cache, outDirectory, mediaRoot, renderSettings }) {
   return {
     frame,
     frames,
+    /** The still key of frame(prepared, time, width): what that frame shows (GET frame-keys). */
+    frameKey: async (prepared, time, width) => (await frameKey(prepared, time, width, undefined, renderSettings?.() ?? {})).key,
     save,
     /** The script layer failures the frames drawn since the last call met, as sentences. */
     takeWarnings() {

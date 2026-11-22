@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { MAX_RASTER_WORKERS, createChromiumRasterizer, frameTimeLimitMs, rasterWorkerStarts, rasterWorkersRunning } from "./chromium-raster.mjs";
 
-const READY = { type: "ready", version: 3, electron: "44.7.1", chromium: "152.0" };
+const READY = { type: "ready", version: 4, electron: "44.7.1", chromium: "152.0" };
 const SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
 function png(width, height) {
@@ -261,7 +261,7 @@ test("bytes that do not belong inside the last frame's pixels fail it instead of
 
 test("a worker from another kino version is refused with a message that says to restart kino", async (t) => {
   const f = fixture(t, { childOptions: { readyMessage: { ...READY, version: 2 } } });
-  await assert.rejects(f.create(), /worker is version 2, but this kino needs version 3\. Restart kino/);
+  await assert.rejects(f.create(), /worker is version 2, but this kino needs version 4\. Restart kino/);
   await waitFor(() => f.children[0].closed, "the old worker exited");
   assertDetached(f.children[0]);
 });

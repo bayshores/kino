@@ -97,12 +97,21 @@ export async function uploadMedia(file, projectId) {
  * A stage frame: the export renderer's PNG, cached by content on the server. `low`: a thumbnail,
  * which the server draws only while it draws no other frame (the stage's picture comes first).
  */
-export function frameUrl({ projectId, sceneId, time, width, rev = null, low = false }) {
-  const query = new URLSearchParams({ project: projectId, scene: sceneId, t: (Math.round(time * 1000) / 1000).toString(), w: String(width) });
-  if (rev) query.set("rev", String(rev));
+// `key`: what the frame shows (frameKeys), in place of `rev`: the address stays the same while an
+// edit leaves the frame as it was, so the browser neither fetches nor decodes it again.
+export function frameUrl({ projectId, sceneId, time, width, rev = null, key = null, low = false }) {
+  const query = new URLSearchParams({ project: projectId, scene: sceneId, t: frameTime(time), w: String(width) });
+  if (key) query.set("k", key);
+  else if (rev) query.set("rev", String(rev));
   if (low) query.set("low", "1");
   return `/api/dashboard/frame?${query}`;
 }
+
+const frameTime = (time) => (Math.round(time * 1000) / 1000).toString();
+
+/** The still keys of the newest revision's frames at `times`, `width` px wide: {revision, keys}. */
+export const frameKeys = ({ projectId, sceneId, times, width }) =>
+  api(`/dashboard/frame-keys?${new URLSearchParams({ project: projectId, scene: sceneId, w: String(width), t: times.map(frameTime).join(",") })}`);
 
 /** One page of the storyboard of revision `rev` (4 shots a page), as the agent's look {mode:"board"} draws it. */
 export function boardPageUrl({ projectId, rev, page }) {
