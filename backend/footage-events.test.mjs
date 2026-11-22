@@ -211,3 +211,13 @@ test("a picture that looks like a highlight (SigLIP) outranks the same signals t
   assert.equal(heroes[0].name, "trick");
   assert.match(heroes[0].reason, /^looks like a highlight \+0\.05/);
 });
+
+test("a moment inside a burned-in subtitle ranks below the same moment of a clean clip, and says why", () => {
+  const moments = fileMoments(calmMeasure({ hit: 4 }));
+  const subtitles = [{ from: 3.5, to: 4.5, box: [0.4, 0.9, 0.2, 0.04], words: "It hurts!" }];
+  const heroes = rankHeroes([{ src: "subbed", name: "subbed", moments, subtitles }, { src: "clean", name: "clean", moments }]);
+  assert.equal(heroes[0].name, "clean");
+  const subbed = heroes.find((hero) => hero.name === "subbed");
+  assert.match(subbed.reason, /a subtitle is burned in here/);
+  assert.ok(subbed.score < heroes[0].score);
+});

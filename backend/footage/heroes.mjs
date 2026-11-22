@@ -19,6 +19,7 @@ import { randomUUID } from "node:crypto";
 import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { sectionAt } from "../../engine/musicMap.js";
+import { subtitlesIn } from "../../engine/footage/burned.js";
 import { decodeVector, dot } from "../music-embed.mjs";
 
 // What a highlight looks like, and what a plain moment looks like, as SigLIP text prompts. Their
@@ -57,6 +58,9 @@ export const HEROES_VERSION = 3;
 /** Candidate moments kept a file, seconds between two of one file, and files kept in memory. */
 export const PER_FILE = 8;
 export const GAP = 1.5;
+/** A moment this close (seconds) to a burned-in subtitle counts as inside it, and keeps this share of its score (a guess). */
+export const SUBTITLE_NEAR = 0.25;
+export const SUBTITLED = 0.6;
 /** A clip's first and last seconds (at most a quarter of it) keep only its clear peak. */
 export const EDGE = 1.5;
 // A face this big (share of the frame) is a close-up.
@@ -223,6 +227,9 @@ export function rankHeroes(files, { most = HEROES_MOST, perFile = null } = {}) {
   const all = [];
   for (const file of files ?? []) {
     const moments = (file.moments ?? []).map((moment) => ({ ...moment, src: file.src, name: file.name }));
+    // A moment inside a burned-in subtitle of its file (file.subtitles: engine/footage/burned.js
+    // subtitleRanges) scores SUBTITLED of its score and says so: a clean moment of the same clip wins.
+    for (const moment of moments) moment.subtitled = subtitlesIn(file.subtitles, moment.t - SUBTITLE_NEAR, moment.t + SUBTITLE_NEAR).length > 0;
     for (const line of file.lines ?? []) {
       if (!Number.isFinite(line?.start) || !line.text) continue;
       const near = moments.find((moment) => Math.abs(moment.t - line.start) <= 1);
@@ -260,7 +267,9 @@ export function rankHeroes(files, { most = HEROES_MOST, perFile = null } = {}) {
     const looked = highlights[index] === null ? [] : [`looks like a highlight ${highlights[index] >= 0 ? "+" : ""}${highlights[index]} (top ${Math.max(1, Math.round((1 - lookRank[index]) * 100))}%)`];
     const reason = [...looked, ...top.map((signal) => `${signal.says(moment)} (top ${Math.max(1, Math.round((1 - signals[signal.key]) * 100))}%)`)].slice(0, 3).join(" · ") || "no strong signal";
     const scale = 0.6 + 0.8 * lookRank[index];
-    return { src: moment.src, name: moment.name, t: moment.t, score: Math.round((100 * (0.5 * mean + 0.5 * best) * scale) / 1.4), reason, signals: { ...signals, highlight: r2(lookRank[index]) } };
+    const kept = moment.subtitled ? SUBTITLED : 1;
+    return { src: moment.src, name: moment.name, t: moment.t, score: Math.round((100 * (0.5 * mean + 0.5 * best) * scale * kept) / 1.4),
+      reason: moment.subtitled ? `${reason} · a subtitle is burned in here` : reason, signals: { ...signals, highlight: r2(lookRank[index]) } };
   }).sort((a, b) => b.score - a.score || a.t - b.t);
   const fileCount = new Set(all.map((moment) => moment.src)).size;
   const cap = perFile ?? Math.max(2, Math.ceil((2 * most) / fileCount));

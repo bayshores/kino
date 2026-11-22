@@ -41,7 +41,7 @@ import { aloneFrames, lookDifference, SAME_FRAMING, SAME_LIGHT } from "./sourceP
 import { breakAfter, heardEdges, heardWords } from "./speech.js";
 import { peopleNear } from "./people.js";
 import { markHoldsSalient, sampleBoxes, SUBJECT_KEPT } from "../../footage/layout.js";
-import { cropPast, markSpan, markWays, subjectLost, MARK_SECONDS, MARK_SEEN, MARK_ZOOM_MOST } from "../../footage/burned.js";
+import { cleanShift, cropPast, markSpan, markWays, subjectLost, subtitleRanges, subtitlesIn, MARK_SECONDS, SHIFT_MOST, MARK_SEEN, MARK_ZOOM_MOST } from "../../footage/burned.js";
 import { farthestCut, layerSpanChanges, layerSpanCuts } from "../../spanCuts.js";
 
 // The most file pixels one output pixel may stretch over before the picture looks soft.
@@ -636,7 +636,7 @@ function cropOutCall(ctx, scene, layer, size, box, second) {
   const call = same.length > 1
     ? `edit {"ops":[{"op":"update_layers","layerIds":${JSON.stringify(same.map((other) => other.id))},"properties":${properties}}]} (every ${same.length} layers of this file in this box: ${same.map((other) => JSON.stringify(other.name ?? other.id)).join(", ")})`
     : `edit {"ops":[{"op":"update_layer","layer":${JSON.stringify(layer.name ?? layer.id)},"properties":${properties}}]}`;
-  return { call, zoom: fit.zoom, lost, subject: how };
+  return { call, zoom: fit.zoom, lost, subject: how, fit: { x: fit.x, y: fit.y, width: fit.width, height: fit.height } };
 }
 
 const costText = (out) => `${out.zoom}x against the frame-filling size${out.lost === null ? ", no subject known to measure what it cuts" : `, cuts ${Math.round(out.lost * 100)}% of ${out.subject}`}`;
@@ -721,6 +721,137 @@ export function burnedText(model, ctx) {
     }
   }
   return findings;
+}
+
+// A subtitle shown this long (seconds) in a shot is read: a flash of one frame is not (a guess).
+const SUBTITLE_SECONDS = 0.2;
+// A crop that hides a subtitle may cut this much of the subject kino knows (a face, a mark or a saliency box); with none known
+// it is not offered, since crop_no_subject warns on a crop past 8% of the file with no subject to keep.
+const SUBTITLE_CUT_MOST = 0.1;
+const SUBTITLES_LISTED = 6;
+
+// True when every group above `layer` sits still at the scene origin (a board build wraps its shots in one grade group), so the layer's own x, y, width and height are scene pixels.
+function plainParents(scene, layer) {
+  for (let parent = layer.parentId ? scene.layers.find((entry) => entry.id === layer.parentId) : null; parent; parent = parent.parentId ? scene.layers.find((entry) => entry.id === parent.parentId) : null) {
+    if (parent.x !== 0 || parent.y !== 0 || (parent.scaleX ?? 1) !== 1 || (parent.scaleY ?? 1) !== 1 || parent.rotation || parent.skewX) return false;
+  }
+  return true;
+}
+
+// True when the crop `fit` passes the tests crop_no_subject runs at every moment the shot shows, so the fix does not trade one
+// warning for another: a subject marked after a look stays in the frame; else (a face found does not stand for a mark there) a
+// saliency box stays whole; else no side is cut over CROP_MAX.
+function cropHoldsShot(ctx, scene, layer, fit, size, times) {
+  const moved = { ...layer, ...fit };
+  const [from, to] = playedStretch(scene, layer);
+  const found = playedSamples(ctx.people?.[layer.src], from, to);
+  const marks = markedAs(scene, layer);
+  const faceFound = (found?.samples ?? []).some((sample) => sampleBoxes(sample).some((entry) => entry.kind === "face"));
+  const marked = hasMarks(marks) && (faceFound || seenMark(marks, ctx.sourceLooks, from, to, ctx.mediaShots?.[marks.src]));
+  for (const time of times) {
+    const crop = cropOnSource(scene, moved, time, size);
+    if (!crop) return false;
+    const second = mediaFrameState(moved, time).sourceTime;
+    const faces = found ? facesAt(found, second) : [];
+    if (marked) {
+      const entry = markNear(marks, second);
+      if (!entry?.box) continue;
+      if (insideShare(entry.box, crop.bounds) < SUBJECT_KEPT) return false;
+      continue;
+    }
+    if (faces.some((face) => (faceKept(face, crop.bounds)?.share ?? 1) < SUBJECT_KEPT)) return false;
+    const salient = faces.length ? null : salientAt(found, second, from, to);
+    if (salient) {
+      if (faceKept(salient, crop.bounds).share < SUBJECT_KEPT) return false;
+      continue;
+    }
+    const [x0, y0, x1, y1] = crop.bounds;
+    if (Math.max(x0, y0, 100 - x1, 100 - y1) > CROP_MAX) return false;
+  }
+  return true;
+}
+
+/**
+ * burned_subtitles (warning): shots that show a subtitle burned into their footage, the lettering a
+ * source episode carries for its own dialogue (backend/footage/burned-text.mjs reads each clip once;
+ * ctx.burnedText {src: {step, subtitles}}), in the lower middle of the frame. A hired editor does
+ * not leave it in. Names every such shot with the words, and one fix that takes each out: a crop
+ * that cuts the band off when a known subject allows (the least zoom, the window kept where it is), else
+ * the in-point moved to the nearest clean moment of the same shot of the file (up to SHIFT_MOST
+ * s, which moves the action against the beat). A shot with neither stays named. A corner mark is
+ * not a subtitle (burned_in_mark, burned_text); the person who wants the dialogue shown waives it.
+ */
+export function burnedSubtitles(model, ctx) {
+  const scene = ctx.scene ?? ctx.speechScene;
+  if (!scene || !ctx.burnedText) return [];
+  const step = Math.max(1, Math.round(model.fps / 10));
+  const shots = [];
+  for (const item of model.items) {
+    if (item.kind !== "video" || item.source?.componentPath || !item.src) continue;
+    const burned = ctx.burnedText[item.src];
+    const layer = scene.layers.find((entry) => entry.id === item.source?.layerId);
+    const size = sizeOf(ctx, item);
+    if (!burned?.subtitles?.length || !layer || !size || size.screen || size.named) continue;
+    const ranges = subtitleRanges(burned);
+    const seen = new Map();
+    let shownFrom = Infinity, shownTo = -Infinity, count = 0, first = null;
+    const times = [];
+    for (let index = 0; index < model.times.length; index += step) {
+      if (item.samples.opacity[index] < SHOWN || soft(item, index) || coveredAt(model, item, index)) continue;
+      const time = model.times[index];
+      const second = mediaFrameState(layer, time).sourceTime;
+      shownFrom = Math.min(shownFrom, second); shownTo = Math.max(shownTo, second);
+      times.push(time);
+      const crop = cropOnSource(scene, layer, time, size);
+      if (!crop) continue;
+      const hit = subtitlesIn(ranges, second - 0.001, second + 0.001).filter((range) => insideShare(range.box.map((value) => value * 100), crop.bounds) >= MARK_SEEN);
+      if (!hit.length) continue;
+      count += 1; first ??= { time, second };
+      for (const range of hit) seen.set(range, range);
+    }
+    if (!seen.size || (count * step) / model.fps < SUBTITLE_SECONDS - 1e-6) continue;
+    shots.push({ item, layer, size, ranges, times, shown: [shownFrom, shownTo + 1 / model.fps], hits: [...seen.values()], at: first.time, second: first.second });
+  }
+  if (!shots.length) return [];
+  const changes = [];
+  const lines = shots.map((shot) => {
+    const { item, layer, size, ranges, hits } = shot;
+    const name = ctx.name(item);
+    const said = `${name} at ${sec(shot.at)} s ("${hits[0].words}")`;
+    if (!plainParents(scene, layer)) return `${said}, no ready fix (inside a moved or scaled group)`;
+    const box = hits.map((range) => range.box).reduce((a, b) => {
+      const x = Math.min(a[0], b[0]), y = Math.min(a[1], b[1]);
+      return [x, y, Math.max(a[0] + a[2], b[0] + b[2]) - x, Math.max(a[1] + a[3], b[1] + b[3]) - y];
+    });
+    const out = cropOutCall(ctx, scene, layer, size, box, shot.second);
+    const cropOk = out && out.lost !== null && out.lost <= SUBTITLE_CUT_MOST && out.zoom <= MARK_ZOOM_MOST
+      && cropHoldsShot(ctx, scene, layer, out.fit, size, shot.times);
+    if (cropOk) {
+      changes.push({ kind: "layer", layerId: layer.id, properties: out.fit });
+      return `${said}: crop ${out.zoom}x, cuts ${Math.round(out.lost * 100)}% of ${out.subject}`;
+    }
+    const sameShot = (ctx.mediaShots?.[item.src] ?? []).find((entry) => entry.start <= shot.second + 1e-6 && entry.end >= shot.second - 1e-6);
+    const fileEnd = ctx.mediaShots?.[item.src]?.at(-1)?.end ?? Infinity;
+    const move = isReversed(layer) ? null : cleanShift(ranges, shot.shown[0], shot.shown[1], sameShot ? [sameShot.start, sameShot.end] : [0, fileEnd]);
+    const offset = Math.max(0, layer.mediaOffset ?? 0) + (move ?? 0);
+    if (move !== null && offset >= 0) {
+      changes.push({ kind: "layer", layerId: layer.id, properties: { mediaOffset: Math.round(offset * 1000) / 1000 } });
+      return `${said}: in-point ${move > 0 ? "later" : "earlier"} by ${Math.abs(move)} s`;
+    }
+    return `${said}, no ready fix (no clean moment within ${SHIFT_MOST} s in the same shot; a crop is ready once its subject is marked: look source, then mark_subject)`;
+  });
+  const listed = lines.slice(0, SUBTITLES_LISTED).join("; ");
+  const more = lines.length > SUBTITLES_LISTED ? `; +${lines.length - SUBTITLES_LISTED} more` : "";
+  const first = shots[0];
+  return [{
+    rule: "burned_subtitles", severity: "warn", itemId: first.item.id, at: sec(first.at),
+    message: `${shots.length} ${shots.length === 1 ? "shot shows" : "shots show"} subtitles burned into the footage: ${listed}${more}.`,
+    measured: `${shots.length} of ${model.items.filter((entry) => entry.kind === "video").length} video shots hold a low middle line the text reader found in their file, in the frame for at least ${SUBTITLE_SECONDS} s`,
+    required: "no burned-in subtitle in the frame: a crop past it, a clean moment of the same action, a clean clip, or a reason (waive_check) when the dialogue is the point",
+    fix: changes.length
+      ? { kind: "group", changes, auto: false }
+      : { kind: "hint", text: "Pick other footage or another moment (look {mode:\"heroes\"} ranks moments without subtitles higher), or waive_check with the reason when the dialogue is meant." },
+  }];
 }
 
 /**

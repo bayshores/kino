@@ -79,6 +79,7 @@ import { createFootageFacts, MAX_FOOTAGE } from "./footage.mjs";
 import { createFootageCache, measureFootage } from "../footage/analyze.mjs";
 import { createHeroCache, fileMoments, heroLine, heroPlaces, heroPlacesLine, heroPrompts, HEROES_NOT_PICKED, HEROES_PLACED, highlightScore, rankHeroes, songPlaces } from "../footage/heroes.mjs";
 import { burnedTextCurrent, burnedTextLine } from "../footage/burned-text.mjs";
+import { subtitleRanges } from "../../engine/footage/burned.js";
 import { createPeopleCache } from "../footage/people.mjs";
 import { createSoundsCache } from "../footage/sounds.mjs";
 import { applySwap, cardCall, dealDue, deckData, deckInputs, deckRequest, deckStatusLine, deckText, loadMoves, mediaKeys, newDeal, RECENT_PROJECTS, swapProblem } from "./deck.mjs";
@@ -7381,7 +7382,11 @@ export function createAgentService(deps) {
       const shot = (await scans.get(id))?.shots?.find((entry) => entry.n === Number(item.footage.shot));
       return highlightScore(decodeVector(shot?.vector), await heroPrompts());
     };
-    for (const item of media) {
+    for (const listed of media) {
+      // Measuring also reads the clip's burned-in text once (kept on its record) so a moment inside a
+      // subtitle ranks below a clean one; a clip already read, or ranked with measure off, reads nothing.
+      const read = measure && !burnedTextCurrent(listed) && deps.videoFacts ? (await Promise.resolve(deps.videoFacts(listed.id, listed)).catch(() => null))?.burnedText : null;
+      const item = read ? { ...listed, burnedText: read } : listed;
       const file = path.join(deps.mediaRoot, item.id);
       const make = measure ? async () => {
         const size = { width: item.width, height: item.height, duration: item.duration };
@@ -7399,7 +7404,7 @@ export function createAgentService(deps) {
       const moments = await heroCache.moments(file, make).catch(() => null);
       if (!moments) { unmeasured += 1; continue; }
       const src = sourceSrc(item);
-      files.push({ src, name: foundClipTag(item, state?.footage)?.label ?? item.name, moments,
+      files.push({ src, name: foundClipTag(item, state?.footage)?.label ?? item.name, moments, subtitles: subtitleRanges(item.burnedText),
         ...(lines ? { lines: await savedLinesOf(src, document, Infinity) } : {}) });
     }
     return { heroes: rankHeroes(files), files: media.length, unmeasured };

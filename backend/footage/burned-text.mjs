@@ -15,13 +15,15 @@ import { endWithService } from "../child-exit.mjs";
 import { OVERLAY_WIDTH, overlaySize, staticOverlays } from "./static-overlay.mjs";
 
 // Version 2 adds overlays: static marks found without reading letters (static-overlay.mjs), on any system.
-export const BURNED_TEXT_VERSION = 2;
+// Version 3 reads up to READ_MOST = 160 frames (was 48): a 69 s clip was read every 1.4 s and missed
+// subtitles shown for a second (measured 2026-11-22: 4 found, then 9 at 0.43 s, same 3.5 s run).
+export const BURNED_TEXT_VERSION = 3;
 /** The width frames are read at (pixels): see the note above. */
 export const READ_WIDTH = 960;
 /** Seconds between frames read (a guess: a subtitle shown for 0.3 s is still read), ... */
 export const READ_STEP = 0.25;
 /** ... and at most this many frames a clip (a long clip is read at an even step instead). */
-export const READ_MOST = 48;
+export const READ_MOST = 160;
 /** What the record keeps on a computer with no text reader (Apple Vision reads the text, on a Mac only). */
 export const NOT_READ = "not read on this system";
 const TEXT_JOB = 2;

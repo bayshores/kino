@@ -1233,6 +1233,10 @@ How to read it:
   `engine/footage.test.js` (frame_shot).
   Gap: only text marks are found (a logo with no letters is not), marks are per video, not per shot;
   a mark wider than a quarter of the frame (a long credit line) is not found.
+- **Burned subtitles in footage** (`burned_subtitles`, warning): Stub-verified, measured on the v4 anime run (6 shots
+  named; one ready crop fix, the rest say no ready fix). Frames are read at most 160 a clip; check lists the shots
+  whose subtitle shows 0.2 s, with a crop or an in-point shift that leaves crop_no_subject quiet; heroes rank them
+  lower. Evidence: `engine/qualityRules.test.js` (burned_subtitles). Gap: a Mac only; a face shot needs a mark first.
 - **Burned-in text on any clip** (`burned_text`, info): Stub-verified, measured on 3 round-4 clips. Each clip's
   frames are read at 960 px (every 0.25 s plus the last frame); look source prints the marks and subtitles;
   check names a kino text beside a burned-in subtitle and a mark in the frame, each with one crop call
