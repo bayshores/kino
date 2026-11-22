@@ -146,7 +146,7 @@
  *   src:string,mediaStart:number,mediaDuration:number,mediaOffset:number,
  *   mediaFreeze:'none'|'first'|'last'|'both',mediaSourceDuration:number,volume:number,lowpass?:number,morphIn?:number,
  *   mediaSpeed?:number,mediaReverse?:boolean,mediaFrameRate?:number,
- *   mediaInterpolation?:'nearest'|'blend'|'flow',mediaPitch?:'keep'|'follow',log?:'apple-log',uiZoom?:number,
+ *   mediaInterpolation?:'nearest'|'blend'|'flow',mediaPitch?:'keep'|'follow',mediaMotionBlur?:number,log?:'apple-log',uiZoom?:number,
  *   playbackWindows:Array<{start:number,end:number,visibility:'during'|'before'|'after'|'both',hold:boolean}>,
  *   animations:Animation[],componentSceneId?:string,componentStart?:number,componentVisibility?:'during'|'before'|'after'|'both',componentBackgroundEnabled?:boolean}} Layer
  *   `letterSpacing` is a percentage of `fontSize` (letterSpacing.js): 10 on 48 px text adds

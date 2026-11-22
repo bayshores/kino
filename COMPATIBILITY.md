@@ -1002,6 +1002,12 @@ How to read it:
   over the first, and `land:"moment"` keeps the cue's file moment; `move {name:"beat-repeat", layer, at,
   count|times}` replays one file moment as muted move-made copies in the clip's direction and speed; reduced
   motion drops speed-ups, growth and flips. Evidence: `engine/moves.test.js`. Not rendered or judged yet.
+- **velocity move (speed graph over hits)**: Verified. `move {name:"velocity", layer, speeds, beats|times}` eases
+  speed keys on beats (times snap to half beats), sets flow, blur and mute; an agent op renders fast, slow, fast.
+  Evidence: `engine/moves.test.js`, `backend/media-speed-export.test.mjs`.
+- **Footage motion blur (`mediaMotionBlur`)**: Verified. A shutter angle; VideoToolbox motion blur (macOS 15.4)
+  or a neighbor blend, scaled by speed, made once per clip and kept by size and modified time.
+  Evidence: `backend/media-remap.test.mjs`; a 3.6 s anime render checked frame by frame.
 - **split-screen and picture-in-picture moves**: Partly verified. 2 to 4 clips in panes (side, stacked, slanted
   dividers) over a gap color, each cropped on its marked subject or measured face, staggered in; or one clip as a
   bordered, rounded corner inset that pops in (the border and inset are one group at the safe area's edge). A clip in a

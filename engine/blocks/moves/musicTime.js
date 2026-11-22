@@ -102,6 +102,95 @@ export const speedRamp = {
   },
 };
 
+// velocity: a speed graph over a run of hits (a "velocity edit"): keys of clip speed at beats or
+// seconds after at, eased from one to the next, so a shot runs fast, slows on the hit and runs
+// fast again. Built on Speed animations like speed-ramp, so the picture, its sound and its beats
+// follow. Slow keys get new in-between frames (mediaInterpolation "flow": Apple's frame processor
+// when the Mac has it, else FFmpeg's), and blur sets mediaMotionBlur (a shutter angle, stronger
+// where the clip runs faster). Both are made once per clip when an export draws it.
+const VELOCITY_CURVE = [0.65, 0, 0.35, 1];
+const INBETWEENS = { flow: "flow", blend: "blend", hold: "nearest" };
+
+/**
+ * The Speed animations of a velocity curve: keys [{time (scene s), speed}] in time order, each
+ * pair eased by `curve`; a clip whose own speed differs from the first key reaches it in 2 frames
+ * ending on that key. Exported for the curve tests.
+ */
+export function velocityAnimations(keys, own, curve) {
+  const made = [];
+  // A first key in the scene's first 2 frames needs no change: the first ease starts from its speed.
+  if (Math.abs(keys[0].speed - own) > 1e-6 && keys[0].time >= 2 * FRAME - 1e-9)
+    made.push(motion({ name: `${keys[0].speed}x on the first key`, start: round(keys[0].time - 2 * FRAME), duration: round(2 * FRAME), easing: CURVES.accelerate, from: { speed: own }, to: { speed: keys[0].speed } }));
+  for (let index = 1; index < keys.length; index += 1) {
+    const [from, to] = [keys[index - 1], keys[index]];
+    made.push(motion({ name: `${from.speed}x to ${to.speed}x`, start: round(from.time), duration: round(to.time - from.time), easing: curve, from: { speed: from.speed }, to: { speed: to.speed } }));
+  }
+  return made;
+}
+
+export const velocity = {
+  name: "velocity",
+  needsAt: true,
+  deal: false,
+  about: "clip speed keys on beats after at, eased between: fast, slow on the hit, fast again; slow keys get in-betweens, blur adds footage motion blur",
+  fits: "a velocity edit over a drop",
+  tags: ["speed-ramp"],
+  length: 2,
+  lasts: "not needed: the keys set it",
+  fields: {
+    layer: { kind: "layer", required: true, about: "the footage (a video layer) whose speed follows the graph" },
+    speeds: { kind: "numbers", low: MIN_MEDIA_SPEED, high: MAX_MEDIA_SPEED, min: 2, most: 16, required: true, about: "the clip's speed at each key, such as [3, 0.3, 3, 0.25, 2.5]" },
+    beats: { kind: "numbers", low: 0, high: 64, min: 2, most: 16, about: "where each key sits, in beats of the song's tempo after at (0 is at), such as [0, 1, 1.5, 2, 3]; needs a tempo" },
+    times: { kind: "times", min: 2, most: 16, about: "or: seconds after at for each key; with a tempo they snap to the nearest half beat (snap)" },
+    snap: { kind: "choice", values: ["half", "beat", "none"], about: "with times and a tempo: snap each key to the nearest half beat (default), whole beat, or not" },
+    blur: { kind: "number", low: 0, high: 360, about: "footage motion blur as a shutter angle (180 a film camera's; default none); stronger where faster, made once when the clip is exported" },
+    inbetween: { kind: "choice", values: ["flow", "blend", "hold"], about: "how slow keys get pictures between file frames: flow makes new frames (default when a key is under 1x), blend cross-fades, hold repeats each frame (drawn footage keeps its drawings)" },
+    sound: { kind: "choice", values: ["follow", "mute"], about: "the clip's own sound follows the speed (default; pitch by mediaPitch) or is muted" },
+  },
+  example: { layer: "clip", at: 1, speeds: [3, 0.3, 3, 0.3], times: [0, 0.5, 1, 1.5], blur: 180 },
+  setup: "clip, a full-frame video",
+  build(ctx, input) {
+    const layer = videoOf(ctx, input.layer);
+    const t = ctx.start;
+    if (input.beats && input.times) throw new Error("velocity: give beats or times, not both.");
+    const spots = input.beats ?? input.times;
+    if (!spots) throw new Error("velocity: give beats (beats after at, with the song's tempo) or times (seconds after at) for the keys.");
+    if (spots.length !== input.speeds.length) throw new Error(`velocity: ${input.speeds.length} speeds need ${input.speeds.length} ${input.beats ? "beats" : "times"} (one each); ${spots.length} given.`);
+    const beat = ctx.bpm ? 60 / ctx.bpm : null;
+    if (input.beats && !beat) throw new Error("velocity beats: this project has no tempo (detect_beats or fit_music sets one); give times in seconds instead.");
+    const grid = input.beats ? beat : input.times && beat && input.snap !== "none" ? (input.snap === "beat" ? beat : beat / 2) : null;
+    const offsets = input.beats ? spots.map((count) => count * beat) : grid ? spots.map((seconds) => Math.round(seconds / grid) * grid) : spots;
+    offsets.slice(1).forEach((offset, index) => {
+      if (offset <= offsets[index] + 2 * FRAME - 1e-6) throw new Error(`velocity: key ${index + 2} (${round(offset)} s after at${grid && input.times ? ", snapped" : ""}) must come at least 2 frames after key ${index + 1} (${round(offsets[index])} s).`);
+    });
+    const own = ctx.stateAt(layer.id, t).speed ?? layer.mediaSpeed ?? 1;
+    const calm = (speed) => (ctx.reduced ? Math.min(speed, own) : speed);
+    const keys = offsets.map((offset, index) => ({ time: round(t + offset, 4), speed: calm(input.speeds[index]) }));
+    const from = round(keys[0].time - 2 * FRAME);
+    const end = keys.at(-1).time;
+    const clash = speedAnimations(layer).find((animation) => (animation.start ?? 0) < end - 1e-6 && (animation.start ?? 0) + (animation.duration ?? 0) > from + 1e-6);
+    if (clash) throw new Error(`velocity: ${layer.id} already changes speed from ${round(clash.start ?? 0)} s to ${round((clash.start ?? 0) + (clash.duration ?? 0))} s (${clash.name ?? clash.id}); give an at outside it, or remove that ramp first.`);
+    const made = velocityAnimations(keys, own, ctx.ease(VELOCITY_CURVE));
+    const ramped = { ...layer, animations: [...(layer.animations ?? []), ...made] };
+    if (!plays(layer, Math.max(0, from)) || !plays(ramped, end)) throw new Error(`velocity: ${layer.id} must play from ${Math.max(0, from)} s to the last key at ${end} s at these speeds (its file or Play range ends first); give lower speeds, fewer keys or an earlier mediaOffset.`);
+    made.forEach((animation, index) => ctx.animate(layer.id, `key${index}`, animation, "layer"));
+    const slowest = Math.min(...keys.map((key) => key.speed));
+    const inbetween = input.inbetween ?? (slowest < 1 ? "flow" : null);
+    const sets = {};
+    if (inbetween && (layer.mediaInterpolation ?? "nearest") !== INBETWEENS[inbetween]) sets.mediaInterpolation = INBETWEENS[inbetween];
+    if (input.blur !== undefined && input.blur !== (layer.mediaMotionBlur ?? 0)) sets.mediaMotionBlur = input.blur;
+    const sound = input.sound ?? "follow";
+    if (sound === "mute" && layer.volume !== 0) sets.volume = 0;
+    if (Object.keys(sets).length) ctx.set(layer.id, sets);
+    const read = [mediaFrameState(ramped, keys[0].time).sourceTime, mediaFrameState(ramped, end).sourceTime].map((time) => round(time, 2));
+    const snapped = grid && input.times ? `, keys snapped to ${input.snap === "beat" ? "beats" : "half beats"} of ${ctx.bpm} bpm` : input.beats ? ` (${ctx.bpm} bpm)` : "";
+    const interpolation = inbetween ? `; in-betweens ${inbetween}${inbetween === "flow" ? " (VideoToolbox when this Mac has it, else FFmpeg; made once when exported)" : ""}` : "";
+    const blurNote = input.blur ? `; motion blur ${input.blur}° from the footage's motion, stronger where faster (made once when exported; the live preview shows the clip without it)` : "";
+    ctx.note(`velocity on ${layer.id}: ${keys.map((key) => `${key.speed}x at ${key.time} s`).join(", ")}${snapped}; file ${read[0]} s to ${read[1]} s${interpolation}${blurNote}; its sound ${sound === "mute" ? "is muted (volume 0)" : `follows the speed (pitch ${layer.mediaPitch ?? "keep"})`}`);
+    return { start: Math.max(0, from), end: round(end + FRAME), tags: ["speed-ramp"] };
+  },
+};
+
 export const beatRepeat = {
   name: "beat-repeat",
   needsAt: true,

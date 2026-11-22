@@ -49,7 +49,7 @@ What each is for; fields from `library {topic:"moves", name}`.
   the target; its own hold still ends it, so hold the card past the carry's end.
 - **cursor**: clicks or drags a split_image piece (screens).
 - **freeze-shutter**: footage stops on the beat with a one-frame shutter, holds, then releases.
-- **speed-ramp**, **beat-repeat**: footage time on a cue (media.md).
+- **speed-ramp**, **velocity**, **beat-repeat**: clip time (media.md).
 - **masked-type**: one big word made of the footage as the shot falls away; `subject` stands it
   behind the person.
 - **perceive-insert**: a region of a clip fills the frame for about 1 s, muted.

@@ -196,6 +196,10 @@ function readField(move, key, field, value) {
       return entries.map(stop);
     }
     case "times": return list(value).map((entry) => seconds(entry));
+    case "numbers": return list(value).map((entry) => {
+      if (typeof entry !== "number" || !Number.isFinite(entry) || entry < field.low || entry > field.high) throw new Error(`${where} is a list of numbers from ${field.low} to ${field.high}.`);
+      return entry;
+    });
     case "timed": return list(value).map((entry, index) => {
       // {text, at, end?}: a word or a line and when it starts (scene seconds).
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error(`${where}[${index}] is {text, at${field.ends ? ", end?" : ""}}.`);

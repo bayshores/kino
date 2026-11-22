@@ -90,7 +90,7 @@ function runExample(name, scene, { reduced = false, seed = 1 } = {}) {
 }
 
 test("every move is described for the library with tags from the vocabulary and an example", () => {
-  assert.equal(MOVE_NAMES.length, 61);
+  assert.equal(MOVE_NAMES.length, 62);
   for (const name of MOVE_NAMES) {
     const move = MOVES[name];
     assert.equal(move.name, name);
@@ -1778,6 +1778,36 @@ test("speed-ramp slows the clip into the cue, lands the new speed on it and come
   // Reduced motion keeps slow motion but never speeds the clip up.
   assert.deepEqual(run({ layer: "clip", before: 2, after: 3 }, 2, { reduced: true }).animations, []);
   assert.deepEqual(run({ layer: "clip", before: 0.5, after: 2 }, 2, { reduced: true }).animations.map(({ animation }) => animation.to.speed), [0.5, 1]);
+});
+
+test("velocity eases the clip's speed between keys on beats, reads the area under that curve, and sets in-betweens, blur and sound", () => {
+  const scene = sceneFor(1920, 1080);
+  const run = (fields, { bpm = null, reduced = false } = {}) => runMove(MOVES.velocity, { id: "vel", input: readMoveInput(MOVES.velocity, { layer: "clip", ...fields }), scene, reduced, bpm, style: styleFor({ look: "crisp", frame: { width: 1920, height: 1080 } }), fonts: defaultFonts, start: 1, media });
+  // 120 bpm: beats [0, 1, 2] after 1 s are 1, 1.5 and 2 s; the clip reaches 3x in 2 frames ending on the first key.
+  const made = run({ speeds: [3, 0.25, 3], beats: [0, 1, 2], blur: 180, sound: "mute" }, { bpm: 120 });
+  assert.deepEqual(made.animations.map(({ animation }) => [round3(animation.start), round3(animation.start + animation.duration), animation.from.speed, animation.to.speed]),
+    [[round3(1 - 2 / 30), 1, 1, 3], [1, 1.5, 3, 0.25], [1.5, 2, 0.25, 3]]);
+  const clip = { ...scene.layers.find((layer) => layer.id === "clip"), ...made.sets[0].properties, animations: made.animations.map((entry) => entry.animation) };
+  assert.deepEqual([clip.mediaInterpolation, clip.mediaMotionBlur, clip.volume], ["flow", 180, 0]);
+  // Eased in and out: the speed sits near each key, and the file read is the area under the curve.
+  assert.deepEqual([1, 1.1, 1.5, 1.9, 2].map((t) => round3(evaluateLayer(clip, t).speed)), [3, round3(evaluateLayer(clip, 1.1).speed), 0.25, round3(evaluateLayer(clip, 1.9).speed), 3]);
+  assert.ok(evaluateLayer(clip, 1.1).speed > 2.5 && evaluateLayer(clip, 1.9).speed > 2.5, "an eased key holds its speed near it");
+  let area = 0;
+  for (let t = 1; t < 2; t += 0.0005) area += evaluateLayer(clip, t + 0.00025).speed * 0.0005;
+  const read = mediaFrameState(clip, 2).sourceTime - mediaFrameState(clip, 1).sourceTime;
+  assert.ok(Math.abs(read - area) < 0.002, `file read ${read} s against the area ${area} s`);
+  assert.match(made.notes.join(" "), /3x at 1 s, 0\.25x at 1\.5 s, 3x at 2 s \(120 bpm\).*in-betweens flow.*motion blur 180°.*its sound is muted/);
+  // Seconds snap to half beats of the tempo; without a tempo they stay as given.
+  const snapped = run({ speeds: [2, 0.5], times: [0, 0.3] }, { bpm: 120 }).animations.at(-1).animation;
+  assert.equal(round3(snapped.start + snapped.duration), 1.25, "0.3 s after at snaps to the half beat at 0.25 s");
+  assert.equal(round3(run({ speeds: [2, 0.5], times: [0, 0.3] }).animations.at(-1).animation.duration), 0.3);
+  assert.throws(() => run({ speeds: [2, 0.5], beats: [0, 1] }), /no tempo/);
+  assert.throws(() => run({ speeds: [2, 0.5, 2], times: [0, 1] }), /3 speeds need 3 times/);
+  assert.throws(() => run({ speeds: [16, 16], times: [0, 1.5] }), /must play from .* to the last key/);
+  // Reduced motion never runs the clip faster than its own speed; sound follows by default.
+  const calm = run({ speeds: [3, 0.5], times: [0, 0.5] }, { reduced: true });
+  assert.deepEqual(calm.animations.map(({ animation }) => animation.to.speed), [0.5]);
+  assert.match(calm.notes.join(" "), /follows the speed/);
 });
 
 test("beat-repeat replays one file moment as muted copies on each beat, each a step bigger, marked as the move's own", () => {
