@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classify, creditsText, publishLine, sourcesOf } from "./publish.mjs";
+import { classify, creditsText, platformFacts, platformsFor, publishLine, sourcesOf } from "./publish.mjs";
 import { notesPublishText, swapCalls } from "./agent/publish-options.mjs";
-import { platformsFor } from "./publish.mjs";
-import { PLATFORMS, platformsNamed } from "../engine/platforms.js";
+import { PLATFORMS, platformById, platformsNamed, unconfirmedFields } from "../engine/platforms.js";
 
 const youtube = (extra) => ({ source: "youtube", id: "abc", title: "T", creator: "C", page: "https://www.youtube.com/watch?v=abc", license: "unknown", ...extra });
 const records = {
@@ -47,6 +46,13 @@ test("a platform is read from the person's words; every platform has its facts",
   assert.deepEqual(platformsNamed("youtube shorts").map((entry) => entry.id), ["shorts"]);
   assert.deepEqual(platformsFor(null).list.map((entry) => entry.id), ["youtube", "tiktok", "instagram"]);
   for (const platform of PLATFORMS) for (const field of ["song", "footage", "library", "limits", "credit"]) assert.ok(platform[field], `${platform.id}.${field}`);
+  // A confirmed fact names the page it was read on; the others are listed as not confirmed.
+  for (const platform of PLATFORMS) {
+    for (const url of Object.values({ ...platform.reported, ...platform.confirmed })) assert.match(url, /^https:\/\//, platform.id);
+    assert.deepEqual([...Object.keys(platform.confirmed), ...unconfirmedFields(platform)].sort(), ["footage", "library", "limits", "song"], platform.id);
+    assert.doesNotMatch(["song", "footage", "library", "limits"].map((field) => platform[field]).join(" "), /rights|licens/i, `${platform.id}: receipts avoid these words`);
+  }
+  assert.match(platformFacts(platformById("tiktok")), /from the platform's pages: https:\/\/ads\.tiktok\.com\S+ \(not confirmed there: song, footage, limits\)\n  second-hand only: https:\/\/www\.socialmediatoday\.com/);
 });
 
 test("the credits file lists a CC BY track with title, author, license and link", () => {
