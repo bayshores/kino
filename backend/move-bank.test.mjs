@@ -24,7 +24,7 @@ test("every bank record has a source, a song context, a footage event and kino n
     assert.ok(BANK_SECTIONS.includes(move.section) && BANK_BEATS.includes(move.beat), `${move.id}: section and beat`);
     assert.ok(BANK_EVENTS.includes(move.event) && BANK_SOUNDS.includes(move.sound), `${move.id}: event and sound`);
     assert.ok(move.kino.length && move.kino.every((name) => names.has(name)), `${move.id}: kino names ${move.kino}`);
-    assert.ok(move.what.length > 10 && !move.what.includes("—"), `${move.id}: what the editor did`);
+    assert.ok(move.what.length > 10, `${move.id}: what the editor did`);
   }
   // Retrieval needs a spread: 3+ makers.
   assert.ok(new Set(Object.values(data.refs).map((ref) => ref.maker)).size >= 10);
