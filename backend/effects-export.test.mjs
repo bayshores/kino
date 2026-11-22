@@ -188,11 +188,12 @@ function expectRasterWarning(result, { id, name, effect }) {
 // reads its .cube file). EVERY_EFFECT=1 exports every effect, preset and backdrop (by hand).
 const EVERY = Boolean(process.env.EVERY_EFFECT);
 const firstOfGroup = (definition, index, all) => all.findIndex((item) => item.group === definition.group) === index;
-const SAMPLE_EFFECTS = EVERY ? EFFECTS : EFFECTS.filter((definition, index, all) => firstOfGroup(definition, index, all) || definition.key === "lut");
+// sharpen, deband and echo (footage clean-up and trails) are exported too: echo draws the layer again in render.js, not in a filter.
+const SAMPLE_EFFECTS = EVERY ? EFFECTS : EFFECTS.filter((definition, index, all) => firstOfGroup(definition, index, all) || ["lut", "sharpen", "deband", "echo"].includes(definition.key));
 const SAMPLE_PRESETS = Object.values(EFFECT_PRESET_DEFINITIONS).slice(0, EVERY ? undefined : 1);
 
-test("each group's first effect and lut export a named local raster sequence with actual embedded PNG pixels", async () => {
-  assert.equal(EFFECTS.length, 65);
+test("each group's first effect, lut, sharpen, deband and echo export a named local raster sequence with actual embedded PNG pixels", async () => {
+  assert.equal(EFFECTS.length, 68);
   // The lut effect needs an imported .cube file: this one, made here, inverts the colors.
   const mediaRoot = await mkdtemp(path.join(tmpdir(), "kino-effects-export-"));
   const lutFile = "0a1b2c3d-0000-4000-8000-0000000000c1.cube";
