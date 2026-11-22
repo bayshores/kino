@@ -41,6 +41,8 @@ const PALETTE_PIXELS = 64;
 const JOBS = { flow: 1, text: 2, print: 4, saliency: 8 };
 /** Live frames (onFrame) are the text frames, 4 a second; at most this many wait for the helper. */
 const LIVE_WAITING = 24;
+/** Frame buffers kept for reuse (more would only hold memory). */
+const FREE_FRAMES = 16;
 
 function abortError() {
   const error = new Error("Measuring was cancelled.");
@@ -138,7 +140,7 @@ export function measureSize(width, height, side = MEASURE_SIDE) {
  * helper, every answer is {}.
  */
 export function helperSession(helper, { width, height, signal, onAnswer }) {
-  if (!helper) return { send: async () => {}, finish: async () => ({ answers: [], error: null }) };
+  if (!helper) return { send: async (jobs, bgra, done) => { done?.(); }, finish: async () => ({ answers: [], error: null }) };
   const child = spawn(helper, ["--width", String(width), "--height", String(height)], { stdio: ["pipe", "pipe", "pipe"] });
   lowerIfBackground(child);
   const answers = [];
@@ -163,10 +165,11 @@ export function helperSession(helper, { width, height, signal, onAnswer }) {
   const onAbort = () => child.kill("SIGTERM");
   signal?.addEventListener("abort", onAbort, { once: true });
   return {
-    async send(jobs, bgra) {
-      if (failed || child.exitCode != null) return;
+    // done() is called once the helper's pipe has taken the picture's bytes: only then may the buffer be reused.
+    async send(jobs, bgra, done) {
+      if (failed || child.exitCode != null) { done?.(); return; }
       const first = child.stdin.write(Buffer.from([jobs]));
-      const second = child.stdin.write(bgra);
+      const second = child.stdin.write(bgra, () => done?.());
       // The helper is behind: wait until it has taken what was sent (or has stopped).
       if (!(first && second)) await Promise.race([new Promise((resolve) => child.stdin.once("drain", resolve)), closed]);
     },
@@ -251,13 +254,27 @@ export async function measureVideo(file, { seconds, cuts = null, width, height, 
   const records = [];
   // Live frames for the screen: a text frame waits here until the helper has answered for it.
   const live = new Map();
+  // Frame buffers are reused (a 90 s clip is 1080 frames of about 0.9 MB): a buffer goes back to
+  // `free` once the helper's pipe has taken it and no live view waits for it (`holds` counts both).
+  const frameBytes = size.width * size.height * 4;
+  const free = [];
+  const holds = new Map();
+  const takeFrame = () => { const buffer = free.pop() ?? Buffer.allocUnsafe(frameBytes); holds.set(buffer, 1); return buffer; };
+  const hold = (buffer) => holds.set(buffer, holds.get(buffer) + 1);
+  const drop = (buffer) => {
+    const left = holds.get(buffer) - 1;
+    if (left > 0) { holds.set(buffer, left); return; }
+    holds.delete(buffer);
+    if (free.length < FREE_FRAMES) free.push(buffer);
+  };
+  const unlive = (index) => { const buffer = live.get(index); if (buffer) { live.delete(index); drop(buffer); } };
+  // onFrame's bgra is only valid during the call (the buffer is reused after it).
   const tell = (index, answer) => {
     try { onFrame?.({ t: index / SAMPLE_FPS, seconds, ...size, bgra: live.get(index), flow: answer?.flow ?? null, text: answer?.text ?? null }); }
     catch { /* a live view must never stop the measure */ }
-    live.delete(index);
+    unlive(index);
   };
   const session = helperSession(helper, { ...size, signal, onAnswer: (answer) => { if (live.has(answer.i)) tell(answer.i, answer); } });
-  const frameBytes = size.width * size.height * 4;
   const decode = spawn(ffmpegCommand(), ffmpegArgs(["-hide_banner", "-nostdin", "-v", "error", "-t", String(seconds), "-i", file, "-map", "0:V:0", "-an", "-sn", "-dn",
     "-vf", `fps=${SAMPLE_FPS},scale=${size.width}:${size.height}:flags=area,format=bgra`, "-f", "rawvideo", "pipe:1"]), { stdio: ["ignore", "pipe", "pipe"] });
   lowerIfBackground(decode);
@@ -266,7 +283,7 @@ export async function measureVideo(file, { seconds, cuts = null, width, height, 
   const onAbort = () => decode.kill("SIGTERM");
   signal?.addEventListener("abort", onAbort, { once: true });
   try {
-    let current = Buffer.alloc(frameBytes), filled = 0;
+    let current = takeFrame(), filled = 0;
     for await (const chunk of decode.stdout) {
       let offset = 0;
       while (offset < chunk.length) {
@@ -282,11 +299,13 @@ export async function measureVideo(file, { seconds, cuts = null, width, height, 
         if (middles.has(index)) jobs |= JOBS.print | JOBS.saliency;
         if (onFrame && index % TEXT_EVERY === 0) {
           live.set(index, current);
+          hold(current);
           if (!helper) tell(index, null);
-          else if (live.size > LIVE_WAITING) live.delete(live.keys().next().value);
+          else if (live.size > LIVE_WAITING) unlive(live.keys().next().value);
         }
-        await session.send(jobs, current);
-        current = Buffer.alloc(frameBytes); filled = 0;
+        const sent = current;
+        await session.send(jobs, sent, () => drop(sent));
+        current = takeFrame(); filled = 0;
         if (index % SAMPLE_FPS === 0) onProgress?.(Math.min(1, index / SAMPLE_FPS / seconds));
       }
     }

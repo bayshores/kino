@@ -5,6 +5,7 @@
 // why; the Vision test is skipped where Vision cannot run.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { release, tmpdir } from "node:os";
 import path from "node:path";
@@ -84,6 +85,12 @@ test("Apple Vision measures the pan, the still card, the words appearing one at 
   assert.equal(fp.text.lowercase, 1);
   assert.ok(fp.text.counts.words >= 1, JSON.stringify(fp.text.counts));
   assert.equal(prints.length, 2, "one feature print a shot");
+  // Frame buffers are reused: with live views holding some of them, the numbers are the same, and
+  // each live picture is whole when it is handed over (a different one each time while panning).
+  const seen = new Set();
+  const again = await measureVideo(clip, { seconds: SECONDS, cuts: [2], onFrame: ({ bgra, width, height }) => { assert.equal(bgra.length, width * height * 4); seen.add(createHash("sha1").update(bgra).digest("hex")); } });
+  assert.deepEqual(again.fingerprint, fp);
+  assert.ok(seen.size >= 10, `${seen.size} different live pictures`);
 });
 
 test("the helper's foreground job boxes a drawn figure standing on a step, from the subject mask", { skip: skipWithoutVision }, async (t) => {

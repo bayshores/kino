@@ -1236,6 +1236,9 @@ export function createInspire(deps) {
   const heardTried = new Set();
   const heardPending = new Set();
   const heardOnly = new Set();
+  // References an agent asked for (a read, a save, measure): their measure also runs whisper. A search
+  // result measured on its own skips it (heard.voiceLater) until an agent reads or saves it.
+  const voiceWanted = new Set();
 
   // Work folders a stopped server left behind are deleted: they hold downloaded video.
   async function start() {
@@ -1434,6 +1437,7 @@ export function createInspire(deps) {
     // A sound effect (seconds to measure) waits only behind other sounds, never behind videos.
     const sound = isSound(refs.get(id));
     const firstVideo = sound ? queue.findIndex((other) => !isSound(refs.get(other))) : -1;
+    if (first) voiceWanted.add(id);
     if (first) queue.unshift(id); else if (firstVideo >= 0) queue.splice(firstVideo, 0, id); else queue.push(id);
     refs.has(id) && changed(refs.get(id));
     pump();
@@ -1454,6 +1458,7 @@ export function createInspire(deps) {
       .finally(() => {
         running = null;
         heardPending.delete(id);
+        voiceWanted.delete(id);
         // Asked to measure again while it was finishing: it goes first.
         if (forced.has(id)) queue.unshift(id);
         if (refs.has(id)) changed(refs.get(id));
@@ -1502,7 +1507,7 @@ export function createInspire(deps) {
       // The loudest change of the sound and where a voice plays: a failure leaves it out (never guessed).
       let heard = null;
       if (heavy.heard) {
-        try { heard = await heavy.heard(file, { seconds, bpm: beat?.bpm ?? null, signal }); }
+        try { heard = await heavy.heard(file, { seconds, bpm: beat?.bpm ?? null, signal, voice: voiceWanted.has(id) }); }
         catch (error) { if (signal.aborted) throw error; }
       }
       // How much each cut changes the picture (brightness and hue per cut), split at the sound's turn
@@ -1776,12 +1781,15 @@ export function createInspire(deps) {
     // wait for its numbers runs meanwhile.
     const graph = replay ? fillReplay(record) : null;
     if (wait > 0 && unmeasured(record)) {
+      voiceWanted.add(id);
       enqueue(id, { first: true });
       await waitFor(id, wait);
     }
     // A slow page does not hold the read: past REPLAY_WAIT_MS the graph lands on a later read.
     if (graph) await Promise.race([graph, new Promise((resolve) => { const timer = setTimeout(resolve, deps.replayWaitMs ?? REPLAY_WAIT_MS); timer.unref?.(); })]);
-    return summary(refs.get(id) ?? record, { full, look });
+    const view = summary(refs.get(id) ?? record, { full, look });
+    wantVoice(refs.get(id) ?? record);
+    return view;
   }
 
   /**
@@ -1807,6 +1815,13 @@ export function createInspire(deps) {
     return replayAsks.get(record.id);
   }
 
+  // A reference measured on its own (no whisper yet) gets its voice facts when an agent reads or saves it.
+  function wantVoice(record) {
+    if (!record?.heard?.voiceLater || isSound(record) || record.state !== "measured" || !heavy.heard || !heavy.download || heardOnly.has(record.id)) return;
+    heardPending.add(record.id);
+    heardOnly.add(record.id);
+    enqueue(record.id, { first: true });
+  }
   /** Measures a reference again (after it failed), at the front of the queue. */
   async function remeasure(id) {
     const record = await load(id);
@@ -1815,6 +1830,8 @@ export function createInspire(deps) {
     if (unmeasured(record)) {
       forced.add(id);
       enqueue(id, { first: true });
+    } else if (record.heard?.voiceLater) {
+      wantVoice(record);
     } else if (!isSound(record) && record.state === "measured" && !Number.isFinite(record.heard?.lufs) && heavy.heard && heavy.download && !heardOnly.has(id)) {
       // Measured before its loudness was kept (heard.lufs, render loudness "auto"): only the listen
       // runs again, on the same small copy, when the agent asks (library inspire "measure yt:…").
@@ -1928,7 +1945,9 @@ export function createInspire(deps) {
     const record = await load(id);
     if (!record) throw new Error(`No reference ${id}: search first.`);
     if (on && record.state === "failed") record.state = "found";
+    if (on && unmeasured(record)) voiceWanted.add(id);
     if (on && (unmeasured(record) || sparseStills(record))) enqueue(id, { first: true });
+    else if (on) wantVoice(record);
     return updateProject(projectId, (state) => {
       const without = state.saved.filter((entry) => entry !== id);
       state.saved = on ? [...without, id].slice(-MAX_SAVED) : without;
@@ -2128,7 +2147,7 @@ export function createInspire(deps) {
       if (youtube.paused()) return;
       await mkdir(folder, { recursive: true, mode: 0o700 });
       const file = await heavy.download(record.id.slice(3), folder, { signal });
-      const heard = await heavy.heard(file, { seconds: record.seconds, bpm: record.bpm ?? null, signal });
+      const heard = await heavy.heard(file, { seconds: record.seconds, bpm: record.bpm ?? null, signal, voice: true });
       if (heard) { record.heard = heard; await save(record); }
     } catch { /* left out */ } finally {
       await rm(folder, { recursive: true, force: true }).catch(() => {});
@@ -2174,7 +2193,7 @@ export function createInspire(deps) {
         if (labeled && state.seen?.[id]?.length) found.push({ id, title: record?.title, fingerprint: null, prints: [], seen: state.seen[id], moments: (await momentsOf(id)).length });
         continue;
       }
-      if (heardLater && !record.heard) measureHeardLater(record);
+      if (heardLater && (!record.heard || record.heard.voiceLater)) measureHeardLater(record);
       let prints = [];
       try { prints = JSON.parse(await readFile(fileOf(id, "prints.json"), "utf8")); } catch { /* none kept */ }
       found.push({ id, title: record.title, measuredAt: record.measuredAt, fingerprint: await withStillContrast(record, id), prints, seen: state.seen?.[id] ?? [], ...(labeled ? { moments: (await momentsOf(id)).length } : {}), ...(record.heard ? { heard: record.heard } : heardPending.has(id) ? { heardPending: true } : {}) });
@@ -2353,18 +2372,19 @@ export async function inspireTools({ command } = {}) {
     stills: (file, seconds, folder, options) => makeStills(file, seconds, folder, options),
     // The loudest change (the song's section with the most weight, not the intro or outro) and the
     // voice spans (whisper, when a model is installed: by "none" says it was not heard).
-    async heard(file, { seconds, bpm, signal } = {}) {
+    async heard(file, { seconds, bpm, signal, voice: listen = true } = {}) {
       const { songShape, songVoice, whisperModelReady } = await import("./song-shape.mjs");
       const { samples, sampleRate } = await decodeMono(file);
       const top = songShape(samples, sampleRate, { bpm }).sections.filter((part) => part.kind !== "intro" && part.kind !== "outro" && Number.isFinite(part.weight))
         .sort((a, b) => b.weight - a.weight || a.at - b.at)[0];
       let voice = null;
       let lines = [];
-      if (whisperModelReady()) { try { ({ spans: voice, lines } = await songVoice(file, { seconds })); } catch { voice = null; } }
+      const later = !listen && whisperModelReady();
+      if (listen && whisperModelReady()) { try { ({ spans: voice, lines } = await songVoice(file, { seconds })); } catch { voice = null; } }
       // Its integrated loudness on the same copy (render loudness "auto" follows the saved references' median).
       const lufs = await measureFileLevels(file, signal).then((levels) => levels.integratedLufs, () => null);
       // The words whisper wrote for those spans stay too (no extra run): library inspire lists them.
-      return { change: top ? { at: top.at, kind: top.kind } : null, voice, by: voice ? "whisper" : "none", ...(lines.length ? { lines: lines.slice(0, HEARD_LINES_KEPT) } : {}),
+      return { change: top ? { at: top.at, kind: top.kind } : null, voice, by: voice ? "whisper" : "none", ...(later ? { voiceLater: true } : {}), ...(lines.length ? { lines: lines.slice(0, HEARD_LINES_KEPT) } : {}),
         ...(Number.isFinite(lufs) ? { lufs } : {}) };
     },
     // steady: kino's own test of whether the beat grid is a song's (a voice scores low).
@@ -2578,7 +2598,7 @@ export function fingerprintLines(ref) {
   if (fp.persistent?.length) lines.push(`stays in place across cuts: ${fp.persistent.map((item) => `${item.kind === "text" ? `"${item.text}"` : "a patch"} at ${item.box.slice(0, 2).join(",")} (${pct(item.share)})`).join("; ")}`);
   lines.push(`look: brightness ${fp.look.brightness}${Number.isFinite(fp.look.darkShare) ? ` · dark ${pct(fp.look.darkShare)}` : ""} · palette ${fp.look.palette.map((entry) => `${entry.hex} ${pct(entry.share)}`).join(" ")}${fp.shots?.subjectArea != null ? ` · subject ${pct(fp.shots.subjectArea)} of the frame` : ""}`);
   // What reference_range compares: the loudest change of the sound and where a voice is heard (whisper hears sung and spoken voice alike).
-  if (ref.heard) lines.push(`heard: loudest change ${ref.heard.change ? `${ref.heard.change.at} s (${ref.heard.change.kind})` : "none found"} · voice ${ref.heard.voice ? (ref.heard.voice.length ? ref.heard.voice.map(([from, to]) => `${from}-${to} s`).join(", ") : "none") : "not heard"}`);
+  if (ref.heard) lines.push(`heard: loudest change ${ref.heard.change ? `${ref.heard.change.at} s (${ref.heard.change.kind})` : "none found"} · voice ${ref.heard.voice ? (ref.heard.voice.length ? ref.heard.voice.map(([from, to]) => `${from}-${to} s`).join(", ") : "none") : ref.heard.voiceLater ? "not listened to yet (it is, when you read or save it)" : "not heard"}`);
   if (ref.stripList?.length) lines.push(`frame strips kept: ${ref.stripList.length} (cuts, motion peaks, text entrances): look {mode:"reference", ref:"${ref.id}", t:${ref.stripList[0].at}}; without t, page 1 of ${Math.ceil(ref.stripList.length / 6)}`);
   const suggested = suggestionText(suggestStyleLines(fp, ref.numbers, ref.id), ref.id);
   if (suggested) lines.push(suggested);
