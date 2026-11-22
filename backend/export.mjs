@@ -93,7 +93,7 @@ import { claimRasterWorkers, createChromiumRasterizer } from "./chromium-raster.
 import { stillRasterizer } from "./still-raster.mjs";
 import { chooseRasterWorkers } from "./raster-workers.mjs";
 import { graphicsReport, listGraphics, renderSettings } from "./render-devices.mjs";
-import { isBackground, renderStarted } from "./render-activity.mjs";
+import { inBackground, isBackground, renderStarted } from "./render-activity.mjs";
 import { videoWindows } from "./video-windows.mjs";
 import { sceneNeedsChromium } from "./raster-policy.mjs";
 import { sceneScriptFrames } from "./script-layer-frames.mjs";
@@ -1106,6 +1106,29 @@ export async function measurePeakWindows(clips, duration, signal) {
 
 // `frameTimes` are the output frames' times; `samples` the times their pictures are drawn at, with
 // motion blur {time, frameTime} pairs from shutterSamples (see mediaMoments).
+// Video layers whose pictures are extracted at once. A cut-up edit has one layer a shot, and each
+// extraction is a short FFmpeg run that mostly waits on one seek's decode (35 shots of 1080p VP9:
+// 5.5 s one after another). The extra runs use 2 threads at low priority (render-activity.mjs).
+export const VIDEO_EXTRACTIONS_AT_ONCE = 3;
+
+/**
+ * Runs `jobs` (async functions) `atOnce` at a time; the first failure starts no more, and is thrown
+ * once the running ones have ended (so none still writes into a folder the caller then deletes).
+ */
+export async function extractVideoJobs(jobs, atOnce = VIDEO_EXTRACTIONS_AT_ONCE) {
+  let next = 0, failed = false;
+  const worker = async (first) => {
+    while (!failed && next < jobs.length) {
+      const job = jobs[next++];
+      try { await (first ? job() : inBackground(job)); }
+      catch (error) { failed = true; throw error; }
+    }
+  };
+  const ended = await Promise.allSettled(Array.from({ length: Math.min(atOnce, jobs.length) }, (_, index) => worker(index === 0)));
+  const failure = ended.find((result) => result.status === "rejected");
+  if (failure) throw failure.reason;
+}
+
 async function prepareMedia(
   scene,
   options,
@@ -1132,6 +1155,8 @@ async function prepareMedia(
   // Each video layer's file and extraction settings, for the morph cut pictures (morphPictures).
   const videoSources = new Map();
   let videoFolders = 0;
+  // Each video layer's pictures, extracted after the loop a few layers at once (extractVideoJobs).
+  const videoJobs = [];
   const audio = [];
   const soundClip = soundClipMaker(directory, soundDuration, signal);
   const lottieVideoIds = new Set();
@@ -1313,8 +1338,10 @@ async function prepareMedia(
         if (allNeeded && new Set(allNeeded.map((item) => sampleKey(item.time))).size > windowFrames) {
           videoPlans.push({ layer, videoPath, folder, extraction: { ...extraction, shared: {}, allNeeded } });
         } else {
-          const frames = await extractVideoFrames(layer, videoPath, { ...extraction, folder: join(directory, folder), sceneTimes: samples });
-          if (frames) videos.set(layer.id, frames);
+          videoJobs.push(async () => {
+            const frames = await extractVideoFrames(layer, videoPath, { ...extraction, folder: join(directory, folder), sceneTimes: samples });
+            if (frames) videos.set(layer.id, frames);
+          });
         }
       }
       if (["mp4", "webm", "mov"].includes(format) && layer.src && !silent) {
@@ -1329,6 +1356,7 @@ async function prepareMedia(
     if (layer.type === "audio" && ["mp4", "webm", "mov"].includes(format) && layer.src && !silent)
       audio.push(...await audioLayerSoundClips(layer, mediaRoot, soundDuration, { signal, soundClip, soundStart }));
   }
+  await extractVideoJobs(videoJobs);
   // Decode each GIF once, with the frames that any of its layers shows.
   let gifFolders = 0;
   for (const gif of gifs.values()) {
