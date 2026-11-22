@@ -360,6 +360,8 @@ export function kinoTimeline(document, sceneId, { fonts, fps, reuse = true } = {
       blur: finite(layer.blur), radius: finite(layer.radius),
       restWidth: finite(layer.width), restHeight: finite(layer.height), restX: finite(layer.x), textResize: isTextLayer ? layer.textResize ?? "fixed" : null,
       src: media ? layer.src ?? null : null,
+      // A recording whose app drew its UI larger than normal (a video layer's uiZoom, 1 to 4): screen_unreadable.
+      ...(layer.type === "video" && layer.uiZoom > 1 ? { uiZoom: layer.uiZoom } : {}),
       // The face the renderer really draws the text with (font_fallback), and its lines (text_wrap).
       font: isTextLayer ? fontFacts(layer, fonts) : null, lineSets: isTextLayer ? [] : null,
       source: sourceOf(layer, byId, sceneId),

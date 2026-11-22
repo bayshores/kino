@@ -121,6 +121,8 @@ How to read it:
 - **Screen rules**: Partly verified. frozen_screen and screen_unreadable read import-time picture facts
   (`engine/quality/rules/screens.js`) and auto fix with a push into the busy part; small screenshots in
   feature-callout stay a hint. Evidence: `engine/qualityPolish.test.js`, `engine/blocks.test.js` (screens).
+- **Video layer `uiZoom`** (1 to 4): Verified. A recording whose app drew its UI larger (page zoom,
+  200% browser) is read at that many times fewer points by screen_unreadable. Evidence: `engine/qualityPolish.test.js`, `engine/model.test.js`.
 - **Edit from footage** (`compose {footage}`): Partly verified. One call cuts a real project's clips and song
   into a 0-error edit with captions, title, end card and ducked music; a few warnings remain (loud
   accents over budget), and a

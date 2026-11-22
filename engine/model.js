@@ -1534,6 +1534,10 @@ function normalizeLayer(raw, path, animationIds, counters) {
   if (layer.log == null) delete layer.log;
   else if (layer.type !== "video") fail(`${path}.log`, `needs a video layer; a ${layer.type} layer has none`);
   else if (!LOG_PROFILES.includes(layer.log)) fail(`${path}.log`, `must be ${LOG_PROFILES.map((name) => `"${name}"`).join(" or ")}, or null for none`);
+  // How many times larger than normal the recorded app drew its UI (screen_unreadable); 1 or null is normal.
+  if (layer.uiZoom == null || layer.uiZoom === 1) delete layer.uiZoom;
+  else if (layer.type !== "video") fail(`${path}.uiZoom`, `needs a video layer (a screen recording); a ${layer.type} layer has none`);
+  else layer.uiZoom = requireNumber(layer.uiZoom, `${path}.uiZoom`, 1, 4);
   normalizeScriptFields(layer, raw, path);
   const animations = requireArray(
     layer.animations,
