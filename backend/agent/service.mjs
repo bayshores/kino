@@ -807,6 +807,23 @@ export function createAgentService(deps) {
   // gains "footage" with importing), so its next call validates; deps.footageStep sets it in tests.
   const footageStepShown = deps.footageStep ?? LIBRARY_TOPICS.includes("footage");
   const footageFacts = createFootageFacts({ listMedia: async () => (await deps.listMedia?.()) ?? [], mediaRoot: deps.mediaRoot, transcripts, beatAnalysis, footageCache, songShapes, peopleCache });
+  // After an import (index.mjs, on the import queue): what compose {footage} reads first, made with
+  // the same calls and inputs footageFacts uses and kept beside the file, so the first compose (and
+  // look heroes, whose ranking reads the same two measures) finds them saved. A video: its footage
+  // measure and its sound's loudness; a sound: its loudness, beats and song sections. Each cache
+  // reads its saved file first. `step(work)` runs each heavy step (backgroundStep: when renders and
+  // calls pause, at low priority); a failure is left for first use to meet as it does now.
+  async function prepareImported(file, { mime = "", width, height, duration, hasAudio } = {}, { step = (work) => work() } = {}) {
+    const kind = String(mime).split("/")[0];
+    if (kind === "video" && duration > 0) {
+      await step(() => footageCache.video(file, { width: width || 1920, height: height || 1080, duration })).catch(() => null);
+      if (hasAudio) await step(() => footageCache.sound(file)).catch(() => null);
+    } else if (kind === "audio") {
+      await step(() => footageCache.sound(file)).catch(() => null);
+      const analysis = await step(() => beatAnalysis.get(file)).catch(() => null);
+      if (analysis?.bpm && songShapes?.get) await step(() => songShapes.get(file, analysis.bpm)).catch(() => null);
+    }
+  }
   // The music map (engine/musicMap.js): each song's sections on the bar grid and the facts of every join.
   const musicMaps = createMusicMaps({ songShapes, beatAnalysis });
   // {src: map} of the songs a scene plays, from their kept .song results (no decode; `measure` measures an unmeasured one). At most 4 files.
@@ -11669,7 +11686,7 @@ export function createAgentService(deps) {
     return { rev: record.revision, sceneId, shots, voice: await voiceSentences(scene, record.document) };
   }
 
-  return { call, verbs: VERBS, appSeen, appSeenWithin, listeningTo: (projectId) => tries.listening(projectId), renderJobs, picks, lanes, librarySample, libraryStill, libraryWarm, soundtrackMeasuring: (projectId) => exploring.get(projectId) ?? Promise.resolve(), answerStop, reopenStop, afterYourStop, boardPage, boardData, boardShot, settleStop, currentProject: readCurrent, finalRefused };
+  return { call, verbs: VERBS, prepareImported, appSeen, appSeenWithin, listeningTo: (projectId) => tries.listening(projectId), renderJobs, picks, lanes, librarySample, libraryStill, libraryWarm, soundtrackMeasuring: (projectId) => exploring.get(projectId) ?? Promise.resolve(), answerStop, reopenStop, afterYourStop, boardPage, boardData, boardShot, settleStop, currentProject: readCurrent, finalRefused };
 }
 
 /**

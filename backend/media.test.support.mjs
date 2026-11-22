@@ -272,6 +272,8 @@ export async function startTestServer({ ownerToken = "kino-test-owner", allow = 
     KINO_LOOK_DOWNLOAD: "0",
     // Nor the edit sound kit's YouTube packs (backend/sound-kit.mjs).
     KINO_SOUND_KIT: "0",
+    // Nor the import queue's footage measures (index.mjs): a test measures what it asks for.
+    KINO_PREPARE_IMPORTS: "0",
     // It stops when this test process dies (backend/index.mjs), even one killed mid-run.
     KINO_EXIT_WITH_PARENT: "1",
   }, extraEnv);

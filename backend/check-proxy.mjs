@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import { ffmpegCommand, ffprobeCommand } from "./media-probe.mjs";
 import { runExportProcess as runProcess } from "./export-process.mjs";
 import { backgroundStep } from "./render-activity.mjs";
+import { queueImportWork } from "./import-queue.mjs";
 import { trimFlowCache } from "./media-remap.mjs";
 
 export const PROXY_WIDTH = 480;
@@ -27,8 +28,6 @@ const REMEMBERED = 512;
 const VERSION = 1;
 
 const known = new Map();
-let queue = Promise.resolve();
-const queued = new Set();
 // The server sets it to the data folder's cache/check-proxy (index.mjs); without one (a test that
 // calls export.mjs directly) check and look always read the file.
 let cacheFolder = null;
@@ -80,12 +79,10 @@ export async function checkProxy(videoPath, { probe, width, height, decoderArgs 
 
 /** Starts making the proxy of `videoPath` in the background, once; resolves when it is made or failed. */
 export function startProxy(videoPath, { cacheDir = proxyCacheDir() } = {}) {
-  if (!cacheDir || queued.has(videoPath)) return queue;
-  queued.add(videoPath);
-  // Each waits until no render or call has run for a moment (at most a minute), as other
-  // background work does.
-  queue = queue.then(() => backgroundStep(() => makeProxy(videoPath, cacheDir))).catch(() => {}).finally(() => queued.delete(videoPath));
-  return queue;
+  if (!cacheDir) return Promise.resolve();
+  // On the import queue: it waits until no render or call has run for a moment (at most a
+  // minute), as other background work does.
+  return queueImportWork(`proxy\n${videoPath}`, () => backgroundStep(() => makeProxy(videoPath, cacheDir)));
 }
 
 async function probeStream(videoPath) {
