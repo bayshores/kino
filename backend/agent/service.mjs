@@ -47,7 +47,7 @@ import { faceAtCallNotes } from "./face-at-call.mjs";
 import { OPERATION_TYPES, SERVICE_OPERATION_TYPES, describeOperation, guideTopics, linesMentioning } from "../operation-guide.mjs";
 import { runIsolateVoice } from "./voice-operation.mjs";
 import { dropMadeMedia } from "../derived-media.mjs";
-import { runCutOut } from "./cutout-operation.mjs";
+import { deferredReceipt, runCutOut } from "./cutout-operation.mjs";
 import { runMatchColor } from "./color-operation.mjs";
 import { runPin, runTrack } from "./track-operation.mjs";
 import { runStabilize } from "./stabilize-operation.mjs";
@@ -294,6 +294,20 @@ const ADVICE_VERBS = ["status", "notes", "project"];
 const REFUSED_KEEP_MS = 30 * 60_000;
 const REFUSED_KEPT = 20;
 const REFUSAL_LIST = 5;
+
+// dry_run is a field of the edit, not of an op; agents often put it inside one (10 refusals in 17 runs).
+// It is read as the edit's own dry_run (the receipt of a dry run says so), and the op loses it.
+function dryRunOfOps(input) {
+  if (!input || !Array.isArray(input.ops) || input.retry !== undefined) return input;
+  const inside = input.ops.filter((operation) => operation && typeof operation === "object" && operation.dry_run !== undefined);
+  if (!inside.length) return input;
+  const wanted = inside.some((operation) => operation.dry_run === true || operation.dry_run === "true");
+  return { ...input, ...(wanted && input.dry_run === undefined ? { dry_run: true } : {}), ops: input.ops.map((operation) => {
+    if (!operation || typeof operation !== "object" || operation.dry_run === undefined) return operation;
+    const { dry_run, ...rest } = operation;
+    return rest;
+  }) };
+}
 
 // The names of the layers a refused edit's ops would have made (add_layer, import_svg, group_layers).
 function notMade(ops) {
@@ -1883,7 +1897,18 @@ export function createAgentService(deps) {
     // An add_layer with inline animations is a list of ops that share its number.
     const usable = operations.flatMap((operation, index) => [operation].flat().map((part) => ({ operation: part, index }))).filter((entry) => entry.operation);
     await attachRecordings(usable);
+    // A cut_out still being made (CUTOUT_RUNNING) is put off, not refused: the edit's other ops apply, and
+    // the receipt's `deferred` names the cut_out and the ops that use what it makes, with the call to
+    // send when it is done. Only an edit with nothing else to apply (or with another problem) is refused.
+    const waiting = [];
+    const waitingIds = new Map();
     const dependsOnFailure = ({ operation, index }) => {
+      const pending = referencedIds(operation).find((id) => waitingIds.has(id));
+      if (pending !== undefined) {
+        waitingIds.get(pending).with.add(index);
+        for (const id of createdIds(operation)) waitingIds.set(id, waitingIds.get(pending));
+        return true;
+      }
       const cause = referencedIds(operation).find((id) => failedIds.has(id));
       if (cause === undefined) return false;
       blocked.set(index, failedIds.get(cause));
@@ -2059,7 +2084,13 @@ export function createAgentService(deps) {
         if (!dependsOnFailure(first)) {
           fontsCache.cutoutDeadline ??= performance.now() + (deps.cutoutMedia?.waitSeconds ?? 50) * 1000;
           try { next = await runCutOut(next, first.operation, { mediaRoot: deps.mediaRoot, cutoutMedia: deps.cutoutMedia, operationContext, reports: fontsCache.reports, deadline: fontsCache.cutoutDeadline, graceSeconds: deps.cutoutMedia?.graceSeconds }); }
-          catch (error) { refuse(first, operationFailed(first.index, raw[first.index], "cut_out", error)); }
+          catch (error) {
+            if (error?.cutoutError === "CUTOUT_RUNNING" && !first.operation.optional && !first.operation.forMove) {
+              const wait = { entry: first, error, with: new Set() };
+              waiting.push(wait);
+              for (const id of createdIds(first.operation)) waitingIds.set(id, wait);
+            } else refuse(first, operationFailed(first.index, raw[first.index], "cut_out", error));
+          }
         }
         position += 1;
         continue;
@@ -2106,6 +2137,16 @@ export function createAgentService(deps) {
         : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`);
       if (others.length) (fontsCache.notes ??= []).push(`${list(others)} went with ${layerId} (op ${index}): deleting a group deletes its layers, so ${others.length === 1 ? "that delete was" : "those deletes were"} skipped.`);
       if (others.length < names.length) (fontsCache.notes ??= []).push(`${layerId} was already deleted by op ${index}; the second delete was skipped.`);
+    }
+    if (waiting.length) {
+      const put = new Set(waiting.flatMap((wait) => [wait.entry.index, ...wait.with]));
+      if (problems.length || !usable.some((entry) => !put.has(entry.index))) {
+        // Nothing else to apply, or another problem: refused as before, with every problem listed.
+        for (const wait of waiting) {
+          refuse(wait.entry, operationFailed(wait.entry.index, raw[wait.entry.index], "cut_out", wait.error));
+          for (const index of wait.with) blocked.set(index, wait.entry.index);
+        }
+      } else (fontsCache.deferred ??= []).push(...waiting.map((wait) => ({ ops: [wait.entry.index, ...[...wait.with].sort((a, b) => a - b)], error: wait.error })));
     }
     return next;
   }
@@ -3904,7 +3945,7 @@ export function createAgentService(deps) {
   // (isolate_voice's stems; the stem cache in <data>/voice stays, so a resend is quick).
   async function edit(input) {
     const made = { ids: [], saved: false };
-    try { return await editOnce(input, made); }
+    try { return await editOnce(dryRunOfOps(input), made); }
     finally { if (!made.saved && made.ids.length) await dropMadeMedia(deps.mediaRoot, made.ids); }
   }
 
@@ -4069,6 +4110,9 @@ export function createAgentService(deps) {
       if (overridden.length) (work.warnings ??= []).push(...overridden);
       // Opacity 0 that shows nothing: the receipt's next call is the one edit that hides the layer.
       const hideCall = hides.length ? nextOf("edit", { ops: hides }) : null;
+      // cut_outs still being made: the ops that waited for them were not applied; the call sends them again.
+      const deferred = work.deferred?.length ? deferredReceipt(work.deferred) : null;
+      const deferredCall = deferred ? nextOf("edit", { ops: deferred.indexes.map((index) => ops[index]) }) : null;
       // An animation this edit added or changed that starts away from where its layer is drawn
       // (not on a place a line above already joins).
       const jumps = animationJumps(after, translation.operations, (id) => refName(id, afterCodes), before, covered);
@@ -4142,6 +4186,7 @@ export function createAgentService(deps) {
         // compose {footage}: the plan in words (all of it in a dry run).
         ...(work.plan ? { plan: input.dry_run ? work.plan : work.plan.slice(0, 2) } : {}),
         ...(work.finished ? { finished: work.finished } : {}),
+        ...(deferred ? { deferred: deferred.shown } : {}),
         ...(stale ? { rebased: true } : {}),
         ...reportFields(editBag.reports, afterCodes, translation.operations),
         check: checkSummary(findings, { unchecked, real: await isRealEdit(after) }),
@@ -4187,7 +4232,7 @@ export function createAgentService(deps) {
       });
       const board = await settleBoardAfter(projectId, before, updated);
       const finish = await finishCall(projectId, { edit: { before: record.revision, after: updated.revision, ops: ops.length, at: new Date(now()).toISOString() } });
-      return { receipt: true, project: projectId, ...(hideCall ? { nextCall: hideCall } : {}), ...(soundNext ? { suggestion: soundNext } : {}), data: { rev: updated.revision, ...receipt, ...(board ? { board } : {}), ...(finish.turn ? { turn: finish.turn } : {}), inbox: finish.inbox } };
+      return { receipt: true, project: projectId, ...(deferredCall ? { nextCall: deferredCall } : hideCall ? { nextCall: hideCall } : {}), ...(soundNext ? { suggestion: soundNext } : {}), data: { rev: updated.revision, ...receipt, ...(board ? { board } : {}), ...(finish.turn ? { turn: finish.turn } : {}), inbox: finish.inbox } };
     }
   }
 

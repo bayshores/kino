@@ -484,6 +484,8 @@ test("a move takes the general seed even when another move has a seed field of i
   const made = await run({ op: "move", name: "whip-pan", from: "a", to: "b", at: 1, seed: 3 });
   assert.equal(made.scenes[0].moves[0].settings.seed, 3, "whip-pan has no seed field of its own; the general one is kept");
   assert.throws(() => run({ op: "move", name: "whip-pan", from: "a", to: "b", at: 1, count: 3 }), /has no field "count"/);
+  // Every unknown field in one answer, so one resend fixes them all.
+  assert.throws(() => run({ op: "move", name: "whip-pan", from: "a", to: "b", at: 1, jitter: 3, wobble: 2 }), /has no field "jitter"\. Also: .* has no field "wobble"/);
 });
 
 test("translate errors name the operation's number and offer close names", () => {

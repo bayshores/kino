@@ -79,6 +79,7 @@ How to read it:
 - **Refused edits**: Verified. A refused edit saves nothing; the reply names failing and dependent
   ops, missing layers and a retry code for `edit {retry, fix}` (a fixed field set to null is removed); text-only fields on other layers are
   refused (`backend/agent-edit-repair.test.mjs`). Gap: a recipe-made layer in the same edit still takes align (saved as textAlign).
+- **Fewer refused edits**: Test-verified. A cut_out still being made no longer refuses the edit's other ops: they save and the receipt's `deferred` lists the cut_out with its `next:` resend; `dry_run` inside an op is the edit's; every unknown op field is named at once; a board move's spelling (case, spaces, underscores) is read and a bad name lists the closest; a board's music may be an imported sound's whole file name (extension included); a brief's length as text ("30 s") is a number. Evidence: `backend/agent-cutout.test.mjs`, `backend/agent-common-mistakes.test.mjs`, `backend/agent-board.test.mjs`, `backend/agent-core.test.mjs`, `backend/agent-brief.test.mjs`. Gap: the 12 cut_out refusals are counted from 17 logged runs, not replayed.
 - **Turns and history**: Verified. Every edit is a turn; revert keeps later edits, `restore` returns
   to a revision, and the person's undo and notes arrive in the inbox (`backend/agent-service.test.mjs`).
 - **Minutes and calls per step**: Verified. `history` prints them per step, a final render's answer

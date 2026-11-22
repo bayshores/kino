@@ -122,6 +122,7 @@ function problem(message, suggestions = []) {
 
 // The names a board shot's move may give: every move, transition, recipe and preset, plus each
 // craft-plan move built as an edit op (frame, the 2D camera) or a scene setting (drift), added below OPERATIONS.
+const SHOT_FIELDS = ["id", "cue", "dur", "pacing", ...SHOT_LAYERS, "move", "why", "speed", "lift", "drop", "alts"];
 const BOARD_MOVE_NAMES = new Set([...MOVE_NAMES, ...TRANSITION_NAMES, ...RECIPE_NAMES, ...Object.keys(PRESET_DEFINITIONS).filter((name) => name !== "custom-text")]);
 
 /**
@@ -354,7 +355,8 @@ function readCompose(input) {
 // footage before, else a new one) and its fields, checked before anything is measured.
 function translateFootage(operation, resolver, document) {
   const allowed = new Set(["type", "videoType", "sceneId", "id", "name", "format", "duration", "seed", ...FOOTAGE_FIELDS]);
-  for (const key of Object.keys(operation)) if (!allowed.has(key)) throw problem(`compose {footage} has no field "${key}". Its fields: footage, music, voice, treatment, pace, accents, cards, cardGap, lines, duration, format, seed, title, end, match, scene, id, name.`, closest(key, [...allowed]));
+  const unknown = Object.keys(operation).filter((key) => !allowed.has(key));
+  if (unknown.length) throw problem(`compose {footage} has no field ${unknown.map((key) => `"${key}"`).join(", ")}. Its fields: footage, music, voice, treatment, pace, accents, cards, cardGap, lines, duration, format, seed, title, end, match, scene, id, name.`, [...new Set(unknown.flatMap((key) => closest(key, [...allowed])))].slice(0, 3));
   // cards: made graphics to add to the deck's (cards.js CARDS), or false for none; cardGap: seconds between them.
   // One name is a list of one; true is the deck's own cards (the default).
   if (typeof operation.cards === "string") operation.cards = [operation.cards];
@@ -959,8 +961,14 @@ export function translateBlock(raw, resolver, document) {
       try { for (const field of recipeOf(operation.name).copy ?? []) allowed.add(field.key); }
       catch (error) { throw problem(error.message, closest(operation.name, [...RECIPE_NAMES, ...TRANSITION_NAMES])); }
     }
-    for (const key of Object.keys(operation))
-      if (!allowed.has(key)) throw problem(`${type}${type === "recipe" && operation.name ? ` ${operation.name}` : ""} has no field "${key}".`, closest(key, [...allowed].filter((field) => field !== "type")));
+    // Every unknown field at once (one resend fixes them all); a board's shot field sent on the board says where it goes.
+    const unknown = Object.keys(operation).filter((key) => !allowed.has(key));
+    if (unknown.length) {
+      const named = `${type}${type === "recipe" && operation.name ? ` ${operation.name}` : ""}`;
+      const fields = [...allowed].filter((field) => field !== "type");
+      const says = unknown.map((key) => (type === "board" && SHOT_FIELDS.includes(key) ? `${named} has no field "${key}": it is a shot's field (shots:[{${key}, …}]).` : `${named} has no field "${key}".`));
+      throw problem(says.join(" Also: "), [...new Set(unknown.flatMap((key) => closest(key, fields)))].slice(0, 3));
+    }
     TRANSLATE[type](operation, resolver, document);
     return operation;
   } catch (error) {
@@ -2866,11 +2874,17 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
     try { id = typeof ref === "string" && work.resolver ? work.resolver.resolve(ref, "layer") : null; }
     catch (error) { suggestions = error.suggestions ?? []; }
     let layer = id ? document.scenes.flatMap((item) => item.layers).find((entry) => entry.id === id) : null;
-    // Only the file's own src or id adds a layer: a name stays a layer's name (a deleted layer's
-    // name is refused, not quietly replaced by a file of the same name).
+    // The file's src or id adds a layer, and so does the imported sound whose whole file name it is
+    // ("song.mp3", extension included; 3 refusals in 17 runs) when no layer has that name; the receipt
+    // says which file it took. A bare name ("song") stays a layer's name: a deleted layer's name is
+    // refused, not quietly replaced by a file of the same name.
     if (!layer && typeof ref === "string" && media) {
       const file = media(ref, ["audio"]);
-      if (file.src && [file.src, file.id, `/api/media/${file.id}`].includes(ref)) layer = songLayer(scene, file, shotsEnd, work);
+      const named = file.src && !/^\/api\/media\//.test(ref) && file.id !== ref && String(file.name ?? "").toLowerCase() === ref.trim().toLowerCase();
+      if (file.src && ([file.src, file.id, `/api/media/${file.id}`].includes(ref) || named)) {
+        layer = songLayer(scene, file, shotsEnd, work);
+        if (named) work.notes.push(`board music "${ref}" → the imported sound ${file.name} (${file.src})`);
+      }
     }
     if (!layer) { add("bad_shot", `${rule}; there is no layer or imported sound ${JSON.stringify(ref)}.`, suggestions); return NONE; }
     const name = layer.name || layer.id;
@@ -2929,14 +2943,19 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
     if (!PACING.includes(shot.pacing)) add("bad_shot", shot.pacing === undefined ? `shot ${n} has no pacing: beat_cut, phrase_flow or free.` : `shot ${n} pacing is beat_cut, phrase_flow or free.`, closest(String(shot.pacing ?? ""), PACING));
     const why = boardWhy(shot.why, `shot ${n}`, add);
     // A move named by an alias (slow-push, push-in, an old name) is saved under the name it stands for.
-    const alias = isRecord(shot.move) && typeof shot.move.name === "string" ? BOARD_MOVE_ALIASES[shot.move.name.trim().toLowerCase()] : undefined;
+    // Case, spaces and underscores are not part of a name: "Whip Pan" and "whip_pan" are whip-pan.
+    const spelled = isRecord(shot.move) && typeof shot.move.name === "string" ? shot.move.name.trim().toLowerCase().replace(/[\s_]+/g, "-") : "";
+    const alias = BOARD_MOVE_ALIASES[spelled] ?? (spelled && spelled !== shot.move.name && BOARD_MOVE_NAMES.has(spelled) ? spelled : undefined);
     if (alias && !BOARD_MOVE_NAMES.has(shot.move.name)) {
       work.notes.push(`shot ${n} move "${shot.move.name}" → ${alias}`);
       shot = { ...shot, move: { ...shot.move, name: alias } };
     }
     // move: the designed move (engine/board.js), every bad field named at once.
     const wrong = shot.move === undefined ? [] : moveProblems(shot.move, `shot ${n} move`, (name) => BOARD_MOVE_NAMES.has(name), { refHelp });
-    for (const message of wrong) add("bad_shot", message, /name "/.test(message) ? closest(String(shot.move.name), [...BOARD_MOVE_NAMES]) : []);
+    for (const message of wrong) {
+      const near = /name "/.test(message) && /is not a kino move or preset/.test(message) ? closest(String(shot.move.name), [...BOARD_MOVE_NAMES]) : [];
+      add("bad_shot", near.length ? `${message.replace(/ \(library \{topic:"moves"\}\)\.$/, "")}: did you mean ${near.map((name) => `"${name}"`).join(" or ")}? (library {topic:"moves"} lists them all.)` : message, near);
+    }
     const move = shot.move !== undefined && !wrong.length ? shot.move : null;
     if (missing.length) return {};
     const lift = shot.lift === true || (number(shot.lift) && shot.lift > 0 && shot.lift <= 255) ? (shot.lift === true ? true : Math.round(shot.lift)) : null;

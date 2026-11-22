@@ -357,7 +357,21 @@ export async function runCutOut(document, operation, options) {
 }
 
 /** The clip's effects a cut-out made for a move's own frames leaves out (see cutOut). */
-export const MOVE_DROPS = Object.freeze(["glow", "tritone", "duotone"]);
+export const MOVE_DROPS =Object.freeze(["glow", "tritone", "duotone"]);
+
+/**
+ * The receipt's `deferred` for cut_outs still being made when the edit's other ops were applied:
+ * `deferred` is [{ops: [op numbers: the cut_out, then the ops that use what it makes], error}].
+ * Returns { shown: [{ops, why}], indexes: every op number, ascending, to send again }.
+ */
+export function deferredReceipt(deferred) {
+  const shown = deferred.map(({ ops, error }) => {
+    const [head] = error.message.split(";");
+    const later = /Send the same edit again( in [^:]+)?:/.exec(error.message)?.[1] ?? " in a minute";
+    return { ops, why: `${head}. ${ops.length === 1 ? "This op was" : "These ops were"} not applied (the other ops of the edit were saved). Send ${ops.length === 1 ? "it" : "them"} again${later}: the finished cut-out is kept, so it then answers at once.` };
+  });
+  return { shown, indexes: [...new Set(deferred.flatMap(({ ops }) => ops))].sort((a, b) => a - b) };
+}
 
 const cutoutMediaMissing =(error) => /cut-out is not set up/.test(error?.message ?? "");
 
