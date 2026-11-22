@@ -188,6 +188,51 @@ export function burnedTextFacts(frames = []) {
   return { read: read.length, marks, subtitles: subtitles.map(({ from, to, box, words }) => ({ from: round3(from), to: round3(to), box: box.map(round3), words })) };
 }
 
+// ---------------------------------------------------------------- subtitle ranges of a clip
+// A burned-in subtitle is read on frames `step` seconds apart, so a stretch read on one frame was on
+// screen for about a step each side of it: the ranges widen each stretch by one step, join the ones
+// that touch, and answer where in the file a shot shows lettering (burned_subtitles, rankHeroes).
+
+/** A found in-point shift may move this far (seconds): the same action a moment later or earlier (a guess). */
+export const SHIFT_MOST = 1;
+
+/**
+ * The file seconds where a subtitle shows: [{from, to, box, words}] from a clip's burnedText
+ * ({step, subtitles}), each stretch widened by one step (at least 0.13 s) and touching ones joined
+ * (the box their union, the words the first's). An unread clip answers [].
+ */
+export function subtitleRanges(burned) {
+  const reach = Math.max(0.13, Number(burned?.step) || 0);
+  const ranges = [];
+  for (const sub of burned?.subtitles ?? []) {
+    if (!Number.isFinite(sub?.from) || !Number.isFinite(sub?.to) || !Array.isArray(sub.box)) continue;
+    const range = { from: Math.max(0, round3(sub.from - reach)), to: round3(sub.to + reach), box: sub.box, words: sub.words };
+    const last = ranges.at(-1);
+    if (last && range.from <= last.to) { last.to = Math.max(last.to, range.to); last.box = union(last.box, range.box).map(round3); }
+    else ranges.push(range);
+  }
+  return ranges;
+}
+
+/** The ranges the file stretch [from, to] overlaps, as the same objects. */
+export function subtitlesIn(ranges, from, to) {
+  return (ranges ?? []).filter((range) => range.from < to && range.to > from);
+}
+
+/**
+ * The least shift (seconds, later is positive) that moves the played stretch [from, to] clear of every
+ * subtitle range, within SHIFT_MOST and inside `bounds` ([start, end] of the shot or the file it is
+ * in), or null when none does. Only the edges of the ranges are tried (a shift lands just past one).
+ */
+export function cleanShift(ranges, from, to, bounds = [0, Infinity], most = SHIFT_MOST) {
+  const length = to - from;
+  const tries = new Set([0.05, -0.05]);
+  for (const range of ranges ?? []) { tries.add(round3(range.to - from + 0.02)); tries.add(round3(range.from - to - 0.02)); }
+  const clear = [...tries].filter((shift) => Math.abs(shift) <= most + 1e-9 && from + shift >= bounds[0] - 1e-9 && to + shift <= bounds[1] + 1e-9
+    && !subtitlesIn(ranges, from + shift, to + shift).length).sort((a, b) => Math.abs(a) - Math.abs(b) || b - a);
+  return clear.length ? clear[0] : null;
+}
+
 /**
  * What a crop (cropPast's answer, scene pixels) costs a subject box ([x, y, w, h] fractions of the
  * file): the share of the subject's area that falls outside the frame, 0 to 1 (rounded to 0.01).

@@ -26,6 +26,7 @@ import { cropCounts, heldStill } from "../../engine/quality/rules/footage.js";
 import { judderBlurId, techniqueCounts, techniquesUsed } from "../../engine/quality/techniques.js";
 import { mediaIdFromSource } from "../../engine/replaceMedia.js";
 import { mediaAllowedIn } from "../media-use.mjs";
+import { burnedTextCurrent } from "../footage/burned-text.mjs";
 import { footageShots } from "../../engine/quality/variety.js";
 import { SCREEN_NAME } from "../../engine/movePicks.js";
 import { BACKGROUND_OWNER_ID } from "../../engine/sceneBackground.js";
@@ -673,7 +674,7 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
       let record = null;
       try { record = id && mediaRoot ? JSON.parse(await readFile(path.join(mediaRoot, `${id}.json`), "utf8")) : null; } catch { record = null; }
       records.set(layer.src, record);
-      if (record && layer.type === "video" && videoFacts && record.hasVideo !== false && (!Object.hasOwn(record, "busy") || !Object.hasOwn(record, "burnedText")) && !record.recording && !factsOf.has(layer.src)) {
+      if (record && layer.type === "video" && videoFacts && record.hasVideo !== false && (!Object.hasOwn(record, "busy") || !burnedTextCurrent(record)) && !record.recording && !factsOf.has(layer.src)) {
         const facts = {};
         asked.set(layer.src, { facts, job: Promise.resolve().then(() => videoFacts(id, record)).then((value) => Object.assign(facts, value), () => {}) });
       }

@@ -157,9 +157,9 @@ test("burned-in text: the reader's lines become a mark and subtitles on the reco
   const burned = await readBurnedText("clip.mp4", { width: 1920, height: 1080, duration: 1.19 }, { readFrames, readGray });
   assert.equal(asked[0].step, 0.25);
   assert.equal(burnedTextLine(burned), 'burned-in text (file s, read every 0.25 s at 960 px): a mark top-left "sitename" (1-9% across, 1-4% down) on 5 of 5 frames · a subtitle 1.15 s "but I\'ll stay." (40-60% across, 88-93% down).');
-  // A long clip is read at an even step, at most 48 frames.
-  await readBurnedText("long.mp4", { width: 1920, height: 1080, duration: 120 }, { readFrames, readGray });
-  assert.equal(asked[1].step, 2.5);
+  // A long clip is read at an even step, at most 160 frames.
+  await readBurnedText("long.mp4", { width: 1920, height: 1080, duration: 480 }, { readFrames, readGray });
+  assert.equal(asked[1].step, 3);
   const unread = await readBurnedText("clip.mp4", { width: 1920, height: 1080, duration: 1.19 }, { readFrames: async () => null, readGray });
   assert.equal(unread.unread, NOT_READ);
   assert.equal(burnedTextLine(unread), "burned-in text: not read on this system.");
