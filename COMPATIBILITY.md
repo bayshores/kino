@@ -1281,6 +1281,16 @@ How to read it:
   (no volume_churn from 5 pumps in 5 s), and a reversed 0.5 s of the song swells into the accent. Evidence:
   `engine/audioDucking.test.js`, `backend/sound-search.test.mjs`. Gap: not rendered or heard; the levels by kind and
   the 3 dB pump are guesses.
+- **Edit sound kit and measured picks** (`place_sounds` by action, `sfx:kit-*`): Engine-tested and run once through
+  the agent path on a 15 s project over "Hot Pursuit" (94-109 s) with a zoom-through, whip, flash, two shakes and a
+  glitch, kit built from the 6 studied packs (66 cuts, 10 MB). All 6 effects came from the kit, none from the
+  interface or sci-fi packs: whoosh and whip tonality 0.02 and 0.11, centroid 1452 and 1884 Hz against the song's 741
+  and 1118 (packs' airy whooshes 599-2823 Hz, 0.03-0.25); flash and shakes three different booms, 56-75 Hz, 95-100% under
+  150 Hz (packs' booms 52-79 Hz); glitch 627 Hz, 0.15; levels 2 LU under for whoosh, whip and glitch, 0 for the booms
+  before the limiter cap. Offline: no kit, 0 of 6 sounded and the receipt says why. Evidence:
+  `engine/sfxFeatures.test.js`, `backend/sound-search.test.mjs`, `.scratch/sfx-kit/STUDY.md`. Gap: not heard; the
+  limiter cap pulls booms 2 to 13 dB under their aim; the CC0 swishes measure as pitched (0.82-0.96), so offline has
+  no whoosh.
 - **Kept line over music** (`keep_line` default, `dropout`): Engine-tested and rendered once through the agent path
   on a song plus a quiet clip, and a spoken line over a quiet bed. Over measured music the line is leveled against
   the 2 s around it (`voiceLevel`, never under -16), the dip puts the music 6 LU under it (voice_under_bed's 6), the

@@ -68,6 +68,7 @@ import { MODEL_MIME, checkGlbModel } from "./glb-model.mjs";
 import { RIVE_MIME, checkRiveFile } from "./rive-file.mjs";
 import { createSoundSearch } from "./sound-search.mjs";
 import { createSoundLibrary } from "./sound-library.mjs";
+import { createSoundKit } from "./sound-kit.mjs";
 import { createRecorder } from "./recorder/recorder.mjs";
 import { createSoundtrack } from "./soundtrack.mjs";
 import { createSongTaste } from "./songTaste.mjs";
@@ -307,8 +308,12 @@ const agentService = createAgentService({
     ...(process.env.KINO_OPENVERSE_API ? { api: process.env.KINO_OPENVERSE_API } : {}) }),
   // The built-in CC0 effects and CC BY music (backend/sound-library.mjs): files download on first
   // use into <data>/sound-library. Tests pass a stub catalog (KINO_SOUND_LIBRARY_CATALOG).
+  // The edit kit (backend/sound-kit.mjs): edit sound effect packs fetched on the first sound pass
+  // into <data>/sound-kit through the shared YouTube gate. Off with a stub catalog (tests) or KINO_SOUND_KIT=0.
   soundLibrary: createSoundLibrary({ directory: path.join(dataRoot, "sound-library"), addMedia: addGeneratedMedia,
-    ...(process.env.KINO_SOUND_LIBRARY_CATALOG ? { catalog: JSON.parse(readFileSync(process.env.KINO_SOUND_LIBRARY_CATALOG, "utf8")) } : {}) }),
+    ...(process.env.KINO_SOUND_LIBRARY_CATALOG ? { catalog: JSON.parse(readFileSync(process.env.KINO_SOUND_LIBRARY_CATALOG, "utf8")) } : {}),
+    ...(process.env.KINO_SOUND_LIBRARY_CATALOG || process.env.KINO_SOUND_KIT === "0" ? {} : { kit: createSoundKit({ directory: path.join(dataRoot, "sound-kit"),
+      downloadAudio: (videoId, folder) => youtubeGate(() => inspireDeps.downloadAudio(videoId, folder)), decode: (file, options) => decodeMono(file, options) }) }) }),
   look: agentLook,
   inspire,
   soundtrack,
