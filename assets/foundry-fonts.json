@@ -1,6 +1,6 @@
 {
  "version": 1,
- "note": "Open-license (SIL OFL 1.1) typefaces from independent foundries. Built by scripts/build-foundry-catalog.mjs; every face is pinned to a commit and a SHA-256.",
+ "note": "Open-license typefaces from independent foundries and Fontshare. Built by scripts/build-foundry-catalog.mjs and scripts/build-fontshare-catalog.mjs. SIL OFL 1.1 faces are pinned to a commit and a SHA-256. ITF FFL faces (Fontshare) hold no file: each is read from Fontshare's official download zip when a project uses it, kept on this machine only.",
  "foundries": {
   "velvetyne": {
    "name": "Velvetyne Type Foundry",
@@ -13,6 +13,10 @@
   "independent": {
    "name": "Independent makers",
    "url": "https://github.com"
+  },
+  "fontshare": {
+   "name": "Fontshare",
+   "url": "https://www.fontshare.com"
   }
  },
  "families": [
@@ -962,6 +966,1865 @@
      "sha256": "99cab7834b99d8ab438cd37f0130da67f946260fb4c93eec2237eb2f9e30bfb7"
     }
    ]
+  },
+  {
+   "id": "clash-display",
+   "family": "Clash Display",
+   "foundry": "fontshare",
+   "slug": "clash-display",
+   "category": "sans-serif",
+   "classes": [
+    "display",
+    "quirky",
+    "sans"
+   ],
+   "version": "1.0.0",
+   "source": "https://www.fontshare.com/fonts/clash-display",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/clash-display",
+    "attribution": "Clash Display by Indian Type Foundry, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/clash-display). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 200,
+     "style": "normal",
+     "entry": "ClashDisplay_Complete/Fonts/WEB/fonts/ClashDisplay-Extralight.ttf",
+     "bytes": 45836
+    },
+    {
+     "weight": 300,
+     "style": "normal",
+     "entry": "ClashDisplay_Complete/Fonts/WEB/fonts/ClashDisplay-Light.ttf",
+     "bytes": 46040
+    },
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "ClashDisplay_Complete/Fonts/WEB/fonts/ClashDisplay-Regular.ttf",
+     "bytes": 45640
+    },
+    {
+     "weight": 500,
+     "style": "normal",
+     "entry": "ClashDisplay_Complete/Fonts/WEB/fonts/ClashDisplay-Medium.ttf",
+     "bytes": 45784
+    },
+    {
+     "weight": 600,
+     "style": "normal",
+     "entry": "ClashDisplay_Complete/Fonts/WEB/fonts/ClashDisplay-Semibold.ttf",
+     "bytes": 45756
+    },
+    {
+     "weight": 700,
+     "style": "normal",
+     "entry": "ClashDisplay_Complete/Fonts/WEB/fonts/ClashDisplay-Bold.ttf",
+     "bytes": 45572
+    }
+   ]
+  },
+  {
+   "id": "clash-grotesk",
+   "family": "Clash Grotesk",
+   "foundry": "fontshare",
+   "slug": "clash-grotesk",
+   "category": "sans-serif",
+   "classes": [
+    "grotesk",
+    "sans"
+   ],
+   "version": "1.0.0",
+   "source": "https://www.fontshare.com/fonts/clash-grotesk",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/clash-grotesk",
+    "attribution": "Clash Grotesk by Indian Type Foundry, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/clash-grotesk). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 200,
+     "style": "normal",
+     "entry": "ClashGrotesk_Complete/Fonts/WEB/fonts/ClashGrotesk-Extralight.ttf",
+     "bytes": 61580
+    },
+    {
+     "weight": 300,
+     "style": "normal",
+     "entry": "ClashGrotesk_Complete/Fonts/WEB/fonts/ClashGrotesk-Light.ttf",
+     "bytes": 61508
+    },
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "ClashGrotesk_Complete/Fonts/WEB/fonts/ClashGrotesk-Regular.ttf",
+     "bytes": 61516
+    },
+    {
+     "weight": 500,
+     "style": "normal",
+     "entry": "ClashGrotesk_Complete/Fonts/WEB/fonts/ClashGrotesk-Medium.ttf",
+     "bytes": 61600
+    },
+    {
+     "weight": 600,
+     "style": "normal",
+     "entry": "ClashGrotesk_Complete/Fonts/WEB/fonts/ClashGrotesk-Semibold.ttf",
+     "bytes": 61604
+    },
+    {
+     "weight": 700,
+     "style": "normal",
+     "entry": "ClashGrotesk_Complete/Fonts/WEB/fonts/ClashGrotesk-Bold.ttf",
+     "bytes": 61340
+    }
+   ]
+  },
+  {
+   "id": "cabinet-grotesk",
+   "family": "Cabinet Grotesk",
+   "foundry": "fontshare",
+   "slug": "cabinet-grotesk",
+   "category": "sans-serif",
+   "classes": [
+    "grotesk",
+    "quirky",
+    "sans"
+   ],
+   "version": "1.0.0",
+   "source": "https://www.fontshare.com/fonts/cabinet-grotesk",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/cabinet-grotesk",
+    "attribution": "Cabinet Grotesk by ITF, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/cabinet-grotesk). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 100,
+     "style": "normal",
+     "entry": "CabinetGrotesk_Complete/Fonts/WEB/fonts/CabinetGrotesk-Thin.ttf",
+     "bytes": 63740
+    },
+    {
+     "weight": 200,
+     "style": "normal",
+     "entry": "CabinetGrotesk_Complete/Fonts/WEB/fonts/CabinetGrotesk-Extralight.ttf",
+     "bytes": 64060
+    },
+    {
+     "weight": 300,
+     "style": "normal",
+     "entry": "CabinetGrotesk_Complete/Fonts/WEB/fonts/CabinetGrotesk-Light.ttf",
+     "bytes": 63924
+    },
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "CabinetGrotesk_Complete/Fonts/WEB/fonts/CabinetGrotesk-Regular.ttf",
+     "bytes": 63380
+    },
+    {
+     "weight": 500,
+     "style": "normal",
+     "entry": "CabinetGrotesk_Complete/Fonts/WEB/fonts/CabinetGrotesk-Medium.ttf",
+     "bytes": 63596
+    },
+    {
+     "weight": 700,
+     "style": "normal",
+     "entry": "CabinetGrotesk_Complete/Fonts/WEB/fonts/CabinetGrotesk-Bold.ttf",
+     "bytes": 62880
+    },
+    {
+     "weight": 800,
+     "style": "normal",
+     "entry": "CabinetGrotesk_Complete/Fonts/WEB/fonts/CabinetGrotesk-Extrabold.ttf",
+     "bytes": 62664
+    },
+    {
+     "weight": 900,
+     "style": "normal",
+     "entry": "CabinetGrotesk_Complete/Fonts/WEB/fonts/CabinetGrotesk-Black.ttf",
+     "bytes": 61864
+    }
+   ]
+  },
+  {
+   "id": "zodiak",
+   "family": "Zodiak",
+   "foundry": "fontshare",
+   "slug": "zodiak",
+   "category": "serif",
+   "classes": [
+    "editorial-serif",
+    "serif"
+   ],
+   "version": "1.0.0",
+   "source": "https://www.fontshare.com/fonts/zodiak",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/zodiak",
+    "attribution": "Zodiak by Jérémie Hornus, Gaetan Baehr, Jean-Baptiste Morizot, Alisa Nowak, Theo Guillard, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/zodiak). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 100,
+     "style": "italic",
+     "entry": "Zodiak_Complete/Fonts/WEB/fonts/Zodiak-ThinItalic.ttf",
+     "bytes": 66852
+    },
+    {
+     "weight": 100,
+     "style": "normal",
+     "entry": "Zodiak_Complete/Fonts/WEB/fonts/Zodiak-Thin.ttf",
+     "bytes": 61492
+    },
+    {
+     "weight": 300,
+     "style": "italic",
+     "entry": "Zodiak_Complete/Fonts/WEB/fonts/Zodiak-LightItalic.ttf",
+     "bytes": 69980
+    },
+    {
+     "weight": 300,
+     "style": "normal",
+     "entry": "Zodiak_Complete/Fonts/WEB/fonts/Zodiak-Light.ttf",
+     "bytes": 64956
+    },
+    {
+     "weight": 400,
+     "style": "italic",
+     "entry": "Zodiak_Complete/Fonts/WEB/fonts/Zodiak-Italic.ttf",
+     "bytes": 69556
+    },
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "Zodiak_Complete/Fonts/WEB/fonts/Zodiak-Regular.ttf",
+     "bytes": 64740
+    },
+    {
+     "weight": 700,
+     "style": "italic",
+     "entry": "Zodiak_Complete/Fonts/WEB/fonts/Zodiak-BoldItalic.ttf",
+     "bytes": 69084
+    },
+    {
+     "weight": 700,
+     "style": "normal",
+     "entry": "Zodiak_Complete/Fonts/WEB/fonts/Zodiak-Bold.ttf",
+     "bytes": 64064
+    },
+    {
+     "weight": 800,
+     "style": "italic",
+     "entry": "Zodiak_Complete/Fonts/WEB/fonts/Zodiak-ExtraboldItalic.ttf",
+     "bytes": 69052
+    },
+    {
+     "weight": 800,
+     "style": "normal",
+     "entry": "Zodiak_Complete/Fonts/WEB/fonts/Zodiak-Extrabold.ttf",
+     "bytes": 63956
+    },
+    {
+     "weight": 900,
+     "style": "italic",
+     "entry": "Zodiak_Complete/Fonts/WEB/fonts/Zodiak-BlackItalic.ttf",
+     "bytes": 68296
+    },
+    {
+     "weight": 900,
+     "style": "normal",
+     "entry": "Zodiak_Complete/Fonts/WEB/fonts/Zodiak-Black.ttf",
+     "bytes": 63504
+    }
+   ]
+  },
+  {
+   "id": "panchang",
+   "family": "Panchang",
+   "foundry": "fontshare",
+   "slug": "panchang",
+   "category": "sans-serif",
+   "classes": [
+    "extended",
+    "sans",
+    "techno"
+   ],
+   "version": "1.0.0",
+   "source": "https://www.fontshare.com/fonts/panchang",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/panchang",
+    "attribution": "Panchang by Barbara Bigosinska, Hitesh Malaviya, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/panchang). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 200,
+     "style": "normal",
+     "entry": "Panchang_Complete/Fonts/WEB/fonts/Panchang-Extralight.ttf",
+     "bytes": 51952
+    },
+    {
+     "weight": 300,
+     "style": "normal",
+     "entry": "Panchang_Complete/Fonts/WEB/fonts/Panchang-Light.ttf",
+     "bytes": 55872
+    },
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "Panchang_Complete/Fonts/WEB/fonts/Panchang-Regular.ttf",
+     "bytes": 55712
+    },
+    {
+     "weight": 500,
+     "style": "normal",
+     "entry": "Panchang_Complete/Fonts/WEB/fonts/Panchang-Medium.ttf",
+     "bytes": 55536
+    },
+    {
+     "weight": 600,
+     "style": "normal",
+     "entry": "Panchang_Complete/Fonts/WEB/fonts/Panchang-Semibold.ttf",
+     "bytes": 55628
+    },
+    {
+     "weight": 700,
+     "style": "normal",
+     "entry": "Panchang_Complete/Fonts/WEB/fonts/Panchang-Bold.ttf",
+     "bytes": 55632
+    },
+    {
+     "weight": 800,
+     "style": "normal",
+     "entry": "Panchang_Complete/Fonts/WEB/fonts/Panchang-Extrabold.ttf",
+     "bytes": 55080
+    }
+   ]
+  },
+  {
+   "id": "satoshi",
+   "family": "Satoshi",
+   "foundry": "fontshare",
+   "slug": "satoshi",
+   "category": "sans-serif",
+   "classes": [
+    "geometric",
+    "sans"
+   ],
+   "version": "1.0.0",
+   "source": "https://www.fontshare.com/fonts/satoshi",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/satoshi",
+    "attribution": "Satoshi by Deni Anggara, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/satoshi). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 300,
+     "style": "italic",
+     "entry": "Satoshi_Complete/Fonts/WEB/fonts/Satoshi-LightItalic.ttf",
+     "bytes": 75564
+    },
+    {
+     "weight": 300,
+     "style": "normal",
+     "entry": "Satoshi_Complete/Fonts/WEB/fonts/Satoshi-Light.ttf",
+     "bytes": 71808
+    },
+    {
+     "weight": 400,
+     "style": "italic",
+     "entry": "Satoshi_Complete/Fonts/WEB/fonts/Satoshi-Italic.ttf",
+     "bytes": 76740
+    },
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "Satoshi_Complete/Fonts/WEB/fonts/Satoshi-Regular.ttf",
+     "bytes": 73624
+    },
+    {
+     "weight": 500,
+     "style": "italic",
+     "entry": "Satoshi_Complete/Fonts/WEB/fonts/Satoshi-MediumItalic.ttf",
+     "bytes": 76868
+    },
+    {
+     "weight": 500,
+     "style": "normal",
+     "entry": "Satoshi_Complete/Fonts/WEB/fonts/Satoshi-Medium.ttf",
+     "bytes": 73888
+    },
+    {
+     "weight": 700,
+     "style": "italic",
+     "entry": "Satoshi_Complete/Fonts/WEB/fonts/Satoshi-BoldItalic.ttf",
+     "bytes": 76616
+    },
+    {
+     "weight": 700,
+     "style": "normal",
+     "entry": "Satoshi_Complete/Fonts/WEB/fonts/Satoshi-Bold.ttf",
+     "bytes": 73476
+    },
+    {
+     "weight": 900,
+     "style": "italic",
+     "entry": "Satoshi_Complete/Fonts/WEB/fonts/Satoshi-BlackItalic.ttf",
+     "bytes": 75924
+    },
+    {
+     "weight": 900,
+     "style": "normal",
+     "entry": "Satoshi_Complete/Fonts/WEB/fonts/Satoshi-Black.ttf",
+     "bytes": 73300
+    }
+   ]
+  },
+  {
+   "id": "general-sans",
+   "family": "General Sans",
+   "foundry": "fontshare",
+   "slug": "general-sans",
+   "category": "sans-serif",
+   "classes": [
+    "grotesk",
+    "sans"
+   ],
+   "version": "1.0.0",
+   "source": "https://www.fontshare.com/fonts/general-sans",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/general-sans",
+    "attribution": "General Sans by Frode Helland, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/general-sans). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 200,
+     "style": "italic",
+     "entry": "GeneralSans_Complete/Fonts/WEB/fonts/GeneralSans-ExtralightItalic.ttf",
+     "bytes": 66200
+    },
+    {
+     "weight": 200,
+     "style": "normal",
+     "entry": "GeneralSans_Complete/Fonts/WEB/fonts/GeneralSans-Extralight.ttf",
+     "bytes": 64592
+    },
+    {
+     "weight": 300,
+     "style": "italic",
+     "entry": "GeneralSans_Complete/Fonts/WEB/fonts/GeneralSans-LightItalic.ttf",
+     "bytes": 68420
+    },
+    {
+     "weight": 300,
+     "style": "normal",
+     "entry": "GeneralSans_Complete/Fonts/WEB/fonts/GeneralSans-Light.ttf",
+     "bytes": 66692
+    },
+    {
+     "weight": 400,
+     "style": "italic",
+     "entry": "GeneralSans_Complete/Fonts/WEB/fonts/GeneralSans-Italic.ttf",
+     "bytes": 68148
+    },
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "GeneralSans_Complete/Fonts/WEB/fonts/GeneralSans-Regular.ttf",
+     "bytes": 66520
+    },
+    {
+     "weight": 500,
+     "style": "italic",
+     "entry": "GeneralSans_Complete/Fonts/WEB/fonts/GeneralSans-MediumItalic.ttf",
+     "bytes": 68216
+    },
+    {
+     "weight": 500,
+     "style": "normal",
+     "entry": "GeneralSans_Complete/Fonts/WEB/fonts/GeneralSans-Medium.ttf",
+     "bytes": 66128
+    },
+    {
+     "weight": 600,
+     "style": "italic",
+     "entry": "GeneralSans_Complete/Fonts/WEB/fonts/GeneralSans-SemiboldItalic.ttf",
+     "bytes": 67948
+    },
+    {
+     "weight": 600,
+     "style": "normal",
+     "entry": "GeneralSans_Complete/Fonts/WEB/fonts/GeneralSans-Semibold.ttf",
+     "bytes": 65960
+    },
+    {
+     "weight": 700,
+     "style": "italic",
+     "entry": "GeneralSans_Complete/Fonts/WEB/fonts/GeneralSans-BoldItalic.ttf",
+     "bytes": 66320
+    },
+    {
+     "weight": 700,
+     "style": "normal",
+     "entry": "GeneralSans_Complete/Fonts/WEB/fonts/GeneralSans-Bold.ttf",
+     "bytes": 64040
+    }
+   ]
+  },
+  {
+   "id": "switzer",
+   "family": "Switzer",
+   "foundry": "fontshare",
+   "slug": "switzer",
+   "category": "sans-serif",
+   "classes": [
+    "grotesk",
+    "sans"
+   ],
+   "version": "1.2.0",
+   "source": "https://www.fontshare.com/fonts/switzer",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/switzer",
+    "attribution": "Switzer by Jérémie Hornus, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/switzer). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 100,
+     "style": "italic",
+     "entry": "Switzer_Complete/Fonts/WEB/fonts/Switzer-ThinItalic.ttf",
+     "bytes": 52848
+    },
+    {
+     "weight": 100,
+     "style": "normal",
+     "entry": "Switzer_Complete/Fonts/WEB/fonts/Switzer-Thin.ttf",
+     "bytes": 53612
+    },
+    {
+     "weight": 200,
+     "style": "italic",
+     "entry": "Switzer_Complete/Fonts/WEB/fonts/Switzer-ExtralightItalic.ttf",
+     "bytes": 52916
+    },
+    {
+     "weight": 200,
+     "style": "normal",
+     "entry": "Switzer_Complete/Fonts/WEB/fonts/Switzer-Extralight.ttf",
+     "bytes": 54212
+    },
+    {
+     "weight": 300,
+     "style": "italic",
+     "entry": "Switzer_Complete/Fonts/WEB/fonts/Switzer-LightItalic.ttf",
+     "bytes": 52524
+    },
+    {
+     "weight": 300,
+     "style": "normal",
+     "entry": "Switzer_Complete/Fonts/WEB/fonts/Switzer-Light.ttf",
+     "bytes": 54004
+    },
+    {
+     "weight": 400,
+     "style": "italic",
+     "entry": "Switzer_Complete/Fonts/WEB/fonts/Switzer-Italic.ttf",
+     "bytes": 51812
+    },
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "Switzer_Complete/Fonts/WEB/fonts/Switzer-Regular.ttf",
+     "bytes": 52804
+    },
+    {
+     "weight": 500,
+     "style": "italic",
+     "entry": "Switzer_Complete/Fonts/WEB/fonts/Switzer-MediumItalic.ttf",
+     "bytes": 52192
+    },
+    {
+     "weight": 500,
+     "style": "normal",
+     "entry": "Switzer_Complete/Fonts/WEB/fonts/Switzer-Medium.ttf",
+     "bytes": 65412
+    },
+    {
+     "weight": 600,
+     "style": "italic",
+     "entry": "Switzer_Complete/Fonts/WEB/fonts/Switzer-SemiboldItalic.ttf",
+     "bytes": 51992
+    },
+    {
+     "weight": 600,
+     "style": "normal",
+     "entry": "Switzer_Complete/Fonts/WEB/fonts/Switzer-Semibold.ttf",
+     "bytes": 65208
+    },
+    {
+     "weight": 700,
+     "style": "italic",
+     "entry": "Switzer_Complete/Fonts/WEB/fonts/Switzer-BoldItalic.ttf",
+     "bytes": 51728
+    },
+    {
+     "weight": 700,
+     "style": "normal",
+     "entry": "Switzer_Complete/Fonts/WEB/fonts/Switzer-Bold.ttf",
+     "bytes": 64852
+    },
+    {
+     "weight": 800,
+     "style": "italic",
+     "entry": "Switzer_Complete/Fonts/WEB/fonts/Switzer-ExtraboldItalic.ttf",
+     "bytes": 51592
+    },
+    {
+     "weight": 800,
+     "style": "normal",
+     "entry": "Switzer_Complete/Fonts/WEB/fonts/Switzer-Extrabold.ttf",
+     "bytes": 64724
+    },
+    {
+     "weight": 900,
+     "style": "italic",
+     "entry": "Switzer_Complete/Fonts/WEB/fonts/Switzer-BlackItalic.ttf",
+     "bytes": 50896
+    },
+    {
+     "weight": 900,
+     "style": "normal",
+     "entry": "Switzer_Complete/Fonts/WEB/fonts/Switzer-Black.ttf",
+     "bytes": 47320
+    }
+   ]
+  },
+  {
+   "id": "synonym",
+   "family": "Synonym",
+   "foundry": "fontshare",
+   "slug": "synonym",
+   "category": "sans-serif",
+   "classes": [
+    "humanist",
+    "sans"
+   ],
+   "version": "1.0.0",
+   "source": "https://www.fontshare.com/fonts/synonym",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/synonym",
+    "attribution": "Synonym by Hugo Dumont, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/synonym). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 200,
+     "style": "normal",
+     "entry": "Synonym_Complete/Fonts/WEB/fonts/Synonym-Extralight.ttf",
+     "bytes": 60416
+    },
+    {
+     "weight": 300,
+     "style": "normal",
+     "entry": "Synonym_Complete/Fonts/WEB/fonts/Synonym-Light.ttf",
+     "bytes": 62776
+    },
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "Synonym_Complete/Fonts/WEB/fonts/Synonym-Regular.ttf",
+     "bytes": 62556
+    },
+    {
+     "weight": 500,
+     "style": "normal",
+     "entry": "Synonym_Complete/Fonts/WEB/fonts/Synonym-Medium.ttf",
+     "bytes": 62520
+    },
+    {
+     "weight": 600,
+     "style": "normal",
+     "entry": "Synonym_Complete/Fonts/WEB/fonts/Synonym-Semibold.ttf",
+     "bytes": 61984
+    },
+    {
+     "weight": 700,
+     "style": "normal",
+     "entry": "Synonym_Complete/Fonts/WEB/fonts/Synonym-Bold.ttf",
+     "bytes": 55660
+    }
+   ]
+  },
+  {
+   "id": "erode",
+   "family": "Erode",
+   "foundry": "fontshare",
+   "slug": "erode",
+   "category": "serif",
+   "classes": [
+    "editorial-serif",
+    "serif"
+   ],
+   "version": "1.022.0",
+   "source": "https://www.fontshare.com/fonts/erode",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/erode",
+    "attribution": "Erode by Nikhil Ranganathan, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/erode). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 300,
+     "style": "italic",
+     "entry": "Erode_Complete/Fonts/WEB/fonts/Erode-LightItalic.ttf",
+     "bytes": 67760
+    },
+    {
+     "weight": 300,
+     "style": "normal",
+     "entry": "Erode_Complete/Fonts/WEB/fonts/Erode-Light.ttf",
+     "bytes": 63152
+    },
+    {
+     "weight": 400,
+     "style": "italic",
+     "entry": "Erode_Complete/Fonts/WEB/fonts/Erode-Italic.ttf",
+     "bytes": 66992
+    },
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "Erode_Complete/Fonts/WEB/fonts/Erode-Regular.ttf",
+     "bytes": 62956
+    },
+    {
+     "weight": 500,
+     "style": "italic",
+     "entry": "Erode_Complete/Fonts/WEB/fonts/Erode-MediumItalic.ttf",
+     "bytes": 66884
+    },
+    {
+     "weight": 500,
+     "style": "normal",
+     "entry": "Erode_Complete/Fonts/WEB/fonts/Erode-Medium.ttf",
+     "bytes": 62988
+    },
+    {
+     "weight": 600,
+     "style": "italic",
+     "entry": "Erode_Complete/Fonts/WEB/fonts/Erode-SemiboldItalic.ttf",
+     "bytes": 66964
+    },
+    {
+     "weight": 600,
+     "style": "normal",
+     "entry": "Erode_Complete/Fonts/WEB/fonts/Erode-Semibold.ttf",
+     "bytes": 63072
+    },
+    {
+     "weight": 700,
+     "style": "italic",
+     "entry": "Erode_Complete/Fonts/WEB/fonts/Erode-BoldItalic.ttf",
+     "bytes": 65912
+    },
+    {
+     "weight": 700,
+     "style": "normal",
+     "entry": "Erode_Complete/Fonts/WEB/fonts/Erode-Bold.ttf",
+     "bytes": 62072
+    }
+   ]
+  },
+  {
+   "id": "gambetta",
+   "family": "Gambetta",
+   "foundry": "fontshare",
+   "slug": "gambetta",
+   "category": "serif",
+   "classes": [
+    "editorial-serif",
+    "serif"
+   ],
+   "version": "1.0.0",
+   "source": "https://www.fontshare.com/fonts/gambetta",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/gambetta",
+    "attribution": "Gambetta by Paul Troppmar, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/gambetta). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 300,
+     "style": "italic",
+     "entry": "Gambetta_Complete/Fonts/WEB/fonts/Gambetta-LightItalic.ttf",
+     "bytes": 70432
+    },
+    {
+     "weight": 300,
+     "style": "normal",
+     "entry": "Gambetta_Complete/Fonts/WEB/fonts/Gambetta-Light.ttf",
+     "bytes": 64808
+    },
+    {
+     "weight": 400,
+     "style": "italic",
+     "entry": "Gambetta_Complete/Fonts/WEB/fonts/Gambetta-Italic.ttf",
+     "bytes": 70980
+    },
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "Gambetta_Complete/Fonts/WEB/fonts/Gambetta-Regular.ttf",
+     "bytes": 65700
+    },
+    {
+     "weight": 500,
+     "style": "italic",
+     "entry": "Gambetta_Complete/Fonts/WEB/fonts/Gambetta-MediumItalic.ttf",
+     "bytes": 70476
+    },
+    {
+     "weight": 500,
+     "style": "normal",
+     "entry": "Gambetta_Complete/Fonts/WEB/fonts/Gambetta-Medium.ttf",
+     "bytes": 66088
+    },
+    {
+     "weight": 600,
+     "style": "italic",
+     "entry": "Gambetta_Complete/Fonts/WEB/fonts/Gambetta-SemiboldItalic.ttf",
+     "bytes": 70680
+    },
+    {
+     "weight": 600,
+     "style": "normal",
+     "entry": "Gambetta_Complete/Fonts/WEB/fonts/Gambetta-Semibold.ttf",
+     "bytes": 66180
+    },
+    {
+     "weight": 700,
+     "style": "italic",
+     "entry": "Gambetta_Complete/Fonts/WEB/fonts/Gambetta-BoldItalic.ttf",
+     "bytes": 70300
+    },
+    {
+     "weight": 700,
+     "style": "normal",
+     "entry": "Gambetta_Complete/Fonts/WEB/fonts/Gambetta-Bold.ttf",
+     "bytes": 66076
+    }
+   ]
+  },
+  {
+   "id": "sentient",
+   "family": "Sentient",
+   "foundry": "fontshare",
+   "slug": "sentient",
+   "category": "serif",
+   "classes": [
+    "editorial-serif",
+    "serif"
+   ],
+   "version": "1.001.0",
+   "source": "https://www.fontshare.com/fonts/sentient",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/sentient",
+    "attribution": "Sentient by Noopur Choksi, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/sentient). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 200,
+     "style": "italic",
+     "entry": "Sentient_Complete/Fonts/WEB/fonts/Sentient-ExtralightItalic.ttf",
+     "bytes": 73308
+    },
+    {
+     "weight": 200,
+     "style": "normal",
+     "entry": "Sentient_Complete/Fonts/WEB/fonts/Sentient-Extralight.ttf",
+     "bytes": 71592
+    },
+    {
+     "weight": 300,
+     "style": "italic",
+     "entry": "Sentient_Complete/Fonts/WEB/fonts/Sentient-LightItalic.ttf",
+     "bytes": 74780
+    },
+    {
+     "weight": 300,
+     "style": "normal",
+     "entry": "Sentient_Complete/Fonts/WEB/fonts/Sentient-Light.ttf",
+     "bytes": 73200
+    },
+    {
+     "weight": 400,
+     "style": "italic",
+     "entry": "Sentient_Complete/Fonts/WEB/fonts/Sentient-Italic.ttf",
+     "bytes": 74544
+    },
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "Sentient_Complete/Fonts/WEB/fonts/Sentient-Regular.ttf",
+     "bytes": 73328
+    },
+    {
+     "weight": 500,
+     "style": "italic",
+     "entry": "Sentient_Complete/Fonts/WEB/fonts/Sentient-MediumItalic.ttf",
+     "bytes": 75004
+    },
+    {
+     "weight": 500,
+     "style": "normal",
+     "entry": "Sentient_Complete/Fonts/WEB/fonts/Sentient-Medium.ttf",
+     "bytes": 73288
+    },
+    {
+     "weight": 700,
+     "style": "italic",
+     "entry": "Sentient_Complete/Fonts/WEB/fonts/Sentient-BoldItalic.ttf",
+     "bytes": 74968
+    },
+    {
+     "weight": 700,
+     "style": "normal",
+     "entry": "Sentient_Complete/Fonts/WEB/fonts/Sentient-Bold.ttf",
+     "bytes": 72452
+    }
+   ]
+  },
+  {
+   "id": "boska",
+   "family": "Boska",
+   "foundry": "fontshare",
+   "slug": "boska",
+   "category": "serif",
+   "classes": [
+    "display",
+    "editorial-serif",
+    "serif"
+   ],
+   "version": "1.0.0",
+   "source": "https://www.fontshare.com/fonts/boska",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/boska",
+    "attribution": "Boska by Barbara Bigosinska, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/boska). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 200,
+     "style": "italic",
+     "entry": "Boska_Complete/Fonts/WEB/fonts/Boska-ExtralightItalic.ttf",
+     "bytes": 103296
+    },
+    {
+     "weight": 200,
+     "style": "normal",
+     "entry": "Boska_Complete/Fonts/WEB/fonts/Boska-Extralight.ttf",
+     "bytes": 95740
+    },
+    {
+     "weight": 300,
+     "style": "italic",
+     "entry": "Boska_Complete/Fonts/WEB/fonts/Boska-LightItalic.ttf",
+     "bytes": 106212
+    },
+    {
+     "weight": 300,
+     "style": "normal",
+     "entry": "Boska_Complete/Fonts/WEB/fonts/Boska-Light.ttf",
+     "bytes": 98284
+    },
+    {
+     "weight": 400,
+     "style": "italic",
+     "entry": "Boska_Complete/Fonts/WEB/fonts/Boska-Italic.ttf",
+     "bytes": 106168
+    },
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "Boska_Complete/Fonts/WEB/fonts/Boska-Regular.ttf",
+     "bytes": 98168
+    },
+    {
+     "weight": 500,
+     "style": "italic",
+     "entry": "Boska_Complete/Fonts/WEB/fonts/Boska-MediumItalic.ttf",
+     "bytes": 106316
+    },
+    {
+     "weight": 500,
+     "style": "normal",
+     "entry": "Boska_Complete/Fonts/WEB/fonts/Boska-Medium.ttf",
+     "bytes": 98076
+    },
+    {
+     "weight": 700,
+     "style": "italic",
+     "entry": "Boska_Complete/Fonts/WEB/fonts/Boska-BoldItalic.ttf",
+     "bytes": 106404
+    },
+    {
+     "weight": 700,
+     "style": "normal",
+     "entry": "Boska_Complete/Fonts/WEB/fonts/Boska-Bold.ttf",
+     "bytes": 98572
+    },
+    {
+     "weight": 900,
+     "style": "italic",
+     "entry": "Boska_Complete/Fonts/WEB/fonts/Boska-BlackItalic.ttf",
+     "bytes": 103068
+    },
+    {
+     "weight": 900,
+     "style": "normal",
+     "entry": "Boska_Complete/Fonts/WEB/fonts/Boska-Black.ttf",
+     "bytes": 95696
+    }
+   ]
+  },
+  {
+   "id": "bespoke-serif",
+   "family": "Bespoke Serif",
+   "foundry": "fontshare",
+   "slug": "bespoke-serif",
+   "category": "serif",
+   "classes": [
+    "editorial-serif",
+    "serif"
+   ],
+   "version": "1.0.0",
+   "source": "https://www.fontshare.com/fonts/bespoke-serif",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/bespoke-serif",
+    "attribution": "Bespoke Serif by Jeremie Hornus, Theo Guillard, Morgane Pambrun, Alisa Nowak, Joachim Vu, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/bespoke-serif). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 300,
+     "style": "italic",
+     "entry": "BespokeSerif_Complete/Fonts/WEB/fonts/BespokeSerif-LightItalic.ttf",
+     "bytes": 71908
+    },
+    {
+     "weight": 300,
+     "style": "normal",
+     "entry": "BespokeSerif_Complete/Fonts/WEB/fonts/BespokeSerif-Light.ttf",
+     "bytes": 70908
+    },
+    {
+     "weight": 400,
+     "style": "italic",
+     "entry": "BespokeSerif_Complete/Fonts/WEB/fonts/BespokeSerif-Italic.ttf",
+     "bytes": 72976
+    },
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "BespokeSerif_Complete/Fonts/WEB/fonts/BespokeSerif-Regular.ttf",
+     "bytes": 72164
+    },
+    {
+     "weight": 500,
+     "style": "italic",
+     "entry": "BespokeSerif_Complete/Fonts/WEB/fonts/BespokeSerif-MediumItalic.ttf",
+     "bytes": 73108
+    },
+    {
+     "weight": 500,
+     "style": "normal",
+     "entry": "BespokeSerif_Complete/Fonts/WEB/fonts/BespokeSerif-Medium.ttf",
+     "bytes": 72572
+    },
+    {
+     "weight": 700,
+     "style": "italic",
+     "entry": "BespokeSerif_Complete/Fonts/WEB/fonts/BespokeSerif-BoldItalic.ttf",
+     "bytes": 72832
+    },
+    {
+     "weight": 700,
+     "style": "normal",
+     "entry": "BespokeSerif_Complete/Fonts/WEB/fonts/BespokeSerif-Bold.ttf",
+     "bytes": 72504
+    },
+    {
+     "weight": 800,
+     "style": "italic",
+     "entry": "BespokeSerif_Complete/Fonts/WEB/fonts/BespokeSerif-ExtraboldItalic.ttf",
+     "bytes": 70640
+    },
+    {
+     "weight": 800,
+     "style": "normal",
+     "entry": "BespokeSerif_Complete/Fonts/WEB/fonts/BespokeSerif-Extrabold.ttf",
+     "bytes": 68312
+    }
+   ]
+  },
+  {
+   "id": "supreme",
+   "family": "Supreme",
+   "foundry": "fontshare",
+   "slug": "supreme",
+   "category": "sans-serif",
+   "classes": [
+    "grotesk",
+    "sans"
+   ],
+   "version": "1.1.0",
+   "source": "https://www.fontshare.com/fonts/supreme",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/supreme",
+    "attribution": "Supreme by Jérémie Hornus, Ilya Naumoff, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/supreme). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 100,
+     "style": "italic",
+     "entry": "Supreme_Complete/Fonts/WEB/fonts/Supreme-ThinItalic.ttf",
+     "bytes": 52464
+    },
+    {
+     "weight": 100,
+     "style": "normal",
+     "entry": "Supreme_Complete/Fonts/WEB/fonts/Supreme-Thin.ttf",
+     "bytes": 49788
+    },
+    {
+     "weight": 200,
+     "style": "italic",
+     "entry": "Supreme_Complete/Fonts/WEB/fonts/Supreme-ExtralightItalic.ttf",
+     "bytes": 55660
+    },
+    {
+     "weight": 200,
+     "style": "normal",
+     "entry": "Supreme_Complete/Fonts/WEB/fonts/Supreme-Extralight.ttf",
+     "bytes": 52884
+    },
+    {
+     "weight": 300,
+     "style": "italic",
+     "entry": "Supreme_Complete/Fonts/WEB/fonts/Supreme-LightItalic.ttf",
+     "bytes": 55672
+    },
+    {
+     "weight": 300,
+     "style": "normal",
+     "entry": "Supreme_Complete/Fonts/WEB/fonts/Supreme-Light.ttf",
+     "bytes": 52436
+    },
+    {
+     "weight": 400,
+     "style": "italic",
+     "entry": "Supreme_Complete/Fonts/WEB/fonts/Supreme-Italic.ttf",
+     "bytes": 55360
+    },
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "Supreme_Complete/Fonts/WEB/fonts/Supreme-Regular.ttf",
+     "bytes": 52392
+    },
+    {
+     "weight": 500,
+     "style": "italic",
+     "entry": "Supreme_Complete/Fonts/WEB/fonts/Supreme-MediumItalic.ttf",
+     "bytes": 55560
+    },
+    {
+     "weight": 500,
+     "style": "normal",
+     "entry": "Supreme_Complete/Fonts/WEB/fonts/Supreme-Medium.ttf",
+     "bytes": 52516
+    },
+    {
+     "weight": 700,
+     "style": "italic",
+     "entry": "Supreme_Complete/Fonts/WEB/fonts/Supreme-BoldItalic.ttf",
+     "bytes": 55208
+    },
+    {
+     "weight": 700,
+     "style": "normal",
+     "entry": "Supreme_Complete/Fonts/WEB/fonts/Supreme-Bold.ttf",
+     "bytes": 52296
+    },
+    {
+     "weight": 800,
+     "style": "italic",
+     "entry": "Supreme_Complete/Fonts/WEB/fonts/Supreme-ExtraboldItalic.ttf",
+     "bytes": 53856
+    },
+    {
+     "weight": 800,
+     "style": "normal",
+     "entry": "Supreme_Complete/Fonts/WEB/fonts/Supreme-Extrabold.ttf",
+     "bytes": 50572
+    }
+   ]
+  },
+  {
+   "id": "author",
+   "family": "Author",
+   "foundry": "fontshare",
+   "slug": "author",
+   "category": "sans-serif",
+   "classes": [
+    "humanist",
+    "quirky",
+    "sans"
+   ],
+   "version": "1.0.0",
+   "source": "https://www.fontshare.com/fonts/author",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/author",
+    "attribution": "Author by Satya Rajpurohit, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/author). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 200,
+     "style": "italic",
+     "entry": "Author_Complete/Fonts/WEB/fonts/Author-ExtralightItalic.ttf",
+     "bytes": 62832
+    },
+    {
+     "weight": 200,
+     "style": "normal",
+     "entry": "Author_Complete/Fonts/WEB/fonts/Author-Extralight.ttf",
+     "bytes": 64724
+    },
+    {
+     "weight": 300,
+     "style": "italic",
+     "entry": "Author_Complete/Fonts/WEB/fonts/Author-LightItalic.ttf",
+     "bytes": 65304
+    },
+    {
+     "weight": 300,
+     "style": "normal",
+     "entry": "Author_Complete/Fonts/WEB/fonts/Author-Light.ttf",
+     "bytes": 65956
+    },
+    {
+     "weight": 400,
+     "style": "italic",
+     "entry": "Author_Complete/Fonts/WEB/fonts/Author-Italic.ttf",
+     "bytes": 64988
+    },
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "Author_Complete/Fonts/WEB/fonts/Author-Regular.ttf",
+     "bytes": 66276
+    },
+    {
+     "weight": 500,
+     "style": "italic",
+     "entry": "Author_Complete/Fonts/WEB/fonts/Author-MediumItalic.ttf",
+     "bytes": 64988
+    },
+    {
+     "weight": 500,
+     "style": "normal",
+     "entry": "Author_Complete/Fonts/WEB/fonts/Author-Medium.ttf",
+     "bytes": 66140
+    },
+    {
+     "weight": 600,
+     "style": "italic",
+     "entry": "Author_Complete/Fonts/WEB/fonts/Author-SemiboldItalic.ttf",
+     "bytes": 64772
+    },
+    {
+     "weight": 600,
+     "style": "normal",
+     "entry": "Author_Complete/Fonts/WEB/fonts/Author-Semibold.ttf",
+     "bytes": 66032
+    },
+    {
+     "weight": 700,
+     "style": "italic",
+     "entry": "Author_Complete/Fonts/WEB/fonts/Author-BoldItalic.ttf",
+     "bytes": 58632
+    },
+    {
+     "weight": 700,
+     "style": "normal",
+     "entry": "Author_Complete/Fonts/WEB/fonts/Author-Bold.ttf",
+     "bytes": 59688
+    }
+   ]
+  },
+  {
+   "id": "chillax",
+   "family": "Chillax",
+   "foundry": "fontshare",
+   "slug": "chillax",
+   "category": "sans-serif",
+   "classes": [
+    "geometric",
+    "quirky",
+    "sans"
+   ],
+   "version": "1.0.0",
+   "source": "https://www.fontshare.com/fonts/chillax",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/chillax",
+    "attribution": "Chillax by Manushi Parikh, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/chillax). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 200,
+     "style": "normal",
+     "entry": "Chillax_Complete/Fonts/WEB/fonts/Chillax-Extralight.ttf",
+     "bytes": 61616
+    },
+    {
+     "weight": 300,
+     "style": "normal",
+     "entry": "Chillax_Complete/Fonts/WEB/fonts/Chillax-Light.ttf",
+     "bytes": 64052
+    },
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "Chillax_Complete/Fonts/WEB/fonts/Chillax-Regular.ttf",
+     "bytes": 63108
+    },
+    {
+     "weight": 500,
+     "style": "normal",
+     "entry": "Chillax_Complete/Fonts/WEB/fonts/Chillax-Medium.ttf",
+     "bytes": 63276
+    },
+    {
+     "weight": 600,
+     "style": "normal",
+     "entry": "Chillax_Complete/Fonts/WEB/fonts/Chillax-Semibold.ttf",
+     "bytes": 62424
+    },
+    {
+     "weight": 700,
+     "style": "normal",
+     "entry": "Chillax_Complete/Fonts/WEB/fonts/Chillax-Bold.ttf",
+     "bytes": 60132
+    }
+   ]
+  },
+  {
+   "id": "ranade",
+   "family": "Ranade",
+   "foundry": "fontshare",
+   "slug": "ranade",
+   "category": "sans-serif",
+   "classes": [
+    "humanist",
+    "sans"
+   ],
+   "version": "1.0.0",
+   "source": "https://www.fontshare.com/fonts/ranade",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/ranade",
+    "attribution": "Ranade by Easha Ranade, Indian Type Foundry, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/ranade). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 100,
+     "style": "italic",
+     "entry": "Ranade_Complete/Fonts/WEB/fonts/Ranade-ThinItalic.ttf",
+     "bytes": 60588
+    },
+    {
+     "weight": 100,
+     "style": "normal",
+     "entry": "Ranade_Complete/Fonts/WEB/fonts/Ranade-Thin.ttf",
+     "bytes": 57780
+    },
+    {
+     "weight": 300,
+     "style": "italic",
+     "entry": "Ranade_Complete/Fonts/WEB/fonts/Ranade-LightItalic.ttf",
+     "bytes": 62340
+    },
+    {
+     "weight": 300,
+     "style": "normal",
+     "entry": "Ranade_Complete/Fonts/WEB/fonts/Ranade-Light.ttf",
+     "bytes": 59856
+    },
+    {
+     "weight": 400,
+     "style": "italic",
+     "entry": "Ranade_Complete/Fonts/WEB/fonts/Ranade-Italic.ttf",
+     "bytes": 62376
+    },
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "Ranade_Complete/Fonts/WEB/fonts/Ranade-Regular.ttf",
+     "bytes": 59868
+    },
+    {
+     "weight": 500,
+     "style": "italic",
+     "entry": "Ranade_Complete/Fonts/WEB/fonts/Ranade-MediumItalic.ttf",
+     "bytes": 62364
+    },
+    {
+     "weight": 500,
+     "style": "normal",
+     "entry": "Ranade_Complete/Fonts/WEB/fonts/Ranade-Medium.ttf",
+     "bytes": 59740
+    },
+    {
+     "weight": 700,
+     "style": "italic",
+     "entry": "Ranade_Complete/Fonts/WEB/fonts/Ranade-BoldItalic.ttf",
+     "bytes": 58896
+    },
+    {
+     "weight": 700,
+     "style": "normal",
+     "entry": "Ranade_Complete/Fonts/WEB/fonts/Ranade-Bold.ttf",
+     "bytes": 55776
+    }
+   ]
+  },
+  {
+   "id": "tanker",
+   "family": "Tanker",
+   "foundry": "fontshare",
+   "slug": "tanker",
+   "category": "sans-serif",
+   "classes": [
+    "condensed",
+    "display",
+    "heavy",
+    "sans"
+   ],
+   "version": "1.0.0",
+   "source": "https://www.fontshare.com/fonts/tanker",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/tanker",
+    "attribution": "Tanker by Ruosi Huang, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/tanker). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "Tanker_Complete/Fonts/WEB/fonts/Tanker-Regular.ttf",
+     "bytes": 78720
+    }
+   ]
+  },
+  {
+   "id": "array",
+   "family": "Array",
+   "foundry": "fontshare",
+   "slug": "array",
+   "category": "display",
+   "classes": [
+    "display",
+    "extended",
+    "techno"
+   ],
+   "version": "1.0.0",
+   "source": "https://www.fontshare.com/fonts/array",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/array",
+    "attribution": "Array by Frode Helland, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/array). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "Array_Complete/Fonts/WEB/fonts/Array-Regular.ttf",
+     "bytes": 380332
+    },
+    {
+     "weight": 600,
+     "style": "normal",
+     "entry": "Array_Complete/Fonts/WEB/fonts/Array-Semibold.ttf",
+     "bytes": 494344
+    },
+    {
+     "weight": 700,
+     "style": "normal",
+     "entry": "Array_Complete/Fonts/WEB/fonts/Array-Bold.ttf",
+     "bytes": 609948
+    }
+   ]
+  },
+  {
+   "id": "nippo",
+   "family": "Nippo",
+   "foundry": "fontshare",
+   "slug": "nippo",
+   "category": "display",
+   "classes": [
+    "display",
+    "sans",
+    "techno"
+   ],
+   "version": "1.0.0",
+   "source": "https://www.fontshare.com/fonts/nippo",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/nippo",
+    "attribution": "Nippo by Manushi Parikh, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/nippo). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 200,
+     "style": "normal",
+     "entry": "Nippo_Complete/Fonts/WEB/fonts/Nippo-Extralight.ttf",
+     "bytes": 46200
+    },
+    {
+     "weight": 300,
+     "style": "normal",
+     "entry": "Nippo_Complete/Fonts/WEB/fonts/Nippo-Light.ttf",
+     "bytes": 46420
+    },
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "Nippo_Complete/Fonts/WEB/fonts/Nippo-Regular.ttf",
+     "bytes": 46220
+    },
+    {
+     "weight": 500,
+     "style": "normal",
+     "entry": "Nippo_Complete/Fonts/WEB/fonts/Nippo-Medium.ttf",
+     "bytes": 46108
+    },
+    {
+     "weight": 700,
+     "style": "normal",
+     "entry": "Nippo_Complete/Fonts/WEB/fonts/Nippo-Bold.ttf",
+     "bytes": 45136
+    }
+   ]
+  },
+  {
+   "id": "technor",
+   "family": "Technor",
+   "foundry": "fontshare",
+   "slug": "technor",
+   "category": "sans-serif",
+   "classes": [
+    "sans",
+    "techno"
+   ],
+   "version": "1.0.0",
+   "source": "https://www.fontshare.com/fonts/technor",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/technor",
+    "attribution": "Technor by Jean-Baptiste Morizot, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/technor). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 200,
+     "style": "normal",
+     "entry": "Technor_Complete/Fonts/WEB/fonts/Technor-Extralight.ttf",
+     "bytes": 39880
+    },
+    {
+     "weight": 300,
+     "style": "normal",
+     "entry": "Technor_Complete/Fonts/WEB/fonts/Technor-Light.ttf",
+     "bytes": 41704
+    },
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "Technor_Complete/Fonts/WEB/fonts/Technor-Regular.ttf",
+     "bytes": 41552
+    },
+    {
+     "weight": 500,
+     "style": "normal",
+     "entry": "Technor_Complete/Fonts/WEB/fonts/Technor-Medium.ttf",
+     "bytes": 41560
+    },
+    {
+     "weight": 600,
+     "style": "normal",
+     "entry": "Technor_Complete/Fonts/WEB/fonts/Technor-Semibold.ttf",
+     "bytes": 41596
+    },
+    {
+     "weight": 700,
+     "style": "normal",
+     "entry": "Technor_Complete/Fonts/WEB/fonts/Technor-Bold.ttf",
+     "bytes": 41324
+    },
+    {
+     "weight": 900,
+     "style": "normal",
+     "entry": "Technor_Complete/Fonts/WEB/fonts/Technor-Black.ttf",
+     "bytes": 39768
+    }
+   ]
+  },
+  {
+   "id": "excon",
+   "family": "Excon",
+   "foundry": "fontshare",
+   "slug": "excon",
+   "category": "sans-serif",
+   "classes": [
+    "display",
+    "heavy",
+    "quirky"
+   ],
+   "version": "1.0.0",
+   "source": "https://www.fontshare.com/fonts/excon",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/excon",
+    "attribution": "Excon by Alisa Nowak, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/excon). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 100,
+     "style": "normal",
+     "entry": "Excon_Complete/Fonts/WEB/fonts/Excon-Thin.ttf",
+     "bytes": 49620
+    },
+    {
+     "weight": 300,
+     "style": "normal",
+     "entry": "Excon_Complete/Fonts/WEB/fonts/Excon-Light.ttf",
+     "bytes": 51488
+    },
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "Excon_Complete/Fonts/WEB/fonts/Excon-Regular.ttf",
+     "bytes": 51288
+    },
+    {
+     "weight": 500,
+     "style": "normal",
+     "entry": "Excon_Complete/Fonts/WEB/fonts/Excon-Medium.ttf",
+     "bytes": 51200
+    },
+    {
+     "weight": 700,
+     "style": "normal",
+     "entry": "Excon_Complete/Fonts/WEB/fonts/Excon-Bold.ttf",
+     "bytes": 50892
+    },
+    {
+     "weight": 900,
+     "style": "normal",
+     "entry": "Excon_Complete/Fonts/WEB/fonts/Excon-Black.ttf",
+     "bytes": 49168
+    }
+   ]
+  },
+  {
+   "id": "melodrama",
+   "family": "Melodrama",
+   "foundry": "fontshare",
+   "slug": "melodrama",
+   "category": "display",
+   "classes": [
+    "display",
+    "quirky"
+   ],
+   "version": "1.0.0",
+   "source": "https://www.fontshare.com/fonts/melodrama",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/melodrama",
+    "attribution": "Melodrama by Shaily Patel, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/melodrama). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 300,
+     "style": "normal",
+     "entry": "Melodrama_Complete/Fonts/WEB/fonts/Melodrama-Light.ttf",
+     "bytes": 72276
+    },
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "Melodrama_Complete/Fonts/WEB/fonts/Melodrama-Regular.ttf",
+     "bytes": 73448
+    },
+    {
+     "weight": 500,
+     "style": "normal",
+     "entry": "Melodrama_Complete/Fonts/WEB/fonts/Melodrama-Medium.ttf",
+     "bytes": 73588
+    },
+    {
+     "weight": 600,
+     "style": "normal",
+     "entry": "Melodrama_Complete/Fonts/WEB/fonts/Melodrama-Semibold.ttf",
+     "bytes": 73884
+    },
+    {
+     "weight": 700,
+     "style": "normal",
+     "entry": "Melodrama_Complete/Fonts/WEB/fonts/Melodrama-Bold.ttf",
+     "bytes": 68712
+    }
+   ]
+  },
+  {
+   "id": "stardom",
+   "family": "Stardom",
+   "foundry": "fontshare",
+   "slug": "stardom",
+   "category": "display",
+   "classes": [
+    "display",
+    "editorial-serif"
+   ],
+   "version": "1.0.0",
+   "source": "https://www.fontshare.com/fonts/stardom",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/stardom",
+    "attribution": "Stardom by Indian Type Foundry, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/stardom). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "Stardom_Complete/Fonts/WEB/fonts/Stardom-Regular.ttf",
+     "bytes": 62664
+    }
+   ]
+  },
+  {
+   "id": "new-title",
+   "family": "New Title",
+   "foundry": "fontshare",
+   "slug": "new-title",
+   "category": "display",
+   "classes": [
+    "display",
+    "quirky",
+    "sans"
+   ],
+   "version": "1.0.0",
+   "source": "https://www.fontshare.com/fonts/new-title",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/new-title",
+    "attribution": "New Title by Julie Soudanne, Jérémie Hornus, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/new-title). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 200,
+     "style": "normal",
+     "entry": "NewTitle_Complete/Fonts/WEB/fonts/NewTitle-Extralight.ttf",
+     "bytes": 49624
+    },
+    {
+     "weight": 300,
+     "style": "normal",
+     "entry": "NewTitle_Complete/Fonts/WEB/fonts/NewTitle-Light.ttf",
+     "bytes": 53760
+    },
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "NewTitle_Complete/Fonts/WEB/fonts/NewTitle-Regular.ttf",
+     "bytes": 53572
+    },
+    {
+     "weight": 500,
+     "style": "normal",
+     "entry": "NewTitle_Complete/Fonts/WEB/fonts/NewTitle-Medium.ttf",
+     "bytes": 54072
+    },
+    {
+     "weight": 700,
+     "style": "normal",
+     "entry": "NewTitle_Complete/Fonts/WEB/fonts/NewTitle-Bold.ttf",
+     "bytes": 53448
+    }
+   ]
+  },
+  {
+   "id": "hoover",
+   "family": "Hoover",
+   "foundry": "fontshare",
+   "slug": "hoover",
+   "category": "sans-serif",
+   "classes": [
+    "slab"
+   ],
+   "version": "1.0.0",
+   "source": "https://www.fontshare.com/fonts/hoover",
+   "license": {
+    "type": "ITF-FFL",
+    "url": "https://www.fontshare.com/fonts/hoover",
+    "attribution": "Hoover by Gaetan Baehr, Indian Type Foundry (Fontshare, https://www.fontshare.com/fonts/hoover). ITF Free Font License 2.0."
+   },
+   "faces": [
+    {
+     "weight": 100,
+     "style": "normal",
+     "entry": "Hoover_Complete/Fonts/WEB/fonts/Hoover-Thin.ttf",
+     "bytes": 51136
+    },
+    {
+     "weight": 300,
+     "style": "normal",
+     "entry": "Hoover_Complete/Fonts/WEB/fonts/Hoover-Light.ttf",
+     "bytes": 51812
+    },
+    {
+     "weight": 400,
+     "style": "normal",
+     "entry": "Hoover_Complete/Fonts/WEB/fonts/Hoover-Regular.ttf",
+     "bytes": 51660
+    },
+    {
+     "weight": 500,
+     "style": "normal",
+     "entry": "Hoover_Complete/Fonts/WEB/fonts/Hoover-Medium.ttf",
+     "bytes": 51748
+    },
+    {
+     "weight": 700,
+     "style": "normal",
+     "entry": "Hoover_Complete/Fonts/WEB/fonts/Hoover-Bold.ttf",
+     "bytes": 48712
+    }
+   ]
   }
- ]
+ ],
+ "licenses": {
+  "ITF-FFL": {
+   "name": "ITF Free Font License (FFL) 2.0",
+   "text": "Fontshare\n\n------------------------------------------------------------------\nITF Free Font License (FFL)\nVersion 2.0 - 17 Aug 2026\n------------------------------------------------------------------\n\nNotice to User\n\nIndian Type Foundry designs, produces and distributes font software as digital fonts to end users worldwide. In addition to commercial fonts that are available for a fee, ITF also offers several fonts that can be used free of charge. These free fonts are distributed through a dedicated platform called www.fontshare.com (“Fontshare”) to end users worldwide. Fonts identified on Fontshare as being licensed under the ITF Free Font License are subject to this legally binding EULA between Indian Type Foundry (“Indian Type Foundry”, “ITF” or “Licensor”) and you (“Licensee”).\n\nYou acknowledge that the Font Software and the designs embodied therein are protected by copyright, other intellectual property and industrial property rights, and international treaties. They are and shall remain at all times the intellectual property of Indian Type Foundry.\n\nIn addition to direct download, Fontshare may also make the Font Software available through the Fontshare API. In this case, the Font Software is delivered directly from servers used by Indian Type Foundry to the Licensee's website, without the Licensee having to download or host the Font Software.\n\nBy downloading, accessing, self-hosting, installing, storing, embedding, copying or otherwise using the Font Software, you agree to the following terms.\n\n\nDefinitions\n\n“Font Software” refers to the computer files or programs released under this License that enable the display, reproduction and rendering of the typeface designs, including letters, numerals, punctuation, symbols, ornaments and other typographic characters. Font Software includes all font formats and bitmap or vector representations distributed by Indian Type Foundry under this License.\n\n“Official Version” refers to the Font Software as officially distributed by Indian Type Foundry through Fontshare.\n\n“Derivative Work” refers to any modified, adapted, altered or otherwise derived version of the Font Software or the typeface designs embodied therein, including modifications to font files (such as OTF, TTF, WOFF, WOFF2 or variable fonts), glyphs, characters, spacing, kerning, metrics, naming, subsetting, format conversion or other font data.\n\nDerivative Work does not include any logo, document, graphic, image, website, application or other creative work created through the normal use of the Font Software, ownership of which remains with its respective creator or rights holder.\n\n\n01 Grant of License\n\nYou are hereby granted a non-exclusive, non-assignable, non-transferable and terminable license to access, download, install, store and use the Font Software for personal or commercial purposes, free of charge and for an unlimited period of time, subject to the terms of this License.\n\nYou may use the Font Software in any media, including Print, Websites, Mobile or Desktop Applications, Digital Images, Digital Advertising, Social Media, ePublishing, Video, Broadcasting and Games, at any scale and in any location worldwide.\n\nYou may self-host the Font Software on your own servers or infrastructure for use on your own websites and applications, including through standard webfont technologies such as CSS @font-face. Self-hosting by end users is permitted and recommended for greater control, reliability and performance. Use of the Fontshare API is optional and is not required for web use.\n\nYou may embed the Font Software in mobile or desktop applications and digital documents for the uses permitted under this License.\n\nYou may use the Font Software to create logos, wordmarks, graphic elements, images, vector files, scalable drawings and other creative works. Logos and wordmarks created using the Font Software may be registered as trademarks. Any rights in the resulting creative works, including any trademark rights, remain with their respective creator or rights holder. Such rights do not grant any ownership or exclusive rights in the Font Software or the underlying typeface designs.\n\nYou may use the Font Software on any number of devices, including computers, tablets and phones. The number of output devices, including printers, is not restricted. Where the Licensee is an organization, the Font Software may be installed, stored, copied and shared internally among its employees for the Licensee's own permitted uses under this License. Such internal sharing does not constitute redistribution under this License.\n\nYou may make a reasonable number of backup copies of the Font Software as necessary for your permitted use.\n\nYou may, but are not required to, identify or credit Indian Type Foundry or Fontshare in works created using the Font Software.\n\n\n02 Limitations of Usage\n\nYou may not modify, edit, adapt, translate, reverse engineer, decompile, disassemble or otherwise alter the Font Software or the typeface designs embodied therein, in whole or in part, without the prior written consent of the Licensor. This includes modifying or replacing glyphs, subsetting, format conversion, or altering font names, copyright information, ownership information or other metadata.\n\nThe Font Software may not, beyond the permitted copies and uses defined herein, be distributed, duplicated, loaned, resold, sublicensed, transferred, donated, given away or otherwise made available to any other person or entity, whether for free or for a fee. This includes distributing the Font Software through another font website, font library, marketplace, repository, download service, application or platform, or by email, removable media, publicly accessible servers, file-sharing services, peer-to-peer networks or any other means.\n\nYou may not provide the Font Software directly to external designers, agencies, contractors, printers or other service providers. Any third party wishing to use the Font Software must obtain their own copy directly from Fontshare and be independently bound by this License.\n\nYou may not host, serve, embed or otherwise make the Font Software available for use by third parties through any website, application, online service, SaaS platform, design tool, template editor or similar service. This includes making the Font Software available as a selectable font for third-party users to create, edit, customize or generate their own content, even where such users cannot download or extract the Font Software itself.\n\nFor the avoidance of doubt, nothing in this Section 02 restricts the self-hosting, embedding or other use of the Font Software by the Licensee for the Licensee's own websites, applications or other permitted uses under Section 01.\n\n\n03 Embedding\n\nYou may embed the Font Software in PDFs and other digital documents for your permitted uses under this License, provided that the embeddedFont Software cannot be extracted or used independently from the document.\n\nDocuments containing embedded Font Software may be distributed without restriction as to the number of recipients.\n\nThe extraction of the Font Software, in whole or in part, for independent use is prohibited.\n\n\n04 Third-party use, Commercial print service providers\n\nYou may provide documents, artwork or other files created using the Font Software to commercial printers and other service providers for printing, production or display purposes.\n\nIf a service provider requires access to the Font Software itself, they must obtain their own copy directly from Fontshare and be independently bound by this License.\n\n\n05 Derivative Work\n\nYou may not create a Derivative Work from the Font Software without the prior written consent of the Licensor.\n\nWhere the Licensor expressly permits the creation of a Derivative Work, such permission is limited to the specific use authorized by the Licensor and does not grant any ownership or other rights in the Official Version of the Font Software or the underlying typefacedesigns.\n\nA Derivative Work may not be sublicensed, sold, leased, rented, loaned, distributed, transferred or otherwise made available to any third party without the prior written consent of the Licensor.\n\n\n06 Warranty and Liability\n\nTHE FONT SOFTWARE IS PROVIDED FREE OF CHARGE AND ON AN “AS IS” AND “AS AVAILABLE” BASIS. TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, INDIAN TYPE FOUNDRY MAKES NO WARRANTIES, EXPRESS OR IMPLIED, INCLUDING WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, COMPATIBILITY, AVAILABILITY OR OTHERWISE.\n\nTO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, INDIAN TYPE FOUNDRY SHALL NOT BE LIABLE TO THE LICENSEEOR ANY THIRD PARTY FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL OR CONSEQUENTIAL DAMAGES, INCLUDING LOSS OF PROFITS, REVENUE, DATA, BUSINESS OR SAVINGS, OR BUSINESS INTERRUPTION, ARISING OUT OF THE USE OF OR INABILITY TO USE THE FONT SOFTWARE.\n\nIF THE LICENSEE CHOOSES TO ACCESS OR SERVE THE FONT SOFTWARE THROUGH THE FONTSHARE API, THE LICENSEE DOES SO AT ITS OWN RISK. THE FONTSHARE API IS PROVIDED AS A CONVENIENCE AND DOES NOT FORM PART OF THE RIGHTS GRANTED TO THE LICENSEE TO USE THE FONT SOFTWARE UNDER THIS LICENSE.\n\nINDIAN TYPE FOUNDRY DOES NOT GUARANTEE THE AVAILABILITY, PERFORMANCE OR CONTINUED OPERATION OF THE FONTSHARE API. INDIAN TYPE FOUNDRY MAY, AT ITS SOLE DISCRETION AND WITHOUT PRIOR NOTICE, MODIFY, RESTRICT, SUSPEND OR DISCONTINUE ACCESS TO THE FONTSHARE API, WHETHER GENERALLY OR FOR ANY PARTICULAR USER, WEBSITE OR APPLICATION. INDIAN TYPE FOUNDRY SHALL NOT BE RESPONSIBLE OR LIABLE FOR ANY INTERRUPTION, MALFUNCTION, DOWNTIME, CHANGE, RESTRICTION OR DISCONTINUATION OF THE API, OR FOR ANY RESULTING IMPACT ON THE LICENSEE'S WEBSITE, APPLICATION OR OTHER SERVICES.\n\n\n07 Updates, Maintenance and Support Services\n\nIndian Type Foundry is under no obligation to provide updates, upgrades, maintenance, technical support or other support services for the Font Software under this License.\n\nIndian Type Foundry may, at its sole discretion, update, modify, replace or discontinue any Font Software made available through Fontshare.\n\n\n08 Termination\n\nAny breach of the terms of this License shall be grounds for termination. Where the breach is capable of being remedied, the Licensor may notify the Licensee in writing and require the breach to be remedied within 30 days of receipt of such notice.\n\nNotwithstanding the foregoing, the Licensor may terminatethis License immediately in the event of any deliberate or material unauthorized modification, redistribution, sale, sublicensing, transfer or other misuse of the Font Software or the intellectual property rights of Indian Type Foundry.\n\nUpon termination, and without limitation of any other remedies available under law or equity, the Licensee must immediately cease all use of the Font Software and delete the Font Software and all copies thereof inits possession or control. Proof of deletion must be provided upon request of the Licensor.\n\nIndian Type Foundry reserves the right to seek damages and any other remedies available under applicable law for any breach of this License.\n\n\n09 Final Provisions\n\nIf any provision of this License is found to be invalid, illegal or unenforceable, the remaining provisions shall remain in full force and effect. Any invalid, illegal or unenforceable provision shall, to the extent legally permissible, be interpreted or replaced in a manner that most closely reflects its original purpose.\n\nThe failure of Indian Type Foundry to enforce any provision of this License shall not constitute a waiver of that provision or of its right to enforce it subsequently.\n\nThe uses expressly permitted under this License require no additional license or fee. If a Licensee requires additional rights or permissions, exceptions to any restrictions under this License, modifications or customizations to the Font Software or typeface designs, additional styles, weights, widths, characters or language extensions, technical support ormaintenance services, warranties or indemnities, or other customized licensing terms, they may contact Indian Type Foundry to discuss a separate custom license or arrangement.\n\nThis License shall be governed by the laws ofthe Republic of India. To the extent legally permissible, the courts located in Ahmedabad, Gujarat, India shall have exclusive jurisdiction over any dispute arising out of or in connection with this License.\n\n------------------------------------------------------------------\nITF Free Font License (FFL)\nVersion 2.0 - 17 Aug 2026\n\nCopyright © 2026 Indian Type Foundry. All rights reserved.\nhttps://www.fontshare.com\n------------------------------------------------------------------"
+  }
+ }
 }

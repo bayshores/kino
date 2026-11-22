@@ -617,7 +617,7 @@ How to read it:
   `backend/counter-export.test.mjs`.
 - **Viewer fonts**: Verified. The viewer gets only the font faces the document uses. Evidence:
   `engine/viewerFonts.test.js`.
-- **Open-license foundry faces, class search, unchosen_font**: Verified. 41 SIL OFL 1.1 faces (30 families: Velvetyne, Collletttivo, independent) ship as `assets/foundry-fonts.json` with license text and credit, are fetched on demand at a pinned commit with a SHA-256 check, and sit in the capped face cache; every face carries class tags, and `library {topic:"fonts", search:"<class>"}` and `like` find by class. check prints an advice-only `unchosen_font` line (3 faces by class) for a default sans nothing chose. Evidence: `backend/font-catalog.test.mjs`, `backend/agent-fonts.test.mjs`, `engine/qualityRules.test.js`.
+- **Open-license foundry faces, class search, unchosen_font**: Verified. 41 SIL OFL 1.1 faces (30 families: Velvetyne, Collletttivo, independent) ship as `assets/foundry-fonts.json` with license text and credit, are fetched on demand at a pinned commit with a SHA-256 check, and sit in the capped face cache; every face carries class tags, and `library {topic:"fonts", search:"<class>"}` and `like` find by class. check prints an advice-only `unchosen_font` line (3 faces by class) for a default sans nothing chose. 27 Fontshare families (217 faces, ITF FFL 2.0) are read from Fontshare's official zip when used, stored unedited, and never sent to a share link (the viewer draws a fallback and the answer names the family). Evidence: `backend/font-catalog.test.mjs`, `backend/agent-fonts.test.mjs`, `engine/qualityRules.test.js`.
 
 ## Animation, presets and easing
 

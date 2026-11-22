@@ -17,7 +17,7 @@ import { getMp4Encoders } from "./mp4-encoders.mjs";
 import { createExportBatches, exportFileName, withVideoDefaults } from "./export-batches.mjs";
 import { createExportProgressRegistry } from "./export-progress.mjs";
 import { loadBundledFonts, loadProjectFonts } from "./fonts.mjs";
-import { createFontCatalog } from "./font-catalog.mjs";
+import { createFontCatalog, withoutMachineOnly } from "./font-catalog.mjs";
 import { ensureDocumentFonts } from "./font-selection.mjs";
 import { viewerFontEntries } from "../engine/viewerFonts.js";
 import { defaultFonts, FontRegistry } from "../engine/fonts.js";
@@ -1380,7 +1380,7 @@ const server = http.createServer(async (req, res) => {
         const fonts = await loadProjectFonts({ catalog: fontCatalog, mediaRoot, allowedIds: await allowedMedia(access) });
         const errors = await ensureDocumentFonts(document, fontCatalog, { allowMissing: true, fonts });
         requireProject(await authorize(req, url), document.id);
-        return json(res, 200, { fonts: viewerFontEntries(document, fonts), errors });
+        return json(res, 200, withoutMachineOnly(viewerFontEntries(document, fonts), errors));
       }
       if (parts[1] === "easings") {
         requireOwner(access);
@@ -1646,12 +1646,14 @@ const server = http.createServer(async (req, res) => {
       }
       if (parts[1] === "fonts" && parts.length === 2 && method === "GET") {
         const fonts = await loadProjectFonts({catalog: fontCatalog, mediaRoot, allowedIds: await allowedMedia(access)});
-        return json(res, 200, {fonts: fonts.entries(), errors: fonts.errors});
+        // A share link's viewer gets no machine-only face (Fontshare); the owner's own window gets all.
+        return json(res, 200, access.projectId ? withoutMachineOnly(fonts.entries(), fonts.errors) : {fonts: fonts.entries(), errors: fonts.errors});
       }
       if (parts[1] === "fonts" && parts.length === 3 && ["GET", "HEAD"].includes(method)) {
         const name = parts[2];
         const entry = bundledFontRegistry.entries().find((font) => font.src === `/api/fonts/${encodeURIComponent(name)}`);
         if (entry) return await sendFile(req, res, path.join(root, "assets/fonts", name), mimeTypes[path.extname(name)], false);
+        if (access.projectId && await fontCatalog.machineOnly(name)) return json(res, 403, {error: "This font is licensed for use on the owner's machine only, so it is not sent to a share link."});
         const cached = await fontCatalog.file(name);
         if (cached) return await sendFile(req, res, cached.path, cached.mime, false);
         return json(res, 404, {error: "This local font was not found."});
