@@ -4,9 +4,10 @@ kino ships sound effects and music as a fallback: a video never waits for files 
 
 ## Sound effects
 
-- `library {topic:"sounds", search:"whoosh"}` lists up to 10 of 154 CC0 effects as `sfx:<id> 0.4s -18 LUFS: words`. Search the on-screen action, never a mood ("epic whoosh"): whoosh, swish, click, tap, pop, drop, impact, boom, glitch, chime, confirm, error, zap, scroll, door, camera, typing, keypress, reverse cymbal (the riser). `full:true` allows up to 60 s. The header says how many are CC0 and how many kino made; a made sound's line ends '(made by kino)' (not a CC0 file).
+- `library {topic:"sounds", search:"whoosh"}` lists up to 10 effects as `sfx:<id> 0.4s -18 LUFS: words`. Search the on-screen action, never a mood ("epic whoosh"): whoosh, swish, click, pop, impact, boom, glitch, shutter, riser, door, camera, typing. `full:true` allows up to 60 s. The header counts CC0, made by kino ('(made by kino)') and edit kit ('(edit kit)', license unknown) sounds.
+- The edit kit: whooshes, booms, shutters and glitches cut from popular free edit packs, fetched once by the first `place_sounds` by action (40 MB at most), measured and credited.
 - `project {action:"import", file:"sfx:<id>"}` adds it with its credit (CC0 needs none in the video, but the sound stop names it).
-- Openverse only with web search on in kino Settings: `library {topic:"sounds", name:"openverse", search:"phone vibrate on a table"}` lists `openverse:<id>` sounds of 10 s or less with their license; import one the same way (the MP3 preview, kept with its credit). 20 searches a minute. With a free Freesound key in Settings, `freesound:<id>` sounds join the list; without it the answer says Freesound was not searched.
+- Openverse only with web search on in Settings: `library {topic:"sounds", name:"openverse", search:"phone vibrate on a table"}` lists `openverse:<id>` sounds of 10 s or less with their license; import one the same way (credit kept). 20 searches a minute. With a Freesound key in Settings, `freesound:<id>` sounds join the list.
 
 ## Music
 
@@ -36,11 +37,12 @@ Measured facts after `check`'s mix line and the limiter line of `look {mode:"mot
 - Quiet open: few or no effects in the first 2 s. Impact finish: one hit on the final reveal or logo, then let it ring out.
 - Length fits the action: a tap 0.05-0.5 s, a slam 0.3-1 s, a whoosh under 1 s.
 - Sound only on visible actions: a tap, a swipe, a card landing, a cut to a new place; no sub hit on a dim or a fade. Pace it: calm promos 2 or 3 in 15 s; a music edit cut fast (median shot under 0.8 s) sounds each visible action on a song hit (`place_sounds {at:"all"}`, the next call when an edit's `sound:` line counts any).
-- Effects under music: place_sounds sets the level from the song ({at:8.4, what:"door"} or {at:8.4, sound:"sfx:<id>"}), by kind (impact 0 LU under, whoosh 2, tap 5); by hand, volume 0.4-0.7. Name each one in the board's `sound`.
-- place_sounds sets each effect's volume against the bed at the effect's own loudest heard window, not at the action; a bed silent there is read 0.2 s either side of the action.
+- By action, place_sounds picks by measured kind: a flash or impact gets a boom, a whip or zoom a whoosh as bright as the song there, a glitch a glitch; never an interface or sci-fi pack sound or a pitched tone, never one file twice in a row. Offline, most moves stay silent and the receipt says why.
+- Effects under music: place_sounds sets the level from the song ({at:8.4, what:"door"} or {at:8.4, sound:"sfx:<id>"}), by kind (impact 0 LU under, whoosh 2, click 5); by hand, volume 0.4-0.7. Name each one in the board's `sound`.
+- The bed is read at the effect's own loudest window, not at the action.
 - place_sounds also turns a new sound down where the mix with it passes the limiter (-1.5 dBFS) and the default loudness "auto" gain would not clear it; the receipt's `peak:` clause gives its level over the rest of the mix, the factor and the new volume.
-- At volume 2 and still short, the receipt's `sounds.louder` gives the next louder library sound of the kind and the edit call that swaps it (keeping your `under`).
-- `what:"footstep"` and `what:"cloth"` are made in code (0.3 s): no import needed. `what:` first takes an imported sound of 10 s or less whose name or credit has every word (never one the scene already plays), then the library. When neither matches, the refusal names the nearest library kinds and the call `library {topic:"inspire", search:"<same word>", kind:"sounds"}`: import the find, then `place_sounds {at, sound:"<its name>"}`.
+- At volume 2 and still short, `sounds.louder` gives a louder sound of the kind and the call that swaps it.
+- `what:"footstep"` and `what:"cloth"` are made in code (0.3 s). `what:` first takes an import of 10 s or less whose name or credit has every word (not one the scene plays), then the library; with neither, the refusal names the nearest kinds and the `inspire kind:"sounds"` call.
 
 ## A clip's own sounds
 

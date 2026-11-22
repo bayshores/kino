@@ -15,6 +15,7 @@ import { askText } from "./agent/stops.mjs";
 import { defaultSettings, mergeSettings } from "./agent/dashboard.mjs";
 import { startTestServer } from "./media.test.support.mjs";
 import { actionSoundsText, createSoundLibrary, curlBytes, librarySoundsText, musicDrop, reversedWav } from "./sound-library.mjs";
+import { createSoundKit, KIT_LIMITS } from "./sound-kit.mjs";
 import { createSoundSearch, freesoundLicense } from "./sound-search.mjs";
 import { askedShape, junkSound, rankSounds, sfxPrompt } from "./sfx-rank.mjs";
 import { countOnsets } from "./inspire.mjs";
@@ -75,9 +76,9 @@ before(async () => {
   const CC0 = { license: "CC0 1.0", licenseUrl: "https://creativecommons.org/publicdomain/zero/1.0/" };
   await writeFile(library, JSON.stringify({
     sources: { tones: { title: "Tones", author: "kino tests", page: "https://example.org/tones", url: `${base}/files/door.wav`, sha256, ...CC0 } },
-    sounds: [{ id: "whoosh-1", words: "whoosh swoosh transition", seconds: 1.2, lufs: -20, peak: -3, source: "tones" }, { id: "click-1", words: "click tap button ui", seconds: 0.2, lufs: -18, peak: -2, source: "tones" },
-      // Hits made in code (no download) for the at:"all" pass: two impacts so neighbors differ.
-      ...["footstep-1", "footstep-2"].map((synth, index) => ({ id: `hit-${index + 1}`, words: "impact hit", seconds: 0.36, lufs: -70, peak: -1, synth }))],
+    sounds: [{ id: "whoosh-1", words: "whoosh swoosh transition", seconds: 1.2, lufs: -20, peak: -3, source: "tones", fx: { kind: "whoosh", centroid: 1500, tonality: 0.02 } }, { id: "click-1", words: "click tap button ui", seconds: 0.2, lufs: -18, peak: -2, source: "tones" },
+      // Hits made in code (no download) for the at:"all" pass: two impacts so neighbors differ (measured: fx).
+      ...["footstep-1", "footstep-2"].map((synth, index) => ({ id: `hit-${index + 1}`, words: "impact hit", seconds: 0.36, lufs: -70, peak: -1, synth, fx: { kind: "impact", centroid: 400 + index * 300, tonality: 0.05 } }))],
     music: ["one", "two", "three", "four"].map((id, index) => ({ id, title: `Track ${id}`, moods: index % 2 ? ["calm"] : ["uplifting", "bright"], energy: index % 2 ? "low" : "high", bpm: 100 + index * 10, genre: "electronic", instruments: "Synths",
       seconds: 120, lufs: -14, peak: -1, drop: index === 0 ? 32.5 : null, url: `${base}/files/door.wav`, sha256, page: "https://example.org/track", license: "CC BY 4.0", licenseUrl: "https://creativecommons.org/licenses/by/4.0/", credit: `"Track ${id}" Kevin MacLeod (incompetech.com), CC BY 4.0` })),
   }));
@@ -270,6 +271,38 @@ test("the cut's visible actions each get a library sound, low sounds only on imp
   const line = "Sound effects: 0 on 2 visible actions.";
   assert.match(askText({ id: "C4", kind: "sound", video: { seconds: 15, effectsLine: line }, checked: { errors: 0, warnings: 0 } }), /Sound effects: 0 on 2 visible actions\./);
   assert.doesNotMatch(askText({ id: "C3", kind: "color", video: { seconds: 15, effectsLine: line }, checked: { errors: 0, warnings: 0 } }), /Sound effects/);
+});
+
+test("the edit kit: fetched once, cut at silences, measured, credited, trimmed oldest first; a move never gets a game pack's sound or a tone; offline says why", async () => {
+  // A stub pack made in code (never played): a whoosh, a boom and a laser between silences.
+  const rate = 44100, samples = new Float32Array(rate * 4);
+  let state = 3, air = 0;
+  const noise = () => { state = (state * 16807) % 2147483647; return (state / 2147483647) * 2 - 1; };
+  for (let i = 0; i < 0.6 * rate; i += 1) { air = 0.85 * air + 0.15 * noise(); samples[Math.round(0.5 * rate) + i] = air * Math.sin((Math.PI * i) / (0.6 * rate)) ** 2 * 2; }
+  for (let i = 0; i < 0.8 * rate; i += 1) samples[Math.round(1.6 * rate) + i] = (noise() * 0.3 + Math.sin((2 * Math.PI * 55 * i) / rate) * 0.7) * Math.exp((-6 * i) / rate);
+  for (let i = 0; i < 0.3 * rate; i += 1) { const t = i / rate; samples[3 * rate + i] = Math.sin(2 * Math.PI * (2000 * t - 2500 * t * t)) * Math.exp(-t * 8) * 0.8; }
+  let downloads = 0, clock = 0;
+  const packs = [{ id: "abcdefghijk", key: "t1", title: "Edit SFX pack", channel: "someone" }, { id: "bcdefghijkl", key: "t2", title: "Second pack", channel: "other" }];
+  const stubs = { downloadAudio: async (id, dir) => { downloads += 1; const file = path.join(dir, "song.wav"); await writeFile(file, ""); return file; }, decode: async () => ({ samples, sampleRate: rate }), now: () => ++clock };
+  const kit = createSoundKit({ directory: path.join(folder, "kit"), packs: packs.slice(0, 1), ...stubs });
+  const game = { id: "laser-1", words: "laser zap impact", seconds: 0.3, lufs: -70, peak: -1, source: "kenney-scifi", fx: { kind: "impact", centroid: 2000 } };
+  const lib = createSoundLibrary({ directory: "/nowhere", catalog: { sources: {}, music: [], sounds: [game] }, kit, addMedia: async (file, options) => ({ name: options.name, credit: options.extra.credit }) });
+  assert.deepEqual(await lib.ensureKit(), { fetched: 1, failed: [] });
+  await lib.ensureKit();
+  assert.equal(downloads, 1, "kept for next time");
+  assert.deepEqual(lib.catalog().sounds.filter((sound) => sound.source === "edit-kit").map((sound) => sound.id), ["kit-whoosh-t1-1", "kit-impact-t1-1", "kit-tone-t1-1"]);
+  assert.deepEqual(lib.offerSounds("impact hit", { edit: ["impact", "hit"] }).map((sound) => sound.id), ["kit-impact-t1-1"]);
+  assert.deepEqual(lib.offerSounds("whoosh", { edit: ["whoosh"] }).map((sound) => sound.id), ["kit-whoosh-t1-1"]);
+  assert.equal(lib.searchSounds("laser").results[0].id, "laser-1", "still found by name");
+  assert.match(librarySoundsText(lib.searchSounds("whoosh")), /^1 of 1 library sounds \(1 from the edit kit, license unknown\) for "whoosh"[\s\S]*^sfx:kit-whoosh-t1-1 .* \(edit kit\)$/m);
+  const imported = await lib.importItem("sfx:kit-whoosh-t1-1");
+  assert.match(imported.credit.line, /^"kit-whoosh-t1-1" cut from "Edit SFX pack" by someone \(https:\/\/www\.youtube\.com\/watch\?v=abcdefghijk\), license unknown \(YouTube\)$/);
+  // Past the byte limit the pack fetched first goes, files and all.
+  const small = createSoundKit({ directory: path.join(folder, "kit-small"), packs, limits: { ...KIT_LIMITS, bytes: 1 }, ...stubs });
+  await small.ensure();
+  assert.deepEqual([small.file("kit-whoosh-t1-1"), Boolean(small.file("kit-whoosh-t2-1"))], [null, true]);
+  const offline = createSoundKit({ directory: path.join(folder, "kit-off"), packs, ...stubs, downloadAudio: async () => { throw new Error("yt-dlp failed: unable to download"); } });
+  await assert.rejects(offline.ensure(), /could not fetch its edit sound kit \(yt-dlp failed: unable to download\); until it can, the pass places only the library sounds that measure edit-grade/);
 });
 
 test("place_sounds at:\"all\" sounds every visible action on its song hit, by kind, pumps the song under the hit and swells into the strong one", async () => {

@@ -26,9 +26,10 @@ export const ACTION_KINDS = Object.freeze({
 });
 // The order a merge keeps (the first kind listed wins when two actions are within MERGE seconds).
 const KIND_ORDER = ["impact", "flash", "glitch", "whip", "whoosh", "text-hit", "click"];
-// The library words each kind searches (backend/sound-library.mjs searchSounds). Builder's choice:
-// flash "zap" (the library's word for a short bright electric hit).
-export const KIND_WORDS = Object.freeze({ whip: "swish whoosh", whoosh: "whoosh", glitch: "glitch", flash: "zap", impact: "impact hit", "text-hit": "tap pop", click: "click" });
+// The library words each kind searches (backend/sound-library.mjs searchSounds). The automatic
+// offers pick by measured effect kind instead (engine/sfxFeatures.js EDIT_KINDS): a flash takes a
+// boom, never a "zap" (a sci-fi laser on every flash read as a video game, 2026-11-22).
+export const KIND_WORDS = Object.freeze({ whip: "whoosh swish", whoosh: "whoosh", glitch: "glitch", flash: "impact boom", impact: "impact boom hit", "text-hit": "hit snap", click: "click shutter" });
 // Two actions this close are one moment (0.15 s: under 5 frames at 30 fps; a guess).
 const MERGE = 0.15;
 // A song onset or accent this close to an action means the song already hits there (60 ms: about
@@ -343,7 +344,7 @@ function passLines(pass, placed, { pumps, swells, noSwell, song }) {
   lines.push(`sounded ${synced} of ${synced + (pass.off?.length ?? 0) + (pass.covered?.length ?? 0) + (pass.unsounded?.length ?? 0)} visible actions${pass.synced ? `, ${pass.synced} on a song hit` : ""}`);
   if (pass.off?.length) lines.push(`off the song: ${listed(pass.off, (entry) => `${entry.action} ${entry.at.toFixed(2)} s (nearest hit ${entry.nearest.toFixed(2)} s)`)}${pass.retime ? `; to move their cuts onto the song: ${pass.retime}` : ""}`);
   if (pass.covered?.length) lines.push(`already sounded: ${listed(pass.covered, (entry) => `${entry.action} (${entry.layer})`)}`);
-  if (pass.unsounded?.length) lines.push(`no sound left: ${listed(pass.unsounded, (entry) => `${entry.action} ${entry.kind} (each offered file plays twice or is next door)`)}`);
+  if (pass.unsounded?.length) lines.push(`no sound left: ${listed(pass.unsounded, (entry) => `${entry.action} ${entry.kind} (${entry.none ? "no edit-grade sound of its kind here" : "each offered file plays twice or is next door"})`)}`);
   const made = pumps.filter((pump) => !pump.skipped), skipped = pumps.filter((pump) => pump.skipped);
   if (made.length) lines.push(`pump: ${[...new Set(made.map((pump) => pump.layer))].join(", ")} dips ${PUMP_DB} dB at ${listed(made, (pump) => `${round3(pump.at)}`)} s, back in ${PUMP_RELEASE} s`);
   if (skipped.length) lines.push(`no pump: ${listed(skipped, (pump) => `${pump.layer} at ${round3(pump.at)} s (${pump.skipped})`)}`);

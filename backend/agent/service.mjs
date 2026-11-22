@@ -9,7 +9,7 @@
 // Problems are answers too (isError: true), never HTTP errors, so the agent always gets a
 // readable reason, the operation number and a "did you mean".
 import { AsyncLocalStorage } from "node:async_hooks";
-import { readFile, writeFile, mkdir, rename, copyFile, readdir } from "node:fs/promises";
+import { readFile, writeFile, mkdir, rename, copyFile, readdir, stat } from "node:fs/promises";
 import { callStarted } from "../render-activity.mjs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -115,6 +115,7 @@ import { sceneReturnsLine } from "../../engine/quality/returns.js";
 import { bareGaps, bareStrips, closeGap } from "../../engine/quality/bareGaps.js";
 import { madeLine } from "../../engine/quality/madeShare.js";
 import { catalogLevel, KIND_WORDS as SOUND_KIND_WORDS, planSoundPass, transientOf, visibleActions } from "../../engine/soundActions.js";
+import { centroidAt, centroidTrack, EDIT_KINDS, MATCH_BRIGHTNESS, pickForHit } from "../../engine/sfxFeatures.js";
 import { movesChanged, noEffectsAsked, SILENT_MIN, silentHitCount, silentLine, songHits, soundsCall } from "./silent-hits.mjs";
 import { footageCueTime } from "../../engine/footageCues.js";
 import { FOOTAGE_VERSION } from "../footage/analyze.mjs";
@@ -2543,11 +2544,28 @@ export function createAgentService(deps) {
     return { ...nextOf(open.call.tool, open.call.input), why: open.why, step: open.step };
   }
 
+  // A whip pan takes a whoosh this long at most (the study's edit-pack whooshes: 0.5 to 2.1 s, median 0.95).
+  const WHIP_SECONDS = 1.2;
   // The library sounds offered for one action kind, in this project's order, skipping files the scene plays.
+  // A move kind offers measured edit sounds only (engine/sfxFeatures.js EDIT_KINDS: never a game pack's or a tone).
   function offersFor(kind, document, scene, media, count = 3) {
     const played = new Set(scene.layers.map((layer) => mediaIdFromSource(layer.src)).filter(Boolean));
     const skip = new Set(media.filter((item) => played.has(item.id) && String(item.credit?.id ?? "").startsWith("sfx:")).map((item) => item.credit.id.slice(4)));
-    return deps.soundLibrary?.offerSounds?.(SOUND_KIND_WORDS[kind] ?? kind, { seed: document.id, skip, low: kind === "impact", count }) ?? [];
+    return deps.soundLibrary?.offerSounds?.(SOUND_KIND_WORDS[kind] ?? kind, { seed: document.id, skip, low: kind === "impact", count, ...(EDIT_KINDS[kind] ? { edit: EDIT_KINDS[kind] } : {}), ...(kind === "whip" ? { maxSeconds: WHIP_SECONDS } : {}) }) ?? [];
+  }
+  // The song's brightness (spectral centroid every 0.1 s, engine/sfxFeatures.js centroidTrack), so
+  // the pass picks effects as bright as the song at each hit. One decode a file, kept by its size
+  // and modified time; at most SONG_BRIGHTNESS_LIMIT files (the oldest goes first).
+  const SONG_BRIGHTNESS_LIMIT = 8;
+  const songBrightness = new Map();
+  async function songBrightnessOf(file) {
+    const { size, mtimeMs } = await stat(file);
+    const key = `${file}:${size}:${mtimeMs}`;
+    if (!songBrightness.has(key)) {
+      if (songBrightness.size >= SONG_BRIGHTNESS_LIMIT) songBrightness.delete(songBrightness.keys().next().value);
+      songBrightness.set(key, decodeMono(file).then(({ samples, sampleRate }) => centroidTrack(samples, sampleRate)).catch((error) => { songBrightness.delete(key); throw error; }));
+    }
+    return songBrightness.get(key);
   }
   // Each action's offers ({id: [sound]}): the nth action of a kind starts n places further along its
   // kind's list, so three impacts are offered three files, and place_sounds places what was offered.
@@ -2564,10 +2582,12 @@ export function createAgentService(deps) {
 
   // A sound may play this many times in one at:"all" pass, never on two neighboring actions.
   const PASS_REPEATS = 2;
+  // The pass chooses each hit's sound by brightness from this many of its kind (the kit has 26 whooshes).
+  const PASS_POOL = 40;
   // place_sounds at:"all": every visible action without an effect near it, its transient on the
   // song's hit within 3 frames (engine/soundActions.js planSoundPass); the files are each action's
   // offers, then its kind's next ones, rotated. Pushes the sounds and returns the engine's `pass`.
-  async function soundPass(document, scene, actions, { offered, media, operation, soundOf, sounds }) {
+  async function soundPass(document, scene, actions, { offered, media, operation, soundOf, sounds, brightness = null }) {
     // The transients of the effects already there (scene s): a reversed swell's is its end.
     const existing = [];
     for (const layer of scene.layers.filter((item) => item.type === "audio" && /^sfx-/.test(item.id) && item.src)) {
@@ -2582,9 +2602,11 @@ export function createAgentService(deps) {
     let previous = null, synced = 0;
     for (const entry of plan.place) {
       const { action } = entry;
-      if (!pools.has(action.kind)) pools.set(action.kind, offersFor(action.kind, document, scene, media, 12));
-      const pick = [...(offered[action.id] ?? []), ...pools.get(action.kind)].find((sound) => (uses.get(sound.id) ?? 0) < PASS_REPEATS && sound.id !== previous);
-      if (!pick) { unsounded.push({ action: action.id, kind: action.kind }); continue; }
+      if (!pools.has(action.kind)) pools.set(action.kind, offersFor(action.kind, document, scene, media, PASS_POOL));
+      // An air or click sound as bright as the song at the hit (MATCH_BRIGHTNESS), fewest uses first, never twice in a row.
+      const candidates = [...new Map([...(offered[action.id] ?? []), ...pools.get(action.kind)].map((sound) => [sound.id, sound])).values()];
+      const pick = pickForHit(candidates, { near: MATCH_BRIGHTNESS.has(action.kind) ? brightness?.(entry.at) ?? 0 : 0, uses, previous, repeats: PASS_REPEATS });
+      if (!pick) { unsounded.push({ action: action.id, kind: action.kind, ...(candidates.length ? {} : { none: true }) }); continue; }
       uses.set(pick.id, (uses.get(pick.id) ?? 0) + 1);
       previous = pick.id;
       if (!files.has(pick.id)) files.set(pick.id, await librarySoundMedia(`sfx:${pick.id}`, media));
@@ -2612,6 +2634,13 @@ export function createAgentService(deps) {
     const entries = everything ? [] : (Array.isArray(operation.at) ? operation.at : [operation.at]).map((entry) => (entry && typeof entry === "object" ? entry : { at: entry }));
     const needsActions = everything || entries.some((entry) => typeof entry.at === "string");
     const { all = [] } = needsActions ? await sceneSoundActions(document, scene) : {};
+    // The edit kit downloads once, on the first placement by action (sound-kit.mjs); offline, only
+    // the measured library sounds play and the receipt says why.
+    let kitNote = null;
+    if (needsActions && all.length) {
+      try { const got = await deps.soundLibrary?.ensureKit?.(); if (got?.failed?.length) kitNote = `edit kit: ${got.failed.length} pack${got.failed.length === 1 ? "" : "s"} not fetched (${got.failed[0].reason})`; }
+      catch (error) { kitNote = String(error?.message ?? error); }
+    }
     const media = (await deps.listMedia?.()) ?? [];
     const offered = needsActions ? offersForActions(all, document, scene, media) : {};
     const taken = new Set();
@@ -2639,13 +2668,40 @@ export function createAgentService(deps) {
       // The library sounds of the same kind with their measured level (catalogLevel): the receipt
       // offers the next louder one when this sound reaches the volume limit short of its aim.
       const kindWords = what ?? SOUND_KIND_WORDS[kind];
-      const pool = kindWords ? (deps.soundLibrary?.offerSounds?.(kindWords, { seed: document.id, low: kind === "impact" || what !== undefined, count: 40 }) ?? [])
+      const edit = what === undefined && EDIT_KINDS[kind] ? { edit: EDIT_KINDS[kind] } : {};
+      const pool = kindWords ? (deps.soundLibrary?.offerSounds?.(kindWords, { seed: document.id, low: kind === "impact" || what !== undefined, count: 40, ...edit }) ?? [])
         .filter((sound) => sound.id !== libraryId).map((sound) => ({ id: sound.id, level: catalogLevel(sound) })).filter((sound) => Number.isFinite(sound.level)) : [];
       const level = catalogLevel(listed);
       return { at, kind: kind ?? "hit", ...(action ? { action: action.id, tags } : {}), src, name: file.name, duration: file.duration, peaks, curve, peak: listed?.peak,
         ...(Number.isFinite(level) ? { level } : {}), ...(pool.length ? { pool } : {}), ...(Number.isFinite(under) ? { under } : {}), ...(swell ? { swell: true } : {}) };
     }
-    const pass = everything ? await soundPass(document, scene, all, { offered, media, operation, soundOf, sounds }) : null;
+    // Beds: what the effect plays over. A voice (a saved transcript) is not a bed; a sound effect is
+    // not either. The first song among them (an audio layer of a music file) gives the pass's swells.
+    const beds = [];
+    let song = null;
+    for (const layer of scene.layers) {
+      if (!layer.src || (layer.type !== "audio" && layer.type !== "video") || /^sfx-/.test(layer.id) || Number(layer.volume ?? 1) <= 0) continue;
+      const range = mediaPlaybackRange(layer, scene.duration);
+      if (!range || range.duration < 3) continue;
+      try {
+        const file = mediaFileOf(layer);
+        const music = await isMusicFile(file);
+        if (!music && Array.isArray((await transcripts.saved?.(file, document, layer).catch(() => null))?.words)) continue;
+        if (music && layer.type === "audio") song ??= layer.id;
+      } catch { continue; }
+      beds.push(layer.id);
+    }
+    song ??= beds.find((id) => scene.layers.find((layer) => layer.id === id)?.type === "audio") ?? null;
+    // The song's brightness at a scene time (its media time there), for the pass's picks: 0 (no
+    // preference) without a song, with a speed change, or when it cannot be decoded.
+    let brightness = null;
+    const songLayer = everything && song ? scene.layers.find((layer) => layer.id === song) : null;
+    const songRange = songLayer ? mediaPlaybackRange(songLayer, scene.duration) : null;
+    if (songRange && !songRange.remapped) {
+      const track = await songBrightnessOf(mediaFileOf(songLayer)).catch(() => null);
+      if (track) brightness = (at) => centroidAt(track, songRange.offset + (at - songRange.start));
+    }
+    const pass = everything ? await soundPass(document, scene, all, { offered, media, operation, soundOf, sounds, brightness }) : null;
     for (const entry of entries) {
       let at = entry.at, kind = entry.kind, action = null, tags = null;
       if (typeof at === "string") {
@@ -2683,23 +2739,6 @@ export function createAgentService(deps) {
       }
       sounds.push(await soundOf(file, { at, kind, action, tags, what: entry.what, under: entry.under }));
     }
-    // Beds: what the effect plays over. A voice (a saved transcript) is not a bed; a sound effect is
-    // not either. The first song among them (an audio layer of a music file) gives the pass's swells.
-    const beds = [];
-    let song = null;
-    for (const layer of scene.layers) {
-      if (!layer.src || (layer.type !== "audio" && layer.type !== "video") || /^sfx-/.test(layer.id) || Number(layer.volume ?? 1) <= 0) continue;
-      const range = mediaPlaybackRange(layer, scene.duration);
-      if (!range || range.duration < 3) continue;
-      try {
-        const file = mediaFileOf(layer);
-        const music = await isMusicFile(file);
-        if (!music && Array.isArray((await transcripts.saved?.(file, document, layer).catch(() => null))?.words)) continue;
-        if (music && layer.type === "audio") song ??= layer.id;
-      } catch { continue; }
-      beds.push(layer.id);
-    }
-    song ??= beds.find((id) => scene.layers.find((layer) => layer.id === id)?.type === "audio") ?? null;
     const resolved = { type: "place_sounds", sceneId: scene.id, sounds, beds, levels: await levelsOf(document, beds), ...(Number.isFinite(operation.under) ? { under: operation.under } : {}),
       ...(pass ? { pass, pump: operation.pump !== false, ...(song ? { song } : {}) } : {}) };
     const context = await operationContext(document, [resolved]);
@@ -2707,6 +2746,7 @@ export function createAgentService(deps) {
     const next = parseDocument(applyOperations(document, [resolved], context));
     const capped = await capPlacedPeaks(scene, next.scenes.find((item) => item.id === scene.id));
     const report = work.reports?.get(resolved);
+    if (report && kitNote) report.summary += ` · ${kitNote}`;
     if (report && capped.length) {
       report.peaks = capped;
       const over = (entry) => (entry.overDb === null ? "alone" : `${entry.overDb > 0 ? "+" : ""}${entry.overDb} dB over the rest of the mix (${entry.restDbfs} dBFS)`);

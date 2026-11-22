@@ -18,6 +18,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { makeTempFolder, removeTempFolder } from "./temp-folders.mjs";
 import { synthEntries, synthWav } from "./sound-synth.mjs";
+import { KIT_WORDS } from "./sound-kit.mjs";
 
 const run = promisify(execFile);
 
@@ -63,17 +64,28 @@ export async function curlBytes(url) {
   }
 }
 
-/** deps: directory (the download folder), addMedia(file, {name, mime, extra}), fetch, catalog, curl(url) → bytes, retryWaits (ms). */
-export function createSoundLibrary({ directory, addMedia, fetch = globalThis.fetch, catalog = null, curl = fetch === globalThis.fetch ? curlBytes : null, retryWaits = [1000, 3000] } = {}) {
+// The game packs: interface blips and sci-fi lasers stay searchable by name, but the automatic pass
+// never picks them for a move (the owner, 2026-11-22: "it sounds like a fucking laser gun is shooting").
+export const PASS_EXCLUDED = new Set(["kenney-interface", "kenney-scifi"]);
+// Each effect kind's words, as the edit kit names its cuts ("edit" says nothing about the kind).
+const KIND_TERMS = Object.fromEntries(Object.entries(KIT_WORDS).map(([kind, text]) => [kind, words(text).filter((word) => word !== "edit")]));
+
+/** deps: directory (the download folder), addMedia(file, {name, mime, extra}), fetch, catalog, curl(url) → bytes, retryWaits (ms), kit (sound-kit.mjs). */
+export function createSoundLibrary({ directory, addMedia, fetch = globalThis.fetch, catalog = null, curl = fetch === globalThis.fetch ? curlBytes : null, retryWaits = [1000, 3000], kit = null } = {}) {
   let data = catalog;
   // The catalog's downloaded sounds, then the ones kino makes itself (sound-synth.mjs: footsteps, cloth).
-  const read = () => {
+  const base = () => {
     if (!data) data = JSON.parse(readFileSync(CATALOG_FILE, "utf8"));
     if (!data.withSynth) {
       const have = new Set(data.sounds.map((sound) => sound.id));
       data = { ...data, withSynth: true, sounds: [...data.sounds, ...synthEntries().filter((sound) => !have.has(sound.id))] };
     }
     return data;
+  };
+  // With the edit kit's cuts once it is fetched (sound-kit.mjs reads its index once per change).
+  const read = () => {
+    const cuts = kit?.entries() ?? [];
+    return cuts.length ? { ...base(), sounds: [...base().sounds, ...cuts] } : base();
   };
 
   function searchSounds(text, { maxSeconds = 10 } = {}) {
@@ -144,6 +156,12 @@ export function createSoundLibrary({ directory, addMedia, fetch = globalThis.fet
       name = `${item.title}${path.extname(new URL(item.url).pathname) || ".mp3"}`;
       bytes = await readFile(await sourceFile(`music-${id}`, { url: item.url, sha256: item.sha256, name }));
       credit = { source: "kino library", id: value.trim(), title: item.title, creator: "Kevin MacLeod", page: item.page, license: item.license, licenseUrl: item.licenseUrl, line: item.credit };
+    } else if (item.source === "edit-kit") {
+      const file = kit?.file(id);
+      if (!file) throw new SoundLibraryError("not_found", `The edit kit's ${id} is no longer on disk; place_sounds fetches the kit again.`);
+      bytes = await readFile(file);
+      name = `${id}.wav`;
+      credit = kit.credit(id);
     } else if (item.synth) {
       bytes = synthWav(item.synth);
       name = `${id}.wav`;
@@ -170,7 +188,19 @@ export function createSoundLibrary({ directory, addMedia, fetch = globalThis.fet
   // The sounds offered for one visible action (library sounds actions:true, place_sounds): the best
   // matches for `text`, ties in this project's own order (seed, as listMusic), files in `skip` left
   // out, low sounds (sub, low, rumble) only when `low` is true (impacts: never on a dim or a fade).
-  function offerSounds(text, { seed = "", skip = new Set(), low = false, count = 3, maxSeconds = 3 } = {}) {
+  // `edit` (effect kinds, best first: engine/sfxFeatures.js EDIT_KINDS) offers for a move instead:
+  // only measured sounds of those kinds (sound.fx), never a pitched tone or a game pack's, the edit
+  // kit's before the CC0 fallback, then by kind, then this project's order.
+  function offerSounds(text, { seed = "", skip = new Set(), low = false, count = 3, maxSeconds = 3, edit = null } = {}) {
+    if (Array.isArray(edit)) {
+      const rank = (sound) => (sound.source === "edit-kit" ? 0 : 10) + edit.indexOf(sound.fx.kind);
+      // A catalog sound counts only when its own words agree with its measured kind (typing measures
+      // as a whoosh: its words do not say so).
+      const agrees = (sound) => sound.source === "edit-kit" || words(sound.words).some((word) => KIND_TERMS[sound.fx.kind]?.includes(word));
+      return read().sounds.filter((sound) => sound.fx && edit.includes(sound.fx.kind) && !PASS_EXCLUDED.has(sound.source) && sound.seconds <= maxSeconds && !skip.has(sound.id) && agrees(sound))
+        .sort((a, b) => rank(a) - rank(b) || hash(`${seed}:${a.id}`) - hash(`${seed}:${b.id}`))
+        .slice(0, count);
+    }
     let found;
     try { found = searchSounds(text, { maxSeconds }).results; } catch { return []; }
     const isLow = (sound) => words(`${sound.id} ${sound.words}`).some((word) => LOW_WORDS.includes(word));
@@ -196,7 +226,9 @@ export function createSoundLibrary({ directory, addMedia, fetch = globalThis.fet
     return (near.length ? near : ["swish", "click", "impact"]).slice(0, count);
   }
 
-  return { searchSounds, offerSounds, nearestKinds, listMusic, importItem, catalog: read };
+  // The edit kit, fetched once (sound-kit.mjs ensure); a no-op without one.
+  const ensureKit = async () => (kit && !kit.ready() ? kit.ensure() : { fetched: 0, failed: [] });
+  return { searchSounds, offerSounds, nearestKinds, listMusic, importItem, ensureKit, catalog: read };
 }
 
 /**
@@ -296,11 +328,13 @@ export function librarySoundsText({ query, results }, { searchOn = false, action
   }
   // A sound kino makes in code (sound-synth.mjs) is not a CC0 file: the header counts it apart and its line says so.
   // The count is of every match, as "N of M" is: a made sound past the first 10 is still not CC0.
-  const shown = results.slice(0, 10), made = results.filter((sound) => sound.synth).length;
-  const kind = !made ? "CC0 library sounds" : made === results.length ? "library sounds made by kino" : `library sounds (${made} made by kino, the rest CC0)`;
+  // The edit kit's cuts (sound-kit.mjs) are not CC0 either: found on YouTube, license unknown.
+  const shown = results.slice(0, 10), made = results.filter((sound) => sound.synth).length, kit = results.filter((sound) => sound.source === "edit-kit").length;
+  const kind = kit ? `library sounds (${kit} from the edit kit, license unknown${made ? `, ${made} made by kino` : ""}${kit + made < results.length ? ", the rest CC0" : ""})`
+    : !made ? "CC0 library sounds" : made === results.length ? "library sounds made by kino" : `library sounds (${made} made by kino, the rest CC0)`;
   return [
     `${shown.length} of ${results.length} ${kind} for "${query}" (seconds, loudness):`,
-    ...shown.map((sound) => `sfx:${sound.id} ${sec(sound.seconds)}s ${levelWords(sound)}: ${sound.words}${sound.synth ? " (made by kino)" : ""}`),
+    ...shown.map((sound) => `sfx:${sound.id} ${sec(sound.seconds)}s ${levelWords(sound)}: ${sound.words}${sound.synth ? " (made by kino)" : sound.source === "edit-kit" ? " (edit kit)" : ""}`),
     'Import one: project {action:"import", file:"sfx:<id>"} (credit kept). Put each on a visible action only.',
     ...(actions > 0 ? [`This cut has ${actions} visible actions: library {topic:"sounds", actions:true}.`] : []),
   ].join("\n");
@@ -324,7 +358,7 @@ export function actionSoundsText({ scene, actions, more = 0, offers = {}, unmeas
     return `${action.id} ${action.at.toFixed(2)} ${action.tags.join("+").padEnd(width)}  ${offer}${action.songHit ? " · the song hits here" : ""}`;
   });
   return [
-    `${actions.length + more} visible actions in ${scene} (kino's moves and the clips' measured events)${clips}; sound effects on them now: ${placed}. Each with a CC0 sound:`,
+    `${actions.length + more} visible actions in ${scene} (kino's moves and the clips' measured events)${clips}; sound effects on them now: ${placed}. Each with a measured edit sound (a flash a boom, never a game blip or a pitched tone):`,
     ...lines,
     ...(more ? [`${more} more after ${actions.at(-1).at.toFixed(2)} s.`] : []),
     `Place any: edit {ops:[{op:"place_sounds", at:["${actions[0].id}"${actions[1] ? `, "${actions[1].id}"` : ""}]}]}: each lands its transient on the action, under the song there by kind (impact and flash 0 LU, whoosh, whip and glitch 2, tap and click 5; under sets it).`,
