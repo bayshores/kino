@@ -4177,6 +4177,9 @@ export function createAgentService(deps) {
       if (ops.wrapped) resolver.fixes.push("ops {…} → [{…}]");
       const stale = baseRevision !== undefined && baseRevision < record.revision;
       let after, work, translation;
+      // (A compose shorter than the reference gate's floor is judged on what it builds, below.)
+      const composes = ops.filter((op) => op?.op === "compose");
+      if (composes.length && !composes.some((op) => op.duration < REFERENCE_SKIP_UNDER)) await refuseComposeEarly(projectId, before);
       try {
         try { translation = translateAll(ops, resolver, before); }
         catch (error) { throw new AgentError("bad_input", error.message, { safeToRetry: true }); }
@@ -6354,20 +6357,34 @@ export function createAgentService(deps) {
   // none before, "more" after, else null. Footage and sound placed as they are (video and audio
   // layers) are material, not building; so is a sound's volume (fades and dips, such as the
   // fades fit_music gives the song a board op adds: run dm2-a's board was refused for them).
+  function builtIds(document) {
+    const found = new Set();
+    const walk = (list) => { for (const animation of list ?? []) { found.add(animation.id); walk(animation.animations); } };
+    for (const scene of document.scenes ?? []) for (const layer of scene.layers ?? []) {
+      if (layer.type === "audio") continue;
+      if (layer.type !== "video") found.add(layer.id);
+      walk(layer.animations);
+    }
+    return found;
+  }
   function buildsSomething(before, after) {
-    const ids = (document) => {
-      const found = new Set();
-      const walk = (list) => { for (const animation of list ?? []) { found.add(animation.id); walk(animation.animations); } };
-      for (const scene of document.scenes ?? []) for (const layer of scene.layers ?? []) {
-        if (layer.type === "audio") continue;
-        if (layer.type !== "video") found.add(layer.id);
-        walk(layer.animations);
-      }
-      return found;
-    };
-    const old = ids(before);
-    if (![...ids(after)].some((id) => !old.has(id))) return null;
+    const old = builtIds(before);
+    if (![...builtIds(after)].some((id) => !old.has(id))) return null;
     return old.size ? "more" : "first";
+  }
+  // A compose always builds (its shots cut the video), so its gates are asked on the video as it is,
+  // before it measures the footage, ranks hero moments, reads the song and checks the edit: a
+  // refused compose took 10 s warm and 29 s with cold hero and song files (99 s in a real run).
+  // The same gates run again on the built edit, as for every other edit.
+  async function refuseComposeEarly(projectId, before) {
+    const first = builtIds(before).size === 0;
+    if (first) await refuseOutOfOrder(projectId, before);
+    if (!first && cutsVideo(before)) return;
+    const gate = await boardGate(projectId, before, before);
+    if (!gate) return;
+    throw Object.assign(new AgentError("board_needed", `Nothing was built: the storyboard comes before the cut, so the person can still change it. Next: ${gate.step}.`, {
+      next: "Importing media, the board op, library, look, notes and inspect work now.",
+    }), { nextCall: gate.call });
   }
   // Building before the order step is done (brief.mjs orderStep) is refused with its call.
   // Calls the person made or allowed in the app go ahead, as at the other gates.

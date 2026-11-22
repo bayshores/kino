@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { createDocument, createLayer, createScene, parseDocument } from "../engine/model.js";
 import { createComponentInstance, expandComponents } from "../engine/linkedComponents.js";
 import { exportFrameTimes } from "../engine/exportOptions.js";
-import { exportScene, gridSamplesKept, renderSceneFrames, renderStills, selectSamples } from "./export.mjs";
+import { exportScene, extractVideoJobs, gridSamplesKept, renderSceneFrames, renderStills, selectSamples } from "./export.mjs";
 import { createCheckPictures } from "./check-pictures.mjs";
 import { ffmpeg, makeVideo, readImage, readVideoFrames, skipWithoutMediaTools } from "./media.test.support.mjs";
 
@@ -314,6 +314,23 @@ test("a check render keeps the video pictures it drew, so checking the same timi
   await renderStills(scene, [1.7], { mediaRoot, width: SIZE, checkCache: small });
   await renderStills(scene, [1.7], { mediaRoot, width: SIZE, checkCache: small });
   assert.equal(await extractionRuns(), 4, "pictures over the limit are extracted again");
+});
+
+test("video layers extract a few at once, and a failure starts no more and waits for the running ones", async () => {
+  let running = 0, most = 0;
+  const ended = [];
+  const job = (name, fail = false) => async () => {
+    running += 1; most = Math.max(most, running);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    running -= 1; ended.push(name);
+    if (fail) throw new Error(`${name} failed`);
+  };
+  await extractVideoJobs(Array.from({ length: 7 }, (_, index) => job(index)), 3);
+  assert.equal(most, 3, "at most 3 at once");
+  assert.equal(ended.length, 7);
+  ended.length = 0;
+  await assert.rejects(extractVideoJobs([job("a", true), job("b"), job("c"), job("d"), job("e")], 2), /a failed/);
+  assert.deepEqual(ended.sort(), ["a", "b"], "the one running beside it ended; none started after the failure");
 });
 
 test("a sparse grid keeps only the samples its times show, and the stream ends after the last", () => {
