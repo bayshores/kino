@@ -4116,7 +4116,7 @@ export function createAgentService(deps) {
         if (was && was.duration !== scene.duration) work.notes.push(...await bareGapLines(scene, afterCodes, { only: "end" }));
         if (touched.size && scene.layers?.some((layer) => touched.has(layer.id))) work.notes.push(...bareStripLines(scene, afterCodes, { ids: touched, than: was }));
         // How much the scene repeats itself, when this edit added, removed or moved a shot (a fact, never a finding).
-        if (shotsChanged(was, scene)) { const variety = await varietyLineFor(after, scene); if (variety) work.notes.push(variety); }
+        if (shotsChanged(was, scene)) { const variety = await varietyLineFor(after, scene, { onlyNarrow: true }); if (variety) work.notes.push(variety); }
       }
       // A script layer this edit added or changed is drawn at 3 times; a failure or an empty
       // picture is one line (script-layer-frames.mjs testDrawScriptLayers). Silent when it drew fine.
@@ -4394,13 +4394,13 @@ export function createAgentService(deps) {
     // What comes back in the checked (or main) scene: a fact beside techniques, never a finding.
     const returnsScene = scene ? record.document.scenes.find((item) => item.id === scene.id) : videoScene(record.document);
     if (returnsScene) lines.push(options.pixels ? await returnsLineFor(returnsScene, record.document, fonts) : sceneReturnsLine(returnsScene, { scenes: record.document.scenes }));
-    // And how much it repeats itself (files, reshown stretches, move stacks, card styles): facts and an offer, never a finding.
-    if (returnsScene) { const variety = await varietyLineFor(record.document, returnsScene); if (variety) lines.push(variety); }
     // Where the background shows between two full-frame shots, measured: a fact beside it, never a finding.
     if (returnsScene) lines.push(...await bareGapLines(returnsScene, codes), ...bareStripLines(returnsScene, codes));
     // And how much of it is designed, with the deck's unused cards and the references' own share.
     const madeText = returnsScene ? madeTextOf(result) : "";
     if (madeText) lines.push(madeText);
+    // And how much it repeats itself (files, reshown stretches, move stacks, card styles): facts and an offer, never a finding.
+    if (returnsScene) { const variety = await varietyLineFor(record.document, returnsScene); if (variety) lines.push(variety); }
     // What plays on the song's drop and section starts, and whether it was shown before: facts.
     if (returnsScene) lines.push(...await sceneCueLinesFor(record.document, returnsScene).catch(() => []));
     // Where the mix passes the limiter, measured without a render: a fact line when the scene has sound.
@@ -4774,9 +4774,11 @@ export function createAgentService(deps) {
   // The scene's variety line (engine/quality/variety.js), or "" with nothing to say. The style bible's
   // moves and moments are the declared motifs. Files are named from their saved records (at most the few
   // the line names); the scanned shots no layer plays are read only when the edit is narrow (the offer).
-  async function varietyLineFor(document, scene) {
+  // A receipt (onlyNarrow) prints it only when the edit is narrow, so a small edit's answer stays small.
+  async function varietyLineFor(document, scene, { onlyNarrow = false } = {}) {
     const plain = varietyFacts(scene);
     if (!plain.shots && !plain.cards.length) return "";
+    if (onlyNarrow && !varietyNarrow(plain).length) return "";
     const style = (await agentState.read(document.id).catch(() => null))?.brief?.style;
     const facts = varietyFacts(scene, { declared: [...(style?.moves ?? []), ...(style?.moments ?? [])].map((entry) => entry?.tag).filter(Boolean) });
     const srcs = new Set([...(facts.breadth?.files.slice(0, 2) ?? []).map((file) => file.src), facts.breadth?.run.src, ...facts.reshown.list.slice(0, 2).map((entry) => entry.src)].filter(Boolean));
