@@ -1089,6 +1089,9 @@ How to read it:
   (homographic registration with people painted out, jump rejection, Gaussian-smoothed path, one fixed zoom up to 1.15,
   Core Image + AVAssetWriter, sound copied; a copy that jerks worse is not used).
   Evidence: `backend/agent-cutout.test.mjs` ("stabilize smooths"). Gap: no rolling-shutter fix; up to 1080p; macOS only.
+- **Clear a flat background** (`cut_out {engine:"color"}`): Test-verified. An image layer's flat background (border
+  color or `color`) becomes transparency by color-to-alpha in place; `keepInside` clears only what joins the edge.
+  Evidence: `backend/agent-cutout.test.mjs` ("engine color"). Gap: images only; one background color.
 - **Pin to a track** (`pin`, check `track_lost`): Verified. The layer follows the track through `evaluateLayer`, low
   frames hold, the check names the seconds. Evidence: `backend/agent-cutout.test.mjs`. Gap: Lottie export and pinned layers in groups.
 - **No cross-platform model**: every other model checked had a blocking license or size.

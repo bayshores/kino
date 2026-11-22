@@ -1343,7 +1343,21 @@ function checkTrackOrPin(operation, type) {
 // checked here, so a wrong value is refused before any picture is decoded. It names the new layer
 // now ("<layer name>-<output>" without a file extension, or `name`), so later operations in the
 // same edit can use that name. The agent service does the rest (cutout-operation.mjs runCutOut).
-const CUTOUT_FIELDS = new Set(["type", "sceneId", "layerId", "output", "engine", "grow", "feather", "color", "invert", "points", "exclude", "time", "referenceId", "behindText", "name", "refine", "fillHoles", "openEdges", "edge", "width", "step", "detail", "at", "dur", "until"]);
+// engine "color" makes no new layer: it clears the image layer's own flat background.
+const CUTOUT_FIELDS = new Set(["type", "sceneId", "layerId", "output", "engine", "grow", "feather", "color", "invert", "points", "exclude", "time", "referenceId", "behindText", "name", "refine", "fillHoles", "openEdges", "edge", "width", "step", "detail", "at", "dur", "until", "keepInside"]);
+// engine "color" clears an image layer's flat background in place (clear-background-operation.mjs):
+// it takes only these fields.
+const CLEAR_FIELDS = new Set(["type", "sceneId", "layerId", "engine", "color", "keepInside"]);
+const CUT_OUT_ENGINES = [...CUTOUT_ENGINES, "color"];
+function checkClearBackground(operation) {
+  const extra = Object.keys(operation).filter((key) => !CLEAR_FIELDS.has(key)).map((key) => ({ referenceId: "above or behind", behindText: "behind" })[key] ?? key);
+  if (extra.length) throw new Error(`engine "color" clears the flat background of an image layer in place and takes layer, color and keepInside; ${[...new Set(extra)].join(", ")} ${extra.length > 1 ? "are" : "is"} for the subject engines.`);
+  if (typeof operation.layerId !== "string") throw new Error('cut_out engine "color" needs layer: the image layer whose flat background to clear.');
+  if (operation.color !== undefined && operation.color !== "auto" && !(typeof operation.color === "string" && /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(operation.color)))
+    throw new Error(`color is the background color to clear: "auto" (default: the most common color of the picture's border) or "#rrggbb", not ${JSON.stringify(operation.color)}.`);
+  if (operation.keepInside !== undefined && typeof operation.keepInside !== "boolean")
+    throw new Error(`keepInside must be true (clear only the background joined to the picture's edge, so a card's fill and details stay opaque) or false (default), not ${JSON.stringify(operation.keepInside)}.`);
+}
 // [[x%, y%], …] of the clip's own picture, 1 to 8 points.
 function checkPoints(name, value) {
   const point = (item) => Array.isArray(item) && item.length === 2 && item.every((part) => typeof part === "number" && part >= 0 && part <= 100);
@@ -1383,9 +1397,11 @@ function replacedCutOut(operation, document) {
 function checkCutOut(operation, resolver, document) {
   const extra = Object.keys(operation).filter((key) => !CUTOUT_FIELDS.has(key));
   if (extra.length) {
-    const suggestions = closest(extra[0], ["output", "engine", "grow", "feather", "color", "invert", "points", "exclude", "time", "above", "behind", "name", "refine", "fillHoles", "openEdges", "edge", "width", "step", "detail", "at", "dur", "until"]);
-    throw Object.assign(new Error(`cut_out has no ${extra.join(", ")}; it takes layer, output, engine, grow, feather, color, invert, points, exclude, time, above, behind, name, refine, fillHoles, openEdges, edge, at, dur, until and, for output "outline", width, step and detail.`), { suggestions });
+    const suggestions = closest(extra[0], ["output", "engine", "grow", "feather", "color", "invert", "points", "exclude", "time", "above", "behind", "name", "refine", "fillHoles", "openEdges", "edge", "width", "step", "detail", "at", "dur", "until", "keepInside"]);
+    throw Object.assign(new Error(`cut_out has no ${extra.join(", ")}; it takes layer, output, engine, grow, feather, color, invert, points, exclude, time, above, behind, name, refine, fillHoles, openEdges, edge, at, dur, until, for output "outline" width, step and detail, and for engine "color" keepInside.`), { suggestions });
   }
+  if (operation.engine === "color") return checkClearBackground(operation);
+  if (operation.keepInside !== undefined) throw new Error('keepInside is for engine "color" (clearing an image\'s flat background).');
   cutOutSpan(operation, document);
   if (operation.edge !== undefined && !["auto", "crisp", "soft"].includes(operation.edge))
     throw Object.assign(new Error(`edge must be "auto" (default for a subject: crisp on drawn footage, soft on camera footage), "crisp" or "soft", not ${JSON.stringify(operation.edge)}.`), { suggestions: closest(String(operation.edge), ["auto", "crisp", "soft"]) });
@@ -1400,8 +1416,8 @@ function checkCutOut(operation, resolver, document) {
   const output = operation.output ?? "subject";
   if (!CUTOUT_OUTPUTS.includes(output))
     throw Object.assign(new Error(`output must be ${CUTOUT_OUTPUTS.map((name) => `"${name}"`).join(", ")}, not ${JSON.stringify(operation.output)}.`), { suggestions: closest(String(operation.output), CUTOUT_OUTPUTS) });
-  if (operation.engine !== undefined && !CUTOUT_ENGINES.includes(operation.engine))
-    throw Object.assign(new Error(`engine must be ${CUTOUT_ENGINES.map((name) => `"${name}"`).join(", ")}, not ${JSON.stringify(operation.engine)}.`), { suggestions: closest(String(operation.engine), CUTOUT_ENGINES) });
+  if (operation.engine !== undefined && !CUT_OUT_ENGINES.includes(operation.engine))
+    throw Object.assign(new Error(`engine must be ${CUT_OUT_ENGINES.map((name) => `"${name}"`).join(", ")}, not ${JSON.stringify(operation.engine)}.`), { suggestions: closest(String(operation.engine), CUT_OUT_ENGINES) });
   if (operation.grow !== undefined && !(typeof operation.grow === "number" && Math.abs(operation.grow) <= 100))
     throw new Error(`grow must be a number of pixels from -100 to 100 (positive makes the subject bigger), not ${JSON.stringify(operation.grow)}.`);
   if (operation.feather !== undefined && !(typeof operation.feather === "number" && operation.feather >= 0 && operation.feather <= 200))
@@ -1572,7 +1588,8 @@ export function translateAll(operations, resolver, document) {
           made.push(...createdIds(cut));
           parts.push(cut);
         }
-        if (first.type === "cut_out") cutouts.push(first);
+        // engine "color" makes no subject copy, so no move reuses it.
+        if (first.type === "cut_out" && first.engine !== "color") cutouts.push(first);
         made.push(...createdIds(first));
         parts.push(first);
         // mediaStart/mediaDuration on a shape or text became a Show and a Hide (showWindowAsAnimations):
