@@ -2324,6 +2324,18 @@ test("crop_no_subject: where no face was found, the window must keep what kino s
   assert.ok((await cropRun("crop_no_subject", tall(), faceLed)).findings.every((finding) => !/what kino sees/.test(finding.message)));
 });
 
+test("crop_no_subject: on a screen recording the marked box is the subject (no saliency error, no look needed) and the fix offers that mark, not frame_shot", async () => {
+  const sees = { [TALL_CROP.src]: { samples: [0, 0.5, 1, 1.5, 2].map((t) => ({ t, faces: [], people: [], subjects: [{ box: [0.25, 0.2, 0.3, 0.5], kind: "saliency" }] })) } };
+  const screenRun = (document, looks) => check("crop_no_subject", document, { scene: document.scenes[0], mediaSizes: { [TALL_CROP.src]: { width: 1920, height: 1080, screen: true } }, people: sees, ...(looks ? { sourceLooks: looks } : {}) });
+  // Not marked: the saliency box is not judged on a screen; the crop is arbitrary, and the fix is the mark_subject call with the box the crop shows.
+  const [arbitrary] = (await screenRun(tall())).findings;
+  assert.deepEqual([arbitrary.severity, arbitrary.fix.kind], ["warn", "hint"]);
+  assert.match(arbitrary.fix.text, /screen recording: mark the part it shows as its subject.*"op":"mark_subject","layer":"keeper","t":0,"box":\[34\.2,0,31\.7,100\],"part":"<the part>"/);
+  // Marked with a box and never looked at: the mark stands (a camera shot's unlooked mark would not).
+  assert.deepEqual((await screenRun(keeperMarked([36, 10, 28, 80]))).findings, []);
+  assert.equal((await cropRun("crop_no_subject", keeperMarked([36, 10, 28, 80]), sees)).findings[0].severity, "error");
+});
+
 test("crop_no_subject replay: a 9:16 crop of 17 16:9 shots flags each whole face it cut, no eye strip", async () => {
   // Revision 31 of a failed edit, numbers only: 17 shots cropped by hand to 28.8% of the file's
   // width, and one face box per shot hand-labeled on its source still (null: no face to see).
