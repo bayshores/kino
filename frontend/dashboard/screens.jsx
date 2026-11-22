@@ -5,7 +5,7 @@
 // the mouse-first design, with controls from controls.jsx. No screen has a Back button: the top
 // line's Stage tab (F1) and Esc go back to the stage.
 import React, { useEffect, useRef, useState } from "react";
-import { act, frameUrl, listTrash, turnReview } from "./api.js";
+import { act, frameUrl, listTrash, projectPosterUrl, turnReview } from "./api.js";
 import { ago, callSummary, clock, cut, tokens } from "./format.js";
 import { KEY_HELP, parseCommand } from "./keys.js";
 import { APPROVAL_WORDS } from "./words.js";
@@ -38,11 +38,18 @@ export function Screen({ title, children, actions, labelId = "screen-title", cla
 
 // ---- projects ----------------------------------------------------------------------------------
 
-/** The open project's first scene at its middle, as a poster; other projects show a plain tile. */
+/**
+ * A project's poster: the open project's first scene at its middle; another project's newest
+ * render or look frame (backend/posters.mjs, made once a revision and only for cards on screen:
+ * the picture loads lazily). A project with neither shows a plain tile.
+ */
 function Poster({ data, project }) {
+  const [missing, setMissing] = useState(null);
   const scene = project.id === data.projectId ? data.record?.document?.scenes?.[0] : null;
-  if (!scene) return <span className="proj-poster" aria-hidden="true" />;
-  return <img className="proj-poster" alt="" loading="lazy" src={frameUrl({ projectId: project.id, sceneId: scene.id, time: Math.round(scene.duration * 50) / 100, width: 192, rev: data.record.revision, low: true })} />;
+  if (scene) return <img className="proj-poster" alt="" loading="lazy" src={frameUrl({ projectId: project.id, sceneId: scene.id, time: Math.round(scene.duration * 50) / 100, width: 192, rev: data.record.revision, low: true })} />;
+  const src = projectPosterUrl(project.id, project.revision);
+  if (missing === src) return <span className="proj-poster" aria-hidden="true" />;
+  return <img className="proj-poster" alt="" loading="lazy" decoding="async" src={src} onError={() => setMissing(src)} />;
 }
 
 /** One project as a card: its poster, its name, its revision and age, and open, duplicate, trash. */

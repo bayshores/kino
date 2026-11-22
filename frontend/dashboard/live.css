@@ -42,9 +42,11 @@
 .agent-why { margin: 0; padding: 8px 12px; border-top: 1px solid var(--line-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agent-why .faint { margin-right: 1ch; }
 
-.note-box { display: flex; align-items: center; gap: 6px; margin: 0 10px 10px; padding: 4px 4px 4px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg1); }
+/* The note grows with what is typed, up to 4 lines, then scrolls; its buttons stay on the last line. */
+.note-box { display: flex; align-items: flex-end; gap: 6px; margin: 0 10px 10px; padding: 4px 4px 4px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg1); }
 .note-box:focus-within { border-color: var(--fg1); }
-.note-box textarea { flex: 1; min-width: 0; resize: none; border: 0; background: none; color: var(--fg0); font: inherit; line-height: 26px; height: 26px; padding: 0; outline: none; }
+.note-box textarea { flex: 1; min-width: 0; resize: none; border: 0; background: none; color: var(--fg0); font: inherit; line-height: 20px; padding: 3px 0;
+  field-sizing: content; min-height: 26px; max-height: 86px; overflow-y: auto; box-sizing: border-box; outline: none; }
 .note-box textarea::placeholder { color: var(--fg2); }
 .note-point { color: var(--fg1); }
 .note-send { background: var(--accent); color: var(--bg0); border-radius: var(--radius); }
@@ -136,9 +138,22 @@
 .live-dock .tb { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; background: var(--bg0); color: var(--fg0); font-size: 12px; border-radius: 0; text-decoration: none; }
 .live-dock .tb:hover { background: var(--bg1); }
 .live-dock .tb[aria-pressed="true"] { background: var(--yellow); color: var(--on-yellow); }
+/* While it runs: its percent beside the chip and a bar along the dock's foot. */
+.live-dock.in { background: var(--bg0); }
+.live-dock-percent { display: inline-flex; align-items: center; padding: 0 10px 0 2px; font-family: var(--mono-ui); font-size: 12px; color: var(--fg1); font-variant-numeric: tabular-nums; }
+.live-dock-bar { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--accent); transition: width 400ms linear; }
+/* Done: the render's poster, its length and size, and Open. */
+.live-dock.render-done { align-items: stretch; background: var(--bg0); }
+.render-done-poster { display: block; width: 96px; height: 54px; object-fit: cover; background: var(--bg1); }
+.render-done-facts { display: grid; grid-template-columns: auto auto; align-content: center; column-gap: 10px; row-gap: 2px; padding: 0 12px; white-space: nowrap; }
+.render-done-mark { grid-column: 1 / -1; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg0); }
+.render-done-mark .glyph { color: var(--ok); }
+.render-done-fact { font-family: var(--mono-ui); font-size: 11px; color: var(--fg1); }
+.live-dock.render-done .render-done-open { height: auto; border-left: 1px solid var(--line-soft); }
 
 @media (prefers-reduced-motion: reduce) {
-  .live-need, .live-rail, .live-dock.in, .crew-now .live-dot { animation: none !important; }
+  .live-need, .live-rail, .live-dock.in, .live-dock.done, .crew-now .live-dot { animation: none !important; }
+  .live-dock-bar { transition: none; }
 }
 .still .live-dot, .live-need.still, .live-rail.still, .live-dock.still { animation: none; }
 

@@ -141,6 +141,19 @@ export function seenUrl(projectId, file) {
 }
 
 export const renderFileUrl = (jobId) => `/api/dashboard/renders/${encodeURIComponent(jobId)}/file`;
+/** A frame of finished render `jobId` (JPEG, 320 px wide; backend/posters.mjs). */
+export const renderPosterUrl = (jobId) => `/api/dashboard/renders/${encodeURIComponent(jobId)}/poster`;
+/** A project card's poster at `rev`, from its newest render or look frame (JPEG; 404 when it has none). */
+export const projectPosterUrl = (projectId, rev) => `/api/dashboard/project-poster?${new URLSearchParams({ project: projectId, rev: String(rev ?? 0) })}`;
+/** A measured reference's kept small copy (backend/inspire.mjs clipFile), by its YouTube id. */
+export const referenceClipUrl = (refId) => `/api/dashboard/inspire/clip/${encodeURIComponent(String(refId).replace(/^yt:/, ""))}`;
+
+/** Shows finished render `jobId`'s file: in Finder in the Mac app, else the file in a new tab. */
+export async function openRender(jobId) {
+  if (window.kinoDesktop?.revealRender) return window.kinoDesktop.revealRender(jobId);
+  window.open(renderFileUrl(jobId), "_blank", "noopener");
+  return { ok: true };
+}
 
 /** The library screen's catalog (backend/agent/library-catalog.mjs): every entry, the kinds and the technique groups. */
 export function libraryCatalog() {

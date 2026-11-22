@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { agentLabels, withAgentLabels } from "./dashboard/agentLabels.js";
-import { agentGoal, canWake, wakeFor, agentLog, asAsk, asSentence, agentOfCalls, agentSaid, agentTask, CREW_MS, crewAgents, crewFeed, currentCall, DETAIL_CHARS, leftWords, paneIdle, railAgents, renderDock, minutes, needWords, planStep, shownAgent, specWords, stepWords, turnWords, usefulDetails, verbKind, voiceLine } from "./dashboard/agentView.js";
+import { agentGoal, canWake, wakeFor, agentLog, asAsk, asSentence, agentOfCalls, agentSaid, agentTask, CREW_MS, crewAgents, crewFeed, currentCall, DETAIL_CHARS, leftWords, paneIdle, railAgents, renderDock, renderDoneFacts, minutes, needWords, planStep, shownAgent, specWords, stepWords, turnWords, usefulDetails, verbKind, voiceLine } from "./dashboard/agentView.js";
 
 const NOW = Date.parse("2026-10-26T10:00:30Z");
 const nova = { id: "a1", name: "Nova", kind: "claude-code", color: "#42c0b6", lastAt: "2026-10-26T10:00:20Z" };
@@ -183,6 +183,10 @@ test("live panels: the render dock while a render runs", () => {
   assert.deepEqual([dock.total, dock.done, dock.left, dock.agent.name], [300, 150, 20, "Nova"]);
   assert.equal(leftWords(dock.left), "0:20");
   assert.equal(renderDock(data({ renders: [{ ...job, status: "done" }] }), NOW), null);
+  // Done: its card says the length and size as chips, never where the file is.
+  assert.deepEqual(renderDoneFacts({ ...job, status: "done", duration: 20.72, size: 27_595_210, path: "/Users/x/exports/walk-r4-draft-R3.mp4" }), ["0:21", "28 MB"]);
+  assert.deepEqual(renderDoneFacts({ ...job, status: "done", duration: 6, size: 2_100_000 }), ["0:06", "2.1 MB"]);
+  assert.deepEqual(renderDoneFacts({ status: "done" }), []);
 });
 
 test("people never see the names kino gives agents: one is Agent, several are Agent 1, Agent 2 in the order they joined", () => {

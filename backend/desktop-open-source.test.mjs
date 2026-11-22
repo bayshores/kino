@@ -1,7 +1,8 @@
 // "o open the source" (desktop/open-source.mjs): only a trusted window may ask, and only a
 // YouTube https page is handed to the default browser. Also the settings rows that open an
 // install link or the Claude Desktop extension (desktop/agent-connect.mjs). And the chip that
-// says GPU drawing was turned off after the GPU process quit (desktop/gpu-fallback.mjs).
+// says GPU drawing was turned off after the GPU process quit (desktop/gpu-fallback.mjs). And the
+// automation gate and a render's "show in Finder" (desktop/outside.mjs).
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -10,6 +11,7 @@ import { test } from "node:test";
 import { claudeDesktopBundle, openAgentLink } from "../desktop/agent-connect.mjs";
 import { installOpenSource, openSource } from "../desktop/open-source.mjs";
 import { gpuFellBack, installGpuFallback } from "../desktop/gpu-fallback.mjs";
+import { outsideShell, revealRender, underAutomation } from "../desktop/outside.mjs";
 import { cursorInstallLink, vscodeInstallLink } from "../engine/agentLinks.js";
 
 function fakeShell() {
@@ -64,6 +66,27 @@ test("the IPC handler checks the sender", async () => {
   assert.equal((await handler({ trusted: false }, "https://www.youtube.com/watch?v=tgEWNHVbk3U")).ok, false);
   assert.equal((await handler({ trusted: true }, "https://www.youtube.com/watch?v=tgEWNHVbk3U")).ok, true);
   assert.equal(shell.opened.length, 1);
+});
+
+test("under automation (Playwright's debugging port, a temporary profile) nothing opens outside: no browser, no Finder", async () => {
+  assert.equal(underAutomation({ argv: ["/electron", "/kino"], env: {} }), false);
+  assert.equal(underAutomation({ hasSwitch: (name) => name === "remote-debugging-port" }), true);
+  assert.equal(underAutomation({ argv: ["/electron", "/kino", "--user-data-dir=/tmp/kino-profile"] }), true);
+  assert.equal(underAutomation({ env: { KINO_NO_OUTSIDE: "1" } }), true);
+  assert.equal(underAutomation({ argv: ["--user-data-dir=/tmp/x"], env: { KINO_NO_OUTSIDE: "0" } }), false);
+  const shell = { ...fakeShell(), shown: [], showItemInFolder: (file) => shell.shown.push(file) };
+  const blocked = outsideShell(shell, true);
+  assert.equal((await openSource({ shell: blocked, trusted: true, url: "https://www.youtube.com/watch?v=tgEWNHVbk3U" })).ok, false);
+  const where = async (id) => (id === "R3" ? "/renders/walk-r4-draft-R3.mp4" : null);
+  assert.equal((await revealRender({ shell: blocked, trusted: true, id: "R3", where, exists: () => true })).ok, false);
+  assert.deepEqual([shell.opened, shell.shown], [[], []]);
+  // Not automated: a finished render is shown in Finder by its id; a bad id, a gone file or an untrusted window are refused.
+  const open = outsideShell(shell, false);
+  assert.deepEqual(await revealRender({ shell: open, trusted: true, id: "R3", where, exists: () => true }), { ok: true });
+  assert.equal((await revealRender({ shell: open, trusted: true, id: "../etc", where, exists: () => true })).ok, false);
+  assert.equal((await revealRender({ shell: open, trusted: true, id: "R4", where, exists: () => true })).ok, false);
+  assert.equal((await revealRender({ shell: open, trusted: false, id: "R3", where, exists: () => true })).ok, false);
+  assert.deepEqual(shell.shown, ["/renders/walk-r4-draft-R3.mp4"]);
 });
 
 test("after the GPU process quits and Chromium draws on the CPU, every window is told once, and a trusted window can restart kino", async () => {

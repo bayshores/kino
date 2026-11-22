@@ -359,6 +359,14 @@ export function renderReady(data, now = Date.now()) {
   return { job, facts: [[Number.isFinite(job.duration) ? `${Number.isInteger(job.duration) ? job.duration : timeText(job.duration)} s` : "", job.width && job.height ? `${job.width} by ${job.height}` : ""].filter(Boolean).join(", "), [megabytes, String(job.format ?? "").toUpperCase()].filter(Boolean).join(", ")].filter(Boolean) };
 }
 
+/** A finished render's facts as chips: its length and its size (["0:21", "27.6 MB"]); never its file. */
+export function renderDoneFacts(job) {
+  const seconds = Math.round(Number(job?.duration));
+  const length = Number.isFinite(seconds) && seconds > 0 ? leftWords(seconds) : "";
+  const size = Number(job?.size) > 0 ? `${(job.size / 1e6).toFixed(job.size < 1e7 ? 1 : 0)} MB` : "";
+  return [length, size].filter(Boolean);
+}
+
 /** "0:41" from seconds, or "". */
 export const leftWords = (seconds) => (seconds == null ? "" : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`);
 
