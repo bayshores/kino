@@ -59,17 +59,17 @@ test("a render that starts stops the background segment at once, and nothing hal
   const before = await scheduler.list("p1", "s1", state);
   assert.deepEqual(before.segments.map((segment) => segment.ready), [false, false, false]);
   await until(() => scheduler.running());
-  // Heaviest first: the last segment holds both layers.
-  assert.equal(started[0], 2);
+  // Nearest the playhead (0 s) first.
+  assert.equal(started[0], 0);
   activity.emit("start");
   await until(() => !scheduler.running());
   assert.equal(aborted, 1);
-  assert.equal(await cache.locate(before.segments[2].key), null, "nothing stored for the stopped segment");
+  assert.equal(await cache.locate(before.segments[0].key), null, "nothing stored for the stopped segment");
   await new Promise((resolve) => setTimeout(resolve, 40));
   assert.equal(started.length, 1, "nothing renders while the other render runs");
   activity.emit("end");
   await until(async () => (await scheduler.list("p1", "s1", state)).segments.every((segment) => segment.ready));
-  assert.deepEqual(started.slice(0, 2), [2, 2]);
+  assert.deepEqual(started.slice(0, 2), [0, 0]);
   const after = await scheduler.list("p1", "s1", state);
   assert.equal(after.segments[2].url, `/api/dashboard/preview/${after.segments[2].key}.mp4`);
   assert.equal(await scheduler.file(after.segments[2].key), (await cache.locate(after.segments[2].key)).path);
@@ -103,7 +103,7 @@ test("a failed segment is said once and not tried again; turned off, drawing sto
   await scheduler.list("p1", "s1", state);
   await until(() => tries === 2 && scheduler.running());
   assert.equal(warnings.length, 1);
-  assert.match(warnings[0], /^\[kino\] Preview segment 3 \(4-5 s\) could not be drawn: The media file resolves outside the media directory\.$/);
+  assert.match(warnings[0], /^\[kino\] Preview segment 1 \(0-2 s\) could not be drawn: The media file resolves outside the media directory\.$/);
   on = false;
   scheduler.refresh();
   await until(() => !scheduler.running());
@@ -140,6 +140,32 @@ test("a background step waits while an agent call runs and goes a moment after i
   await step;
   assert.ok(Date.now() - endedAt >= 25, "it waited for quiet after the call");
   assert.deepEqual(ran[1], { background: true, args: ["-threads", "2", "-filter_threads", "2", "-i", "a.mp4"] });
+});
+
+test("only the segments near the playhead are drawn, none while the window is hidden, and an edit that changes the one being drawn stops it", async (t) => {
+  const drawn = [];
+  let hold = false;
+  const { scheduler, state } = await setup(t, (segment, { signal }, cache, data) => {
+    drawn.push(segment.index);
+    if (!hold) return store(segment, cache, data);
+    return new Promise((_resolve, reject) => signal.addEventListener("abort", () => { hold = false; reject(new Error("stopped")); }, { once: true }));
+  }, { ahead: 1 });
+  const at = (time) => scheduler.list("p1", "s1", { ...state, time });
+  await scheduler.list("p1", "s1", { ...state, away: true });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.deepEqual(drawn, [], "a hidden window draws nothing");
+  await until(async () => (await at(0)).segments.slice(0, 2).every((segment) => segment.ready));
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.deepEqual(drawn, [0, 1], "the segment under the playhead and the next; the last is out of reach");
+  // The playhead moves to 4.5 s, and while its segment draws, an edit recolors "late" (shown there).
+  hold = true;
+  await at(4.5);
+  await until(() => scheduler.running());
+  Object.assign(state, { revision: 2, document: document("#0000ff") });
+  scheduler.changed("p1");
+  await until(() => !hold);
+  await until(async () => (await at(4.5)).segments[2].ready);
+  assert.deepEqual(drawn, [0, 1, 2, 2]);
 });
 
 test("an edit in another project does not take the worker away from the watched project", async (t) => {

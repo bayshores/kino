@@ -1,10 +1,14 @@
 // The preview cache's background worker (step 2; preview-segments.mjs is step 1). While
-// kino is idle it renders the missing segments of the project you watch, one at a time and the
-// heaviest first, at low priority (render-activity.mjs inBackground). Idle means no render is
-// running (agent render, export, look, check, a stage frame), no agent call runs, and no playback request came in the
-// last `idleMs`. A render that starts, or playback, stops the segment at once (its abort signal):
-// nothing half-made is kept, and it is drawn again later. Segment keys hash what each segment
-// shows (preview-segments.mjs), so after an edit only the segments it touched lack a file.
+// kino is idle it renders the missing segments around the playhead of the scene you watch: the
+// segment under it and the `ahead` after it (PREVIEW_AHEAD), nearest first, one at a time, at low
+// priority (render-activity.mjs inBackground). Nothing else of the timeline is drawn, and nothing
+// at all while the stage's window is hidden (list `away`), so an agent's run of edits costs at
+// most a few segments each. Idle means no render is running (agent render, export, look, check, a
+// stage frame), no agent call runs, and no playback request came in the last `idleMs`. A render
+// that starts, or playback, stops the segment at once (its abort signal): nothing half-made is
+// kept, and it is drawn again later. So does a newer revision or a moved playhead that no longer
+// wants the segment being drawn. Segment keys hash what each segment shows (preview-segments.mjs),
+// so after an edit only the segments it touched lack a file.
 //
 // Off when KINO_PREVIEW_CACHE=off, or when `enabled()` answers false (Settings: compute.previewCache).
 // Segments of projects deleted or in the trash are removed while idle, at most every PRUNE_MS.
@@ -13,6 +17,9 @@ import { graphicsCacheInput } from "./render-devices.mjs";
 import { PREVIEW_FPS, previewSegmentKeys, previewSize, renderPreviewSegment } from "./preview-segments.mjs";
 
 export const PREVIEW_IDLE_MS = 3000;
+// Segments drawn after the one under the playhead: Play starts on drawn video for about 6 s, and
+// the stage draws live past that until the person pauses again.
+export const PREVIEW_AHEAD = 2;
 const PRUNE_MS = 10 * 60 * 1000;
 const PLANS_KEPT = 16;
 const KEY = /^[a-f0-9]{64}$/;
@@ -21,12 +28,19 @@ export function previewCacheOn(env = process.env) {
   return String(env.KINO_PREVIEW_CACHE ?? "").toLowerCase() !== "off";
 }
 
+/** The segments worth drawing for a playhead at `time`: the one under it and `ahead` after it, nearest first. */
+export function segmentsNear(segments, time, ahead = PREVIEW_AHEAD) {
+  let at = segments.findIndex((segment) => time < segment.end);
+  if (at < 0) at = Math.max(0, segments.length - 1);
+  return segments.slice(at, at + 1 + ahead);
+}
+
 /**
  * deps: `cache` (createPreviewCache), `project(id)` -> {revision, document} | null, `prepare(id,
  * revision, document, sceneId)` -> {scene, fonts} (components expanded, fonts loaded),
  * `mediaRoot`, `renderSettings()` (the machine settings), `publish(event)` (a segment is ready),
  * `enabled()`, `projectIds()` (the ids of the projects kept, not in the trash), `warn`, `idleMs`,
- * `now`; tests replace `render`, `keys` and `activity`.
+ * `ahead` (PREVIEW_AHEAD), `now`; tests replace `render`, `keys` and `activity`.
  */
 export function createPreviewScheduler(deps) {
   const { cache, project, prepare, mediaRoot } = deps;
@@ -37,16 +51,17 @@ export function createPreviewScheduler(deps) {
   const activity = deps.activity ?? { running: () => rendersRunning() + callsRunning(), listen: onRenderActivity };
   const enabled = deps.enabled ?? (() => previewCacheOn());
   const idleMs = deps.idleMs ?? PREVIEW_IDLE_MS;
+  const ahead = deps.ahead ?? PREVIEW_AHEAD;
   const now = deps.now ?? Date.now;
   const publish = deps.publish ?? (() => {});
   const warn = deps.warn ?? ((message) => console.warn(message));
   const machine = () => deps.renderSettings?.() ?? {};
   const plans = new Map();
   const failed = new Set();
-  let focus = null;
-  // The project the stage last asked about: an agent's edit in another project does not take
-  // the worker away from it, so segments are drawn only for what someone watches.
-  let watched = null;
+  // What the stage last asked about ({projectId, sceneId, time}), or null while its window is
+  // hidden: segments are drawn only there, so an agent's edit in another project, or far from the
+  // playhead, draws nothing.
+  let view = null;
   let lastBusy = 0;
   let job = null;
   let pumping = false;
@@ -94,15 +109,28 @@ export function createPreviewScheduler(deps) {
     try { return Boolean(await cache.locate(key)); } catch { return false; }
   }
 
+  // The segment being drawn stops when the view no longer wants it: the window hid, the playhead
+  // moved away, or (`latest`: `segments` are the scene's latest revision) an edit changed what it shows.
+  function dropUnwanted(segments, latest) {
+    const current = job;
+    if (!current) return;
+    const wanted = view && current.projectId === view.projectId && current.sceneId === view.sceneId &&
+      segmentsNear(segments ?? [], view.time, ahead).some((segment) => segment.index === current.index && (!latest || segment.key === current.key));
+    if (!wanted) current.controller.abort();
+  }
+
   /**
-   * GET preview: each segment of a scene at a revision with whether its file is ready.
+   * GET preview: each segment of a scene at a revision with whether its file is ready. `time` is
+   * the playhead (segments are drawn near it); `away` says the stage's window is hidden, and
+   * nothing is drawn until it asks again.
    * Returns {on, rev, fps, width, height, segments: [{index, start, end, key, ready, url?}]}.
    */
-  async function list(projectId, sceneId, { revision, document }) {
-    focus = watched = projectId;
+  async function list(projectId, sceneId, { revision, document, time = 0, away = false }) {
+    view = away ? null : { projectId, sceneId, time: Number.isFinite(time) && time > 0 ? time : 0 };
     if (!enabled()) return { on: false, rev: revision, segments: [] };
     const { size, segments } = await plan(projectId, revision, document, sceneId);
-    later(0);
+    dropUnwanted(segments, false);
+    if (view) later(0);
     return {
       on: true, rev: revision, fps: PREVIEW_FPS, width: size.width, height: size.height,
       segments: await Promise.all(segments.map(async ({ index, start, end, key }) => {
@@ -118,10 +146,17 @@ export function createPreviewScheduler(deps) {
     return (await cache.locate(key))?.path ?? null;
   }
 
-  /** A document changed: the next pass works out new keys (for the watched project, else this one). */
+  /** A document changed: the segment being drawn stops if the new revision no longer wants it, and the next pass works out new keys. */
   function changed(projectId) {
-    focus = watched ?? projectId;
     later(idleMs);
+    const current = job;
+    if (!current || current.projectId !== projectId) return;
+    (async () => {
+      const record = await project(projectId);
+      const scene = record?.document.scenes.find((entry) => entry.id === current.sceneId);
+      const { segments } = scene ? await plan(projectId, record.revision, record.document, scene.id) : {};
+      if (job === current) dropUnwanted(segments, true);
+    })().catch(() => {});
   }
 
   /** Playback or a stage request: background renders wait `idleMs` from now, and stop. */
@@ -136,19 +171,17 @@ export function createPreviewScheduler(deps) {
     return Math.max(0, lastBusy + idleMs - now());
   }
 
-  // The heaviest segment of the watched project that has no file yet.
+  // The nearest segment to the playhead (segmentsNear) that has no file yet, at the latest revision.
   async function nextSegment() {
-    const record = focus ? await project(focus) : null;
-    if (!record) return null;
-    let best = null;
-    for (const { id: sceneId } of record.document.scenes) {
-      const { scene, fonts, size, segments } = await plan(focus, record.revision, record.document, sceneId);
-      for (const segment of segments) {
-        if (failed.has(segment.key) || (best && segment.weight <= best.segment.weight)) continue;
-        if (!(await ready(segment.key))) best = { projectId: focus, sceneId, scene, fonts, size, segment };
-      }
+    const watching = view;
+    const record = watching ? await project(watching.projectId) : null;
+    if (!record?.document.scenes.some((scene) => scene.id === watching.sceneId)) return null;
+    const { scene, fonts, size, segments } = await plan(watching.projectId, record.revision, record.document, watching.sceneId);
+    for (const segment of segmentsNear(segments, watching.time, ahead)) {
+      if (failed.has(segment.key) || await ready(segment.key)) continue;
+      return { projectId: watching.projectId, sceneId: watching.sceneId, scene, fonts, size, segment };
     }
-    return best;
+    return null;
   }
 
   /** Removes the segments of projects that are no longer kept (deleted, or in the trash). */
@@ -179,7 +212,7 @@ export function createPreviewScheduler(deps) {
     if (!next || closed || job) return;
     if (waitLeft() > 0) return later(waitLeft());
     const controller = new AbortController();
-    const current = job = { key: next.segment.key, controller };
+    const current = job = { key: next.segment.key, index: next.segment.index, projectId: next.projectId, sceneId: next.sceneId, controller };
     try {
       await inBackground(() => render(next.scene, next.segment, { cache, size: next.size, fps: PREVIEW_FPS, fonts: next.fonts, mediaRoot,
         render: { ...machine(), framesAtOnce: 1 }, signal: controller.signal, projectId: next.projectId }));

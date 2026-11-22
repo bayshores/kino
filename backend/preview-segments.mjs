@@ -216,7 +216,7 @@ function keyInputs(scene, segment, { size, fps, hidden }) {
 
 /**
  * Each segment with its key and weight: [{index, start, end, first, count, weight, key}]. The
- * weight guesses how slow it is to draw live (segmentWeight), so the heaviest render first.
+ * weight guesses how slow it is to draw live (segmentWeight).
  * `scene` is the scene as the export draws it (components expanded). `fonts`, `mediaRoot` and
  * `graphics` are as for renderContentKey; `size` defaults to previewSize(scene).
  */
