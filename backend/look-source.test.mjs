@@ -298,15 +298,19 @@ test("look heroes measures the clips once and ranks their best moments; look sou
   const made = await agent("edit", { project: "heroes", ops: [{ op: "add_layer", layerType: "video", name: "footage", properties: { src: clip.src, x: 0, y: 0, width: 1920, height: 1080, mediaSourceDuration: 4.417 } }] });
   assert.equal(made.isError, undefined, made.text);
   const before = await agent("look", { project: "heroes", mode: "source" });
-  assert.match(before.text, /heroes: not ranked yet \(1 clip not measured\): look \{mode:"heroes"\}/);
+  assert.match(before.text, /hero candidates: not ranked yet \(1 clip not measured\): look \{mode:"heroes"\}/);
   const heroes = await agent("look", { project: "heroes", mode: "heroes" });
   assert.equal(heroes.isError, undefined, heroes.text);
-  assert.match(heroes.text, /^heroes: the \d+ best moments of 1 clip \(file s\)/);
+  assert.match(heroes.text, /^heroes: \d+ candidates from 1 clip \(file s\), by measured rank/);
   assert.match(heroes.text, /^1 sintel-village-dragon\.mp4 \d+\.\d s · \d+ · /m);
+  assert.match(heroes.text, /Pick the 3 strongest by what the frames show .*look \{mode:"heroes", pick:\[<n>, <n>, <n>\]\}/);
   assert.ok(heroes.data.heroes.length >= 1 && heroes.data.heroes.every((hero) => hero.src === clip.src));
-  assert.ok(existsSync(path.join(server.dataDir ?? "", "media", `${clip.id}.heroes-v1`)) || !server.dataDir, "kept beside the file");
+  // The agent's pick by eye is saved in one call; look source then names it.
+  const picked = await agent("look", { project: "heroes", mode: "heroes", pick: [1] });
+  assert.match(picked.text, /^heroes picked \(saved; the board says where they are\): 1 sintel-village-dragon\.mp4 /);
+  assert.equal((await agent("look", { project: "heroes", mode: "heroes", pick: [99] })).isError, true);
   const after = await agent("look", { project: "heroes", mode: "source" });
-  assert.match(after.text, /^heroes \(best moments, file s; \d+ ranked\):\n {2}1 sintel-village-dragon\.mp4 /m);
+  assert.match(after.text, /^hero candidates \(measured rank, file s; \d+ ranked; picked: sintel-village-dragon\.mp4 \d+\.\d s\):\n {2}1 sintel-village-dragon\.mp4 /m);
 });
 
 test("look source and mark_subject refuse what they cannot do, in words", { skip: skipWithoutMediaTools, timeout: 120_000 }, async () => {

@@ -83,14 +83,15 @@ export function flowCamera(flow, width) {
  * faces are read, saliency [[x, y, w, h]] (where the eye goes) and people [[x, y, w, h]] (each
  * whole-body box) and foreground [[x, y, w, h]] (each subject mask instance's box, largest first,
  * only on frames where no body was found) with cover (the mask's share of the picture's pixels)
- * when this computer's Vision has them, and camera (flowCamera) where motion is.
+ * when this computer's Vision has them. Every sample with motion has camera (flowCamera);
+ * options.cameraOnly reads the flow alone (no faces or text: heroes.mjs on a clip measured before).
  */
 export function measureFootage(file, options = {}) {
   // One video decode at a time in this process (process-slots.mjs).
   return heavyDecodeSlot(() => measureFootageNow(file, options));
 }
 
-async function measureFootageNow(file, { width, height, duration, signal, events = true, subjects = false } = {}) {
+async function measureFootageNow(file, { width, height, duration, signal, events = true, subjects = false, cameraOnly = false } = {}) {
   const size = measureSize(width, height, SIDE);
   const abilities = await measureAbilities();
   // Where the eye goes (Vision saliency), with the faces, when asked and this computer can.
@@ -127,7 +128,7 @@ async function measureFootageNow(file, { width, height, duration, signal, events
       previous = numbers;
       samples.push({ t: round3(index / FOOTAGE_FPS), luma: round3(numbers.luma), change: round3(change) });
       let jobs = index > 0 ? FLOW : 0;
-      if (index % 2 === 0) jobs |= TEXT | FACES | salient | bodies | masks;
+      if (index % 2 === 0 && !cameraOnly) jobs |= TEXT | FACES | salient | bodies | masks;
       await session.send(jobs, current);
       current = Buffer.alloc(frameBytes); filled = 0;
     }
@@ -140,7 +141,8 @@ async function measureFootageNow(file, { width, height, duration, signal, events
     const answer = answers[index] ?? {};
     const speed = flowSpeed(answer.flow, size.width);
     sample.motion = speed === null ? null : round3(speed);
-    if (subjects && speed !== null) sample.camera = round3(flowCamera(answer.flow, size.width));
+    // From the same flow grid, so always kept (heroes tell a camera whip from a moving subject).
+    if (speed !== null) sample.camera = round3(flowCamera(answer.flow, size.width));
     if (Array.isArray(answer.faces)) { sample.faces = answer.faces; faces = true; }
     if (salient && Array.isArray(answer.saliency)) sample.saliency = answer.saliency;
     if (bodies && Array.isArray(answer.people)) { sample.people = answer.people.map((person) => person.box).filter(Array.isArray); people = true; }
