@@ -676,6 +676,11 @@ How to read it:
   kinds shared by shots, card styles per role; style bible moves and moments print as declared. An offer of unused
   scanned shots comes when narrow. Advice only, never a gate. Evidence: `engine/quality/variety.test.js`.
   Gap: reads saved layers, so a move a script makes at render time is not seen.
+- **Move Bank**: Test-verified. `assets/move-bank.json` holds 111 moves from 15 studied human edits (13 makers), each
+  with its video and second, song section, beat, footage event, sound and kino names; the project's labeled references
+  join it. `library {topic:"moves", search}`, look board and check (the drop) print the 3 nearest, from 3 makers, none
+  the scene uses. Evidence: `backend/move-bank.test.mjs`, `backend/agent-moves.test.mjs`, `backend/agent-board.test.mjs`.
+  Gap: no pick test against the deck yet; the scene's transitions are not counted as used.
 - **Small tool answers (round 4)**: Verified. `look {mode:"changed"}` scans the whole scene against the last look's
   revision and shows every changed span, labeled in seconds, with the spans the frame limit left out; `add_animation`
   and `update_animation` take plain numbers for `property:"volume"` / `from` / `to`; `crop_no_subject` names a mark

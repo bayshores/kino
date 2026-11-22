@@ -166,10 +166,15 @@ test("look board prints the pace on each side of the song's drop and its beat ti
   // A board with footage measures the song in the background, which replaces the test's shape: write it again.
   const shape = JSON.stringify({ version: SONG_SHAPE_VERSION, seconds: 6, whole: true, sections: [{ at: 0, kind: "intro" }, { at: 3, kind: "drop", weight: 1 }], seams: [] });
   await writeFile(`${file}.song`, shape);
-  assert.match((await agent("look", { project: "pace", mode: "board" })).text, /on the drop at 3\.00 s: shot 2 \(sintel-village-dragon\.mp4\) repeats 0\.5 s/);
-  const take = (name, mediaStart, mediaOffset, mediaDuration) => ({ op: "add_layer", layerType: "video", name, properties: { src: clip.src, mediaStart, mediaOffset, mediaDuration } });
+  const boardLook = (await agent("look", { project: "pace", mode: "board" })).text;
+  assert.match(boardLook, /on the drop at 3\.00 s: shot 2 \(sintel-village-dragon\.mp4\) repeats 0\.5 s/);
+  // The Move Bank after the cue lines: what human editors did on a drop, each with its source.
+  assert.match(boardLook, /^human moves for the drop at 3 s: [a-z-]+.*\(from yt:[\w-]+ @[\d.]+, .* · .* · /m);
+  const take =(name, mediaStart, mediaOffset, mediaDuration) => ({ op: "add_layer", layerType: "video", name, properties: { src: clip.src, mediaStart, mediaOffset, mediaDuration } });
   assert.equal((await agent("edit", { project: "pace", ops: [take("climb", 0, 0, 3), take("again", 3, 2.5, 1.2)] })).isError, undefined);
-  assert.match((await agent("check", { project: "pace" })).text, /on the drop at 3\.00 s: layer again \(sintel-village-dragon\.mp4\) repeats 0\.5 s of file 2\.5-3\.7 s shown at 0-3 s/);
+  const checked = (await agent("check", { project: "pace" })).text;
+  assert.match(checked, /on the drop at 3\.00 s: layer again \(sintel-village-dragon\.mp4\) repeats 0\.5 s of file 2\.5-3\.7 s shown at 0-3 s/);
+  assert.match(checked, /^human moves for the drop at 3 s: .*\(from yt:/m);
   // A shot with drop:true pins the drop: fit_music with no payoff puts the song's heard drop (3 s) on that shot's cut (1.5 s).
   assert.equal((await editBoard("pace", [motion(0, 1.5), motion(1.5, 1.5, { drop: true }), motion(3, 1.2), motion(4.2, 1.8)], { music: "song" })).isError, undefined);
   // bars:null: kept as measured with the beats (no fresh measure of the tone).

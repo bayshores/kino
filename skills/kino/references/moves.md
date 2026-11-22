@@ -7,8 +7,8 @@ Contents: The move op · The moves · Moves example (trim paths and dashes: beha
 ## The move op
 
 - `move {name, at, dur?, id?, seed?, reduced?, look?, brand?, …its fields}`. `at` takes every time form (`1.2`, `"cue:drop"`, `"after:title.in"`). Layer fields take top-level layers or groups (a layer alone in a group means the group).
-- `library {topic:"moves", name}` gives one move's fields, their defaults and an example: read it before the first use. Without `name`: the list.
-- The receipt says when it plays, the layers it made, which of yours it animates. Its id is its name (`-2` at another time: the receipt has the call to move the first).
+- `library {topic:"moves", name}`: one move's fields, defaults and example; read it before the first use. Without `name`: the list. `search:"drop downbeat impact"`: 3 moves human editors made at such a cue, with sources.
+- The receipt: when it plays, the layers it made, which of yours it animates. Its id is its name (`-2` at another time: the receipt has the call to move the first).
 - The same id, or layers and time, replaces it; `{name, id, remove:true}` removes it. Never edit its parts.
 - `seed` picks other choices. `reduced:true`: calm fades, small moves.
 - No move runs past the scene's end: `retime` it or start earlier.
