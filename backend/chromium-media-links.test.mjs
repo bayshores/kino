@@ -4,6 +4,7 @@
 // inside the SVG as a base64 data: URL, which Chromium also kept: a final 1080x1920 render of a
 // project full of video grew the renderer by about 70 MB a frame until the Mac ran out of memory.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,6 +12,7 @@ import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { createCanvas } from "@napi-rs/canvas";
 import { createChromiumRasterizer } from "./chromium-raster.mjs";
+import { stillWorkerStarts, stopStillWorkers } from "./still-raster.mjs";
 import { Resvg } from "@resvg/resvg-js";
 import { chromiumFrameMaps, exportScene, linkEmbeddedPictures, linkedFilesKey, renderSceneFrames, resvgReadsFiles, resvgSvg } from "./export.mjs";
 import { escapeXml, renderSceneSvg } from "../engine/render.js";
@@ -158,7 +160,8 @@ test("an effect picture linked from a folder whose name has & and ' paints the s
 
 test("an export whose temporary folder has & in its name draws its effect pictures", async (t) => {
   const folders = await mkdtemp(join(tmpdir(), "kino-temporary-"));
-  t.after(() => rm(folders, { recursive: true, force: true }));
+  // The still worker (still-raster.mjs) keeps its own folder while it runs; it stops first.
+  t.after(async () => { await stopStillWorkers(); await rm(folders, { recursive: true, force: true }); });
   // A noise mask with one-pixel cells draws a noise picture of over 16 KB, which is linked.
   const rect = createLayer("rectangle", { id: "r", name: "R", x: 0, y: 0, width: 400, height: 300, fill: "#ff8040", strokeWidth: 0 });
   rect.animations = [{ id: "n", name: "noise", kind: "effect", effect: "noise-mask", start: 0, duration: 1, easing: "linear",
@@ -166,19 +169,38 @@ test("an export whose temporary folder has & in its name draws its effect pictur
   const scene = parseDocument(createDocument({ scenes: [createScene({ id: "s", width: 400, height: 300, duration: 1, background: "#102030", layers: [rect] })] })).scenes[0];
   const before = process.env.TMPDIR;
   const results = [];
+  const starts = stillWorkerStarts.count;
   try {
     for (const name of ["plain", "a&b'c"]) {
       process.env.TMPDIR = join(folders, name);
       await mkdir(process.env.TMPDIR);
       assert.equal(tmpdir(), join(folders, name));
       results.push((await exportScene(scene, { format: "png", time: 0.5 }, {})).buffer);
-      assert.deepEqual(readdirSync(join(folders, name)), [], "the export removed its folder");
+      assert.deepEqual(readdirSync(join(folders, name)).filter((entry) => !entry.startsWith("kino-still-raster-")), [], "the export removed its folder");
     }
   } finally {
     if (before === undefined) delete process.env.TMPDIR;
     else process.env.TMPDIR = before;
   }
   assert.ok(results[1].equals(results[0]), "the same picture in both folders");
+  // Both stills drew on one still worker, each with its own picture folder (raster protocol `media`).
+  assert.ok(stillWorkerStarts.count - starts <= 1, "one Electron start for both stills");
+});
+
+test("a still worker that was killed between calls is replaced at the next still", async (t) => {
+  t.after(stopStillWorkers);
+  // A noise mask draws in Chromium.
+  const rect = createLayer("rectangle", { id: "r", name: "R", x: 0, y: 0, width: 64, height: 48, fill: "#ff8040", strokeWidth: 0 });
+  rect.animations = [{ id: "n", name: "noise", kind: "effect", effect: "noise-mask", start: 0, duration: 1, easing: "linear", to: { ...effectDefaults("noise-mask"), threshold: 0.4 } }];
+  const scene = parseDocument(createDocument({ scenes: [createScene({ id: "s", width: 64, height: 48, duration: 1, background: "#102030", layers: [rect] })] })).scenes[0];
+  const first = (await exportScene(scene, { format: "png", time: 0.5 }, {})).buffer;
+  // The workers of this process (their folders are named kino-still-raster-p<pid>-).
+  const pids = execFileSync("pgrep", ["-f", `kino-still-raster-p${process.pid}-`]).toString().trim().split("\n").map(Number);
+  for (const pid of pids) process.kill(pid, "SIGKILL");
+  const starts = stillWorkerStarts.count;
+  const again = (await exportScene(scene, { format: "png", time: 0.5 }, {})).buffer;
+  assert.ok(again.equals(first), "the new worker draws the same picture");
+  assert.equal(stillWorkerStarts.count - starts, 1);
 });
 
 test("the page loads pictures only from the export's media folder", async (t) => {

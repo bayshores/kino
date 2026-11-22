@@ -307,12 +307,16 @@ async function runRasterWorker() {
   const info = fs.lstatSync(directory);
   if (!info.isDirectory() || info.isSymbolicLink()) throw new Error("The export directory must be a real directory.");
   // The folder whose PNG files the page may load by kino-frame:// link (the export's own folder).
+  // A request may name its own (`media`): the still-frame worker (backend/still-raster.mjs) lives
+  // across calls, and each call has its own folder. Only the current request's folder is answered.
+  const mediaFolder = (given) => {
+    const folder = fs.realpathSync(path.resolve(given));
+    if (!fs.statSync(folder).isDirectory()) throw new Error("The export media folder must be a directory.");
+    return folder;
+  };
   const mediaGiven = argumentValue("kino-raster-media");
-  let mediaRoot = null;
-  if (mediaGiven) {
-    mediaRoot = fs.realpathSync(path.resolve(mediaGiven));
-    if (!fs.statSync(mediaRoot).isDirectory()) throw new Error("The export media folder must be a directory.");
-  }
+  const launchMedia = mediaGiven ? mediaFolder(mediaGiven) : null;
+  let mediaRoot = launchMedia;
   const profile = path.join(directory, "profile");
   for (const child of [profile, path.join(profile, "session"), path.join(profile, "cache"), path.join(profile, "logs"), path.join(directory, "crashes")])
     fs.mkdirSync(child, { recursive: true, mode: 0o700 });
@@ -368,7 +372,7 @@ async function runRasterWorker() {
   isolatedSession.setPermissionCheckHandler(() => false);
   isolatedSession.protocol.handle(MEDIA_SCHEME, request => mediaResponse(request, mediaRoot));
   isolatedSession.webRequest.onBeforeRequest((details, callback) =>
-    callback({ cancel: !details.url.startsWith("data:") && !(mediaRoot && details.url.startsWith(`${MEDIA_SCHEME}://media/`)) }));
+    callback({ cancel: !details.url.startsWith("data:") && !details.url.startsWith(`${MEDIA_SCHEME}://media/`) }));
   const window = new BrowserWindow({
     width: 1, height: 1, useContentSize: true, show: false, frame: false,
     enableLargerThanScreen: true, focusable: false, hiddenInMissionControl: true,
@@ -408,7 +412,7 @@ async function runRasterWorker() {
     return { renderer: drawing.renderer, card: drawing.card };
   };
   await Promise.race([drawingKnown, delay(READY_WAIT)]);
-  await writeResponse({ type: "ready", version: 3, electron: process.versions.electron, chromium: process.versions.chrome, renderer: null, card: null, ...unsentDrawing() });
+  await writeResponse({ type: "ready", version: 4, electron: process.versions.electron, chromium: process.versions.chrome, renderer: null, card: null, ...unsentDrawing() });
   // The first frame is drawn once the GPU process is up, so its report has come by then; the
   // WebGL question after it may still be on its way.
   const firstAnswer = async () => {
@@ -417,6 +421,22 @@ async function runRasterWorker() {
     if (!drawing) await Promise.race([drawingKnown, delay(READY_WAIT)]);
   };
 
+  // A worker with no frame to draw rests: 1 frame a second and no painting. At 240 frames a second
+  // an idle worker used 0.11 to 0.12 CPU s every second, resting 0.037 (10 s each, 2026-11-22, a
+  // Mac), which the still-frame worker (backend/still-raster.mjs) pays between calls. A movie's
+  // next frame comes within REST_MS, so its frames keep painting.
+  const REST_MS = 250;
+  let restTimer = null;
+  const rest = () => {
+    clearTimeout(restTimer);
+    restTimer = setTimeout(() => {
+      if (handling) return;
+      window.webContents.setFrameRate(1);
+      if (window.webContents.isPainting()) window.webContents.stopPainting();
+    }, REST_MS);
+    restTimer.unref?.();
+  };
+  rest();
   let buffered = "", handling = false, ended = false;
   const failProtocol = () => {
     process.stderr.write("kino export worker received an invalid request.\n");
@@ -431,11 +451,14 @@ async function runRasterWorker() {
       // `pixels: true` asks for the raw RGBA pixels (for FFmpeg and pixel checks), otherwise a PNG file.
       // `timeoutMs`: the frame's time limit in server/chromium-raster.mjs.
       // `draft: true` (check and look frames) lets the page draw tilted layers' bitmaps smaller.
-      const { id, svg, width, height, pixels = false, draft = false, timeoutMs = FRAME_TIMEOUT } = request;
+      // `media`: this frame's picture folder (absolute), in place of the one the worker started with.
+      const { id, svg, width, height, pixels = false, draft = false, timeoutMs = FRAME_TIMEOUT, media } = request;
       if (!Number.isSafeInteger(id) || id < 1 || typeof svg !== "string" || Buffer.byteLength(svg) > 64 * 1024 * 1024 ||
           !Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 ||
           width > MAX_SIDE || height > MAX_SIDE || width * height > MAX_PIXELS || typeof pixels !== "boolean" || typeof draft !== "boolean" ||
-          !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_FRAME_TIMEOUT) return failProtocol();
+          !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_FRAME_TIMEOUT ||
+          (media !== undefined && (typeof media !== "string" || !path.isAbsolute(media) || media.length > 4096))) return failProtocol();
+      mediaRoot = media === undefined ? launchMedia : mediaFolder(media);
       // A backstop for a parent that stopped listening: backend/chromium-raster.mjs stops a frame at
       // its time limit itself and names it, so this waits 5 s longer.
       watchdog = setTimeout(() => app.exit(124), timeoutMs + 5_000);
@@ -445,6 +468,9 @@ async function runRasterWorker() {
       // every script it ran, so the renderer grew by 2-4 MB for each MB of SVG (about 70 MB a frame
       // on the busiest part of a 1080x1920 final render of a project full of video) until the Mac
       // ran out of memory.
+      clearTimeout(restTimer);
+      if (!window.webContents.isPainting()) window.webContents.startPainting();
+      window.webContents.setFrameRate(240);
       const rendererKB = await paintFrame(window.webContents, { id, svg, marker, draft });
       const image = await captureFrame(window.webContents, { width, height, marker, timeout: captureTimeout(timeoutMs) });
       await firstAnswer();
@@ -462,6 +488,7 @@ async function runRasterWorker() {
       await writeResponse({ id: request?.id, error: String(error?.message || "Chromium export failed.").slice(0, 500) });
     } finally {
       clearTimeout(watchdog);
+      rest();
       if (ended) app.quit();
     }
   }

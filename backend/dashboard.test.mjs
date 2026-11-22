@@ -163,6 +163,14 @@ test("stage frames come from the export renderer and are cached by content", asy
   assert.equal(old.status, 200);
   assert.match(old.headers.get("cache-control"), /immutable/);
   assert.notEqual(old.headers.get("etag"), fresh.headers.get("etag"), "rev 1 has no card, so it is a different frame");
+  // frame-keys gives each frame's still key (its ETag); an address with it is kept for good, and
+  // the timeline uses it in place of the revision.
+  const keys = (await dashboard(`frame-keys?project=dash&scene=${scene}&w=320&t=0.5,0.5`, { method: "GET", review: false })).body;
+  assert.deepEqual(keys.keys, [JSON.parse(fresh.headers.get("etag")), JSON.parse(fresh.headers.get("etag"))]);
+  const byKey = await server.api(`${url}&k=${keys.keys[0]}`);
+  assert.match(byKey.headers.get("cache-control"), /immutable/);
+  assert.match((await server.api(`${url}&k=0000`)).headers.get("cache-control"), /no-cache/, "a key that is not the frame's is not kept");
+  assert.equal((await dashboard(`frame-keys?project=dash&scene=${scene}&w=320&t=`, { method: "GET", review: false })).status, 400);
   const usage = (await dashboard("cache", { method: "GET", review: false })).body.cache;
   assert.ok(usage.frames >= 2 && usage.bytes > 0);
   const cleared = await dashboard("cache/clear");

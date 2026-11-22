@@ -89,6 +89,7 @@ import { planLottieEffects } from "./lottie-effect-plan.mjs";
 import { lottieParticleProblem } from "./lottie-particles.mjs";
 import { collectRasterSequences, DEFAULT_RASTER_SEQUENCE_LIMITS } from "./lottie-raster-sequences.mjs";
 import { claimRasterWorkers, createChromiumRasterizer } from "./chromium-raster.mjs";
+import { stillRasterizer } from "./still-raster.mjs";
 import { chooseRasterWorkers } from "./raster-workers.mjs";
 import { graphicsReport, listGraphics, renderSettings } from "./render-devices.mjs";
 import { isBackground, renderStarted } from "./render-activity.mjs";
@@ -3507,13 +3508,12 @@ async function renderSceneFramesNow(given, times, { mediaRoot, fonts: providedFo
   }
 }
 
-// The one Chromium worker of a check or look render (null when the scene needs none), started
-// before its media is prepared so the two overlap.
+// The Chromium worker of a check or look render (null when the scene needs none): a lease on the
+// shared still worker (still-raster.mjs), taken before its media is prepared so the two overlap.
 function startCheckRasterizer(scene, directory, signal, render) {
   if (!sceneNeedsChromium(scene)) return null;
-  const starting = createChromiumRasterizer({ directory: join(directory, "chromium"), mediaDirectory: directory, signal,
-    workers: 1, graphics: renderSettings(render).graphics, claim: claimRasterWorkers(1) });
-  // Observed now: prepareMedia may fail first, and the finally block then closes the worker.
+  const starting = stillRasterizer({ mediaDirectory: directory, signal, graphics: renderSettings(render).graphics });
+  // Observed now: prepareMedia may fail first, and the finally block then closes the lease.
   starting.catch(() => {});
   return starting;
 }
@@ -3823,17 +3823,21 @@ async function exportSceneNow(
       return await finishBuffer(Buffer.from(JSON.stringify(animation)));
     }
     if (sceneNeedsChromium(scene)) {
-      // A still is one frame: one worker. The frames of a movie or sequence may be drawn by several
+      // The frames of a movie or sequence may be drawn by several
       // workers at once when "frames at once" (context.render.framesAtOnce) or KINO_RASTER_WORKERS
       // asks for them (raster-workers.mjs chooses how many; tests pass `rasterWorkers`). They count
       // as running from this same step on (claimRasterWorkers), so an export that starts at the
       // same time leaves room for them. They draw on the card context.render.graphics names.
       // A worker that stops (a crash, or a frame out of time) is replaced and its frame drawn again
       // (chromium-raster.mjs createPool); the result says so in a warning.
-      const workers = still ? 1 : rasterWorkers ?? chooseRasterWorkers({ frames: frameCount, width: dimensions.width, height: dimensions.height,
-        framesAtOnce: machine.framesAtOnce, keepFreePercent: machine.keepFreePercent });
-      rasterizer = await createChromiumRasterizer({ directory: join(directory, "chromium"), mediaDirectory: directory, signal, workers,
-        graphics: machine.graphics, claim: claimRasterWorkers(workers), onWorkerStopped: workerStopped });
+      // A still draws on the shared still worker (still-raster.mjs) instead of starting its own.
+      if (still) rasterizer = await stillRasterizer({ mediaDirectory: directory, signal, graphics: machine.graphics });
+      else {
+        const workers = rasterWorkers ?? chooseRasterWorkers({ frames: frameCount, width: dimensions.width, height: dimensions.height,
+          framesAtOnce: machine.framesAtOnce, keepFreePercent: machine.keepFreePercent });
+        rasterizer = await createChromiumRasterizer({ directory: join(directory, "chromium"), mediaDirectory: directory, signal, workers,
+          graphics: machine.graphics, claim: claimRasterWorkers(workers), onWorkerStopped: workerStopped });
+      }
     }
     if (still) {
       aborted(signal);

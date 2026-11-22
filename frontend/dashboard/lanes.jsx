@@ -4,10 +4,10 @@
 // pinned: when the layers scroll they stay in view (under the ruler, or at the bottom of the
 // pane when the lanes above them are taller than the pane). The facts are plain
 // functions in lanes.js; the data comes from GET /dashboard/lanes (shots and spoken sentences),
-// the export renderer's frames (thumbnails, cached by the server and, per revision, the browser)
+// the export renderer's frames (thumbnails, cached by the server and, by what they show, the browser)
 // and the media's peaks (waveforms).
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { frameUrl, mediaPeaks, sceneLanes } from "./api.js";
+import { frameKeys, frameUrl, mediaPeaks, sceneLanes } from "./api.js";
 import { serverNow } from "./presence.js";
 import { nowBlock, renderAgent, runningRender } from "./topbar.js";
 import { agentLanes, captionBlocks, knownAgents, mediaId, mixBars, shotTiles, soundRows, spaced } from "./lanes.js";
@@ -91,6 +91,25 @@ function ShotTile({ tile, src, ready, percent, onSeek, duration }) {
   );
 }
 
+/**
+ * The still keys of the frames at `times`, `width` px wide (GET frame-keys), asked again for each
+ * revision: key(time) answers one, or null before the first answer. The last answer's keys stay
+ * until the next one comes, so the thumbnails do not blink while it is on its way.
+ */
+function useFrameKeys(projectId, sceneId, rev, times, width) {
+  const [answer, setAnswer] = useState(null);
+  const asked = times.join(",");
+  useEffect(() => {
+    if (!projectId || !sceneId || !times.length) return undefined;
+    let active = true;
+    frameKeys({ projectId, sceneId, times, width })
+      .then(({ keys }) => { if (active) setAnswer({ sceneId, width, keys: new Map(times.map((time, index) => [time, keys[index]])) }); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [projectId, sceneId, rev, width, asked]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (time) => (answer?.sceneId === sceneId && answer.width === width ? answer.keys.get(time) ?? null : null);
+}
+
 /** The thumbnails of `urls` that have loaded, asked for in this order (thumbnails.js). */
 function useThumbnails(urls) {
   const [, setCount] = useState(0);
@@ -140,8 +159,14 @@ export function TimelineLanes({ model, data, scene, percent, trackWidth, onSeek,
   const frameWidth = Math.max(64, Math.min(320, Math.ceil((tileWidth * ratio) / 32) * 32));
   const rev = data.record?.revision;
   // Each thumbnail's address (low: the server draws it after the stage's frames), loaded in order.
-  const tileUrls = scene && data.projectId ? tiles.map((tile) => frameUrl({ projectId: data.projectId, sceneId: scene.id, time: tile.time, width: frameWidth, rev, low: true })) : [];
-  const loadedTile = useThumbnails(tileUrls);
+  // It names what the frame shows (its still key), not the revision, so an edit refetches only
+  // the thumbnails it changed; one whose key has not come yet waits for it.
+  const keyOf = useFrameKeys(data.projectId, scene?.id, rev, tiles.map((tile) => tile.time), frameWidth);
+  const tileUrls = scene && data.projectId ? tiles.map((tile) => {
+    const key = keyOf(tile.time);
+    return key ? frameUrl({ projectId: data.projectId, sceneId: scene.id, time: tile.time, width: frameWidth, key, low: true }) : null;
+  }) : [];
+  const loadedTile = useThumbnails(tileUrls.filter(Boolean));
   const seek = (event) => {
     const rect = event.currentTarget.getBoundingClientRect();
     onSeek(Math.max(0, Math.min(duration, ((event.clientX - rect.left) / rect.width) * duration)));
