@@ -333,7 +333,7 @@ test("the shots cover the music when there is a music layer, else the whole vide
   assert.deepEqual(document.board.shots.map((shot) => [shot.id, shot.cue, shot.dur]), [["S1", 0, 2], ["S2", 2, 4]]);
   assert.deepEqual(document.board.shots[0].text, { text: "The dragon is back", family: "Inter", weight: 600, size: 86, y: 57, fill: "#ffffff" }, "a subtitle line: 4.5% of 1920 px, above the phone captions");
   const again = await editBoard("board-music", [motion(0, 2), motion(2, 4)], { music: "song" });
-  assert.deepEqual(again.data.notes, ["board r1: no change", "board music: kept as laid (the song has no drop measured; update_layer mediaOffset places it)"]);
+  assert.deepEqual(again.data.notes, ["nothing changed, so no revision was saved", "board r1: no change", "board music: kept as laid (the song has no drop measured; update_layer mediaOffset places it)"]);
   assert.equal((await record("board-music")).document.board.rev, 1, "the same board keeps its rev");
 
   // A song that is no layer yet, named by its media src: the board adds its audio layer (0 s to
