@@ -4,10 +4,11 @@ import assert from "node:assert/strict";
 import { createDocument, createLayer, createScene, parseDocument } from "./model.js";
 import { applyOperations } from "./operations.js";
 import { volumeAt } from "./animation.js";
-import { duckStretches } from "./audioDucking.js";
+import { DUCK_NAMES, duckStretches } from "./audioDucking.js";
+import { dipAt, PEAK_NAMES } from "./peakTrim.js";
 import { voiceUnderBed, volumeChurn } from "./quality/rules/sound.js";
 import { leveledVoice, levelAt, lineWays, noiseUnder, voiceLeveling, withOwnLevel } from "./mixLevels.js";
-import { louderSound, planSoundPass, soundPlacement, underFor, visibleActions } from "./soundActions.js";
+import { DIP_NAMES, effectRoom, louderSound, planSoundPass, PUMP_NAMES, soundPlacement, underFor, visibleActions } from "./soundActions.js";
 
 const sound = (id, values = {}) => createLayer("audio", { id, name: id, src: `/api/media/${id}.wav`, ...values });
 
@@ -459,12 +460,30 @@ test("the pass pumps the bed under each impact and swells into a strong hit with
   const ducked = sound("music", { mediaDuration: 10, animations: [{ id: "d", name: "Duck down", kind: "custom", easing: "smooth", start: 0.9, duration: 0.3, from: { volume: 1 }, to: { volume: 0.5 } }] });
   const busy = { ...operation, sounds: [effect(1.03, "impact", "a1")] };
   const busyReports = new Map();
-  applyOperations(documentWith([ducked]), [busy], { reports: busyReports });
+  const busyNext = applyOperations(documentWith([ducked]), [busy], { reports: busyReports });
   assert.match(busyReports.get(busy).summary, /no pump: music at 1\.03 s \(it animates volume there \(Duck down\)\)/);
+  // under is measured against the song before any duck: the duck starting before the hit (down to 0.5) leaves the impact at 0.794.
+  assert.equal(busyNext.scenes[0].layers.find((layer) => layer.id === "sfx-impact-1").volume, 0.794);
+  assert.deepEqual(DIP_NAMES, [DUCK_NAMES.down, DUCK_NAMES.up, PUMP_NAMES.down, PUMP_NAMES.up, PEAK_NAMES.down, PEAK_NAMES.hold, PEAK_NAMES.up]);
   // Five pumps in 5 s each turn the bed's level down and up, but a pump comes back to its level: no churn.
   const pumped = applyOperations(documentWith([sound("music", { mediaDuration: 10 })]), [{ ...operation, pass: { off: [] }, sounds: [1, 2, 3, 4, 5].map((at) => effect(at, "impact", `a${at}`)) }]);
   assert.equal(pumped.scenes[0].layers[0].animations.length, 10);
   assert.equal(volumeChurn(null, { scene: pumped.scenes[0] }).length, 0);
+});
+
+test("room under a new effect: the bed dips by what the place is over (8 dB at most), the effect comes down only for what that cannot fit", () => {
+  const ceiling = 10 ** (-1.5 / 20);
+  // A hit at -5 dBFS on a song at -5 dBFS, in phase (mix +1 dBFS): the song dips 6 dB there, the hit keeps its level.
+  assert.deepEqual(effectRoom({ mix: 1.12, rest: 0.56, own: 0.56, ceiling }), { gain: 0.5, factor: 1 });
+  // A hit that alone passes the ceiling (+2.7 dBFS over a song at -14.5, the trailer's sfx-hit-6) comes down to it first: x0.61 with a 4.7 dB dip, not x0.55.
+  assert.deepEqual(effectRoom({ mix: 1.375, rest: 0.188, own: 1.365, ceiling }), { gain: 0.58, factor: 0.61 });
+  // A loud song (-3 dBFS) under a hit at -4 dBFS: the 8 dB dip is the most, so the hit comes down x0.94 for the rest.
+  assert.deepEqual(effectRoom({ mix: 1.3, rest: 0.71, own: 0.63, ceiling }), { gain: 0.4, factor: 0.94 });
+  // The rest alone over the ceiling, or no share: nothing to fit here.
+  assert.equal(effectRoom({ mix: 1.2, rest: 0.9, own: 0.3, ceiling }), null);
+  // The dip itself: 0.05 s down before the place, back 0.05 s after it, from the level it holds.
+  const dip = dipAt(sound("music", { mediaDuration: 10 }), { from: 2, to: 2.1 }, 0.5, 10);
+  assert.deepEqual(dip.map((piece) => [piece.name, piece.start, piece.duration, piece.from.volume, piece.to.volume]), [["Peak down", 1.95, 0.05, 1, 0.5], ["Peak up", 2.1, 0.05, 0.5, 1]]);
 });
 
 test("a sound kept at its own level stays at 0 dB inside a leveled voice", () => {

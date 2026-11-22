@@ -464,12 +464,40 @@ const CHURN_DB = 1.5;
 const SILENT = 0.02;
 const CHURN_STEP = 0.05;
 const dbOf = (volume) => 20 * Math.log10(Math.max(1e-4, volume));
+// A duck under a sound effect is no churn: a dip that leaves a level and is back within DUCK_BACK_DB
+// of it in DUCK_SECONDS or less, while a sound effect (an audio layer heard under BED_SECONDS) plays over
+// the dip, is read at that level (place_sounds makes room for a hit with one; an agent's own 4 dB,
+// 120 ms ducks under each effect counted 3 turns in 10 s before).
+const DUCK_SECONDS = 0.5;
+const DUCK_BACK_DB = 0.5;
 
-/** The turns of `layer`'s volume from `start` to `end` scene s: [{time, volume}], fades from and to silence left out. */
-export function volumeTurns(layer, start, end) {
-  const samples = [];
-  for (let time = start; time < end - 1e-6; time += CHURN_STEP) samples.push({ time, volume: volumeAt(layer, time) });
-  samples.push({ time: end, volume: volumeAt(layer, Math.max(start, end - 0.001)) });
+// The samples with each duck under an effect (`effects`: [{start, end}] scene s) held at its level.
+function withoutDucks(samples, effects) {
+  if (!effects.length) return samples;
+  const out = samples.map((sample) => ({ ...sample }));
+  for (let i = 1; i < out.length; i += 1) {
+    const before = out[i - 1];
+    const level = dbOf(before.volume) - DUCK_BACK_DB;
+    if (!(dbOf(out[i].volume) < level)) continue;
+    let back = i;
+    while (back < out.length && dbOf(out[back].volume) < level && out[back].time - before.time <= DUCK_SECONDS + 1e-6) back += 1;
+    if (back >= out.length || out[back].time - before.time > DUCK_SECONDS + 1e-6 || dbOf(out[back].volume) > dbOf(before.volume) + DUCK_BACK_DB) continue;
+    if (!effects.some((span) => span.start < out[back].time && span.end > before.time)) continue;
+    for (let k = i; k < back; k += 1) out[k].volume = before.volume;
+    i = back;
+  }
+  return out;
+}
+
+/**
+ * The turns of `layer`'s volume from `start` to `end` scene s: [{time, volume}], fades from and to
+ * silence left out, and the ducks under `effects` ([{start, end}] scene s) read at their level.
+ */
+export function volumeTurns(layer, start, end, effects = []) {
+  const sampled = [];
+  for (let time = start; time < end - 1e-6; time += CHURN_STEP) sampled.push({ time, volume: volumeAt(layer, time) });
+  sampled.push({ time: end, volume: volumeAt(layer, Math.max(start, end - 0.001)) });
+  const samples = withoutDucks(sampled, effects);
   const turns = [];
   let extreme = samples[0];
   let direction = 0;
@@ -492,7 +520,14 @@ export function churnRun(layer, scene) {
   // A pump (place_sounds at:"all": 3 dB down at a hit, back in 0.25 s) is one move that comes back
   // to its level, so it makes no turn: the bed is read without its pumps.
   const steady = (layer.animations ?? []).some(isPump) ? { ...layer, animations: layer.animations.filter((animation) => !isPump(animation)) } : layer;
-  const turns = volumeTurns(steady, range.start, range.end);
+  // The sound effects over it: other audio layers heard under BED_SECONDS (a duck under one is no turn).
+  const effects = [];
+  for (const other of scene.layers) {
+    if (other === layer || other.id === layer.id || !other.src || other.type !== "audio" || other.enabled === false || !(Number(other.volume ?? 1) > 0)) continue;
+    const span = mediaPlaybackRange(other, scene.duration);
+    if (span && span.end - span.start < BED_SECONDS) effects.push(span);
+  }
+  const turns = volumeTurns(steady, range.start, range.end, effects);
   let worst = null;
   for (let i = 0, j = 0; i < turns.length; i += 1) {
     while (j + 1 < turns.length && turns[j + 1].time - turns[i].time <= CHURN_SECONDS) j += 1;
@@ -519,7 +554,7 @@ export function volumeChurn(model, ctx) {
       rule: "volume_churn", severity: "warn", layerId: layer.id, at: sec(worst[0].time), until: sec(worst.at(-1).time),
       message: `"${layer.name ?? layer.id}" changes direction ${worst.length} times in ${sec(worst.at(-1).time - worst[0].time)} s: the level churns.`,
       measured: `turns at ${path}`,
-      required: `under ${CHURN_TURNS} turns in any ${CHURN_SECONDS} s (fades in and out aside)`,
+      required: `under ${CHURN_TURNS} turns in any ${CHURN_SECONDS} s (fades in and out, and a duck of ${DUCK_SECONDS} s or less under a sound effect, aside)`,
       fix: { kind: "hint", text: "Hold one level: keep_line {lift:true} keeps the song untouched under a line and lifts the line (keep_line's default does this when its dip would churn), or duck_audio {replace:true, fadeUp:<the longest gap between the lines, s>} makes one dip under the whole spoken stretch." },
     });
   }

@@ -189,20 +189,23 @@ export function burnedTextFacts(frames = []) {
 }
 
 // ---------------------------------------------------------------- subtitle ranges of a clip
-// A burned-in subtitle is read on frames `step` seconds apart, so a stretch read on one frame was on
-// screen for about a step each side of it: the ranges widen each stretch by one step, join the ones
-// that touch, and answer where in the file a shot shows lettering (burned_subtitles, rankHeroes).
+// A burned-in subtitle is read on frames `step` seconds apart, so it came on somewhere between the
+// last frame read without it and the first read with it (and went off likewise): the ranges widen
+// each stretch by half a step, to the middle of that gap, join the ones that touch, and answer where
+// in the file a shot shows lettering (burned_subtitles, rankHeroes). A whole step reached back onto
+// the frame read clean: a shot trimmed to end at file 9.44 s, 0.03 s before a subtitle read at 9.47 s
+// (0.25 s step), was named for it.
 
 /** A found in-point shift may move this far (seconds): the same action a moment later or earlier (a guess). */
 export const SHIFT_MOST = 1;
 
 /**
  * The file seconds where a subtitle shows: [{from, to, box, words}] from a clip's burnedText
- * ({step, subtitles}), each stretch widened by one step (at least 0.13 s) and touching ones joined
- * (the box their union, the words the first's). An unread clip answers [].
+ * ({step, subtitles}), each stretch widened by half a step (at least 0.125 s, half the shortest
+ * step) and touching ones joined (the box their union, the words the first's). An unread clip answers [].
  */
 export function subtitleRanges(burned) {
-  const reach = Math.max(0.13, Number(burned?.step) || 0);
+  const reach = Math.max(0.125, (Number(burned?.step) || 0) / 2);
   const ranges = [];
   for (const sub of burned?.subtitles ?? []) {
     if (!Number.isFinite(sub?.from) || !Number.isFinite(sub?.to) || !Array.isArray(sub.box)) continue;

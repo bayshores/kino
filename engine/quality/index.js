@@ -114,7 +114,7 @@ export const RULES = [
   rule("music_hard_stop", "warn", musicHardStop, "a song does not stop while loud (last 120 ms within 10 dB of its median, volume 0.08+) with no fade, unless on a cue or beat; fix: fit_music, else a 0.25 s fade (auto)"),
   rule("voice_under_bed", "warn", voiceUnderBed, "each spoken line is 6 LU over the beds under it (music, street sound: sounds of 3 s or more), every 2 words in a row 3 LU (LUFS, voice leveled to -16 as exported, volumes and ducks applied; after a full check measures the files)"),
   rule("bed_jump", "warn", bedJump, "the beds together rise at most 8 LU at an in point or volume step (first 0.1 s after vs 0.3 s before; a 0.2 s fade in passes)"),
-  rule("volume_churn", "warn", volumeChurn, "a song or bed turns volume direction (1.5 dB) under 3 times in any 10 s, fades in and out aside"),
+  rule("volume_churn", "warn", volumeChurn, "a song or bed turns volume direction (1.5 dB) under 3 times in any 10 s, fades in and out and ducks of 0.5 s or less under an effect aside"),
   rule("voice_level_spread", "warn", voiceLevelSpread, "spoken lines are heard within 3 dB of each other (measured like voice_under_bed)"),
   rule("end_on_fade", "warn", endOnFade, "the video does not end on a fade while its song is still loud mid-phrase (over 1 s before the file's own ending); an end on a section cue or within a beat of a 4-bar phrase line is fine"),
   rule("no_music", "warn", noMusic, "a video of 10 s or more has music: an audio layer kino hears a beat in, or one playing 30% of the video that is not a transcribed voice; the fix is a soundtrack search when sound search is on, else asking the person at the sound stop"),

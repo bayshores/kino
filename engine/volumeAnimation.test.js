@@ -153,8 +153,9 @@ test("placed sounds that make the peaks come down first; the song dips only wher
   assert.deepEqual(trim.fixed, [
     "mix 7 s (7-7.3 s, 3.5 dB over): step x0.47 2->0.94 (alone 1 dBFS); kept song (alone -12 dBFS), line at the level keep_line set (line 6.37-14 s)",
     "mix 8.6 s (8.6-9 s, 8 dB over): impact x0.33 2->0.66 (alone 6 dBFS), song x0.33 1->0.33 (alone -6.5 dBFS); kept line at the level keep_line set (line 6.37-14 s)"]);
-  // The song ducked to 0.376 and coming up at 8.5-9 s: two dips would turn it 3 times, so one dip follows
-  // its duck up over both places; the song is as it was before 6.95 s and after 9.05 s, and does not churn.
+  // The song ducked to 0.376 and coming up at 8.5-9 s: the 0.4 s dip under the step comes back to its level
+  // while the step plays (a duck, no volume_churn turn), so each place keeps its own dip, the impact's
+  // following the duck up; the song is as it was before 6.95 s and after 9.05 s, and does not churn.
   const ramp = (name, start, duration, from, to) => ({ id: name.replace(" ", "-"), name, kind: "custom", easing: "smooth", start, duration, from: { volume: from }, to: { volume: to } });
   const ducked = parseDocument({ ...document, scenes: [{ ...document.scenes[0], layers: [{ ...document.scenes[0].layers[0],
     animations: [ramp("Duck down", 0.15, 0.15, 1, 0.376), ramp("Duck up", 8.5, 0.5, 0.376, 1)] }, ...document.scenes[0].layers.slice(1)] }] });
@@ -165,7 +166,7 @@ test("placed sounds that make the peaks come down first; the song dips only wher
   for (const time of [1, 6.9, 9.1, 12]) assert.equal(volumeAt(scene.layers[0], time), volumeAt(before, time), `ducked song at ${time} s`);
   assert.ok(Math.abs(volumeAt(scene.layers[0], 8.8) - 0.3 * volumeAt(before, 8.8)) <= 0.003 + 0.03 * volumeAt(before, 8.8));
   assert.equal(churnRun(scene.layers[0], scene), null);
-  assert.match(both.fixed[0], /^mix song: 2 places in 1 dip, not whole: 2 dips would turn its level 3 times/);
+  assert.match(both.fixed[0], /^mix 7 s \(7-7\.3 s, 4\.5 dB over\): step x0\.41 2->0\.82 \(alone 2 dBFS\), song x0\.41 0\.376->0\.154 \(alone -9 dBFS\)/);
   // A place on a fade out to silence at the scene's end: the dip follows the fade (its pieces to 0 play equal power).
   const ending = parseDocument({ ...createDocument(), scenes: [createScene({ id: "s", duration: 10, layers: [
     createLayer("audio", { id: "song", name: "song", src: "/api/media/a.wav", volume: 1, mediaSourceDuration: 10, animations: [fade(1, 0, { id: "out", name: "Fade out", start: 8, duration: 2 })] })] })] });
@@ -181,11 +182,12 @@ test("a song comes down whole only when its limiter places cover most of its tim
       animations: [{ id: "in", name: "Fade in", kind: "custom", easing: "linear", start: 0, duration: 1, from: { volume: 0 }, to: { volume: 1 } }] }),
     createLayer("audio", { id: "step", name: "step", src: "/api/media/b.wav", volume: 1, mediaStart: 4, mediaSourceDuration: 0.2 })] })] });
   const place = (at, factor, ids, long = 0.2) => ({ at, from: at, to: at + long, peakDbtp: 1.5, overDb: 3, factor, playing: ids.map((layerId) => ({ layerId, name: layerId })) });
-  // Three 0.2 s places in 10 s: three dips would churn its level, so they become one dip (1.95-6.25 s)
-  // that holds the lower neighbor's level between places; before and after it the song is as it was.
+  // Three 0.2 s places in 10 s: three dips would churn its level (the one under the step is a duck, no
+  // turn; the other two make 3), so they become one dip (1.95-6.25 s) that holds the lower neighbor's
+  // level between places; before and after it the song is as it was.
   const short = peakTrims(document.scenes[0], [place(2, 0.7, ["song"]), place(4, 0.58, ["song", "step"]), place(6, 0.7, ["song"])]);
   assert.equal(short.ops.filter((op) => op.op === "update_layer" && op.layerId === "song").length, 0);
-  assert.equal(short.fixed[0], "mix song: 3 places in 1 dip, not whole: 3 dips would turn its level 5 times in 4 s (volume_churn), so the nearest are one dip and its level does not churn; its places cover 9% of its heard time (whole past 50%)");
+  assert.equal(short.fixed[0], "mix song: 3 places in 1 dip, not whole: 3 dips would turn its level 3 times in 4 s (volume_churn), so the nearest are one dip and its level does not churn; its places cover 9% of its heard time (whole past 50%)");
   const dipped = applyOperations(document, short.ops.map(({ op, ...rest }) => ({ type: op, ...rest }))).scenes[0];
   assert.equal(churnRun(dipped.layers[0], dipped), null);
   assert.deepEqual([1.5, 2.1, 3, 4.1, 5, 6.1, 8].map((time) => volumeAt(dipped.layers[0], time)), [1, 0.7, 0.7, 0.58, 0.7, 0.7, 1]);

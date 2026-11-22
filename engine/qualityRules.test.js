@@ -2218,23 +2218,24 @@ test("burned_text: a kino text beside a subtitle burned into the clip, and a mar
   assert.match(tallFound[0].fix.text, /"properties":\{"x":-1400,"y":0,"width":3879,"height":2182\}\}\]\} crops the subtitle out \(1\.14x against the frame-filling size/);
 });
 
-test("subtitleRanges widens each read stretch by a step and joins touching ones; cleanShift finds the nearest clean in-point inside the shot", () => {
+test("subtitleRanges widens each read stretch by half a step and joins touching ones; cleanShift finds the nearest clean in-point inside the shot", () => {
   const burned = { step: 0.5, subtitles: [{ from: 2, to: 2, box: [0.4, 0.9, 0.2, 0.04], words: "a" }, { from: 2.5, to: 3, box: [0.3, 0.9, 0.3, 0.04], words: "b" }, { from: 8, to: 8, box: [0.4, 0.9, 0.2, 0.04], words: "c" }] };
   const ranges = subtitleRanges(burned);
-  assert.deepEqual(ranges.map((range) => [range.from, range.to, range.words]), [[1.5, 3.5, "a"], [7.5, 8.5, "c"]]);
+  // Each edge sits halfway to the frame read without the subtitle, never on that clean frame.
+  assert.deepEqual(ranges.map((range) => [range.from, range.to, range.words]), [[1.75, 3.25, "a"], [7.75, 8.25, "c"]]);
   assert.deepEqual(ranges[0].box, [0.3, 0.9, 0.3, 0.04]);
-  assert.equal(subtitlesIn(ranges, 3.4, 4).length, 1);
-  assert.equal(subtitlesIn(ranges, 3.5, 4).length, 0);
+  assert.equal(subtitlesIn(ranges, 3.2, 4).length, 1);
+  assert.equal(subtitlesIn(ranges, 3.25, 4).length, 0);
   assert.deepEqual(subtitleRanges({ step: 0.5, subtitles: [] }), []);
-  // A 0.6 s shot at 2.8 s: the later clean moment starts just past 3.5 s, 0.72 s on; inside a shot ending at 4 s it does not fit, the earlier one is out of reach.
-  assert.equal(cleanShift(ranges, 2.8, 3.4, [0, 9]), 0.72);
-  assert.equal(cleanShift(ranges, 2.8, 3.4, [0, 4]), null);
+  // A 0.6 s shot at 2.8 s: the later clean moment starts just past 3.25 s, 0.47 s on; inside a shot ending at 3.8 s it does not fit, the earlier one is out of reach.
+  assert.equal(cleanShift(ranges, 2.8, 3.4, [0, 9]), 0.47);
+  assert.equal(cleanShift(ranges, 2.8, 3.4, [0, 3.8]), null);
   assert.equal(cleanShift(ranges, 5, 5.6, [0, 9]), 0.05);
   assert.equal(cleanShift(ranges, 5, 5.6, [0, 9], 0.01), null);
 });
 
 test("burned_subtitles: shots that show a subtitle burned into the footage warn once, with a crop or an in-point shift for each; a corner mark or a hidden band stays quiet", async () => {
-  // The shot plays file seconds 2.5 to 3.5; its file shows "It hurts!" at 3 to 3.25 s (read every 0.25 s, so 2.75 to 3.5 s on screen).
+  // The shot plays file seconds 2.5 to 3.5; its file shows "It hurts!" at 3 to 3.25 s (read every 0.25 s, so 2.875 to 3.375 s on screen).
   const full = { ...TALL_CROP, x: 0, y: 0, width: 1920, height: 1080, mediaStart: 0, mediaOffset: 2.5, mediaDuration: 1 };
   const burned = { [TALL_CROP.src]: { read: 8, step: 0.25, marks: [], subtitles: [{ from: 3, to: 3.25, box: [0.4, 0.894, 0.2, 0.05], words: "It hurts!" }] } };
   const faceAt = (box) => ({ [TALL_CROP.src]: { samples: [2, 2.5, 3, 3.5, 4].map((t) => ({ t, faces: [box.map((value) => value / 100)], people: [] })) } });
@@ -2252,17 +2253,17 @@ test("burned_subtitles: shots that show a subtitle burned into the footage warn 
   assert.match((await run([full], { people: faceAt([45, 30, 10, 25]), mediaShots: { [TALL_CROP.src]: [{ start: 0, end: 9 }] } }))[0].message, /in-point earlier by/);
   // No subject known: no crop is offered (crop_no_subject would warn on it); the in-point moves instead.
   assert.match((await run([full], { mediaShots: { [TALL_CROP.src]: [{ start: 0, end: 9 }] } }))[0].message, /in-point earlier by/);
-  // A face low in the frame would be cut: the in-point moves about 0.77 s earlier, to a clean moment of the same shot (bounds 0-9 s).
+  // A face low in the frame would be cut: the in-point moves about 0.68 s earlier, to a clean moment of the same shot (bounds 0-9 s).
   const low = await run([full], { people: faceAt([45, 80, 10, 18]), mediaShots: { [TALL_CROP.src]: [{ start: 0, end: 9 }] } });
-  assert.match(low[0].message, /in-point earlier by 0\.[78]\d* s/);
-  assert.ok(Math.abs(low[0].fix.changes[0].properties.mediaOffset - 1.7) < 0.05);
+  assert.match(low[0].message, /in-point earlier by 0\.6\d* s/);
+  assert.ok(Math.abs(low[0].fix.changes[0].properties.mediaOffset - 1.82) < 0.05);
   // Inside a short shot with no clean moment and a face a crop would cut: named, with no ready fix.
   const stuck = await run([full], { people: faceAt([45, 80, 10, 18]), mediaShots: { [TALL_CROP.src]: [{ start: 2.4, end: 3.6 }] } });
   assert.match(stuck[0].message, /no ready fix \(no clean stretch in its source shot, no clean moment of the project.s other footage; a crop is ready once its subject is marked/);
   assert.equal(stuck[0].fix.kind, "hint");
   // The whole source shot is searched, the least move wins (here a shot 0 to 10 s).
   const wide = await run([full], { people: faceAt([45, 80, 10, 18]), mediaShots: { [TALL_CROP.src]: [{ start: 0, end: 10 }] } });
-  assert.match(wide[0].message, /in-point earlier by 0\.[78]\d* s \(a clean stretch of the same source shot\)/);
+  assert.match(wide[0].message, /in-point earlier by 0\.6\d* s \(a clean stretch of the same source shot\)/);
   const late = await run([{ ...full, mediaOffset: 3.2 }], { people: faceAt([45, 80, 10, 18]), mediaShots: { [TALL_CROP.src]: [{ start: 2.9, end: 10 }] } });
   assert.match(late[0].message, /in-point later by [\d.]+ s \(a clean stretch of the same source shot\)/);
   // No clean stretch in the source shot: up to 2 clean moments of the project's footage, the same file first, each a ready op, and the line says it changes the shot.
@@ -2282,6 +2283,14 @@ test("burned_subtitles: shots that show a subtitle burned into the footage warn 
   assert.deepEqual(await quiet([{ ...full, mediaOffset: 6 }]), []);
   assert.deepEqual(await quiet([full], { burnedText: { [TALL_CROP.src]: { read: 8, step: 0.25, marks: [], subtitles: [] } } }), []);
   assert.deepEqual(await quiet([full], { mediaSizes: { [TALL_CROP.src]: { width: 1920, height: 1080, screen: true } } }), []);
+  // A screen recording kino did not make, read as UI from its frames: an app's own text low in the frame is no subtitle.
+  assert.deepEqual(await quiet([full], { mediaSizes: { [TALL_CROP.src]: { width: 1920, height: 1080, edges: 0.12, flat: 0.6, busy: [0, 60, 40, 40] } } }), []);
+  // At 0.89x the shot plays file 6.02 to 9.44 s, trimmed to end before a subtitle read at file 9.47 s: quiet (a whole
+  // read step before 9.47 named it); played on to file 9.8 s it shows the subtitle and warns.
+  const later = { [TALL_CROP.src]: { read: 40, step: 0.25, marks: [], subtitles: [{ from: 9.47, to: 9.97, box: [0.4, 0.894, 0.2, 0.05], words: "Hayakawa" }] } };
+  const slow = (seconds) => { const document = scene({ duration: 4.5, layers: [{ ...full, mediaOffset: 6.02, mediaSpeed: 0.89, mediaDuration: seconds }] }); return check("burned_subtitles", document, { scene: document.scenes[0], mediaSizes: keeperSizes, burnedText: later }); };
+  assert.deepEqual((await slow(3.843)).findings, []);
+  assert.match((await slow(4.247)).findings[0]?.message ?? "", /"keeper" at [\d.]+ s \("Hayakawa"\)/);
 });
 
 test("crop_no_subject: where no face was found, the window must keep what kino sees (the largest saliency box); narrow_window goes quiet there", async () => {

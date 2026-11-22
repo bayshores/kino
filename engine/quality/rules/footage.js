@@ -648,6 +648,11 @@ function cropOutCall(ctx, scene, layer, size, box, second) {
 
 const costText = (out) => `${out.zoom}x against the frame-filling size${out.lost === null ? ", no subject known to measure what it cuts" : `, cuts ${Math.round(out.lost * 100)}% of ${out.subject}`}`;
 
+// A screen recording's own lettering (menus, labels, its words) is its content, not a burned-in mark
+// or subtitle: kino recorded it (the layer keeps its pointer, or its record says so), its name says
+// screen, or its frames read as UI (looksLikeScreenClip, as crop_no_subject reads a screen recording).
+const screenLettering = (layer, size) => Boolean(layer.recording || size.screen || size.named || looksLikeScreenClip(size));
+
 /**
  * burned_text (a fact, info): text burned into a clip that the edit still shows, read on any clip
  * (backend/footage/burned-text.mjs; ctx.burnedText {src: {marks, subtitles}}). (1) A kino text
@@ -668,7 +673,7 @@ export function burnedText(model, ctx) {
     const layer = scene.layers.find((entry) => entry.id === item.source?.layerId);
     const size = sizeOf(ctx, item);
     // A screen recording's own lettering (menus, its words) is its content, not a burned-in mark.
-    if (!burned || !layer || !size || size.screen || size.named) continue;
+    if (!burned || !layer || !size || screenLettering(layer, size)) continue;
     const name = ctx.name(item);
     const subs = burned.subtitles ?? [];
     const marks = ctx.burnedMarks?.[item.src]?.length ? [] : burned.marks ?? [];
@@ -831,7 +836,7 @@ export function burnedSubtitles(model, ctx) {
     const burned = ctx.burnedText[item.src];
     const layer = scene.layers.find((entry) => entry.id === item.source?.layerId);
     const size = sizeOf(ctx, item);
-    if (!burned?.subtitles?.length || !layer || !size || size.screen || size.named) continue;
+    if (!burned?.subtitles?.length || !layer || !size || screenLettering(layer, size)) continue;
     const ranges = subtitleRanges(burned);
     const seen = new Map();
     let shownFrom = Infinity, shownTo = -Infinity, count = 0, first = null;

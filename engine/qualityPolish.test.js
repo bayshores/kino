@@ -945,6 +945,12 @@ test("volume_churn: a song ducked and raised again and again", async () => {
   assert.match(churn.message, /^"song" changes direction 3 times in 2 s/);
   // A fade in, one duck under the whole line and a fade out: one turn.
   assert.deepEqual(await soundFindings("volume_churn", song(steps([0, 0, 0.25], [2, 0.25, 0.12], [4, 0.12, 0.25], [5.5, 0.25, 0])), music), []);
+  // A 4 dB, 120 ms duck under each of four hits is a duck, not churn; the same dips with no effect over them still churn.
+  const ducks = [1, 2, 3, 4].flatMap((at) => [move(at - 0.03, 0.03, { volume: 0.25 }, { volume: 0.158 }), move(at + 0.09, 0.03, { volume: 0.158 }, { volume: 0.25 })]);
+  const hits = [1, 2, 3, 4].map((at) => voice(`sfx-hit-${at}`, { src: "/api/media/hit.wav", mediaStart: at - 0.01, mediaDuration: 0.4 }));
+  assert.deepEqual(await soundFindings("volume_churn", [...song(ducks), ...hits], (layer) => (layer.id === "song" ? music() : { transcript: null })), []);
+  const [bare] = await soundFindings("volume_churn", song(ducks), music);
+  assert.match(bare.message, /^"song" changes direction \d+ times in/);
 });
 
 test("voice_level_spread: spoken lines more than 3 dB apart as heard", async () => {

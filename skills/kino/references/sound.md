@@ -8,6 +8,7 @@ Import a file first: `project {action:"import", file:"/absolute/path.m4a"}` answ
 - Place each on an action the picture shows. `mediaStart` is when it plays (the action's frame, or 1-2 frames before a cut); give it `mediaSourceDuration` from the import.
 - library {topic:"sounds"} (no search) lists the cut's visible actions, a sound each; edit {ops:[{op:"place_sounds", at:["a2","a5"]}]} lands each on its frame, under the song by kind (impact 0 LU, whoosh 2, tap 5).
 - `at:"all"`: each action on a song hit (3 frames; others listed), the song pumped under hits, swelled into the top one.
+- Past the limiter a new effect keeps its level; the song dips under it (8 dB at most, 0.2 s; receipt `peak:`). `under` ignores ducks.
 
 ```json
 {"op":"add_layer","layerType":"audio","name":"buzz","properties":{"src":"/api/media/<id>.mp3","mediaStart":3.2,"mediaSourceDuration":0.8,"volume":0.6}}
@@ -32,7 +33,7 @@ Import a file first: `project {action:"import", file:"/absolute/path.m4a"}` answ
 ## Sound: the mix line and its fix
 
 - `check {fix:"auto"}` measures each layer alone at a limiter place and turns down only the loudest cause (a hit, a loud word; within 1 dB a placed sound or clip goes before the song) by its own `xN`; a `keep_line` line keeps its level. A short clip is turned down whole, a long one dips only over the place (0.05 s Peak down / Peak up ramps); a layer whose volume moves there gets a dip that follows its curve.
-- With `rules:[...]` the fix turns the mix down only when `"mix"` is among them (`rules:["mix"]` for the mix alone). The applied line names each fix (rule and layer, then `mix at 7.5 s, 9.5 s`); each place's layers, seconds and factors are on its `fixed mix` line. The `mix fix:` line gives LUFS and true peak before and after and ends 'turned down at N of M places; left: K places, worst ...; clears the rest: <call>'. Send that call: it names `check {fix:"auto"}` only when a rerun reaches the worst place, else it is one edit that dips the song there only.
+- With `rules:[...]` the fix turns the mix down only when `"mix"` is among them (`rules:["mix"]` for the mix alone). The `mix fix:` line gives LUFS and true peak before and after and ends 'turned down at N of M places; left: K places, worst ...; clears the rest: <call>'. Send that call: it names `check {fix:"auto"}` only when a rerun reaches the worst place, else it is one edit that dips the song there only.
 - Plain check's mix line gives LUFS before the limiter and, in parentheses, after it (the file's level at `"off"`), and ends 'check {fix:"auto"} turns down N of M places; the rest: <edit>'.
 - A song comes down whole (one `update_layer` volume by the lowest factor any place needs) only when its limiter places cover over 50% of its heard time. Under that it is never lowered whole: its dips stay, dips that would churn (`volume_churn`) join into one ('mix song: N places in 1 dip, not whole'), and places it cannot dip without churning are 'not applied' with their `xN`.
 - Also 'not applied': a layer none of whose Volume animations starts or ends at its volume. Where `mix:` says `"auto"` adds a gain so the limiter never works, nothing needs fixing.
