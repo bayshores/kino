@@ -138,7 +138,7 @@ export const RULES = [
   rule("neon_on_dark", "warn", neonOnDark, "no neon cyan or purple-blue on near-black"),
   rule("pure_frame", "warn", pureFrame, "no full frames of pure #000 or #fff (the flash move's flat frames, frames:n, are the join)"),
   rule("default_font", "warn", defaultFont, "not a common default font that no reference, style spec or brand chose"),
-  rule("unchosen_font", "info", unchosenFont, "advice: display text in a default sans (Inter, Roboto, Arial...) that no brand, style spec, reference line or the person's words chose, with no saved reference moment of type, gets 3 faces by kind that fit the brief's words; it never blocks"),
+  rule("unchosen_font", "info", unchosenFont, "advice: a default sans nothing chose gets 3 faces by class"),
   rule("gradient_banding", "info", gradientBanding, "no dark full-frame gradient (final renders dither it; drafts and look do not)"),
   rule("speed_jump", "warn", speedJump, "no speed jump over 5% where moves join (place, scale at the corners, rotation); a hold between is fine"),
   rule("transition_dip", "warn", transitionDip, "a dissolve does not fade both shots at once: 85% of the frame stays covered (a fade through black is left alone)"),

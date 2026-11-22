@@ -367,7 +367,7 @@ async function lookFamilies(wanted, term, catalog) {
   const range = (family) => (family.weights[0] === family.weights.at(-1) ? `${family.weights[0]}` : `${family.weights[0]}-${family.weights.at(-1)}`);
   const kind = [...(categories.length ? categories : ["all categories"]), ...weights.map((word) => WEIGHT_LABELS[word]), ...styles, ...tags.map((tag) => `class ${tag}`), ...ranks.map((word) => `${word} first`), ...scripts].join(", ");
   const listed = matches.slice(0, LISTED);
-  const label = (family) => `${family.family} ${range(family)}${family.foundry ? ` [${family.foundry}, OFL]` : ""}${own.has(family.family) ? " [kino's own]" : ""}`;
+  const label = (family) => `${family.family} ${range(family)}${family.foundry ? ` [${family.foundry}, ${family.license === "ITF-FFL" ? "ITF FFL" : "OFL"}]` : ""}${own.has(family.family) ? " [kino's own]" : ""}`;
   return [
     `catalog${offline ? " (offline: cached list)" : ""}, look ${JSON.stringify(term)} (${kind}, ${matches.length} match${named.length ? `; named first: ${named.map((family) => family.family).join(", ")}` : ""}${ignored.length ? `; ignored: ${ignored.join(", ")}` : ""}): ${listed.map(label).join(", ") || "none match; use fewer words"}${matches.length > LISTED ? ` +${matches.length - LISTED} more` : ""}`,
     "Compare by eye with the reference strip, or library {topic:\"fonts\", like:\"<picture path, or yt:id with t>\", region:[x,y,w,h]} ranks faces by the measured letters; set_font {layerIds, family, weight} downloads the one you pick."

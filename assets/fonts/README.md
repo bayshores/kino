@@ -17,7 +17,10 @@ outlines and do not require installed fonts.
 Open-foundry faces (Velvetyne, Collletttivo, independent designers) are not bundled: they are
 fetched on demand. `assets/foundry-fonts.json` holds each family's SIL OFL 1.1 license text,
 credit, source repository, pinned commit and file checksum (built by
-`scripts/build-foundry-catalog.mjs`).
+`scripts/build-foundry-catalog.mjs`). Fontshare families (Indian Type Foundry, ITF Free Font License
+2.0, text kept once under `licenses` in that file; added by `scripts/build-fontshare-catalog.mjs`)
+hold no file at all: kino reads a face from Fontshare's own download zip when a project uses it,
+keeps it unedited on that machine only, and never serves it to a share link.
 
 Bundled faces cover the Latin subsets distributed with these files. Other
 families and character coverage can be imported as TTF, OTF, WOFF, or WOFF2.

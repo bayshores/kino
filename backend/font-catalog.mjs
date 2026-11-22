@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { unzipSync } from "fflate";
 import { create as createFont } from "fontkit";
 import { classTagsOf } from "./font-classes.mjs";
 import { catalogFontSource, fontSubsetsForText, parseCatalogFontSource, parseUnicodeRange } from "../engine/fontCatalogSource.js";
@@ -23,6 +24,26 @@ const FOUNDRY_FILE = fileURLToPath(new URL("../assets/foundry-fonts.json", impor
 const MAX_FOUNDRY = 2 * 1024 * 1024;
 const FOUNDRY_URL = /^https:\/\/raw\.githubusercontent\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[0-9a-f]{40}\/[^?#\s]+$/;
 const CLASS = /^[a-z][a-z-]{1,24}$/;
+// Fontshare (ITF Free Font License 2.0): no file is kept in the repository. A face is one file of
+// the family's official download zip, read when a project uses it. The license says the fonts may
+// not be served to anyone else (section 02), so these faces stay on this machine: backend/index.mjs
+// does not send them to a share link's viewer.
+const FONTSHARE_URL = /^https:\/\/api\.fontshare\.com\/v2\/fonts\/download\/[a-z0-9-]{1,60}$/;
+const FONTSHARE_ENTRY = /^[A-Za-z0-9_ -]+\/Fonts\/WEB\/fonts\/[A-Za-z0-9_ -]+\.ttf$/;
+const MAX_ZIP = 16 * 1024 * 1024;
+const MAX_LICENSE = 16_000;
+const MACHINE_ONLY_LICENSES = Object.freeze(["ITF-FFL"]);
+
+/**
+ * A share link's viewer gets no face whose license keeps it on this machine (Fontshare's ITF Free
+ * Font License, section 02): the face is left out of the font list, its text is drawn in a
+ * fallback face, and `errors` names the family. Returns {fonts, errors}.
+ */
+export function withoutMachineOnly(fonts, errors) {
+  const kept = fonts.filter((face) => !MACHINE_ONLY_LICENSES.includes(face.license));
+  const dropped = [...new Set(fonts.filter((face) => MACHINE_ONLY_LICENSES.includes(face.license)).map((face) => face.family))];
+  return { fonts: kept, errors: [...(errors ?? []), ...dropped.map((family) => ({ id: `machine-only:${family}`, name: family, error: `${family} is licensed for use on the owner's machine only (ITF Free Font License, section 02), so a shared view draws it in a fallback face.` }))] };
+}
 // The font files kept on disk (faces folder), oldest deleted first past this many bytes.
 const MAX_FACE_CACHE = 400 * 1024 * 1024;
 
@@ -35,7 +56,7 @@ function licenseDetails(value, fallback = null) {
   if (!source) return null;
   const details = {};
   for (const key of ["type", "url", "attribution", "text", "source"]) {
-    const text = safeText(source[key], key === "attribution" || key === "text" ? 12_000 : 1_000);
+    const text = safeText(source[key], key === "attribution" || key === "text" ? MAX_LICENSE : 1_000);
     if (text) details[key] = text;
   }
   return Object.keys(details).length ? details : null;
@@ -88,24 +109,34 @@ function readFoundryFile(raw) {
   if (!plain(raw) || !Array.isArray(raw.families)) return families;
   for (const row of raw.families) {
     try {
-      if (!plain(row) || !ID.test(row.id) || !VERSION.test(row.version) || !plain(row.license) || row.license.type !== "OFL-1.1" || !safeText(row.license.text, 12_000)) continue;
+      if (!plain(row) || !ID.test(row.id) || !VERSION.test(row.version) || !plain(row.license) || !Array.isArray(row.faces)) continue;
+      // Fontshare rows share one license text, kept once under `licenses` and attached to each family here.
+      const fontshare = row.license.type === "ITF-FFL";
+      const text = safeText(fontshare ? raw.licenses?.["ITF-FFL"]?.text : row.license.text, MAX_LICENSE);
+      if ((row.license.type !== "OFL-1.1" && !fontshare) || !text) continue;
       const repo = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)$/.exec(String(row.source ?? ""))?.[1];
-      if (!repo || !/^[0-9a-f]{40}$/.test(row.commit ?? "") || !Array.isArray(row.faces)) continue;
+      const zipUrl = `https://api.fontshare.com/v2/fonts/download/${row.slug}`;
+      if (fontshare ? !FONTSHARE_URL.test(zipUrl) || row.source !== `https://www.fontshare.com/fonts/${row.slug}` : !repo || !/^[0-9a-f]{40}$/.test(row.commit ?? "")) continue;
       const faces = new Map();
       const variants = {};
       for (const face of row.faces) {
         const weight = Number(face?.weight);
-        const url = `https://raw.githubusercontent.com/${repo}/${row.commit}/${String(face?.file ?? "").split("/").map(encodeURIComponent).join("/")}`;
-        if (!Number.isInteger(weight) || weight < 1 || weight > 1000 || !["normal", "italic"].includes(face?.style) || !/^[0-9a-f]{64}$/.test(face?.sha256 ?? "") ||
-            !FOUNDRY_URL.test(url) || !(face.bytes > 0 && face.bytes <= MAX_FONT)) continue;
-        faces.set(`${weight}-${face.style}`, { url, sha256: face.sha256, bytes: face.bytes });
+        if (!Number.isInteger(weight) || weight < 1 || weight > 1000 || !["normal", "italic"].includes(face?.style) || !(face.bytes > 0 && face.bytes <= MAX_FONT)) continue;
+        if (fontshare) {
+          if (!FONTSHARE_ENTRY.test(String(face.entry ?? ""))) continue;
+          faces.set(`${weight}-${face.style}`, { url: zipUrl, zipEntry: face.entry, bytes: face.bytes, licenseType: "ITF-FFL" });
+        } else {
+          const url = `https://raw.githubusercontent.com/${repo}/${row.commit}/${String(face?.file ?? "").split("/").map(encodeURIComponent).join("/")}`;
+          if (!/^[0-9a-f]{64}$/.test(face?.sha256 ?? "") || !FOUNDRY_URL.test(url)) continue;
+          faces.set(`${weight}-${face.style}`, { url, sha256: face.sha256, bytes: face.bytes });
+        }
         addVariant(variants, weight, face.style, "latin");
       }
-      const licenseData = { type: "OFL-1.1", url: safeText(row.license.url, 1000), attribution: safeText(row.license.attribution, 12_000), text: safeText(row.license.text, 12_000), source: row.source };
+      const licenseData = { type: fontshare ? "ITF-FFL" : "OFL-1.1", url: safeText(row.license.url, 1000), attribution: safeText(row.license.attribution, 12_000), text, source: row.source };
       const listed = familyRecord({
         id: row.id, family: row.family, subsets: ["latin"], defSubset: "latin", category: row.category, classes: row.classes, foundry: raw.foundries?.[row.foundry]?.name ?? row.foundry,
         weights: [...faces.keys()].map((key) => Number(key.split("-")[0])), styles: [...faces.keys()].map((key) => key.split("-")[1]),
-        license: "OFL-1.1", licenseDetails: licenseData,
+        license: licenseData.type, licenseDetails: licenseData,
       });
       if (!listed || !faces.size) continue;
       families.set(row.id, { listed, faces, detail: { ...listed, unicodeRange: { latin: "U+0-10FFFF" }, variants, version: row.version, sourceVersion: row.version } });
@@ -405,7 +436,7 @@ export async function createFontCatalog({
   async function request(url, maxBytes, label) {
     const parsed = new URL(url);
     // raw.githubusercontent.com only for a foundry face: a commit-pinned file path.
-    const allowed = ["api.fontsource.org", "cdn.jsdelivr.net", "data.jsdelivr.com"].includes(parsed.hostname) || (parsed.hostname === "raw.githubusercontent.com" && FOUNDRY_URL.test(url));
+    const allowed = ["api.fontsource.org", "cdn.jsdelivr.net", "data.jsdelivr.com"].includes(parsed.hostname) || (parsed.hostname === "raw.githubusercontent.com" && FOUNDRY_URL.test(url)) || (parsed.hostname === "api.fontshare.com" && FONTSHARE_URL.test(url));
     if (parsed.protocol !== "https:" || !allowed)
       throw new Error("The font catalog request target is not allowed.");
     const controller = new AbortController();
@@ -740,6 +771,23 @@ export async function createFontCatalog({
     for (const hash of doomed) await rm(cachePathForFont(hash), { force: true });
   }
 
+  // A Fontshare face: its one file out of the family's official zip, kept exactly as shipped (the
+  // license forbids editing, subsetting or converting it). The last zip is held for a minute, one
+  // entry, so a family's faces fetched one after another read it once.
+  let lastZip = null;
+  async function fontshareFace(face) {
+    if (!lastZip || lastZip.url !== face.url || Date.now() - lastZip.at > 60_000)
+      lastZip = { url: face.url, at: Date.now(), bytes: await request(face.url, MAX_ZIP, "Fontshare download") };
+    let files;
+    try { files = unzipSync(lastZip.bytes, { filter: (file) => file.name === face.zipEntry && file.originalSize <= MAX_FONT }); }
+    catch { lastZip = null; throw new Error("The Fontshare download is not a valid zip."); }
+    const bytes = files[face.zipEntry];
+    if (!bytes?.length) { lastZip = null; throw new Error("The Fontshare download no longer holds this face."); }
+    // A TrueType file, as Fontshare ships it for web use.
+    if (!(bytes[0] === 0 && bytes[1] === 1 && bytes[2] === 0 && bytes[3] === 0) && String.fromCharCode(...bytes.slice(0, 4)) !== "true") throw new Error("The Fontshare face is not a TrueType file.");
+    return bytes;
+  }
+
   async function fetchSubset(expected, subset) {
     const key = `${root}:${expected.catalogId}:${expected.version}:${expected.weight}:${expected.style}:${subset}`;
     if (inFlight.has(key)) return inFlight.get(key);
@@ -747,8 +795,8 @@ export async function createFontCatalog({
       const pathSubset = encodeURIComponent(subset);
       // A foundry face comes from its commit-pinned file and must hash to what the catalog recorded.
       const url = expected.foundryFace?.url ?? `https://cdn.jsdelivr.net/fontsource/fonts/${expected.catalogId}@${expected.version}/${pathSubset}-${expected.weight}-${expected.style}.ttf`;
-      const bytes = await request(url, MAX_FONT, "Font download");
-      if (expected.foundryFace && hashBytes(bytes) !== expected.foundryFace.sha256) throw new Error("Font download did not match the catalog's checksum.");
+      const bytes = expected.foundryFace?.zipEntry ? await fontshareFace(expected.foundryFace) : await request(url, MAX_FONT, "Font download");
+      if (expected.foundryFace?.sha256 && hashBytes(bytes) !== expected.foundryFace.sha256) throw new Error("Font download did not match the catalog's checksum.");
       verifyFont(bytes, expected);
       const record = await writeFace(bytes, expected, subset);
       return record;
@@ -864,6 +912,14 @@ export async function createFontCatalog({
     return verified ? { path: verified.filePath, mime: "font/ttf" } : null;
   }
 
+  // True for a face whose license keeps it on this machine (Fontshare's): `name` is the font's file
+  // name or /api/fonts/ path, as a registry entry's src or url says it. backend/index.mjs refuses
+  // to send such a face to a share link.
+  async function machineOnly(name) {
+    const base = path.basename(String(name ?? ""));
+    return (await cachedEntries()).some((entry) => MACHINE_ONLY_LICENSES.includes(entry.license) && [entry.url, entry.src].some((value) => value && path.basename(value) === base));
+  }
+
   // measuresFile: library {topic:"fonts", like} keeps each face's measured glyphs there (font-like.mjs).
-  return { list, detail, ensureFace, cachedEntries, loadInto, file, downloadsEnabled, measuresFile: path.join(root, "like-measures.json") };
+  return { list, detail, ensureFace, cachedEntries, loadInto, file, machineOnly, downloadsEnabled, measuresFile: path.join(root, "like-measures.json") };
 }
