@@ -262,7 +262,7 @@ export function varietyFacts(scene, { declared = [] } = {}) {
 export function varietyNarrow(facts) {
   const reasons = [];
   const file = facts?.breadth?.files?.[0];
-  if (file && facts.files > 1 && file.share > TOP_FILE_SHARE) reasons.push("file");
+  if (file && facts.files > 1 && facts.shots >= MIN_SHOTS && file.share > TOP_FILE_SHARE) reasons.push("file");
   if (file && facts.files === 1 && facts.shots >= MIN_SHOTS) reasons.push("file");
   // The same look is one stack on most shots, or the same few kinds on nearly all of them.
   const stacks = facts?.stacks;
