@@ -1076,7 +1076,7 @@ export function createAgentService(deps) {
     const clipLinesOf = async (doc, scene, options) => (await sceneLines(scene, doc, codes, options)).map(({ layer, layerId, text, from, to, slowed, how, speedAnimations: speeds, partial }) => ({ layer, layerId, text, from, to, ...(slowed ? { slowed, how, speedAnimations: speeds } : {}), ...(partial ? { partial } : {}) }));
     const asks = askedItems(saved);
     // listen:false (the dashboard's own check) never starts a reference's voice measure either.
-    const checked = await quality.check(document, { fonts, codes, sceneId, pixels, listen, outputFps, styleSpec, deck, briefFonts, length, asks, transcriptOf, loudnessOf, levelsOf: levelsOfLayer, songOf, clipLines: clipLinesOf, peopleOf, soundSearch: songSearchOn(), origin: saved?.origin ?? null, playsOn: saved?.brief?.fields?.plays_on ?? null, sourceLooks: movedLooks(saved?.sourceLooks ?? {}, lookMoves) });
+    const checked = await quality.check(document, { fonts, codes, sceneId, pixels, listen, outputFps, styleSpec, deck, briefFonts, length, asks, transcriptOf, loudnessOf, levelsOf: levelsOfLayer, songOf, clipLines: clipLinesOf, peopleOf, heroesOf: async (doc) => (await projectHeroes(doc, saved, { most: 40 })).heroes, soundSearch: songSearchOn(), origin: saved?.origin ?? null, playsOn: saved?.brief?.fields?.plays_on ?? null, sourceLooks: movedLooks(saved?.sourceLooks ?? {}, lookMoves) });
     const findings = mergeFindings(basic, checked.findings, { document, codes });
     const missed = checked.unchecked ?? [];
     const unchecked = missed.length && missed.length === checked.scenes ? "all" : missed.map((id) => refName(id, codes));
@@ -7366,7 +7366,7 @@ export function createAgentService(deps) {
   // Selects (footage/heroes.mjs): the project's video files (imported for it or on a layer), each
   // with its moments. measure true measures a clip not measured yet (the footage measure, once,
   // kept beside the file); otherwise only kept moments count. Answers {heroes, files, unmeasured}.
-  async function projectHeroes(document, state, { measure = false, lines = false } = {}) {
+  async function projectHeroes(document, state, { measure = false, lines = false, most = null } = {}) {
     if (!deps.mediaRoot) return { heroes: [], files: 0, unmeasured: 0 };
     const used = new Set();
     for (const scene of document.scenes) for (const layer of scene.layers) if (layer.type === "video" && typeof layer.src === "string") used.add(layer.src);
@@ -7409,7 +7409,7 @@ export function createAgentService(deps) {
       files.push({ src, name: foundClipTag(item, state?.footage)?.label ?? item.name, moments, subtitles: subtitleRanges(item.burnedText),
         ...(lines ? { lines: await savedLinesOf(src, document, Infinity) } : {}) });
     }
-    return { heroes: rankHeroes(files), files: media.length, unmeasured };
+    return { heroes: rankHeroes(files, most ? { most, perFile: most } : undefined), files: media.length, unmeasured };
   }
 
   // Where the edit plays each file: [{src, from, to (file s), at (file s → scene s)}].
