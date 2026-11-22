@@ -87,3 +87,13 @@ a shell: `kino notes ask id=T1`, in the background if your app can). Answers: a 
 words (`other`) or `yours` (your call: decide). An answer given in the chat: `notes {action:"ask",
 id:"T1", pick:"A", words:"<their words>"}` closes it in the app. The person can go back and change an
 answer: the inbox then says `changed their answer (it was A ...)`; undo what the first one led to.
+
+People pick a picture or a sound better than words: for looks, cuts or songs give each option a
+`clip`, a tile they play (still and muted until they press play): `{from, to, scene?}` (0.5 to 10 s
+of this video, with its sound), `{ref:"yt:<id>"}` (a kept reference) or `{song:"<key>"}` (a measured song).
+
+```json
+{"tool":"notes","action":"ask","question":"Which opening?","options":[{"name":"Cold open","clip":{"from":0,"to":2}},{"name":"Title first","clip":{"from":2,"to":4}},{"name":"Slow build","clip":{"from":4,"to":6}}]}
+```
+
+Every pick (not skip or your call) is kept, with each option's measured facts, in `<data>/taste/choices.jsonl` (4 MB cap).

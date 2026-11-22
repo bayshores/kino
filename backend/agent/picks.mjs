@@ -51,7 +51,8 @@ export function pickRecord(pair, { side, words = [], note = "" }, at) {
 
 /**
  * deps: directory (<data>/taste), mediaRoot (relative paths resolve there), emit(view) when the
- * queue or sitting changes, now, random(n) → 0..n-1 (the side shown left).
+ * queue or sitting changes, now, random(n) → 0..n-1 (the side shown left), label(record) keeps
+ * the pick in the taste log too (taste-log.mjs pairChoice).
  */
 export function createPicks(deps) {
   const { directory } = deps;
@@ -130,6 +131,8 @@ export function createPicks(deps) {
       state.sitting = { count: SITTING_PICKS - left + 1, lastAt: record.at };
       return record;
     });
+    // The taste log (taste-log.mjs) keeps it with every other choice; it never refuses the pick.
+    if (deps.label) await Promise.resolve().then(() => deps.label(result)).catch(() => {});
     await publish();
     return result;
   }

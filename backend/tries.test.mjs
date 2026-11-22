@@ -11,7 +11,8 @@ import { fileURLToPath } from "node:url";
 import { beatsIn, clipFacts, colorOverlap, cutTimes, lineEntry, lineExit, lineFixText, lineWindow, moveOps, movePlan, moveText, pickedSketch, readMove, readType, sketchKey, sketchLines, sketchOps, songEntry, treatmentDefaults, typeText } from "./agent/sketches.mjs";
 import { legibleFix } from "../engine/quality/legible.js";
 import { coverBox } from "../engine/footage/layout.js";
-import { answerText, createTries, readQuestions, readTry } from "./agent/tries.mjs";
+import { answerText, createTries, readQuestions, readTry, triesView } from "./agent/tries.mjs";
+import { createTasteLog, pairChoice, roundChoice } from "./agent/taste-log.mjs";
 import { skipWithoutMediaTools as skip, startTestServer } from "./media.test.support.mjs";
 
 const SCENES = [{ id: "s1", name: "Scene 1", duration: 8.8 }];
@@ -103,6 +104,59 @@ test("a question waits at once; a wait returns the moment the person answers, an
   await tries.answer("p", { id: "T4", pick: "yours", via: "chat" });
   assert.deepEqual([state.tries.at(-1).status, state.tries.at(-1).via, state.inbox.length], ["yours", "chat", 2]);
   await assert.rejects(tries.answer("p", { id: "T3", pick: "A", via: "chat" }), /only the person picks one, on the dashboard/);
+});
+
+test("a question's options carry clips: a stretch rendered with sound and measured, a kept reference, a song; each refusal in words", async () => {
+  const [read] = readQuestions({ question: "Which opening?", options: [{ name: "Cold open", clip: { from: 0, to: 4 } }, { name: "Like this ref", clip: { ref: "abcdefghijk" } }, { name: "This song", clip: { song: "yt-abcdefghijk" } }] });
+  assert.deepEqual(read.options.map((option) => option.clip), [{ kind: "stretch", from: 0, to: 4 }, { kind: "ref", ref: "yt:abcdefghijk" }, { kind: "song", song: "yt-abcdefghijk" }]);
+  for (const [clip, words] of [[{ from: 2, to: 2.2 }, /a stretch is 0\.5 to 10 s/], [{ from: 0, to: 11 }, /0\.5 to 10 s/], [{ ref: "nope" }, /options\[0\]\.clip\.ref is a reference id/], [{ song: "x" }, /\.song is a measured song's key/], ["4-9", /is a stretch of this video/]])
+    assert.throws(() => readQuestions({ question: "Which?", options: [{ name: "a", clip }, "b"] }), words);
+  let state = { inbox: [] };
+  const agentState = { read: async () => structuredClone(state), update: async (_id, edit) => edit(state) };
+  const rendered = [];
+  const labels = [];
+  const folder = await mkdtemp(path.join(tmpdir(), "kino-ask-clips-"));
+  after(() => rm(folder, { recursive: true, force: true }));
+  const tries = createTries({ agentState, directory: folder, quietMs: 0,
+    documentWith: async (record) => record.document, renderClip: async (_document, sceneId, from, to, _file, { sound }) => { rendered.push([sceneId, from, to, sound]); },
+    measureSketch: async () => ({ changes: 3, shot: 1.2, lettering: null, lufs: -14.2, colors: [{ hex: "#101010", share: 0.8 }] }),
+    resolveClip: async (clip, field) => { if (clip.ref === "yt:zzzzzzzzzzz") throw new Error(`${field}.ref is not kept`); return { media: clip.kind === "song" ? "sound" : "video", ...(clip.kind === "ref" ? { strips: ["00.jpg"] } : {}) }; },
+    label: (projectId, round) => labels.push(roundChoice(projectId, round, "2026-11-22T10:00:00.000Z")) });
+  const record = { revision: 7, document: { id: "p", scenes: SCENES } };
+  await assert.rejects(tries.ask(record, { question: "Which?", options: [{ name: "a", clip: { from: 6, to: 9.5 } }, "b"] }), /ends at 9\.5 s, after the scene's end \(8\.8 s\)/);
+  await assert.rejects(tries.ask(record, { question: "Which?", options: [{ name: "a", clip: { ref: "zzzzzzzzzzz" } }, "b"] }), /options\[0\]\.clip\.ref is not kept/);
+  const made = await tries.ask(record, { question: "Which opening?", options: [{ name: "Cold open", clip: { from: 0, to: 4 } }, { name: "Like this ref", clip: { ref: "abcdefghijk" } }, { name: "This song", clip: { song: "yt-abcdefghijk" } }] });
+  await made.rendered;
+  assert.deepEqual(rendered, [["s1", 0, 4, true]], "only the stretch renders, with its sound");
+  const view = triesView(state).rounds[0].options.map((option) => option.clip);
+  assert.deepEqual(view, [{ kind: "stretch", from: 0, to: 4, ready: true, file: "T1-A.mp4" }, { kind: "ref", ref: "abcdefghijk", media: "video", strips: ["00.jpg"] }, { kind: "song", song: "yt-abcdefghijk" }]);
+  await tries.answer("p", { id: "T1", pick: "A", note: "the cold one hits" });
+  assert.equal(labels.length, 1);
+  const [line] = labels;
+  assert.deepEqual([line.kind, line.project, line.rev, line.round, line.picked, line.note], ["ask", "p", 7, "T1", "A", "the cold one hits"]);
+  assert.deepEqual(line.options[0], { letter: "A", name: "Cold open", clip: { kind: "stretch", scene: "s1", from: 0, to: 4, file: "T1-A.mp4" },
+    facts: { pace: 1.2, cutsPerSecond: 0.75, effects: [], sound: { lufs: -14.2 }, colors: ["#101010"] } });
+  assert.deepEqual(line.options[1].clip, { kind: "ref", ref: "yt:abcdefghijk", media: "video" });
+});
+
+test("the taste log: a try pick keeps its ops, effects and stretch, none of these is a label, skip and your call are not, and the cap drops the oldest lines", async () => {
+  const round = { id: "T3", rev: 4, question: "which cut?", sceneId: "s1", from: 1, to: 3, pick: "B", words: null,
+    options: [{ letter: "A", name: "plain cut", ops: [] }, { letter: "B", name: "whip", ops: [{ op: "add_animation", layer: "title", preset: "preset-whip" }] }] };
+  const line = roundChoice("p", round, "2026-11-22T10:00:00.000Z");
+  assert.deepEqual([line.kind, line.picked, line.options[1].ops, line.options[1].clip, line.options[1].facts.effects, line.options[1].facts.pace],
+    ["try", "B", round.options[1].ops, "T3-B.mp4", ["add_animation", "preset:preset-whip"], null]);
+  assert.equal(roundChoice("p", { ...round, pick: "none" }, "t").picked, "none");
+  assert.equal(roundChoice("p", { ...round, pick: "skip" }, "t"), null);
+  assert.equal(roundChoice("p", { ...round, kind: "question", pick: "yours" }, "t"), null);
+  assert.equal(pairChoice({ pair_id: "P2", a: "/a.mp4", b: "/b.mp4", pick: "b", words: ["mix"], note: "", at: "t", mode: "audio" }).kind, "pickbox");
+  const directory = await mkdtemp(path.join(tmpdir(), "kino-taste-log-"));
+  const log = createTasteLog({ directory, most: 1000 });
+  for (let index = 0; index < 12; index += 1) await log.append({ v: 1, n: index, pad: "x".repeat(80) });
+  const kept = (await readFile(log.file, "utf8")).trim().split("\n").map((each) => JSON.parse(each));
+  assert.ok(Buffer.byteLength((await readFile(log.file, "utf8"))) <= 1000, "never over the cap");
+  assert.equal(kept.at(-1).n, 11, "the newest line is kept");
+  assert.ok(kept[0].n > 0, "the oldest lines went first");
+  await rm(directory, { recursive: true, force: true });
 });
 
 // Saved treatments as treatments.mjs keeps them: 5 written, 3 shown (A = list[3], B = list[0], C = list[1]).
@@ -369,6 +423,19 @@ test("a try round: the agent asks, kino renders each option's 2 s, the person pi
   assert.equal(picked.isError, undefined, picked.text);
   const status = await agent("status", { project: id });
   assert.ok(JSON.stringify(status).includes('try T1 \\"which look for shot 1?\\": the person picked B (half faded) (their note: \\"softer\\"). Apply it: edit'), status.text);
+  // The pick is kept in the taste log of the data folder, with both options and their ops.
+  const logged = (await readFile(path.join(server.dataDirectory, "taste", "choices.jsonl"), "utf8")).trim().split("\n").map((each) => JSON.parse(each)).filter((each) => each.project === id);
+  assert.deepEqual(logged.map((each) => [each.kind, each.round, each.rev, each.picked, each.note, each.options.map((option) => [option.clip, option.ops.length, option.from, option.to])]),
+    [["try", "T1", 2, "B", "softer", [["T1-A.mp4", 0, 0, 2], ["T1-B.mp4", 1, 0, 2]]]]);
+  // A question whose options play: the stretch renders with its sound and is served as a try clip is.
+  const asked = await agent("notes", { project: id, action: "ask", question: "Which start?", options: [{ name: "From 0", clip: { from: 0, to: 1 } }, { name: "From 2", clip: { from: 2, to: 3 } }] });
+  assert.match(asked.text, /2 options show as a tile to play \(stretches render now/);
+  for (const deadline = Date.now() + 60_000; Date.now() < deadline; await new Promise((resolve) => setTimeout(resolve, 300))) {
+    view = (await (await server.api(`/api/dashboard/snapshot?project=${id}`)).json()).agent.tries.rounds.find((round) => round.id === "T2");
+    if (view.options.every((option) => option.clip.ready || option.clip.error)) break;
+  }
+  assert.deepEqual(view.options.map((option) => [option.clip.kind, option.clip.ready, option.clip.file]), [["stretch", true, "T2-A.mp4"], ["stretch", true, "T2-B.mp4"]]);
+  assert.equal((await server.api(`/api/dashboard/try/${id}/T2-B.mp4`)).status, 200);
 });
 
 test("a question: the agent asks, the app shows it, the person answers there and the agent's wait returns with it", { skip, timeout: 30_000 }, async () => {

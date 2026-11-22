@@ -178,6 +178,34 @@
 .ask-option.chosen .ask-letter { background: var(--yellow); color: var(--on-yellow); box-shadow: none; }
 .ask-option.chosen .ask-pick { background: none; color: var(--fg0); box-shadow: none; padding-right: 4px; }
 
+/* Options that play (notes ask with clips): tiles side by side, each a still picture with play on
+   it, the letter and name as chips and "Pick" under it. Hover lifts nothing; only the pick fills. */
+.ask-round.has-tiles { max-width: 1080px; }
+.ask-tiles { margin: 0; padding: 0; list-style: none; display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+.ask-tile { display: grid; gap: 10px; min-width: 0; animation: ask-rise 460ms var(--ease-big) calc(110ms + var(--i) * 55ms) backwards; transition: opacity var(--panel) var(--ease-in); }
+.ask-media { position: relative; aspect-ratio: 16 / 9; overflow: hidden; display: grid; place-items: center; background: var(--bg1); box-shadow: inset 0 0 0 1px var(--line-soft); }
+.ask-media > :is(video, img) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.ask-strip { position: absolute; inset: 0; background-size: 600% 100%; background-repeat: no-repeat; }
+.ask-wave { width: 40%; fill: var(--fg2); }
+.ask-tile.playing .ask-wave { fill: var(--yellow); }
+.ask-tile-words { padding: 12px; font-size: 18px; font-weight: 600; color: var(--fg0); text-align: center; }
+.ask-tile.chosen .ask-media { box-shadow: inset 0 0 0 2px var(--yellow); }
+.ask-tile-foot { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ask-tile-letter { flex: none; font-family: var(--mono-ui); }
+.ask-tile-letter .ui-icon { width: 12px; height: 12px; }
+.ask-tile.chosen .ask-tile-letter { background: var(--yellow); color: var(--on-yellow); }
+.ask-tile-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask-tile-pick {
+  all: unset; box-sizing: border-box; margin-left: auto; flex: none; display: inline-flex; align-items: center; height: 32px; padding: 0 14px; font-size: 14px; font-weight: 600; white-space: nowrap; color: var(--fg0); cursor: pointer; box-shadow: inset 0 0 0 1px var(--line);
+  transition: background-color var(--quick) var(--ease-in), color var(--quick) var(--ease-in), box-shadow var(--quick) var(--ease-in);
+}
+.ask-round.open .ask-tile-pick:is(:hover, :focus-visible) { box-shadow: inset 0 0 0 1px var(--fg1); background: var(--bg1); }
+.ask-tile-pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ask-tile.recommended .ask-tile-pick { background: var(--solid); color: var(--on-solid); box-shadow: none; }
+.ask-tile.chosen .ask-tile-pick { background: none; box-shadow: none; cursor: default; }
+.ask-round.closed .ask-tile:not(.chosen) { opacity: 0.36; }
+.ask-round.closed .ask-tile:not(.chosen) .ask-tile-pick { visibility: hidden; }
+
 /* Their own answer, and "Your call". */
 .ask-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 14px 20px; animation: ask-rise 460ms var(--ease-big) 330ms backwards; }
 .ask-own { flex: 1 1 320px; display: flex; align-items: center; gap: 12px; min-width: 0; }

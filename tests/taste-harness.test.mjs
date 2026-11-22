@@ -5,7 +5,7 @@ import test from "node:test";
 import { agreement, allCutsFrom, bradleyTerry, cutsFrom, eventsFrom, lineLevels, outsideFlashes, parseEbur128, shortTermCurve, splitPicks, stripTimes } from "../evals/taste/lib.mjs";
 import { beatFit, beatFitLine } from "../backend/measure/beat-fit.mjs";
 import { answerJson, combine, factsText } from "../evals/taste/judge.mjs";
-import { fromAppPick, fromJudged, ladder } from "../evals/taste/ladder.mjs";
+import { fromAppPick, fromChoices, fromJudged, ladder } from "../evals/taste/ladder.mjs";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -120,6 +120,20 @@ test("a pick from the app's pick box becomes a ladder pick by packet id", () => 
   assert.deepEqual([bothBad.pick, bothBad.bothBad], ["same", true]);
   const summary = ladder([], [bothBad, { ...bothBad, at: "u" }]);
   assert.deepEqual([summary.ratings.aaa, summary.ratings.bbb, summary.ownerPicks.bothBad, summary.ownerPicks.decisiveHeldOut], [0, 0, 2, 0]);
+});
+
+test("the taste log's choices become pairwise labels: the pick beats each other option, none of these ties them all, the latest answer wins", () => {
+  const options = [{ letter: "A" }, { letter: "B" }, { letter: "C" }];
+  const lines = [
+    { v: 1, at: "t1", kind: "ask", project: "p", rev: 3, round: "T1", options, picked: "A", note: null },
+    { v: 1, at: "t2", kind: "ask", project: "p", rev: 3, round: "T1", options, picked: "C", note: "changed my mind" },
+    { v: 1, at: "t3", kind: "sketch", project: "p", rev: 4, round: "T2", options: options.slice(0, 2), picked: "none", note: null },
+    { v: 1, at: "t4", kind: "pickbox", project: null, round: "P1", options: [{ letter: "a" }, { letter: "b" }], picked: "a" },
+  ];
+  const { pairs, byKind } = fromChoices(lines);
+  assert.deepEqual(byKind, { ask: 1, sketch: 1 }, "blind pairs come from picks.jsonl, not twice");
+  assert.deepEqual(pairs.map((pair) => [pair.left, pair.right, pair.pick, pair.bothBad ?? false, pair.words]), [
+    ["p@3/T1-C", "p@3/T1-A", "left", false, "changed my mind"], ["p@3/T1-C", "p@3/T1-B", "left", false, "changed my mind"], ["p@4/T2-A", "p@4/T2-B", "same", true, null]]);
 });
 
 test("a first pass sends only the ask and the files, and keeps the final MP4 over a draft", () => {

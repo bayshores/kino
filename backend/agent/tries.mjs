@@ -17,6 +17,15 @@
 // letter, writes their own answer (other) or leaves it to the agent (yours). It waits at once;
 // the agent waits for the answer with notes {action:"ask", id} (wait), which returns as soon as it
 // is given. A call may ask up to 4 at once: they show one after another as steps.
+//
+// A question's option may carry a clip, so the person picks a picture or a sound, not words: a
+// stretch of this video ({from, to, scene?}, 0.5 to 10 s, rendered with its sound and measured as
+// a sketch is), a reference kino keeps ({ref:"yt:<id>"}: its frame strips, or its sound) or a
+// measured song ({song:"<key>"}). The app shows each as a tile that stays still and muted until
+// the person presses play.
+//
+// Every answer that is a preference (a letter, none of these, their own words) is also written to
+// the taste log (taste-log.mjs) through deps.label, so the pick outlives the 12 rounds kept here.
 import { mkdir, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { isBuiltSketch, isSketchInput, readSketch, sketchCache, sketchCarry, sketchKey, sketchLines, treatmentOf } from "./sketches.mjs";
@@ -40,6 +49,33 @@ const QUESTION_DONE = ["picked", "answered", "yours"];
 const QUESTIONS_MOST = 4;
 const DETAIL_MOST = 160;
 const CONTEXT_MOST = 240;
+// A question option's stretch of the video: its shortest and longest, in seconds.
+export const CLIP_LEAST = 0.5;
+export const CLIP_MOST = 10;
+const REF_ID = /^(?:yt:)?([A-Za-z0-9_-]{11})$/;
+// soundtrack.mjs SONG_KEY (kept here so this module does not load the song finder).
+const SONG_KEY = /^(?:yt-[A-Za-z0-9_-]{11}|ov-[0-9a-f-]{36}|ia-[A-Za-z0-9_-]{1,120})$/;
+const CLIP_SHAPES = 'a stretch of this video {from:4, to:9, scene?}, a reference kino keeps {ref:"yt:<id>"} or a measured song {song:"<key>"}';
+
+/** A question option's clip (throws its words when wrong): {kind:"stretch", scene?, from, to}, {kind:"ref", ref} or {kind:"song", song}; null without one. */
+export function readClip(clip, field) {
+  if (clip === undefined || clip === null) return null;
+  if (typeof clip !== "object" || Array.isArray(clip)) throw new Error(`${field} is ${CLIP_SHAPES}.`);
+  if (clip.ref !== undefined) {
+    const match = REF_ID.exec(String(clip.ref).trim());
+    if (!match) throw new Error(`${field}.ref is a reference id, "yt:" and 11 characters (library {topic:"inspire"} lists them).`);
+    return { kind: "ref", ref: `yt:${match[1]}` };
+  }
+  if (clip.song !== undefined) {
+    const song = String(clip.song).trim();
+    if (!SONG_KEY.test(song)) throw new Error(`${field}.song is a measured song's key (yt-, ov- or ia-<id>, from library {topic:"soundtrack"}).`);
+    return { kind: "song", song };
+  }
+  const from = Number(clip.from), to = Number(clip.to);
+  if (!Number.isFinite(from) || !Number.isFinite(to) || from < 0 || to - from < CLIP_LEAST - 1e-9 || to - from > CLIP_MOST + 1e-9)
+    throw new Error(`${field} is ${CLIP_SHAPES}; a stretch is ${CLIP_LEAST} to ${CLIP_MOST} s, from and to in seconds of its scene.`);
+  return { kind: "stretch", ...(clip.scene !== undefined ? { scene: String(clip.scene) } : {}), from: sec(from), to: sec(to) };
+}
 
 const sec = (value) => Math.round(value * 100) / 100;
 const words = (value, most) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, most);
@@ -52,8 +88,8 @@ function fit(value, most, field) {
 
 /**
  * Reads notes {action:"ask"} (throws its words when a field is wrong): one question
- * {question, options:[{name, detail?}], recommend?, context?, topic?} or questions:[...] (1 to 4).
- * An option may be a plain string (its name). Answers [{question, topic, context, recommend, options:[{letter, name, detail?}]}].
+ * {question, options:[{name, detail?, clip?}], recommend?, context?, topic?} or questions:[...] (1 to 4).
+ * An option may be a plain string (its name). Answers [{question, topic, context, recommend, options:[{letter, name, detail?, clip?}]}].
  */
 export function readQuestions(input) {
   const list = input.questions !== undefined ? input.questions : [input];
@@ -71,7 +107,8 @@ export function readQuestions(input) {
       const name = fit(plain ? option : option?.name, NAME_MOST, `${at}options[${index}].name`);
       if (!name) throw new Error(`${at}options[${index}] needs a name: a few words the person reads.`);
       const detail = plain ? "" : fit(option?.detail, DETAIL_MOST, `${at}options[${index}].detail`);
-      return { letter: TRY_LETTERS[index], name, ...(detail ? { detail } : {}) };
+      const clip = plain ? null : readClip(option?.clip, `${at}options[${index}].clip`);
+      return { letter: TRY_LETTERS[index], name, ...(detail ? { detail } : {}), ...(clip ? { clip } : {}) };
     });
     const names = read.map((option) => option.name.toLowerCase());
     if (new Set(names).size !== names.length) throw new Error(`${at}each option needs its own name.`);
@@ -136,6 +173,15 @@ export function readTry(input, scenes, { treatments = null, known = false, empty
   return { question, topic, sceneId: scene.id, at: sec(at), from: sec(from), to: sec(to), options: read, later };
 }
 
+// A question option's clip as the dashboard plays it: a stretch by its file (once rendered), a
+// reference by its 11-character id and whether it is a picture (its frame strips) or a sound, a song by its key.
+function clipView(round, option) {
+  const clip = option.clip;
+  if (clip.kind === "stretch") return { kind: "stretch", from: clip.from, to: clip.to, ready: Boolean(clip.ready), file: clipName(round.id, option.letter), ...(clip.error ? { error: clip.error } : {}) };
+  if (clip.kind === "ref") return { kind: "ref", ref: clip.ref.slice(3), media: clip.media ?? "video", ...(clip.strips?.length ? { strips: clip.strips } : {}) };
+  return { kind: "song", song: clip.song };
+}
+
 /**
  * What the dashboard sees: every round kept (the clips by name, no ops) and the topics planned
  * next. `listening` holds the ids of question rounds an agent waits on now (createTries).
@@ -145,7 +191,8 @@ export function triesView(state, listening = null) {
     id: round.id, rev: round.rev, kind: "question", question: round.question, topic: round.topic, status: round.status, pick: round.pick ?? null, words: round.words ?? null,
     step: round.step ?? 1, of: round.of ?? 1, recommend: round.recommend ?? null, ...(round.context ? { context: round.context } : {}), ...(round.via ? { via: round.via } : {}),
     ...(listening?.has(round.id) ? { listening: true } : {}),
-    options: round.options.map((option) => ({ letter: option.letter, name: option.name, ready: true, ...(option.detail ? { detail: option.detail } : {}) })),
+    options: round.options.map((option) => ({ letter: option.letter, name: option.name, ready: true, ...(option.detail ? { detail: option.detail } : {}),
+      ...(option.clip ? { clip: clipView(round, option) } : {}) })),
   } : {
     id: round.id, rev: round.rev, question: round.question, topic: round.topic, status: round.status, sceneId: round.sceneId, at: round.at, from: round.from, to: round.to,
     pick: round.pick ?? null, words: round.words ?? null, ...(round.error ? { error: round.error } : {}), ...(round.sketch ? { sketch: true } : {}),
@@ -204,6 +251,9 @@ export const pickQuote = (round, option) => `sketch ${option.letter} (${option.n
  * (sketches.mjs clipFacts), pickTreatment(state, round, option) saves the treatment pick on the
  * draft state (throws its words when it cannot), cacheDirectory holds the clips by key, and
  * referencePace(projectId) → the saved references' [{id, median, cutsPerSecond}] the receipt compares.
+ * resolveClip(clip, field) → what a question's reference or song clip is ({media:"video"|"sound",
+ * strips?}; throws its words when kino does not keep it). label(projectId, round) keeps an answered
+ * round in the taste log (taste-log.mjs roundChoice).
  */
 export function createTries(deps) {
   const { agentState, directory } = deps;
@@ -268,6 +318,25 @@ export function createTries(deps) {
   async function ask(record, input, { by = "agent" } = {}) {
     const projectId = record.document.id;
     const read = readQuestions(input);
+    // Clips: a stretch is placed in its scene; a reference or song must be one kino keeps (deps.resolveClip
+    // answers what it is, {media, strips?}, or throws its words).
+    for (const [number, entry] of read.entries()) {
+      for (const [index, option] of entry.options.entries()) {
+        const clip = option.clip;
+        if (!clip) continue;
+        const field = `${read.length > 1 ? `questions[${number}].` : ""}options[${index}].clip`;
+        if (clip.kind === "stretch") {
+          const scenes = record.document.scenes;
+          const scene = clip.scene === undefined ? scenes[0] : scenes.find((each) => each.id === clip.scene || each.name === clip.scene);
+          if (!scene) throw new Error(`${field}.scene ${JSON.stringify(clip.scene)} is not in this project.`);
+          if (clip.to > scene.duration + 1e-9) throw new Error(`${field} ends at ${clip.to} s, after the scene's end (${sec(scene.duration)} s).`);
+          option.clip = { kind: "stretch", sceneId: scene.id, from: clip.from, to: clip.to, ready: false };
+        } else {
+          if (!deps.resolveClip) throw new Error(`${field}: references and songs cannot be shown here; use a stretch of this video {from, to}.`);
+          Object.assign(clip, await deps.resolveClip(clip, field));
+        }
+      }
+    }
     const made = await agentState.update(projectId, (state) => {
       const all = state.tries ?? [];
       const replaced = all.filter((entry) => entry.kind === "question" && entry.status === "waiting").map((entry) => entry.id);
@@ -281,7 +350,33 @@ export function createTries(deps) {
       return structuredClone({ rounds, replaced });
     });
     await publish(projectId);
+    if (made.rounds.some((round) => round.options.some((option) => option.clip?.kind === "stretch")))
+      made.rendered = renderStretches(record, made.rounds).catch(() => {});
     return made;
+  }
+
+  // A question's stretches of the video: rendered one after another with their sound, each
+  // measured as a sketch is (its numbers go to the taste log with the pick), and shown when ready.
+  // A stretch that cannot be made says why on its tile; the question still waits.
+  async function renderStretches(record, rounds) {
+    const projectId = record.document.id;
+    const folder = await sweep(projectId);
+    const document = await deps.documentWith(record, []);
+    for (const round of rounds) {
+      for (const [index, option] of round.options.entries()) {
+        const clip = option.clip;
+        if (clip?.kind !== "stretch") continue;
+        const outputPath = path.join(folder, clipName(round.id, option.letter));
+        try {
+          await deps.renderClip(document, clip.sceneId, clip.from, clip.to, outputPath, { sound: true });
+          const facts = deps.measureSketch ? await deps.measureSketch(document, clip.sceneId, clip.from, clip.to, outputPath).catch(() => null) : null;
+          await change(projectId, round.id, (found) => { found.options[index].clip.ready = true; if (facts) found.options[index].facts = facts; });
+        } catch (error) {
+          const said = String(error?.message ?? error).split("\n")[0].slice(0, 200);
+          await change(projectId, round.id, (found) => { found.options[index].clip.error = said; });
+        }
+      }
+    }
   }
 
   /**
@@ -356,12 +451,18 @@ export function createTries(deps) {
     return round && round.status !== "rendering" ? sketchLines(round, await referencePace(projectId)) : null;
   }
 
-  // One option after another (one render at a time), each clip shown as soon as it is ready.
-  async function render(projectId, round, documents, keys = null) {
+  // The clips folder of a project, made if missing, holding only the clips of rounds still kept.
+  async function sweep(projectId) {
     const folder = folderOf(projectId);
     await mkdir(folder, { recursive: true, mode: 0o700 });
     const keep = new Set((await agentState.read(projectId)).tries?.map((entry) => entry.id) ?? []);
     for (const name of await readdir(folder).catch(() => [])) if (!keep.has(name.split("-")[0])) await rm(path.join(folder, name), { force: true });
+    return folder;
+  }
+
+  // One option after another (one render at a time), each clip shown as soon as it is ready.
+  async function render(projectId, round, documents, keys = null) {
+    const folder = await sweep(projectId);
     let made = 0;
     for (const [index, option] of round.options.entries()) {
       if (!documents[index]) continue;
@@ -462,6 +563,8 @@ export function createTries(deps) {
     if (!round) throw new Error(`No round ${id}.`);
     if (refusal) throw new Error(refusal);
     if (unchanged) return round;
+    // The pick as a lasting label (taste-log.mjs); a log that cannot be written never refuses the answer.
+    if (deps.label) await Promise.resolve().then(() => deps.label(projectId, round)).catch(() => {});
     // An agent waiting on this question hears it now (wait).
     const key = `${projectId}\n${round.id}`;
     for (const wake of waiters.get(key) ?? []) wake();
