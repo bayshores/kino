@@ -2428,6 +2428,12 @@ sessions and optional display names; sharing uses revocable view, comment and ed
   check does, so the next one with the same clip timing runs no FFmpeg
   (`backend/video-frame-grid.test.mjs`). After an edit that leaves a 1080p clip alone: look sheet
   444 to 112 ms, look frame 290 to 32 ms, check 300 to 65 ms.
+- **Check proxies**: each video wider than 480 px gets a 480 px H.264 copy with a key frame every 6
+  frames, its own frame times and color tags (`backend/check-proxy.mjs`), made in the background
+  after import or the first check; check and look pictures that fit inside it read it, renders never
+  do. Kept in the data folder's cache/check-proxy under 1 GB, oldest first
+  (`backend/video-frame-grid.test.mjs`). With the sound probes kept by file, check fix on a 35-shot
+  edit of four 1080p VP9 clips: 20.6 to 13.5 s.
 - **Disk limits**: answered look pictures keep to 512 MB, oldest deleted first
   (`backend/render-look-cache.test.mjs`); an event log over 4,000 lines is cut to its newest 2,000
   (`backend/agent-events.test.mjs`); slow-motion flow proxies keep to 4 GB, the one used longest

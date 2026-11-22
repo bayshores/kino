@@ -2,6 +2,7 @@ import http from "node:http";
 import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { copyFile, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
+import { PROXY_WIDTH, setProxyCacheDir, startProxy } from "./check-proxy.mjs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -94,6 +95,8 @@ const dataRoot = path.resolve(
   process.env.MOTION_DATA_DIR || path.join(root, ".local/data"),
 );
 const mediaRoot = path.join(dataRoot, "media");
+// Check and look read small proxies of the videos, kept here (check-proxy.mjs).
+setProxyCacheDir(path.join(dataRoot, "cache", "check-proxy"));
 const audioPeaks = createAudioPeaksCache();
 // Decoded GIF frames live beside the media folder; audio peaks use .peaks sidecars beside uploads.
 const gifFrames = createGifFrameCache(path.join(dataRoot, "media-frames"));
@@ -724,6 +727,8 @@ async function measureMedia(filename, mime) {
     await decodeOneMediaUnit(filename, mime);
     // A video's frame facts tell a screen recording from camera footage (screen_unreadable).
     const frame = mime.startsWith("video/") && probe.hasVideo ? await videoFrameFacts(filename, probe.duration) : {};
+    // Check and look's small proxy of the video is made now, in the background (check-proxy.mjs).
+    if (mime.startsWith("video/") && probe.hasVideo && probe.width > PROXY_WIDTH) startProxy(filename);
     return {
       ...(frame ?? {}),
       duration: probe.duration,

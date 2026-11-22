@@ -143,7 +143,7 @@ const probes = new Map();
 // and they share one ffprobe run instead of each starting its own.
 const probing = new Map();
 
-async function remembered(kind, path, probe) {
+export async function remembered(kind, path, probe) {
   let info;
   try { info = await stat(path); } catch { return probe(); }
   const key = `${kind}\n${ffprobeCommand()}\n${path}\n${info.size}\n${info.mtimeMs}`;

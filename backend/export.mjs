@@ -36,7 +36,7 @@ import { gzipSync } from "node:zlib";
 import { createHash, randomUUID } from "node:crypto";
 import { inspectLottieImage, resizeLottieImage } from "./lottie-images.mjs";
 import { decodeLottieMediaFrame } from "./lottie-media-frames.mjs";
-import { ffmpegCommand, gifFrameFileName, pictureScale, probeMedia, videoGridArgs, videoGridCount, writeGifFrames } from "./media-probe.mjs";
+import { ffmpegCommand, gifFrameFileName, pictureScale, probeMedia, remembered, videoGridArgs, videoGridCount, writeGifFrames } from "./media-probe.mjs";
 import { remappedPictures, remappedSource } from "./media-remap.mjs";
 import { remappedSoundClip } from "./sound-remap.mjs";
 import { MAX_VOLUME, isRemapped, mediaInterpolationOf, mediaMotionBlurOf } from "../engine/mediaTime.js";
@@ -100,6 +100,7 @@ import { sceneScriptFrames } from "./script-layer-frames.mjs";
 import { layersLutSources, loadedLut, missingLut } from "../engine/effects/lutFiles.js";
 import { makeTempFolder, removeTempFolder } from "./temp-folders.mjs";
 import { checkPictures } from "./check-pictures.mjs";
+import { checkProxy } from "./check-proxy.mjs";
 import { untaggedImage } from "./image-color.mjs";
 
 // What a PNG sequence ZIP can hold (classic ZIP, zip.mjs): 65,535 entries and 4 GiB.
@@ -557,7 +558,7 @@ function videoStretches(sortedTimes) {
  */
 const UNCOMPRESSED_FROM_PIXELS = 640 * 360;
 
-async function extractVideoFrames(layer, videoPath, { folder, fps, sceneTimes, design = false, width, height, decoderArgs, signal, warnings, limits = VIDEO_LIMITS, flowCacheDir, shared = {}, allNeeded, checkCache = null, clocks = [], shown = true }) {
+async function extractVideoFrames(layer, videoPath, { folder, fps, sceneTimes, design = false, width, height, decoderArgs, signal, warnings, limits = VIDEO_LIMITS, flowCacheDir, shared = {}, allNeeded, checkCache = null, clocks = [], shown = true, proxy = false }) {
   const needed = videoSourceTimes(layer, sceneTimes, design, clocks, shown);
   if (!needed.length) return null;
   await mkdir(folder, { mode: 0o700 });
@@ -580,6 +581,9 @@ async function extractVideoFrames(layer, videoPath, { folder, fps, sceneTimes, d
   const clampToEnd = (time) => Math.min(time, end);
   const filters = [pictureScale(width, height, probe)];
   const ffmpeg = ffmpegCommand();
+  // Check and look read the file's small proxy when it is ready and their pictures fit inside it
+  // (check-proxy.mjs); a render never does.
+  const input = proxy ? (await checkProxy(videoPath, { probe, width, height, decoderArgs })) ?? videoPath : videoPath;
   // Large pictures are written as PNG without compression or row filter (the same pixels): FFmpeg
   // writes them faster and Resvg reads them faster (55 to 34 ms for a 1080p picture), for about
   // twice the temporary disk. Small ones (check and look sheets, kept in memory between calls,
@@ -594,7 +598,7 @@ async function extractVideoFrames(layer, videoPath, { folder, fps, sceneTimes, d
     const count = videoGridCount(first, last, fps);
     const keep = gridSamplesKept(needed.map((item) => clampToEnd(item.time)), first, fps, count);
     await runProcess(ffmpeg, videoGridArgs({
-      input: videoPath,
+      input,
       output: join(folder, `${prefix}%06d.png`),
       firstTime: first,
       fps,
@@ -667,7 +671,7 @@ async function extractVideoFrames(layer, videoPath, { folder, fps, sceneTimes, d
     if (extractions >= limits.maxExtraSamples) break;
     const output = join(folder, `held-${extractions}.png`);
     await runProcess(ffmpeg, videoGridArgs({
-      input: videoPath, output, firstTime: sample, fps, count: 1, decoderArgs, filters,
+      input, output, firstTime: sample, fps, count: 1, decoderArgs, filters,
       outputArgs: ["-an", "-sn", "-dn", "-update", "1"],
     }), signal);
     try {
@@ -1133,7 +1137,7 @@ async function prepareMedia(
   scene,
   options,
   mediaRoot,
-  { directory, format, fps, frameTimes, samples = frameTimes, soundDuration = frameTimes.length / fps, soundStart = 0, design = false, dimensions, signal, warnings, gifSlots, videoLimits, flowCacheDir, windowFrames = 0, silent = false, checkCache = null, morph = true } = {},
+  { directory, format, fps, frameTimes, samples = frameTimes, soundDuration = frameTimes.length / fps, soundStart = 0, design = false, dimensions, signal, warnings, gifSlots, videoLimits, flowCacheDir, windowFrames = 0, silent = false, checkCache = null, morph = true, proxy = false } = {},
 ) {
   const frameCount = frameTimes.length;
   // Video layers whose pictures a long export extracts a window at a time (`windowFrames` > 0):
@@ -1327,6 +1331,7 @@ async function prepareMedia(
           limits: videoLimits,
           flowCacheDir,
           checkCache,
+          proxy,
           // A clip inside a frameRate group shows the pictures of the group's held times.
           clocks: layerClocks(scene.layers, layer),
         };
@@ -3378,11 +3383,13 @@ function encodeArgs(
   throw new Error(`Unsupported video export format “${format}”.`);
 }
 
-// The sample rate of the first sound stream, for a clip's volume track (volume-track.mjs).
+// The sample rate of the first sound stream, for a clip's volume track (volume-track.mjs). Kept by
+// file (media-probe.mjs remembered), as is the channel count: a check's mix asks for each shot's
+// clip of the same file, several times a call (99 ffprobe runs, 4.2 s, in one check fix of 35 shots).
 async function audioSampleRate(path, signal) {
   const ffprobe = process.env.KINO_FFPROBE ?? process.env.OPEN_MOTION_FFPROBE ?? "ffprobe";
-  const result = await runProcess(ffprobe,
-    ["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_rate", "-of", "csv=p=0", path], signal);
+  const result = await remembered("sample-rate", path, () => runProcess(ffprobe,
+    ["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_rate", "-of", "csv=p=0", path], signal));
   const rate = Number.parseInt(result, 10);
   if (!(rate > 0)) throw new Error(`Could not read the sample rate of ${basename(path)}.`);
   return rate;
@@ -3390,30 +3397,17 @@ async function audioSampleRate(path, signal) {
 
 async function audioChannelCount(path, signal) {
   const ffprobe = process.env.KINO_FFPROBE ?? process.env.OPEN_MOTION_FFPROBE ?? "ffprobe";
-  const result = await runProcess(
-    ffprobe,
-    [
-      "-v",
-      "error",
-      "-select_streams",
-      "a:0",
-      "-show_entries",
-      "stream=channels",
-      "-of",
-      "csv=p=0",
-      path,
-    ],
-    signal,
-  );
+  const result = await remembered("channels", path, () => runProcess(ffprobe,
+    ["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=channels", "-of", "csv=p=0", path], signal));
   return Number.parseInt(result, 10) || 0;
 }
 
 async function webmDecoderArgs(path, signal) {
-  const result = await runProcess(
+  const result = await remembered("webm-alpha", path, () => runProcess(
     process.env.KINO_FFPROBE ?? process.env.OPEN_MOTION_FFPROBE ?? "ffprobe",
     ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name:stream_tags=alpha_mode", "-of", "json", path],
     signal,
-  );
+  ));
   const stream = JSON.parse(result).streams?.[0];
   // Muxers write the tag as alpha_mode or ALPHA_MODE (some WebM files use the latter).
   const alphaMode = Object.entries(stream?.tags ?? {}).find(([name]) => name.toLowerCase() === "alpha_mode")?.[1];
@@ -3489,7 +3483,7 @@ async function renderStillsNow(given, times, { width, height, mediaRoot, fonts: 
   try {
     starting = startCheckRasterizer(scene, directory, signal, render);
     const media = await prepareMedia(scene, options, mediaRoot, {
-      directory, format: "png", fps, frameTimes: times, samples: times, dimensions, signal, warnings: [], videoLimits: VIDEO_LIMITS, morph: false, checkCache,
+      directory, format: "png", fps, frameTimes: times, samples: times, dimensions, signal, warnings: [], videoLimits: VIDEO_LIMITS, morph: false, checkCache, proxy: true,
     });
     rasterizer = await starting;
     const stills = [];
@@ -3524,7 +3518,7 @@ async function renderSceneFramesNow(given, times, { mediaRoot, fonts: providedFo
     // settings, as for exportScene: the card that draws.
     starting = startCheckRasterizer(scene, directory, signal, render);
     const media = await prepareMedia(scene, { format: "png" }, mediaRoot, {
-      directory, format: "png", fps: 30, frameTimes: times, dimensions, signal, warnings: [], checkCache, morph: false,
+      directory, format: "png", fps: 30, frameTimes: times, dimensions, signal, warnings: [], checkCache, morph: false, proxy: true,
     });
     rasterizer = await starting;
     // The next frame's SVG is made while Chromium draws this one (orderedFrames keeps one ahead).
