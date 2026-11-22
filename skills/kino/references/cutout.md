@@ -25,9 +25,7 @@ The title goes between the clip and its cut-out (`type-behind`: keep it for 1 to
 {"op":"cut_out","layer":"runner","above":"title"}
 ```
 
-`behind:"title"` does this in one call (the text moves right above the clip). The clip's people scan picks the engine: few people, subject; else person, then subject; `engine` overrides it.
-
-Type that must read whole goes beside the subject: `place {layers:["word"], around:"<cut-out>"}` (lettering reference). A title set between a clip and its cut-out is never covered by a later clip.
+`behind:"title"` does this in one call (the text moves right above the clip). The clip's people scan picks the engine: few people, subject; else person, then subject; `engine` overrides it. Type that must read whole goes beside the subject: `place {layers:["word"], around:"<cut-out>"}` (lettering reference). A title set between a clip and its cut-out is never covered by a later clip.
 
 ### Outline or glow
 
@@ -70,6 +68,15 @@ A layer masked by the matte shows only inside the subject (a double exposure):
 ```
 
 Any mask takes `maskInvert:true` (show only outside it) and `maskMode:"alpha"` (cut by a picture's transparency, so a `"subject"` cut-out or a logo PNG works as the mask); feather is the mask's `blur`, strength its `opacity`. `library {topic:"masks"}`.
+
+## Clear a flat background
+
+A piece of an app screenshot (a tile, a logo, a settings row) keeps the app's background as an opaque box. `cut_out {layer, engine:"color"}` clears it in the image layer itself (no new layer): the border's most common color, or `color:"#rrggbb"`, becomes transparency, with smooth anti-aliased edges. Colors near the background go partly see-through; `keepInside:true` clears only the background joined to the edge, so a card's fill and details stay opaque (for tiles and cards, not loose text: letter holes would stay). The receipt's `cutout` gives `cleared`, `clear` and `partial`.
+
+```json
+{"op":"add_layer","layerType":"image","name":"tile","properties":{"src":"/api/media/<tile>.png","x":760,"y":340,"width":400,"height":400}}
+{"op":"cut_out","layer":"tile","engine":"color","keepInside":true}
+```
 
 ## Follow an object
 

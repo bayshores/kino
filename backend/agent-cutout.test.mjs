@@ -868,3 +868,56 @@ test("stabilize smooths the path inside one zoom, and the skill example points t
   const refused = await agent("edit", { project: "steady", ops: [{ op: "stabilize", layer: "walk", zoom: 2 }] });
   assert.match(refused.text, /zoom is the fixed crop zoom from 1 to 1.15/);
 });
+
+// engine "color" on a 40 x 40 piece of a dark app screenshot (#161616): a white text bar with an
+// anti-aliased gray row under it, and a green card with a near-background detail inside it.
+test("cut_out engine color clears a screenshot piece's flat background in the layer, and the skill example runs as written", { skip: skipWithoutMediaTools }, async () => {
+  const { encodeRenderPng } = await import("./render-png.mjs");
+  const { readImagePixels } = await import("./cutout/clear-background.mjs");
+  const pixels = new Uint8Array(40 * 40 * 4);
+  const paint = (x0, y0, x1, y1, rgb) => { for (let y = y0; y < y1; y += 1) for (let x = x0; x < x1; x += 1) pixels.set([...rgb, 255], (y * 40 + x) * 4); };
+  paint(0, 0, 40, 40, [22, 22, 22]);
+  paint(10, 4, 30, 6, [255, 255, 255]);
+  paint(10, 6, 30, 7, [138, 138, 138]);
+  paint(8, 12, 32, 36, [40, 160, 90]);
+  paint(18, 22, 22, 26, [24, 24, 24]);
+  const file = path.join(folder, "tile.png");
+  await writeFile(file, await encodeRenderPng(pixels, 40, 40));
+  const tile = await upload(server, file, "tile.png", "image/png");
+  await agent("project", { action: "create", id: "clear", name: "Clear", width: 1920, height: 1080, duration: 2 });
+  const [example] = jsonBlocks(skillSection("Clear a flat background"));
+  const reply = await agent("edit", { project: "clear", ops: JSON.parse(JSON.stringify(example).replace(/\/api\/media\/<tile>\.png/g, tile.src)) });
+  assert.equal(reply.isError, undefined, reply.text);
+  assert.equal(reply.data.fixed, undefined, String(reply.data.fixed));
+  const receipt = reply.data.cutout;
+  assert.deepEqual([receipt.engine, receipt.cleared, receipt.from, receipt.keepInside, receipt.cached], ["color", "#161616", "border", true, false]);
+  assert.ok(Math.abs(receipt.clear - 964 / 1600) < 0.001 && Math.abs(receipt.partial - 20 / 1600) < 0.001, JSON.stringify(receipt));
+  // No new layer: the tile itself plays the cleared PNG; the original stays in the library.
+  const { layers } = await sceneLayers(server, "clear");
+  assert.deepEqual(names(layers), ["tile"]);
+  assert.equal(layers[0].src, receipt.src);
+  assert.equal((await mediaRecord(server, receipt.src)).name, "tile (clear).png");
+  const alphaAt = (image, x, y) => image.data[(y * 40 + x) * 4 + 3];
+  const kept = await readImagePixels(mediaFile(server, receipt.src));
+  assert.equal(alphaAt(kept, 0, 0), 0, "the border goes clear");
+  assert.equal(alphaAt(kept, 20, 4), 255, "the white text stays");
+  assert.equal(alphaAt(kept, 20, 6), 127, "the anti-aliased edge is half see-through");
+  assert.ok(kept.data[(6 * 40 + 20) * 4] > 245, "and white, so it stays smooth on any backdrop");
+  assert.deepEqual([alphaAt(kept, 8, 20), alphaAt(kept, 14, 20), alphaAt(kept, 20, 24)], [255, 255, 255], "the card, its rim and the detail inside it stay opaque");
+  // The same file and settings answer with the same library file; without keepInside the card goes
+  // partly see-through and the enclosed detail clear, and the note says so.
+  const again = await agent("edit", { project: "clear", ops: [{ op: "add_layer", layerType: "image", name: "loose", properties: { src: tile.src } },
+    { op: "cut_out", layer: "loose", engine: "color" }, { op: "add_layer", layerType: "image", name: "copy", properties: { src: tile.src } },
+    { op: "cut_out", layer: "copy", engine: "color", keepInside: true }] });
+  assert.equal(again.isError, undefined, again.text);
+  const [loose, copy] = again.data.cutout;
+  assert.deepEqual([copy.cached, copy.src], [true, receipt.src]);
+  assert.match(loose.note, /partly see-through .* keepInside:true keeps/);
+  const plain = await readImagePixels(mediaFile(server, loose.src));
+  assert.ok(alphaAt(plain, 14, 20) > 100 && alphaAt(plain, 14, 20) < 200 && alphaAt(plain, 20, 24) < 5, `card ${alphaAt(plain, 14, 20)}, detail ${alphaAt(plain, 20, 24)}`);
+  // Refused: a border already see-through, and subject-engine fields.
+  const cleared = await agent("edit", { project: "clear", ops: [{ op: "cut_out", layer: "tile", engine: "color" }] });
+  assert.match(cleared.text, /border is already see-through/);
+  const wrong = await agent("edit", { project: "clear", ops: [{ op: "cut_out", layer: "loose", engine: "color", grow: 4 }] });
+  assert.match(wrong.text, /in place and takes layer, color and keepInside; grow is for the subject engines/);
+});

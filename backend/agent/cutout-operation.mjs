@@ -1,7 +1,8 @@
 // cut_out {sceneId, layerId, output?, engine?, grow?, feather?, color?, invert?, points?, exclude?, time?, above?, name?, refine?, fillHoles?, openEdges?} for
 // the agent service: finds the subject of a video or image layer on this computer (backend/cutout,
 // Apple Vision), adds the result to the media library (backend/cutout/media.mjs), and puts it in a
-// new layer.
+// new layer. engine "color" clears an image's flat background instead, in the layer itself
+// (clear-background-operation.mjs).
 //
 // The new layer is a copy of the layer (the engine's duplicateLayers: same place, size, group,
 // Play settings, speed and animations, so it stays exactly over the original), with its src
@@ -24,6 +25,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { aliasClipLinks } from "../../engine/clipSync.js";
+import { runClearBackground } from "./clear-background-operation.mjs";
 import { duplicateLayers } from "../../engine/layerClipboard.js";
 import { createLayer, parseDocument } from "../../engine/model.js";
 import { outlinePathData, pointsBox } from "../cutout/outline.mjs";
@@ -339,6 +341,8 @@ export function subjectGaps(layer, made) {
  * carries its code as `cutoutError`.
  */
 export async function runCutOut(document, operation, options) {
+  // engine "color" clears an image's flat background in place (clear-background-operation.mjs).
+  if (operation.engine === "color") return runClearBackground(document, operation, options);
   if (!operation.optional) return cutOut(document, operation, options);
   // A cut-out a move asked for on its own (translate.mjs moveCutouts, subject left out): with no
   // engine on this computer or no subject in the clip, the edit goes on without it and the move

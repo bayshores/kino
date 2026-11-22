@@ -6,7 +6,8 @@
 //   video → "<name> (subject).webm"     the subject on a transparent background (VP9 with alpha)
 //           "<name> (matte).mp4"        white subject on black (H.264), for create_mask
 //           "<name> (silhouette).webm"  the subject's shape in one colour, transparent elsewhere
-//   image → the same as PNG files
+//   image → the same as PNG files, and "<name> (clear).png" (engine "color": its flat background
+//           cleared, clear-background.mjs)
 //
 // Which library file was made with which settings is kept in the matte's cache folder
 // (media.json), so running cut_out again with the same settings reuses the same library file
@@ -19,9 +20,10 @@
 // turned off) leaves them behind; the next one removes those left alone for an hour
 // (leftover-work.mjs).
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { removeLeftoverWork } from "../leftover-work.mjs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { CLEAR_FORMAT, clearImageBackground } from "./clear-background.mjs";
 import { makeStabilized } from "./stabilize.mjs";
 import { mediaBaseName } from "../voice/media.mjs";
 import { cutoutEngines, cutoutError, findMatte, makeMatte, writeCutoutOutput } from "./cutout.mjs";
@@ -186,9 +188,43 @@ export function createCutoutMedia({ mediaRoot, cacheDir, addMedia, waitSeconds =
     }
   }
 
+  // cut_out engine "color" (clear-background.mjs): the picture with its flat background cleared,
+  // added to the library once. clear.json in the cache folder names the library file made from
+  // each file (by its name, size and modified time) and settings; it keeps the newest
+  // CLEAR_ENTRIES, and one whose library file is gone is made again.
+  async function clearBackground({ file, name, color, keepInside = false }) {
+    const index = join(cacheDir, "clear.json");
+    const facts = await stat(file);
+    const key = JSON.stringify({ v: CLEAR_FORMAT, file: basename(file), size: facts.size, modified: facts.mtimeMs, color: color ?? "border", keepInside });
+    const read = async () => { try { return JSON.parse(await readFile(index, "utf8")); } catch { return {}; } };
+    const known = (await read())[key];
+    const kept = known && await libraryRecord(known.id);
+    if (kept) return { record: kept, ...known.info, cached: true };
+    const made = await clearImageBackground(file, { color, keepInside });
+    await mkdir(cacheDir, { recursive: true });
+    const work = await mkdtemp(join(cacheDir, ".media-"));
+    try {
+      const target = join(work, "clear.png");
+      await writeFile(target, made.png);
+      const record = await addMedia(target, { name: `${mediaBaseName(name)} (clear).png`, mime: "image/png" });
+      const info = { color: made.color, from: made.from, clear: made.clear, partial: made.partial };
+      // Read again just before writing (another edit may have added one), newest entries kept.
+      const entries = Object.entries({ ...(await read()), [key]: { id: record.id, info, at: Date.now() } })
+        .sort((a, b) => (b[1]?.at ?? 0) - (a[1]?.at ?? 0)).slice(0, CLEAR_ENTRIES);
+      await writeFile(join(cacheDir, ".clear.json.tmp"), `${JSON.stringify(Object.fromEntries(entries))}\n`);
+      await rename(join(cacheDir, ".clear.json.tmp"), index);
+      return { record, ...info, cached: false };
+    } finally {
+      await rm(work, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
   // The track op keeps its tracks beside the mattes (backend/cutout/track.mjs).
-  return { start, stabilize, engines: cutoutEngines, waitSeconds, graceSeconds, trackCacheDir: join(cacheDir, "tracks") };
+  return { start, stabilize, clearBackground, engines: cutoutEngines, waitSeconds, graceSeconds, trackCacheDir: join(cacheDir, "tracks") };
 }
+
+// How many cleared pictures clear.json remembers (each a line of about 200 bytes).
+const CLEAR_ENTRIES = 500;
 
 function noSubject(matte) {
   const { info } = matte;
