@@ -148,7 +148,7 @@ export async function buildVersions({ record, scene, layer, map, seconds, docume
  */
 export function radioQuestion(versions, recommend = null) {
   const own = versions.find((version) => version.letter === recommend) ?? versions.find((version) => version.key === "stop") ?? versions[0];
-  return { question: RADIO_QUESTION, topic: "soundtrack", context: "Audio only, before any picture is cut: the picture follows the one you pick.",
+  return { question: RADIO_QUESTION, topic: "soundtrack", context: "Audio only. The cut follows your pick.",
     options: versions.map((version) => ({ name: `Soundtrack ${version.letter}`, detail: version.summary })), recommend: own.letter };
 }
 

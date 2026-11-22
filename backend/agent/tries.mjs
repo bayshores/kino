@@ -346,6 +346,7 @@ export function createTries(deps) {
     // The radio edit's options are audio tiles: each keeps the ops that make its version (applied on the pick).
     if (radio) {
       read[0].radio = true;
+      if (radio.key) read[0].radioKey = radio.key;
       for (const [index, option] of read[0].options.entries()) Object.assign(option, { clip: { kind: "radio", ready: false }, ops: radio.versions[index].ops, summary: radio.versions[index].summary });
     }
     const made = await agentState.update(projectId, (state) => {
@@ -365,6 +366,14 @@ export function createTries(deps) {
       made.rendered = renderStretches(record, made.rounds).catch(() => {});
     if (radio) made.rendered = renderRadio(projectId, made.rounds[0], radio).catch(() => {});
     return made;
+  }
+
+  // The open radio round asked for the same revision, length and scene (its radioKey), still unanswered:
+  // a repeat call shows it again instead of making and rendering a new one. null without one.
+  async function openRadio(projectId, key) {
+    const state = await agentState.read(projectId);
+    const round = (state.tries ?? []).find((entry) => entry.radio && entry.status === "waiting" && entry.radioKey === key);
+    return round ? structuredClone(round) : null;
   }
 
   // The radio edit's versions: one audio file each, rendered one after another (radio.render writes
@@ -603,5 +612,5 @@ export function createTries(deps) {
     return /^T\d+-[A-D]\.(mp4|m4a)$/.test(name) ? path.join(folderOf(projectId), name) : null;
   }
 
-  return { start, ask, wait, answer, file, sketchReceipt, listening: listeningIn };
+  return { start, ask, openRadio, wait, answer, file, sketchReceipt, listening: listeningIn };
 }

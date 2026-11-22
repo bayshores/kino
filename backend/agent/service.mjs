@@ -1275,6 +1275,14 @@ export function createAgentService(deps) {
     const length = input.length === undefined ? null : Number(input.length);
     if (length !== null && !(length >= 5 && length <= 600)) throw new AgentError("bad_input", "length is the video's length in seconds, 5 to 600.");
     const seconds = length ?? scene.duration;
+    // The same revision, scene, length and recommendation with the round still open: show that round again (no build, no render).
+    const askKey = `${record.revision}|${scene.id}|${seconds}|${input.recommend ? String(input.recommend).toUpperCase() : ""}`;
+    const open = await tries.openRadio(projectId, askKey);
+    if (open) {
+      const text = [`radio edit ${open.id} (already open, nothing rebuilt): ${open.options.length} audio-only soundtracks of ${Math.round(seconds)} s:`, ...open.options.map((option) => option.summary),
+        `Wait for the person's pick: notes {action:"ask", id:"${open.id}"}. "Your call" takes ${open.recommend}. Then notes {action:"radio", apply:"${open.id}"}.`].join("\n");
+      return done(projectId, { text, nextCall: nextOf("notes", { action: "ask", id: open.id }), data: { id: open.id, status: "waiting", reused: true } });
+    }
     // fit_music measures the song and keeps what it measured (the beats, the shape), which the music map reads.
     let map = Object.values(await musicMapsFor(scene, { measure: false }))[0];
     if (!map) {
@@ -1287,7 +1295,7 @@ export function createAgentService(deps) {
     if (versions.length < 2) throw new AgentError("bad_input", `only ${versions.length} soundtrack could be built (${skipped.join("; ") || "no other structure fits this song"}): the song is too short or too even for a choice; go on with the song as it is.`);
     let made;
     const ask = radioQuestion(versions, input.recommend ? String(input.recommend).toUpperCase() : null);
-    try { made = await tries.ask(record, ask, { by: "agent", radio: { versions, render: (version, outputPath) => renderRadioClip(record, version, seconds, scene.id, outputPath) } }); }
+    try { made = await tries.ask(record, ask, { by: "agent", radio: { versions, key: askKey, render: (version, outputPath) => renderRadioClip(record, version, seconds, scene.id, outputPath) } }); }
     catch (error) { throw new AgentError("bad_input", error.message, { safeToRetry: true }); }
     const round = made.rounds[0];
     await Promise.race([made.rendered, new Promise((resolve) => setTimeout(resolve, RADIO_WAIT_MS).unref())]);
@@ -1316,7 +1324,8 @@ export function createAgentService(deps) {
     const after = await store.getProject(projectId);
     const marks = songMarks(after.document);
     const cuts = marks.length ? `its cut points (cues): ${marks.map((mark) => `${mark.kind} ${mark.at} s`).join(", ")}. Cut the picture on these (board a move per cue)` : "it has no section cues: cut on the bar lines (look {mode:\"sound\"})";
-    return { ...reply, text: [`soundtrack ${letter} applied${round.pick === "yours" ? " (their call: your recommendation)" : ""}: ${option.summary ?? option.name}`, reply.text, cuts].filter(Boolean).join("\n") };
+    // Not a bare receipt: the answer's text says which soundtrack went in and where the picture cuts.
+    return { ...reply, receipt: undefined, text: [`soundtrack ${letter} applied${round.pick === "yours" ? " (their call: your recommendation)" : ""}: ${option.summary ?? option.name}`, reply.text, cuts].filter(Boolean).join("\n") };
   }
 
   // notes {action:"ask"}: the agent asks the person a question with 2 to 4 answers in the app

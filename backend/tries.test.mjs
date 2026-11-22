@@ -14,6 +14,10 @@ import { coverBox } from "../engine/footage/layout.js";
 import { answerText, createTries, readQuestions, readTry, triesView } from "./agent/tries.mjs";
 import { createTasteLog, pairChoice, roundChoice } from "./agent/taste-log.mjs";
 import { buildVersions, radioPhase, radioQuestion } from "./agent/radio.mjs";
+import { createAgentService } from "./agent/service.mjs";
+import { createAgentStateStore } from "./agent/state.mjs";
+import { openStore } from "./store.mjs";
+import { createDocument, createLayer, createScene } from "../engine/model.js";
 import { skipWithoutMediaTools as skip, startTestServer } from "./media.test.support.mjs";
 
 const SCENES = [{ id: "s1", name: "Scene 1", duration: 8.8 }];
@@ -186,6 +190,49 @@ test("radio edit: the round's options are audio tiles rendered once each, the pi
   assert.deepEqual([line.kind, line.picked, line.options[1].summary, line.options[1].ops.map((op) => op.op), line.options[1].clip], ["sound", "B", versions[1].summary, ["detect_beats", "fit_music", "song_move", "place_sounds"], { kind: "radio", file: "T1-B.m4a" }]);
   state.tries[0].applied = true;
   assert.equal(radioPhase(state), null, "applied: the step is done");
+});
+
+// The service's radio call with a round kept in the agent's state (no song to measure, no ffmpeg).
+async function radioService(t) {
+  const dataRoot = await mkdtemp(path.join(tmpdir(), "kino-radio-svc-"));
+  t.after(() => rm(dataRoot, { recursive: true, force: true }));
+  const store = await openStore(dataRoot);
+  const song = createLayer("audio", { id: "L1", name: "song", src: "/api/media/song.wav", mediaDuration: 20 });
+  await store.createProject(createDocument({ id: "p", name: "p", scenes: [createScene({ id: "s1", name: "main", duration: 20, layers: [song] })] }));
+  const agentState = createAgentStateStore(dataRoot);
+  const agent = createAgentService({ store, agentState, agentDirectory: path.join(dataRoot, "agent"), mediaRoot: path.join(dataRoot, "media"), exportBatches: {}, fontCatalog: { async loadInto() {} },
+    loadFonts: async () => [], listMedia: async () => [], operationContext: async () => ({}), quality: { async check() { return { findings: [], notes: [], ms: 0, unchecked: [], scenes: 1 }; } },
+    saveDocument: (projectId, before, saved, revision, options) => store.updateProject(projectId, saved, revision, options) });
+  return { agent, agentState, store, folder: path.join(dataRoot, "agent") };
+}
+const radioRound = (more) => ({ id: "T1", number: 1, rev: 1, by: "agent", kind: "question", step: 1, of: 1, radio: true, radioKey: "1|s1|20|", recommend: "B", question: "Which soundtrack?", pick: null, words: null,
+  options: [{ letter: "A", name: "Soundtrack A", summary: "A: one stretch", ops: [{ op: "update_layer", layer: "song", properties: { volume: 0.5 } }], clip: { kind: "radio", ready: true } },
+    { letter: "B", name: "Soundtrack B", summary: "B: stop", ops: [{ op: "update_layer", layer: "song", properties: { mediaOffset: 3 } }, { op: "add_layer", layerType: "audio", name: "sfx-hit-1", properties: { src: "/api/media/hit.wav", mediaStart: 4 } }], clip: { kind: "radio", ready: true } }], ...more });
+
+test("radio edit: a repeat call with the same revision shows the open round and renders nothing", async (t) => {
+  const { agent, agentState, folder } = await radioService(t);
+  await agentState.update("p", (state) => { state.tries = [radioRound({ status: "waiting" })]; });
+  const again = await agent.call("notes", { project: "p", action: "radio" });
+  assert.equal(again.isError, undefined, again.text);
+  assert.deepEqual([again.data.id, again.data.reused], ["T1", true]);
+  assert.match(again.text, /radio edit T1 \(already open, nothing rebuilt\)[\s\S]*A: one stretch\nB: stop/);
+  assert.deepEqual((await agentState.read("p")).tries.map((round) => round.id), ["T1"], "no second round");
+  assert.equal(await readFile(path.join(folder, "try", "p", "T2-A.m4a")).catch(() => null), null, "no file rendered");
+});
+
+test("radio edit: applying the pick through the service makes one revision with that version's song layers and sfx", async (t) => {
+  const { agent, agentState, store } = await radioService(t);
+  await agentState.update("p", (state) => { state.tries = [radioRound({ status: "answered", pick: "B" })]; });
+  assert.match((await agent.call("notes", { project: "p", action: "radio", apply: "T9" })).text, /No radio edit T9/);
+  const before = (await store.getProject("p")).revision;
+  const applied = await agent.call("notes", { project: "p", action: "radio", apply: "T1" });
+  assert.equal(applied.isError, undefined, applied.text);
+  const after = await store.getProject("p");
+  assert.equal(after.revision, before + 1, "one revision");
+  const layers = after.document.scenes[0].layers;
+  assert.deepEqual([layers.find((layer) => layer.name === "song").mediaOffset, layers.some((layer) => layer.name === "sfx-hit-1")], [3, true]);
+  assert.match(applied.text, /^soundtrack B applied: B: stop/);
+  assert.equal(radioPhase(await agentState.read("p")), null, "applied: the step is done");
 });
 
 test("the taste log: a try pick keeps its ops, effects and stretch, none of these is a label, skip and your call are not, and the cap drops the oldest lines", async () => {
