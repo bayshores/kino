@@ -5,7 +5,7 @@
 // while editing, asks, warns or refuses: a final render prints one `publish:` line and writes
 // `<name>.credits.txt`, and `notes {action:"publish"}` answers when the person says they upload.
 // Facts only; a label kino cannot see (a channel's real owner) is never guessed.
-import { COMMON_PLATFORMS, PLATFORMS, platformById, platformsNamed } from "../engine/platforms.js";
+import { COMMON_PLATFORMS, PLATFORMS, platformById, platformPages, platformsNamed, unconfirmedFields } from "../engine/platforms.js";
 
 // Kinds: own (the person's file), made (kino made it), cc0, ccby (attribution needed), song (a
 // found song: a YouTube upload), studio (footage from a verified channel), fan (footage from an
@@ -141,10 +141,12 @@ export function creditsText({ sources, fonts }) {
 
 /** What `notes {action:"publish"}` says for one platform: its facts, then the call each swap needs. */
 export function platformFacts(platform) {
-  const unverified = ["song", "footage", "library", "limits"].filter((field) => !platform.confirmed.includes(field));
+  const unverified = unconfirmedFields(platform);
+  const { own, secondHand } = platformPages(platform);
   return [`${platform.name} (${platform.shape === "any" ? "any shape" : platform.shape === "portrait" ? "vertical 9:16" : "16:9"}):`,
     `  music: ${platform.song}`, `  footage: ${platform.footage}`, `  its own music: ${platform.library}`, `  limits: ${platform.limits}`, `  credits go in: ${platform.credit}`,
-    `  help: ${platform.help.join(" ")}${unverified.length ? ` (not confirmed on the help page: ${unverified.join(", ")})` : ""}`].join("\n");
+    `  from the platform's pages: ${own.join(" ") || "none read"}${unverified.length ? ` (not confirmed there: ${unverified.join(", ")})` : ""}`,
+    ...(secondHand.length ? [`  second-hand only: ${secondHand.join(" ")}`] : [])].join("\n");
 }
 
 export { PLATFORMS };
