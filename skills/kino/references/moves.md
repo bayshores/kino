@@ -14,7 +14,7 @@ Contents: The move op · The moves · Moves example (trim paths and dashes: beha
 - No move runs past the scene's end: `retime` it or start earlier.
 - A transition move (`from`, `to`) keeps a held text card until the move hides it (the show it adds is `<move>.from-hide-keep`).
 - Cues `<id>.1`… mark a move's steps (roll, type-on, stream) for sound.
-- A refused move's `next` is your own op with the fix filled in when the refusal says so (a `dur` under one frame becomes `frames:1`, a number out of range goes to the nearest end, an unknown field to its near miss); otherwise the failing field is `"<your field>"` for you to fill in.
+- A refused move's `next` is your op with the fix filled in when the refusal says so (a number out of range goes to the nearest end); else the failing field is `"<your field>"` to fill in.
 - Status and the deck show `for your words: "aura" -> energy-aura`: moves your stored ask names.
 
 ## The moves
@@ -29,9 +29,8 @@ What each is for; fields from `library {topic:"moves", name}`.
   a letter and the next shot shows inside it until it fills the frame.
 - **logo-match-move**: the logo arrives big, then flies into its `spot` on a page, screen or sign.
 - **speed-lines-phone**: light streaks rush past a phone pushing in.
-- **status-line**: an app icon with a changing status line, big or a corner badge; it moves off
-  text on screen (or refuses).
-- **swipe-cards**: a card stack swiped YES or NO in the brand color, faster and faster.
+- **status-line**: an app icon with a changing status line, big or a corner badge.
+- **swipe-cards**: cards swiped YES or NO, faster and faster.
 - **roll**: words, pictures or your `layers` cut one to the next in place, each shorter, then
   land and hold; `layout:"wheel"` turns a list.
 - **rgb-split-hit**: on each beat colors split and snap back.
@@ -41,8 +40,8 @@ What each is for; fields from `library {topic:"moves", name}`.
 - **tile-ring**: a shot breaks into a turning ring of tiles.
 - **build-in**: split_image pieces resolve in turn (building-blocks.md).
 - **ui-plane**: UI tilted in a dark void (tilt.md).
-- **window-punch-in**: a product window grows to fill the frame, then pushes in slowly.
-- **lift-focus**: a detail lifts to the middle while the rest dims and blurs, then goes back.
+- **window-punch-in**: a product window grows to fill the frame, then pushes in.
+- **lift-focus**: a detail lifts to the middle while the rest dims and blurs.
 - **card-into-device**: a big leaning card turns flat and shrinks into a phone's screen.
 - **carry**: one thing becomes the next shot, no cut: box, radius, fill and turn travel from
   `from` into `to` (or a part of it), contents crossfade. With `toRect` the card stays inside
@@ -61,7 +60,9 @@ What each is for; fields from `library {topic:"moves", name}`.
 - **stream**: words of any text layer arrive and settle. **rewrite**: the layer blurs out, `new`
   streams in. **decode**: random letters settle left to right. **assemble**: letters fly together.
 - **draw-on**: a line, outline or route draws on; fill fades in last.
-- **punch-in**: the frame snaps closer on a point. **shake**: a shake that dies down, on a cue.
+- **punch-in**: the frame snaps closer on a point. **shake** `style`: random, impact (a jolt along
+  `direction` that settles: weight on a hit) or handheld (slow drift under a whole shot).
+- **hue-cycle** `{layer, at:"cue:beat-1", beats, hues:"auto"}`: a new hue each beat.
 - **overexpose**: a soft wash out and back, faces kept; `into` cuts at the peak.
 - **backdrop-flash**: a color field flashes behind the subject (cut out for you).
 - **impact-accent** `kind:"hit"`: the recolor splits its tones near the shot's luma thirds; the

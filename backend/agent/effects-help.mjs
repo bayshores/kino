@@ -24,6 +24,8 @@ const HINTS = {
   "3d-orbit": "tilt and turn in 3D", "card-flip": "flip like a card", "color-grade": "exposure, brightness, contrast, saturation", "color-remover": "key out one color, a green screen",
   "grid-scroll-x": "tiled copies scrolling sideways", "grid-scroll-y": "tiled copies scrolling up or down", "inward-echoes": "shrinking echoes toward a point", "noise-tile": "tiled drifting noise cutouts",
   "radial-repeat-blur": "repeated spinning smear from a point", wiggle: "random shake",
+  sharpen: "crisper lines on soft or upscaled footage, no halos", deband: "smooth stair-step bands in gradients of compressed footage",
+  echo: "earlier frames trail over the shot (fast moves, spin-outs)",
 };
 
 // Catalog groups shown by what they do, in the order an agent most often needs them.

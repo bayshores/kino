@@ -7,7 +7,8 @@
 //     amount is a number (the same for every numeric key) or { key: number } (only those keys,
 //     added to the animation's from and to at the layer's own value when it leaves them out).
 //     rate is about how many drifts a second; seed picks another random pattern.
-//   oscillate { amount, period?: 1, phase?: 0, wave?: "sine", decay?: 0 }  a repeating wave:
+//   oscillate { amount, period?: 1, phase?: 0, wave?: "sine", decay?: 0 }  a repeating wave (a
+//     negative amount swings the other way first):
 //     period seconds a cycle, phase a share 0..1 of a cycle, wave sine | triangle | square | saw,
 //     decay per second (the swing is times e^(-decay t)).
 //   ramp { to, from?: 0, start?: 0, duration?, ease?: "linear" }  an offset that moves from `from`
@@ -441,7 +442,8 @@ function normalizeOscillate(raw, isKey, options) {
   const wave = raw.wave ?? "sine";
   if (!WAVES.includes(wave)) throw new Error(`oscillate.wave must be ${WAVES.join(", ")}`);
   return {
-    amount: amountSpec(raw.amount, "oscillate.amount", isKey, options, { verb: "oscillate" }),
+    // Signed: a negative amount swings the other way first (a shake to the left or up).
+    amount: amountSpec(raw.amount, "oscillate.amount", isKey, options, { min: -MAX_AMOUNT, verb: "oscillate" }),
     period: numberIn(raw.period, "oscillate.period", 1, 0, MAX_PERIOD, { above: true, unit: " (seconds a cycle)" }),
     phase: numberIn(raw.phase, "oscillate.phase", 0, 0, 1, { unit: " (share of a cycle)" }),
     wave,

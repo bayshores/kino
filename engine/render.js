@@ -3,6 +3,7 @@ import { defaultFonts } from "./fonts.js";
 import { MEDIA_SAMPLE_TOLERANCE, gifFrameIndex, mediaDesignTime, mediaFrameState, resolvePlayback, videoFrameIndex } from "./playback.js";
 import { evaluateLayer } from "./animation.js";
 import { effectsAt } from "./effects/animation.js";
+import { echoBlend, hasEcho } from "./effects/echo.js";
 import { smearLength } from "./effects/motionBlurs.js";
 import { renderEffectPreset } from "./effects/presets.js";
 import { calmLightAnimations } from "./effects/light.js";
@@ -1165,7 +1166,41 @@ export function layerClocks(layers, layer) {
 }
 
 function renderLayer(node, context, options = {}) {
-  return renderLayerAt(node, steppedContext(node.layer, context), options);
+  const stepped = steppedContext(node.layer, context);
+  const drawn = renderLayerAt(node, stepped, options);
+  // Echo (effects/echo.js): only a layer that has one, never inside another echo or a mask, and
+  // not on a live preview <video> (a second element for the same clip): the preview's rendered
+  // segments, look and the export draw it.
+  if (!drawn || context.design || context.echoing || options.maskContent || !hasEcho(node.layer) || context.videoHolders?.has(node.layer.id)
+    || (node.layer.type === "video" && context.decodedVideos?.has(node.layer.id))) return drawn;
+  return drawn + echoMarkup(node, stepped, options);
+}
+
+// The layer as it was 1..count x every seconds before, oldest first, each at decay^k opacity and
+// blended over what is under it by the echo's mode. Each echo is the whole layer drawn at that
+// time (its own state, effects and, for a clip, file frame) with fresh per-time caches.
+function echoMarkup(node, context, options) {
+  const echo = effectsAt(node.layer, context.time).find((frame) => frame.effect.key === "echo");
+  if (!echo) return "";
+  const { count, every, decay, mode, tint } = echo.parameters;
+  let filter = "";
+  if (typeof tint === "string" && tint.toUpperCase() !== "#FFFFFF") {
+    const [r, g, b] = [1, 3, 5].map((index) => parseInt(tint.slice(index, index + 2), 16) / 255);
+    const id = idFor(context, "echo-tint");
+    context.defs.push(`<filter id="${id}" color-interpolation-filters="sRGB"><feColorMatrix type="matrix" values="${fmt(r)} 0 0 0 0 0 ${fmt(g)} 0 0 0 0 0 ${fmt(b)} 0 0 0 0 0 1 0"/></filter>`);
+    filter = ` filter="url(#${id})"`;
+  }
+  const media = context.mediaTime ?? context.time;
+  const parts = [];
+  for (let k = Math.round(count); k >= 1; k -= 1) {
+    const back = k * every;
+    if (context.time - back < 0) continue;
+    const earlier = { ...context, time: context.time - back, mediaTime: media - back, echoing: true,
+      animated: new Map(), worldMatrices: new Map(), effectFrames: new Map(), renderedBounds: new Map(), drawnBounds: new Map(), ahead: undefined };
+    const markup = renderLayerAt(node, earlier, options);
+    if (markup) parts.push(`<g opacity="${fmt(decay ** k)}" style="mix-blend-mode:${echoBlend(mode)}"${filter}>${markup}</g>`);
+  }
+  return parts.join("");
 }
 
 function renderLayerAt(node, context, { maskContent = false, maskInvert = null } = {}) {

@@ -26,6 +26,8 @@ import { PARTICLE_EFFECTS } from "./particles.js";
 import { LIGHTNING_EFFECT } from "./lightning.js";
 import { FINISH_EFFECTS } from "./finish.js";
 import { DEBLOCK_EFFECT } from "./deblock.js";
+import { DEBAND_EFFECT, SHARPEN_EFFECT } from "./sharpen.js";
+import { ECHO_EFFECT } from "./echo.js";
 import { OVERLAY_EFFECTS } from "./overlays.js";
 import { FIELD_EFFECT } from "./field.js";
 import { MOSAIC_EFFECT } from "./mosaic.js";
@@ -249,6 +251,10 @@ const definitions = [
   ...UTILITY_COPY_EFFECTS,
   // Smooths codec block steps in flat areas (deblock.js; lift_dark adds it).
   DEBLOCK_EFFECT,
+  // Halo-free unsharp mask and gradient deband for upscaled or compressed footage (sharpen.js).
+  SHARPEN_EFFECT, DEBAND_EFFECT,
+  // Earlier moments of the layer drawn over it (echo.js; render.js draws them).
+  ECHO_EFFECT,
   // Overlay generators (embers, snow, fog...): src/effects/particles.js.
   ...PARTICLE_EFFECTS,
   // Colour grading. Every default changes nothing, except keep-color (which keeps reds) and

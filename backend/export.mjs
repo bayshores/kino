@@ -48,6 +48,8 @@ import { plannedTimes } from "../engine/quality/motionPixels.js";
 import { isAnimationCompatible } from "../engine/animationCompatibility.js";
 import { enabledAnimations } from "../engine/animationEnabled.js";
 import { effectDefinition } from "../engine/effects/catalog.js";
+import { effectsAt } from "../engine/effects/animation.js";
+import { echoTimes, hasEcho } from "../engine/effects/echo.js";
 import { EDGE_PERCENTILE } from "../engine/effects/edgeLines.js";
 import { GLOW_LEVEL_SLOTS, GLOW_PERCENTILES } from "../engine/effects/glow.js";
 import { lottieShapeParts, roundedBoxMask } from "./lottie-shapes.mjs";
@@ -445,7 +447,11 @@ export async function gifPlayFrames(layers, gif, { folder, sceneTimes, design = 
 function videoSourceTimes(layer, sceneTimes, design = false, clocks = [], shown = false) {
   if (design) return [{ time: mediaDesignTime(layer), playing: false }];
   const times = [];
-  for (const { at, clock, state } of mediaMoments(layer, sceneTimes, clocks, shown)) {
+  // A clip with an echo also shows its pictures count x every before each frame (engine/effects/echo.js):
+  // they join the same grids, so each is decoded once with the frames it sits among.
+  const echoed = hasEcho(layer) ? [...sceneTimes, ...echoTimes(sceneTimes.map((entry) => (typeof entry === "number" ? entry : entry.frameTime ?? entry.time)),
+    (time) => effectsAt(layer, time).find((frame) => frame.effect.key === "echo")?.parameters)].sort((a, b) => (a.time ?? a) - (b.time ?? b)) : sceneTimes;
+  for (const { at, clock, state } of mediaMoments(layer, echoed, clocks, shown)) {
     // A component hold stops the clock before or after its window, so the video shows one held
     // frame there. Any change counts, even a tiny one: a time held by less than 1 ms is not on the
     // playing frames' grid, and anchoring the grid on it would shift every playing frame.

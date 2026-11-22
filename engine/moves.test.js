@@ -36,6 +36,7 @@ import { exposureTable } from "./effects/colorUtility.js";
 import { visibleByOperations } from "./visibilityOps.js";
 import { animationPartners } from "./animationPartners.js";
 import { faceCover } from "./blocks/moves/wordPanel.js";
+import { effectsAt } from "./effects/animation.js";
 
 const round3 = (value) => Math.round(value * 1000) / 1000;
 
@@ -90,7 +91,7 @@ function runExample(name, scene, { reduced = false, seed = 1 } = {}) {
 }
 
 test("every move is described for the library with tags from the vocabulary and an example", () => {
-  assert.equal(MOVE_NAMES.length, 62);
+  assert.equal(MOVE_NAMES.length, 63);
   for (const name of MOVE_NAMES) {
     const move = MOVES[name];
     assert.equal(move.name, name);
@@ -533,6 +534,56 @@ test("punch-in snaps closer about its point and is refused over the layer's own 
   assert.deepEqual(await reasons(2), [], "no effect_fit or speed_jump finding on the cue");
   const off = await reasons(3.5);
   assert.ok(off.length > 0 && off.every((reason) => reason === "untriggered"), `off the cue, check still asks for one (${off})`);
+});
+
+test("shake impact jolts along its direction from the next frame and settles with a scale kick; handheld drifts slowly and keeps a quarter in reduced motion", () => {
+  const scene = sceneFor(1920, 1080);
+  const run = (fields, reduced = false) => runMove(MOVES.shake, { id: "shake", input: readMoveInput(MOVES.shake, fields), scene, style: styleFor({ look: "crisp", frame: { width: 1920, height: 1080 } }), fonts: defaultFonts, start: 2, dur: null, media, reduced });
+  const shot = scene.layers.find((layer) => layer.id === "shot-a");
+  const stateOf = (made) => (time) => evaluateLayer({ ...shot, animations: made.animations.map(({ animation }) => animation) }, time);
+  const impact = run({ layer: "shot-a", style: "impact", direction: 0 });
+  assert.equal(impact.end, 2.4, "0.4 s by default");
+  const hit = stateOf(impact);
+  const dx = [0, 1, 2, 4, 8, 11].map((frame) => round3(hit(2 + frame / 30).x - shot.x));
+  assert.equal(dx[0], 0, "the hit's frame is at rest");
+  assert.ok(dx[1] > 20, `the next frame jolts right (${dx[1]} px)`);
+  assert.ok(Math.abs(dx[4]) < Math.abs(dx[1]) * 0.35 && Math.abs(dx[5]) < 4, `it decays (${dx})`);
+  assert.ok(hit(2 + 1 / 30).scaleX > 1.03 && round3(hit(2.5).scaleX) === 1, "a scale kick that springs back");
+  assert.ok(Math.abs(hit(2.5).x - shot.x) < 0.01, "nothing is held after it");
+  // The frame stays covered through the jolt, a little zoom (the kick plus cover), not a punch-in.
+  let bare = 0;
+  for (let t = 2; t <= 2.4; t += 1 / 120) {
+    const s = hit(t), turn = (s.rotation ?? 0) * Math.PI / 180, [cx, cy] = [s.x + s.width / 2, s.y + s.height / 2];
+    for (const [px, py] of [[0, 0], [1920, 0], [1920, 1080], [0, 1080]]) {
+      const [ex, ey] = [px - cx, py - cy];
+      bare = Math.max(bare, Math.abs(ex * Math.cos(turn) + ey * Math.sin(turn)) - (s.width * s.scaleX) / 2, Math.abs(-ex * Math.sin(turn) + ey * Math.cos(turn)) - (s.height * s.scaleY) / 2);
+    }
+  }
+  assert.ok(bare <= 0.5 && hit(2 + 1 / 30).scaleX < 1.1, `no edge shows (${round3(bare)} px bare), zoom ${round3(hit(2 + 1 / 30).scaleX)}`);
+  // Handheld: slow (0.7 a second), 3 s, a breath of scale; reduced motion keeps a quarter of the drift, no turn.
+  const hand = run({ layer: "shot-a", style: "handheld" });
+  assert.equal(hand.end, 5);
+  const drift = hand.animations.find(({ animation }) => animation.behavior?.wiggle).animation.behavior.wiggle;
+  assert.deepEqual([drift.rate, drift.amount.x, drift.amount.rotation], [0.7, 10, 0.3]);
+  assert.ok(hand.animations.some(({ animation }) => animation.behavior?.oscillate?.amount.scaleX > 0), "it breathes in scale");
+  const calm = run({ layer: "shot-a", style: "handheld" }, true);
+  const calmDrift = calm.animations.find(({ animation }) => animation.behavior?.wiggle).animation.behavior.wiggle;
+  assert.deepEqual([calmDrift.amount.x, calmDrift.amount.rotation], [2.5, undefined]);
+  assert.match(run({ layer: "shot-a", style: "impact" }, true).notes.join(" "), /none in reduced motion/);
+});
+
+test("hue-cycle colorizes a shot to the next hue on each beat of the tempo, snapping on the beat; auto hues come from the look's accents", () => {
+  const scene = sceneFor(1920, 1080);
+  const run = (fields, { bpm = 120, reduced = false } = {}) => runMove(MOVES["hue-cycle"], { id: "hue-cycle", input: readMoveInput(MOVES["hue-cycle"], fields), scene, style: styleFor({ look: "crisp", frame: { width: 1920, height: 1080 } }), fonts: defaultFonts, start: 1, dur: null, media, bpm, reduced });
+  const made = run({ layer: "shot-a", beats: 4, hues: ["#E8B53A", "#2BC4D9", "#D63FA0"] });
+  assert.equal(made.end, 3, "4 beats at 120 bpm");
+  const shot = { ...scene.layers.find((layer) => layer.id === "shot-a"), animations: made.animations.map(({ animation }) => animation) };
+  const tintAt = (time) => effectsAt(shot, time).map((frame) => frame.parameters.tint);
+  assert.deepEqual([0.9, 1, 1.49, 1.5, 2.5, 3.1].map(tintAt), [[], ["#E8B53A"], ["#E8B53A"], ["#2BC4D9"], ["#E8B53A"], []], "one hue a beat, the list repeated, none outside it");
+  const auto = run({ layer: "shot-a", beats: 4, hues: "auto" }).animations.map(({ animation }) => animation.to.tint);
+  assert.equal(new Set(auto).size, 4, `four different hues (${auto})`);
+  assert.equal(run({ layer: "shot-a", beats: 4 }, { reduced: true }).animations.length, 2, "reduced motion changes every 2 beats");
+  assert.throws(() => run({ layer: "shot-a" }, { bpm: null }), /no tempo.*give every/);
 });
 
 test("overexpose burns the shot out with a roll-off, cuts to into on the peak and settles it; the shoulder keeps light tones apart", () => {

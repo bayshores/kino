@@ -969,6 +969,20 @@ How to read it:
   the edit) in an add group on twos, with spill on the subject and embers (engine/moves.test.js; a render with
   `{layer, at}` only draws a flame mass rising off the figure, denser than the reference's separate tongues; a
   rim-light lobe crawl past the filter padding drew nothing, fixed in engine/effects/light.test.js).
+- **Impact and handheld shake** (`move shake {layer, at, style:"impact"|"handheld", direction?, kick?}`): Test-verified.
+  Impact: the hit's frame at rest, a jolt along `direction` swinging at 10 a second that decays to rest in 0.4 s,
+  a turn with it and a scale kick (under 10%) that springs back, edges covered; handheld: slow
+  drift (0.7 a second) plus a breath of scale for a whole shot, a quarter of it in reduced motion. Evidence:
+  engine/moves.test.js; an agent-path 720p render with shutterAngle 180 shows the smeared jolt decaying.
+- **Hue cycle per beat** (`move hue-cycle {layer, at, beats, hues:"auto"|[hex], every?}`): Test-verified. One
+  hue-saturation colorize per beat, snapping on the beat; auto hues from the look's accents. Evidence:
+  engine/moves.test.js (effectsAt per beat); an agent-path render showed blue, orange, magenta, green in turn.
+- **Sharpen and deband** (effects `sharpen`, `deband`): Test-verified. Sharpen is an unsharp mask held inside the
+  local darkest and lightest pixels (no halo); deband smooths flat steps, keeps edges, adds still grain. Evidence:
+  engine/effects/renderIntegration.test.js (Resvg pixels); on an anime render, sobel mean 29.2 to 30.2.
+- **Echo** (effect `echo {count, every, decay, mode, tint?}`): Test-verified. The layer drawn as it was k x every
+  seconds before at decay^k, blended add, screen or max; a clip asks for its earlier file frames, which the export
+  decodes on the same grid. Evidence: engine/effects/renderIntegration.test.js; an agent-path render showed trails.
 - **impact-silhouette** (`move impact-silhouette {layer, at}`): Partly verified. One call makes an impact frame: the
   cut-out inked flat or two-tone on a plate (shot hue or given), seeded rays, tick ring and speed lines, ended inside
   the shot; the note prints the matte's cover, head-inside (marks, else scanned faces or pose heads) and
