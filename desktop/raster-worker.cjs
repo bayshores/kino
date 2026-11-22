@@ -20,10 +20,11 @@ const delay = milliseconds => new Promise(resolve => setTimeout(resolve, millise
 // Chromium sometimes has no frame ready to copy and rejects with "UnknownVizError"
 // (seen on Linux CI). Asking for a new frame and trying again a moment later works;
 // VS Code's browser view retries the same error. Any other error is real.
-async function capturePage(webContents, wait = delay) {
+// `rect`: the part of the window to copy (the frame and its marker rows, not the empty rows below).
+async function capturePage(webContents, wait = delay, rect) {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      return await webContents.capturePage();
+      return await (rect ? webContents.capturePage(rect) : webContents.capturePage());
     } catch (error) {
       if (error?.message !== "UnknownVizError" || attempt >= CAPTURE_ATTEMPTS) throw error;
       webContents.invalidate();
@@ -48,6 +49,27 @@ const frameMarker = id => 32 + (id % 12) * 16;
 // place, or the picture at half size, did not leak. One empty row takes that leak.
 const MARKER_ROWS = 2;
 
+// The window is GPU_TILE_ROWS frames tall (the frame and its marker rows at the top, the rest
+// empty), so the graphics card rasterizes each frame as one tile. Chromium cuts a page it
+// rasterizes on the card into tiles a quarter of the window high (cc PictureLayerImpl
+// CalculateTileSize), and each tile replays the frame's whole drawing, filters included, for its
+// part. A 3D LUT effect is about 925 SVG filter steps (engine/effects/colorGrading.js
+// latticeSteps), so a footage edit with two of them unpacked and ran about 1,850 steps 4 to 5 times
+// a frame. Measured 2026-11-22 on a Mac (Apple M5 Pro), a 15 s 960x540 draft of 450 frames with
+// two LUT looks on its footage: the GPU process 65.5 CPU s and 68.9 s in all with a window one
+// frame tall, 25.3 CPU s and 56.2 s with one 4 frames tall; frames 1 to 4 levels of 255 apart in
+// at most 0.23% of their pixels (6 frames compared). The empty rows below are one transparent
+// color, which Chromium does not rasterize, and the capture copies only the frame's rows.
+// Drawing on the processor (hardware acceleration off) uses tiles of a fixed size instead, so the
+// window stays one frame tall there.
+const GPU_TILE_ROWS = 4;
+// Chromium's largest texture side; a taller window would not draw.
+const MAX_WINDOW_SIDE = 16384;
+const windowHeight = (height, onProcessor = false) => {
+  const frameRows = height + MARKER_ROWS;
+  return frameRows * (onProcessor ? 1 : Math.max(1, Math.min(GPU_TILE_ROWS, Math.floor(MAX_WINDOW_SIDE / frameRows))));
+};
+
 // How long the capture may keep looking: 5 s less than the frame's time limit, so that the worker
 // answers before backend/chromium-raster.mjs stops it (half the limit for a limit under 10 s).
 const captureTimeout = frameTimeout => Math.max(frameTimeout / 2, frameTimeout - 5_000);
@@ -57,7 +79,7 @@ async function captureFrame(webContents, { width, height, marker, wait = delay, 
   for (let attempt = 1; ; attempt += 1) {
     let image = null;
     try {
-      image = await capturePage(webContents, wait);
+      image = await capturePage(webContents, wait, { x: 0, y: 0, width, height: height + MARKER_ROWS });
     } catch (error) {
       if (error?.message !== "UnknownVizError" || now() - started > timeout) throw error;
     }
@@ -77,7 +99,7 @@ async function captureFrame(webContents, { width, height, marker, wait = delay, 
 function fixedHtml() {
   return `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: blob: ${MEDIA_SCHEME}:; font-src data:; base-uri 'none'; form-action 'none'">
-<style>html,body,#root{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent}#root{height:calc(100% - ${MARKER_ROWS}px)}#root>svg{display:block;width:100%;height:100%}#kino-frame{width:100%;height:1px;margin-top:${MARKER_ROWS - 1}px}</style>
+<style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent}#root{margin:0;padding:0;overflow:hidden;width:var(--kino-width);height:var(--kino-height)}#root>svg{display:block;width:100%;height:100%}#kino-frame{width:var(--kino-width);height:1px;margin-top:${MARKER_ROWS - 1}px}</style>
 </head><body><main id="root"></main><div id="kino-frame"></div></body></html>`;
 }
 
@@ -462,7 +484,7 @@ async function runRasterWorker() {
       // A backstop for a parent that stopped listening: backend/chromium-raster.mjs stops a frame at
       // its time limit itself and names it, so this waits 5 s longer.
       watchdog = setTimeout(() => app.exit(124), timeoutMs + 5_000);
-      window.setContentSize(width, height + MARKER_ROWS);
+      window.setContentSize(width, windowHeight(height, hardwareOff));
       const marker = frameMarker(id);
       // The SVG goes to the page as a message, not inside JavaScript source: executeJavaScript kept
       // every script it ran, so the renderer grew by 2-4 MB for each MB of SVG (about 70 MB a frame
@@ -471,7 +493,7 @@ async function runRasterWorker() {
       clearTimeout(restTimer);
       if (!window.webContents.isPainting()) window.webContents.startPainting();
       window.webContents.setFrameRate(240);
-      const rendererKB = await paintFrame(window.webContents, { id, svg, marker, draft });
+      const rendererKB = await paintFrame(window.webContents, { id, svg, marker, draft, width, height });
       const image = await captureFrame(window.webContents, { width, height, marker, timeout: captureTimeout(timeoutMs) });
       await firstAnswer();
       if (pixels) {
@@ -516,7 +538,7 @@ async function runRasterWorker() {
   process.stdin.on("error", () => app.exit(1));
 }
 
-module.exports = { runRasterWorker, exitWithParent, exitOnUncaught, capturePage, captureFrame, frameMarker, rgbaPixels, cleanRenderer, describeRenderer, drawingRenderer };
+module.exports = { runRasterWorker, exitWithParent, exitOnUncaught, capturePage, captureFrame, frameMarker, windowHeight, rgbaPixels, cleanRenderer, describeRenderer, drawingRenderer };
 // Electron loads its application entry through its own bootstrap module, so
 // require.main does not identify this file there. Packaged main imports it and
 // calls runRasterWorker explicitly; only the development entry auto-starts.
