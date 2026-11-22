@@ -249,10 +249,11 @@ export function alignedStart(at, duration, align = "start", name = "move") {
  *   fileSize  src → {width, height} of a library file (a video too), or null
  *   samples   layer ID → the subjects measured in that video layer's file ([] when none)
  *   cueFacts  for a move that needs a cue: {at (as given), cues, events: footage events in scene s}
+ *   holds     src → how the file holds its pictures (record.holds {frames, fps}), or null
  * Returns {added: [{layer, place}], animations: [{layerId, animation}], start, end, notes}.
  */
 export function runMove(definition, options) {
-  const { id, input, scene, style, fonts, start: at, align = "start", dur = null, media, logo = null, reduced = false, seed = 1, brandFonts = false, bpm = null, fileSize = () => null, alpha = () => null, samples = () => [], shotColor = () => null, fontFaces = {}, cueFacts = null, fps = null } = options;
+  const { id, input, scene, style, fonts, start: at, align = "start", dur = null, media, logo = null, reduced = false, seed = 1, brandFonts = false, bpm = null, fileSize = () => null, alpha = () => null, samples = () => [], shotColor = () => null, fontFaces = {}, cueFacts = null, fps = null, holds = () => null } = options;
   const frame = { width: scene.width, height: scene.height };
   const added = [];
   const animations = [];
@@ -543,6 +544,8 @@ export function runMove(definition, options) {
       for (const key of Object.keys(properties)) if (!RESTORED.includes(key)) throw new Error(`${definition.name}: a move cannot change ${key}.`);
       sets.push({ layerId, properties });
     },
+    /** How a clip's file holds its pictures (record.holds: {frames, fps, repeated}), or null when not measured. */
+    holdsOf(src) { return holds(src) ?? null; },
     /** The video layers a scene layer is or holds (a clip in a camera group), as they are now. */
     clipsOf(layerId) { return ctx.mediaOf(layerId).filter((layer) => layer.type === "video"); },
     /** The layer and every layer inside it (groups in groups too) that is a picture or a clip. */
