@@ -15,7 +15,7 @@
 // order the rest, and MMR keeps the list varied until there is taste.
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { centeredCosine, decodeVector, dot, encodeVector, meanVector, normalize } from "./music-embed.mjs";
+import { centeredCosine, decodeVector, dot, encodeVector, meanVector, normalize, onnxSessionOptions } from "./music-embed.mjs";
 
 export const LOOK_MODEL = "Xenova/siglip-base-patch16-224";
 export const KEYFRAMES = 12;
@@ -168,8 +168,9 @@ export function createLookEmbed({ modelDir, load = () => import("@huggingface/tr
     if (kind === "text" && textParts) return textParts;
     const job = (async () => {
       const t = await lib();
-      if (kind === "image") return { t, processor: await t.AutoProcessor.from_pretrained(model), net: await t.SiglipVisionModel.from_pretrained(model, { dtype: "q8" }) };
-      return { tokenizer: await t.AutoTokenizer.from_pretrained(model), net: await t.SiglipTextModel.from_pretrained(model, { dtype: "q8" }) };
+      const options = { dtype: "q8", session_options: onnxSessionOptions() };
+      if (kind === "image") return { t, processor: await t.AutoProcessor.from_pretrained(model), net: await t.SiglipVisionModel.from_pretrained(model, options) };
+      return { tokenizer: await t.AutoTokenizer.from_pretrained(model), net: await t.SiglipTextModel.from_pretrained(model, options) };
     })().catch((error) => {
       failure = String(error?.message ?? error).split("\n")[0].slice(0, 120);
       return null;
