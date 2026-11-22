@@ -68,6 +68,8 @@ function requireExpected(path, expected) {
   if (expected.heldAt != null && !Number.isFinite(expected.heldAt)) throw new TypeError("Expected render heldAt must be a number.");
   if (expected.expectedVideoCodec != null && (typeof expected.expectedVideoCodec !== "string" || !expected.expectedVideoCodec.trim()))
     throw new TypeError("Expected video codec must be a non-empty string.");
+  if (expected.decodedFrames != null && (format !== "mp4" || !Number.isSafeInteger(expected.decodedFrames) || expected.decodedFrames < 0))
+    throw new TypeError("Decoded frames (an MP4's frames another step decoded) must be a whole number.");
   return { ...expected, format };
 }
 
@@ -166,6 +168,7 @@ function streamFacts(stream) {
     ...(numeric(stream.start_time) !== null ? { startTime: numeric(stream.start_time) } : {}),
     ...(numeric(stream.duration) !== null ? { duration: numeric(stream.duration) } : {}),
     ...(integer(stream.nb_read_frames) !== null ? { decodedFrames: integer(stream.nb_read_frames) } : {}),
+    ...(integer(stream.nb_read_packets) !== null ? { packets: integer(stream.nb_read_packets) } : {}),
     ...(parseRate(stream.avg_frame_rate) !== null ? { fps: parseRate(stream.avg_frame_rate) } : {}),
   };
 }
@@ -200,10 +203,15 @@ async function apngPacketSpan(file, expectedFrameCount, signal) {
   return { duration, packetCount: packets.length, fps: Math.round(packets.length / duration * 1000) / 1000 };
 }
 
+// `expected.decodedFrames` (an MP4 only): how many frames another step already decoded from this
+// file (a draft's motion read decodes every frame). Then ffprobe counts packets instead of decoding
+// every frame again (one H.264 packet is one frame in MP4: 3.6 s less for a 40 s 960x540 draft),
+// and the frames that would not decode fail the `decodedFrames` check instead.
 async function validateProbedFile(file, expected, { signal, size }) {
+  const packets = Number.isSafeInteger(expected.decodedFrames);
   const output = await runExportProcess(ffprobeCommand(), [
-    "-v", "error", "-count_frames", "-show_error",
-    "-show_entries", "format=format_name,duration:stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,start_time,duration,nb_frames,nb_read_frames",
+    "-v", "error", packets ? "-count_packets" : "-count_frames", "-show_error",
+    "-show_entries", `format=format_name,duration:stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,start_time,duration,nb_frames,${packets ? "nb_read_packets" : "nb_read_frames"}`,
     "-of", "json", file,
   ], signal);
   let metadata;
@@ -224,7 +232,7 @@ async function validateProbedFile(file, expected, { signal, size }) {
     sizeBytes: size,
     container: typeof metadata?.format?.format_name === "string" ? metadata.format.format_name : null,
     duration: numeric(metadata?.format?.duration) ?? numeric(video?.duration),
-    frameCount: integer(video?.nb_read_frames),
+    frameCount: integer(packets ? video?.nb_read_packets : video?.nb_read_frames),
     fps: parseRate(video?.avg_frame_rate) ?? parseRate(video?.r_frame_rate),
     hasAudio: audio,
     streams: streams.map(streamFacts),
@@ -264,8 +272,13 @@ async function validateProbedFile(file, expected, { signal, size }) {
     const codecOk = typeof video.codec_name === "string" && video.codec_name.toLowerCase() === expectedCodec.toLowerCase();
     checks.codec = check(codecOk ? "pass" : "fail", expectedCodec, video.codec_name ?? null,
       codecOk ? undefined : "The encoded video codec does not match the requested format.");
-    const frameCount = integer(video.nb_read_frames);
+    const frameCount = facts.frameCount;
     const wantFrames = isStillFormat(expected.format) ? 1 : expected.frameCount;
+    if (packets) {
+      const decodedOk = expected.decodedFrames === wantFrames;
+      checks.decodedFrames = check(decodedOk ? "pass" : "fail", wantFrames, expected.decodedFrames,
+        decodedOk ? undefined : "Fewer frames decoded than the file holds: part of the video is unreadable.");
+    }
     if (expected.format === "gif") {
       const valid = frameCount !== null && frameCount >= 1 && frameCount <= wantFrames;
       checks.frameCount = check(valid ? "pass" : "fail", `1 to ${wantFrames} (GIF encoders may coalesce repeated frames)`, frameCount,
@@ -274,7 +287,7 @@ async function validateProbedFile(file, expected, { signal, size }) {
     } else {
       const countOk = frameCount === wantFrames;
       checks.frameCount = check(countOk ? "pass" : "fail", wantFrames, frameCount,
-        countOk ? undefined : "The decoded frame count does not match the requested output.");
+        countOk ? undefined : `The ${packets ? "video packet" : "decoded frame"} count does not match the requested output.`);
     }
     if (expected.format === "gif") {
       checks.frameRate = unsupported("GIF uses variable, centisecond-quantized frame delays; a single FPS value cannot be verified from the file.");
@@ -308,7 +321,7 @@ async function validateProbedFile(file, expected, { signal, size }) {
     if (expected.frameCount != null && expected.frameCount !== 1)
       checks.frameCount = check("fail", 1, expected.frameCount, "A still image contains exactly one frame.");
   }
-  return result("ffprobe -count_frames", checks, facts, warnings);
+  return result(packets ? "ffprobe -count_packets, frames decoded by the motion read" : "ffprobe -count_frames", checks, facts, warnings);
 }
 
 
