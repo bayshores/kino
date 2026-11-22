@@ -248,7 +248,335 @@ let sinceCollect = 0;
 // load, so the early drawing happens every time.
 const EARLY_FRAME = process.env.KINO_RASTER_TEST_EARLY_FRAME === "1";
 
-async function paintSvg(markup, marker, id, draft = false, width, height) {
+// ---- 3D LUTs in one shader pass ------------------------------------------------------------------
+// A 3D LUT effect is drawn in SVG as a lattice of about 925 filter steps (engine/effects/colorGrading.js
+// latticeSteps): each a full pass over the layer on the graphics card. A 1080p final of a footage edit
+// with two LUT looks spent about 0.5 s a frame there. The page reads each LUT back out of its lattice
+// (the same table the lattice interpolates) and draws the layer through it in one WebGL2 pass: the
+// layer's own drawing is shown alone first (isolateChain), the worker captures it and sends its
+// pixels back (kino:lut-pass, kino:lut-pixels), and a canvas with the result takes the layer's place
+// under the effects above it. LUT effects back to back on one layer go through one pass, one table
+// after the other. Preview and Resvg still draw the lattice; without WebGL2, or for a drawing this
+// does not recognize (a lattice of another shape, a layer inside <defs> or used by a <use>), the page
+// keeps the lattice. KINO_RASTER_LUT=lattice keeps it always (tests compare the two).
+const LUT_SHADER = process.env.KINO_RASTER_LUT !== "lattice";
+// The most LUT layers a frame draws this way (each costs one more capture); the rest keep the lattice.
+const MAX_LUT_CHAINS = 4;
+// The most LUTs one pass applies (the shader's samplers).
+const MAX_CHAIN_LUTS = 4;
+const STRAIGHT_VALUES = "1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 0 1";
+const NOT_DRAWN = new Set(["defs", "clippath", "mask", "filter", "lineargradient", "radialgradient", "pattern", "symbol", "marker", "style", "title", "desc", "metadata"]);
+
+const numbers = text => String(text ?? "").trim().split(/[\s,]+/).map(Number);
+
+// The LUT a lattice filter draws, or null when `filter` is not one: { sizeR, grid, values (RGBA
+// floats, red fastest, then green, then blue), scale, offset (the input domain, per channel),
+// strength }.
+function latticeLut(filter) {
+  const steps = filter.children;
+  const total = steps.length;
+  // 3g² + 3g + 5 steps for a grid of g (latticeSteps plus the mix and the alpha).
+  const grid = Math.round((-3 + Math.sqrt(9 - 12 * (5 - total))) / 6);
+  if (!(grid >= 2) || 3 * grid * grid + 3 * grid + 5 !== total) return null;
+  const is = (element, name, attributes) => element?.localName === name &&
+    Object.entries(attributes).every(([key, value]) => element.getAttribute(key) === value);
+  if (!is(steps[0], "feColorMatrix", { in: "SourceGraphic", result: "source" }) || steps[0].getAttribute("values").trim().replace(/\s+/g, " ") !== STRAIGHT_VALUES) return null;
+  const scale = [], offset = [];
+  for (let channel = 0; channel < 3; channel += 1) {
+    const step = steps[1 + channel];
+    if (!is(step, "feColorMatrix", { in: "source", result: "rgb"[channel] })) return null;
+    const values = numbers(step.getAttribute("values"));
+    if (values.length !== 20 || values.some(value => !Number.isFinite(value))) return null;
+    scale.push(values[channel]);
+    offset.push(values[4]);
+  }
+  const mix = steps[total - 2], alpha = steps[total - 1];
+  if (!is(mix, "feComposite", { in: "lut", in2: "source", operator: "arithmetic", result: "mixed" }) ||
+      !is(alpha, "feComposite", { in: "mixed", in2: "SourceAlpha", operator: "in" })) return null;
+  const strength = Number(mix.getAttribute("k2"));
+  if (!(strength >= 0 && strength <= 1) || Number(mix.getAttribute("k1")) !== 0 || Number(mix.getAttribute("k4")) !== 0) return null;
+  let sizeR = 0, values = null, at = 4 + 2 * grid;
+  for (let blue = 0; blue < grid; blue += 1) {
+    for (let green = 0; green < grid; green += 1) {
+      const table = steps[at];
+      if (!is(table, "feComponentTransfer", { in: "r", result: "t" }) || !is(steps[at + 1], "feComposite", { in: "t", in2: `g${green}` })) return null;
+      const columns = [...table.children].map(func => numbers(func.getAttribute("tableValues")));
+      if (columns.length !== 3 || [...table.children].some((func, index) => func.localName !== `feFunc${"RGB"[index]}` || func.getAttribute("type") !== "table")) return null;
+      if (!values) {
+        sizeR = columns[0].length;
+        if (sizeR < 2 || sizeR > 256) return null;
+        values = new Float32Array(sizeR * grid * grid * 4);
+      }
+      if (columns.some(column => column.length !== sizeR || column.some(value => !Number.isFinite(value)))) return null;
+      for (let red = 0; red < sizeR; red += 1) {
+        const index = ((blue * grid + green) * sizeR + red) * 4;
+        values[index] = columns[0][red];
+        values[index + 1] = columns[1][red];
+        values[index + 2] = columns[2][red];
+        values[index + 3] = 1;
+      }
+      at += green === 0 ? 2 : 3;
+    }
+    at += blue === 0 ? 1 : 2;
+  }
+  return at === total - 2 ? { sizeR, grid, values, scale, offset, strength } : null;
+}
+
+const filterIdOf = group => /^url\(\s*["']?#([^"')]+)["']?\s*\)$/.exec(group.getAttribute("filter") ?? "")?.[1] ?? null;
+
+// The LUT layers of a frame that one pass can draw: [{ groups (outer to inner), luts, regions }].
+// A chain is a <g filter> whose LUT filter's layer is another such <g> with nothing else, and so on;
+// it must be drawn in place (only <g> and <a> above it), hold no other LUT, and not be used by <use>.
+function lutChains(svg) {
+  const luts = new Map();
+  const lutOf = group => {
+    const id = filterIdOf(group);
+    if (!id) return null;
+    if (!luts.has(id)) {
+      const filter = svg.ownerDocument.getElementById(id);
+      luts.set(id, filter?.localName === "filter" && svg.contains(filter) ? latticeLut(filter) : null);
+    }
+    return luts.get(id);
+  };
+  const regionOf = group => {
+    const filter = svg.ownerDocument.getElementById(filterIdOf(group));
+    if (filter.getAttribute("filterUnits") !== "userSpaceOnUse") return null;
+    const region = ["x", "y", "width", "height"].map(name => Number(filter.getAttribute(name)));
+    return region.every(Number.isFinite) ? region : null;
+  };
+  const uses = [...svg.querySelectorAll("use")].map(use => svg.ownerDocument.getElementById((use.getAttribute("href") ?? use.getAttributeNS(XLINK_NAMESPACE, "href") ?? "").replace(/^#/, "")));
+  const chains = [];
+  for (const outer of svg.querySelectorAll("g[filter]")) {
+    if (chains.length >= MAX_LUT_CHAINS) break;
+    if (!lutOf(outer) || outer.attributes.length !== 1) continue;
+    // Not the inside of a chain found already.
+    if (chains.some(chain => chain.groups.includes(outer))) continue;
+    let placed = true;
+    for (let node = outer.parentElement; node !== svg; node = node.parentElement)
+      if (!node || !["g", "a"].includes(node.localName)) { placed = false; break; }
+    if (!placed) continue;
+    const groups = [outer];
+    while (groups.length < MAX_CHAIN_LUTS) {
+      const last = groups[groups.length - 1];
+      const inner = last.children.length === 1 ? last.firstElementChild : null;
+      if (!inner || inner.localName !== "g" || inner.attributes.length !== 1 || !lutOf(inner)) break;
+      groups.push(inner);
+    }
+    const innermost = groups[groups.length - 1];
+    if ([...innermost.querySelectorAll("g[filter]")].some(lutOf)) continue;
+    if (uses.some(target => target && (target === outer || target.contains(outer) || outer.contains(target)))) continue;
+    const regions = groups.map(regionOf);
+    if (regions.some(region => !region)) continue;
+    chains.push({ groups, luts: groups.map(lutOf).reverse(), regions });
+  }
+  return chains;
+}
+
+// Shows the chain's layer alone, as its first LUT filter receives it: everything beside it and the
+// layers above it hidden, the effects of the groups above it off (they apply to the result later),
+// and each LUT filter replaced by a clip to its region. Answers a function that puts all back.
+function isolateChain(svg, chain, index) {
+  const changes = [];
+  const change = (element, name, value) => {
+    changes.push([element, name, element.getAttribute(name)]);
+    if (value === null) element.removeAttribute(name);
+    else element.setAttribute(name, value);
+  };
+  for (let node = chain.groups[0]; node !== svg; node = node.parentElement) {
+    const parent = node.parentElement;
+    for (const sibling of parent.children)
+      if (sibling !== node && !NOT_DRAWN.has(sibling.localName.toLowerCase())) change(sibling, "style", `${sibling.getAttribute("style") ?? ""};display:none`);
+    if (parent !== svg) {
+      for (const name of ["filter", "mask", "clip-path", "opacity"]) if (parent.hasAttribute(name)) change(parent, name, null);
+      if (parent.hasAttribute("style")) change(parent, "style", `${parent.getAttribute("style")};filter:none;mask:none;clip-path:none;opacity:1`);
+    }
+  }
+  const clips = chain.groups.map((group, step) => {
+    const clip = svg.ownerDocument.createElementNS(SVG_NAMESPACE, "clipPath");
+    clip.setAttribute("id", `kino-lut-clip-${index}-${step}`);
+    clip.setAttribute("clipPathUnits", "userSpaceOnUse");
+    const rect = svg.ownerDocument.createElementNS(SVG_NAMESPACE, "rect");
+    const [x, y, width, height] = chain.regions[step];
+    for (const [name, value] of [["x", x], ["y", y], ["width", width], ["height", height]]) rect.setAttribute(name, String(value));
+    clip.append(rect);
+    svg.append(clip);
+    change(group, "filter", null);
+    change(group, "clip-path", `url(#kino-lut-clip-${index}-${step})`);
+    return clip;
+  });
+  return () => {
+    for (const [element, name, value] of changes.reverse()) {
+      if (value === null) element.removeAttribute(name);
+      else element.setAttribute(name, value);
+    }
+    for (const clip of clips) clip.remove();
+  };
+}
+
+const LUT_VERTEX = `#version 300 es
+void main() { vec2 corner = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0); gl_Position = vec4(corner, 0.0, 1.0); }`;
+// Each LUT does what its lattice does: straight color, mapped to the LUT's domain, looked up with
+// trilinear interpolation, mixed with the layer by strength (the mix composite) and multiplied by
+// the layer's alpha (operator="in"), in premultiplied color as Chromium's filters keep it.
+const LUT_FRAGMENT = `#version 300 es
+precision highp float;
+precision highp sampler3D;
+uniform sampler2D source;
+uniform sampler3D table0, table1, table2, table3;
+uniform int count;
+uniform int height;
+uniform vec3 scale[4], offset[4], cells[4];
+uniform float strength[4];
+out vec4 color;
+vec4 grade(vec4 pixel, sampler3D table, int index) {
+  float alpha = pixel.a;
+  vec3 straight = alpha > 0.0 ? clamp(pixel.rgb / alpha, 0.0, 1.0) : vec3(0.0);
+  vec3 at = clamp(straight * scale[index] + offset[index], 0.0, 1.0);
+  vec3 looked = texture(table, (at * (cells[index] - 1.0) + 0.5) / cells[index]).rgb;
+  float s = strength[index];
+  vec3 mixed = clamp(s * looked + (1.0 - s) * straight * alpha, 0.0, 1.0);
+  float mixedAlpha = min(1.0, s + (1.0 - s) * alpha);
+  return vec4(mixed * alpha, mixedAlpha * alpha);
+}
+void main() {
+  vec4 pixel = texelFetch(source, ivec2(int(gl_FragCoord.x), height - 1 - int(gl_FragCoord.y)), 0);
+  if (count > 0) pixel = grade(pixel, table0, 0);
+  if (count > 1) pixel = grade(pixel, table1, 1);
+  if (count > 2) pixel = grade(pixel, table2, 2);
+  if (count > 3) pixel = grade(pixel, table3, 3);
+  color = pixel;
+}`;
+
+let lutGl = null;
+// The WebGL2 context, program and tables, made once; null when WebGL2 is not there.
+function lutContext() {
+  if (lutGl === false) return null;
+  if (lutGl && !lutGl.gl.isContextLost()) return lutGl;
+  const canvas = document.createElement("canvas");
+  const gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: true });
+  if (!gl) { lutGl = false; return null; }
+  const shader = (type, text) => {
+    const made = gl.createShader(type);
+    gl.shaderSource(made, text);
+    gl.compileShader(made);
+    return gl.getShaderParameter(made, gl.COMPILE_STATUS) ? made : null;
+  };
+  const vertex = shader(gl.VERTEX_SHADER, LUT_VERTEX), fragment = shader(gl.FRAGMENT_SHADER, LUT_FRAGMENT);
+  const program = gl.createProgram();
+  if (vertex && fragment) { gl.attachShader(program, vertex); gl.attachShader(program, fragment); gl.linkProgram(program); }
+  if (!vertex || !fragment || !gl.getProgramParameter(program, gl.LINK_STATUS)) { lutGl = false; return null; }
+  lutGl = { gl, canvas, program, source: gl.createTexture(), tables: new Map(), outputs: [] };
+  return lutGl;
+}
+
+// The 3D texture of a LUT, kept by its values for the next frames (the 8 used last).
+function lutTexture(context, lut) {
+  const { gl, tables } = context;
+  const key = `${lut.sizeR}x${lut.grid}:${lut.values.join(",")}`;
+  let texture = tables.get(key);
+  if (texture) { tables.delete(key); tables.set(key, texture); return texture; }
+  texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_3D, texture);
+  gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA16F, lut.sizeR, lut.grid, lut.grid, 0, gl.RGBA, gl.FLOAT, lut.values);
+  for (const [name, value] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE]])
+    gl.texParameteri(gl.TEXTURE_3D, name, value);
+  tables.set(key, texture);
+  while (tables.size > 8) { const oldest = tables.keys().next().value; gl.deleteTexture(tables.get(oldest)); tables.delete(oldest); }
+  return texture;
+}
+
+// Draws `pixels` (the chain's layer, premultiplied RGBA rows from the top) through the chain's LUTs
+// into the canvas kept for chain `index`, and answers that canvas.
+function gradeChain(context, chain, pixels, width, height, index) {
+  const { gl, canvas, program, source } = context;
+  canvas.width = width;
+  canvas.height = height;
+  gl.viewport(0, 0, width, height);
+  gl.useProgram(program);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, source);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+  for (const name of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, name, gl.NEAREST);
+  gl.uniform1i(gl.getUniformLocation(program, "source"), 0);
+  const scale = [], offset = [], cells = [], strength = [];
+  for (let step = 0; step < MAX_CHAIN_LUTS; step += 1) {
+    const lut = chain.luts[step] ?? chain.luts[0];
+    gl.activeTexture(gl.TEXTURE1 + step);
+    gl.bindTexture(gl.TEXTURE_3D, lutTexture(context, lut));
+    gl.uniform1i(gl.getUniformLocation(program, `table${step}`), 1 + step);
+    scale.push(...lut.scale); offset.push(...lut.offset); cells.push(lut.sizeR, lut.grid, lut.grid); strength.push(lut.strength);
+  }
+  gl.uniform3fv(gl.getUniformLocation(program, "scale"), scale);
+  gl.uniform3fv(gl.getUniformLocation(program, "offset"), offset);
+  gl.uniform3fv(gl.getUniformLocation(program, "cells"), cells);
+  gl.uniform1fv(gl.getUniformLocation(program, "strength"), strength);
+  gl.uniform1i(gl.getUniformLocation(program, "count"), chain.luts.length);
+  gl.uniform1i(gl.getUniformLocation(program, "height"), height);
+  gl.clearColor(0, 0, 0, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  // A 2D canvas of its own for each chain of the frame (the WebGL canvas draws them one by one).
+  const output = context.outputs[index] ??= document.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
+  output.width = width;
+  output.height = height;
+  output.style.cssText = `display:block;width:${width}px;height:${height}px`;
+  const drawing = output.getContext("2d");
+  drawing.clearRect(0, 0, width, height);
+  drawing.drawImage(canvas, 0, 0);
+  return output;
+}
+
+// Puts `canvas` (frame pixels) in place of the chain's outer group: a <foreignObject> whose
+// transform undoes the groups above it, so its pixels land on the frame's own pixels.
+function placeChain(chain, canvas, width, height) {
+  const outer = chain.groups[0];
+  const matrix = outer.parentElement.getScreenCTM().inverse();
+  const holder = outer.ownerDocument.createElementNS(SVG_NAMESPACE, "foreignObject");
+  for (const [name, value] of [["x", 0], ["y", 0], ["width", width], ["height", height]]) holder.setAttribute(name, String(value));
+  holder.setAttribute("transform", `matrix(${[matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f].join(" ")})`);
+  holder.append(canvas);
+  outer.replaceWith(holder);
+}
+
+// The worker's answers to kino:lut-pass: the pixels it captured, by request id and pass.
+const passWaits = new Map();
+ipcRenderer.on("kino:lut-pixels", (_event, reply) => {
+  const wait = passWaits.get(`${reply?.id}:${reply?.pass}`);
+  if (!wait) return;
+  passWaits.delete(`${reply.id}:${reply.pass}`);
+  if (reply.error || !(reply.pixels instanceof Uint8Array)) wait.reject(new Error(String(reply.error || "The worker sent no pixels for a LUT layer.")));
+  else wait.resolve(reply.pixels);
+});
+const capturedPixels = (id, pass, marker) => new Promise((resolve, reject) => {
+  passWaits.set(`${id}:${pass}`, { resolve, reject });
+  ipcRenderer.send("kino:lut-pass", { id, pass, marker });
+});
+const nextFrames = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+// Draws each LUT chain of the shown frame in one pass. `passMarkers`: the grey each pass shows.
+async function gradeChains(svg, id, width, height, passMarkers) {
+  const context = LUT_SHADER && Array.isArray(passMarkers) ? lutContext() : null;
+  if (!context) return;
+  const chains = lutChains(svg).slice(0, passMarkers.length);
+  const row = document.getElementById("kino-frame");
+  for (const [index, chain] of chains.entries()) {
+    const marker = passMarkers[index];
+    if (!Number.isInteger(marker) || marker < 0 || marker > 255) throw new Error("A LUT pass marker must be a byte.");
+    const restore = isolateChain(svg, chain, index);
+    row.style.backgroundColor = `rgb(${marker},${marker},${marker})`;
+    document.getElementById("root").style.visibility = "";
+    await nextFrames();
+    let pixels;
+    try { pixels = await capturedPixels(id, index, marker); }
+    finally { restore(); }
+    if (pixels.length !== width * height * 4) throw new Error("The worker sent a LUT layer of another size.");
+    sinceCollect += pixels.length;
+    placeChain(chain, gradeChain(context, chain, pixels, width, height, index), width, height);
+  }
+}
+
+async function paintSvg(markup, marker, id, draft = false, width, height, passMarkers) {
   if (typeof markup !== "string") throw new Error("The frame SVG must be text.");
   sinceCollect += markup.length;
   if (sinceCollect > COLLECT_AFTER && typeof gc === "function") {
@@ -276,6 +604,7 @@ async function paintSvg(markup, marker, id, draft = false, width, height) {
   if (EARLY_FRAME) await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   await loaded;
   await document.fonts.ready;
+  await gradeChains(node, id, width, height, passMarkers);
   root.style.visibility = "";
   // The grey row under the picture tells the worker's capture which request it shows.
   document.getElementById("kino-frame").style.backgroundColor = `rgb(${marker},${marker},${marker})`;
@@ -285,7 +614,7 @@ async function paintSvg(markup, marker, id, draft = false, width, height) {
 ipcRenderer.on("kino:paint", async (_event, frame) => {
   const id = frame?.id;
   try {
-    await paintSvg(frame?.svg, frame?.marker, id, frame?.draft, frame?.width, frame?.height);
+    await paintSvg(frame?.svg, frame?.marker, id, frame?.draft, frame?.width, frame?.height, frame?.passMarkers);
     // The renderer's private memory footprint in KB (on a Mac, what Activity Monitor shows).
     const memory = await process.getProcessMemoryInfo();
     ipcRenderer.send("kino:painted", { id, rendererKB: Math.round(memory.private) });

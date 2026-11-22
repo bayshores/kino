@@ -164,6 +164,31 @@ test("lut: a 3D LUT that swaps channels gives the expected pixels through the 3D
   for (const pixel of graded.pixels) assert.equal(pixel[3], 255);
 });
 
+test("lut: two 3D LUTs back to back draw in one shader pass in exports, within a few levels of the lattice", async (t) => {
+  // desktop/raster-page.cjs reads each lattice back into its table and draws the layer through both
+  // tables in one WebGL2 pass; KINO_RASTER_LUT=lattice keeps the lattice (what previews draw).
+  const lattice = await createChromiumRasterizer({ directory: join(directory, "lattice"), dependencies: { env: { ...process.env, KINO_RASTER_LUT: "lattice" } } });
+  t.after(() => lattice.close());
+  const colors = testColors();
+  const first = parseCubeLut(cubeText({ size: 17, color: (r, g, b) => [g, b, r] }));
+  const second = parseCubeLut(cubeText({ size: 9, color: (r, g, b) => [0.8 * r + 0.2 * luma([r, g, b]), g ** 1.2, 0.7 * b + 0.2 * (1 - r)] }));
+  const luts = new Map([["/first.cube", first], ["/second.cube", second]]);
+  const defs = [];
+  let sequence = 0;
+  const frame = (content, lut) => ({ content, bounds: { x: 0, y: 0, width: colors.length, height: 1 }, parameters: { lut, strength: 1 }, time: 0, progress: 0,
+    helpers: { id: (kind) => `${kind}-${++sequence}`, defs, luts } });
+  const output = renderLut(frame(renderLut(frame(swatches(colors), "/first.cube")), "/second.cube"));
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${colors.length}" height="1" viewBox="0 0 ${colors.length} 1"><defs>${defs.join("")}</defs>${output}</svg>`;
+  const pixelsOf = (frame) => colors.map((_, x) => [...frame.pixels.subarray(x * 4, x * 4 + 4)]);
+  const shader = pixelsOf(await chromium.renderPixels(svg, colors.length, 1));
+  const drawn = pixelsOf(await lattice.renderPixels(svg, colors.length, 1));
+  const exact = colors.map((rgb) => toByte(sampleLut(second, sampleLut(first, toUnit(rgb)))));
+  assert.ok(maxDifference(shader, exact) <= 2, `the shader is off by ${maxDifference(shader, exact)}/255`);
+  assert.ok(maxDifference(shader, drawn) <= 5, `the shader is ${maxDifference(shader, drawn)}/255 from the lattice`);
+  // The lattice rounds to 8 bits at each of its steps, so the two are not the same pixels.
+  assert.ok(maxDifference(shader, drawn) > 0);
+});
+
 test("lut: a LUT that is still loading leaves the layer alone; a missing or broken one is a clear error", async () => {
   const colors = [[10, 20, 30]];
   assert.equal((await draw(renderLut, { lut: LUT_SOURCE, strength: 1 }, colors, new Map([[LUT_SOURCE, null]]))).output, swatches(colors));

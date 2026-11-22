@@ -40,6 +40,10 @@ async function capturePage(webContents, wait = delay, rect) {
 // Look again until the grey shows. A heavy frame can also leave no frame ready to copy at all
 // ("UnknownVizError" even after capturePage's retries); keep waiting for it the same way.
 const frameMarker = id => 32 + (id % 12) * 16;
+// The greys of the passes a frame's LUT layers may take before it (raster-page.cjs gradeChains, at
+// most 4): 6 to 9 steps away from the frame's own grey, so none is the grey of this frame, of the
+// frame before it, or of the pass before it.
+const passMarkers = id => [0, 1, 2, 3].map(pass => frameMarker(id + 6 + pass));
 // The marker row is the last of MARKER_ROWS rows under the picture; the row between stays empty.
 // A picture drawn past the SVG's bottom edge can leak a few percent into the row just under it
 // (measured 2026-11-12 on a Mac's graphics card): a 1920x1080 frame whose video picture (1918x1151,
@@ -277,11 +281,22 @@ function argumentValue(name) {
 // Paints one frame: the page's preload (raster-page.cjs) gets the SVG as a message and answers
 // "kino:painted" with the same id once Chromium can draw it, with the renderer's private memory
 // footprint in KB (what Activity Monitor shows as its Memory) so the export can watch it.
-function paintFrame(webContents, frame) {
+// While it paints, the page may show a LUT layer alone and ask for its pixels (kino:lut-pass, with
+// the grey it shows; raster-page.cjs gradeChains): `capturePass(marker)` captures them, and they go
+// back as kino:lut-pixels.
+function paintFrame(webContents, frame, capturePass) {
   return new Promise((resolve, reject) => {
+    const pass = (_event, ask) => {
+      if (ask?.id !== frame.id || !Number.isSafeInteger(ask.pass) || !frame.passMarkers?.includes(ask.marker)) return;
+      capturePass(ask.marker).then(
+        pixels => webContents.send("kino:lut-pixels", { id: frame.id, pass: ask.pass, pixels }),
+        error => webContents.send("kino:lut-pixels", { id: frame.id, pass: ask.pass, error: String(error?.message || error).slice(0, 300) }));
+    };
+    webContents.ipc.on("kino:lut-pass", pass);
     const painted = (_event, reply) => {
       if (reply?.id !== frame.id) return;
       webContents.ipc.off("kino:painted", painted);
+      webContents.ipc.off("kino:lut-pass", pass);
       if (reply.error) reject(new Error(String(reply.error)));
       else resolve(Number.isSafeInteger(reply.rendererKB) && reply.rendererKB > 0 ? reply.rendererKB : undefined);
     };
@@ -493,7 +508,8 @@ async function runRasterWorker() {
       clearTimeout(restTimer);
       if (!window.webContents.isPainting()) window.webContents.startPainting();
       window.webContents.setFrameRate(240);
-      const rendererKB = await paintFrame(window.webContents, { id, svg, marker, draft, width, height });
+      const capturePass = async passMarker => rgbaPixels(await captureFrame(window.webContents, { width, height, marker: passMarker, timeout: captureTimeout(timeoutMs) }), bgra);
+      const rendererKB = await paintFrame(window.webContents, { id, svg, marker, draft, width, height, passMarkers: passMarkers(id) }, capturePass);
       const image = await captureFrame(window.webContents, { width, height, marker, timeout: captureTimeout(timeoutMs) });
       await firstAnswer();
       if (pixels) {

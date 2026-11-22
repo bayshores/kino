@@ -1857,7 +1857,12 @@ How to read it:
   window is 4 frames tall, so the card rasterizes each frame (and its filter steps) once instead of
   in 4 to 5 tiles: GPU process 65.5 to 22.9 CPU s (draft), 209.5 to 78.8 (final); frames at most
   4 of 255 apart. Evidence: `backend/raster-capture.test.mjs`, `backend/raster-workers.test.mjs`.
-  Gap: a 1080p final is still bound by the card running about 1,850 LUT filter passes per drawing.
+- **3D LUTs in one shader pass** (exports): Verified on a Mac on the same edit. The raster page reads
+  each LUT back out of its SVG lattice and draws the layer through it (LUTs back to back through one
+  pass, table after table) in WebGL2; previews and Resvg keep the lattice, and so does the page
+  without WebGL2. Draft 53.2 to 31.0 s, final 238.9 to 89.6 s; 6 frames at most 5 of 255 from the
+  lattice, 2.2% of pixels more than 2. Evidence: `engine/effects/colorGrading.test.js`,
+  `engine/effects/colorLook.test.js`. Gap: a LUT layer inside `<defs>` or a `<use>` keeps the lattice.
 - **Render settings** (dashboard): Verified on macOS and WSL 2. Graphics card, encoder, quality and
   cache settings reach every render path (VideoToolbox, libx264 and NVENC verified). Evidence:
   `backend/dashboard-render-settings.test.mjs`, `backend/render-devices.test.mjs`,
