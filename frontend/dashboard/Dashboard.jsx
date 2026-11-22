@@ -1608,7 +1608,7 @@ export function Dashboard() {
   // ---- rendering ---------------------------------------------------------------------------------
   // The preview cache's segments of this scene (previewCache.jsx): the stage plays them, the
   // timeline shows which are ready. None at a checkpoint or with the setting off.
-  const previewList = usePreviewList({ projectId: data?.projectId, sceneId: scene?.id, rev: checkpoint?.rev ?? data?.record?.revision, playing,
+  const previewList = usePreviewList({ projectId: data?.projectId, sceneId: scene?.id, rev: checkpoint?.rev ?? data?.record?.revision, playing, time,
     bump: data?.previewSeq, off: Boolean(checkpoint) || data?.settings?.compute?.previewCache === false });
   if (!data) {
     return (

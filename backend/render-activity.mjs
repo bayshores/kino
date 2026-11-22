@@ -97,6 +97,16 @@ export function inBackground(work) {
   return background.run(true, work);
 }
 
+/**
+ * Runs `work` as a render that counts (background work waits for it, as for any render) while its
+ * programs run at low priority, as background work's do: for frames nobody waits on, such as the
+ * timeline's thumbnails.
+ */
+export async function lowPriorityRender(work) {
+  const ended = renderStarted();
+  try { return await inBackground(work); } finally { ended(); }
+}
+
 export function isBackground() {
   return background.getStore() === true;
 }

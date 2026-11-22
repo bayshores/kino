@@ -2095,6 +2095,10 @@ edit by hand. Dark and light, no purple. Main tests: `backend/dashboard.test.mjs
 - **Preview cache**: Verified in the desktop app. Idle time draws 2 s draft segments that playback
   shows instead of drawing live (Settings: off, size 2 GB). Tests: `backend/preview-segments.test.mjs`,
   `backend/preview-scheduler.test.mjs`, `frontend/playbackClock.test.js`.
+- **Preview cache stays near the playhead**: Verified in a hidden desktop window on a 40 s trailer. Only
+  the segment under the paused playhead and the next two are drawn, none while the window is hidden, and
+  a newer revision stops a segment it changed; thumbnails and the dashboard's own check run at low
+  priority. Test: `backend/preview-scheduler.test.mjs`.
 - **Background work yields to calls**: Partly verified. Preview segments, Inspire measuring and
   `reference_drift` wait 1 s after the last agent call (60 s at most); a step under way still finishes
   (`scripts/background-timing.mjs`). Tests: `backend/preview-scheduler.test.mjs`, `backend/inspire.test.mjs`.

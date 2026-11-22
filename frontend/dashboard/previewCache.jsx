@@ -6,25 +6,44 @@ import { previewRate } from "./previewPick.js";
 
 // While playing, the list is asked again this often with playing=1, so background renders wait.
 const POLL_MS = 1500;
+// kino draws the segments near the playhead (backend/preview-scheduler.mjs): the list is asked
+// again when the paused playhead crosses into another stretch of this many seconds.
+const PLAYHEAD_STEP = 2;
 // A segment video further than this from the sound is seeked; a smaller drift is played away
 // (previewPick.js previewRate).
 const SEEK_DRIFT = 0.2;
 const VIDEO_STYLE = { position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "fill", visibility: "hidden", pointerEvents: "none" };
 
+// Whether the window is hidden (minimized, covered or on another desktop): kino then draws no
+// preview segments, so an agent's edits cost nothing while nobody can watch.
+function useHidden() {
+  const [hidden, setHidden] = useState(() => typeof document !== "undefined" && document.hidden === true);
+  useEffect(() => {
+    const update = () => setHidden(document.hidden === true);
+    document.addEventListener("visibilitychange", update);
+    return () => document.removeEventListener("visibilitychange", update);
+  }, []);
+  return hidden;
+}
+
 /**
  * The scene's preview segment list at revision `rev`, with the projectId and sceneId it is for.
- * Asked again on a new revision or scene, when `bump` changes (a "preview" stream event) and every
+ * Asked again on a new revision or scene, when `bump` changes (a "preview" stream event), when the
+ * paused playhead `time` moves into another PLAYHEAD_STEP, when the window hides or shows, and every
  * POLL_MS while playing. Null when kino keeps no preview cache or `off`.
  */
-export function usePreviewList({ projectId, sceneId, rev, playing, bump, off }) {
+export function usePreviewList({ projectId, sceneId, rev, playing, bump, off, time = 0 }) {
   const [list, setList] = useState(null);
   const gone = useRef(false);
+  const hidden = useHidden();
+  const step = Math.max(0, Math.floor((Number(time) || 0) / PLAYHEAD_STEP));
   useEffect(() => {
     if (off || !projectId || !sceneId || !rev || gone.current) return undefined;
     let active = true;
     const ask = async (isPlaying) => {
-      const query = new URLSearchParams({ project: projectId, scene: sceneId, rev: String(rev) });
+      const query = new URLSearchParams({ project: projectId, scene: sceneId, rev: String(rev), t: String(step * PLAYHEAD_STEP) });
       if (isPlaying) query.set("playing", "1");
+      if (hidden) query.set("away", "1");
       try {
         const answer = await api(`/dashboard/preview?${query}`);
         if (active) setList({ ...answer, projectId, sceneId });
@@ -35,7 +54,7 @@ export function usePreviewList({ projectId, sceneId, rev, playing, bump, off }) 
     ask(playing);
     const timer = playing ? setInterval(() => ask(true), POLL_MS) : null;
     return () => { active = false; clearInterval(timer); };
-  }, [projectId, sceneId, rev, playing, bump, off]);
+  }, [projectId, sceneId, rev, playing, bump, off, step, hidden]);
   return off ? null : list;
 }
 

@@ -78,6 +78,7 @@ import { listVideoEncoders } from "./mp4-encoders.mjs";
 import { workerCap } from "./raster-workers.mjs";
 import { makeTempFolder, removeTempFolder } from "./temp-folders.mjs";
 import { createPreviewScheduler } from "./preview-scheduler.mjs";
+import { lowPriorityRender } from "./render-activity.mjs";
 import { openNeeds } from "./agent/needs.mjs";
 import { libraryCatalog } from "./agent/library-catalog.mjs";
 import { SONG_KEY } from "./soundtrack.mjs";
@@ -198,7 +199,9 @@ export function createDashboardRoutes(deps) {
     if (!sceneId || !NODE_ID.test(sceneId)) throw failure(400, "Choose a scene.");
     if (url.searchParams.get("playing") === "1") preview.touch();
     const { revision, document } = await revisionDocument(url, projectId, record, sceneId);
-    return preview.list(projectId, sceneId, { revision, document });
+    // t: the playhead (segments are drawn near it); away=1: the stage's window is hidden.
+    const time = Number(url.searchParams.get("t") ?? 0);
+    return preview.list(projectId, sceneId, { revision, document, time, away: url.searchParams.get("away") === "1" });
   }
 
   async function previewFile(req, res, name) {
@@ -423,7 +426,9 @@ export function createDashboardRoutes(deps) {
     try {
       if (gone.signal.aborted || req.destroyed || res.destroyed) return;
       const scene = await preparedScene(projectId, revision, document, sceneId);
-      result = await look.frame(scene, Math.min(time, scene.scene.duration), width, undefined, { signal: gone.signal });
+      const draw = () => look.frame(scene, Math.min(time, scene.scene.duration), width, undefined, { signal: gone.signal });
+      // A thumbnail's Chromium and FFmpeg run at low priority: an agent's edit redraws dozens.
+      result = low ? await lowPriorityRender(draw) : await draw();
     } catch (error) {
       if (gone.signal.aborted) return;
       throw error;
@@ -845,7 +850,9 @@ export function createDashboardRoutes(deps) {
     }
     if (parts[2] === "act" && parts.length === 4) {
       const { quiet, ...input } = (await body(req, 1024 * 1024)) ?? {};
-      return json(res, 200, await agentService.call(parts[3], input, { by: "you", client: "dashboard", reviewed: true, keepCurrent: true, quiet: quiet === true }));
+      const run = () => agentService.call(parts[3], input, { by: "you", client: "dashboard", reviewed: true, keepCurrent: true, quiet: quiet === true });
+      // The dashboard's own check after each revision (quiet) draws its frames at low priority.
+      return json(res, 200, await (quiet === true ? lowPriorityRender(run) : run()));
     }
     if (route === "undo" && method === "POST") return json(res, 200, await undo(await body(req, 16 * 1024)));
     if (parts[2] === "approvals" && parts.length === 4 && method === "POST")
