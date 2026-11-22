@@ -91,6 +91,13 @@ test("a question waits at once; a wait returns the moment the person answers, an
   assert.ok(Date.now() - began < 1000, "woken by the answers, not by the time limit");
   assert.deepEqual(done.rounds.map((round) => [round.status, round.pick, round.words]), [["picked", "A", null], ["answered", "other", "cut to black on the last hit"]]);
   assert.match(state.inbox.at(-1).text, /answered in their own words: "cut to black on the last hit"/);
+  // The person goes back to a question and changes the answer: the agent hears the change, the first line goes.
+  await tries.answer("p", { id: "T1", pick: "B" });
+  const changed = state.tries.find((round) => round.id === "T1");
+  assert.deepEqual([changed.status, changed.pick, /^A \(/.test(changed.changedFrom)], ["picked", "B", true]);
+  assert.equal(state.inbox.filter((item) => item.round === "T1").length, 1);
+  assert.match(state.inbox.at(-1).text, /T1 .*: the person changed their answer \(it was A \(.*\)\) and picked B/);
+  await assert.rejects(tries.answer("p", { id: "T1", pick: "C" }), /has no option C/);
   // An answer from the chat, recorded by the agent: no inbox line, and only for questions.
   await tries.ask(record, LENGTHS);
   await tries.answer("p", { id: "T4", pick: "yours", via: "chat" });

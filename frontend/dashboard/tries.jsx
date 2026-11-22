@@ -29,6 +29,8 @@ const PlayIcon = ({ playing }) => (
 
 // How long an answered question stays on screen before the next one (or the stage) takes its place.
 export const QUESTION_HOLD_MS = 900;
+// The answered states of a question (tries.mjs QUESTION_DONE): the person can go back and change them.
+const ANSWERED_NOW = new Set(["picked", "answered", "yours"]);
 
 export function TryScreen({ projectId, tries, shots = [], onAnswer }) {
   const ref = useRef(null);
@@ -40,16 +42,21 @@ export function TryScreen({ projectId, tries, shots = [], onAnswer }) {
     const timer = setTimeout(() => setHeld(null), QUESTION_HOLD_MS);
     return () => clearTimeout(timer);
   }, [held]);
+  // A question the person went back to (a step on top): it shows again, its answer can change.
+  const [back, setBack] = useState(null);
   const answer = (round, pick, note) => {
-    if (round.kind === "question") setHeld(round.id);
+    if (round.kind === "question") { setHeld(round.id); setBack(null); }
     onAnswer(round, pick, note);
   };
-  const round = (held && tries?.rounds?.find((entry) => entry.id === held)) || shownRound(tries);
+  const find = (id) => (id ? tries?.rounds?.find((entry) => entry.id === id) : null);
+  const round = find(held) || find(back) || shownRound(tries);
   if (round?.kind === "question") {
+    const going = (id) => { setHeld(null); setBack(find(id)?.status === "waiting" ? null : id); };
     return (
       <section ref={ref} className="screen try-screen ask-screen" tabIndex={-1} aria-labelledby="screen-title">
         <h2 id="screen-title" className="sr-only">A question from your agent</h2>
-        <QuestionRound key={round.id} round={round} group={questionGroup(tries, round)} onAnswer={answer} />
+        <QuestionRound key={`${round.id}-${round.id === back ? "back" : "first"}`} round={round} group={questionGroup(tries, round)} onAnswer={answer}
+          again={round.id === back} onGo={going} />
       </section>
     );
   }
@@ -306,11 +313,12 @@ const OWN_MOST = 500;
  * the line under them says whether the agent has it now (it waits on this question) or will
  * with its next call. Questions asked together show as steps on top.
  */
-function QuestionRound({ round, group, onAnswer }) {
+function QuestionRound({ round, group, onAnswer, again = false, onGo }) {
   const [sent, setSent] = useState(null);
-  const [own, setOwn] = useState("");
+  const [own, setOwn] = useState(again && round.pick === "other" ? round.words ?? "" : "");
   const buttons = useRef(new Map());
-  const open = round.status === "waiting" && !sent;
+  // Open while it waits, or when the person went back to change an answer they gave.
+  const open = (round.status === "waiting" || (again && ANSWERED_NOW.has(round.status))) && !sent;
   const pick = sent?.pick ?? round.pick;
   const words = sent ? sent.words : round.words;
   const choose = (value, text = "") => {
@@ -328,6 +336,7 @@ function QuestionRound({ round, group, onAnswer }) {
   };
   const picked = round.options.find((option) => option.letter === pick) ?? null;
   const said = !pick ? null
+    : open && again ? null
     : pick === "yours" ? "You left it to your agent."
       : pick === "other" ? `You answered: “${words ?? ""}”`
         : `You picked ${picked?.letter}, ${picked?.name}.`;
@@ -340,11 +349,21 @@ function QuestionRound({ round, group, onAnswer }) {
       {group.length > 1 ? (
         <ol className="ask-steps" aria-label="Questions">
           {group.map((entry, index) => {
-            const done = entry.id !== round.id && entry.status !== "waiting";
-            return (
-              <li key={entry.id} className={`${entry.current ? "current" : ""}${done ? " done" : ""}`} aria-current={entry.current ? "step" : undefined}>
+            const done = entry.id !== round.id && ANSWERED_NOW.has(entry.status);
+            // Every other step is a way there: back to an answer to change it, or on to the open question.
+            const reach = entry.id !== round.id && onGo && (done || entry.status === "waiting");
+            const inner = (
+              <>
                 <span className="ask-step" aria-hidden="true">{done ? <ToolIcon name="check" /> : index + 1}</span>
                 <span className="ask-topic">{entry.topic}</span>
+              </>
+            );
+            return (
+              <li key={entry.id} className={`${entry.current ? "current" : ""}${done ? " done" : ""}`} aria-current={entry.current ? "step" : undefined}>
+                {reach ? (
+                  <button type="button" className="ask-step-go" onClick={() => onGo(entry.id)}
+                    aria-label={done ? `Back to question ${index + 1}, ${entry.topic}: change your answer` : `On to question ${index + 1}, ${entry.topic}`}>{inner}</button>
+                ) : inner}
               </li>
             );
           })}
