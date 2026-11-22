@@ -116,6 +116,8 @@ export { SEARCH_KINDS };
 /** Results a search asks for, unless told otherwise, and the most it may ask for. */
 export const SEARCH_COUNT = 8;
 export const MAX_SEARCH_COUNT = 20;
+/** A search measures this many of its best results by itself; the others when read, saved or asked for. */
+export const AUTO_MEASURE = 3;
 /** The part of each video kino measures, and the tallest picture it downloads. */
 export const MEASURE_SECONDS = 90;
 export const MAX_HEIGHT = 360;
@@ -1672,10 +1674,16 @@ export function createInspire(deps) {
       if (found) Object.assign(found, made);
       return found ?? { ...entry, ...made };
     });
+    // Only the best AUTO_MEASURE videos are measured on their own (a full measure is about 25 CPU
+    // seconds); the rest wait until an agent reads or saves them, or the person presses measure.
+    let autoLeft = AUTO_MEASURE;
     for (const result of results) {
       const record = refs.get(result.id);
       fetchThumb(record).catch(() => {});
-      if (isSound(record) ? !record.sound : record.state !== "measured") enqueue(record.id);
+      if (isSound(record)) { if (!record.sound) enqueue(record.id); continue; }
+      if (record.state === "measured" || autoLeft <= 0) continue;
+      autoLeft -= 1;
+      enqueue(record.id);
     }
     return { search: done, results: results.map((result) => summary(refs.get(result.id))), collapsed, dropped, droppedItems };
   }

@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
 import {
-  BOT_CHECK, NO_JS_RUNTIME, NO_YTDLP, clock, createInspire, jsRuntime, toolPath, downloadArgs, inspireTools, isYouTubeUrl, measureNumbers, numbersLine, parseSearchLines, rankResults, doubtOf,
+  AUTO_MEASURE, BOT_CHECK, NO_JS_RUNTIME, NO_YTDLP, clock, createInspire, jsRuntime, toolPath, downloadArgs, inspireTools, isYouTubeUrl, measureNumbers, numbersLine, parseSearchLines, rankResults, doubtOf,
   dropNonEdits, dropReason, droppedText, originOf, originPhrase, originQuery, sharedLine, sharedWords, closedPlatform, lookupYouTube, parseVideoInfo, projectText, refId, referenceText, lentSections, rhythmCues, runYtDlp, searchText, searchYouTube, ytDlpCommand,
 } from "./inspire.mjs";
 import { cutsOnMarks, lendNote, lendSkeleton, referenceSkeleton, seedOf, skeletonGap, skeletonLine } from "./skeleton.mjs";
@@ -19,7 +19,7 @@ import {
 import { botCheckError, createYouTubeGate, heavyDecodeSlot } from "./process-slots.mjs";
 import { copiedRun } from "../engine/quality/rules/reference.js";
 import { ffmpeg, run, skipWithoutMediaTools } from "./media.test.support.mjs";
-import { encodeVector, normalize } from "./music-embed.mjs";
+import { encodeVector, normalize, onnxSessionOptions } from "./music-embed.mjs";
 import { LOOK_MODEL, rankLooks, sameFrames, shotMiddles } from "./look-embed.mjs";
 import { callStarted } from "./render-activity.mjs";
 
@@ -864,6 +864,15 @@ test("with looks, a search ranks by thumbnails, collapses copies, learns from un
   inspire.cancel();
 });
 
+test("the embedding models run on 2 sleeping onnxruntime threads, not one spinning thread per core", () => {
+  const options = onnxSessionOptions({});
+  assert.equal(options.intraOpNumThreads, 2);
+  assert.equal(options.interOpNumThreads, 1);
+  assert.equal(options.extra.session.intra_op.allow_spinning, "0");
+  assert.equal(onnxSessionOptions({ KINO_ONNX_THREADS: "4" }).intraOpNumThreads, 4);
+  assert.equal(onnxSessionOptions({ KINO_ONNX_THREADS: "99" }).intraOpNumThreads, 2);
+});
+
 test("a sound effect search waits only behind other sounds, never behind queued videos", async () => {
   const directory = path.join(folder, "sound-first");
   const releases = [];
@@ -876,9 +885,13 @@ test("a sound effect search waits only behind other sounds, never behind queued 
   const videos = await inspire.search("p1", "trailer");
   const sounds = await inspire.search("p1", "whoosh", { kind: "sounds" });
   const sound = await inspire.reference(sounds.results[0].id);
-  const lastVideo = await inspire.reference(videos.results.at(-1).id);
+  const lastVideo = await inspire.reference(videos.results[AUTO_MEASURE - 1].id);
   assert.equal(sound.place, 1, "next after the video being measured");
   assert.ok(lastVideo.place > sound.place);
+  // A search measures only its best AUTO_MEASURE videos by itself: the others wait to be read or saved.
+  const rest = await inspire.reference(videos.results[AUTO_MEASURE].id);
+  assert.equal(rest.state, "found");
+  assert.equal(rest.place, undefined);
   inspire.cancel();
   for (const reject of releases) reject(new Error("stopped"));
   await new Promise((resolve) => setTimeout(resolve, 50));

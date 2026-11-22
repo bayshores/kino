@@ -18,6 +18,17 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const CLAP_MODEL = "Xenova/clap-htsat-unfused";
+
+/**
+ * How onnxruntime runs the embedding models inside the server: 2 threads that sleep when idle.
+ * Its default is one thread per core, spinning, which turned a 12-picture SigLIP batch into
+ * 2.7 s of CPU across every core for 0.5 s of work. KINO_ONNX_THREADS sets the count (1 to 8).
+ */
+export function onnxSessionOptions(env = process.env) {
+  const asked = Math.round(Number(env.KINO_ONNX_THREADS));
+  const threads = asked >= 1 && asked <= 8 ? asked : 2;
+  return { intraOpNumThreads: threads, interOpNumThreads: 1, extra: { session: { intra_op: { allow_spinning: "0" }, inter_op: { allow_spinning: "0" } } } };
+}
 // How long a call waits for the text half to load before it answers without brief scores. A guess:
 // loading it from disk took 0.4 s on the run-8 copy; a first download takes minutes and goes on in the
 // background.
@@ -179,8 +190,9 @@ export function createMusicEmbed({ modelDir, load = () => import("@huggingface/t
     if (kind === "text" && textParts) return textParts;
     const job = (async () => {
       const t = await lib();
-      if (kind === "audio") return { processor: await t.AutoProcessor.from_pretrained(model), net: await t.ClapAudioModelWithProjection.from_pretrained(model, { dtype: "fp32" }) };
-      return { tokenizer: await t.AutoTokenizer.from_pretrained(model), net: await t.ClapTextModelWithProjection.from_pretrained(model, { dtype: "fp32" }) };
+      const options = { dtype: "fp32", session_options: onnxSessionOptions() };
+      if (kind === "audio") return { processor: await t.AutoProcessor.from_pretrained(model), net: await t.ClapAudioModelWithProjection.from_pretrained(model, options) };
+      return { tokenizer: await t.AutoTokenizer.from_pretrained(model), net: await t.ClapTextModelWithProjection.from_pretrained(model, options) };
     })().catch((error) => {
       failure = String(error?.message ?? error).split("\n")[0].slice(0, 120);
       return null;

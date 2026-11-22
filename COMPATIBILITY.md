@@ -1277,6 +1277,7 @@ How to read it:
   that line as a ready scan call, so it arrives before shots are picked. No extra whisper run (30 s:
   1.4 to 2 s). Evidence: `backend/inspire.test.mjs`, `backend/footage-finder.test.mjs`.
   Gap: a lyric sung once can still be offered; a reference measured before this lists none; an English dub may not match the footage's language.
+- **A search measures its best 3 and the embedder stays on 2 threads**: Measured. `library inspire` measures only the 3 best results by itself (the rest when read, saved or measured); onnxruntime runs SigLIP and CLAP on 2 sleeping threads (`KINO_ONNX_THREADS`), 12 pictures 2.3 s CPU on all cores down to 1.45 s on 2. A search of 8 measured about 195 CPU seconds before, 3 measure about 60. Evidence: `backend/inspire.test.mjs`. Gap: one full measure is still about 20 CPU seconds (Vision flow 5, FFmpeg 2.4, whisper 1.7, fingerprint JS 2).
 - **Keep a spoken line** (`keep_line`): Verified in engine tests on word lists, not with a rendered mix. Keeps
   one line of a clip's sound (every piece of a cut voice), silences the rest, subtitles it and dips the music
   to 0.7 of its volume (stated in the receipt). `line` matches case, apostrophes, repeats and a short last
