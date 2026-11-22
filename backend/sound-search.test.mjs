@@ -287,8 +287,11 @@ test("the edit kit: fetched once, cut at silences, measured, credited, trimmed o
   const kit = createSoundKit({ directory: path.join(folder, "kit"), packs: packs.slice(0, 1), ...stubs });
   const game = { id: "laser-1", words: "laser zap impact", seconds: 0.3, lufs: -70, peak: -1, source: "kenney-scifi", fx: { kind: "impact", centroid: 2000 } };
   const lib = createSoundLibrary({ directory: "/nowhere", catalog: { sources: {}, music: [], sounds: [game] }, kit, addMedia: async (file, options) => ({ name: options.name, credit: options.extra.credit }) });
-  assert.deepEqual(await lib.ensureKit(), { fetched: 1, failed: [] });
-  await lib.ensureKit();
+  // The call path never waits: the first need starts the fetch in the background and answers at once.
+  assert.deepEqual(lib.ensureKit(), { state: "downloading", have: 0, of: 1 });
+  assert.deepEqual(lib.ensureKit(), { state: "downloading", have: 0, of: 1 }, "one fetch at a time");
+  assert.deepEqual(await kit.ensure(), { fetched: 1, failed: [] });
+  assert.deepEqual(lib.ensureKit(), { state: "ready" });
   assert.equal(downloads, 1, "kept for next time");
   assert.deepEqual(lib.catalog().sounds.filter((sound) => sound.source === "edit-kit").map((sound) => sound.id), ["kit-whoosh-t1-1", "kit-impact-t1-1", "kit-tone-t1-1"]);
   assert.deepEqual(lib.offerSounds("impact hit", { edit: ["impact", "hit"] }).map((sound) => sound.id), ["kit-impact-t1-1"]);
@@ -303,6 +306,8 @@ test("the edit kit: fetched once, cut at silences, measured, credited, trimmed o
   assert.deepEqual([small.file("kit-whoosh-t1-1"), Boolean(small.file("kit-whoosh-t2-1"))], [null, true]);
   const offline = createSoundKit({ directory: path.join(folder, "kit-off"), packs, ...stubs, downloadAudio: async () => { throw new Error("yt-dlp failed: unable to download"); } });
   await assert.rejects(offline.ensure(), /could not fetch its edit sound kit \(yt-dlp failed: unable to download\); until it can, the pass places only the library sounds that measure edit-grade/);
+  // After a failure the next pass does not try YouTube again at once; it says why.
+  assert.deepEqual(offline.start(), { state: "failed", have: 0, of: 2, reason: "yt-dlp failed: unable to download" });
 });
 
 test("place_sounds at:\"all\" sounds every visible action on its song hit, by kind, pumps the song under the hit and swells into the strong one", async () => {

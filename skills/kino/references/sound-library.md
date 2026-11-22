@@ -5,7 +5,7 @@ kino ships sound effects and music as a fallback: a video never waits for files 
 ## Sound effects
 
 - `library {topic:"sounds", search:"whoosh"}` lists up to 10 effects as `sfx:<id> 0.4s -18 LUFS: words`. Search the on-screen action, never a mood ("epic whoosh"): whoosh, swish, click, pop, impact, boom, glitch, shutter, riser, door, camera, typing. `full:true` allows up to 60 s. The header counts CC0, made by kino ('(made by kino)') and edit kit ('(edit kit)', license unknown) sounds.
-- The edit kit: whooshes, booms, shutters and glitches cut from popular free edit packs, fetched once by the first `place_sounds` by action (40 MB at most), measured and credited.
+- The edit kit: whooshes, booms, shutters and glitches cut from popular free edit packs, downloaded in the background from the first `place_sounds` by action (that pass goes on without it), measured and credited.
 - `project {action:"import", file:"sfx:<id>"}` adds it with its credit (CC0 needs none in the video, but the sound stop names it).
 - Openverse only with web search on in Settings: `library {topic:"sounds", name:"openverse", search:"phone vibrate on a table"}` lists `openverse:<id>` sounds of 10 s or less with their license; import one the same way (credit kept). 20 searches a minute. With a Freesound key in Settings, `freesound:<id>` sounds join the list.
 
@@ -37,7 +37,7 @@ Measured facts after `check`'s mix line and the limiter line of `look {mode:"mot
 - Quiet open: few or no effects in the first 2 s. Impact finish: one hit on the final reveal or logo, then let it ring out.
 - Length fits the action: a tap 0.05-0.5 s, a slam 0.3-1 s, a whoosh under 1 s.
 - Sound only on visible actions: a tap, a swipe, a card landing, a cut to a new place; no sub hit on a dim or a fade. Pace it: calm promos 2 or 3 in 15 s; a music edit cut fast (median shot under 0.8 s) sounds each visible action on a song hit (`place_sounds {at:"all"}`, the next call when an edit's `sound:` line counts any).
-- By action, place_sounds picks by measured kind: a flash or impact gets a boom, a whip or zoom a whoosh as bright as the song there, a glitch a glitch; never an interface or sci-fi pack sound or a pitched tone, never one file twice in a row. Offline, most moves stay silent and the receipt says why.
+- By action, place_sounds picks by measured kind: a flash or impact gets a boom, a whip or zoom a whoosh as bright as the song there, a glitch a glitch; never an interface or sci-fi pack sound or a pitched tone, never one file twice in a row. Offline, most moves stay silent.
 - Effects under music: place_sounds sets the level from the song ({at:8.4, what:"door"} or {at:8.4, sound:"sfx:<id>"}), by kind (impact 0 LU under, whoosh 2, click 5); by hand, volume 0.4-0.7. Name each one in the board's `sound`.
 - The bed is read at the effect's own loudest window, not at the action.
 - place_sounds also turns a new sound down where the mix with it passes the limiter (-1.5 dBFS) and the default loudness "auto" gain would not clear it; the receipt's `peak:` clause gives its level over the rest of the mix, the factor and the new volume.

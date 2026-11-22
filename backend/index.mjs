@@ -308,11 +308,13 @@ const agentService = createAgentService({
     ...(process.env.KINO_OPENVERSE_API ? { api: process.env.KINO_OPENVERSE_API } : {}) }),
   // The built-in CC0 effects and CC BY music (backend/sound-library.mjs): files download on first
   // use into <data>/sound-library. Tests pass a stub catalog (KINO_SOUND_LIBRARY_CATALOG).
-  // The edit kit (backend/sound-kit.mjs): edit sound effect packs fetched on the first sound pass
-  // into <data>/sound-kit through the shared YouTube gate. Off with a stub catalog (tests) or KINO_SOUND_KIT=0.
+  // The edit kit (backend/sound-kit.mjs): edit sound effect packs fetched in the background on the
+  // first sound pass into <data>/sound-kit through the shared YouTube gate. Off with KINO_SOUND_KIT=0,
+  // a stub catalog, or in a server a test started (node --test sets NODE_TEST_CONTEXT, as
+  // speech/transcribe.mjs reads it) unless KINO_SOUND_KIT=1: a test never reaches YouTube.
   soundLibrary: createSoundLibrary({ directory: path.join(dataRoot, "sound-library"), addMedia: addGeneratedMedia,
     ...(process.env.KINO_SOUND_LIBRARY_CATALOG ? { catalog: JSON.parse(readFileSync(process.env.KINO_SOUND_LIBRARY_CATALOG, "utf8")) } : {}),
-    ...(process.env.KINO_SOUND_LIBRARY_CATALOG || process.env.KINO_SOUND_KIT === "0" ? {} : { kit: createSoundKit({ directory: path.join(dataRoot, "sound-kit"),
+    ...(process.env.KINO_SOUND_LIBRARY_CATALOG || process.env.KINO_SOUND_KIT === "0" || (process.env.NODE_TEST_CONTEXT && process.env.KINO_SOUND_KIT !== "1") ? {} : { kit: createSoundKit({ directory: path.join(dataRoot, "sound-kit"),
       downloadAudio: (videoId, folder) => youtubeGate(() => inspireDeps.downloadAudio(videoId, folder)), decode: (file, options) => decodeMono(file, options) }) }) }),
   look: agentLook,
   inspire,

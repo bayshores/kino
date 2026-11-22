@@ -2634,12 +2634,13 @@ export function createAgentService(deps) {
     const entries = everything ? [] : (Array.isArray(operation.at) ? operation.at : [operation.at]).map((entry) => (entry && typeof entry === "object" ? entry : { at: entry }));
     const needsActions = everything || entries.some((entry) => typeof entry.at === "string");
     const { all = [] } = needsActions ? await sceneSoundActions(document, scene) : {};
-    // The edit kit downloads once, on the first placement by action (sound-kit.mjs); offline, only
-    // the measured library sounds play and the receipt says why.
+    // The edit kit downloads in the background on the first placement by action (sound-kit.mjs
+    // start, never awaited): this pass uses what is on disk now, and the receipt says so.
     let kitNote = null;
     if (needsActions && all.length) {
-      try { const got = await deps.soundLibrary?.ensureKit?.(); if (got?.failed?.length) kitNote = `edit kit: ${got.failed.length} pack${got.failed.length === 1 ? "" : "s"} not fetched (${got.failed[0].reason})`; }
-      catch (error) { kitNote = String(error?.message ?? error); }
+      const kit = deps.soundLibrary?.ensureKit?.();
+      if (kit?.state === "downloading") kitNote = `edit kit downloading (${kit.have} of ${kit.of} packs so far): the next pass uses it`;
+      else if (kit?.state === "failed") kitNote = `edit kit not fetched (${kit.reason}); ${kit.have} of ${kit.of} packs on disk, tried again in 30 min`;
     }
     const media = (await deps.listMedia?.()) ?? [];
     const offered = needsActions ? offersForActions(all, document, scene, media) : {};
