@@ -862,16 +862,19 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
       ...(pixels && renderFrames ? { renderFrames: renderWith(signal) } : {}),
     };
     const result = await runQuality(model, { pixels: pixels && Boolean(renderFrames), context });
+    // Where each technique is used ({tag: [{at, itemId}]}): the counts, and the visible actions the
+    // edit receipt and status count (engine/soundActions.js visibleActions) without a second pass.
+    const uses = techniquesUsed(model);
     if (driftPending) {
       // Kept apart from the finished checks (a quick check never answers with it) until the drift job
       // is done: then the next check runs the scene again and reads the drift.
       const note = "reference_drift is measuring this scene against its references in the background (about a minute); the next check includes it.";
-      const waitingEntry = { model, findings: result.findings, notes: [...result.notes, note], techniques: techniqueCounts(techniquesUsed(model)), ms: Math.round(performance.now() - started), bytes: modelBytes(model), pending: true };
+      const waitingEntry = { model, findings: result.findings, notes: [...result.notes, note], techniques: techniqueCounts(uses), uses, ms: Math.round(performance.now() - started), bytes: modelBytes(model), pending: true };
       waiting.set(key, waitingEntry);
       if (waiting.size > 16) waiting.delete(waiting.keys().next().value);
       return waitingEntry;
     }
-    const entry = { model, findings: result.findings, notes: result.notes, techniques: techniqueCounts(techniquesUsed(model)), ms: Math.round(performance.now() - started), bytes: modelBytes(model) };
+    const entry = { model, findings: result.findings, notes: result.notes, techniques: techniqueCounts(uses), uses, ms: Math.round(performance.now() - started), bytes: modelBytes(model) };
     if (unfinished) return entry;
     cache.set(key, entry);
     let bytes = 0;
@@ -918,8 +921,9 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
     // The house memory changes seen_before: which projects and revs it holds are part of the key.
     const houseMoments = house ? await house(document.id, document.name ?? null).catch(() => []) : [];
     const houseStamp = houseMoments.map((entry) => `${entry.projectId}@${entry.rev}v${entry.sigVersion ?? 1}`).join(",");
-    // How many times each technique is used, over the scenes checked.
+    // How many times each technique is used, over the scenes checked, and where, by scene ({sceneId: {tag: [{at, itemId}]}}).
     const techniques = {};
+    const uses = {};
     // The deck is the whole video's, and a video is its longest scene: only that scene counts it.
     const deckScene = deck ? videoScene(document) : null;
     // The brief's length is the whole video's too: the video's scene is measured (its duration is
@@ -974,12 +978,13 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
       if (!pixels && !full && renderFrames) unchecked.push(scene.id);
       // A rule without its input (a transcript, the people found) finds nothing: no waiver is judged stale then.
       if (speech.some((entry) => entry.missing) || peopleWhy) measuredAll = false;
-      const { model, findings: found, notes: sceneNotes, techniques: used = {}, pending } = full ?? await sceneFindings(document, scene, { fonts, codes, pixels, outputFps, signal, refs, seenRefs: listed, closeRefs, houseMoments, styleSpec: sceneStyle, deck: sceneDeck, briefFonts, length: sceneLength, asks: sceneAsks, speech, sceneLines, savedLines, people, soundSearch, media, isVideo, origin, playsOn, sourceLooks, base });
+      const { model, findings: found, notes: sceneNotes, techniques: used = {}, uses: sceneUses, pending } = full ?? await sceneFindings(document, scene, { fonts, codes, pixels, outputFps, signal, refs, seenRefs: listed, closeRefs, houseMoments, styleSpec: sceneStyle, deck: sceneDeck, briefFonts, length: sceneLength, asks: sceneAsks, speech, sceneLines, savedLines, people, soundSearch, media, isVideo, origin, playsOn, sourceLooks, base });
       if (pending) measuredAll = false;
       // How much of the video scene (or the one scene asked for) is designed: a fact, with the references' own.
       // The deck part counts the cards deck_unused counts, from this scene's own techniques and made cards.
       if (model && (isVideo || sceneId)) made = { ...madeTime(model), refs: referenceMade(listed), deck: sceneDeck ? deckUse(deckInPlay(sceneDeck, sceneStyle), used, madeNamesIn(scene)) : null };
       for (const [tag, count] of Object.entries(used)) techniques[tag] = (techniques[tag] ?? 0) + count;
+      if (sceneUses) uses[scene.id] = sceneUses;
       for (const note of sceneNotes) if (!notes.includes(note)) notes.push(note);
       for (const finding of found) {
         const item = finding.itemId ? model.itemOf(finding.itemId) : null;
@@ -1017,7 +1022,7 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
     // or each scene's full check kept): a quick check without saved faces or words would miss findings.
     const pixelsRan = Boolean(renderFrames) && !unchecked.length;
     const stale = !sceneId && measuredAll && (pixels || pixelsRan) ? staleWaivers(waivers, silencing, { pixelsRan }) : [];
-    return { findings, notes, ms: Math.round(performance.now() - started), scenes: scenes.length, unchecked, techniques: sorted, stale, crops, ask, made };
+    return { findings, notes, ms: Math.round(performance.now() - started), scenes: scenes.length, unchecked, techniques: sorted, uses, stale, crops, ask, made };
   }
 
   return { check };
