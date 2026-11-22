@@ -16,6 +16,7 @@ import { defaultSettings, mergeSettings } from "./agent/dashboard.mjs";
 import { startTestServer } from "./media.test.support.mjs";
 import { actionSoundsText, createSoundLibrary, curlBytes, librarySoundsText, musicDrop, reversedWav } from "./sound-library.mjs";
 import { createSoundKit, KIT_LIMITS } from "./sound-kit.mjs";
+import { kitHeardKey } from "./sound-heard.mjs";
 import { createSoundSearch, freesoundLicense } from "./sound-search.mjs";
 import { askedShape, junkSound, rankSounds, sfxPrompt } from "./sfx-rank.mjs";
 import { countOnsets } from "./inspire.mjs";
@@ -271,6 +272,17 @@ test("the cut's visible actions each get a library sound, low sounds only on imp
   const line = "Sound effects: 0 on 2 visible actions.";
   assert.match(askText({ id: "C4", kind: "sound", video: { seconds: 15, effectsLine: line }, checked: { errors: 0, warnings: 0 } }), /Sound effects: 0 on 2 visible actions\./);
   assert.doesNotMatch(askText({ id: "C3", kind: "color", video: { seconds: 15, effectsLine: line }, checked: { errors: 0, warnings: 0 } }), /Sound effects/);
+  // What a sound was heard to be (a `heard` record): shown and searchable, and a themed family is never offered to a move.
+  const heard = (words, family) => ({ words, family, clap: [], facts: { tonality: 0.1, fall: 0 } });
+  const zap = { id: "zap-1", words: "zap blip", seconds: 0.3, lufs: -70, peak: -1, fx: { kind: "whoosh", centroid: 3000 }, heard: heard("laser blast", "sci-fi") };
+  const air = { id: "air-1", words: "air swish", seconds: 0.4, lufs: -70, peak: -1, fx: { kind: "whoosh", centroid: 2000 }, heard: heard("airy swish", "whoosh") };
+  const heardLib = createSoundLibrary({ directory: "/nowhere", catalog: { sources: {}, music: [], sounds: [zap, air] } });
+  assert.deepEqual(heardLib.searchSounds("laser").results.map((sound) => sound.id), ["zap-1"], "the heard words are searched");
+  assert.match(librarySoundsText(heardLib.searchSounds("swish")), /^sfx:air-1 0\.4s peak -1 dB: air swish \[whoosh: airy swish\]$/m);
+  assert.deepEqual(heardLib.offerSounds("whoosh", { edit: ["whoosh"] }).map((sound) => sound.id), ["air-1"], "a sci-fi sound is never offered for a move");
+  assert.match(actionSoundsText({ scene: "s1", actions: [{ id: "a1", at: 1, kind: "whoosh", tags: ["whip-pan"] }], offers: { a1: [air] } }), /sfx:air-1 \(whoosh: airy swish\)/);
+  // An edit-kit cut's record is found by its pack and where it was cut, the same on any machine.
+  assert.equal(kitHeardKey("abcdefghijk", { from: 1.5, seconds: 0.25 }), "abcdefghijk:1500:1750");
 });
 
 test("the edit kit: fetched once, cut at silences, measured, credited, trimmed oldest first; a move never gets a game pack's sound or a tone; offline says why", async () => {

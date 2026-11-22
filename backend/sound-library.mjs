@@ -19,6 +19,7 @@ import { promisify } from "node:util";
 import { makeTempFolder, removeTempFolder } from "./temp-folders.mjs";
 import { synthEntries, synthWav } from "./sound-synth.mjs";
 import { KIT_WORDS } from "./sound-kit.mjs";
+import { heardText, THEMED_FAMILIES } from "../engine/sfxFeatures.js";
 
 const run = promisify(execFile);
 
@@ -94,7 +95,8 @@ export function createSoundLibrary({ directory, addMedia, fetch = globalThis.fet
     const scored = read().sounds
       .filter((sound) => sound.seconds <= maxSeconds)
       .map((sound) => {
-        const own = words(`${sound.id} ${sound.words}`).map(stem);
+        // What a sound was heard to be (its `heard` record: scripts/hear-sounds.mjs) is searchable too.
+        const own = words(`${sound.id} ${sound.words} ${sound.heard?.words ?? ""} ${sound.heard?.family ?? ""}`).map(stem);
         return { sound, score: asked.filter((word) => own.includes(word)).length };
       })
       .filter((entry) => entry.score > 0)
@@ -197,7 +199,7 @@ export function createSoundLibrary({ directory, addMedia, fetch = globalThis.fet
       // A catalog sound counts only when its own words agree with its measured kind (typing measures
       // as a whoosh: its words do not say so).
       const agrees = (sound) => sound.source === "edit-kit" || words(sound.words).some((word) => KIND_TERMS[sound.fx.kind]?.includes(word));
-      return read().sounds.filter((sound) => sound.fx && edit.includes(sound.fx.kind) && !PASS_EXCLUDED.has(sound.source) && sound.seconds <= maxSeconds && !skip.has(sound.id) && agrees(sound))
+      return read().sounds.filter((sound) => sound.fx && edit.includes(sound.fx.kind) && !PASS_EXCLUDED.has(sound.source) && !THEMED_FAMILIES.includes(sound.heard?.family) && sound.seconds <= maxSeconds && !skip.has(sound.id) && agrees(sound))
         .sort((a, b) => rank(a) - rank(b) || hash(`${seed}:${a.id}`) - hash(`${seed}:${b.id}`))
         .slice(0, count);
     }
@@ -335,7 +337,7 @@ export function librarySoundsText({ query, results }, { searchOn = false, action
     : !made ? "CC0 library sounds" : made === results.length ? "library sounds made by kino" : `library sounds (${made} made by kino, the rest CC0)`;
   return [
     `${shown.length} of ${results.length} ${kind} for "${query}" (seconds, loudness):`,
-    ...shown.map((sound) => `sfx:${sound.id} ${sec(sound.seconds)}s ${levelWords(sound)}: ${sound.words}${sound.synth ? " (made by kino)" : sound.source === "edit-kit" ? " (edit kit)" : ""}`),
+    ...shown.map((sound) => `sfx:${sound.id} ${sec(sound.seconds)}s ${levelWords(sound)}: ${sound.words}${sound.synth ? " (made by kino)" : sound.source === "edit-kit" ? " (edit kit)" : ""}${heardText(sound.heard) ? ` [${heardText(sound.heard)}]` : ""}`),
     'Import one: project {action:"import", file:"sfx:<id>"} (credit kept). Put each on a visible action only.',
     ...(actions > 0 ? [`This cut has ${actions} visible actions: library {topic:"sounds", actions:true}.`] : []),
   ].join("\n");
@@ -355,7 +357,7 @@ export function actionSoundsText({ scene, actions, more = 0, offers = {}, unmeas
   const width = Math.max(...actions.map((action) => action.tags.join("+").length));
   const lines = actions.map((action) => {
     const [first, ...others] = offers[action.id] ?? [];
-    const offer = first ? `sfx:${first.id}${others.length ? ` (or ${others.map((sound) => `sfx:${sound.id}`).join(", ")})` : ""}` : "no library sound";
+    const offer = first ? `sfx:${first.id}${first.heard?.family ? ` (${first.heard.family}: ${first.heard.words})` : ""}${others.length ? ` (or ${others.map((sound) => `sfx:${sound.id}`).join(", ")})` : ""}` : "no library sound";
     return `${action.id} ${action.at.toFixed(2)} ${action.tags.join("+").padEnd(width)}  ${offer}${action.songHit ? " · the song hits here" : ""}`;
   });
   return [

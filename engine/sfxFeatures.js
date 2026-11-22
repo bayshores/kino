@@ -46,7 +46,8 @@ function envelopeDb(samples, sampleRate, seconds = ENVELOPE_SECONDS) {
  * last window within 20 dB of it; peakShare where the loudest window sits (0 start, 1 end); chop the
  * envelope's 9 dB rises a second; centroid and bandwidth (Hz), tonality (0 noise to 1 pure tone)
  * and low (the share of energy under 150 Hz) energy-weighted over the frames within 30 dB of the
- * loudest; pitch (Hz) the strongest peak of a tonal sound. null for silence.
+ * loudest; pitch (Hz) the strongest peak of a tonal sound; fall the biggest drop of the strongest
+ * frequency within 0.15 s in semitones (a laser sweeps 20 or more; 0 for noise). null for silence.
  */
 export function soundFeatures(samples, sampleRate) {
   if (!samples?.length || !(sampleRate > 0)) return null;
@@ -91,12 +92,26 @@ export function soundFeatures(samples, sampleRate) {
     const power = new Float64Array(half);
     let energy = 0;
     for (let k = 1; k < half; k += 1) { power[k] = re[k] * re[k] + im[k] * im[k]; energy += power[k]; }
-    frames.push({ power, energy });
+    frames.push({ power, energy, at: (start + FRAME / 2) / sampleRate });
     if (start > to) break;
   }
   const loudestFrame = Math.max(...frames.map((frame) => frame.energy));
-  for (const { power, energy } of frames) {
+  // The strongest frequency of each frame within 20 dB of the loudest, when it is a clear peak:
+  // the path a pitch sweep (a laser) takes. {at, hz}
+  const track = [];
+  for (const { power, energy, at } of frames) {
     if (!(energy > 0) || 10 * Math.log10(energy / loudestFrame) < -30) continue;
+    if (10 * Math.log10(energy / loudestFrame) >= -20) {
+      const lowest = Math.max(1, Math.ceil(TONAL_FROM / binHz));
+      let top = lowest;
+      for (let k = lowest + 1; k < half; k += 1) if (power[k] > power[top]) top = k;
+      if (top < half) {
+        const a = Math.max(1, top - NEIGHBORS), b = Math.min(half - 1, top + NEIGHBORS);
+        let meanLog = 0;
+        for (let k = a; k <= b; k += 1) meanLog += Math.log10(power[k] + 1e-20);
+        if (10 * (Math.log10(power[top] + 1e-20) - meanLog / (b - a + 1)) >= PEAK_DB) track.push({ at, hz: top * binHz });
+      }
+    }
     let sumF = 0;
     for (let k = 1; k < half; k += 1) sumF += k * binHz * power[k];
     const c = sumF / energy;
@@ -127,9 +142,28 @@ export function soundFeatures(samples, sampleRate) {
     seconds: round(seconds), attack: round(window(loudest - rise)), decay: round(window(fall - loudest)),
     peakShare: round((loudest - first) / Math.max(1, last - first), 2), chop: round(chops / Math.max(seconds, 0.05), 1),
     centroid: Math.round(centroid / weight), bandwidth: Math.round(spread / weight), tonality: round(tonality, 2), low: round(low / weight, 2),
-    ...(tonality >= TONAL ? { pitch: Math.round(pitchBin * binHz) } : {}), peakDb: round(20 * Math.log10(peak + 1e-12), 1),
+    ...(tonality >= TONAL ? { pitch: Math.round(pitchBin * binHz) } : {}), fall: pitchFall(track), peakDb: round(20 * Math.log10(peak + 1e-12), 1),
   };
 }
+
+// The pitch fall that marks a laser: the strongest frequency drops this many semitones within
+// FALL_SECONDS (the rejected trailer's 5 laser zaps measured -59, -28, -21 and -22 st in about 0.1 s,
+// .scratch/ears/RESULTS.md; a song's own onsets rarely fall that far that fast).
+export const LASER_FALL = 12;
+export const FALL_SECONDS = 0.15;
+
+/** The biggest drop of the strongest frequency within FALL_SECONDS, in whole semitones (0: none, or under 3 clear peaks). */
+function pitchFall(track) {
+  if (track.length < 3) return 0;
+  let fall = 0;
+  for (let i = 0; i < track.length; i += 1) {
+    for (let j = i + 1; j < track.length && track[j].at - track[i].at <= FALL_SECONDS; j += 1) fall = Math.max(fall, 12 * Math.log2(track[i].hz / track[j].hz));
+  }
+  return Math.round(fall);
+}
+
+/** A tonal sound whose pitch falls LASER_FALL semitones or more within FALL_SECONDS: a laser zap's signature. */
+export const isLaserSweep = (features) => !!features && features.tonality >= TONAL && features.fall >= LASER_FALL;
 
 /**
  * The kind of effect `features` (soundFeatures) make: "tone" (pitched: a laser, beep or chime),
@@ -225,3 +259,93 @@ export function pickForHit(candidates, { near = 0, uses = new Map(), previous = 
 
 /** The track's centroid at `at` seconds (0 when it has none there). */
 export const centroidAt = (track, at) => (track?.centroid?.[Math.round(at / (track.step || 0.1))] ?? 0);
+
+// ---- what a sound is, in words ---------------------------------------------------------------
+// Each sound is described alone, ahead of time (scripts/hear-sounds.mjs: a local audio model names
+// it, CLAP labels it, soundFeatures measures it), so the agent judges fit from words, with no model
+// at edit time. A record is {words, use?, family, clap: [[label, score] x3], facts}.
+
+export const SOUND_FAMILIES = Object.freeze(["whoosh", "impact", "riser", "hit", "glitch", "ui", "foley", "tonal", "game", "sci-fi", "cartoon", "other"]);
+// Families that sound like a game, a film's spaceship or a cartoon: the automatic pass never picks
+// them and a placed one gets a note (the owner, 2026-11-22: a laser on every flash "sounds like a
+// fucking laser gun is shooting"), unless the brief or the song calls for them.
+export const THEMED_FAMILIES = Object.freeze(["game", "sci-fi", "cartoon"]);
+
+// CLAP's closed label list for one sound, each with the family it points to.
+export const SOUND_LABELS = Object.freeze([
+  ["whoosh", "whoosh"], ["swish", "whoosh"], ["cinematic impact", "impact"], ["boom", "impact"], ["explosion", "impact"],
+  ["drum hit", "hit"], ["punch", "hit"], ["snap", "hit"], ["riser", "riser"], ["reverse swell", "riser"],
+  ["glitch noise", "glitch"], ["digital stutter", "glitch"], ["UI click", "ui"], ["notification beep", "ui"],
+  ["camera shutter", "foley"], ["footsteps", "foley"], ["door", "foley"], ["cloth rustle", "foley"], ["paper rustle", "foley"],
+  ["glass clink", "foley"], ["keyboard typing", "foley"], ["water splash", "foley"],
+  ["plucked string", "tonal"], ["bell chime", "tonal"], ["piano note", "tonal"],
+  ["video game coin", "game"], ["video game UI beep", "game"], ["8-bit power up", "game"],
+  ["laser zap", "sci-fi"], ["sci-fi computer blip", "sci-fi"], ["spaceship", "sci-fi"],
+  ["cartoon boing", "cartoon"], ["slide whistle", "cartoon"], ["cartoon bonk", "cartoon"],
+].map(Object.freeze));
+export const labelPrompt = (label) => `the sound of a ${label}`;
+
+// The words a model's name for a sound points to a family by (first column, a pattern).
+const FAMILY_WORDS = [
+  ["sci-fi", /laser|\bzap|\bpew\b|blaster|sci-?fi|spaceship|space\b|alien|robot|futuristic|phaser|lightsaber/],
+  ["game", /video game|arcade|8-?bit|power-?up|\bcoin\b|chiptune|retro game/],
+  ["cartoon", /cartoon|boing|slide whistle|bonk|squeak|comic|\bspring\b|honk|toy\b/],
+  ["whoosh", /whoosh|swoosh|swish|\bair\b|\bwind\b|swipe|transition/],
+  ["impact", /impact|boom|explosion|thud|bass drop|crash|slam|thump|rumble/],
+  ["hit", /punch|\bhit\b|slap|snap|knock|drum|kick|stab|\bclap/],
+  ["riser", /riser|rising|build-?up|swell|crescendo/],
+  ["glitch", /glitch|stutter|static|distort|digital noise/],
+  ["ui", /click|beep|notification|chime|\bui\b|interface|\btap\b|button|\bpop\b|\bping\b|\bding\b|\bbing\b|bleep|blip/],
+  ["foley", /footstep|\bstep|door|cloth|fabric|paper|glass|water|splash|keyboard|typing|shutter|camera|rustle|crumple|zipper/],
+  ["tonal", /piano|\bnote\b|bell|pluck|string|guitar|harp|\btone\b/],
+];
+// How many points each source gives its family: a model's name 2, CLAP's three labels 3, 1.5 and
+// 0.75 (CLAP named a lone sound 6 of 6 in the bake-off, the model got a whoosh and a glitch wrong,
+// .scratch/ears/RESULTS.md), a laser's pitch fall 3, the measured kind 1.
+const CLAP_POINTS = [3, 1.5, 0.75];
+// A label under this score says little (a 0.05 "video game coin" on a camera click): it counts for nothing.
+const CLAP_MIN = 0.2;
+const KIND_FAMILY = { whoosh: "whoosh", impact: "impact", hit: "hit", click: "ui", glitch: "glitch", riser: "riser", tone: "tonal" };
+
+/**
+ * One of SOUND_FAMILIES from what a sound was called (`words`), CLAP's top labels (`clap`: [[label,
+ * score]]) and the measured `facts` ({fall, tonality, kind?}): the family with the most points,
+ * "other" with none.
+ */
+export function soundFamily({ words = "", clap = [], facts = null } = {}) {
+  const points = new Map();
+  const add = (family, amount) => points.set(family, (points.get(family) ?? 0) + amount);
+  const text = String(words).toLowerCase();
+  for (const [family, pattern] of FAMILY_WORDS) if (pattern.test(text)) add(family, 2);
+  clap.slice(0, 3).forEach(([label, score], rank) => { const family = SOUND_LABELS.find(([name]) => name === label)?.[1]; if (family && score >= CLAP_MIN) add(family, CLAP_POINTS[rank]); });
+  if (isLaserSweep(facts)) add("sci-fi", Math.min(3, facts.fall / 8));
+  if (KIND_FAMILY[facts?.kind]) add(KIND_FAMILY[facts.kind], 1);
+  const best = [...points].sort((a, b) => b[1] - a[1] || SOUND_FAMILIES.indexOf(a[0]) - SOUND_FAMILIES.indexOf(b[0]))[0];
+  return best ? best[0] : "other";
+}
+
+/** A model's one-line answer as {words, use}: the name before the first sentence break or "usually ...", then what it is used for. */
+export function nameAndUse(answer) {
+  let text = String(answer ?? "").replace(/[*_`#]/g, "").replace(/\s+/g, " ").trim();
+  // "Sound: Laser blast. Use: Sci-fi weapon effects." (the model sometimes labels its two parts)
+  const labelled = text.match(/^(?:sound(?: effect)?|name)\s*:\s*(.*?)[.\s]*\buse(?:d for|s)?\s*:\s*(.*)$/i);
+  const clip = (value, size) => value.replace(/[\s,.;:]+$/, "").slice(0, size).trim();
+  if (labelled) return { words: clip(labelled[1].replace(/^["']|["']$/g, ""), 60), use: clip(labelled[2], 90) };
+  text = text.replace(/^(?:sound(?: effect)?|name)\s*:\s*/i, "");
+  const cut = text.search(/[.;:]\s|\s[-–]\s|\s(?:often|usually|commonly|typically|is used|are used|used (?:in|for|as|to))\b/i);
+  if (cut < 0) return { words: clip(text, 60), use: "" };
+  return { words: clip(text.slice(0, cut), 60), use: clip(text.slice(cut).replace(/^[.;:\s-]+/, ""), 90) };
+}
+
+/** The facts a record keeps from soundFeatures: {seconds, tonality, centroid, fall}. */
+export const factsOf = (features, kind = null) => (features ? { seconds: features.seconds, tonality: features.tonality, centroid: features.centroid, fall: features.fall ?? 0, ...(kind ? { kind } : {}) } : null);
+
+/** A sound's record in a few words for the agent: "whoosh: airy swish, falls 3 st" (null without a record). */
+export function heardText(heard) {
+  if (!heard?.family) return null;
+  const name = String(heard.words ?? "").trim().replace(/\s+/g, " ");
+  const cut = name.length > 60 ? `${name.slice(0, 57).replace(/\s+\S*$/, "")}...` : name;
+  const short = cut.toLowerCase() === heard.family ? "" : cut;
+  const falls = heard.facts?.tonality >= TONAL && heard.facts?.fall >= 3 ? `falls ${heard.facts.fall} st` : "";
+  return `${heard.family}${short || falls ? ": " : ""}${[short, falls].filter(Boolean).join(", ")}`;
+}

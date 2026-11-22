@@ -390,6 +390,26 @@ test("a sound at the volume limit short of its aim is offered the next louder so
   assert.match(reports2.get(deeper).louder[0].call, /sound:"sfx:mid", under:6\}/);
 });
 
+test("the receipt says what each placed sound is, and a sci-fi sound nobody asked for gets a one-line note with the swap call", () => {
+  const music = sound("music", { mediaDuration: 10 });
+  const base = { at: 2, kind: "whoosh", action: "a1", src: "/api/media/zap.wav", duration: 1, level: -14, curve: { step: 0.1, momentary: [-14] } };
+  const pool = [{ id: "laser-2", level: -14, family: "sci-fi" }, { id: "swish-4", level: -14, family: "whoosh" }];
+  const run = (extra) => {
+    const operation = { type: "place_sounds", sceneId: "s", sounds: [{ ...base, pool, ...extra }], beds: ["music"], levels: { music: { step: 0.1, momentary: Array(100).fill(-12) } } };
+    const reports = new Map();
+    applyOperations(documentWith([music]), [operation], { reports });
+    return reports.get(operation).summary;
+  };
+  const laser = { words: "laser blast", family: "sci-fi", facts: { tonality: 0.9, fall: 22 } };
+  assert.match(run({ heard: laser }), /; heard sci-fi: laser blast, falls 22 st; sound: this is a sci-fi sound and the brief and song do not call for one: a calmer one: edit \{ops:\[\{op:"delete_layer", layer:"sfx-whoosh-1"\}, \{op:"place_sounds", scene:"s", at:\[\{at:"a1", sound:"sfx:swish-4"\}\]\}\]\}/);
+  // A brief that asks for it (themeAsked) keeps the words and drops the note; a whoosh never gets one.
+  assert.doesNotMatch(run({ heard: laser, themeAsked: true }), /sound: this is/);
+  const swish = run({ heard: { words: "airy swish", family: "whoosh", facts: { tonality: 0.1, fall: 3 } } });
+  assert.match(swish, /; heard whoosh: airy swish/);
+  assert.doesNotMatch(swish, /sound: this is/);
+  assert.doesNotMatch(run({}), /heard/);
+});
+
 test("the at:\"all\" pass lands each action on a song hit within 3 frames, names the ones off it, and swells into the strongest", () => {
   const cues = [{ name: "onset-1", time: 1.03, kind: "onset", weight: 0.4 }, { name: "accent-1", time: 2.05, kind: "accent", weight: 0.95 }, { name: "beat-1", time: 4.2, kind: "beat" },
     { name: "onset-2", time: 3, kind: "onset", weight: 0.5 }, { name: "onset-3", time: 4.3, kind: "onset", weight: 0.3 }, { name: "accent-2", time: 6, kind: "accent", weight: 0.9 }];

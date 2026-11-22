@@ -12,6 +12,7 @@ import { uid, volumeAt } from "./animation.js";
 import { bedLoudness, heardLoudness } from "./mixLevels.js";
 import { mediaPlaybackRange } from "./playback.js";
 import { applySongMoveOperation } from "./songMoves.js";
+import { heardText, THEMED_FAMILIES } from "./sfxFeatures.js";
 
 // Technique tag (engine/quality/techniques.js) → the kind of sound it can carry. Left out on purpose:
 // dissolve, fade-black, slow-push, drift, hold, parallax, depth-blur, particles, speed-lines, grain,
@@ -300,7 +301,12 @@ export function applyPlaceSounds(document, operation) {
     // At the volume limit and still under its aim: the next louder sound of its kind, as one edit call.
     const louder = louderSound(where, under, Number.isFinite(sound.level) ? sound.level : where.effect, sound.pool);
     const call = louder ? `edit {ops:[{op:"delete_layer", layer:"${id}"}, {op:"place_sounds", scene:"${scene.id}", at:[{at:${sound.action ? `"${sound.action}"` : sound.at}, sound:"sfx:${louder.id}"${under !== fallback ? `, under:${under}` : ""}}]}]}` : null;
-    placed.push({ layer: id, at: sound.at, kind, ...(sound.action ? { action: sound.action } : {}), ...(sound.tags ? { tags: sound.tags } : {}), ...(sound.swell ? { swell: true } : {}), file: sound.name ?? sound.src, under, ...where, ...(louder ? { louder: { ...louder, call } } : {}) });
+    // A game, sci-fi or cartoon sound nobody asked for: advice with the next call (never a refusal).
+    const calmer = sound.pool?.find((other) => !THEMED_FAMILIES.includes(other.family));
+    const themed = THEMED_FAMILIES.includes(sound.heard?.family) && !sound.themeAsked
+      ? { family: sound.heard.family, call: calmer ? `edit {ops:[{op:"delete_layer", layer:"${id}"}, {op:"place_sounds", scene:"${scene.id}", at:[{at:${sound.action ? `"${sound.action}"` : sound.at}, sound:"sfx:${calmer.id}"${under !== fallback ? `, under:${under}` : ""}}]}]}` : null } : null;
+    placed.push({ layer: id, at: sound.at, kind, ...(sound.action ? { action: sound.action } : {}), ...(sound.tags ? { tags: sound.tags } : {}), ...(sound.swell ? { swell: true } : {}), file: sound.name ?? sound.src, under, ...where, ...(louder ? { louder: { ...louder, call } } : {}),
+      ...(sound.heard ? { heard: heardText(sound.heard) } : {}), ...(themed ? { themed } : {}) });
   }
   // The at:"all" pass: a swell from the song into each strong hit, then the beds' pumps (a swell
   // is measured against the bed before the pumps change it).
@@ -365,5 +371,7 @@ function placedLine(entry) {
   const level = entry.level === "unmeasured" ? `volume ${entry.volume} (${entry.bed === null ? "no song measured there" : "the sound's loudness was not measured"})`
     : `volume ${entry.volume}, ${round1(entry.bed - entry.effect - 20 * Math.log10(entry.volume))} LU under the song (${entry.bed} LUFS)${entry.level === "peak" ? ", level from peak" : ""}`;
   const louder = entry.louder ? `; at the volume limit, ${entry.louder.short} LU short of the aim: sfx:${entry.louder.id} measures ${entry.louder.db} dB louder: ${entry.louder.call}` : "";
-  return `${entry.layer} at ${round3(entry.mediaStart)}${entry.mediaOffset ? ` (head trimmed ${entry.mediaOffset} s)` : ""}${tagsOf(entry)}, ${level}${louder}`;
+  const heard = entry.heard ? `; heard ${entry.heard}` : "";
+  const themed = entry.themed ? `; sound: this is a ${entry.themed.family} sound and the brief and song do not call for one${entry.themed.call ? `: a calmer one: ${entry.themed.call}` : ""}` : "";
+  return `${entry.layer} at ${round3(entry.mediaStart)}${entry.mediaOffset ? ` (head trimmed ${entry.mediaOffset} s)` : ""}${tagsOf(entry)}, ${level}${heard}${themed}${louder}`;
 }
