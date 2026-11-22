@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { create as createFont } from "fontkit";
+import { classTagsOf } from "./font-classes.mjs";
 import { catalogFontSource, fontSubsetsForText, parseCatalogFontSource, parseUnicodeRange } from "../engine/fontCatalogSource.js";
 import { FontRegistry } from "../engine/fonts.js";
 
@@ -15,6 +17,14 @@ const SUBSET = /^(?:[a-z0-9]+(?:-[a-z0-9]+)*|\[\d+\])$/;
 const CACHE_FONT = /^fs-cache-([a-f0-9]{64})\.ttf$/;
 const LICENSES = /^[A-Za-z0-9.+-]{1,80}$/;
 const inFlight = new Map();
+// Open-license foundry families (assets/foundry-fonts.json, built by scripts/build-foundry-catalog.mjs):
+// each face is one file at a pinned commit with its SHA-256, fetched on first use like a Google face.
+const FOUNDRY_FILE = fileURLToPath(new URL("../assets/foundry-fonts.json", import.meta.url));
+const MAX_FOUNDRY = 2 * 1024 * 1024;
+const FOUNDRY_URL = /^https:\/\/raw\.githubusercontent\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[0-9a-f]{40}\/[^?#\s]+$/;
+const CLASS = /^[a-z][a-z-]{1,24}$/;
+// The font files kept on disk (faces folder), oldest deleted first past this many bytes.
+const MAX_FACE_CACHE = 400 * 1024 * 1024;
 
 const plain = (value) => value && typeof value === "object" && !Array.isArray(value);
 const safeText = (value, max = 200) => typeof value === "string" ? value.trim().slice(0, max) : "";
@@ -64,8 +74,44 @@ function familyRecord(raw) {
     defSubset: SUBSET.test(raw.defSubset ?? "") && subsets.includes(raw.defSubset) ? raw.defSubset : subsets[0],
     ...(license && LICENSES.test(license) ? { license, ...(details ? { licenseDetails: details } : {}) } : {}),
     ...(safeText(raw.category, 50) ? { category: safeText(raw.category, 50) } : {}),
+    // Class tags: a foundry family's own, else read from the category and name (font-classes.mjs).
+    classes: Array.isArray(raw.classes) ? sortedUnique(raw.classes.filter((tag) => typeof tag === "string" && CLASS.test(tag))) : classTagsOf({ family: safeText(raw.family), category: safeText(raw.category, 50) }),
+    ...(safeText(raw.foundry, 80) ? { foundry: safeText(raw.foundry, 80) } : {}),
     variable: raw.variable === true,
   };
+}
+
+// The foundry file read into records: id -> { listed (a catalog list row), detail (what detail()
+// answers), faces ("400-normal" -> {url, sha256, bytes}) }. Refused rows are left out.
+function readFoundryFile(raw) {
+  const families = new Map();
+  if (!plain(raw) || !Array.isArray(raw.families)) return families;
+  for (const row of raw.families) {
+    try {
+      if (!plain(row) || !ID.test(row.id) || !VERSION.test(row.version) || !plain(row.license) || row.license.type !== "OFL-1.1" || !safeText(row.license.text, 12_000)) continue;
+      const repo = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)$/.exec(String(row.source ?? ""))?.[1];
+      if (!repo || !/^[0-9a-f]{40}$/.test(row.commit ?? "") || !Array.isArray(row.faces)) continue;
+      const faces = new Map();
+      const variants = {};
+      for (const face of row.faces) {
+        const weight = Number(face?.weight);
+        const url = `https://raw.githubusercontent.com/${repo}/${row.commit}/${String(face?.file ?? "").split("/").map(encodeURIComponent).join("/")}`;
+        if (!Number.isInteger(weight) || weight < 1 || weight > 1000 || !["normal", "italic"].includes(face?.style) || !/^[0-9a-f]{64}$/.test(face?.sha256 ?? "") ||
+            !FOUNDRY_URL.test(url) || !(face.bytes > 0 && face.bytes <= MAX_FONT)) continue;
+        faces.set(`${weight}-${face.style}`, { url, sha256: face.sha256, bytes: face.bytes });
+        addVariant(variants, weight, face.style, "latin");
+      }
+      const licenseData = { type: "OFL-1.1", url: safeText(row.license.url, 1000), attribution: safeText(row.license.attribution, 12_000), text: safeText(row.license.text, 12_000), source: row.source };
+      const listed = familyRecord({
+        id: row.id, family: row.family, subsets: ["latin"], defSubset: "latin", category: row.category, classes: row.classes, foundry: raw.foundries?.[row.foundry]?.name ?? row.foundry,
+        weights: [...faces.keys()].map((key) => Number(key.split("-")[0])), styles: [...faces.keys()].map((key) => key.split("-")[1]),
+        license: "OFL-1.1", licenseDetails: licenseData,
+      });
+      if (!listed || !faces.size) continue;
+      families.set(row.id, { listed, faces, detail: { ...listed, unicodeRange: { latin: "U+0-10FFFF" }, variants, version: row.version, sourceVersion: row.version } });
+    } catch { /* a bad row is left out */ }
+  }
+  return families;
 }
 
 function unicodeRanges(raw, subsets, { required = true } = {}) {
@@ -302,6 +348,8 @@ export async function createFontCatalog({
   fetchImpl = globalThis.fetch,
   now = Date.now,
   enabled = process.env.MOTION_FONT_DOWNLOADS !== "off",
+  foundryFile = FOUNDRY_FILE,
+  maxFaceBytes = MAX_FACE_CACHE,
 } = {}) {
   if (!dataRoot) throw new TypeError("dataRoot is required to create a font catalog.");
   if (typeof fetchImpl !== "function") throw new TypeError("fetchImpl must be a function.");
@@ -356,7 +404,9 @@ export async function createFontCatalog({
 
   async function request(url, maxBytes, label) {
     const parsed = new URL(url);
-    if (parsed.protocol !== "https:" || !["api.fontsource.org", "cdn.jsdelivr.net", "data.jsdelivr.com"].includes(parsed.hostname))
+    // raw.githubusercontent.com only for a foundry face: a commit-pinned file path.
+    const allowed = ["api.fontsource.org", "cdn.jsdelivr.net", "data.jsdelivr.com"].includes(parsed.hostname) || (parsed.hostname === "raw.githubusercontent.com" && FOUNDRY_URL.test(url));
+    if (parsed.protocol !== "https:" || !allowed)
       throw new Error("The font catalog request target is not allowed.");
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15_000);
@@ -372,17 +422,52 @@ export async function createFontCatalog({
     } finally { clearTimeout(timer); }
   }
 
+  // The parsed catalog list is kept while the file's size and modified time stay the same: every
+  // agent call lists families, and the file is large.
+  let catalogStamp = "", catalogParsed = null;
   async function readCatalogCache() {
+    let stamp = "";
+    try { const info = await stat(catalogFile); stamp = `${info.size}:${info.mtimeMs}`; } catch { return null; }
+    if (stamp === catalogStamp) return catalogParsed;
     const value = await readJson(catalogFile);
-    if (!plain(value) || !Number.isFinite(value.fetchedAt) || !Array.isArray(value.families)) return null;
-    const families = value.families.map(familyRecord).filter(Boolean);
-    if (families.length !== value.families.length) return null;
-    return {
-      fetchedAt: value.fetchedAt,
-      ...(Number.isFinite(value.lastAttemptAt) ? { lastAttemptAt: value.lastAttemptAt } : {}),
-      ...(safeText(value.lastError, 240) ? { lastError: safeText(value.lastError, 240) } : {}),
-      families,
-    };
+    let parsed = null;
+    if (plain(value) && Number.isFinite(value.fetchedAt) && Array.isArray(value.families)) {
+      const families = value.families.map(familyRecord).filter(Boolean);
+      if (families.length === value.families.length) parsed = {
+        fetchedAt: value.fetchedAt,
+        ...(Number.isFinite(value.lastAttemptAt) ? { lastAttemptAt: value.lastAttemptAt } : {}),
+        ...(safeText(value.lastError, 240) ? { lastError: safeText(value.lastError, 240) } : {}),
+        families,
+      };
+    }
+    catalogStamp = stamp;
+    catalogParsed = parsed;
+    return parsed;
+  }
+
+  // The foundry families, read once and again only when the file's size or modified time changes.
+  let foundryStamp = "", foundryRows = new Map();
+  async function foundry() {
+    try {
+      const info = await stat(foundryFile);
+      const stamp = `${info.size}:${info.mtimeMs}`;
+      if (stamp === foundryStamp) return foundryRows;
+      foundryRows = info.isFile() && info.size <= MAX_FOUNDRY ? readFoundryFile(JSON.parse(await readFile(foundryFile, "utf8"))) : new Map();
+      foundryStamp = stamp;
+    } catch { foundryRows = new Map(); }
+    return foundryRows;
+  }
+  // The Google list with the foundry families added (a Google family of the same id wins),
+  // built again only when either list is a different object.
+  let mergedFrom = null, mergedWith = null, merged = [];
+  async function withFoundry(families) {
+    const rows = await foundry();
+    if (families === mergedFrom && rows === mergedWith) return merged;
+    const ids = new Set(families.map((family) => family.id));
+    merged = [...families, ...[...rows.values()].map((row) => row.listed).filter((listed) => !ids.has(listed.id))].sort((a, b) => a.family.localeCompare(b.family));
+    mergedFrom = families;
+    mergedWith = rows;
+    return merged;
   }
 
   async function readCatalogFamily(id) {
@@ -448,6 +533,7 @@ export async function createFontCatalog({
         // The family's catalog category ("serif", "display"…), kept with each face downloaded
         // since it was added, so font help can offer a font of the same kind offline too.
         ...(safeText(entry.category, 50) ? { category: safeText(entry.category, 50) } : {}),
+        classes: Array.isArray(entry.classes) ? entry.classes : classTagsOf({ family: entry.family, category: entry.category }),
         variable: false,
       });
       const family = byFamily.get(entry.catalogId);
@@ -482,6 +568,8 @@ export async function createFontCatalog({
     }
     let families = downloadsEnabled ? cached?.families ?? [] : [];
     if (!families.length) families = await familiesFromCache();
+    // The foundry families are listed when downloads are on (faces not downloaded yet need them).
+    if (downloadsEnabled) families = await withFoundry(families);
     const matches = families.filter((family) => !term || family.family.toLocaleLowerCase().includes(term) || family.id.toLocaleLowerCase().includes(term));
     return { families: matches.slice(0, count), total: matches.length, downloadsEnabled, offline, ...(error ? { error } : {}) };
   }
@@ -516,6 +604,12 @@ export async function createFontCatalog({
     validId(id);
     const pinnedVersion = version == null || version === "" ? null : validVersion(version);
     const family = await readCatalogFamily(id);
+    // A foundry family (no Google family has its id): its detail is in the shipped file, no request.
+    const foundryRow = family ? null : (await foundry()).get(id);
+    if (foundryRow) {
+      if (pinnedVersion && pinnedVersion !== foundryRow.detail.version) throw new Error(`Font ${id} has no version ${pinnedVersion}.`);
+      return { ...foundryRow.detail, foundryFaces: foundryRow.faces };
+    }
     const cachedLatest = await readDetailsCache(id, null);
     if (!pinnedVersion && cachedLatest && Number(now()) - Number(cachedLatest.cachedAt ?? 0) < DAY) return cachedLatest;
     if (pinnedVersion) {
@@ -603,6 +697,7 @@ export async function createFontCatalog({
       license: expected.license,
       ...(expected.licenseDetails ? { licenseDetails: expected.licenseDetails } : {}),
       ...(expected.category ? { category: expected.category } : {}),
+      ...(expected.classes?.length ? { classes: expected.classes } : {}),
       version: expected.version,
       hash,
     };
@@ -612,7 +707,37 @@ export async function createFontCatalog({
       if (hashBytes(existing) !== hash) await atomicBytes(filePath, bytes);
     } catch { await atomicBytes(filePath, bytes); }
     await atomicJson(cachePathForFaceMeta(faceKey({ id: expected.catalogId, version: expected.version, weight: expected.weight, style: expected.style, subset })), record);
+    await pruneFaces(hash).catch(() => {});
     return record;
+  }
+
+  // The faces folder stays under maxFaceBytes: past it, the oldest font files (by modified time)
+  // go, each with the face record that names it. The face just written stays. Runs after a download only.
+  async function pruneFaces(keepHash) {
+    const names = await readdir(facesRoot);
+    const files = [];
+    let total = 0;
+    for (const name of names) {
+      const match = /^([a-f0-9]{64})\.ttf$/.exec(name);
+      if (!match) continue;
+      const info = await stat(path.join(facesRoot, name)).catch(() => null);
+      if (!info?.isFile()) continue;
+      total += info.size;
+      files.push({ hash: match[1], size: info.size, time: info.mtimeMs });
+    }
+    if (total <= maxFaceBytes) return;
+    const doomed = new Set();
+    for (const file of files.sort((a, b) => a.time - b.time)) {
+      if (total <= maxFaceBytes) break;
+      if (file.hash === keepHash) continue;
+      doomed.add(file.hash);
+      total -= file.size;
+    }
+    for (const name of names.filter((file) => /^[a-f0-9]{64}\.json$/.test(file))) {
+      const record = await readJson(path.join(facesRoot, name));
+      if (doomed.has(record?.hash)) await rm(path.join(facesRoot, name), { force: true });
+    }
+    for (const hash of doomed) await rm(cachePathForFont(hash), { force: true });
   }
 
   async function fetchSubset(expected, subset) {
@@ -620,8 +745,10 @@ export async function createFontCatalog({
     if (inFlight.has(key)) return inFlight.get(key);
     const promise = (async () => {
       const pathSubset = encodeURIComponent(subset);
-      const url = `https://cdn.jsdelivr.net/fontsource/fonts/${expected.catalogId}@${expected.version}/${pathSubset}-${expected.weight}-${expected.style}.ttf`;
+      // A foundry face comes from its commit-pinned file and must hash to what the catalog recorded.
+      const url = expected.foundryFace?.url ?? `https://cdn.jsdelivr.net/fontsource/fonts/${expected.catalogId}@${expected.version}/${pathSubset}-${expected.weight}-${expected.style}.ttf`;
       const bytes = await request(url, MAX_FONT, "Font download");
+      if (expected.foundryFace && hashBytes(bytes) !== expected.foundryFace.sha256) throw new Error("Font download did not match the catalog's checksum.");
       verifyFont(bytes, expected);
       const record = await writeFace(bytes, expected, subset);
       return record;
@@ -677,6 +804,8 @@ export async function createFontCatalog({
       license: familyMetadata.license,
       licenseDetails: familyMetadata.licenseDetails,
       category: familyMetadata.category,
+      classes: familyMetadata.classes,
+      foundryFace: familyMetadata.foundryFaces?.get(`${weight}-${style}`),
     };
     const already = new Map(faceEntries.filter((entry) => entry.src === src).map((entry) => [entry.subset, entry]));
     for (const subset of requiredSubsets) {

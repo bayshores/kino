@@ -112,7 +112,7 @@ test("cached Fontsource faces stay local through project edits, sharing, and exp
   const timestamp = Date.now();
   const seedCatalog = await createFontCatalog({ dataRoot: dataDirectory, fetchImpl: strictFixtureFetch, now: () => timestamp, enabled: true });
   const seededList = await seedCatalog.list();
-  assert.deepEqual(seededList.families.map(({ id }) => id), [familyId]);
+  assert.deepEqual(seededList.families.filter(({ foundry }) => !foundry).map(({ id }) => id), [familyId]);
   assert.equal((await seedCatalog.detail(familyId)).version, version);
   const seededFace = await seedCatalog.ensureFace({ id: familyId, weight: 400, style: "normal", text: "Café" });
   assert.equal(seededFace.src, source);

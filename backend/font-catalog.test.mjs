@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { createHash } from "node:crypto";
 import { createFontCatalog } from "./font-catalog.mjs";
 import { FontRegistry } from "../engine/fonts.js";
 
@@ -111,7 +112,7 @@ test("catalog uses its cached family list when refresh fails and reports offline
   const result = await offline.list();
   assert.equal(result.offline, true);
   assert.match(result.error, /offline/u);
-  assert.equal(result.families[0].family, "Test Sans");
+  assert.ok(result.families.some((item) => item.family === "Test Sans"));
   assert.equal((await offline.list()).offline, true);
   assert.equal(attempts, 1);
 });
@@ -131,8 +132,8 @@ test("concurrent empty-catalog reads share one refresh", async (t) => {
   });
   const [first, second] = await Promise.all([catalog.list(), catalog.list()]);
   assert.equal(attempts, 1);
-  assert.equal(first.families[0].id, "test-sans");
-  assert.equal(second.families[0].id, "test-sans");
+  assert.ok(first.families.some((item) => item.id === "test-sans"));
+  assert.ok(second.families.some((item) => item.id === "test-sans"));
 });
 
 test("pinned versions use package metadata and actual sparse package files, not latest API faces", async (t) => {
@@ -311,4 +312,91 @@ test("corrupt cached Unicode metadata is skipped without breaking registry start
   const registry = new FontRegistry();
   await assert.doesNotReject(catalog.loadInto(registry));
   assert.deepEqual(registry.entries(), []);
+});
+
+// A foundry file with one family whose face is the fixture font, at a commit-pinned GitHub path.
+const foundryCommit = "a".repeat(40);
+const foundryUrl = `https://raw.githubusercontent.com/example/Fixture-Face/${foundryCommit}/fonts/Fixture-Regular.ttf`;
+async function foundryFile(directory, { sha256 = createHash("sha256").update(fixtureFont).digest("hex"), classes = ["blackletter", "display"] } = {}) {
+  const file = path.join(directory, "foundry.json");
+  await writeFile(file, JSON.stringify({ version: 1, foundries: { example: { name: "Example Foundry" } }, families: [{
+    id: "fixture-face", family: "Fixture Face", foundry: "example", category: "display", classes, version: "1.0.0",
+    source: "https://github.com/example/Fixture-Face", commit: foundryCommit,
+    license: { type: "OFL-1.1", url: "https://github.com/example/Fixture-Face/blob/main/OFL.txt", attribution: "Copyright (c) 2024 Example", text: "This Font Software is licensed under the SIL Open Font License, Version 1.1." },
+    faces: [{ weight: 400, style: "normal", file: "fonts/Fixture-Regular.ttf", bytes: fixtureFont.length, sha256 }],
+  }] }));
+  return file;
+}
+const googleList = [{ ...family, id: "plain-sans", family: "Plain Sans", category: "sans-serif" }];
+
+test("a foundry family is listed with its class tags and license, and its face is fetched from its pinned file", async (t) => {
+  const directory = await dataRoot(t);
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    if (url === "https://api.fontsource.org/v1/fonts?type=google") return jsonResponse(googleList, url);
+    if (url === foundryUrl) return new Response(fixtureFont, { status: 200 });
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+  const catalog = await createFontCatalog({ dataRoot: directory, fetchImpl, foundryFile: await foundryFile(directory) });
+  const listed = (await catalog.list({ limit: 10 })).families;
+  const face = listed.find((item) => item.id === "fixture-face");
+  assert.deepEqual(face.classes, ["blackletter", "display"]);
+  assert.equal(face.foundry, "Example Foundry");
+  assert.equal(face.license, "OFL-1.1");
+  assert.match(face.licenseDetails.text, /SIL Open Font License/);
+  assert.equal(face.licenseDetails.attribution, "Copyright (c) 2024 Example");
+  assert.deepEqual(listed.find((item) => item.id === "plain-sans").classes, ["sans"]);
+  assert.deepEqual(calls, ["https://api.fontsource.org/v1/fonts?type=google"]);
+
+  const result = await catalog.ensureFace({ id: "fixture-face", weight: 400, style: "normal", text: "Hello" });
+  assert.equal(result.family, "Fixture Face");
+  assert.deepEqual(calls.slice(1), [foundryUrl]);
+  const [saved] = await catalog.cachedEntries();
+  assert.equal(saved.licenseDetails.attribution, "Copyright (c) 2024 Example");
+  assert.deepEqual(saved.classes, ["blackletter", "display"]);
+  await catalog.ensureFace({ id: "fixture-face", weight: 400, style: "normal", text: "Hello" });
+  assert.equal(calls.length, 2, "the second call reads the saved face");
+});
+
+test("a foundry face whose bytes do not match the recorded checksum is refused", async (t) => {
+  const directory = await dataRoot(t);
+  const fetchImpl = async (url) => {
+    if (url === "https://api.fontsource.org/v1/fonts?type=google") return jsonResponse(googleList, url);
+    if (url === foundryUrl) return new Response(fixtureFont, { status: 200 });
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+  const catalog = await createFontCatalog({ dataRoot: directory, fetchImpl, foundryFile: await foundryFile(directory, { sha256: "0".repeat(64) }) });
+  await assert.rejects(catalog.ensureFace({ id: "fixture-face", weight: 400, text: "Hi" }), /checksum/);
+  assert.deepEqual(await catalog.cachedEntries(), []);
+});
+
+test("downloaded faces past the size limit lose the oldest file first, never the one just written", async (t) => {
+  const directory = await dataRoot(t);
+  const fetchImpl = async (url) => {
+    if (url === "https://api.fontsource.org/v1/fonts/test-sans") return jsonResponse({ ...detail, weights: [400, 700], variants: { 400: detail.variants[400], 700: detail.variants[400] } });
+    if (url.includes("fontsource/fonts/")) return new Response(Buffer.concat([fixtureFont, Buffer.from(url)]), { status: 200 });
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+  // Room for one face and a little more: the second download pushes the first one out.
+  const catalog = await createFontCatalog({ dataRoot: directory, fetchImpl, maxFaceBytes: fixtureFont.length + 500 });
+  await catalog.ensureFace({ id: "test-sans", weight: 400 });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await catalog.ensureFace({ id: "test-sans", weight: 700 });
+  const kept = await catalog.cachedEntries();
+  assert.deepEqual(kept.map((entry) => entry.weight), [700]);
+  assert.equal((await readdir(path.join(directory, "fonts", "faces"))).filter((name) => name.endsWith(".ttf")).length, 1);
+});
+
+test("the shipped foundry catalog holds only SIL OFL families with their license text and a pinned checksum per face", async () => {
+  const shipped = JSON.parse(await readFile(path.join(root, "assets", "foundry-fonts.json"), "utf8"));
+  assert.ok(shipped.families.length >= 20);
+  for (const item of shipped.families) {
+    assert.equal(item.license.type, "OFL-1.1", item.id);
+    assert.match(item.license.text, /SIL Open Font License,? (?:Version |v)?1\.1/i, item.id);
+    assert.ok(item.license.attribution.length > 5, item.id);
+    assert.match(item.commit, /^[0-9a-f]{40}$/, item.id);
+    assert.ok(item.classes.length > 0, item.id);
+    for (const face of item.faces) assert.match(face.sha256, /^[0-9a-f]{64}$/, item.id);
+  }
 });

@@ -14,6 +14,11 @@ outlines and do not require installed fonts.
 - Noto Serif: [Fontsource](https://fontsource.org/fonts/noto-serif), SIL Open Font
   License in [NotoSerif-OFL.txt](NotoSerif-OFL.txt).
 
+Open-foundry faces (Velvetyne, Collletttivo, independent designers) are not bundled: they are
+fetched on demand. `assets/foundry-fonts.json` holds each family's SIL OFL 1.1 license text,
+credit, source repository, pinned commit and file checksum (built by
+`scripts/build-foundry-catalog.mjs`).
+
 Bundled faces cover the Latin subsets distributed with these files. Other
 families and character coverage can be imported as TTF, OTF, WOFF, or WOFF2.
 Unloaded fonts and missing glyphs produce an explicit error.

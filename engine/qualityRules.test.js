@@ -16,6 +16,7 @@ import { haloOf, haloShadow, turnedBox } from "./quality/pixels.js";
 import { cropCounts, cropLine, seenMark } from "./quality/rules/footage.js";
 import { burnedTextFacts, cropPast, subjectLost } from "./footage/burned.js";
 import { askLine } from "./quality/rules/ask.js";
+import { CLASS_OFFERS } from "./quality/typeClasses.js";
 import { judderBlurId } from "./quality/techniques.js";
 import { aliveDuring } from "./quality/motionPixels.js";
 import { onscreenKinds } from "./quality/rules/referenceKinds.js";
@@ -1382,6 +1383,43 @@ test("default_font: the fix fills the fonts search with the first type label's w
   // With no saved references it stays automatic, as before (default_font too says nothing of kino's own fonts then).
   const [noRefs] = await fires("role_font_drift", captions, {});
   assert.equal(noRefs.fix.auto, true);
+});
+
+test("unchosen_font: display text in a default sans nothing chose gets 3 faces by kind that fit the brief's words, as advice", async () => {
+  const inter = scene({ layers: [text("title", "Hello", { fontFamily: "Inter" })] });
+  const [tone] = await fires("unchosen_font", inter, { asks: [{ id: "brief look_sound", field: "look_sound", text: "a luxury fashion look, editorial" }] });
+  assert.equal(tone.severity, "info", "advice, never a warning or a gate");
+  assert.deepEqual(tone.kinds, ["editorial-serif", "grotesk", "caps"]);
+  assert.deepEqual(tone.offers.map((offer) => offer.family), ["Mazius Display", "Apfel Grotezk", "Daubenton"]);
+  assert.match(tone.fix.text, /library \{topic:"fonts", search:"editorial-serif"\}.*advice, not a gate/);
+  // No words that point to a kind: three different voices.
+  const [plain] = await fires("unchosen_font", inter);
+  assert.deepEqual(plain.kinds, ["grotesk", "editorial-serif", "mono"]);
+  assert.equal(plain.offers.length, 3);
+  // The person's "never" field says nothing of tone.
+  const [never] = await fires("unchosen_font", inter, { asks: [{ id: "brief never", field: "never", text: "no luxury look" }] });
+  assert.deepEqual(never.kinds, ["grotesk", "editorial-serif", "mono"]);
+});
+
+test("unchosen_font: silent for a chosen face, a reference moment of type, small text or a face that is not a default", async () => {
+  const set = (fontFamily, fontSize = 72) => scene({ layers: [text("title", "Hello", { fontFamily, fontSize })] });
+  await silent("unchosen_font", set("Noto Serif"));
+  await silent("unchosen_font", set("Inter", 40)); // a caption, not display text
+  await silent("unchosen_font", set("Inter"), { brandFonts: ["Inter"] });
+  await silent("unchosen_font", set("Inter"), { asks: [{ id: "n1", text: "set the titles in Inter" }] });
+  await silent("unchosen_font", set("Inter"), { styleSpec: { by: "you", quote: "my fonts", fonts: { display: { family: "Inter" } } } });
+  await silent("unchosen_font", set("Inter"), { seenRefs: [{ id: "yt:AAAA", seen: [{ at: 8, kinds: ["type"], words: "huge condensed caps" }] }] });
+  await fires("unchosen_font", set("Inter"), { asks: [{ id: "n1", text: "no Inter, please" }] });
+});
+
+test("unchosen_font: every named face is in the font catalog under that kind (the foundry ones are checked against the shipped file)", async () => {
+  const shipped = JSON.parse(readFileSync(new URL("../assets/foundry-fonts.json", import.meta.url), "utf8"));
+  const byName = new Map(shipped.families.map((family) => [family.family, family]));
+  for (const [kind, names] of Object.entries(CLASS_OFFERS)) {
+    assert.ok(names.length >= 2, kind);
+    for (const name of names) if (byName.has(name)) assert.ok(byName.get(name).classes.includes(kind), `${name} is not tagged ${kind} in the foundry catalog`);
+  }
+  assert.ok(Object.values(CLASS_OFFERS).flat().filter((name) => byName.has(name)).length >= 10, "foundry faces are offered");
 });
 
 test("default_font: a no, a never field, a guessed font or an unsaved reference does not choose kino's own font", async () => {
