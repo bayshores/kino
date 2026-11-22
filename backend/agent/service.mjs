@@ -112,6 +112,7 @@ import { briefSaysNoCaptions, materialSteps, musicFact, offeredOpen, voiceFact }
 import { houseMoments, houseStructure, houseType } from "../house-memory.mjs";
 import { plateChanges, techniquesLine, techniquesUsed } from "../../engine/quality/techniques.js";
 import { sceneReturnsLine } from "../../engine/quality/returns.js";
+import { varietyFacts, varietyLine, varietyNarrow, shotsChanged } from "../../engine/quality/variety.js";
 import { bareGaps, bareStrips, closeGap } from "../../engine/quality/bareGaps.js";
 import { madeLine } from "../../engine/quality/madeShare.js";
 import { catalogLevel, KIND_WORDS as SOUND_KIND_WORDS, planSoundPass, transientOf, visibleActions } from "../../engine/soundActions.js";
@@ -4114,6 +4115,8 @@ export function createAgentService(deps) {
         const was = (before.scenes ?? []).find((item) => item.id === scene.id);
         if (was && was.duration !== scene.duration) work.notes.push(...await bareGapLines(scene, afterCodes, { only: "end" }));
         if (touched.size && scene.layers?.some((layer) => touched.has(layer.id))) work.notes.push(...bareStripLines(scene, afterCodes, { ids: touched, than: was }));
+        // How much the scene repeats itself, when this edit added, removed or moved a shot (a fact, never a finding).
+        if (shotsChanged(was, scene)) { const variety = await varietyLineFor(after, scene); if (variety) work.notes.push(variety); }
       }
       // A script layer this edit added or changed is drawn at 3 times; a failure or an empty
       // picture is one line (script-layer-frames.mjs testDrawScriptLayers). Silent when it drew fine.
@@ -4391,6 +4394,8 @@ export function createAgentService(deps) {
     // What comes back in the checked (or main) scene: a fact beside techniques, never a finding.
     const returnsScene = scene ? record.document.scenes.find((item) => item.id === scene.id) : videoScene(record.document);
     if (returnsScene) lines.push(options.pixels ? await returnsLineFor(returnsScene, record.document, fonts) : sceneReturnsLine(returnsScene, { scenes: record.document.scenes }));
+    // And how much it repeats itself (files, reshown stretches, move stacks, card styles): facts and an offer, never a finding.
+    if (returnsScene) { const variety = await varietyLineFor(record.document, returnsScene); if (variety) lines.push(variety); }
     // Where the background shows between two full-frame shots, measured: a fact beside it, never a finding.
     if (returnsScene) lines.push(...await bareGapLines(returnsScene, codes), ...bareStripLines(returnsScene, codes));
     // And how much of it is designed, with the deck's unused cards and the references' own share.
@@ -4764,6 +4769,21 @@ export function createAgentService(deps) {
     let likeness = null;
     try { likeness = await look.endsLikeness?.(await prepare(document, scene.id, fonts)) ?? null; } catch { /* the line is as it was */ }
     return sceneReturnsLine(scene, { scenes: document.scenes, likeness });
+  }
+
+  // The scene's variety line (engine/quality/variety.js), or "" with nothing to say. The style bible's
+  // moves and moments are the declared motifs. Files are named from their saved records (at most the few
+  // the line names); the scanned shots no layer plays are read only when the edit is narrow (the offer).
+  async function varietyLineFor(document, scene) {
+    const plain = varietyFacts(scene);
+    if (!plain.shots && !plain.cards.length) return "";
+    const style = (await agentState.read(document.id).catch(() => null))?.brief?.style;
+    const facts = varietyFacts(scene, { declared: [...(style?.moves ?? []), ...(style?.moments ?? [])].map((entry) => entry?.tag).filter(Boolean) });
+    const srcs = new Set([...(facts.breadth?.files.slice(0, 2) ?? []).map((file) => file.src), facts.breadth?.run.src, ...facts.reshown.list.slice(0, 2).map((entry) => entry.src)].filter(Boolean));
+    const names = new Map();
+    for (const src of srcs) names.set(src, (await mediaRecord(src))?.name ?? String(src).split("/").pop());
+    const pool = varietyNarrow(facts).length ? (await cueMediaFor(document).catch(() => null))?.pool ?? [] : [];
+    return varietyLine(facts, { nameOf: (src) => names.get(src) ?? String(src).split("/").pop(), pool });
   }
 
   // When a layer is fully in: the end of its first entrance, or the middle of the scene.

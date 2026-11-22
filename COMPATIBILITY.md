@@ -670,6 +670,11 @@ How to read it:
   counts a group or a numbered stem as one device. Evidence: `engine/qualityRules.test.js`,
   `engine/duplicate.test.js`, `backend/agent-deck.test.mjs`. Gap: area reads layer shapes, not drawn pixels;
   match_references made still counts moments.
+- **Variety within one edit**: Verified on a real trailer. check, and an edit that moves a shot, print `variety:`:
+  shots by file (effective files, longest run), file time shown again (crops of one recording count), move
+  kinds shared by shots, card styles per role; style bible moves and moments print as declared. An offer of unused
+  scanned shots comes when narrow. Advice only, never a gate. Evidence: `engine/quality/variety.test.js`.
+  Gap: reads saved layers, so a move a script makes at render time is not seen.
 - **Small tool answers (round 4)**: Verified. `look {mode:"changed"}` scans the whole scene against the last look's
   revision and shows every changed span, labeled in seconds, with the spans the frame limit left out; `add_animation`
   and `update_animation` take plain numbers for `property:"volume"` / `from` / `to`; `crop_no_subject` names a mark

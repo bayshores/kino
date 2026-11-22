@@ -1,8 +1,6 @@
 # Check and look
 
-`check` measures; `look` shows. Both read the saved project.
-
-Polish (what a viewer calls sloppy though gates pass): taste reference.
+`check` measures; `look` shows. Both read the saved project. Polish a viewer calls sloppy though gates pass: taste reference.
 
 Contents: Check · Looking · Review before final · Building in order
 
@@ -13,29 +11,23 @@ Contents: Check · Looking · Review before final · Building in order
   comes back cut with the lines left: `search` reads the lines that mention a word.
 - `check {fix:"auto"}` applies the `(auto)` fixes in one edit, re-checks, up to 3 rounds: call it once. With `rules:[...]` only those rules' fixes apply (`["mix"]`: the mix fix, sound reference). A warning's fix skips layers
   your last edit moved, a waiver names or a spine beat uses.
-- First `check` ends with `Rules:`; a same-rev repeat is 1 line (`{rules:true}` all).
+- First `check` ends with `Rules:`; a same-rev repeat is 1 line (`{rules:true}`: all).
 - Footage: `speech_cut` (sound reference), `soft_upscale` (drawn over 1.3x its file; block step:
-  color reference; a file drawn at one size on several layers lists them in `refs`, and a waiver on one
-  layer covers only it), `crop_no_subject`, `head_cut_off` (Mac), `jump_cut`, `frozen_footage`
+  color reference; a file on several layers lists them in `refs`; a waiver covers one layer), `crop_no_subject`, `head_cut_off` (Mac), `jump_cut`, `frozen_footage`
   (picture stops 0.3 s+: start earlier, mediaSpeed 0.85+, or cut away), `out_of_sync`.
 - `covered_layer`: a solid shape, mp4 or jpg above hides a layer (png, webm, mov may be clear).
 - Motion rules (camera, brightness, frozen pictures): motion reference.
-- Contrast: under 0.2 s warns, longer is an error; the fix tries a scrim, a halo
-  shadow, a darker place, a large-text size, then a plate.
-- With sound in the scene, `check` adds a `mix:` line: every place the mix passes the master
+- Contrast: under 0.2 s warns, longer is an error; the fix tries a scrim, a halo, a darker place, larger text, then a plate.
+- With sound in the scene, `check` adds a `mix:` line: each place the mix passes the master
   limiter at loudness `"off"` (time, dB over, layers, xN to clear it), then what the default
-  `"auto"` gain does to the same peaks. `look {mode:"motion", ref:"sound"}` lists them (worst 6)
-  and prints the same `cue:` and `ending:` lines.
-- `check` and `look` review print a `bare background @T s` fact line (time, frames, color, brightness on both sides, closing call) where the background shows between two full-frame shots or in the scene's first or last stretch. The closing call is the last shot's Hide moved to the end, or `update_scene` duration. A fade to or from the background and a card of words on it are no gap.
-- `bare strip`: a full-frame picture (a mirrored one too) leaves an edge uncovered for its whole shot. The line gives the edge, the px, and the scale or x/y that covers it. Facts never block.
+  `"auto"` gain does to the same peaks. `look {mode:"motion", ref:"sound"}` lists them (worst 6).
+- `check` and `look` review print a `bare background @T s` fact line (time, frames, color, brightness on both sides, closing call) where the background shows between two full-frame shots or in the scene's first or last stretch. The closing call is the last shot's Hide moved to the end, or `update_scene` duration. A fade or a card of words on it is no gap.
+- `bare strip`: a full-frame picture leaves an edge uncovered for its whole shot. The line gives the edge, the px, and the scale or x/y that covers it. Facts never block.
 - The counts line of `status`, receipts and `check` reads `err, warn`, then the open finding names, `N waived` then the waived ones, and may end `· N warn stop(s) a final render (rule xN)`: fix or waive those before a final render.
-- Full-frame footage you add over a text shown at the same time goes under the text; the
-  receipt names the `move_layers` call that puts it back.
+- Full-frame footage added over a text shown at the same time goes under it; the receipt names the `move_layers` call that puts it back.
 - `default_font` fix: `library {topic:"fonts", search:"<first type label's words>"}`.
-- `check {rules:["missing_glyphs"], fix:"auto"}` applies the glyph-range fix (a
-  `textStyleRanges` range in a font that has the characters); when no font has them, the
-  receipt names a font file to import.
-- `opacity` 0 under a fade-in warns; its next is `update_layer visible:false`.
+- `check {rules:["missing_glyphs"], fix:"auto"}` applies the glyph-range fix; with no font that has the characters, the receipt names one to import.
+- `opacity` 0 under a fade-in warns; fix: `update_layer visible:false`.
 - Errors, and in a real edit warnings except taste ones (they ride on the final's receipt), block final. On purpose:
   `{"op":"waive_check","code":"overlap","target":"*","reason":"meant"}`; a list or glob
   waives each match. `quote` (the person's words) and named layers, never `*`:
@@ -52,7 +44,7 @@ Contents: Check · Looking · Review before final · Building in order
   (roles, videoType, assertions, waivers, face and crop findings) `"quality-references"`
   (reference rules) and `"quality-final"` (board stop, final render).
 - luma_jump, reading_time, hold, type_min, safe_zone turn to advice when 2+ saved, measured references go as far; past them, by how much.
-- A slow linear move (under 4% of the frame diagonal a second) still running when its layer leaves passes linear_motion, text too: no waiver.
+- A slow linear move (under 4% of the frame diagonal a second) still running when its layer leaves passes linear_motion: no waiver.
 
 ## Looking
 
@@ -61,17 +53,17 @@ Contents: Check · Looking · Review before final · Building in order
   `2 · 1.42s` (24 shots at most; `from` shows the rest); several scenes: one frame each.
   `sheet {from, to}`: one stretch.
 - look sheet, look review and check print `returns: <thing> at <times> (what changes)`: each made
-  layer, word, image, move or shot shown at 2+ places, and what the first second and last frame
-  share, ending `first and last picture alike: 0.85 (1 is the same picture)` with pixels on. A fact. A group, or layers named by number, counts as
+  layer, word, image, move or shot shown at 2+ places, ending `first and last picture alike: 0.85 (1 is the same picture)` with pixels on. A fact. A group, or layers named by number, is
   one device: `tread (4 layers) at 1 2 3 ×3`.
 - `check` and `status` print `made: X% of the time, Y% of the frame area (N frames at 30 fps; footage and found clips never count; by time: type, graphic, cutout, particle, matte)` after `returns:`. Made: lettering that is not a caption, drawn shapes, layers a move placed, cut-outs on a new plate or with a look, particles, mattes. A caption and its pill print as `captions (not made): X% of the time, Y% of the area`; a cut-out over its own clip is not made. Then `deck: N of M cards unused (names)` and `your references' made labels by eye: a of b moments (p%)`. Area counts layer boxes (a cut-out's subject box), an upper bound; a turned panel counts its turned rectangle; a look on a cut-out over its own clip counts as made time but a guessed quarter of its box in area.
+- `check` (and an edit that moved a shot) prints `variety:`: shots per file (effective files, longest run), `reshown:` file time shown again (crops count), `stacks:` move kinds per shot, `cards:` text styles per role; style bible moves and moments are `declared motif`. When narrow it offers unused scanned shots, else `notes {action:"needs"}`. Advice: no waiver, no error.
 - `frame {t, width?}` (up to 1280 px; `zoom` for detail), `zoom {layer, t?}`, `strip {anim}`
-  `compare {rev}`, `variants`. `changed` after an edit of several spans shows a frame in each, labeled `<t>s in <from>-<to>s`, and prints `N changed spans (scanned the whole scene against rev R)`; spans left out come back as a `look {mode:"frames", times:[...]}` call.
+  `compare {rev}`, `variants`. `changed` after an edit of several spans shows a frame in each, labeled `<t>s in <from>-<to>s`; spans left out come back as a `look {mode:"frames", times:[...]}` call.
 - `motion {from?, to?}` (graph and trace, no render), `frames {from, to?}` (each 30 fps frame):
   motion reference.
 - `source {layer, t?}`: a video layer's whole source frame (default: mid-screen-time), a 10%
   grid, the crop dashed, subject boxes (`agent`: from `mark_subject`; `vision`: Mac only), the
-  result and each box's share. Not your last look for `changed`. Cropping: framing reference.
+  result. Cropping: framing reference.
 - `board {page?}`: the storyboard, 4 shots a page, with numbers (storyboard reference).
 - look {mode:"frames", times:[0.5,1,1.2], layer:"title"}: up to 60 chosen times as labeled pages (time, frame), cropped to a layer; few times get bigger tiles. every:4 with from/to thins a range.
 - look {mode:"frame", times:[1,1.45,1.9]}: 2 to 4 times side by side; an edit that adds a move ends its receipt with this call (start, middle, end).
@@ -89,7 +81,7 @@ Contents: Check · Looking · Review before final · Building in order
 4. `look {mode:"review"}` again shows only the moments whose picture changed.
 5. Saved references: with no `look {mode:"versus"}` in 10 revs, final runs it: rows by place
    (opening, loudest change, ending), gaps in fill, contrast, drift, range, softness, accent. A
-   lost judge round blocks. Skip: `waive_check {code:"reference", target:"*", reason}`.
+   lost judge round blocks; skip with `waive_check {code:"reference", target:"*", reason}`.
 
 ## Building in order
 
