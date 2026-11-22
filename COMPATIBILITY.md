@@ -2132,7 +2132,13 @@ edit by hand. Dark and light, no purple. Main tests: `backend/dashboard.test.mjs
 - **Event stream**: Verified. Replays missed events and resyncs after a server restart; stage frames
   come from the export renderer. Evidence: `backend/dashboard.test.mjs`.
 - **Live playback speed**: Verified on an 81 s trailer in the desktop app (page thread busy 84%
-  to 45% of play time). Still slow: zoom blur over video (GPU).
+  to 45% of play time). While playing, a zoom or spin blur draws at most 16 copies (256 in exports,
+  stills and the paused stage): on a 40 s trailer with zoom blur over video the GPU process no
+  longer quits, and a playthrough went from 91 to 210 CPU s at 106 to 493 of 1,200 pictures to
+  41 to 61 CPU s at 1,152 to 1,158. Test: `engine/effects/motionBlurs.test.js`.
+- **GPU fallback is shown**: Verified in a hidden desktop window (GPU process crashed three times).
+  When Chromium draws on the CPU after the GPU process quit, the stage shows "cpu drawing ·
+  restart", which restarts kino. Test: `backend/desktop-open-source.test.mjs`.
 - **Preview cache**: Verified in the desktop app. Idle time draws 2 s draft segments that playback
   shows instead of drawing live (Settings: off, size 2 GB). Tests: `backend/preview-segments.test.mjs`,
   `backend/preview-scheduler.test.mjs`, `frontend/playbackClock.test.js`.

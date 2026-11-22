@@ -24,6 +24,7 @@ import { knownAgents, needRange, rulerCues, rulerTicks } from "./lanes.js";
 import { thumbnails } from "./thumbnails.js";
 import { NO_PICK, previewPick, readyRuns } from "./previewPick.js";
 import { PreviewVideos } from "./previewCache.jsx";
+import { useGpuFallback } from "./gpuState.js";
 import { minutes, shownAgent } from "./agentView.js";
 import { theAgent } from "./agentLabels.js";
 import { noteCursorRows, noteDot, noteGroups, noteNumber, noteStatus, notesForYou, snapNote } from "./noteSpot.js";
@@ -654,6 +655,7 @@ export function StagePane({ data, scene, time, rev, checkpoint, full, playing, f
   marks = [], onUnmark, onClearMarks, ...pane }) {
   const wrapRef = useRef(null);
   const labelRef = useRef(null);
+  const gpu = useGpuFallback();
   const [box, setBox] = useState({ width: 0, height: 0 });
   const [shown, setShown] = useState(null);
   const [failed, setFailed] = useState("");
@@ -970,6 +972,10 @@ export function StagePane({ data, scene, time, rev, checkpoint, full, playing, f
           event.currentTarget.closest("section.pane")?.focus();
           onNow();
         }}>now</button> : null}
+      {/* GPU drawing was turned off after the GPU process quit (gpuState.js): only a restart brings it back. */}
+      {gpu.software ? <button type="button" className="tb tb-box gpu-chip" onClick={gpu.restart}
+        aria-label="kino is drawing on the CPU after a GPU problem, which is slow. Restart kino"
+        title="The GPU process quit, so kino draws on the CPU (slow, hot) until it restarts">cpu drawing · restart</button> : null}
       <span className="toolbar-gap" />
       <Menu id="stage-zoom" label={zoomLabel.toLowerCase()} ariaLabel={`Stage zoom: ${zoomLabel}`} listLabel="Stage zoom"
         title="Zoom the frame: fit, or scene pixels at 25 to 200%" value={zoom} options={zooms} onPick={setZoom} className="zoom-menu stage-zoom" />

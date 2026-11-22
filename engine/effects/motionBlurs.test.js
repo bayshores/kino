@@ -3,6 +3,7 @@ import test from "node:test";
 import { Resvg } from "@resvg/resvg-js";
 import {
   BLUR_EFFECTS,
+  LIVE_BLUR_COPIES,
   MAX_BLUR_COPIES,
   MAX_FILTERED_COPIES,
   averageCopies,
@@ -99,6 +100,17 @@ test("zoom and spin copies share one budget of copies with the blurs and filters
   const output = renderSpinBlur(filtered.frame);
   assert.match(output, /data-blur-copies="16"/);
   assert.equal(output.match(/<use /g).length, 16);
+});
+
+test("while the dashboard plays, a zoom blur draws at most LIVE_BLUR_COPIES copies; exports draw them all", async () => {
+  const { renderSceneSvg } = await import("../render.js");
+  const { createLayer } = await import("../model.js");
+  assert.deepEqual(copyBudget("<rect/>", LIVE_BLUR_COPIES), { limit: LIVE_BLUR_COPIES, inside: 1 });
+  const zoom = { id: "z", kind: "effect", effect: "zoom-blur", start: 0, duration: 2, from: { amount: 0.5 }, to: { amount: 0.5 } };
+  const scene = { id: "s", width: 1920, height: 1080, duration: 2, background: "#000000",
+    layers: [createLayer("rectangle", { id: "r", x: 0, y: 0, width: 1920, height: 1080, fill: "#ffffff", animations: [zoom] })] };
+  assert.match(renderSceneSvg(scene, 1, { raster: true }), /data-blur-copies="256"/);
+  assert.match(renderSceneSvg(scene, 1, { raster: true, liveBlurCopies: LIVE_BLUR_COPIES }), new RegExp(`data-blur-copies="${LIVE_BLUR_COPIES}"`));
 });
 
 test("each zoom or spin copy is a <use> copy of one definition that starts with a home rectangle", () => {

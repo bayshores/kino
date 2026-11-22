@@ -902,6 +902,7 @@ function effectContent(content, layer, state, context, paintBounds, drawnBounds 
       // cutout: the layer is a cut_out copy, whose matte fades out along its box (glow.js).
       helpers: { defs: context.defs, id: (kind) => idFor(context, `effect-${kind}`), raster: context.raster, scene, layerType: state.type ?? layer.type,
         cutout: Boolean(layer.cutoutOf),
+        blurCopies: context.blurCopies,
         transform: multiply(context.rasterMatrix, multiply(parentWorldMatrix(state.parentId, context), layerMatrix(state))),
         clipSentinel: (matrix) => rasterClipBounds(state, context, matrix),
         // Loaded .cube LUTs by src, for the lut effect (see the `luts` option of renderSceneSvg).
@@ -1609,10 +1610,12 @@ export function renderLayerSvg(layer, time = 0, options = {}) {
 // glow flashing on a beat (calmLightAnimations in effects/light.js); exports never set it.
 // `liveScripts` (a Set of layer ids, the live preview only) draws those script layers as an empty
 // <canvas data-kino-script> that the page paints, instead of a `scriptFrames` picture.
+// `liveBlurCopies` (the dashboard while it plays) caps the copies a zoom or spin blur draws
+// (motionBlurs.js LIVE_BLUR_COPIES); exports and still frames never set it.
 export function renderSceneSvg(
   scene,
   time = 0,
-  { design = false, embedMedia, videoFrames, decodedVideos, videoLead, imageFrames, scriptFrames, liveScripts, interactiveMedia = false, canvas = false, raster = false, rasterScale = { x: 1, y: 1 }, fonts = defaultFonts, idPrefix = "", capture, mediaTime = time, luts, levels, calmLight = false, draft = false, previewBlur = false } = {},
+  { design = false, embedMedia, videoFrames, decodedVideos, videoLead, imageFrames, scriptFrames, liveScripts, interactiveMedia = false, canvas = false, raster = false, rasterScale = { x: 1, y: 1 }, fonts = defaultFonts, idPrefix = "", capture, mediaTime = time, luts, levels, calmLight = false, draft = false, previewBlur = false, liveBlurCopies } = {},
 ) {
   if (!scene || !Array.isArray(scene.layers))
     throw new TypeError("A scene with a layers array is required.");
@@ -1664,6 +1667,7 @@ export function renderSceneSvg(
     calmLight: Boolean(calmLight),
     // The motion-blur preview's shutter in seconds, 0 when off (previewBlur.js). Never in Design.
     previewBlur: design ? 0 : previewShutter(previewBlur),
+    blurCopies: Number.isFinite(liveBlurCopies) && liveBlurCopies >= 2 ? liveBlurCopies : undefined,
     duration: Number.isFinite(scene.duration) && scene.duration > 0 ? scene.duration : Infinity,
   };
   if (capture) {

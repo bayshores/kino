@@ -1,6 +1,7 @@
 // "o open the source" (desktop/open-source.mjs): only a trusted window may ask, and only a
 // YouTube https page is handed to the default browser. Also the settings rows that open an
-// install link or the Claude Desktop extension (desktop/agent-connect.mjs).
+// install link or the Claude Desktop extension (desktop/agent-connect.mjs). And the chip that
+// says GPU drawing was turned off after the GPU process quit (desktop/gpu-fallback.mjs).
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,6 +9,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { claudeDesktopBundle, openAgentLink } from "../desktop/agent-connect.mjs";
 import { installOpenSource, openSource } from "../desktop/open-source.mjs";
+import { gpuFellBack, installGpuFallback } from "../desktop/gpu-fallback.mjs";
 import { cursorInstallLink, vscodeInstallLink } from "../engine/agentLinks.js";
 
 function fakeShell() {
@@ -62,4 +64,36 @@ test("the IPC handler checks the sender", async () => {
   assert.equal((await handler({ trusted: false }, "https://www.youtube.com/watch?v=tgEWNHVbk3U")).ok, false);
   assert.equal((await handler({ trusted: true }, "https://www.youtube.com/watch?v=tgEWNHVbk3U")).ok, true);
   assert.equal(shell.opened.length, 1);
+});
+
+test("after the GPU process quits and Chromium draws on the CPU, every window is told once, and a trusted window can restart kino", async () => {
+  assert.equal(gpuFellBack({ gpu_compositing: "enabled", rasterization: "enabled" }), false);
+  assert.equal(gpuFellBack({ gpu_compositing: "disabled_software", rasterization: "disabled_software" }), true);
+  const events = new Map(), handlers = new Map(), sync = new Map();
+  let status = { gpu_compositing: "disabled_software", rasterization: "disabled_software" };
+  const calls = [];
+  const app = { on: (name, listener) => events.set(name, listener), getGPUFeatureStatus: () => status,
+    relaunch: () => calls.push("relaunch"), quit: () => calls.push("quit") };
+  const sent = [];
+  const windows = new Set([{ isDestroyed: () => false, webContents: { send: (channel, value) => sent.push([channel, value]) } }]);
+  installGpuFallback({ app, windows, trustedSender: (event) => event.trusted,
+    ipcMain: { on: (name, listener) => sync.set(name, listener), handle: (name, handler) => handlers.set(name, handler) } });
+  // Software from the start (no GPU on this machine) says nothing; a GPU process that quit does.
+  events.get("gpu-info-update")();
+  assert.deepEqual(sent, []);
+  events.get("child-process-gone")({}, { type: "Utility", reason: "crashed" });
+  assert.deepEqual(sent, []);
+  events.get("child-process-gone")({}, { type: "GPU", reason: "abnormal-exit", exitCode: 8704 });
+  events.get("gpu-info-update")();
+  assert.deepEqual(sent, [["kino:gpu-state", { software: true }]]);
+  const asked = { trusted: true };
+  sync.get("kino:gpu-state")(asked);
+  assert.deepEqual(asked.returnValue, { software: true });
+  assert.deepEqual(await handlers.get("kino:relaunch")({ trusted: false }), { ok: false });
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await handlers.get("kino:relaunch")({ trusted: true }), { ok: true });
+  assert.deepEqual(calls, ["relaunch", "quit"]);
+  status = { gpu_compositing: "enabled", rasterization: "enabled" };
+  events.get("gpu-info-update")();
+  assert.deepEqual(sent.at(-1), ["kino:gpu-state", { software: false }]);
 });

@@ -30,6 +30,11 @@ import { copiesEffect, copySource, filterEffect } from "./svg.js";
 export const MAX_DIRECTIONAL_STEPS = 9; // 2^9 = 512 copies along the line.
 export const MAX_BLUR_COPIES = 256; // zoom and spin: at most this many copies of the picture in all.
 export const MAX_FILTERED_COPIES = 16; // zoom and spin over a layer that holds an SVG filter.
+// While the dashboard plays a scene live, a zoom or spin blur draws at most this many copies in
+// all (renderSceneSvg liveBlurCopies). 256 copies of a full-frame layer each display frame made
+// the GPU process quit and Chromium draw on the CPU for the rest of the session. Exports, still
+// frames and the paused stage draw every copy.
+export const LIVE_BLUR_COPIES = 16;
 
 const number = (label, value, min, max, step, unit = "", extra = {}) =>
   ({ type: "number", label, default: value, min, max, step, unit, ...extra });
@@ -113,13 +118,14 @@ export function sampleCount(travelPixels, max) {
 /**
  * How many copies a zoom or spin blur may draw of `content`, and how: copies of the picture that
  * the content already draws (another zoom or spin blur, marked data-blur-copies) share one budget
- * of MAX_BLUR_COPIES; content with an SVG filter gets at most MAX_FILTERED_COPIES copies.
+ * of MAX_BLUR_COPIES (or `most`, the live preview's LIVE_BLUR_COPIES); content with an SVG filter
+ * gets at most MAX_FILTERED_COPIES copies.
  */
-export function copyBudget(content) {
+export function copyBudget(content, most = MAX_BLUR_COPIES) {
   let inside = 1;
   for (const match of String(content).matchAll(/data-blur-copies="(\d+)"/g)) inside = Math.max(inside, Number(match[1]));
   const filtered = /\sfilter="url\(/.test(content);
-  const room = Math.max(2, MAX_BLUR_COPIES / inside);
+  const room = Math.max(2, Math.min(MAX_BLUR_COPIES, most) / inside);
   const limit = 2 ** Math.floor(Math.log2(filtered ? Math.min(room, MAX_FILTERED_COPIES) : room));
   return { limit, inside };
 }
@@ -202,7 +208,7 @@ export function renderZoomBlur(frame) {
   const [cx, cy] = centerPoint(frame, "zoom-blur");
   const travel = farthest(frame, cx, cy) * amount * layerPixelScale(frame);
   if (travel < 0.5) return frame.content;
-  const budget = copyBudget(frame.content);
+  const budget = copyBudget(frame.content, frame.helpers?.blurCopies);
   const count = sampleCount(travel, budget.limit), range = Math.log1p(amount);
   const matrices = Array.from({ length: count }, (_, index) => {
     const scale = Math.exp(range * (index + 0.5) / count);
@@ -218,7 +224,7 @@ export function renderSpinBlur(frame) {
   const radians = angle * Math.PI / 180;
   const travel = farthest(frame, cx, cy) * radians * layerPixelScale(frame);
   if (travel < 0.5) return frame.content;
-  const budget = copyBudget(frame.content);
+  const budget = copyBudget(frame.content, frame.helpers?.blurCopies);
   const count = sampleCount(travel, budget.limit);
   const matrices = Array.from({ length: count }, (_, index) => {
     const turn = radians * ((index + 0.5) / count - 0.5), cos = Math.cos(turn), sin = Math.sin(turn);
