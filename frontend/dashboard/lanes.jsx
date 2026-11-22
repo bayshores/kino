@@ -10,7 +10,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { frameKeys, frameUrl, mediaPeaks, sceneLanes } from "./api.js";
 import { serverNow } from "./presence.js";
 import { nowBlock, renderAgent, runningRender } from "./topbar.js";
-import { agentLanes, captionBlocks, knownAgents, mediaId, mixBars, shotTiles, soundRows, spaced } from "./lanes.js";
+import { agentLanes, beatLines, captionBlocks, knownAgents, mediaId, mixBars, shotTiles, soundRows, spaced } from "./lanes.js";
 import { spanText } from "./timeline.js";
 import { HoverCard } from "./timeline.jsx";
 import { thumbnails } from "./thumbnails.js";
@@ -74,7 +74,7 @@ export function useLanes({ data, scene, duration, entries, spanOf, strip = false
     ...(notes.length ? [{ kind: "you", id: "you", height: px.you }] : []),
     ...agents.map((lane) => ({ kind: "agent", id: lane.agent.id, height: px.agent })),
   ];
-  return { rows, strip, shots: lanes?.shots ?? null, voice, voiceNames: groups.voice?.names ?? [], sounds, agents, notes, duration };
+  return { rows, strip, shots: lanes?.shots ?? null, voice, voiceNames: groups.voice?.names ?? [], sounds, musicId: groups.music?.id ?? null, agents, notes, duration };
 }
 
 /**
@@ -135,7 +135,9 @@ function Wave({ bars }) {
  * TimelinePane; `last` the timeline's who-changed-it-last ({layerId: {who, at, turn}}).
  */
 export function TimelineLanes({ model, data, scene, percent, trackWidth, onSeek, onTurn, viewTurn, last, still, now, pinTop = 0 }) {
-  const { rows, strip = false, shots, voice, voiceNames = [], sounds, agents, notes = [], duration } = model;
+  const { rows, strip = false, shots, voice, voiceNames = [], sounds, musicId = null, agents, notes = [], duration } = model;
+  // The song's beats on its lane: a thin line each, a stronger one on each bar line.
+  const beats = useMemo(() => (musicId ? beatLines(data.record?.document?.cues, { duration, width: trackWidth || 800 }) : []), [musicId, data.record?.document?.cues, duration, trackWidth]);
   const shotsHeight = rows.find((row) => row.kind === "shots")?.height ?? LANE_PX.shots;
   // In the strip a lane without room is not drawn (its cells stay, so the grid keeps its rows),
   // and an agent's bar sits right under the shots: above its own row by the lanes between them.
@@ -238,6 +240,7 @@ export function TimelineLanes({ model, data, scene, percent, trackWidth, onSeek,
                 aria-label={`${group.name}: ${group.sounds.map((sound) => `${group.sounds.length > 1 || sound.name !== group.name ? `${sound.name} ` : ""}plays ${spanText([sound.start, sound.end], duration)}`).join("; ")}`}>
                 {group.sounds.map((sound) => <span key={sound.id} className="audio-span" style={{ left: percent(sound.start), width: `calc(${percent(sound.end)} - ${percent(sound.start)})` }} />)}
                 <Wave bars={mixBars(group.sounds, peakOf, { duration, count: bars })} />
+                {row.id === musicId ? beats.map((line) => <span key={line.time} className={`beat-line${line.bar ? " bar-line" : ""}`} style={{ left: percent(line.time) }} aria-hidden="true" />) : null}
               </div>
             </React.Fragment>
           );

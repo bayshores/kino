@@ -28,7 +28,7 @@ import { useGpuFallback } from "./gpuState.js";
 import { minutes, shownAgent } from "./agentView.js";
 import { theAgent } from "./agentLabels.js";
 import { noteCursorRows, noteDot, noteGroups, noteNumber, noteStatus, notesForYou, snapNote } from "./noteSpot.js";
-import { hoverLines, newMarks, onScreenRanges, storyParts } from "./timeline.js";
+import { addedLayers, hoverLines, newMarks, onScreenRanges, scrollToShow, storyParts } from "./timeline.js";
 import { BriefLines } from "./brief.jsx";
 import { StopLines } from "./stops.jsx";
 import { APPROVAL_WORDS, STOP_WORDS } from "./words.js";
@@ -766,7 +766,11 @@ export function StagePane({ data, scene, time, rev, checkpoint, full, playing, f
     loading.current = { url: wanted, image };
     thumbnails.stage({ waiting: true });
     const done = () => { if (loading.current?.image === image) { loading.current = null; thumbnails.stage({ waiting: false, ready: true }); } };
-    image.onload = () => { done(); setShown(wanted); setFailed(""); onFrameShown?.(wanted); };
+    // Shown once decoded, so the swap paints the new frame at once and never an empty one.
+    image.onload = () => {
+      const show = () => { if (loading.current?.image !== image) return; done(); setShown(wanted); setFailed(""); onFrameShown?.(wanted); };
+      image.decode().then(show, show);
+    };
     image.onerror = () => { done(); setFailed("This frame could not be rendered."); };
     image.src = wanted;
   }, [wanted, shown, playing, onFrameShown]);
@@ -830,6 +834,35 @@ export function StagePane({ data, scene, time, rev, checkpoint, full, playing, f
   // frame on screen is the one for the paused time.
   const exactShown = Boolean(shown) && shown === wanted && !failed;
   const hasVideo = sceneLayers.some((layer) => layer.type === "video");
+  // An edit while the live picture shows a scene with a video: the picture of the document before
+  // it stays on top, drawn at the clock's time, while the new document's picture gets ready under
+  // it (its videos have a picture, VIDEO_HOLD_MS at most). Before, a video the edit added or
+  // changed showed nothing for the second or two it took to load, so the scene's background filled
+  // the stage. `key` names the shown picture; the one getting ready is key + 1 and keeps its
+  // element when it takes over.
+  const liveDocument = data.record?.document;
+  const [livePictures, setLivePictures] = useState({ shown: liveDocument, next: null, key: 0 });
+  if (livePictures.shown !== liveDocument && livePictures.next !== liveDocument) {
+    const keeps = live && hasVideo && Boolean(livePictures.shown?.scenes?.some((entry) => entry.id === scene?.id));
+    setLivePictures(keeps ? { ...livePictures, next: liveDocument } : { shown: liveDocument, next: null, key: livePictures.key });
+  }
+  const nextRef = useRef(null);
+  useEffect(() => {
+    if (!livePictures.next) return undefined;
+    const began = performance.now();
+    let frame = 0;
+    const check = (now) => {
+      const videos = [...(nextRef.current?.querySelectorAll("video") ?? [])];
+      if ((videos.length && videosHavePicture(videos)) || now - began >= VIDEO_HOLD_MS)
+        setLivePictures((value) => (value.next ? { shown: value.next, next: null, key: value.key + 1 } : value));
+      else frame = requestAnimationFrame(check);
+    };
+    frame = requestAnimationFrame(check);
+    return () => cancelAnimationFrame(frame);
+  }, [livePictures.next]);
+  // Not live any more: the newest document at once.
+  if (!live && livePictures.next) setLivePictures({ shown: livePictures.next, next: null, key: livePictures.key });
+  const beforeScene = livePictures.next ? livePictures.shown.scenes.find((entry) => entry.id === scene?.id) ?? scene : scene;
   const [hold, setHold] = useState(false);
   const [holdFor, setHoldFor] = useState(playing);
   if (holdFor !== playing) {
@@ -1029,9 +1062,18 @@ export function StagePane({ data, scene, time, rev, checkpoint, full, playing, f
                   the handover after the rays it gets ready under the smaller one. */}
               {live && !reduced && !(holding && needsReduced) ? (
                 <div className="stage-live" aria-hidden="true" ref={fullRef}>
-                  <div className="live-picture">
+                  {/* After an edit, the new document's picture gets ready under the one before it
+                      (same structure and key + 1, so it keeps its element when it takes over). */}
+                  {livePictures.next ? (
+                    <div key={livePictures.key + 1} className="live-picture getting-ready" ref={nextRef}>
+                      <Held hold={false}>
+                        <ScenePreview document={livePictures.next} scene={scene} time={liveTime} design={false} playing={livePlaying} fontVersion={fontVersion} audio="external" calmLight={Boolean(still)} skipPrewarm={skipPrewarm} />
+                      </Held>
+                    </div>
+                  ) : null}
+                  <div key={livePictures.key} className={`live-picture${livePictures.next ? " before-edit" : ""}`}>
                     <Held hold={readying}>
-                      <ScenePreview document={data.record.document} scene={scene} time={liveTime} design={false} playing={livePlaying} fontVersion={fontVersion} audio="external" calmLight={Boolean(still)} skipPrewarm={skipPrewarm} />
+                      <ScenePreview document={livePictures.next ? livePictures.shown : data.record.document} scene={beforeScene} time={liveTime} design={false} playing={livePlaying} fontVersion={fontVersion} audio="external" calmLight={Boolean(still)} skipPrewarm={skipPrewarm} />
                     </Held>
                   </div>
                 </div>
@@ -1795,7 +1837,7 @@ const STRIP_RULER_PX = 16;
  * per layer. `needAgent` is the agent a "needs you" row waits for (null: none named), or
  * undefined when nothing waits: then the range that wait is about is outlined.
  */
-export function TimelinePane({ data, scene, time, cursor, selectedLayer, onSeek, onSelectLayer, onTurn, viewTurn, playing, timeStore, point = null, onPoint, still, now, needAgent, previewList = null, rev = null, strip = false, ...pane }) {
+export function TimelinePane({ data, scene, time, cursor, selectedLayer, onSeek, onSelectLayer, onTurn, viewTurn, playing, timeStore, point = null, onPoint, still, now, needAgent, previewList = null, rev = null, strip = false, follow = false, ...pane }) {
   const rows = timelineRows(scene);
   const duration = Math.max(0.01, Number(scene?.duration) || 0.01);
   const scrollRef = useRef(null);
@@ -1954,6 +1996,25 @@ export function TimelinePane({ data, scene, time, cursor, selectedLayer, onSeek,
   // The lanes between the story row and the layers (lanes.jsx), and the grid rows they take.
   const lanes = useLanes({ data, scene, duration, entries: changes.entries ?? [], spanOf, strip });
   const rulerPx = strip ? STRIP_RULER_PX : RULER_PX;
+  // Following the agent, the rows of layers an edit adds scroll into view: they land at the end of
+  // the list, under the rows that fit. The rows under the pinned ruler and agent lane count as hidden.
+  const seenRows = useRef({ sceneId: null, ids: null });
+  const rowKey = rows.map((row) => row.id).join("\n");
+  useLayoutEffect(() => {
+    const ids = rows.map((row) => row.id);
+    const before = seenRows.current.sceneId === (scene?.id ?? null) ? seenRows.current.ids : null;
+    seenRows.current = { sceneId: scene?.id ?? null, ids: new Set(ids) };
+    const element = scrollRef.current;
+    const added = addedLayers(before, ids);
+    if (!follow || strip || !added.length || !element) return;
+    const buttons = added.map((id) => element.querySelector(`[data-layer="${CSS.escape(id)}"]`)).filter(Boolean);
+    if (!buttons.length) return;
+    const boxTop = element.getBoundingClientRect().top;
+    const head = Math.max(rulerPx, ...[...element.querySelectorAll(".ruler, .lane-agent.pinned")].map((pinned) => pinned.getBoundingClientRect().bottom - boxTop));
+    const last = buttons.at(-1);
+    const to = scrollToShow({ top: buttons[0].offsetTop, bottom: last.offsetTop + last.offsetHeight, scrollTop: element.scrollTop, height: element.clientHeight, head });
+    if (to !== null) element.scrollTo({ top: to, behavior: still ? "auto" : "smooth" });
+  }, [scene?.id, rowKey]); // eslint-disable-line react-hooks/exhaustive-deps
   // The strip has no story row and no layer rows.
   const story = parts.length > 0 && !strip;
   const headRows = [rulerPx, ...(story ? [STORY_PX] : []), ...lanes.rows.map((row) => row.height), ...(strip ? [] : [LAYERS_HEAD_PX])];
@@ -2021,7 +2082,7 @@ export function TimelinePane({ data, scene, time, cursor, selectedLayer, onSeek,
             <span className="track layers-head" aria-hidden="true"><span className="dim">{rows.length}</span></span></>}
             {(strip ? [] : rows).map((row, index) => (
               <React.Fragment key={row.id}>
-                <button type="button" className={`tb tl-label row-button${selectedLayer === row.id ? " selected" : ""}${cursor === index ? " on" : ""}`} style={row.depth ? { paddingLeft: `calc(var(--tl-pad) + ${row.depth}ch)` } : undefined}
+                <button type="button" data-layer={row.id} className={`tb tl-label row-button${selectedLayer === row.id ? " selected" : ""}${cursor === index ? " on" : ""}`} style={row.depth ? { paddingLeft: `calc(var(--tl-pad) + ${row.depth}ch)` } : undefined}
                   aria-pressed={selectedLayer === row.id} onClick={() => onSelectLayer(selectedLayer === row.id ? null : row.id)}
                   onFocus={focusRow(row.id)} onBlur={() => setHover(null)}
                   aria-describedby={[selectedLayer === row.id && line ? "pointing-line" : null, building.has(row.id) ? "building-note" : null, hover?.id === row.id ? "tl-card" : null].filter(Boolean).join(" ") || undefined}>

@@ -426,6 +426,9 @@
 /* A scene with light rays on a large stage: the smaller live picture is its own layer, enlarged
    from the stage's top left corner while rays show and moved out of the stage otherwise
    (panes.jsx ReducedPicture sets the size and the transform). */
+/* After an edit: the new picture gets ready under the one before it (panes.jsx StagePane). */
+.stage-live .live-picture.getting-ready { position: absolute; inset: 0; }
+.stage-live .live-picture.before-edit { position: relative; z-index: 1; }
 .stage-live .live-layer { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
 .stage-live .render-error { padding: 1lh 2ch; color: var(--err); background: var(--bg1); }
 .stage-notes { display: flex; gap: 0 1ch; flex-wrap: wrap; padding-top: 0.25lh; }
@@ -797,6 +800,9 @@
 .audio-span { position: absolute; top: 7px; height: 2px; background: var(--line); }
 .wave { position: absolute; inset: 2px 0; pointer-events: none; }
 .wave-bar { position: absolute; bottom: 50%; translate: 0 50%; width: 2px; background: var(--fg1); }
+/* The song's beats on its lane: a faint line each, a stronger one on each bar line. */
+.beat-line { position: absolute; top: 0; bottom: 0; width: 1px; background: color-mix(in srgb, var(--fg1) 22%, transparent); pointer-events: none; }
+.beat-line.bar-line { background: color-mix(in srgb, var(--fg0) 55%, transparent); }
 /* An agent's lane: a line from its first edit to its last, a tick at each edit. */
 .agent-lane-label { display: flex; align-items: center; gap: 1ch; }
 .agent-lane-label .bot { flex: none; }

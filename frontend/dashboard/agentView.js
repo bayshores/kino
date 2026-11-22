@@ -98,7 +98,7 @@ export function usefulDetails(details) {
  * day), verb, kind (write, read or err), text, result {mark, text}, details, count}) and, while a
  * call runs, a last row for it ({current: true}). An edit's result is "+N" (its operations), any
  * other call that worked "✓", a failure "✕", a call that waits for your approval "waits", a held
- * write "held". Calls in a row with the same verb, words and result are one row with their
+ * write "held". Calls in a row with the same verb, words, why and result are one row with their
  * count and the time span ("22:27–22:30", count 18): an agent that waits for an approval asks
  * again and again, and that would push everything else out of the log.
  */
@@ -114,14 +114,17 @@ export function agentLog(data, agent, limit = 40) {
     // A call that waits for your approval: its label ("wait for Q16"); the result says it waits.
     const text = (call.approval && !call.isError && call.label ? call.label : callLine(call)).replace(new RegExp(`^${call.verb}\\s+`), "");
     const at = call.at ? timeOfDay(call.at) : "";
+    const said = call.why ?? "";
     const before = rows.at(-1);
-    if (before && before.verb === call.verb && before.text === text && before.result.mark === result.mark && before.result.text === result.text) {
+    // Only the same label merges: the row shows what the agent said (rowSentence), so calls that
+    // said different things ("a gap of silence", "a stutter") stay their own rows.
+    if (before && before.verb === call.verb && before.text === text && before.said === said && before.result.mark === result.mark && before.result.text === result.text) {
       before.count += 1;
       before.until = at;
       before.details = [];
       return;
     }
-    rows.push({ key: `${call.at ?? ""}/${index}`, said: call.why ?? "", at, until: at, verb: call.verb, kind: verbKind(call.verb, call.isError), text, result, details: usefulDetails(call.details), count: 1, current: false, rev: Number.isSafeInteger(call.rev) && ops ? call.rev : null, images: (call.images ?? []).length });
+    rows.push({ key: `${call.at ?? ""}/${index}`, said, at, until: at, verb: call.verb, kind: verbKind(call.verb, call.isError), text, result, details: usefulDetails(call.details), count: 1, current: false, rev: Number.isSafeInteger(call.rev) && ops ? call.rev : null, images: (call.images ?? []).length });
   });
   for (const row of rows) {
     if (row.count > 1 && row.until && row.until !== row.at) row.at = `${row.at}–${row.until}`;
