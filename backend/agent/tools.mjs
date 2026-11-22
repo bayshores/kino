@@ -39,6 +39,7 @@ export const AGENT_INSTRUCTIONS = [
     "- Ask each stop when status next: names it (notes checkpoint). A stop may answer waiting_for_you: send its ask to the person and end your turn. Until they answer, that project's writes answer {waiting}; record their reply with notes answer.",
     "- A question for the person with 2 to 4 answers (a length, a song, a wording) goes in the app, not the chat: notes {action:\"ask\", question, options:[{name, detail}], recommend:\"A\"}, then notes {action:\"ask\", id} waits for their answer.",
     "- Look once per pass, then look mode:\"changed\" after fixes. Before a final render, look mode:\"review\" until every moment is reviewed, and fix what it shows.",
+    "- Media belongs to the person: prefer their own files and licensed CC or Commons sources. Only import external URLs or third-party clips they provide or ask for, and keep source credits with each file so they can review rights before publishing.",
     "- Footage: look mode:\"source\" shows every clip (never FFmpeg sheets, grabs or re-encodes). To crop it to another shape, look source on its layer first, then mark the subject (library guide framing).",
     "- Unsure of an op's fields: library topic:\"op\". Without the kino skill: library topic:\"guide\".",
     "- If a tool says kino is not running, ask the person to open the kino app.",
