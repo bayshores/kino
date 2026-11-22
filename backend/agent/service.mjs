@@ -120,7 +120,7 @@ import { sceneReturnsLine } from "../../engine/quality/returns.js";
 import { varietyFacts, varietyLine, varietyNarrow, shotsChanged } from "../../engine/quality/variety.js";
 import { bareGaps, bareStrips, closeGap } from "../../engine/quality/bareGaps.js";
 import { madeLine } from "../../engine/quality/madeShare.js";
-import { catalogLevel, KIND_WORDS as SOUND_KIND_WORDS, planSoundPass, transientOf, visibleActions } from "../../engine/soundActions.js";
+import { catalogLevel, effectRoom, KIND_WORDS as SOUND_KIND_WORDS, planSoundPass, ROOM_DUCK_MOST, transientOf, visibleActions } from "../../engine/soundActions.js";
 import { centroidAt, centroidTrack, EDIT_KINDS, MATCH_BRIGHTNESS, pickForHit, themesCalledFor, THEMED_FAMILIES } from "../../engine/sfxFeatures.js";
 import { planSongMoves, songPieceOperations } from "../../engine/songMoves.js";
 import { movesChanged, noEffectsAsked, SILENT_MIN, silentHitCount, silentLine, songHits, soundsCall } from "./silent-hits.mjs";
@@ -203,7 +203,7 @@ import { avOffsetFinding } from "./av-offset.mjs";
 import { LIMITER_CEILING_DB, describeLevels, describeMixFix, describeMixPeaks, measureFileLevels, peakOver, restCallFor } from "../audio-levels.mjs";
 import { applyLinePeak, capLinePeak } from "../line-peak.mjs";
 import { hearKeptLines, keptLines, languageGuessOf, linesHeardText, sceneMixSamples } from "../lines-heard.mjs";
-import { peakTrims } from "../../engine/peakTrim.js";
+import { dipAt, PEAK_RAMP, peakTrims } from "../../engine/peakTrim.js";
 import { mediaIdFromSource } from "../../engine/replaceMedia.js";
 import { lookupLyrics } from "../lyrics-lookup.mjs";
 import { createBeatAnalysisCache, foundSong, isSoundEffect, soundIsMusic, steadyBeat } from "../audio-analysis.mjs";
@@ -3074,31 +3074,37 @@ export function createAgentService(deps) {
     const context = await operationContext(document, [resolved]);
     if (work.reports) context.reports = work.reports;
     const next = parseDocument(applyOperations(document, [resolved], context));
-    const capped = await capPlacedPeaks(scene, next.scenes.find((item) => item.id === scene.id));
+    const capped = await roomForPlaced(document, scene, next.scenes.find((item) => item.id === scene.id));
     const report = work.reports?.get(resolved);
     if (report && kitNote) report.summary += ` · ${kitNote}`;
     if (report && capped.length) {
       report.peaks = capped;
-      const over = (entry) => (entry.overDb === null ? "alone" : `${entry.overDb > 0 ? "+" : ""}${entry.overDb} dB over the rest of the mix (${entry.restDbfs} dBFS)`);
-      report.summary += ` · peak: ${capped.map((entry) => `${entry.layer} ${entry.ownDbfs} dBFS, ${over(entry)} at ${entry.at} s: x${entry.factor} -> volume ${entry.volume}, so the mix stays under the limiter (${LIMITER_CEILING_DB} dBFS)`).join("; ")}`;
+      report.summary += ` · peak: ${capped.map(roomLine).join("; ")}; so the mix stays under the limiter (${LIMITER_CEILING_DB} dBFS)`;
     }
     // The report belongs to the agent's operation (the receipt reads reports by operation).
     if (work.reports?.has(resolved)) { work.reports.set(operation, work.reports.get(resolved)); work.reports.delete(resolved); }
     return next;
   }
 
-  // The sounds place_sounds just added to `after` (vs `before`, the scene it was placed in) at a
-  // place where the mix passes the master limiter's ceiling come down to it. The mix is measured
-  // once with them (mixPeaksOf, kept for the next check); nothing more runs when no place has a new
-  // sound, or when the default render's "auto" gain alone keeps every peak under the ceiling (as
-  // check {fix:"auto"} leaves it). Then one FFmpeg run for the rest of the mix and one per sound
-  // there. The factor is (ceiling - rest) / (mix - rest) on the measured 0.1 s peaks: the new sounds'
-  // share of the peak, not their own peak summed in phase, which cut a hit over a song 14 dB.
-  // [{layer, at, ownDbfs, restDbfs, overDb, factor, volume}]; [] when nothing passes or the sound
-  // cannot be read. A place where the rest alone passes the ceiling is left to the "mix:" line.
-  async function capPlacedPeaks(before, after) {
+  // Room under the sounds place_sounds just added to `after` (vs `before`, the scene it was placed
+  // in) where the mix passes the master limiter's ceiling with one playing: the sounds under each
+  // such place dip there ("Peak down"/"Peak up", engine/peakTrim.js dipAt: PEAK_RAMP in and out, so
+  // 0.2 s for one 0.1 s window over) by what it is over, at most ROOM_DUCK_MOST dB, and the new sound
+  // keeps the level it was placed at. It comes down only for what the dip cannot fit (it alone
+  // passes the ceiling, or the rest is too loud for the deepest dip), or where a voice plays there (a
+  // voice is never dipped under a hit) or a dip cannot follow a volume moving there: then by (ceiling
+  // - rest) / (mix - rest), as before. engine/soundActions.js effectRoom sizes both from the measured
+  // 0.1 s peaks: the new sounds' share of the peak, not their own peak summed in phase. The mix is
+  // measured once with them (mixPeaksOf, kept for the next check); nothing more runs when no place
+  // has a new sound, or when the default render's "auto" gain alone keeps every peak under the
+  // ceiling (as check {fix:"auto"} leaves it). Then one FFmpeg run for the rest of the mix and one
+  // per new sound there. [{layer, at, ownDbfs, restDbfs, overDb, factor, volume, dip?: {db, seconds,
+  // from, to, layers}, why?}]; [] when nothing passes or the sound cannot be read. A place where the
+  // rest alone passes the ceiling is left to the "mix:" line.
+  async function roomForPlaced(document, before, after) {
     const old = new Set(before.layers.map((layer) => layer.id));
-    const added = after.layers.filter((layer) => !old.has(layer.id) && layer.type === "audio" && layer.src);
+    // place_sounds names every layer it adds sfx-<kind>-<n> (a song split by the song pass is not one).
+    const added = after.layers.filter((layer) => !old.has(layer.id) && layer.type === "audio" && layer.src && /^sfx-/.test(layer.id));
     if (!added.length || !deps.mediaRoot) return [];
     const addedIds = new Set(added.map((layer) => layer.id));
     const mix = await mixPeaksOf(after).catch(() => null);
@@ -3107,33 +3113,90 @@ export function createAgentService(deps) {
     if (!places.length) return [];
     const until = Math.min(after.duration, Math.max(...places.map((place) => place.to)) + 0.1);
     const linear = (db) => 10 ** (db / 20);
+    const round1 = (value) => Math.round(10 * value) / 10;
     const ceiling = linear(LIMITER_CEILING_DB);
     const directory = await makeTempFolder("kino-mix-");
     try {
       const clips = await sceneSoundClips(after, { mediaRoot: deps.mediaRoot, directory, duration: after.duration });
       const rest = await measurePeakWindows(clips.filter((clip) => !addedIds.has(clip.layerId)), until);
-      const capped = [];
-      for (const layer of added) {
-        let worst = null;
-        for (const place of places) {
-          if (!place.playing.some((clip) => clip.layerId === layer.id)) continue;
-          const other = peakOver(rest, place.from, place.to) ?? -Infinity;
-          const room = ceiling - linear(other);
-          if (room <= 0) continue;
-          const factor = room / (linear(place.peakDbtp) - linear(other));
-          if (!worst || factor < worst.factor) worst = { place, other, factor };
+      const owns = new Map();
+      const ownOf = async (layer) => {
+        if (!owns.has(layer.id)) owns.set(layer.id, await measurePeakWindows(clips.filter((clip) => clip.layerId === layer.id), until));
+        return owns.get(layer.id);
+      };
+      // A voice (a saved transcript on a file that is not music) under a place is never dipped.
+      const voices = new Map();
+      const isVoice = async (layer) => {
+        if (!voices.has(layer.id)) {
+          let voice = false;
+          try {
+            const file = mediaFileOf(layer);
+            voice = !(await isMusicFile(file)) && Array.isArray((await transcripts.saved?.(file, document, layer).catch(() => null))?.words);
+          } catch { voice = false; }
+          voices.set(layer.id, voice);
         }
-        if (!worst) continue;
-        const own = peakOver(await measurePeakWindows(clips.filter((clip) => clip.layerId === layer.id), until), worst.place.from, worst.place.to);
-        const factor = Math.floor(100 * worst.factor) / 100;
-        layer.volume = Math.max(0.01, Math.round(1000 * (layer.volume ?? 1) * factor) / 1000);
-        const restDbfs = Number.isFinite(worst.other) ? Math.round(10 * worst.other) / 10 : "silent";
-        capped.push({ layer: layer.id, at: worst.place.at, ownDbfs: own, restDbfs,
-          overDb: Number.isFinite(worst.other) && own !== null ? Math.round(10 * (own - worst.other)) / 10 : null, factor, volume: layer.volume });
+        return voices.get(layer.id);
+      };
+      const plans = new Map();
+      for (const place of places) {
+        const other = peakOver(rest, place.from, place.to);
+        const restLevel = other === null ? 0 : linear(other);
+        const mixLevel = linear(place.peakDbtp);
+        let own = 0;
+        for (const layer of added.filter((item) => place.playing.some((clip) => clip.layerId === item.id))) {
+          const peak = peakOver(await ownOf(layer), place.from, place.to);
+          if (peak !== null) own += linear(peak);
+        }
+        const room = effectRoom({ mix: mixLevel, rest: restLevel, own, ceiling });
+        if (!room) continue;
+        const under = [...new Set(clips.filter((clip) => !addedIds.has(clip.layerId) && clip.start < place.to + PEAK_RAMP && clip.end > place.from - PEAK_RAMP).map((clip) => clip.layerId))]
+          .map((id) => after.layers.find((layer) => layer.id === id)).filter(Boolean);
+        let why = null, dips = [];
+        if (room.gain < 1) {
+          for (const layer of under) if (!why && (await isVoice(layer))) why = `${layer.name ?? layer.id} speaks there and is not dipped under a hit`;
+          for (const layer of why ? [] : under) {
+            const made = dipAt(layer, place, room.gain, after.duration);
+            if (!made) { why = `${layer.name ?? layer.id}'s volume moves there in a way a dip cannot follow`; break; }
+            if (made.length) dips.push([layer, made]);
+          }
+        }
+        if (why || (room.gain < 1 && !dips.length)) {
+          plans.set(place, { gain: 1, factor: Math.min(1, Math.floor(100 * (ceiling - restLevel) / (mixLevel - restLevel)) / 100), other, why: why ?? "nothing heard under it to dip" });
+          continue;
+        }
+        for (const [layer, made] of dips) layer.animations = [...(layer.animations ?? []), ...made];
+        plans.set(place, { ...room, other, alone: own > ceiling, dipped: dips.map(([layer]) => layer.name ?? layer.id) });
       }
-      return capped;
+      const placed = [];
+      for (const layer of added) {
+        const mine = places.filter((place) => plans.has(place) && place.playing.some((clip) => clip.layerId === layer.id));
+        if (!mine.length) continue;
+        // Its place with the lowest factor (then the deepest dip) is the one the receipt names.
+        const worst = mine.reduce((a, b) => {
+          const pa = plans.get(a), pb = plans.get(b);
+          return pb.factor < pa.factor || (pb.factor === pa.factor && pb.gain < pa.gain) ? b : a;
+        });
+        const plan = plans.get(worst);
+        const factor = Math.min(...mine.map((place) => plans.get(place).factor));
+        if (factor < 1) layer.volume = Math.max(0.01, Math.round(1000 * (layer.volume ?? 1) * factor) / 1000);
+        const own = peakOver(await ownOf(layer), worst.from, worst.to);
+        const from = Math.round(100 * Math.max(0, worst.from - PEAK_RAMP)) / 100, to = Math.round(100 * Math.min(after.duration, worst.to + PEAK_RAMP)) / 100;
+        placed.push({ layer: layer.id, at: worst.at, ownDbfs: own, restDbfs: plan.other === null ? "silent" : round1(plan.other),
+          overDb: plan.other !== null && own !== null ? round1(own - plan.other) : null, factor, volume: layer.volume ?? 1,
+          ...(plan.gain < 1 ? { dip: { db: round1(-20 * Math.log10(plan.gain)), seconds: Math.round(100 * (to - from)) / 100, from, to, layers: plan.dipped } } : {}),
+          ...(plan.why ? { why: plan.why } : factor < 1 ? { why: plan.alone ? "alone it passes the ceiling" : `the deepest dip (${ROOM_DUCK_MOST} dB) is not enough` } : {}) });
+      }
+      return placed;
     } catch { return []; }
     finally { await removeTempFolder(directory); }
+  }
+
+  // One effect's line of the place_sounds receipt's "peak:" clause: the dip under it, and whether it came down.
+  function roomLine(entry) {
+    const level = entry.overDb === null ? `${entry.ownDbfs} dBFS alone` : `${entry.ownDbfs} dBFS, ${entry.overDb > 0 ? "+" : ""}${entry.overDb} dB over the rest of the mix (${entry.restDbfs} dBFS)`;
+    const dip = entry.dip ? `${entry.dip.layers.join(", ")} ${entry.dip.layers.length === 1 ? "dips" : "dip"} ${entry.dip.db} dB for ${entry.dip.seconds} s (${entry.dip.from}-${entry.dip.to} s)` : "";
+    const down = entry.factor < 1 ? `x${entry.factor} -> volume ${entry.volume}${entry.why ? ` (${entry.why})` : ""}` : `it keeps volume ${entry.volume}`;
+    return `${entry.layer} ${level} at ${entry.at} s: ${dip ? `${dip}, ` : ""}${down}`;
   }
 
   // A library sound's media record: the one this project already imported (same credit id), or a new import.

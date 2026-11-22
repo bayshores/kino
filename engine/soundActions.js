@@ -149,6 +149,19 @@ const PUMP_KINDS = new Set(["impact", "flash"]);
 export const PUMP_NAMES = Object.freeze({ down: "Pump down", up: "Pump up" });
 /** True for an animation a pump made (volume_churn counts a pump as one move that comes back: no turn). */
 export const isPump = (animation) => animation?.name === PUMP_NAMES.down || animation?.name === PUMP_NAMES.up;
+// The dips kino lays on a song or bed: duck_audio's (audioDucking.js DUCK_NAMES), the pass's pumps,
+// and the peak dips of check {fix:"auto"} and of place_sounds' room (peakTrim.js PEAK_NAMES). Spelled
+// out here because those modules import this one (audioDucking.test.js checks they match).
+export const DIP_NAMES = Object.freeze(["Duck down", "Duck up", PUMP_NAMES.down, PUMP_NAMES.up, "Peak down", "Peak hold", "Peak up"]);
+/**
+ * `layer` as it plays before any duck: its dips (DIP_NAMES) left out. place_sounds measures `under`
+ * against this, so a duck under an effect (one that starts before it, too) adds room on top of the
+ * effect's level and never lowers the effect itself.
+ */
+export function undipped(layer) {
+  const animations = layer.animations ?? [];
+  return animations.some((animation) => DIP_NAMES.includes(animation?.name)) ? { ...layer, animations: animations.filter((animation) => !DIP_NAMES.includes(animation?.name)) } : layer;
+}
 const touchesVolume = (animation) => Object.hasOwn(animation?.from ?? {}, "volume") || Object.hasOwn(animation?.to ?? {}, "volume");
 
 // One pump on `layer` at `at`: {at} when added, {at, skipped} naming what already moves its volume there.
@@ -272,6 +285,37 @@ export function duckOffer(sceneId, song, id, short) {
   return { db: round1(db), to, call: `edit {ops:[{op:"duck_audio", scene:"${sceneId}", layer:"${song}", under:["${id}"], to:${to}, fade:${DUCK_FADE}, fadeUp:${DUCK_FADE_UP}}]}` };
 }
 
+// Room under a new effect where the mix with it passes the master limiter's ceiling (the service
+// measures the mix after place_sounds): the sounds under it dip there, by what the place is over,
+// at most ROOM_DUCK_MOST dB, so the effect keeps the level it was placed at. Scaling the effect
+// instead cut hits x0.39 to x0.55 in a trailer, and they were then heard 8 to 17 dB under the song.
+export const ROOM_DUCK_MOST = 8;
+
+/**
+ * How a new effect fits under the limiter's `ceiling` at one place, from linear peaks over it (0.1 s
+ * windows): `mix` with the effect, `rest` the mix without the new effects, `own` the effect alone.
+ * The effect's share of the peak is mix - rest (not its own peak summed in phase). The rest dips by
+ * `gain` so gain * rest + share fits; the effect comes down (`factor`) only for what that cannot
+ * fit: when it alone passes the ceiling, or past a dip of ROOM_DUCK_MOST. Answers {gain, factor}
+ * (both 1 or under, floored to 0.01), or null when there is nothing to fit (no share, or the rest
+ * alone passes the ceiling: the check's "mix:" line names that).
+ */
+export function effectRoom({ mix, rest = 0, own = 0, ceiling }) {
+  const share = mix - rest;
+  if (!(share > 0) || !(rest < ceiling)) return null;
+  const floor = (value) => Math.floor(100 * value) / 100;
+  let factor = own > ceiling ? ceiling / own : 1;
+  if (!(rest > 0)) return { gain: 1, factor: floor(Math.min(factor, ceiling / share)) };
+  // The deepest dip, as a volume multiplier (0.4: 7.96 dB).
+  const most = Math.ceil(100 * 10 ** (-ROOM_DUCK_MOST / 20)) / 100;
+  let gain = floor((ceiling - factor * share) / rest);
+  if (gain < most) {
+    gain = most;
+    factor = Math.min(factor, (ceiling - most * rest) / share);
+  }
+  return { gain: Math.min(1, gain), factor: Math.min(1, floor(factor)) };
+}
+
 /** A library sound's measured level for louderSound: its LUFS when it has one, else its peak less PEAK_OVER_MOMENTARY. */
 export const catalogLevel = (sound) => (Number.isFinite(sound?.lufs) && sound.lufs > -70 ? sound.lufs : Number.isFinite(sound?.peak) ? sound.peak - PEAK_OVER_MOMENTARY : null);
 const round3 = (value) => Math.round(value * 1000) / 1000;
@@ -291,7 +335,8 @@ export function applyPlaceSounds(document, operation) {
   if (!sounds.length && !operation.pass) throw new Error('place_sounds needs at: action ids from library {topic:"sounds", actions:true}, or seconds.');
   const byId = new Map(scene.layers.map((layer) => [layer.id, layer]));
   const bedLayers = (operation.beds ?? []).map((id) => byId.get(id)).filter(Boolean);
-  const beds = bedLayers.map((layer) => ({ layer, curve: operation.levels?.[layer.id], range: mediaPlaybackRange(layer, scene.duration) }))
+  // Each bed is read before any duck (undipped): a dip under an effect never lowers the effect.
+  const beds = bedLayers.map((layer) => ({ layer: undipped(layer), curve: operation.levels?.[layer.id], range: mediaPlaybackRange(layer, scene.duration) }))
     .filter((bed) => bed.curve && bed.range);
   const used = new Set(document.scenes.flatMap((item) => item.layers.map((layer) => layer.id)));
   const nextId = (kind) => {

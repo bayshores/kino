@@ -133,6 +133,29 @@ export function followDip(layer, places, duration) {
 }
 
 /**
+ * A dip of `layer` to `factor` of its volume over the span [from, to] (scene s), PEAK_RAMP in and
+ * out (place_sounds makes room under a new effect with one): "Peak down" and "Peak up" where its
+ * volume holds still there, else pieces that follow its curve (followDip: a pump or a fade there).
+ * Answers the animations (with ids) to add ([] when it is silent there), or null when no dip fits.
+ */
+export function dipAt(layer, { from, to }, factor, duration) {
+  const start = round(Math.max(0, from - PEAK_RAMP));
+  const end = round(Math.min(duration, to + PEAK_RAMP));
+  const level = volumeAt(layer, start);
+  if (!(level > 0) && !(volumeAt(layer, from) > 0) && !(volumeAt(layer, to) > 0)) return [];
+  if (level > 0 && steady(layer, start, end, level)) {
+    const low = round(level * factor), high = round(level);
+    const dip = [{ id: uid(), name: PEAK_NAMES.down, kind: "custom", easing: "smooth", start, duration: Math.max(0.001, round(from - start)), from: { volume: high }, to: { volume: low } }];
+    if (to < duration - 0.001) dip.push({ id: uid(), name: PEAK_NAMES.up, kind: "custom", easing: "smooth", start: round(to), duration: Math.max(0.001, round(end - to)), from: { volume: low }, to: { volume: high } });
+    // Another Volume animation that would take over inside the dip gets the followed dip instead.
+    const dipped = { ...layer, animations: [...(layer.animations ?? []), ...dip] };
+    if (Math.abs(volumeAt(dipped, (from + to) / 2) - low) <= 0.002 && (end >= duration - 0.001 || Math.abs(volumeAt(dipped, end + STEP) - volumeAt(layer, end + STEP)) <= 0.002)) return dip;
+  }
+  const pieces = followDip(layer, [{ from, to, factor }], duration);
+  return pieces ? pieces.map((piece) => ({ id: uid(), ...piece })) : null;
+}
+
+/**
  * A song or bed whose dips would make its level churn (volume_churn) where it did not before: the
  * dips nearest each other are bridged into one (dipGain over their places), the shortest gap first,
  * until its level no longer churns. Returns {layer, pieces, groups} (groups: the places of each dip),
