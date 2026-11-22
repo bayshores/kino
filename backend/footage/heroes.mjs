@@ -17,11 +17,17 @@
 //    file's size and modified time (the key), and in memory (at most LIMIT files, oldest first).
 import { randomUUID } from "node:crypto";
 import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { sectionAt } from "../../engine/musicMap.js";
 
-export const HEROES_VERSION = 1;
+// Version 2: sound against the clip's running level, the edge rule, action-led weights.
+export const HEROES_VERSION = 2;
 /** Candidate moments kept a file, seconds between two of one file, and files kept in memory. */
 export const PER_FILE = 8;
 export const GAP = 1.5;
+/** A clip's first and last seconds (at most a quarter of it) keep only its clear peak. */
+export const EDGE = 1.5;
+// A face this big (share of the frame) is a close-up.
+const CLOSE_FACE = 0.04;
 const LIMIT = 500;
 /** The heroes a project lists, and how many the board places. */
 export const HEROES_MOST = 15;
@@ -38,6 +44,12 @@ function subjectOf(sample) {
   return lists.length ? Math.max(0, ...lists.map(largest)) : null;
 }
 
+// A clip's running sound level: the median of its sounding half seconds (dB).
+function runningLevel(curve) {
+  const sounding = curve.filter((db) => db > -60).sort((a, b) => a - b);
+  return sounding.length ? sounding[sounding.length >> 1] : -60;
+}
+
 // The signals at time t: the raw numbers, each 0 or more (null when not measured).
 function signalsAt(t, samples, events, curve) {
   const near = samples.filter((sample) => Math.abs(sample.t - t) <= 0.5);
@@ -47,22 +59,26 @@ function signalsAt(t, samples, events, curve) {
   // Brightness half a second after against half a second before.
   const lumaNear = (at) => samples.reduce((best, sample) => (Math.abs(sample.t - at) < Math.abs(best.t - at) ? sample : best), samples[0]).luma ?? 0;
   const jump = Math.abs(lumaNear(t + 0.5) - lumaNear(t - 0.5));
-  // The sound's rise into t (dB every half second): this half second against the two before.
+  // The sound at t (dB every half second) above the clip's own running level (its median), so a
+  // clip's sound coming up from silence at its start is no rise.
   let loud = 0;
-  if (Array.isArray(curve) && curve.length > 2) {
+  if (curve?.length > 2) {
     const index = Math.min(curve.length - 1, Math.floor(t / 0.5));
-    const before = curve.slice(Math.max(0, index - 2), index);
-    if (before.length && curve[index] > -40) loud = Math.max(0, curve[index] - Math.min(...before));
+    if (curve[index] > -40) loud = Math.max(0, curve[index] - runningLevel(curve));
   }
   // A subject where none was 0.5 to 1.5 s before.
   const read = samples.filter((sample) => subjectOf(sample) !== null);
   const now = read.filter((sample) => Math.abs(sample.t - t) <= 0.5).reduce((best, sample) => Math.max(best, subjectOf(sample)), 0);
   const earlier = read.filter((sample) => sample.t >= t - 1.5 && sample.t <= t - 0.5);
-  const reveal = now > 0.01 && earlier.length && earlier.every((sample) => subjectOf(sample) < 0.005) ? now : 0;
+  // A speck (under 5% of the frame) is no reveal: on real footage those were passers-by.
+  const reveal = now >= 0.05 && earlier.length && earlier.every((sample) => subjectOf(sample) < 0.005) ? now : 0;
   const face = near.reduce((best, sample) => Math.max(best, largest(sample.faces)), 0);
   const at = near.reduce((best, sample) => (Math.abs(sample.t - t) < Math.abs(best.t - t) ? sample : best), near[0] ?? samples[0]);
+  // A close face's movement is a talking head or a gesture to the camera, not action: its motion
+  // and frame change count half.
+  const close = face >= CLOSE_FACE ? 0.5 : 1;
   return {
-    motion: most("motion"), change: most("change") ?? 0, impact: eventMost("impact"), loud: r2(loud),
+    motion: most("motion") === null ? null : r3(most("motion") * close), change: r3((most("change") ?? 0) * close), impact: eventMost("impact"), loud: r2(loud),
     light: Math.max(eventMost("light", 0.5), jump), reveal: r3(reveal), face: r3(face),
     look: [r3(at?.luma ?? 0), r3(most("change") ?? 0), r3(most("motion") ?? 0), r3(face), r3(now)],
   };
@@ -77,9 +93,10 @@ function strength(signals) {
 /**
  * Up to PER_FILE candidate moments of one clip: [{t, motion, change, impact, loud, light, reveal,
  * face, look}], strongest first. `measured` is its footage measure (analyze.mjs), `loudness` its
- * loudness ({curve}) or null for a clip with no sound.
+ * loudness ({curve}) or null for a clip with no sound, `shots` its media record's shots
+ * ([{start, end}], the cuts inside it).
  */
-export function fileMoments(measured, { loudness = null } = {}) {
+export function fileMoments(measured, { loudness = null, shots = null } = {}) {
   const samples = Array.isArray(measured?.samples) ? measured.samples.filter((sample) => Number.isFinite(sample?.t)) : [];
   if (!samples.length) return [];
   const events = Array.isArray(measured.events) ? measured.events.filter((event) => Number.isFinite(event?.t)) : [];
@@ -94,33 +111,53 @@ export function fileMoments(measured, { loudness = null } = {}) {
     const was = before ? subjectOf(before) : null;
     if (was !== null && was < 0.005 && subjectOf(sample) > 0.01) times.add(sample.t);
   });
-  if (curve) curve.forEach((db, index) => { if (index > 1 && db > -40 && db - Math.min(curve[index - 1], curve[index - 2]) >= 6) times.add(index * 0.5); });
-  // Not on a clip's first or last frames: a found clip starts on the cut that made it.
-  const edge = Math.min(0.4, end * 0.15);
-  const candidates = [...times].filter((t) => t >= edge && t <= end - edge / 2)
+  if (curve) {
+    const level = runningLevel(curve);
+    curve.forEach((db, index) => { if (db > -40 && db - level >= 6) times.add(index * 0.5); });
+  }
+  // Each shot of the clip (its cuts from the media record, else the whole clip). Never on a shot's
+  // first or last frames (a found clip starts on the cut that made it), and in its first or last
+  // EDGE seconds (a cut-in, an intro fade, the sound coming up) only the clip's clear peak: 1.25
+  // times as strong as its best moment between, and one at most.
+  const parts = (Array.isArray(shots) && shots.length ? shots : [{ start: 0, end }]).filter((part) => part.end > part.start);
+  const place = (t) => {
+    const part = parts.find((item) => t >= item.start && t < item.end) ?? parts.at(-1);
+    const length = part.end - part.start, hard = Math.min(0.4, length * 0.15), edge = Math.min(EDGE, length * 0.25);
+    return { out: t - part.start < hard || part.end - t < hard / 2, edge: t - part.start < edge || part.end - t < edge };
+  };
+  // A picture coming out of black (a fade or a cut-in) is no moment: no black sample in the 0.6 s before.
+  const fromBlack = (t) => samples.some((sample) => sample.t >= t - 0.6 && sample.t < t && (sample.luma ?? 1) < 0.04);
+  const candidates = [...times].filter((t) => t >= 0 && t <= end && !place(t).out && !fromBlack(t))
     .map((t) => ({ t: r2(t), ...signalsAt(t, samples, events, curve) }))
-    .map((moment) => ({ moment, strength: strength(moment) }))
+    .map((moment) => ({ moment, strength: strength(moment), edge: place(moment.t).edge }))
     .sort((a, b) => b.strength - a.strength || a.moment.t - b.moment.t);
+  const inside = candidates.find((candidate) => !candidate.edge)?.strength ?? 0;
   const kept = [];
-  for (const { moment } of candidates) {
+  let edges = 0;
+  for (const { moment, strength: strong, edge: onEdge } of candidates) {
     if (kept.length >= PER_FILE) break;
+    if (onEdge && (edges >= 1 || strong < 1.25 * inside)) continue;
     if (kept.some((other) => Math.abs(other.t - moment.t) < GAP)) continue;
+    if (onEdge) edges += 1;
     kept.push(moment);
   }
   return kept;
 }
 
-// The signals a hero can be picked for, their weight, and how a reason names each.
+// The signals a hero can be picked for, their weight, and how a reason names each. Action leads:
+// on a real 59-clip project, moments picked mostly for "unlike the rest", a face or the sound
+// were a DJ standing still or a face to camera; the picks that held a trick, a wipeout or a
+// landing had impact and motion together. Only action signals give the best-signal bonus.
 const SIGNALS = [
-  { key: "impact", weight: 1.2, says: (m) => `impact ${r2(m.impact)}` },
-  { key: "motion", weight: 1, says: (m) => `motion ${r2(m.motion)} fw/s` },
-  { key: "change", weight: 0.6, says: (m) => `frame change ${r2(m.change)}` },
-  { key: "loud", weight: 0.8, says: (m) => `sound +${Math.round(m.loud)} dB` },
-  { key: "light", weight: 0.8, says: (m) => `light change ${r2(m.light)}` },
-  { key: "reveal", weight: 0.9, says: (m) => `subject enters (${Math.round(m.reveal * 100)}% of frame)` },
-  { key: "face", weight: 0.5, says: (m) => `face ${Math.round(m.face * 100)}% of frame` },
-  { key: "line", weight: 0.8, says: (m) => `says "${String(m.line).slice(0, 40)}"` },
-  { key: "unlike", weight: 0.8, says: () => "unlike the rest" },
+  { key: "impact", weight: 1.2, action: true, says: (m) => `impact ${r2(m.impact)}` },
+  { key: "motion", weight: 1.2, action: true, says: (m) => `motion ${r2(m.motion)} fw/s` },
+  { key: "change", weight: 0.6, action: true, says: (m) => `frame change ${r2(m.change)}` },
+  { key: "loud", weight: 0.5, says: (m) => `sound +${Math.round(m.loud)} dB over its level` },
+  { key: "light", weight: 0.4, says: (m) => `light change ${r2(m.light)}` },
+  { key: "reveal", weight: 0.7, action: true, says: (m) => `subject enters (${Math.round(m.reveal * 100)}% of frame)` },
+  { key: "face", weight: 0.3, says: (m) => `face ${Math.round(m.face * 100)}% of frame` },
+  { key: "line", weight: 0.8, action: true, says: (m) => `says "${String(m.line).slice(0, 40)}"` },
+  { key: "unlike", weight: 0.3, says: () => "unlike the rest" },
 ];
 
 // The share of `values` at or under each value, 0 for a value of 0 or less (not measured or none).
@@ -170,7 +207,7 @@ export function rankHeroes(files, { most = HEROES_MOST, perFile = null } = {}) {
   const scored = all.map((moment, index) => {
     const signals = Object.fromEntries(SIGNALS.map(({ key }) => [key, r2(ranks[key][index])]));
     const mean = SIGNALS.reduce((sum, signal) => sum + signal.weight * signals[signal.key], 0) / totalWeight;
-    const best = Math.max(...SIGNALS.map((signal) => (signal.weight * signals[signal.key]) / 1.2));
+    const best = Math.max(...SIGNALS.filter((signal) => signal.action).map((signal) => (signal.weight * signals[signal.key]) / 1.2));
     // The reason names its signals in the top quarter (its best one at least), strongest first.
     const order = [...SIGNALS].filter((signal) => signals[signal.key] > 0).sort((a, b) => b.weight * signals[b.key] - a.weight * signals[a.key]);
     const top = [...order.slice(0, 1), ...order.slice(1).filter((signal) => signals[signal.key] >= 0.75)].slice(0, 3);
@@ -206,17 +243,42 @@ export function heroPlaces(heroes, plays, count = HEROES_PLACED) {
 }
 
 /**
- * The board's fact (advice, never a gate): "heroes in the edit: 1 F43.31 4.2 s at 12.3 s · 2 …
- * not in the edit · …", then what to do with the ones left out. `pivots` names the song's hook,
- * turn and payoff when the board knows them.
+ * The song under a scene, in scene seconds: `pieces` (engine/musicMap.js songPieces) and `maps`
+ * {src: music map} → {sectionOf(scene s) → section kind or null, starts: [{kind, at}]}, or null
+ * without a measured song.
  */
-export function heroPlacesLine(places, { pivots = "the hook, the turn and the payoff" } = {}) {
+export function songPlaces(pieces, maps) {
+  if (!pieces?.length) return null;
+  const sectionOf = (at) => {
+    const piece = pieces.find((item) => at >= item.start - 1e-6 && at < item.end);
+    return piece ? sectionAt(maps[piece.src], piece.from + at - piece.start)?.kind ?? null : null;
+  };
+  const starts = [];
+  for (const piece of pieces) {
+    for (const part of maps[piece.src]?.sections ?? []) {
+      if (part.to <= piece.from || part.from >= piece.to) continue;
+      const at = r2(Math.max(piece.start, piece.start + part.from - piece.from));
+      if (starts.at(-1)?.kind !== part.kind) starts.push({ kind: part.kind, at });
+    }
+  }
+  return { sectionOf, starts };
+}
+
+/**
+ * The board's fact (advice, never a gate): "heroes in the edit: 1 F43.31 4.2 s at 12.3 s (drop) ·
+ * 2 … not in the edit · …", then what to do with the ones left out. With `song` (songPlaces) each
+ * place names its song section and the advice names the drop and the section starts.
+ */
+export function heroPlacesLine(places, { song = null } = {}) {
   if (!places.length) return null;
-  const parts = places.map(({ hero, at }, index) => `${index + 1} ${hero.name} ${hero.t.toFixed(1)} s ${at === null ? "not in the edit" : `at ${at.toFixed(1)} s`}`);
+  const kind = (at) => song?.sectionOf(at) ?? null;
+  const parts = places.map(({ hero, at }, index) => `${index + 1} ${hero.name} ${hero.t.toFixed(1)} s ${at === null ? "not in the edit" : `at ${at.toFixed(1)} s${kind(at) ? ` (${kind(at)})` : ""}`}`);
   const missing = places.filter((place) => place.at === null).length;
-  // TODO(music map): name the song section of each place with engine/musicMap.js sectionAt(map, t)
-  // once that branch is merged, and the pivots from its section kinds.
-  const advice = missing ? ` Put the top ${places.length} on ${pivots} (look {mode:"heroes"} shows them).` : "";
+  const drop = song?.starts.find((part) => part.kind === "drop");
+  const pivots = song?.starts.length
+    ? `the hook, the turn and the payoff (song: ${drop ? `drop at ${drop.at.toFixed(1)} s; ` : ""}sections start ${song.starts.slice(0, 6).map((part) => `${part.kind} ${part.at.toFixed(1)}`).join(", ")} s)`
+    : "the hook, the turn and the payoff";
+  const advice = missing ? ` Put the top ${places.length} on ${pivots}; look {mode:"heroes"} shows them.` : "";
   return `heroes in the edit: ${parts.join(" · ")}.${advice}`;
 }
 

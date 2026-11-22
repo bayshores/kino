@@ -12,7 +12,7 @@ import test from "node:test";
 import { ffmpeg, skipWithoutMediaTools } from "./media.test.support.mjs";
 import { measureFootage } from "./footage/analyze.mjs";
 import { GRID_H, GRID_W, eventWindows, footageEvents, phaseShift } from "./footage/events.mjs";
-import { createHeroCache, fileMoments, heroPlaces, heroPlacesLine, rankHeroes } from "./footage/heroes.mjs";
+import { createHeroCache, fileMoments, heroPlaces, heroPlacesLine, rankHeroes, songPlaces } from "./footage/heroes.mjs";
 
 process.env.KINO_MEASURE_HELPER = "none";
 const WIDTH = 320, HEIGHT = 180, FPS = 24, SECONDS = 5.5;
@@ -154,6 +154,13 @@ test("heroes rank a clip's hit first, name its signals and skip a clip's first f
   // A line said joins the moment near it.
   const said = rankHeroes([{ ...files[1], lines: [{ start: 4.3, text: "go" }] }]);
   assert.match(said[0].reason + JSON.stringify(said[0].signals), /"line":1/);
+  // Sound counts against the clip's own level: coming up from silence at its start is no rise.
+  const fromSilence = { curve: Array.from({ length: 16 }, (_, index) => (index < 2 ? -70 : -30)) };
+  assert.ok(fileMoments(calmMeasure(), { loudness: fromSilence }).every((moment) => moment.loud === 0));
+  // In a shot's first 1.5 s only its clear peak counts: a weaker hit at 0.8 s gives way to the one at 4 s.
+  const early = calmMeasure({ hit: 4 });
+  early.events.push({ t: 0.8, kind: "impact", confidence: 0.5 });
+  assert.deepEqual(fileMoments(early).map((moment) => moment.t).filter((t) => t < 1.5), []);
 });
 
 test("a file's hero moments are made once, kept by its size and modified time", async () => {
@@ -183,6 +190,10 @@ test("the board says where the top 3 heroes are in the edit, as advice", () => {
   const plays = [{ src: "a", from: 3, to: 6, at: (file) => 10 + file - 3 }];
   const places = heroPlaces(heroes, plays);
   assert.deepEqual(places.map((place) => place.at), [11, null, null]);
-  assert.equal(heroPlacesLine(places), 'heroes in the edit: 1 F1.2 4.0 s at 11.0 s · 2 F3.1 1.5 s not in the edit · 3 F1.2 9.0 s not in the edit. Put the top 3 on the hook, the turn and the payoff (look {mode:"heroes"} shows them).');
+  assert.equal(heroPlacesLine(places), 'heroes in the edit: 1 F1.2 4.0 s at 11.0 s · 2 F3.1 1.5 s not in the edit · 3 F1.2 9.0 s not in the edit. Put the top 3 on the hook, the turn and the payoff; look {mode:"heroes"} shows them.');
   assert.equal(heroPlacesLine(heroPlaces(heroes.slice(0, 1), plays)), "heroes in the edit: 1 F1.2 4.0 s at 11.0 s.");
+  // With a song (its music map): each place names its section, the advice the drop and the section starts.
+  const sections = [{ kind: "intro", from: 0, to: 12 }, { kind: "build", from: 12, to: 20 }, { kind: "drop", from: 20, to: 40 }];
+  const song = songPlaces([{ src: "song", start: 0, end: 30, from: 10, to: 40 }], { song: { sections } });
+  assert.equal(heroPlacesLine(places, { song }), 'heroes in the edit: 1 F1.2 4.0 s at 11.0 s (drop) · 2 F3.1 1.5 s not in the edit · 3 F1.2 9.0 s not in the edit. Put the top 3 on the hook, the turn and the payoff (song: drop at 10.0 s; sections start intro 0.0, build 2.0, drop 10.0 s); look {mode:"heroes"} shows them.');
 });
