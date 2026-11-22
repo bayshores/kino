@@ -35,6 +35,7 @@ import { sec } from "../analysis.js";
 import { constantSpeed, isReversed } from "../../mediaTime.js";
 import { LOW_CONFIDENCE, lowRuns } from "../../pin.js";
 import { inPicture, positionAt } from "../../recording.js";
+import { looksLikeScreenClip } from "../../imageFacts.js";
 import { boxAt, itemById, visibleBoxAt } from "../model.js";
 import { coveredAt, plateChanges } from "../techniques.js";
 import { aloneFrames, lookDifference, SAME_FRAMING, SAME_LIGHT } from "./sourcePixels.js";
@@ -337,7 +338,10 @@ export function cropNoSubject(model, ctx) {
     const faceFound = (found?.samples ?? []).some((sample) => sampleBoxes(sample).some((entry) => entry.kind === "face"));
     // A cut-out reads the marks and looks of the clip it was cut from (markedAs).
     const marks = markedAs(scene, layer);
-    const unlooked = hasMarks(marks) && !faceFound && !seenMark(marks, ctx.sourceLooks, playsFrom, playsTo, ctx.mediaShots?.[marks.src]);
+    // A screen recording (kino recorded it, or a frame reads as UI) has no face or saliency box to
+    // judge a crop by: its subject is the pointer, or the box mark_subject gave it, looked at or not.
+    const screen = Boolean(layer.recording || size.screen || looksLikeScreenClip(size) || (size.named && !Array.isArray(size.busy)));
+    const unlooked = !screen && hasMarks(marks) && !faceFound && !seenMark(marks, ctx.sourceLooks, playsFrom, playsTo, ctx.mediaShots?.[marks.src]);
     const marked = (hasMarks(marks) && !unlooked) || Boolean(pointer);
     let cropped = null, croppedCount = 0, lost = null;
     // Faces the detector found whole in the file that the crop cuts: with no mark (faceCut), or
@@ -376,7 +380,7 @@ export function cropNoSubject(model, ctx) {
       if (marked && !mark) continue;
       // Where no face was found, what kino sees is the subject unless a mark stands for it: a part
       // mark (a deliberate part crop), or one that holds SUBJECT_KEPT of it or sits elsewhere.
-      const salient = !pointer && !facesHere.length ? salientAt(found, second, playsFrom, playsTo) : null;
+      const salient = !pointer && !screen && !facesHere.length ? salientAt(found, second, playsFrom, playsTo) : null;
       if (mark && (!salient || entry?.part || markHoldsSalient(mark, salient))) {
         const share = insideShare(mark, crop.bounds);
         if (share < SUBJECT_KEPT && (!lost || share < lost.share)) lost = { share, time, box: mark };
@@ -395,7 +399,7 @@ export function cropNoSubject(model, ctx) {
       const side = Object.keys(sides).reduce((a, b) => (sides[b] > sides[a] ? b : a));
       if (sides[side] <= CROP_MAX) continue;
       croppedCount += 1;
-      if (!cropped || sides[side] > cropped.cut) cropped = { cut: sides[side], side, time };
+      if (!cropped || sides[side] > cropped.cut) cropped = { cut: sides[side], side, time, bounds: crop.bounds };
     }
     const look = `look {mode:"source", layer:${ctx.name(item)}, t}`;
     // A mark made on another file (before replace_media or a re-encode) is not this file's subject: say so, with the file.
@@ -474,7 +478,10 @@ export function cropNoSubject(model, ctx) {
         message: `${ctx.name(item)} is drawn past the frame with no subject marked${unlooked ? " (marked without a look)" : ""}: ${Math.round(cropped.cut)}% of the file is cut off at the ${cropped.side}, so the crop is arbitrary.${staleMark}`,
         measured: `${Math.round(cropped.cut)}% of the ${size.width}x${size.height} file cut off at the ${cropped.side} at ${sec(cropped.time)} s, no subject marked`,
         required: `at most ${CROP_MAX}% cut off a side, or a subject marked (mark_subject) that stays in the frame`,
-        fix: { kind: "hint", text: `Fit ${ctx.name(item)} to the frame (zoom less), or ${look} and mark_subject the subject, then frame the crop on it (library guide framing).` },
+        fix: screen
+          // A screen recording: the box of what the crop shows is its subject; frame_shot would fit the whole file and undo the crop.
+          ? { kind: "hint", text: `${ctx.name(item)} is a screen recording: mark the part it shows as its subject, and the crop stands: edit {"ops":[{"op":"mark_subject","layer":${JSON.stringify(String(ctx.name(item)).replace(/^"(.*)"$/, "$1"))},"t":${sec(cropped.time)},"box":${JSON.stringify([cropped.bounds[0], cropped.bounds[1], cropped.bounds[2] - cropped.bounds[0], cropped.bounds[3] - cropped.bounds[1]].map((value) => Math.round(value * 10) / 10))},"part":"<the part>"}]}` }
+          : { kind: "hint", text: `Fit ${ctx.name(item)} to the frame (zoom less), or ${look} and mark_subject the subject, then frame the crop on it (library guide framing).` },
       });
     }
   }
