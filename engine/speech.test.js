@@ -322,6 +322,34 @@ test("sung lyrics: a layer shows only the words sung while it shows (2 lines at 
   assert.match(reports.get(operation).unfilled, /l2 .*no sung word while shown|no sung word while shown \(l2\)/);
 });
 
+test("synced lyrics: each stand-in becomes one whole sung line, retimed to it (its In moves too); extra layers and extra lines are named", () => {
+  const lyrics = { source: "lrclib", artist: "Singer", title: "Song", lines: [
+    { text: "Say you can't sleep, baby, I know", start: 1 }, { text: "That's that me, espresso", start: 3.5 }, { text: "Move it up, down, left, right, oh", start: 6 }, { text: "Switch it up like Nintendo", start: 8 },
+  ] };
+  const grow = (start) => ({ id: `g${start}`, name: "Grow In", kind: "in", start, duration: 0.5, easing: "smooth", unit: "layer", stagger: 0, order: "forward", preset: { id: "grow", mode: "in", parameters: { scale: 0 }, text: true }, textAnchor: "layer", from: { scaleX: 0, scaleY: 0 }, to: { scaleX: 1, scaleY: 1 } });
+  const line = (id, text, from, to) => createLayer("text", { id, name: id, text, x: 100, y: 800, width: 1200, height: 300, fontSize: 64, fill: "#ff3366", fontFamily: "Inter", animations: [{ id: `${id}.a`, name: "Show", kind: "show", start: from }, { id: `${id}.b`, name: "Hide", kind: "hide", start: to }, grow(from)] });
+  const reports = new Map();
+  const three = documentWith([voice(), line("l1", "lyric line 1", 0, 2), line("l2", "lyric line 2", 2, 4), line("l3", "lyric line 3", 4, 5)]);
+  const operation = { type: "add_captions", sceneId: "s", speechId: "vo", replace: "placeholders", lyrics };
+  const layers = parseDocument(applyOperations(three, [operation], { reports, fonts: defaultFonts })).scenes[0].layers.filter((layer) => layer.type === "text");
+  assert.deepEqual(layers.map((layer) => layer.text), ["Say you can't sleep, baby, I know", "That's that me, espresso", "Move it up, down, left, right, oh"], "whole lines, none cut");
+  assert.deepEqual(layers.map((layer) => layer.fill), ["#ff3366", "#ff3366", "#ff3366"], "the style stays");
+  assert.deepEqual(layers.map((layer) => layer.animations.filter((item) => item.kind === "show" || item.kind === "hide").map((item) => item.start)), [[1, 3.5], [3.5, 6], [6, 8]], "each shows until the next line starts");
+  assert.deepEqual(layers.map((layer) => layer.animations.find((item) => item.kind === "in").start), [1, 3.5, 6], "its In moves with its Show");
+  const report = reports.get(operation);
+  assert.equal(report.source, "lrclib");
+  assert.equal(report.song, "Singer - Song");
+  assert.match(report.more, /1 sung line has no stand-in: add_captions \{"sceneId":"s","text":"<line>","start":<s>,"end":<s>\}/);
+  assert.deepEqual(report.moreLines, [{ text: "Switch it up like Nintendo", start: 8, end: 12 }]);
+  // The last line ends with the scene (no Hide); a stand-in with no line left is named.
+  const two = documentWith([voice(), line("l1", "lyric line 1", 0, 2), line("l2", "lyric line 2", 2, 4), line("l3", "lyric line 3", 4, 5)]);
+  const short = { ...operation, lyrics: { ...lyrics, lines: lyrics.lines.slice(0, 2) } };
+  const next = parseDocument(applyOperations(two, [short], { reports, fonts: defaultFonts })).scenes[0].layers.filter((layer) => layer.type === "text");
+  assert.equal(next[1].animations.some((item) => item.kind === "hide"), false);
+  assert.equal(next[2].text, "lyric line 3");
+  assert.match(reports.get(short).unfilled, /1 stand-in has no sung line left \(l3\)/);
+});
+
 test("place_broll puts each clip on the word that says its concept, from a shot of its own, and reports misses", () => {
   const clip = (id) => createLayer("video", { id, name: id, src: `/api/media/${id}.mp4`, mediaSourceDuration: 9 });
   const document = documentWith([voice(), clip("phone"), clip("effort"), clip("rocket")]);
