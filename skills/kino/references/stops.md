@@ -26,6 +26,11 @@ revision with 0 errors, and your own `look`. "It looks right" is not a check.
   `look {mode:"sheet"}` (storyboard: `look {mode:"board"}`) when your app can send files.
 - End your turn: `Waiting for you: the rough cut (C1)`. Until they answer, writes answer
   `{waiting:"C1"}`; reads, `look`, `check` and `notes` work.
+- If your app cannot end its turn and be told later, wait for it like a question:
+  `notes {action:"ask", id:"C1"}` returns the moment they answer (up to about a minute a call;
+  `{status:"waiting"}` means call it again, its `next:`), with `read_as` and `words`. A shell:
+  `kino notes ask id=C1` waits until they do. It only waits: you never answer, withdraw or skip
+  a stop (a chat reply is recorded with `notes answer`). A stop never asked is `not_found`.
 - While the board stop waits, send a revised board as an edit of `board` ops only (a refused
   one's `edit {retry, fix}` works too): it saves, and the receipt's `stop.ask` (with
   `stop.image`, the new style frame, when there is one) is the refreshed ask. Send it as written

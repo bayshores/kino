@@ -379,6 +379,38 @@ function howPassed(round) {
   return `${round.answer?.read_as ?? round.status}${round.answer?.via === "dashboard" ? " in kino" : ""}${round.answer?.silent ? `, ${SILENT}` : ""}, ${clock(round.answer?.at)}`;
 }
 
+/**
+ * What a wait on a stop (notes {action:"ask", id:"C3"}) answers once the round is no longer
+ * waiting, or while it still waits: { text, data }. `told` is the text the dashboard answer put
+ * in the agent's inbox (it has the person's note, per shot too, and the step to take); without
+ * it the line is built from the round. The agent never answers, withdraws or skips a stop here.
+ */
+export function stopWaitReply(round, told = null) {
+  const { id, kind, rev } = round;
+  const ask = `Ask again: notes {action:"checkpoint", id:"${kind}"}.`;
+  const base = { id, kind, rev };
+  if (round.status === "waiting")
+    return { text: `still waiting for ${id} (${labelOf(kind)}) in the app: the person answers it there, or in the chat (record that with notes {action:"answer", id:"${id}", rev:${rev}, words, read_as}).`, data: { status: "waiting", ...base, waiting: [id] } };
+  if (round.status === "answered") {
+    const { read_as: readAs, words = null, via = null, shots } = round.answer ?? {};
+    return {
+      text: told ?? `${id} ${kind}: the person answered ${readAs}${via === "dashboard" ? " in kino" : " (recorded from the chat)"}${words ? `: "${words}"` : ""}. ${nextFor(readAs, kind)}`,
+      data: { status: "answered", ...base, read_as: readAs, ...(words ? { words } : {}), ...(shots ? { shots } : {}), passed: PASSING_READS.includes(readAs) },
+    };
+  }
+  if (round.status === "allowed") return { text: `${id} ${kind} allowed (${howPassed(round)}). Go on.`, data: { status: "allowed", ...base, passed: true } };
+  if (round.status === "reopened") return { text: `${id} ${kind} was reopened by the person in kino: no answer comes for it. ${ask}`, data: { status: "reopened", ...base } };
+  return { text: `${id} ${kind} no longer waits (${round.lapsedBy ? `the person reopened ${round.lapsedBy}` : round.lapsedFor ?? "the work changed after it was asked"}): no answer comes. ${ask}`, data: { status: "lapsed", ...base } };
+}
+
+// The step after an answer the agent reads from a wait (the dashboard answer's inbox line says the same in full).
+const nextFor = (readAs, kind) => ({
+  approve: "Go on.",
+  "approve with notes": "Make those changes, then go on.",
+  redo: `Fix only what they named, then ask again: notes {action:"checkpoint", id:"${kind}"}.`,
+  "stop asking": "Go on without stopping for rough, color and sound.",
+}[readAs] ?? "Go on.");
+
 // The sound stop of a video with no music (video.music false; no_music says the same).
 // No song search here: the ask offers the person's three choices, and a plain approval records
 // SILENT, so the final message says whose call the silence was (also after the measured songs).
