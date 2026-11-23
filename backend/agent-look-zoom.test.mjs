@@ -137,6 +137,56 @@ test("zoom on a text layer holds every letter, also those drawn past its box", a
   assert.ok(white > 50, `the second line shows in the crop (${white} white pixels)`);
 });
 
+// look zoom grid:true: a labeled grid over the layer's own box, on the picture only, so an agent can
+// name a point ("C2") and write it back as the layer's own x and y. A path's points use those units.
+test("zoom with grid:true draws a labeled grid over the layer's box and says how cells map to its coordinates", async () => {
+  const made = await agent("edit", { ops: [
+    { op: "add_layer", layerType: "path", name: "squiggle", properties: { x: 100, y: 300, width: 640, height: 240, path: "M0 120 L640 120", fillEnabled: false, stroke: "#FFD166", strokeWidth: 6 } },
+  ] });
+  assert.equal(made.isError, undefined, made.text);
+  const plain = await agent("look", { mode: "zoom", layer: "squiggle", t: 1 });
+  const flat = await readImage(Buffer.from(plain.images[0].data, "base64"));
+  assert.doesNotMatch(plain.text, /grid A-H/, plain.text);
+  assert.match(plain.text, /look \{mode:"zoom", layer, grid:true\} labels its box/, "a path's plain zoom names the grid call");
+  // The runs of pixels along image row `y` that differ from the plain picture: where the grid's
+  // vertical lines (a 1 px line and its dark edge, drawn a pixel or two wide) cross it.
+  const crossings = (image, y) => {
+    const found = [];
+    for (let x = 0; x < image.width; x += 1) {
+      const [a, b] = [image.pixel(x, y), flat.pixel(x, y)];
+      if (Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) < 150) continue;
+      if (found.length && x - found.at(-1).end <= 2) found.at(-1).end = x;
+      else found.push({ start: x, end: x });
+    }
+    return found;
+  };
+  const isGrid = ([r, g, b]) => r > 200 && b > 150 && g < 110;
+  assert.equal(crossings(flat, 120).length, 0, "no grid without grid:true");
+
+  const reply = await agent("look", { mode: "zoom", layer: "squiggle", t: 1, grid: true });
+  assert.equal(reply.isError, undefined, reply.text);
+  // 640×240 is 8 columns by 3 rows of 80×80; cell C2 is x 160-240, y 80-160.
+  assert.match(reply.text, /grid A-H × 1-3 over the layer's own box 640×240 .*cells 80×80: cell C2 is x 160-240, y 80-160\./, reply.text);
+  assert.ok(reply.text.length < 1200, "a small answer");
+  const [, cropX, cropY, , , scale] = /crop (\d+),(\d+) (\d+)×(\d+) at ([\d.]+)×/.exec(reply.text).slice(0, 6).map((value, index) => (index ? Number(value) : value));
+  const image = await readImage(Buffer.from(reply.images[0].data, "base64"));
+  assert.deepEqual([image.width, image.height], [flat.width, flat.height], "the picture keeps its size");
+  // Local y 60 is scene y 360 (clear of the labels and of the path at y 120): 9 vertical lines cross it, the fifth at local x 320 (scene x 420).
+  const row = Math.round((360 - cropY) * scale);
+  const lines = crossings(image, row);
+  assert.equal(lines.length, 9, JSON.stringify(lines));
+  const middle = (lines[4].start + lines[4].end) / 2;
+  assert.ok(Math.abs(middle - (420 - cropX) * scale) <= 3, `line 5 at ${middle}, expected ${(420 - cropX) * scale}`);
+  // Labels: magenta letters inside the top edge (row 0 of cell A is above y 340).
+  const top = Math.round((300 - cropY) * scale);
+  let letters = 0;
+  for (let y = top + 2; y < top + 24; y += 1) for (let x = 0; x < image.width; x += 1) if (isGrid(image.pixel(x, y))) letters += 1;
+  assert.ok(letters > 100, `column letters under the top edge (${letters} grid-colored pixels)`);
+  // The project itself is unchanged: the grid is not a layer.
+  const again = await agent("look", { mode: "zoom", layer: "squiggle", t: 1 });
+  assert.equal(crossings(await readImage(Buffer.from(again.images[0].data, "base64")), row).length, 0);
+});
+
 test("look reads time or at as t and says so, instead of drawing the middle frame", async () => {
   const frame = await agent("look", { mode: "frame", time: 1 });
   assert.match(frame.text, /^frame s1 @1s /, frame.text);

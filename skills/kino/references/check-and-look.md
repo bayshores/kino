@@ -1,6 +1,6 @@
 # Check and look
 
-`check` measures; `look` shows. Both read the saved project. Polish a viewer calls sloppy though gates pass: taste reference.
+`check` measures; `look` shows. Polish a viewer calls sloppy though gates pass: taste reference.
 
 Contents: Check · Looking · Review before final · Building in order
 
@@ -9,7 +9,7 @@ Contents: Check · Looking · Review before final · Building in order
 - Each finding says what it measured, what is required and a fix op. A rule's exact limits:
   `library {topic:"rules", name:"quality", search:"<code>"}`. A topic too long for one answer
   comes back cut with the lines left: `search` reads the lines that mention a word.
-- `check {fix:"auto"}` applies the `(auto)` fixes in one edit, re-checks, up to 3 rounds: call it once. With `rules:[...]` only those rules' fixes apply (`["mix"]`: the mix fix, sound reference). A warning's fix skips layers
+- `check {fix:"auto"}` applies the `(auto)` fixes in one edit, re-checks, up to 3 rounds: call it once. With `rules:[...]` only those rules' fixes apply. A warning's fix skips layers
   your last edit moved, a waiver names or a spine beat uses.
 - First `check` ends with `Rules:`; a same-rev repeat is 1 line (`{rules:true}`: all).
 - Footage: `speech_cut` (sound reference), `soft_upscale` (drawn over 1.3x its file; block step:
@@ -53,21 +53,22 @@ Contents: Check · Looking · Review before final · Building in order
   `2 · 1.42s` (24 shots at most; `from` shows the rest); several scenes: one frame each.
   `sheet {from, to}`: one stretch.
 - look sheet, look review and check print `returns: <thing> at <times> (what changes)`: each made
-  layer, word, image, move or shot shown at 2+ places, ending `first and last picture alike: 0.85 (1 is the same picture)` with pixels on. A fact. A group, or layers named by number, is
+  layer, word, image, move or shot shown at 2+ places, ending `first and last picture alike: 0.85 (1 = same)` with pixels on. A fact. A group, or layers named by number, is
   one device: `tread (4 layers) at 1 2 3 ×3`.
-- `check` and `status` print `made: X% of the time, Y% of the frame area (N frames at 30 fps; footage and found clips never count; by time: type, graphic, cutout, particle, matte)` after `returns:`. Made: lettering that is not a caption, drawn shapes, layers a move placed, cut-outs on a new plate or with a look, particles, mattes. A caption and its pill print as `captions (not made): X% of the time, Y% of the area`; a cut-out over its own clip is not made. Then `deck: N of M cards unused (names)` and `your references' made labels by eye: a of b moments (p%)`. Area counts layer boxes (a cut-out's subject box), an upper bound; a turned panel counts its turned rectangle; a look on a cut-out over its own clip counts as made time but a guessed quarter of its box in area.
+- `check` and `status` print `made: X% of the time, Y% of the frame area (N frames at 30 fps; footage and found clips never count; by time: type, graphic, cutout, particle, matte)` after `returns:`. Made: lettering that is not a caption, drawn shapes, layers a move placed, cut-outs on a new plate or with a look, particles, mattes. A caption and its pill print as `captions (not made): X% of the time, Y% of the area`; a cut-out over its own clip is not made. Then `deck: N of M cards unused (names)` and `your references' made labels by eye: a of b moments (p%)`. Area counts layer boxes (a cut-out's subject box), an upper bound; a look on a cut-out over its own clip counts as made time but a guessed quarter of its box in area.
 - `check` (and an edit that moved a shot) prints `variety:`: shots per source (one found video is one source), `reshown:` source time shown again, `stacks:` move kinds per shot (not color grades), `cards:` text styles per role; style bible moves and moments are `declared motif`. When narrow it offers unused scanned shots, else `notes {action:"needs"}`. Advice: no waiver, no error.
-- `frame {t, width?}` (up to 1280 px; `zoom` for detail), `zoom {layer, t?}`, `strip {anim}`
+- `frame {t, width?}` (up to 1280 px; `zoom` for detail), `zoom {layer, t?}`, `strip {anim}`,
   `compare {rev}`, `variants`. `changed` after an edit of several spans shows a frame in each, labeled `<t>s in <from>-<to>s`; spans left out come back as a `look {mode:"frames", times:[...]}` call.
+- `zoom {layer, grid:true}` adds a labeled grid over the layer's own box (picture only); the answer maps cells to its units (`cell C2 is x 160-240, y 80-160`) to fix path points.
 - `motion {from?, to?}` (graph and trace, no render), `frames {from, to?}` (each 30 fps frame):
   motion reference.
 - `source {layer, t?}`: a video layer's whole source frame (default: mid-screen-time), a 10%
   grid, the crop dashed, subject boxes (`agent`: from `mark_subject`; `vision`: Mac only), the
   result. Cropping: framing reference.
-- `board {page?}`: the storyboard, 4 shots a page, with numbers (storyboard reference).
+- `board {page?}`: the storyboard, 4 shots a page (storyboard reference).
 - `heroes`: candidate moments; pick 3 by eye with `pick:[n,n,n]`.
-- look {mode:"frames", times:[0.5,1,1.2], layer:"title"}: up to 60 chosen times as labeled pages (time, frame), cropped to a layer; few times get bigger tiles. every:4 with from/to thins a range.
-- look {mode:"frame", times:[1,1.45,1.9]}: 2 to 4 times side by side; an edit that adds a move ends its receipt with this call (start, middle, end).
+- look {mode:"frames", times:[0.5,1,1.2], layer:"title"}: up to 60 chosen times as labeled pages, cropped to a layer; few times get bigger tiles. every:4 with from/to thins a range.
+- look {mode:"frame", times:[1,1.45,1.9]}: 2 to 4 times side by side; an edit that adds a move ends its receipt with this call.
 
 ## Review before final
 

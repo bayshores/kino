@@ -161,7 +161,7 @@ import { createTasteLog, pairChoice, roundChoice } from "./taste-log.mjs";
 import { rendererIsProcessor } from "../render-devices.mjs";
 import { plannedFrameCount } from "../export-batches.mjs";
 import { planClips } from "./clips-sheet.mjs";
-import { evenTimes, everyFrame, everyNth, FRAME_RATE, FRAMES_MOST, leftOutCall, PAGE_WIDTH, PAGES_MOST, TIMES_MOST, reviewColumns, sceneKey, SEAM_EDGE, SEAM_MERGE, SEAM_OFFSETS, SHEET_FRAMES, sheetTimes, SOURCE_EDGE, SOURCE_EDGE_RANGE, STRIP_TILES, tileSize, VERSUS_EDGE } from "./look.mjs";
+import { evenTimes, everyFrame, everyNth, FRAME_RATE, FRAMES_MOST, gridText, leftOutCall, PAGE_WIDTH, PAGES_MOST, TIMES_MOST, reviewColumns, sceneKey, SEAM_EDGE, SEAM_MERGE, SEAM_OFFSETS, SHEET_FRAMES, sheetTimes, SOURCE_EDGE, SOURCE_EDGE_RANGE, STRIP_TILES, tileSize, VERSUS_EDGE } from "./look.mjs";
 import { boardShotKind, craftRow, editLoudest, editPixelKind, gapWords, imageStats, KIND_WORDS, pairRows, imageSoftAccent, pickRows, referenceMoments, ROWS_PER_STILL, shapeLoudest, SOFT_EDGE, softAccentLines } from "./versus.mjs";
 import { CAMERA_RULES, motionGraphImage, motionTrace, traceText } from "./motion-graph.mjs";
 import { kinoTimeline } from "../../engine/quality/kinoTimeline.js";
@@ -5369,13 +5369,16 @@ export function createAgentService(deps) {
       const prepared = await prepare(document, layerScene.id, fonts);
       const layer = prepared.scene.layers.find((item) => item.id === layerId) ?? layerScene.layers.find((item) => item.id === layerId);
       const time = clampTime(input.t ?? settledTime(layer, layerScene), layerScene);
-      image = await look.zoomImage(prepared, { layer, time });
+      const grid = input.grid === true || input.grid === "true";
+      image = await look.zoomImage(prepared, { layer, time, grid });
       lookKey = layerScene.id;
       noteLive({ sceneId: layerScene.id, layerIds: [layerId], time }, [{ sceneId: layerScene.id, layerIds: [layerId] }]);
       // A layer partly off screen (or larger than the scene) is cropped to its part on screen.
       const parent = layer.parentId ? ` inside ${refName(layer.parentId, codes)}` : "";
       const part = image.clipped ? ` (its part on screen; the layer is ${image.layerSize.width}×${image.layerSize.height}${parent})` : "";
       text = `zoom ${refName(layerId, codes)} @${time}s crop ${image.crop.x},${image.crop.y} ${image.crop.width}×${image.crop.height}${part} at ${image.crop.scale}×`;
+      if (grid) text += `\n${image.grid ? gridText(image.grid) : "grid: this layer has no box of its own to divide (a group or an empty layer), so none is drawn."}`;
+      else if (layer.type === "path") text += "\nTo fix points by name: look {mode:\"zoom\", layer, grid:true} labels its box.";
     } else if (mode === "source") {
       ({ image, text, extra, nextCall = null } = await sourceLook(input, { document, codes, resolver, fonts, state }));
       // A clip by file name, or every clip (no layer), is on no layer.
