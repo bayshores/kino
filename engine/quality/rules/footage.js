@@ -655,7 +655,8 @@ const costText = (out) => `${out.zoom}x against the frame-filling size${out.lost
 // A screen recording's own lettering (menus, labels, its words) is its content, not a burned-in mark
 // or subtitle: kino recorded it (the layer keeps its pointer, or its record says so), its name says
 // screen, or its frames read as UI (looksLikeScreenClip, as crop_no_subject reads a screen recording).
-const screenLettering = (layer, size) => Boolean(layer.recording || size.screen || size.named || looksLikeScreenClip(size));
+// word_load counts every line read on such a clip.
+export const screenLettering = (layer, size) => Boolean(layer.recording || size.screen || size.named || looksLikeScreenClip(size));
 
 /**
  * burned_text (a fact, info): text burned into a clip that the edit still shows, read on any clip

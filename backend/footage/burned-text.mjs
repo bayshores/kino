@@ -19,7 +19,9 @@ import { OVERLAY_WIDTH, overlaySize, staticOverlays } from "./static-overlay.mjs
 // subtitles shown for a second (measured 2026-11-22: 4 found, then 9 at 0.43 s, same 3.5 s run).
 // Version 4 keeps each frame's readable-sized lines (burnedTextFacts words): word_load counts the
 // words a clip shows on screen, a screen recording's own UI text included.
-export const BURNED_TEXT_VERSION = 4;
+// Version 5 marks each kept line that reads as words (burned.js readsAsWords): lit windows and road
+// dashes read as "Iill" or "11" are footage texture, which word_load leaves out of camera footage.
+export const BURNED_TEXT_VERSION = 5;
 /** The width frames are read at (pixels): see the note above. */
 export const READ_WIDTH = 960;
 /** Seconds between frames read (a guess: a subtitle shown for 0.3 s is still read), ... */
@@ -132,7 +134,7 @@ export function burnedTextCurrent(record) {
   return Boolean(record?.burnedText) && record.burnedText.version >= BURNED_TEXT_VERSION;
 }
 
-/** The version whose marks and subtitles this reader still finds (version 4 added only words): such a read is used while it is read again. */
+/** The version whose marks and subtitles this reader still finds (versions 4 and 5 changed only words): such a read is used while it is read again. */
 export const SUBTITLES_VERSION = 3;
 /** True when a record's marks and subtitles are this reader's (only its words may be missing). */
 export function burnedSubtitlesCurrent(record) {
