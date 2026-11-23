@@ -22,6 +22,7 @@ import { frozenScreen, screenUnreadable } from "./rules/screens.js";
 import { speechCaptions, speechCut, speechQuotes, speechUnplayed } from "./rules/speech.js";
 import { bedJump, endOnFade, muteWord, musicHardStop, musicStall, musicTurn, noMusic, sfxRestraint, speechFragment, voiceLevelSpread, voiceUnderBed, volumeChurn } from "./rules/sound.js";
 import { textLoad } from "./rules/load.js";
+import { wordLoad } from "./rules/wordLoad.js";
 import { cutMidMove, edgeLinger, loneZoom, transitionDip } from "./rules/camera.js";
 import { burnedInMark, burnedSubtitles, burnedText, clipReuse, cropNoSubject, frozenFootage, jumpCut, narrowWindow, softUpscale, sourceCut, trackLost } from "./rules/footage.js";
 import { darkUnderTitle, lowFpsMotion, sourceJump } from "./rules/sourcePixels.js";
@@ -127,6 +128,8 @@ export const RULES = [
   rule("no_music", "warn", noMusic, "a video of 10 s or more has music: an audio layer kino hears a beat in, or one playing 30% of the video that is not a transcribed voice; the fix is a soundtrack search when sound search is on, else asking the person at the sound stop"),
   rule("sfx_restraint", "warn", sfxRestraint, "sound effects (sound layers under 3 s that are not music or a voice) play at most 4 in any 16 s (about one every 4 s), and one sound file plays fewer than 3 times; silence is the default and repeated motions play silent after the first; a sound on a visible action, or one file on each return of one element, is not counted"),
   rule("text_load", "warn", textLoad, "texts on screen together ask for at most 24 characters a second (each one's characters ÷ its readable time), and at most 2 separate texts over playing footage for over 1.5 s; a logo, a label shown half the video and the end card do not count"),
+  // A warning in a promo or ad, advice elsewhere (rules/wordLoad.js); a taste warning (TASTE_RULES).
+  rule("word_load", "warn", wordLoad, "at most 2 new words a second in 5 s, 12 at once, clips too (explainer, captions 3.5, 24)"),
   rule("hold", "warn", hold, "text held for its recommended time (Clearcast)"),
   rule("duration_band", "warn", durationBand, "durations in the band for the layer's size (a slow push may be longer)"),
   rule("exit_ratio", "info", exitRatio, "exits 55–75% of the entrance"),
@@ -224,8 +227,10 @@ export const FINAL_GATES = Object.freeze(RULES.filter((entry) => entry.final).ma
 // reading time). In run 8 they held the final render 3 times and drew 10 waivers (restraint x13,
 // jump_cut, end_on_fade, first_entrance, off_beat, reference_drift, reference_kinds; run 8 trace,
 // critic notes section 7), and the run ended with no final file. They ride on the final render's
-// receipt as open notes instead (TASTE_WARNINGS from consistency.js are the same kind).
-export const TASTE_RULES = Object.freeze(["reference_kinds", "restraint", "first_entrance", "off_beat", "reference_drift", "jump_cut", "end_on_fade", ...TASTE_WARNINGS]);
+// receipt as open notes instead (TASTE_WARNINGS from consistency.js are the same kind). word_load
+// too: how many words a video shows is a style (a lyric video is all words); each text's own
+// reading time stays reading_time's gate.
+export const TASTE_RULES = Object.freeze(["reference_kinds", "restraint", "first_entrance", "off_beat", "reference_drift", "jump_cut", "end_on_fade", "word_load", ...TASTE_WARNINGS]);
 /**
  * True for a finding that blocks a final render (unless waived with a reason). In a real edit
  * (a brief, over 30 layers: `real`, the default) every error and every warning but a taste one

@@ -91,4 +91,27 @@ test("a burned-in text read by an older reader is read again and waited on by a 
   const videoFacts = () => new Promise((done) => setTimeout(() => done({ burnedText: text(3, [subtitle]) }), 150));
   const checker = createQualityChecker({ mediaRoot, factsWaitMs: 20, videoFacts });
   assert.match(JSON.stringify(await checker.check(clip(1920), { fonts: defaultFonts, codes: ["burned_subtitles"], pixels: true })), subtitles);
+  // A version 3 read misses only the words (word_load): a full check keeps its subtitles and does not wait for the read again; the count is partial.
+  await writeFile(path.join(mediaRoot, `${ID}.json`), JSON.stringify({ ...record, burnedText: text(3, [subtitle]) }));
+  const pending = createQualityChecker({ mediaRoot, factsWaitMs: 5000, videoFacts: () => new Promise(() => {}) });
+  const from = Date.now();
+  const partial = JSON.stringify(await pending.check(clip(1920), { fonts: defaultFonts, codes: ["burned_subtitles", "word_load"], pixels: true }));
+  assert.ok(Date.now() - from < 2000, "the full check went on without the words");
+  assert.match(partial, subtitles);
+  assert.match(partial, /word_load: the words in .* are not read yet, so the count is partial/);
+  // A recording kino made is read for its words in the background (saved on its record, as videoFacts does); the next check counts its UI
+  // lines, and its lettering is never a subtitle.
+  const recording = { ...record, recording: { frame: [1920, 1080] } };
+  await writeFile(path.join(mediaRoot, `${ID}.json`), JSON.stringify(recording));
+  const panel = { ...text(4, [subtitle]), words: [{ t: 0, lines: Array.from({ length: 8 }, (_, n) => [0.5, 0.1 + n * 0.1, 0.04, 2, `k${n}`]) }] };
+  const recorded = createQualityChecker({ mediaRoot, videoFacts: async () => {
+    await writeFile(path.join(mediaRoot, `${ID}.json`), JSON.stringify({ ...recording, burnedText: panel }));
+    return { burnedText: panel };
+  } });
+  const promo = { ...clip(1920), videoType: "promo" };
+  assert.match(JSON.stringify(await recorded.check(promo, { fonts: defaultFonts, pixels: true })), /word_load: the words in .* are not read yet/);
+  await new Promise((done) => setTimeout(done, 50));
+  const read = JSON.stringify(await recorded.check(promo, { fonts: defaultFonts, pixels: true }));
+  assert.match(read, /16 words to read at once at 0 s \(budget 12\)/);
+  assert.doesNotMatch(read, subtitles);
 });

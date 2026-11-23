@@ -26,7 +26,7 @@ import { cropCounts, heldStill } from "../../engine/quality/rules/footage.js";
 import { judderBlurId, techniqueCounts, techniquesUsed } from "../../engine/quality/techniques.js";
 import { mediaIdFromSource } from "../../engine/replaceMedia.js";
 import { mediaAllowedIn } from "../media-use.mjs";
-import { burnedTextCurrent } from "../footage/burned-text.mjs";
+import { burnedSubtitlesCurrent, burnedTextCurrent } from "../footage/burned-text.mjs";
 import { footageShots } from "../../engine/quality/variety.js";
 import { SCREEN_NAME } from "../../engine/movePicks.js";
 import { BACKGROUND_OWNER_ID } from "../../engine/sceneBackground.js";
@@ -694,9 +694,12 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
       let record = null;
       try { record = id && mediaRoot ? JSON.parse(await readFile(path.join(mediaRoot, `${id}.json`), "utf8")) : null; } catch { record = null; }
       records.set(layer.src, record);
-      if (record && layer.type === "video" && videoFacts && record.hasVideo !== false && (!Object.hasOwn(record, "busy") || !burnedTextCurrent(record)) && !record.recording && !factsOf.has(layer.src)) {
+      // A screen recording kino made is read for its words only (word_load counts its UI text; the burned-in rules skip its lettering).
+      if (record && layer.type === "video" && videoFacts && record.hasVideo !== false && (!Object.hasOwn(record, "busy") || !burnedTextCurrent(record)) && (!record.recording || Object.hasOwn(record, "busy")) && !factsOf.has(layer.src)) {
         const facts = {};
-        const entry = { facts, done: false, textOnly: Object.hasOwn(record, "busy"), stale: Boolean(record.burnedText) && !burnedTextCurrent(record) };
+        const textOnly = Object.hasOwn(record, "busy");
+        // wordsOnly: only the words are missing (a version 3 read, or a recording): nothing waits for that read, word_load says its count is partial.
+        const entry = { facts, done: false, textOnly, wordsOnly: textOnly && (Boolean(record.recording) || burnedSubtitlesCurrent(record)), stale: Boolean(record.burnedText) && !burnedSubtitlesCurrent(record) };
         entry.job = Promise.resolve().then(() => videoFacts(id, record)).then((value) => Object.assign(facts, value), () => {}).finally(() => { entry.done = true; });
         asked.set(layer.src, entry);
       }
@@ -705,7 +708,7 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
       let timer;
       // A quick check (status, an edit's receipt) waits only for frame facts, never for a text read:
       // 20 screen recordings read again after a reader update held status 86 s (measured 2026-11-22).
-      const waited = [...asked.values()].filter((entry) => waitText || !entry.textOnly).map((entry) => entry.job);
+      const waited = [...asked.values()].filter((entry) => (waitText && !entry.wordsOnly) || !entry.textOnly).map((entry) => entry.job);
       if (waited.length) await Promise.race([Promise.all(waited), new Promise((done) => { timer = setTimeout(done, factsWaitMs); })]);
       clearTimeout(timer);
       // A record whose burned-in text was read by an older reader is read again once (videoFacts); its old subtitle ranges are not used
@@ -753,7 +756,10 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
       if (layer.type === "video" && entry.marks?.length) burned[layer.src] = entry.marks;
       if (layer.type === "video" && entry.shots?.length) shotsOf[layer.src] = entry.shots;
       if (layer.type === "video" && entry.holds) holdsOf[layer.src] = entry.holds;
-      if (layer.type === "video" && (entry.burnedText?.marks?.length || entry.burnedText?.subtitles?.length)) textOf[layer.src] = entry.burnedText;
+      // A read with words goes in even when it found nothing: word_load tells a clip read clean from one not read yet.
+      // A recording kino made gives only its words (its lettering is its content, never a mark or a subtitle).
+      if (layer.type === "video" && (entry.burnedText?.marks?.length || entry.burnedText?.subtitles?.length || Array.isArray(entry.burnedText?.words)))
+        textOf[layer.src] = entry.size?.screen ? { step: entry.burnedText.step, read: entry.burnedText.read, marks: [], subtitles: [], words: entry.burnedText.words } : entry.burnedText;
       if (layer.type === "video") (entry.found ? foundClips : ownClips).add(layer.src);
     }
     // The project's imported videos no scene plays, by import name (clip_reuse: a dominant file while

@@ -1663,6 +1663,10 @@ How to read it:
 - **Text load** (`text_load`): Verified on hand-built scenes; silent on all recipe, look and format
   scenes. Warns over 24 characters a second, or 3+ texts over playing footage for 1.5 s. Evidence:
   `engine/qualityPolish.test.js`.
+- **Word load** (`word_load`): Verified on hand-built scenes and a stubbed reader cache; not yet run on a
+  real project. Counts readable words from texts and the text reader's saved lines of each clip (a
+  recording's UI text too): over 2 new a second in 5 s or 12 at once is a taste warning in a promo or
+  ad, advice elsewhere (explainer or captions 3.5 and 24). Evidence: `engine/qualityRules.test.js`.
 - **Speech cut by loudness**: `speech_cut` also reads waveform peaks, so a cut inside sound is a gate
   and the fix names the nearest pauses; a transcript word over silence (under -40 dB, Whisper's "um" on a
   TTS track) is not counted. Verified on synthetic peaks and a tone, not yet on a real

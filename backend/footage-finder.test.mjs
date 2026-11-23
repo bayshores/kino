@@ -19,6 +19,7 @@ import { queueImportWork } from "./import-queue.mjs";
 import { LIBRARY_TOPICS } from "./agent/actions.mjs";
 import { footageLed, footageMove } from "./footage-finder/step.mjs";
 import { createAgentStateStore } from "./agent/state.mjs";
+import { BURNED_TEXT_VERSION } from "./footage/burned-text.mjs";
 import { withAsk } from "./agent-ask.test.support.mjs";
 import { openStore } from "./store.mjs";
 import { createDocument, createLayer, createScene } from "../engine/model.js";
@@ -1321,7 +1322,7 @@ test("project open queues its clips with an older text read or no people, the la
   for (const [name, id] of Object.entries(ids)) {
     await writeFile(path.join(mediaRoot, id), "");
     await writeFile(path.join(mediaRoot, `${id}.json`), JSON.stringify({ id, src: `/api/media/${id}`, name: `${name}.mp4`, mime: "video/mp4", width: 2560, height: 1440,
-      duration: 20, hasVideo: true, busy: [0, 1, 1, 1], edges: 0, flat: 0, burnedText: { version: name === "stale" ? 2 : 3, read: 4, marks: [], subtitles: [], overlays: [] } }));
+      duration: 20, hasVideo: true, busy: [0, 1, 1, 1], edges: 0, flat: 0, burnedText: { version: name === "stale" ? 2 : BURNED_TEXT_VERSION, read: 4, marks: [], subtitles: [], overlays: [] } }));
   }
   // The stale clip is the oldest import, but the agent looked at it last: it goes first.
   await utimes(path.join(mediaRoot, ids.stale), new Date(1_000_000), new Date(1_000_000));
