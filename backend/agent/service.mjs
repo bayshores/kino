@@ -214,6 +214,7 @@ import { createSoundBandsCache } from "../sound-bands.mjs";
 import { createAudioPeaksCache } from "../audio-peaks.mjs";
 import { createLoudnessCurves, measureLoudnessCurve } from "../loudness-curve.mjs";
 import { captionEvents, writeCaptionFiles } from "./caption-export.mjs";
+import { DRAFT_LIMIT_BYTES, pruneDraftRenders, renderStem } from "./render-prune.mjs";
 import { creditsText, platformsFor, publishLine, renderCreditsFile, sourcesOf } from "../publish.mjs";
 import { notesPublishText, swapCalls } from "./publish-options.mjs";
 import { platformsNamed } from "../../engine/platforms.js";
@@ -1006,6 +1007,10 @@ export function createAgentService(deps) {
   const RENDERS_KEPT = deps.rendersKept ?? 100;
   let renderStateLoaded, nextRenderId = 1;
   let renderStateWrite = Promise.resolve();
+  // Draft renders in kino's own folder have a size limit, checked at most once a minute after a
+  // render finishes (render-prune.mjs).
+  const DRAFT_LIMIT = deps.renderDraftLimit ?? DRAFT_LIMIT_BYTES;
+  let lastPrune = 0;
   const refused = new Map();
   let refusedCount = 0;
   // Projects whose check has shown its rules line since kino started.
@@ -9075,6 +9080,23 @@ export function createAgentService(deps) {
     return renderStateWrite;
   }
 
+  // After a render saved into kino's own folder: the oldest drafts go when the drafts pass the
+  // limit, at most once a minute. The job remembers what went, for its receipt. Never on launch.
+  async function pruneOldDrafts(job) {
+    if (job.out || now() - lastPrune < 60_000) return;
+    lastPrune = now();
+    const known = new Map();
+    const busy = new Set();
+    for (const other of renders.values()) {
+      if (!["done", "failed", "canceled"].includes(other.status)) busy.add(other.id);
+      for (const file of other.files ?? []) known.set(renderStem(file.path), other.quality);
+    }
+    try {
+      const pruned = await pruneDraftRenders({ root: path.join(agentDirectory, "renders"), limit: DRAFT_LIMIT, known, busy });
+      if (pruned.count) job.pruned = pruned;
+    } catch { /* a folder that cannot be listed is tried again after the next render */ }
+  }
+
   function compactValidation(validation) {
     if (!validation) return undefined;
     return { ok: validation.ok, method: validation.method, facts: validation.facts,
@@ -9165,6 +9187,7 @@ export function createAgentService(deps) {
       job.error = items.filter(item => item.error).map(item => item.error).join("; ");
       // What the next estimate learns from: how long this took and how much video it drew.
       job.finishedAt = now(); job.drawnSeconds = Math.round(drawnSeconds(files) * 100) / 100;
+      await pruneOldDrafts(job);
       await saveRenderState();
       if (job.status === "done") await rememberRender(job);
       await exportBatches.remove(job.batchId);
@@ -9273,6 +9296,7 @@ export function createAgentService(deps) {
     for (const file of job.files ?? []) if (file.motion?.stills.length || file.motion?.jumps.length) parts.push(motionText(file.motion, job.files.length > 1 ? file.scene : null));
     for (const file of job.files ?? []) if (file.cutFacts) parts.push(...cutLines(file.cutFacts, file.cutFacts.refs, { older: file.cutFacts.older, label: `${job.quality} ${job.id}${job.files.length > 1 ? ` ${file.scene}` : ""}` }));
     for (const file of job.files ?? []) if (file.avOffset) parts.push(`${file.avOffset.severity === "error" ? "E" : file.avOffset.severity === "warn" ? "W" : "ok"} av_offset${job.files.length > 1 ? ` ${file.scene}` : ""}: ${file.avOffset.message}`);
+    if (job.pruned) parts.push(`pruned ${plural(job.pruned.count, "old draft")} (${job.pruned.bytes >= 1e9 ? `${(job.pruned.bytes / 1e9).toFixed(1)} GB` : job.pruned.bytes >= 1e6 ? `${Math.round(job.pruned.bytes / 1e6)} MB` : `${Math.max(1, Math.round(job.pruned.bytes / 1e3))} KB`})`);
     if (data.error) parts.push(`error: ${data.error}`);
     if (job.warnings?.length) parts.push(`warnings: ${job.warnings.map(entry => typeof entry === "string" ? entry : entry.message).join("; ")}`);
     return parts.join(" · ");

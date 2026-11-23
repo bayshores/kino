@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -72,7 +72,7 @@ function fakeExportBatches(directory) {
   };
 }
 
-async function setup(t, sceneCount) {
+async function setup(t, sceneCount, extra = {}) {
   const dataRoot = await mkdtemp(path.join(tmpdir(), "kino-render-cancel-"));
   t.after(() => rm(dataRoot, { recursive: true, force: true }));
   const store = await openStore(dataRoot);
@@ -83,7 +83,7 @@ async function setup(t, sceneCount) {
   const fonts = await loadBundledFonts();
   const service = createAgentService({
     store, agentState: createAgentStateStore(dataRoot), agentDirectory, mediaRoot: path.join(dataRoot, "media"),
-    exportBatches, fontCatalog: { async loadInto() {} }, loadFonts: async () => fonts,
+    exportBatches, fontCatalog: { async loadInto() {} }, loadFonts: async () => fonts, ...extra,
   });
   const renders = path.join(agentDirectory, "renders", "cancel-race");
   return { service, exportBatches, renders };
@@ -138,4 +138,33 @@ test("a cancel while a scene still renders wins before any finished scene is cop
   const again = await service.call("render", { action: "cancel", job });
   assert.equal(again.data.status, "canceled", again.text);
   assert.match(again.text, new RegExp(`^Nothing to cancel: ${job} draft canceled `));
+});
+
+test("draft renders over the size limit lose the oldest first with their side files; finals and each project's newest draft stay", async (t) => {
+  const { service, exportBatches, renders } = await setup(t, 1, { renderDraftLimit: 1000 });
+  const other = path.join(path.dirname(renders), "other");
+  await mkdir(renders, { recursive: true }); await mkdir(other, { recursive: true });
+  // [folder, file, bytes, hours old]: three drafts and a final already on disk, with set ages.
+  const fakes = [[renders, "cancel-race-r1-draft-R90.mp4", 400, 5], [renders, "cancel-race-r1-draft-R90.srt", 10, 5], [renders, "cancel-race-r1-draft-R90.vtt", 10, 5],
+    [renders, "cancel-race-r2-draft-R91.mp4", 400, 3], [renders, "cancel-race-r1-final-R92.mp4", 5000, 9], [renders, "cancel-race-r1-final-R92.credits.json", 10, 9],
+    [other, "other-r1-draft-R93.mp4", 400, 8]];
+  for (const [folder, name, bytes, hours] of fakes) {
+    const file = path.join(folder, name);
+    await writeFile(file, Buffer.alloc(bytes));
+    const when = new Date(Date.now() - hours * 3600_000);
+    await utimes(file, when, when);
+  }
+  const started = await service.call("render", { project: "cancel-race", action: "start" });
+  const batch = exportBatches.only();
+  await exportBatches.complete(batch, 0);
+  batch.end();
+  const waited = await service.call("render", { action: "wait", job: started.data.job, timeout_s: 5 });
+  assert.equal(waited.data.status, "done", waited.text);
+  // Drafts are 400 + 410 + 400 + the new file (19): over 1000. R90 (oldest, with .srt and .vtt) goes; that is enough.
+  const left = await readdir(renders);
+  assert.ok(!left.some((name) => name.includes("R90")), "the oldest draft and its side files are gone");
+  for (const name of ["cancel-race-r2-draft-R91.mp4", "cancel-race-r1-final-R92.mp4", "cancel-race-r1-final-R92.credits.json", path.basename(waited.data.path)])
+    assert.ok(left.includes(name), `${name} stays`);
+  assert.deepEqual(await readdir(other), ["other-r1-draft-R93.mp4"], "another project's only draft stays");
+  assert.match(waited.text, /pruned 1 old draft \(1 KB\)/);
 });
