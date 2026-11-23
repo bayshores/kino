@@ -74,6 +74,22 @@ const windowHeight = (height, onProcessor = false) => {
   return frameRows * (onProcessor ? 1 : Math.max(1, Math.min(GPU_TILE_ROWS, Math.floor(MAX_WINDOW_SIDE / frameRows))));
 };
 
+// A batch of small frames (check frames, backend/export.mjs renderSceneFramesNow) is painted side by
+// side in one page and captured once. Most of a 64 px check frame's time was the paint's fixed steps:
+// two animation frames (11 ms), the capture (5 ms) and the messages, about 15 ms of a 28 ms frame
+// (trailer copy, 2026-11-22). BATCH_GAP empty pixels sit between the frames: a picture drawn past a
+// frame's edge can leak a few percent into the row next to it on a graphics card (MARKER_ROWS).
+const MAX_BATCH = 64;
+const BATCH_GAP = 2;
+const MAX_BATCH_WIDTH = 2048;
+// The grid of `count` frames of width x height: { columns, gridWidth, gridHeight, cells: [{x, y}] }.
+function batchLayout(count, width, height) {
+  const columns = Math.max(1, Math.min(count, Math.floor((MAX_BATCH_WIDTH + BATCH_GAP) / (width + BATCH_GAP))));
+  const rows = Math.ceil(count / columns);
+  const cells = Array.from({ length: count }, (_, index) => ({ x: (index % columns) * (width + BATCH_GAP), y: Math.floor(index / columns) * (height + BATCH_GAP) }));
+  return { columns, gridWidth: columns * (width + BATCH_GAP) - BATCH_GAP, gridHeight: rows * (height + BATCH_GAP) - BATCH_GAP, cells };
+}
+
 // How long the capture may keep looking: 5 s less than the frame's time limit, so that the worker
 // answers before backend/chromium-raster.mjs stops it (half the limit for a limit under 10 s).
 const captureTimeout = frameTimeout => Math.max(frameTimeout / 2, frameTimeout - 5_000);
@@ -133,8 +149,8 @@ async function mediaFile(link, mediaRoot) {
   if (!mediaRoot) return null;
   try {
     const url = new URL(link);
-    // The page adds ?paint=<request number> to each link (desktop/raster-page.cjs).
-    if (url.protocol !== `${MEDIA_SCHEME}:` || url.host !== "media" || (url.search && !/^\?paint=\d{1,16}$/.test(url.search)) || url.hash) return null;
+    // The page adds ?paint=<request number> to each link (desktop/raster-page.cjs), and -<frame> in a batch.
+    if (url.protocol !== `${MEDIA_SCHEME}:` || url.host !== "media" || (url.search && !/^\?paint=\d{1,16}(?:-\d{1,3})?$/.test(url.search)) || url.hash) return null;
     const file = await fs.promises.realpath(fileURLToPath(`file://${url.pathname}`));
     const type = PICTURE_TYPES[path.extname(file).toLowerCase()];
     if (!type || !isInside(mediaRoot, file)) return null;
@@ -536,7 +552,7 @@ async function runRasterWorker() {
     return { renderer: drawing.renderer, card: drawing.card };
   };
   await Promise.race([drawingKnown, delay(READY_WAIT)]);
-  await writeResponse({ type: "ready", version: 4, electron: process.versions.electron, chromium: process.versions.chrome, renderer: null, card: null, ...unsentDrawing() });
+  await writeResponse({ type: "ready", version: 5, electron: process.versions.electron, chromium: process.versions.chrome, renderer: null, card: null, ...unsentDrawing() });
   // The first frame is drawn once the GPU process is up, so its report has come by then; the
   // WebGL question after it may still be on its way.
   const firstAnswer = async () => {
@@ -576,8 +592,14 @@ async function runRasterWorker() {
       // `timeoutMs`: the frame's time limit in server/chromium-raster.mjs.
       // `draft: true` (check and look frames) lets the page draw tilted layers' bitmaps smaller.
       // `media`: this frame's picture folder (absolute), in place of the one the worker started with.
-      const { id, svg, width, height, pixels = false, draft = false, timeoutMs = FRAME_TIMEOUT, media } = request;
-      if (!Number.isSafeInteger(id) || id < 1 || typeof svg !== "string" || Buffer.byteLength(svg) > 64 * 1024 * 1024 ||
+      // `svgs` (in place of `svg`): a batch of frames of one size, answered as raw pixels one after the other.
+      const { id, svg, svgs, width, height, pixels = false, draft = false, timeoutMs = FRAME_TIMEOUT, media } = request;
+      const batch = svgs === undefined ? null : svgs;
+      if (batch && (svg !== undefined || !Array.isArray(batch) || batch.length < 1 || batch.length > MAX_BATCH || !pixels ||
+          batch.some(text => typeof text !== "string") || batch.reduce((sum, text) => sum + Buffer.byteLength(text), 0) > 64 * 1024 * 1024)) return failProtocol();
+      const layout = batch ? batchLayout(batch.length, width, height) : null;
+      if (layout && (layout.gridWidth > MAX_SIDE || layout.gridHeight + MARKER_ROWS > MAX_WINDOW_SIDE || layout.gridWidth * layout.gridHeight > MAX_PIXELS)) return failProtocol();
+      if (!Number.isSafeInteger(id) || id < 1 || (!batch && (typeof svg !== "string" || Buffer.byteLength(svg) > 64 * 1024 * 1024)) ||
           !Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 ||
           width > MAX_SIDE || height > MAX_SIDE || width * height > MAX_PIXELS || typeof pixels !== "boolean" || typeof draft !== "boolean" ||
           !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_FRAME_TIMEOUT ||
@@ -586,7 +608,8 @@ async function runRasterWorker() {
       // A backstop for a parent that stopped listening: backend/chromium-raster.mjs stops a frame at
       // its time limit itself and names it, so this waits 5 s longer.
       watchdog = setTimeout(() => app.exit(124), timeoutMs + 5_000);
-      window.setContentSize(width, windowHeight(height, hardwareOff));
+      const [shownWidth, shownHeight] = layout ? [layout.gridWidth, layout.gridHeight] : [width, height];
+      window.setContentSize(shownWidth, windowHeight(shownHeight, hardwareOff));
       const marker = frameMarker(id);
       // The SVG goes to the page as a message, not inside JavaScript source: executeJavaScript kept
       // every script it ran, so the renderer grew by 2-4 MB for each MB of SVG (about 70 MB a frame
@@ -596,6 +619,15 @@ async function runRasterWorker() {
       if (!window.webContents.isPainting()) window.webContents.startPainting();
       window.webContents.setFrameRate(240);
       const capturePass = async passMarker => rgbaPixels(await captureFrame(window.webContents, { width, height, marker: passMarker, timeout: captureTimeout(timeoutMs) }), bgra);
+      if (layout) {
+        const rendererKB = await paintFrame(window.webContents, { id, svgs: batch, marker, draft, width, height, cells: layout.cells, gridWidth: shownWidth, gridHeight: shownHeight }, capturePass);
+        const grid = await captureFrame(window.webContents, { width: shownWidth, height: shownHeight, marker, timeout: captureTimeout(timeoutMs) });
+        await firstAnswer();
+        const frames = layout.cells.map(cell => rgbaPixels(grid.crop({ x: cell.x, y: cell.y, width, height }), bgra));
+        handling = false;
+        await writePixels(id, width, height, Buffer.concat(frames), { count: frames.length, rendererKB, ...unsentDrawing() });
+        return;
+      }
       const rendererKB = await paintFrame(window.webContents, { id, svg, marker, draft, width, height, passMarkers: passMarkers(id) }, capturePass);
       const image = await captureFrame(window.webContents, { width, height, marker, timeout: captureTimeout(timeoutMs) });
       await firstAnswer();

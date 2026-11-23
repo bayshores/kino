@@ -34,7 +34,11 @@ const TERMINATE_GRACE_MS = 1_000;
 // export's own PNG files by kino-frame://media/ link, and each answer gives the renderer's memory.
 // Version 4: a request may name its own picture folder (`media`), for the still-frame worker that
 // lives across calls (still-raster.mjs).
-const PROTOCOL_VERSION = 4;
+// Version 5: a pixels request may send several frames of one size (`svgs`), painted in one page and
+// answered one after the other (renderBatch).
+const PROTOCOL_VERSION = 5;
+// The most frames one batch request sends (desktop/raster-worker.cjs checks the same number).
+export const MAX_BATCH_FRAMES = 64;
 const require = createRequire(import.meta.url);
 const workerEntryPath = fileURLToPath(new URL("../desktop/raster-worker.cjs", import.meta.url));
 
@@ -77,8 +81,9 @@ export function claimRasterWorkers(count) {
 }
 
 // How many frames this process has asked Chromium for, by the kind of answer: a PNG file or raw
-// pixels. Tests read it to check which one an export used.
-export const rasterFrameCounts = { png: 0, pixels: 0 };
+// pixels, and how many batch requests carried several of the pixel frames (renderBatch). Tests read it
+// to check which one an export used.
+export const rasterFrameCounts = { png: 0, pixels: 0, batches: 0 };
 
 export function abortError(reason) {
   const message = typeof reason?.message === "string" && reason.message.trim()
@@ -443,7 +448,10 @@ class ChromiumRasterClient {
     if (incoming.received === incoming.buffer.length) {
       this.incomingPixels = null;
       const { request, buffer } = incoming;
-      request.pixelsValue = { pixels: buffer, width: request.width, height: request.height };
+      const frame = (pixels) => ({ pixels, width: request.width, height: request.height });
+      // A batch's frames each get their own bytes, so a frame kept alone does not keep the others.
+      const size = request.width * request.height * 4;
+      request.pixelsValue = request.svgs ? request.svgs.map((_, index) => frame(Buffer.from(buffer.subarray(index * size, (index + 1) * size)))) : frame(buffer);
       this.awaitingPixelsEnd = request;
     }
     return end;
@@ -505,6 +513,7 @@ class ChromiumRasterClient {
       this.resolveStartup({
         render: (svg, width, height, options) => this.render(svg, width, height, { ...options, pixels: false }),
         renderPixels: (svg, width, height, options) => this.render(svg, width, height, { ...options, pixels: true }),
+        renderBatch: (svgs, width, height, options) => this.renderBatch(svgs, width, height, options),
         mediaUrl: (file) => this.mediaUrl(file),
         memory: () => ({ ...this.memory }),
         drawing: () => ({ ...this.drawing }),
@@ -545,9 +554,10 @@ class ChromiumRasterClient {
       if (error.message === WORKER_OUT_OF_TIME) retryable(error).message = `${WORKER_OUT_OF_TIME.slice(0, -1)} (${this.describe(request)}).`;
       request.response = { error };
     } else if (request.pixels) {
-      // The pixels follow this line as width × height × 4 bytes (consumePixels).
-      if (message.width !== request.width || message.height !== request.height ||
-          message.pixelBytes !== request.width * request.height * 4 || Object.hasOwn(message, "png")) {
+      // The pixels follow this line as width × height × 4 bytes (consumePixels), a batch's frames one after the other.
+      const count = request.svgs ? request.svgs.length : 1;
+      if (message.width !== request.width || message.height !== request.height || (request.svgs ? message.count !== count : Object.hasOwn(message, "count")) ||
+          message.pixelBytes !== request.width * request.height * 4 * count || Object.hasOwn(message, "png")) {
         void this.stop(new Error("Chromium raster worker returned invalid pixel data or dimensions."));
         return;
       }
@@ -606,6 +616,28 @@ class ChromiumRasterClient {
     });
   }
 
+  // Several frames of one size in one paint (raster-worker.cjs batchLayout): answers
+  // [{ pixels, width, height }], one for each of `svgs`, as renderPixels would. The worker paints
+  // them side by side and captures once, so the paint's fixed steps are paid once for the batch.
+  // A batch never holds a tilted layer or a LUT the page draws in its own pass (batchable in export.mjs).
+  renderBatch(svgs, width, height, { label, draft = false, media, job } = {}) {
+    if (this.closing || this.closed) return Promise.reject(new Error("Chromium rasterizer is closed."));
+    try {
+      if (!Array.isArray(svgs) || svgs.length < 1 || svgs.length > MAX_BATCH_FRAMES) throw new RangeError(`A Chromium batch holds 1 to ${MAX_BATCH_FRAMES} frames.`);
+      for (const svg of svgs) validateFrame(svg, width, height);
+      if (svgs.reduce((sum, svg) => sum + Buffer.byteLength(svg, "utf8"), 0) > MAX_SVG_BYTES) throw new RangeError("A Chromium batch's SVG must be no larger than 64 MiB in all.");
+    } catch (error) { return Promise.reject(error); }
+    if (media !== undefined && (typeof media !== "string" || !path.isAbsolute(media))) return Promise.reject(new TypeError("The Chromium media folder must be an absolute path."));
+    rasterFrameCounts.pixels += svgs.length;
+    rasterFrameCounts.batches += 1;
+    // Each frame's time limit, for all of them together.
+    const timeoutMs = Math.min(MAX_FRAME_TIMEOUT_MS, svgs.length * frameTimeLimitMs(width, height, this.dependencies.frameTimeoutMs ?? FRAME_TIMEOUT_MS));
+    return new Promise((resolve, reject) => {
+      this.requests.push({ svgs, width, height, pixels: true, draft: draft === true, media, job, timeoutMs, label: typeof label === "string" ? label.slice(0, 120) : null, resolve, reject });
+      this.pump();
+    });
+  }
+
   // Takes the frames that wait (not the one being drawn) for which `test(request)` is true out of
   // the queue and rejects them with `reason`: a still call that was cancelled.
   dropWaiting(test, reason) {
@@ -619,7 +651,7 @@ class ChromiumRasterClient {
 
   // Which frame a request is, for an error: its label (or request number), size and SVG length.
   describe(request) {
-    const megabytes = (Buffer.byteLength(request.svg, "utf8") / 1048576).toFixed(1);
+    const megabytes = ((request.svgs ?? [request.svg]).reduce((sum, svg) => sum + Buffer.byteLength(svg, "utf8"), 0) / 1048576).toFixed(1);
     return `${request.label ?? `request ${request.id}`}, ${request.width}x${request.height}, SVG ${megabytes} MB`;
   }
 
@@ -647,7 +679,7 @@ class ChromiumRasterClient {
     request.onDrain = onDrain;
     stdin.once("drain", onDrain);
     // `timeoutMs` tells the worker how long it may try to capture the frame (raster-worker.cjs).
-    const line = `${JSON.stringify({ id: request.id, svg: request.svg, width: request.width, height: request.height, pixels: request.pixels, ...(request.draft ? { draft: true } : {}),
+    const line = `${JSON.stringify({ id: request.id, ...(request.svgs ? { svgs: request.svgs } : { svg: request.svg }), width: request.width, height: request.height, pixels: request.pixels, ...(request.draft ? { draft: true } : {}),
       ...(request.media ? { media: request.media } : {}), timeoutMs: request.timeoutMs })}\n`;
     try {
       accepted = stdin.write(line, (error) => {
