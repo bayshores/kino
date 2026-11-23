@@ -14,7 +14,7 @@ import { createCanvas } from "@napi-rs/canvas";
 import { createChromiumRasterizer, rasterFrameCounts } from "./chromium-raster.mjs";
 import { stillWorkerStarts, stopStillWorkers } from "./still-raster.mjs";
 import { Resvg } from "@resvg/resvg-js";
-import { chromiumFrameMaps, exportScene, linkEmbeddedPictures, linkedFilesKey, renderSceneFrames, resvgReadsFiles, resvgSvg } from "./export.mjs";
+import { chromiumFrameMaps, exportScene, linkEmbeddedPictures, linkedContentSvg, linkedFilesKey, renamedLayerIdsSvg, renderSceneFrames, resvgReadsFiles, resvgSvg } from "./export.mjs";
 import { escapeXml, renderSceneSvg } from "../engine/render.js";
 import { effectDefaults } from "../engine/effects/catalog.js";
 import { createDocument, createLayer, createScene, parseDocument } from "../engine/model.js";
@@ -184,6 +184,34 @@ test("an effect picture linked from a folder whose name has & and ' paints the s
   const info = statSync(file, { bigint: true });
   assert.equal(linkedFilesKey(linked), `${info.size}:${info.mtimeNs}:${info.ino}`);
   assert.equal(linkedFilesKey(`<image href="${escapeXml(`kino-frame://media${media}/none.png`)}"/>`), "missing");
+});
+
+// Each check render writes its footage pictures into a temporary folder of its own: the frame cache
+// key names a linked picture by its bytes, and a rebuilt layer's new random ID by where it first appears.
+test("the frame cache key names pictures by their bytes and random layer IDs by their order", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "kino-key-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const picture = noise(8, 8, 3);
+  const files = [join(root, "a&b", "000001.png"), join(root, "c", "kept-0.png"), join(root, "c", "other.png")];
+  for (const file of files) await mkdir(dirname(file), { recursive: true });
+  await writeFile(files[0], picture);
+  await writeFile(files[1], picture);
+  await writeFile(files[2], noise(8, 8, 4));
+  const frame = (file, id = "7d0c6a6e-1f2b-4c3d-9e8f-0a1b2c3d4e5f") =>
+    `<g data-layer-id="${id}"><image href="${escapeXml(`kino-frame://media${file}`)}"/></g><g data-layer-id="title"/>`;
+  assert.equal(linkedContentSvg(frame(files[0])), linkedContentSvg(frame(files[1])), "the same bytes at another path");
+  assert.notEqual(linkedContentSvg(frame(files[0])), linkedContentSvg(frame(files[2])), "other bytes");
+  assert.notEqual(linkedContentSvg(frame(join(root, "gone.png"))), linkedContentSvg(frame(join(root, "c", "gone.png"))), "a missing file keeps its path");
+  const before = { layers: [{ id: "7d0c6a6e-1f2b-4c3d-9e8f-0a1b2c3d4e5f" }, { id: "title" }] };
+  const after = { layers: [{ id: "0f9e8d7c-6b5a-4c3d-8e1f-2a3b4c5d6e7f" }, { id: "title" }] };
+  const rebuilt = frame(files[1], "0f9e8d7c-6b5a-4c3d-8e1f-2a3b4c5d6e7f");
+  assert.equal(renamedLayerIdsSvg(linkedContentSvg(frame(files[0])), before), renamedLayerIdsSvg(linkedContentSvg(rebuilt), after));
+  assert.ok(renamedLayerIdsSvg(rebuilt, after).includes('data-layer-id="title"'), "a named layer keeps its ID");
+  // Two random IDs in either order name the same groups; a random and a named one swapped do not.
+  const two = (a, b) => `<g data-layer-id="${a}"/><g data-layer-id="${b}"/>`;
+  const ids = { layers: [...before.layers, ...after.layers] };
+  assert.equal(renamedLayerIdsSvg(two(ids.layers[0].id, ids.layers[2].id), ids), renamedLayerIdsSvg(two(ids.layers[2].id, ids.layers[0].id), ids));
+  assert.notEqual(renamedLayerIdsSvg(two(ids.layers[0].id, "title"), ids), renamedLayerIdsSvg(two("title", ids.layers[0].id), ids));
 });
 
 test("an export whose temporary folder has & in its name draws its effect pictures", async (t) => {
