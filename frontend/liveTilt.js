@@ -96,6 +96,18 @@ const FRAGMENT = `#version 300 es
 precision highp float; uniform sampler2D picture; in vec2 uv; out vec4 color;
 void main() { color = texture(picture, uv); }`;
 
+// When the window's GPU process is lost (it was, 3 times in 4 minutes on 2026-11-22), Chromium gives
+// a canvas its WebGL context back only if the page asks for it by cancelling "webglcontextlost";
+// otherwise the context stays lost and the tilted layer stays blank until the canvas is made anew.
+// So the page asks, and draws the tilt again once the context is back.
+const watchedCanvases = new WeakSet();
+export function watchContextLoss(canvas, redraw = drawTilt) {
+  if (watchedCanvases.has(canvas)) return;
+  watchedCanvases.add(canvas);
+  canvas.addEventListener("webglcontextlost", (event) => { event.preventDefault(); states.delete(canvas); });
+  canvas.addEventListener("webglcontextrestored", () => { states.delete(canvas); if (canvas.isConnected) redraw(canvas); });
+}
+
 function setUp(canvas) {
   const gl = canvas.getContext("webgl2", { antialias: true, premultipliedAlpha: true, alpha: true });
   if (!gl) return null;
@@ -108,7 +120,7 @@ function setUp(canvas) {
   const buffer = gl.createBuffer();
   const texture = gl.createTexture();
   const anisotropy = gl.getExtension("EXT_texture_filter_anisotropic");
-  canvas.addEventListener("webglcontextlost", () => states.delete(canvas), { once: true });
+  watchContextLoss(canvas);
   return { gl, program, buffer, texture, anisotropy, key: null, pending: null };
 }
 

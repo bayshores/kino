@@ -331,6 +331,28 @@ function exitOnUncaught({ exit = () => app.exit(1), write = (text) => process.st
   return quit;
 }
 
+// A worker whose GPU process is gone quits at once, with the reason, instead of drawing on. Chromium
+// starts a new GPU process, but the frame being drawn did not show in time (seen 2026-11-22: "exceeded
+// the 45 second time limit" for a 960x540 draft frame while the card was lost), and after the third
+// loss it draws on the processor for the rest of the worker's life (380% CPU). backend/chromium-raster.mjs
+// counts a worker that exited as one that may be replaced: a new worker, with a GPU process of its
+// own, draws the frame once more. A worker told to draw on the processor (`off`) has no GPU process.
+// Only while it draws on a card (`onCard`): on a computer without one (Linux under Xvfb, as on CI)
+// Chromium's GPU process may quit as it starts, and the worker draws on the processor as it should.
+function exitOnGpuGone({ gpu = app, off = false, onCard = () => true, exit = () => app.exit(1), write = (text, done) => process.stderr.write(text, done) } = {}) {
+  if (off) return null;
+  const gone = (_event, details) => {
+    if (details?.type !== "GPU" || details.reason === "clean-exit" || !onCard()) return;
+    let quit = false;
+    const once = () => { if (!quit) { quit = true; exit(); } };
+    try { write(`graphics process gone: ${details.reason ?? "unknown"} (exit code ${details.exitCode ?? "unknown"})\n`, once); }
+    catch { /* the parent may be gone */ }
+    setTimeout(once, 1000).unref?.();
+  };
+  gpu.on("child-process-gone", gone);
+  return gone;
+}
+
 async function runRasterWorker() {
   exitOnUncaught();
   exitWithParent();
@@ -441,6 +463,7 @@ async function runRasterWorker() {
   // `renderer` says what draws the frames, so the export can tell when the card was not used.
   // When the GPU process reports after the ready line, the next frame's answer says it instead.
   let drawing = null, drawingSent = false, answered = false;
+  exitOnGpuGone({ off: hardwareOff, onCard: () => drawing?.card === true });
   const drawingKnown = drawingRenderer(hardwareOff, { reported: gpuReported, askPage: () => window.webContents.executeJavaScript(WEBGL_RENDERER) })
     .then(value => { drawing = value; }, () => {});
   const unsentDrawing = () => {
@@ -554,7 +577,7 @@ async function runRasterWorker() {
   process.stdin.on("error", () => app.exit(1));
 }
 
-module.exports = { runRasterWorker, exitWithParent, exitOnUncaught, capturePage, captureFrame, frameMarker, windowHeight, rgbaPixels, cleanRenderer, describeRenderer, drawingRenderer };
+module.exports = { runRasterWorker, exitWithParent, exitOnUncaught, exitOnGpuGone, capturePage, captureFrame, frameMarker, windowHeight, rgbaPixels, cleanRenderer, describeRenderer, drawingRenderer };
 // Electron loads its application entry through its own bootstrap module, so
 // require.main does not identify this file there. Packaged main imports it and
 // calls runRasterWorker explicitly; only the development entry auto-starts.

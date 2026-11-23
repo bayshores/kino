@@ -1868,6 +1868,11 @@ How to read it:
   without WebGL2. Draft 53.2 to 31.0 s, final 238.9 to 89.6 s; 6 frames at most 5 of 255 from the
   lattice, 2.2% of pixels more than 2. Evidence: `engine/effects/colorGrading.test.js`,
   `engine/effects/colorLook.test.js`. Gap: a LUT layer inside `<defs>` or a `<use>` keeps the lattice.
+- **GPU loss recovery**: Verified with unit tests. A raster worker whose GPU process is gone says why and
+  exits, so a new worker draws the frame on the card instead of on the processor (380% CPU, 45 s
+  frames seen); the live picture's tilted layers ask Chromium for their WebGL context back and draw
+  again. Evidence: `backend/raster-capture.test.mjs`, `frontend/tilt.test.js`. Gap: after 3 losses
+  the window itself draws on the processor until kino restarts (the restart chip).
 - **Render settings** (dashboard): Verified on macOS and WSL 2. Graphics card, encoder, quality and
   cache settings reach every render path (VideoToolbox, libx264 and NVENC verified). Evidence:
   `backend/dashboard-render-settings.test.mjs`, `backend/render-devices.test.mjs`,
