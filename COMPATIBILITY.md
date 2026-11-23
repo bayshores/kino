@@ -2210,6 +2210,9 @@ edit by hand. Dark and light, no purple. Main tests: `backend/dashboard.test.mjs
 - **GPU fallback is shown**: Verified in a hidden desktop window (GPU process crashed three times).
   When Chromium draws on the CPU after the GPU process quit, the stage shows "cpu drawing ·
   restart", which restarts kino. Test: `backend/desktop-open-source.test.mjs`.
+- **GPU drawing survives GPU losses** (Mac): Verified in a hidden desktop window, 4 GPU process crashes
+  by chrome://gpucrash: main went to "disabled_software", the Mac app now stays "enabled" (Chromium
+  starts a new GPU process each time). Test: `backend/desktop-open-source.test.mjs`.
 - **Preview cache**: Verified in the desktop app. Idle time draws 2 s draft segments that playback
   shows instead of drawing live (Settings: off, size 2 GB). Tests: `backend/preview-segments.test.mjs`,
   `backend/preview-scheduler.test.mjs`, `frontend/playbackClock.test.js`.

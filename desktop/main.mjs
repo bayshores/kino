@@ -10,7 +10,7 @@ import { installEditCommands } from "./edit-commands.mjs";
 import { installOpenSource } from "./open-source.mjs";
 import { installAgentConnect } from "./agent-connect.mjs";
 import { outsideShell, revealRender, underAutomation } from "./outside.mjs";
-import { installGpuFallback } from "./gpu-fallback.mjs";
+import { installGpuFallback, keepGpuAfterLosses } from "./gpu-fallback.mjs";
 import { desktopLinkUrl, parseDesktopLink } from "../engine/shareUrls.js";
 import { SCRIPT_FRAME_PATH } from "../engine/scriptLayer.js";
 import { createRestartPolicy, ownerSessionCookie, restartPort, relocatedEditorUrl } from "./service-restart.mjs";
@@ -38,6 +38,7 @@ if (process.argv.includes("--kino-raster-worker")) {
 } else {
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 app.setName("kino");
+keepGpuAfterLosses({ app });
 const support = app.getPath("userData");
 const runtimeFile = path.join(support, "runtime.json");
 
