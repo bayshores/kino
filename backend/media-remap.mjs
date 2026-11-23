@@ -301,7 +301,9 @@ export async function extractRemappedFrames(layer, videoPath, needed, options) {
  * A long export reads its pictures a window of frames at a time (export.mjs), each window with
  * remappedPictures, so the proxy and its frame factor are the same as for the whole export.
  */
-export async function remappedSource(layer, videoPath, needed, { end = Infinity, width, height, fileSize, decoderArgs = [], design = false, signal, warnings, flowCacheDir }) {
+// `input`: a copy of the file with the same frame times to read the plain frames from (check and
+// look read the small check proxy, check-proxy.mjs), or null for the file itself.
+export async function remappedSource(layer, videoPath, needed, { end = Infinity, width, height, fileSize, decoderArgs = [], design = false, signal, warnings, flowCacheDir, input = null }) {
   const label = `Video layer “${layer.name ?? layer.id}”`;
   const fileFps = await probeFrameRate(videoPath, { signal });
   // The last moment a frame starts: a time past the end shows the last frame.
@@ -313,7 +315,7 @@ export async function remappedSource(layer, videoPath, needed, { end = Infinity,
     warnings?.push({ code: "video-flow-unavailable", message: `${label} has a see-through picture, which flow cannot interpolate; it was blended instead.` });
   }
   // size: the pictures' own width and height (media-probe.mjs pictureScale keeps that size as it is).
-  let source = { input: videoPath, fps: fileFps, first: 0, decoderArgs, size: fileSize ?? await probeMedia(videoPath, { signal }) };
+  let source = { input: input ?? videoPath, fps: fileFps, first: 0, decoderArgs: input ? [] : decoderArgs, size: fileSize ?? await probeMedia(videoPath, { signal }) };
   let flow = null;
   // Motion blur from the footage's motion, and in-betweens from Apple's frame processor when this
   // Mac has it (media-frames.mjs). A design view or a see-through clip keeps the plain frames.

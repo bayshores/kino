@@ -315,6 +315,10 @@ test("check reads a wide video's proxy once it is made, the same frame for each 
   assert.deepEqual(shown(second), shown(first));
   // Two stretches of times: two runs on the file, then two on the proxy.
   assert.deepEqual(await fromProxy(), [false, false, true, true]);
+  // A clip with a speed reads the proxy too, the same frame for each time.
+  const sped = createScene({ ...scene, layers: [videoLayer({ mediaSpeed: 0.75 })] });
+  assert.deepEqual(shown(await renderSceneFrames(sped, times, { mediaRoot, width: SIZE, checkCache: createCheckPictures() })), times.map((time) => sourceFrame(0.75 * time)));
+  assert.equal((await fromProxy()).at(-1), true, "the sped clip's frames came from the proxy");
   await exportSequence(root, createScene({ ...scene, duration: 0.1 }), { fps: 30 });
   assert.equal((await fromProxy()).at(-1), false, "a render reads the file");
 });
@@ -344,6 +348,18 @@ test("a check render keeps the video pictures it drew, so checking the same timi
   await renderStills(scene, [1.7], { mediaRoot, width: SIZE, checkCache: small });
   await renderStills(scene, [1.7], { mediaRoot, width: SIZE, checkCache: small });
   assert.equal(await extractionRuns(), 4, "pictures over the limit are extracted again");
+  // A clip with a speed keeps its pictures too (a trailer's sped-up screen recordings were decoded
+  // again on every check), and blended in-betweens are kept apart from the nearest frames.
+  const sped = (play) => createScene({ ...scene, id: "sped", layers: [videoLayer({ mediaStart: 0, mediaSpeed: 1.5, ...play })] });
+  const early = times.slice(0, 3);
+  const fast = await renderSceneFrames(sped({}), early, { mediaRoot, width: SIZE, checkCache });
+  assert.deepEqual(shown(fast), early.map((time) => sourceFrame(1.5 * time)));
+  const runs = await extractionRuns();
+  const fastAgain = await renderSceneFrames(sped({}), early, { mediaRoot, width: SIZE, checkCache });
+  assert.equal(await extractionRuns(), runs, "the sped clip's second check reads the kept pictures");
+  assert.deepEqual(fastAgain.map((frame) => [...frame.pixels]), fast.map((frame) => [...frame.pixels]));
+  await renderSceneFrames(sped({ mediaInterpolation: "blend" }), early, { mediaRoot, width: SIZE, checkCache });
+  assert.ok(await extractionRuns() > runs, "a blended clip is not given the nearest frames");
 });
 
 test("video layers extract a few at once, and a failure starts no more and waits for the running ones", async () => {

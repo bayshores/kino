@@ -1,5 +1,6 @@
 // Video pictures kept between check renders (renderSceneFrames: check's contrast and flashing
-// rules and reference_drift) and look renders (renderStills: sheets, frames and strips). Nearly all of a check's time is FFmpeg decoding footage: each
+// rules and reference_drift) and look renders (renderStills: sheets, frames and strips), clips
+// with a speed included (not flow or motion blur). Nearly all of a check's time is FFmpeg decoding footage: each
 // render runs it again for every video layer, from the keyframe before each stretch (8 s apart in
 // phone footage), even when the video and its timing have not changed (an agent moved a caption).
 // The pictures a check render drew are kept in memory, keyed by everything that decides them,
@@ -20,12 +21,13 @@ export function createCheckPictures({ maxBytes = MAX_BYTES, maxEntryBytes = MAX_
 
   /**
    * The key for a video layer's pictures: the file (its path, size and change time), the picture
-   * size and decoding, and the source times the layer shows with whether each plays.
+   * size and decoding, and the source times the layer shows with whether each plays. `mode` is a
+   * clip with a speed's "nearest" or "blend" (its pictures between two file frames are mixed).
    */
-  async function keyFor(videoPath, { needed, width, height, fps, decoderArgs, design, limits }) {
+  async function keyFor(videoPath, { needed, width, height, fps, decoderArgs, design, limits, mode = null }) {
     const info = await stat(videoPath);
     return JSON.stringify([videoPath, info.size, info.mtimeMs, width, height, fps, decoderArgs, design, limits ?? null,
-      needed.map((item) => [item.time, item.playing])]);
+      needed.map((item) => [item.time, item.playing]), ...(mode ? [mode] : [])]);
   }
 
   function get(key) {

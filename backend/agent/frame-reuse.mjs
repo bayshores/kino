@@ -49,16 +49,28 @@ function notDrawn(layer, time, fonts) {
 // through a few kept scenes, not all of them.
 const laneOf = (scene, width) => `${width}|${scene.layers.filter((layer) => layer.visible === false).map((layer) => layer.id).sort().join(",")}`;
 
+// A changed layer hidden in both scenes and a mask in neither: the renderer leaves hidden layers out
+// before it pairs masks with their targets (render.js renderSiblings), so it paints nothing either way.
+// A check draws most of its scenes with layers hidden (each clip alone, the texts left out for
+// contrast): an edit to a text or another clip used to draw all of those again (13 s of a 15 s
+// check on a 40 s trailer, measured 2026-11-22).
+function unseen(old, now, id) {
+  return [old, now].every((entry) => {
+    const layer = entry.layers.get(id)?.layer;
+    return layer && layer.visible === false && !layer.isMask;
+  });
+}
+
 // True when a changed layer is a mask, is hidden (it may be the next visible layer of a mask), or has
 // a mask as its nearest visible neighbor on either side in either scene: the mask would paint it.
 // Changed layers are top-level here (changedBetween gives up on a layer in a group), so neighbors are
 // counted among the top-level layers only: a group's children can sit anywhere in the flat list (run 8's
-// smear group at 7 had its children at 18 to 21).
+// smear group at 7 had its children at 18 to 21). A layer hidden in both scenes (unseen) is left out.
 function touchesMask(old, now, changed) {
   for (const entry of [old, now]) {
     const layers = entry.order.map((id) => entry.layers.get(id).layer).filter((layer) => !layer.parentId);
     for (let at = 0; at < layers.length; at += 1) {
-      if (!changed.has(layers[at].id)) continue;
+      if (!changed.has(layers[at].id) || unseen(old, now, layers[at].id)) continue;
       if (layers[at].isMask || layers[at].visible === false) return true;
       for (const step of [-1, 1]) {
         let near = at + step;
@@ -94,6 +106,7 @@ export function createFrameReuse({ maxEntries = MAX_ENTRIES, maxBytes = MAX_BYTE
     const order = (entry) => entry.order.filter((id) => !changed.has(id)).join("\n");
     if (order(old) !== order(now)) return null;
     for (const entry of [old, now]) for (const id of changed) {
+      if (unseen(old, now, id)) continue;
       const layer = entry.layers.get(id)?.layer;
       if (layer && (layer.parentId || layer.isMask || layer.type === "group")) return null;
     }
