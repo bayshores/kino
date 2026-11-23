@@ -1888,6 +1888,12 @@ How to read it:
   frames seen); the live picture's tilted layers ask Chromium for their WebGL context back and draw
   again. Evidence: `backend/raster-capture.test.mjs`, `frontend/tilt.test.js`. Gap: after 3 losses
   the window itself draws on the processor until kino restarts (the restart chip).
+- **Raster worker keeps picture bytes**: Verified with a unit test and a real draft. The worker keeps
+  the bytes of picture files it answered (by path, size and modified time, 64 MB, least recent out),
+  while Chromium still decodes each paint's pictures afresh. A 40 s 960x540 trailer draft (3,644
+  answers): 4.0 to 2.0 ms an answer, drawing 121.2 and 134.6 s on main against 116.4 s (a loaded
+  Mac). Only frames 116 to 120 differ, as they do between two runs of main. Evidence:
+  `backend/raster-capture.test.mjs`. Gap: drafts are still slower than real time.
 - **Tilted pictures with effects drawn flat once** (exports): Verified on a Mac. A tilted group with
   effects that links a picture of the export (stills, video frames) gets its bytes from the worker
   and is drawn into one flat bitmap, so its effects run once a frame, not once per triangle; without
