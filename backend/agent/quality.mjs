@@ -37,7 +37,7 @@ import { createFrameReuse } from "./frame-reuse.mjs";
 import { sceneKey } from "./look.mjs";
 import { inBackground, waitForQuiet } from "../render-activity.mjs";
 import { round as round3 } from "../../engine/numbers.js";
-import { mediaPlaybackRange } from "../../engine/playback.js";
+import { loudestPlayed } from "../../engine/songPlay.js";
 import { isMusicLayer } from "../../engine/quality/rules/sound.js";
 
 const CACHE_SIZE = 64;
@@ -586,12 +586,8 @@ async function heardSpeech(scene, transcriptOf, make, loudnessOf = null, levelsO
     // The file's loudness in LUFS (backend/loudness-curve.mjs) for the measured sound rules.
     const levels = levelsOf ? await levelsOf(layer, { make }).catch(() => null) : null;
     const shape = entry.music && songOf ? await songOf(layer).catch(() => null) : null;
-    const range = shape ? mediaPlaybackRange(layer, scene.duration) : null;
-    // Only a clip that plays at its own speed maps file seconds to scene seconds one to one.
-    const top = range && !range.remapped ? (shape.sections ?? [])
-      .filter((part) => part.kind !== "intro" && part.kind !== "outro" && Number.isFinite(part.weight) && part.at > range.offset && part.at < range.offset + range.duration)
-      .sort((a, b) => b.weight - a.weight || a.at - b.at)[0] : null;
-    const change = top ? { time: round3(range.start + top.at - range.offset), kind: top.kind } : null;
+    // Through every layer that plays the song's file (engine/songPlay.js), so a song cut into pieces has the change it plays.
+    const change = shape ? loudestPlayed(scene, layer.src, shape.sections) : null;
     list.push({ ...entry, ...(loudness?.available ? { loudness } : {}), ...(levels ? { levels } : {}), ...(change ? { change } : {}) });
   }
   return list;

@@ -145,6 +145,7 @@ import { animationTreeEntries } from "../../engine/animationTree.js";
 import { decodeMono } from "../audio-analysis.mjs";
 import { createMusicMaps } from "../music-map.mjs";
 import { joinsText, musicMapText, songJoins, songPieces } from "../../engine/musicMap.js";
+import { heardAt, songPlays } from "../../engine/songPlay.js";
 import { barGrid } from "../../engine/fitMusic.js";
 import { makeTempFolder, removeTempFolder } from "../temp-folders.mjs";
 import { heardLines as soundLines, sectionsInVideo, soundMapImage, soundMapText, volumeDips } from "./sound-map.mjs";
@@ -10534,17 +10535,27 @@ export function createAgentService(deps) {
   // {at, weight}), or null with no song layer. grid and events are null with no saved beat grid.
   async function songGridFor(document, scene) {
     const song = await sceneSong(document, scene);
-    const layer = song?.layer ?? (await savedSoundKinds(scene, document)).find((entry) => entry.music)?.layer ?? null;
+    const first = song?.layer ?? (await savedSoundKinds(scene, document)).find((entry) => entry.music)?.layer ?? null;
+    // A song cut into pieces (several audio layers of one file): the ending, its hits and its ring are the
+    // piece that plays last; the beats, onsets and bar lines are read through every piece (engine/songPlay.js).
+    const plays = first ? songPlays(scene, first.src) : [];
+    const layer = plays.reduce((last, play) => (!last || play.end > last.end ? play : last), null)?.layer ?? first;
     const range = layer ? mediaPlaybackRange(layer, scene.duration) : null;
     if (!range) return null;
-    const toScene = (time) => Math.round((range.start + time - range.offset) * 1000) / 1000;
+    const straight = (time) => Math.round((range.start + time - range.offset) * 1000) / 1000;
+    // The last piece's file plays on past the scene's end, so a hit after the end (an end moved later) counts.
+    const through = (time) => {
+      if (!plays.length) return [straight(time)];
+      const heard = heardAt(plays, time, { fade: false });
+      return heard.length || time < range.offset + range.duration ? heard : [straight(time)];
+    };
     let grid = null, events = null, fileSeconds = null;
     try {
       const beats = JSON.parse(await readFile(`${mediaFileOf(layer)}.beats`, "utf8"));
       fileSeconds = Number.isFinite(beats.duration) ? beats.duration : null;
       if (!range.remapped) {
-        const weighted = (beats.onsets ?? []).map((onset) => ({ at: toScene(onset.time), weight: Number.isFinite(onset.weight) ? onset.weight : 0 })).filter((onset) => Number.isFinite(onset.at));
-        grid = { onsets: weighted.map((onset) => onset.at), beats: (beats.beats ?? []).map(toScene) };
+        const weighted = (beats.onsets ?? []).flatMap((onset) => through(onset.time).map((at) => ({ at, weight: Number.isFinite(onset.weight) ? onset.weight : 0 }))).filter((onset) => Number.isFinite(onset.at)).sort((a, b) => a.at - b.at);
+        grid = { onsets: weighted.map((onset) => onset.at), beats: (beats.beats ?? []).flatMap(through).sort((a, b) => a - b) };
         events = { onsets: weighted, beats: grid.beats };
       }
     } catch { /* no saved beat grid: the ending says so */ }
@@ -10553,11 +10564,11 @@ export function createAgentService(deps) {
     const barLines = song && !range.remapped && Array.isArray(song.shape?.bars?.lines) && song.shape.bars.lines.length >= 2 ? song.shape.bars.lines : null;
     if (barLines) {
       const dropBar = (song.shape.sections ?? []).find((part) => part.kind === "drop" && Number.isInteger(part.bar))?.bar ?? 0;
-      const bars = barLines.map((time, index) => ({ at: toScene(time), kind: (index - dropBar) % 4 === 0 ? "phrase" : "bar" }));
+      const bars = barLines.flatMap((time, index) => through(time).map((at) => ({ at, kind: (index - dropBar) % 4 === 0 ? "phrase" : "bar" }))).sort((a, b) => a.at - b.at);
       grid = { onsets: grid?.onsets ?? [], beats: grid?.beats ?? [], bars };
       events = { onsets: events?.onsets ?? [], beats: events?.beats ?? [], bars };
     }
-    return { song, layer, range, grid: events ? events : null, ending: grid, fileSeconds };
+    return { song, layer, range, plays, grid: events ? events : null, ending: grid, fileSeconds };
   }
 
   // The scene second the song's file runs out (Infinity when its length is unknown).
@@ -10572,8 +10583,9 @@ export function createAgentService(deps) {
     const grid = found.ending;
     const name = String(layer.name ?? layer.id).slice(0, 24);
     const lines = [];
-    const sections = song && !range.remapped ? songSections(song.shape, { offset: range.offset - range.start, to: scene.duration })?.sections ?? [] : [];
-    const cues = sections.filter((part) => part.from > 0.05 && part.from < scene.duration - 0.05 && part.kind !== "open").map((part) => ({ at: part.from, kind: part.kind }));
+    // Through every piece of the song file (engine/songPlay.js), so a cut-out part has no drop or outro here.
+    const sections = song && found.plays?.length ? songSections(song.shape, { plays: found.plays, to: scene.duration })?.sections ?? [] : [];
+    const cues = sections.filter((part) => part.starts !== false && part.from > 0.05 && part.from < scene.duration - 0.05 && part.kind !== "open").map((part) => ({ at: part.from, kind: part.kind }));
     const read = [...cues.filter((cue) => /drop/.test(cue.kind)), ...cues.filter((cue) => !/drop/.test(cue.kind))].slice(0, CUES_READ).sort((a, b) => a.at - b.at);
     const kept = keptLinesOf(scene, (each) => String(each.name ?? each.id).slice(0, 24));
     // Read as a default render plays the mix ("auto"'s gain, then the limiter: a drop the limiter
@@ -10683,8 +10695,11 @@ export function createAgentService(deps) {
       tried.add(file);
       const song = await measured(file);
       if (!song) continue;
-      const range = mediaPlaybackRange(layer, scene.duration);
-      return shotsNeeded({ ...song, ...(range && !range.remapped ? { from: range.offset, to: range.offset + range.duration } : {}) });
+      // Each stretch of the file the video plays (a song cut into pieces has several), their shots together.
+      const plays = songPlays(scene, layer.src);
+      const needs = (plays.length ? plays : [null]).map((play) => shotsNeeded({ ...song, ...(play ? { from: play.from, to: play.to } : {}) })).filter(Boolean);
+      if (needs.length < 2) return needs[0] ?? null;
+      return { bpm: needs[0].bpm, shots: needs.reduce((sum, need) => sum + need.shots, 0), import: needs.reduce((sum, need) => sum + need.import, 0), parts: needs.flatMap((need) => need.parts) };
     }
     const songs = media.filter((item) => mediaAllowedIn(item, document.id) && String(item.mime ?? "").startsWith("audio/") && item.credit
       && !/^sfx:/.test(String(item.credit?.id ?? "")) && item.duration >= 20).sort((a, b) => b.duration - a.duration);

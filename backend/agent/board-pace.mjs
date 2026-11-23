@@ -4,6 +4,7 @@
 import { boardSpan, mainScene, pinnedDrop } from "../../engine/board.js";
 import { paceFacts, paceLine, beatLine } from "../../engine/cutFacts.js";
 import { songSections } from "../../engine/footage/pace.js";
+import { songPlays } from "../../engine/songPlay.js";
 import { beatGrid, editBeats } from "../../engine/footage/cuts.js";
 import { medianOf, nearestBeats, defaultPace } from "../../engine/footage/refPace.js";
 import { boardSpans, cueShowLines, cueShows, storyCues } from "../../engine/footage/cueShows.js";
@@ -38,11 +39,10 @@ export function boardPaceFacts({ document, shape = null, analysis = null, refs =
   // With no music named on the board, the cue lines read `music` (the scene's song layer with a
   // saved shape); the pace and beat lines stay the board's own.
   const layer = named ?? music;
-  // A sped-up or reversed song has no straight file-to-edit mapping: whole-board pace only.
-  const played = layer ? mediaPlaybackRange(layer, Number(scene.duration) || 0) : null;
-  const range = played && !played.remapped ? played : null;
-  const offset = range ? range.offset - range.start : null;
-  const song = range && shape ? songSections(shape, { offset, to: span.end }) : null;
+  // Every layer that plays the song's file, as pieces (engine/songPlay.js): a song cut into pieces is
+  // read the way it sounds, a cut-out part has no sections. A reversed piece is left out.
+  const plays = layer && shape ? songPlays(scene, layer.src) : [];
+  const song = plays.length ? songSections(shape, { plays, to: span.end }) : null;
   const drops = named ? (song?.seams ?? []).filter((seam) => seam.kind === "drop" && seam.at > span.start && seam.at < span.end) : [];
   const heaviest = drops.reduce((best, seam) => (!best || (seam.weight ?? 0) > (best.weight ?? 0) ? seam : best), null);
   const turn = heaviest ? { at: heaviest.at, kind: heaviest.kind } : null;
@@ -52,6 +52,9 @@ export function boardPaceFacts({ document, shape = null, analysis = null, refs =
   const refFacts = measured.map((ref) => paceFacts({ cuts: ref.numbers.cuts, seconds: ref.numbers.seconds, turn: ref.heard?.change?.at ?? null }));
   const shows = boardCueShows(board, song, span, media, { scene, spine });
   const facts = { turn, ours, refs: refFacts, beats: null, period: null, times: [], why: null, shows };
+  // The beat times run from the turn along the piece that plays it, at its own speed 1 (a sped piece: no beat times).
+  const piece = turn ? plays.find((play) => turn.at >= play.start - 1e-3 && turn.at < play.end - 1e-3 && Math.abs((play.to - play.from) - (play.end - play.start)) < 1e-3) ?? null : null;
+  const range = piece ? { offset: piece.from, start: piece.start, end: Math.min(piece.end, span.end) } : null;
   const grid = turn && range ? beatGrid(analysis) : null;
   if (!grid) return facts;
   const turned = refFacts.filter((ref) => ref.after?.median > 0);
@@ -72,7 +75,7 @@ export function boardPaceFacts({ document, shape = null, analysis = null, refs =
   const times = [];
   for (let index = first; ; index += beats) {
     const time = at.at(index);
-    if (time >= span.end - 1e-3) break;
+    if (time >= range.end - 1e-3) break;
     times.push(time);
   }
   return { ...facts, beats, period: round(grid.period, 3), times, why };
@@ -86,7 +89,7 @@ export function boardPaceFacts({ document, shape = null, analysis = null, refs =
  * without a song. Null with neither.
  */
 function boardCueShows(board, song, span, { nameOf = (src) => src, tagsOf = () => null, pool = [] } = {}, { scene = null, spine = null } = {}) {
-  const cues = (song?.sections ?? []).filter((section) => section.from > span.start + 1e-3 && section.from < span.end - 1e-3).map((section) => ({ at: section.from, kind: section.kind }));
+  const cues = (song?.sections ?? []).filter((section) => section.starts !== false && section.from > span.start + 1e-3 && section.from < span.end - 1e-3).map((section) => ({ at: section.from, kind: section.kind }));
   const story = boardStoryCues(board, { nameOf, spine, start: span.start });
   if (!cues.length && !story.length) return null;
   // A shot built reversed in the scene (the board has no reverse) is read on its layer's clock.
@@ -124,9 +127,9 @@ export function boardStoryCues(board, { nameOf = (src) => src, spine = null, sta
  */
 export function sceneCueShows({ scene, music, shape, media = {}, document = null, story = [] }) {
   const seconds = Number(scene?.duration) || 0;
-  const played = music && shape ? mediaPlaybackRange(music, seconds) : null;
-  const song = played && !played.remapped ? songSections(shape, { offset: played.offset - played.start, to: seconds }) : null;
-  const cues = (song?.sections ?? []).filter((section) => section.from > 1e-3 && section.from < seconds - 1e-3).map((section) => ({ at: section.from, kind: section.kind }));
+  const plays = music && shape ? songPlays(scene, music.src) : [];
+  const song = plays.length ? songSections(shape, { plays, to: seconds }) : null;
+  const cues = (song?.sections ?? []).filter((section) => section.starts !== false && section.from > 1e-3 && section.from < seconds - 1e-3).map((section) => ({ at: section.from, kind: section.kind }));
   const told = story.filter((cue) => cue.at > 1e-3 && cue.at < seconds - 1e-3);
   if (!cues.length && !told.length) return null;
   const { nameOf = (src) => src, tagsOf = () => null, pool = [] } = media;

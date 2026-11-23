@@ -86,7 +86,9 @@ export const sectionBeats = (energy) => (energy >= 2 / 3 ? [1, 2] : energy >= 1 
 
 /**
  * The song's sections and seams in edit time, for a cut planner locked to them. shape:
- * {sections, seams} in file seconds (song-shape.mjs); offset: the file time at edit time 0; curve:
+ * {sections, seams} in file seconds (song-shape.mjs); offset: the file time at edit time 0 (or plays,
+ * engine/songPlay.js songPlays: the stretches of the file an edit that cuts the song into pieces plays,
+ * each seam and section read through them, a part no piece plays left out); curve:
  * the song's loudness in dB every half second (file time); to: the edit's length; scale: the
  * request's pace on the ranges (0.5 halves every section's beats, 2 doubles them, at least 1 beat).
  * Returns null when the shape has nothing in the edit, else:
@@ -98,11 +100,18 @@ export const sectionBeats = (energy) => (energy >= 2 / 3 ? [1, 2] : energy >= 1 
  *             section's mean loudness, spread over the measured dB range (at least ENERGY_SPREAD,
  *             so close sections stay near 0.5); beats, the shot-length range
  */
-export function songSections(shape, { offset, curve = [], to = Infinity, scale = 1 }) {
+export function songSections(shape, { offset = 0, plays = null, curve = [], to = Infinity, scale = 1 }) {
   const parts = (shape?.sections ?? []).filter((part) => Number.isFinite(part?.at) && typeof part.kind === "string").sort((a, b) => a.at - b.at);
   const marks = (shape?.seams ?? []).filter((seam) => Number.isFinite(seam?.at) && typeof seam.kind === "string").sort((a, b) => a.at - b.at);
   if (!parts.length && !marks.length) return null;
-  const edit = (time) => Math.round((time - offset) * 1000) / 1000;
+  const round3 = (time) => Math.round(time * 1000) / 1000;
+  // `plays` (engine/songPlay.js songPlays): the stretches of the file the edit plays, when it cuts the
+  // song into pieces. Each file second is read through every stretch that plays it; one that no piece
+  // plays is left out, and a section is cut to what plays. Without `plays` the file plays straight
+  // from `offset` (the file second at edit time 0).
+  const windows = plays ?? [{ from: 0, to: Infinity, full: 0, at: (time) => time - offset }];
+  // The edit seconds a file second is heard at (once per piece that plays it; a change in a fade in is heard at full volume).
+  const heard = (time) => windows.flatMap((window) => (time >= window.from - 1e-6 && time < window.to - 1e-6 ? [round3(window.at(Math.max(time, window.full ?? 0)))] : []));
   const spans = (parts[0]?.at ?? Infinity) > 0 ? [{ at: 0, kind: "open" }, ...parts] : parts;
   const loudness = spans.map((part, index) => {
     const end = spans[index + 1]?.at ?? curve.length / 2;
@@ -112,11 +121,15 @@ export function songSections(shape, { offset, curve = [], to = Infinity, scale =
   const known = loudness.filter(Number.isFinite);
   const low = Math.min(...known), high = Math.max(...known);
   const middle = (low + high) / 2, spread = Math.max(high - low, ENERGY_SPREAD);
-  const sections = spans.map((part, index) => {
+  // Each section as each piece plays it: cut to the stretch the piece plays, so a part cut out is not in it.
+  const sections = windows.flatMap((window) => spans.map((part, index) => {
+    const [lo, hi] = [Math.max(part.at, window.from), Math.min(spans[index + 1]?.at ?? Infinity, window.to)];
+    if (!(hi > lo)) return null;
     const energy = Number.isFinite(loudness[index]) ? Math.round((0.5 + (loudness[index] - middle) / spread) * 100) / 100 : 0.5;
     const beats = sectionBeats(energy).map((count) => Math.max(1, Math.round(count * scale)));
-    return { from: Math.max(0, edit(part.at)), to: Math.min(to, edit(spans[index + 1]?.at ?? Infinity)), kind: part.kind, energy, smooth: SMOOTH_KINDS.has(part.kind) || (part.kind === "open" && energy < 1 / 3), beats };
-  }).filter((part) => part.to > part.from);
+    // starts: false when a piece enters the section part way (a cut), so the section's own start is not heard there.
+    return { from: Math.max(0, round3(window.at(Math.min(hi, Math.max(lo, window.full ?? 0))))), to: Math.min(to, round3(window.at(hi))), kind: part.kind, energy, smooth: SMOOTH_KINDS.has(part.kind) || (part.kind === "open" && energy < 1 / 3), beats, ...(part.at >= window.from - 1e-6 ? {} : { starts: false }) };
+  })).filter((part) => part && part.to > part.from).sort((a, b) => a.from - b.from);
   // A rest ends on its return or on the next section edge, whichever comes first: song-shape.mjs
   // drops the return of a stop right before a drop (the drop's edge is that hit), so a later
   // return must never stretch the rest across the drop.
@@ -126,12 +139,16 @@ export function songSections(shape, { offset, curve = [], to = Infinity, scale =
     const back = marks.slice(index + 1).find((entry) => entry.kind === "return")?.at ?? Infinity;
     const edge = parts.find((part) => part.at > seam.at + 1e-6)?.at ?? Infinity;
     const end = Math.min(back, edge);
-    if (end - seam.at <= REST_MOST) rests.push({ from: edit(seam.at), to: edit(end) });
+    if (end - seam.at > REST_MOST) return;
+    for (const window of windows) {
+      const [lo, hi] = [Math.max(seam.at, window.from), Math.min(end, window.to)];
+      if (hi > lo) rests.push({ from: round3(window.at(lo)), to: round3(window.at(hi)) });
+    }
   });
   const inRest = (at) => rests.some((rest) => at > rest.from + 1e-6 && at < rest.to - 1e-6);
   // Section edges always stay (no rest spans one); other seams inside a rest are held through.
-  const seams = [...parts.map((part) => ({ at: edit(part.at), kind: part.kind, ...(Number.isFinite(part.weight) ? { weight: part.weight } : {}) })),
-    ...marks.filter((seam) => LOCKED_SEAMS.has(seam.kind)).map((seam) => ({ at: edit(seam.at), kind: seam.kind, ...(Number.isFinite(seam.weight) ? { weight: seam.weight } : {}) })).filter((seam) => !inRest(seam.at))]
+  const seamsOf = (list) => list.flatMap((entry) => heard(entry.at).map((at) => ({ at, kind: entry.kind, ...(Number.isFinite(entry.weight) ? { weight: entry.weight } : {}) })));
+  const seams = [...seamsOf(parts), ...seamsOf(marks.filter((seam) => LOCKED_SEAMS.has(seam.kind))).filter((seam) => !inRest(seam.at))]
     .filter((seam) => seam.at > 0 && seam.at < to).sort((a, b) => a.at - b.at);
   if (!seams.length && !rests.some((rest) => rest.to > 0 && rest.from < to)) return null;
   return { seams, rests: rests.filter((rest) => rest.to > 0 && rest.from < to), sections };

@@ -49,6 +49,14 @@ export function sceneTimes(layer, sceneDuration, times) {
     .sort((left, right) => left - right);
 }
 
+// The layers that play the same file as `layer` (a song cut into pieces), the layer itself first; not a
+// sound effect or a song move's own slice (engine/songPlay.js reads the pieces the same way).
+function pieceLayers(scene, layer) {
+  const same = (scene.layers ?? []).filter((other) => other !== layer && SOUND_TYPES.has(other.type) && other.src === layer.src && other.enabled !== false
+    && !/^(sfx-|song-(stutter|reverse|tapestop|echo)-\d+)/.test(String(other.id ?? "")));
+  return [layer, ...same];
+}
+
 /** The stretch of the file a range plays: { from, to } in file seconds. */
 function fileSpan(layer, range) {
   if (!range.remapped) return { from: range.offset, to: range.offset + range.duration };
@@ -73,17 +81,19 @@ export function applyDetectBeats(document, operation) {
   const weighted = analysis.onsets.some((onset) => typeof onset.weight === "number");
   const grid = weighted ? barGrid(analysis) : null;
   const headIndex = grid ? analysis.beats.indexOf(grid.downbeat) : -1;
+  // Each file second is placed through every layer that plays the file, so a song cut into pieces has its
+  // beats where they sound (a part cut out has none; a loop's beats come twice).
+  const pieces = pieceLayers(scene, layer);
+  const through = (time) => pieces.flatMap((piece) => sceneTimes(piece, scene.duration, [time]));
   const beats = analysis.beats
-    .map((time, index) => ({ time: sceneTimes(layer, scene.duration, [time])[0], ...(headIndex >= 0 && (index - headIndex) % 4 === 0 ? { downbeat: true } : {}) }))
-    .filter((beat) => beat.time !== undefined)
+    .flatMap((time, index) => through(time).map((placed) => ({ time: placed, ...(headIndex >= 0 && (index - headIndex) % 4 === 0 ? { downbeat: true } : {}) })))
     .sort((a, b) => a.time - b.time);
   const others = (document.cues ?? []).filter((cue) => !MUSIC_CUE_KINDS.includes(cue.kind)).length;
   let onsets = [];
   let accents = [];
   if (operation.onsets !== false) {
     const placed = analysis.onsets
-      .map((onset) => ({ time: sceneTimes(layer, scene.duration, [onset.time])[0], strength: onset.strength, ...(weighted ? { weight: onset.weight ?? 0, band: onset.band ?? "mid" } : {}) }))
-      .filter((onset) => onset.time !== undefined);
+      .flatMap((onset) => through(onset.time).map((time) => ({ time, strength: onset.strength, ...(weighted ? { weight: onset.weight ?? 0, band: onset.band ?? "mid" } : {}) })));
     if (weighted) accents = pickAccents(placed, beats, document.cues ?? []).slice(0, Math.max(0, MAX_CUES - others - beats.length));
     const room = Math.max(0, Math.min(MAX_ONSET_CUES, MAX_CUES - others - beats.length - accents.length));
     // The strongest ones when there are too many, back in time order.

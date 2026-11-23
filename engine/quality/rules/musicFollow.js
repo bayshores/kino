@@ -13,6 +13,7 @@
 // {layerId: bands}, the saved .bands of each music layer). The measure is musicDrive.js musicFollow.
 import { mediaPlaybackRange, mediaSoundTime } from "../../playback.js";
 import { FOLLOW_LAGS, musicFollow, withoutCuts } from "../../musicDrive.js";
+import { songPlays } from "../../songPlay.js";
 import { sec } from "../analysis.js";
 
 const BANDS = ["low", "mid", "high"];
@@ -56,24 +57,31 @@ export function modelMotion(model) {
  */
 export function sceneMusicFollow(model, scene, musicBands) {
   if (!scene || !musicBands) return null;
+  // The song is every layer that plays its file (a song cut into pieces: engine/songPlay.js), the stretch it
+  // plays their total; the layer named is its longest piece.
   let best = null;
+  const total = new Map();
   for (const layer of scene.layers ?? []) {
     const bands = musicBands[layer.id];
     const range = bands?.hits ? mediaPlaybackRange(layer, scene.duration) : null;
-    if (range && range.end - range.start >= MIN_SECONDS && (!best || range.end - range.start > best.range.end - best.range.start)) best = { layer, bands, range };
+    if (!range) continue;
+    total.set(layer.src, (total.get(layer.src) ?? 0) + range.end - range.start);
+    if (!best || range.end - range.start > best.range.end - best.range.start) best = { layer, bands, range };
   }
-  if (!best) return null;
+  if (!best || (total.get(best.layer.src) ?? 0) < MIN_SECONDS) return null;
   const { layer, bands, range } = best;
-  const indexes = model.times.map((time, index) => (time >= range.start && time <= range.end ? index : -1)).filter((index) => index >= 0);
+  const pieces = songPlays(scene, layer.src).filter((play) => musicBands[play.layer.id]?.hits);
+  const group = pieces.length ? pieces : [{ layer, start: range.start, end: range.end }];
+  const samples = model.times.map((time, index) => ({ index, time, piece: group.find((play) => time >= play.start && time <= play.end)?.layer })).filter((sample) => sample.piece);
   const motion = withoutCuts(modelMotion(model), CUT_FLOOR);
-  const hits = Object.fromEntries(BANDS.filter((band) => bands.hits[band]).map((band) => [band, indexes.map((index) => {
+  const hits = Object.fromEntries(BANDS.filter((band) => bands.hits[band]).map((band) => [band, samples.map(({ time, piece }) => {
     // The onset nearest the sample's moment of the file.
-    const at = Math.round(Math.max(0, mediaSoundTime(layer, model.times[index])) * bands.rate);
+    const at = Math.round(Math.max(0, mediaSoundTime(piece, time)) * bands.rate);
     return finite(bands.hits[band][at]);
   })]));
-  const follow = musicFollow(indexes.map((index) => motion[index]), hits, { lags: FOLLOW_LAGS });
+  const follow = musicFollow(samples.map(({ index }) => motion[index]), hits, { lags: FOLLOW_LAGS });
   if (!Object.keys(follow).length) return null;
-  return { layer, from: range.start, to: range.end, bands: follow };
+  return { layer, from: Math.min(...group.map((play) => play.start)), to: Math.max(...group.map((play) => play.end)), bands: follow };
 }
 
 /** "low lift 1.62 lag -1 · mid 1.04 lag +2": each band's numbers. */
