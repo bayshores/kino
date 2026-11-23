@@ -22,8 +22,8 @@ import { mediaIdFromSource } from "../engine/replaceMedia.js";
 import { ffmpegCommand } from "./media-probe.mjs";
 import { probeVideo } from "./cutout/cutout.mjs";
 
-// The traced frame's long side, px. Measured on a 640x360 test clip: 480 keeps a face's eyes and
-// mouth as separate strokes; it costs about LINE_MS a drawing (see the receipt's msPerDrawing).
+// The traced frame's long side, px. 480 should keep a face's eyes and
+// mouth as separate strokes (a guess); measured 6.2 ms a drawing at 480x270 (testsrc2), the receipt's msPerDrawing.
 export const LINE_SIDE = 480;
 // All .lines side files together (a guess: 10 s of a busy clip on twos is about 2 MB).
 export const LINE_ART_BYTES = 256 * 1024 * 1024;
@@ -135,7 +135,7 @@ function playedRange(layer, scene) {
 }
 
 /** The drawings of a clip: {version, width, height, rate, times, paths, strokes, points, ms}. */
-async function traceClip({ file, isVideo, alpha, range, rate, detail }) {
+async function traceClip({ file, isVideo, probe, alpha, range, rate, detail }) {
   const times = [], paths = [];
   let strokes = 0, points = 0, ms = 0;
   const trace = (rgba, grid) => {
@@ -154,7 +154,6 @@ async function traceClip({ file, isVideo, alpha, range, rate, detail }) {
     times.push(0); paths.push(trace(context.getImageData(0, 0, grid.width, grid.height).data, grid));
     return { version: LINE_ART_VERSION, ...grid, rate: 0, times, paths, strokes, points, ms };
   }
-  const probe = await probeVideo(file);
   const grid = gridOf(probe.width, probe.height);
   const step = Math.max(1, Math.round(probe.fps / rate));
   // From a frame on the drawing grid, so the same frames are drawn whatever part is traced.
@@ -188,7 +187,7 @@ export async function applyLineArt(document, op, { mediaRoot } = {}) {
   const isVideo = layer.type === "video";
   const detail = op.detail ?? LINE_DEFAULTS.detail;
   // On twos: half the clip's frames up to 30 fps, about 12 drawings a second above it.
-  const fps = isVideo ? (await probeVideo(file)).fps : 0;
+  const probe = isVideo ? await probeVideo(file) : null, fps = probe?.fps ?? 0;
   const rate = op.frameRate ?? layer.frameRate ?? (fps <= 30 ? fps / 2 : fps / Math.round(fps / 12));
   const range = playedRange(layer, scene);
   const info = await stat(file);
@@ -199,7 +198,7 @@ export async function applyLineArt(document, op, { mediaRoot } = {}) {
   let data = existsSync(target) ? await readLineArt(linesSrc, mediaRoot) : null;
   const cached = Boolean(data && !data.error);
   if (!cached) {
-    data = await traceClip({ file, isVideo, alpha: Boolean(cutout) && /\.webm$/i.test(file), range, rate, detail });
+    data = await traceClip({ file, isVideo, probe, alpha: Boolean(cutout) && /\.webm$/i.test(file), range, rate, detail });
     const { strokes, points, ms, ...saved } = data;
     const temporary = `${target}.${randomUUID()}.tmp`;
     await writeFile(temporary, JSON.stringify({ ...saved, strokes, points, msPerDrawing: Math.round((ms / saved.times.length) * 10) / 10 }), { mode: 0o600 });
