@@ -35,6 +35,17 @@ export function moveRetry(operation, message, suggestions = []) {
   if (shortest) return /frames:1 for one frame/.test(text) ? { ...without(operation, "dur"), frames: 1 } : { ...operation, dur: Number(shortest[1]) };
   if (/takes frames or dur, not both/.test(text)) return without(operation, "dur");
 
+  // velocity: the clip's last frame comes before its last key; the refusal names the latest the key can sit.
+  const latest = /the latest the last key can sit is ([\d.]+) (s|beats) after at/.exec(text);
+  if (latest) {
+    const key = latest[2] === "s" ? "times" : "beats";
+    if (Array.isArray(operation[key]) && operation[key].length) {
+      const keys = [...operation[key].slice(0, -1), Number(latest[1])];
+      // Seconds snap to half beats of a tempo, which could land past the end again.
+      return key === "times" ? { ...operation, times: keys, snap: "none" } : { ...operation, beats: keys };
+    }
+  }
+
   const unknown = /has no field "([^"]+)"/.exec(text)?.[1];
   if (unknown) {
     const near = nearMiss(unknown, fields);

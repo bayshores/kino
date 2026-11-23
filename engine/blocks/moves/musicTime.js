@@ -15,7 +15,7 @@
 import { createLayer } from "../../model.js";
 import { speedAnimations } from "../../animation.js";
 import { MAX_MEDIA_SPEED, MIN_MEDIA_SPEED, isReversed, speedAtClock } from "../../mediaTime.js";
-import { mediaFrameState } from "../../playback.js";
+import { effectiveMediaDuration, mediaFrameState } from "../../playback.js";
 import { CURVES, hide, motion, round, show } from "./kit.js";
 
 const FRAME = 1 / 30;
@@ -130,6 +130,25 @@ export function velocityAnimations(keys, own, curve) {
   return made;
 }
 
+/**
+ * The latest time the last of `keys` can sit and still be inside the clip's Play range, or null when
+ * that would be within 2 frames of the key before it. `rampOf(keys)` is the layer with the ramp for
+ * those keys; a shorter last ease changes the clip's end a little, so it settles in a few passes.
+ */
+function latestLastKey(layer, keys, rampOf) {
+  let time = keys.at(-1).time;
+  const floor = keys.length > 1 ? keys.at(-2).time + 2 * FRAME + 1e-6 : 0;
+  for (let pass = 0; pass < 8; pass += 1) {
+    const ramped = rampOf([...keys.slice(0, -1), { ...keys.at(-1), time }]);
+    if (plays(ramped, time)) return time;
+    const playEnd = (layer.mediaStart ?? 0) + effectiveMediaDuration(ramped);
+    if (!Number.isFinite(playEnd)) return null;
+    time = Math.min(Math.floor(playEnd * 1e4) / 1e4, round(time - 5e-4, 4));
+    if (time < floor) return null;
+  }
+  return null;
+}
+
 export const velocity = {
   name: "velocity",
   needsAt: true,
@@ -171,10 +190,27 @@ export const velocity = {
     const calm = (speed) => (ctx.reduced ? Math.min(speed, own) : speed);
     const keys = offsets.map((offset, index) => ({ time: round(t + offset, 4), speed: calm(input.speeds[index]) }));
     const from = round(keys[0].time - 2 * FRAME);
-    const end = keys.at(-1).time;
-    const clash = speedAnimations(layer).find((animation) => (animation.start ?? 0) < end - 1e-6 && (animation.start ?? 0) + (animation.duration ?? 0) > from + 1e-6);
+    const asked = keys.at(-1).time;
+    const clash = speedAnimations(layer).find((animation) => (animation.start ?? 0) < asked - 1e-6 && (animation.start ?? 0) + (animation.duration ?? 0) > from + 1e-6);
     if (clash) throw new Error(`velocity: ${layer.id} already changes speed from ${round(clash.start ?? 0)} s to ${round((clash.start ?? 0) + (clash.duration ?? 0))} s (${clash.name ?? clash.id}); give an at outside it, or remove that ramp first.`);
-    const made = velocityAnimations(keys, own, ctx.ease(VELOCITY_CURVE));
+    const curve = ctx.ease(VELOCITY_CURVE);
+    const rampOf = (list) => ({ ...layer, animations: [...(layer.animations ?? []), ...velocityAnimations(list, own, curve)] });
+    if (plays(layer, keys[0].time) && !plays(rampOf(keys), asked)) {
+      // The clip's last frame comes before the last key: pull the key back to it. The ramp's end moves
+      // the clip's end a little, so it takes a few passes. A key more than a frame past it is refused.
+      const latest = latestLastKey(layer, keys, rampOf);
+      const down = (value) => Math.floor(value * 1e3 + 1e-6) / 1e3;
+      const spot = (time) => (input.beats ? `${down((time - t) / beat)} beats` : `${down(time - t)} s`);
+      if (latest && asked - latest <= FRAME + 1e-9) {
+        keys.at(-1).time = latest;
+        ctx.note(`velocity: ${layer.id} ended ${round(asked - latest, 3)} s before its last key (${spot(asked)} after at), so the last key now sits at ${spot(latest)} after at (${round(latest, 3)} s on the scene's clock), the clip's last frame`);
+      } else {
+        const fix = latest ? `; the latest the last key can sit is ${spot(latest)} after at (${round(latest, 3)} s on the scene's clock)` : "";
+        throw new Error(`velocity: ${layer.id} must play from ${keys[0].time} s (the first key) to the last key at ${asked} s at these speeds (its file or Play range ends first)${fix}; give lower speeds, fewer keys or an earlier mediaOffset.`);
+      }
+    }
+    const end = keys.at(-1).time;
+    const made = velocityAnimations(keys, own, curve);
     const ramped = { ...layer, animations: [...(layer.animations ?? []), ...made] };
     if (!plays(layer, keys[0].time) || !plays(ramped, end)) throw new Error(`velocity: ${layer.id} must play from ${keys[0].time} s (the first key) to the last key at ${end} s at these speeds (its file or Play range ends first); give lower speeds, fewer keys or an earlier mediaOffset.`);
     made.forEach((animation, index) => ctx.animate(layer.id, `key${index}`, animation, "layer"));

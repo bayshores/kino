@@ -278,8 +278,8 @@ export const zoomThrough = {
   anyOf: [["to", "target", "reverse"]],
   // A pull back is quick by default, and a push to a target can be a fast snap;
   // a push through to another shot needs room for the cut and the settle.
-  timing: (input) => (input.reverse ? { length: 0.4, shortest: 0.2 } : input.target ? { shortest: 0.2 } : { shortest: 0.5 }),
-  lasts: "default 0.9 (0.4 with reverse); at least 0.5 (0.2 with reverse or target)",
+  timing: (input) => (input.reverse ? { length: 0.4, shortest: 0.2 } : input.target ? { shortest: 0.2 } : { shortest: 0.3 }),
+  lasts: "default 0.9 (0.4 with reverse); at least 0.3 (0.2 with reverse or target)",
   example: { from: "shot-a", to: "shot-b", at: 1, point: [62, 40] },
   setup: "shot-a and shot-b, two full-frame pictures or videos",
   build(ctx, input) {

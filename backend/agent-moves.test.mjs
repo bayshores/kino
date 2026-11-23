@@ -286,6 +286,9 @@ test("a bad move op saves nothing and says what to change", async () => {
   const keyed = { op: "move", name: "velocity", layer: "clip", at: 1, speeds: [3, 0.3], beats: [0, 1] };
   const timed = moveRetry(keyed, "velocity beats: this project has no tempo (detect_beats or fit_music sets one); give times in seconds instead.");
   assert.deepEqual(timed, { op: "move", name: "velocity", layer: "clip", at: 1, speeds: [3, 0.3], times: "<your times in seconds>" });
+  // A last key past the clip's end: the retry puts the latest it can sit as the last time, unsnapped.
+  const late = { op: "move", name: "velocity", layer: "clip", at: 1, speeds: [1, 2], times: [0, 1.5] };
+  assert.deepEqual(moveRetry(late, "velocity: clip must play from 1 s (the first key) to the last key at 2.5 s at these speeds (its file or Play range ends first); the latest the last key can sit is 0.999 s after at (1.999 s on the scene's clock); give lower speeds."), { ...late, times: [0, 0.999], snap: "none" });
   assert.equal(JSON.stringify((await saved("bad")).document), before, "nothing was saved");
 });
 

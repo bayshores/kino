@@ -332,6 +332,19 @@ test("flash frames:1 is one flat frame with the cut under it; four of them close
   assert.match(runMove(MOVES.flash, { id: "flash7", input: readMoveInput(MOVES.flash, { from: "shot-a", to: "shot-b", frames: 1 }), scene, style, fonts: defaultFonts, start: 3, media, reduced: true }).notes.join("; "), /reduced motion, a plain cut/);
 });
 
+test("zoom-through runs from 0.3 s and parallax-stack from 0.5 s, the drift shrinking with the time; under that they say the shortest", () => {
+  const scene = sceneFor(1920, 1080);
+  const run = (name, fields, dur) => runMove(MOVES[name], { id: name, input: readMoveInput(MOVES[name], fields), scene, style: styleFor({ look: "crisp", frame: { width: 1920, height: 1080 } }), fonts: defaultFonts, start: 1, dur, media, seed: 1 });
+  const push = run("zoom-through", { from: "shot-a", to: "shot-b" }, 0.3).animations.find((entry) => entry.animation.id === "zoom-through.from-push").animation;
+  assert.deepEqual([push.start, push.to.scaleX > 1, push.duration > 0.1], [1, true, true]);
+  assert.throws(() => run("zoom-through", { from: "shot-a", to: "shot-b" }, 0.25), /zoom-through needs dur of at least 0.3 s/);
+  // The near layer drifts 7% of the frame at 1.5 s or more, half of that at 0.75 s (the same speed),. Under the shortest, the refusal names it.
+  const drift = (dur) => run("parallax-stack", { layers: ["shot-a", "phone"], direction: "left" }, dur).animations.find((entry) => entry.animation.id === "parallax-stack.layer2-drift").animation;
+  const [full, half] = [drift(1.5), drift(0.75)].map((animation) => animation.from.x - animation.to.x);
+  assert.ok(Math.abs(full - 134) <= 1 && Math.abs(half - 67) <= 1, `${full} and ${half} px`);
+  assert.throws(() => run("parallax-stack", { layers: ["shot-a", "phone"] }, 0.4), /parallax-stack needs dur of at least 0.5 s/);
+});
+
 test("readMoveInput refuses missing, unknown-shaped and out-of-range fields", () => {
   const zoom = MOVES["zoom-through"];
   assert.throws(() => readMoveInput(zoom, { from: "shot-a" }), /to/);
@@ -1861,6 +1874,13 @@ test("velocity eases the clip's speed between keys on beats, reads the area unde
   assert.throws(() => run({ speeds: [2, 0.5], beats: [0, 1] }), /no tempo/);
   assert.throws(() => run({ speeds: [2, 0.5, 2], times: [0, 1] }), /3 speeds need 3 times/);
   assert.throws(() => run({ speeds: [16, 16], times: [0, 1.5] }), /must play from .* to the last key/);
+  // A last key within a frame past the clip's last frame (file 2 s long, at 1 s: it ends at 2 s) moves back to it and says so;
+  // further past, the refusal names the latest the key can sit, and the retry sends that.
+  const ends = { ...scene, layers: scene.layers.map((layer) => (layer.id === "clip" ? { ...layer, mediaSourceDuration: 2 } : layer)) };
+  const near = run({ speeds: [1, 1], times: [0, 1.02] }, { on: ends });
+  assert.ok(near.animations.at(-1).animation.start + near.animations.at(-1).animation.duration <= 2 + 1e-6);
+  assert.match(near.notes.join(" "), /clip ended 0\.0\d* s before its last key \(1\.02 s after at\), so the last key now sits at (1|0\.99\d*) s after at \(2 s on the scene's clock\)/);
+  assert.throws(() => run({ speeds: [1, 1], times: [0, 1.5] }, { on: ends }), /the latest the last key can sit is (1|0\.99\d*) s after at/);
   // A clip that starts exactly at `at` plays from the first key: it is not read 2 frames earlier.
   const flush = { ...scene, layers: scene.layers.map((layer) => (layer.id === "clip" ? { ...layer, mediaStart: 1, mediaOffset: 0 } : layer)) };
   assert.ok(run({ speeds: [2, 0.5], times: [0, 1] }, { on: flush }).animations.length, "a clip that starts exactly at at plays from the first key");
