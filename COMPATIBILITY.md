@@ -2160,6 +2160,11 @@ How to read it:
   one line says when every sketch is 1.5x the slowest reference's median shot or more. Facts only; the round still
   shows. Evidence: `backend/tries.test.mjs` (stubbed render through `createTries`), `backend/inspire.test.mjs`. Gap:
   no server test renders a sketch round against real saved references.
+- **Sketches at one loudness**: Verified with real renders through `createTries`. A sketch round with sound plays at
+  one loudness: the saved references' median when the project has one (each sketch rendered once at it), else the
+  loudest sketch's own level, the ones more than 0.5 LU under rendered again at it. The receipt adds `Sound leveled
+  to one loudness, -17.8 LUFS (the loudest sketch's level): A -17.8, B -17.8 LUFS measured.` Two tone sketches 4 dB
+  apart: both -17.8. Evidence: `backend/tries.test.mjs`. Gap: the quieter sketches render twice (video included).
 - **Questions in the app**: Verified. `notes {action:"ask", question, options:[{name, detail}], recommend, context}` (or
   `questions:[...]`, up to 4) opens a question screen in the app: the question large in the agent's color, lettered answer
   rows with a "Pick" button each, "Something else" and "Your call"; questions asked together show as steps.

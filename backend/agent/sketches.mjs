@@ -687,6 +687,9 @@ export function sketchLines(round, refs = []) {
     const made = option.cached ? "cached, not rendered again" : `rendered in ${sec(option.renderSeconds)} s, ${sec(option.renderSeconds / length)} s per sketch second (measured on this machine)`;
     return `${head}: ${made}; ${factText(option.facts)}${paceText(option.facts, length, paced)}${builtText(option)}`;
   });
+  // One loudness for every sketch with sound (tries.mjs render): the target, why, and each one's LUFS.
+  const heard = round.options.filter((option) => Number.isFinite(option.facts?.lufs));
+  if (round.loudness && heard.length) lines.push(`Sound leveled to one loudness, ${round.loudness.lufs} LUFS (${round.loudness.why}): ${heard.map((option) => `${option.letter} ${option.facts.lufs}`).join(", ")} LUFS measured.`);
   // Facts and advice only: a round calmer than every reference still shows.
   const measured = round.options.filter((option) => option.facts?.shot > 0);
   if (paced.length && measured.length && measured.every((option) => option.facts.shot >= CALMER_THAN_REFS * paced.at(-1).median))

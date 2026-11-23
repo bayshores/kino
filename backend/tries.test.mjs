@@ -18,7 +18,9 @@ import { createAgentService } from "./agent/service.mjs";
 import { createAgentStateStore } from "./agent/state.mjs";
 import { openStore } from "./store.mjs";
 import { createDocument, createLayer, createScene } from "../engine/model.js";
-import { skipWithoutMediaTools as skip, startTestServer } from "./media.test.support.mjs";
+import { makeToneAfterSilence, skipWithoutMediaTools as skip, startTestServer } from "./media.test.support.mjs";
+import { exportScene } from "./export.mjs";
+import { measureFileLevels } from "./audio-levels.mjs";
 
 const SCENES = [{ id: "s1", name: "Scene 1", duration: 8.8 }];
 const OPTIONS = [{ name: "plain cut", ops: [] }, { name: "half faded", ops: [{ op: "update_layer", layer: "footage", properties: { opacity: 0.5 } }] }];
@@ -342,6 +344,41 @@ test("a sketch round renders each sketch once (cached by its ops), and a pick sa
   assert.deepEqual([picks.length, state.tries.at(-1).treatmentSaved ?? false], [1, false]);
   assert.match(state.inbox.at(-1).text, /showed treatment B \("stairs of words"\); kino did not save it as their pick: the treatments were saved again/);
   await rm(directory, { recursive: true, force: true });
+});
+
+test("a sketch round plays at one loudness: two sketches 4 dB apart come out within 0.5 LU, at the loudest's level or the project's", { skip, timeout: 60_000 }, async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "kino-sketch-level-"));
+  after(() => rm(directory, { recursive: true, force: true }));
+  await makeToneAfterSilence(path.join(directory, "tone.wav"), { silence: 0.5, tone: 1.5 });
+  // Sketch A plays the tone at 0.3, B at 0.19 (4 dB under): really rendered and measured, never played.
+  const rendered = [];
+  const renderClip = async (document, _scene, _from, _to, outputPath, { sound, loudness }) => {
+    rendered.push([document.ops.length ? "B" : "A", loudness ?? null]);
+    const scene = createScene({ id: "s1", name: "Scene 1", width: 32, height: 32, duration: 2, background: "#000000",
+      layers: [createLayer("audio", { id: "tone", name: "Tone", src: "/api/media/tone.wav", volume: document.ops.length ? 0.19 : 0.3 })] });
+    await exportScene(scene, { profile: "mp4.alt", fps: 10, ...(Number.isFinite(loudness) ? { loudness } : {}) }, { mediaRoot: directory, outputPath, silent: !sound });
+  };
+  const measureSketch = async (_document, _scene, _from, _to, file) => ({ changes: 1, shot: 2, lettering: 0, lufs: (await measureFileLevels(file)).integratedLufs, colors: [] });
+  const round = async (folder, extra = {}) => {
+    let state = { inbox: [], brief: { treatments: TREATMENTS } };
+    const agentState = { read: async () => structuredClone(state), update: async (_id, edit) => edit(state) };
+    const tries = createTries({ agentState, directory: path.join(directory, folder), briefOf: (saved) => ({ treatments: saved.brief.treatments }),
+      documentWith: async (record, ops) => ({ ...record.document, ops }), renderClip, measureSketch, referencePace: async () => [], ...extra });
+    const made = await tries.start({ revision: 3, document: { id: "p", scenes: SCENES } }, { from: 0, to: 2, options: SKETCHES.slice(0, 2) });
+    await made.rendered;
+    return { lufs: state.tries.at(-1).options.map((option) => option.facts.lufs), receipt: (await tries.sketchReceipt("p", made.id)).join("\n") };
+  };
+  // No project target: B is rendered again at A's level.
+  const loudest = await round("loudest");
+  assert.deepEqual(rendered.map(([letter, lufs]) => [letter, lufs === null ? null : "A's"]), [["A", null], ["B", null], ["B", "A's"]]);
+  assert.ok(Math.abs(loudest.lufs[0] - loudest.lufs[1]) <= 0.5, `A ${loudest.lufs[0]}, B ${loudest.lufs[1]} LUFS`);
+  t.diagnostic(loudest.receipt.split("\n").find((line) => line.startsWith("Sound leveled")));
+  assert.match(loudest.receipt, /\nSound leveled to one loudness, -\d+(\.\d)? LUFS \(the loudest sketch's level\): A -\d+(\.\d)?, B -\d+(\.\d)? LUFS measured\./);
+  // The project's own target (its references' median): each sketch rendered once, at it.
+  rendered.length = 0;
+  const asked = await round("asked", { sketchLoudness: async () => ({ lufs: -20, why: "median of 1 saved reference (yt:a -20)" }) });
+  assert.deepEqual(rendered, [["A", -20], ["B", -20]]);
+  assert.ok(asked.lufs.every((lufs) => Math.abs(lufs + 20) <= 0.5), JSON.stringify(asked.lufs));
 });
 
 test("a built sketch: the song from its strongest entry, cuts on its beats, the line on a beat in the font, the treatment's files and words by default", () => {
