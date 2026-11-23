@@ -10,7 +10,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { claudeDesktopBundle, openAgentLink } from "../desktop/agent-connect.mjs";
 import { installOpenSource, openSource } from "../desktop/open-source.mjs";
-import { gpuFellBack, installGpuFallback } from "../desktop/gpu-fallback.mjs";
+import { gpuFellBack, installGpuFallback, keepGpuAfterLosses } from "../desktop/gpu-fallback.mjs";
 import { outsideShell, revealRender, underAutomation } from "../desktop/outside.mjs";
 import { cursorInstallLink, vscodeInstallLink } from "../engine/agentLinks.js";
 
@@ -119,4 +119,14 @@ test("after the GPU process quits and Chromium draws on the CPU, every window is
   status = { gpu_compositing: "enabled", rasterization: "enabled" };
   events.get("gpu-info-update")();
   assert.deepEqual(sent.at(-1), ["kino:gpu-state", { software: false }]);
+});
+
+test("on a Mac the window keeps drawing on the card however often its GPU process is lost; elsewhere Chromium's limit stays", () => {
+  const switches = [];
+  const app = { commandLine: { appendSwitch: (name) => switches.push(name) } };
+  assert.equal(keepGpuAfterLosses({ app, platform: "linux" }), false);
+  assert.equal(keepGpuAfterLosses({ app, platform: "win32" }), false);
+  assert.deepEqual(switches, []);
+  assert.equal(keepGpuAfterLosses({ app, platform: "darwin" }), true);
+  assert.deepEqual(switches, ["disable-gpu-process-crash-limit"]);
 });

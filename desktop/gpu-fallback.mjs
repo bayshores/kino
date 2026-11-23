@@ -6,6 +6,23 @@
 //
 // Only after a GPU process quit in this session: a machine that never had GPU drawing is not told.
 
+/**
+ * On a Mac, Chromium keeps drawing on the card however often its GPU process is lost: it starts a
+ * new one each time instead of turning GPU drawing off after the third loss in a row. On 2026-11-22
+ * the window's GPU process lost its Metal device 3 times in the first 6 minutes after a start
+ * (17:27:58, 17:31:32, 17:33:04, while checks drew heavy frames), and from then on the page drew on
+ * the processor: 200% CPU with nobody playing, its renderer from 824 MB to 3.4 GB in 4 minutes,
+ * "tile memory limits exceeded" many times a second, until kino was quit. Measured with Electron's
+ * chrome://gpucrash, 4 losses in a row: "disabled_software" without the switch, "enabled" with it.
+ * Every Mac kino runs on has Metal, so a new GPU process can always start; elsewhere the default
+ * stays (a computer whose card cannot start one would start it again and again). Call before ready.
+ */
+export function keepGpuAfterLosses({ app, platform = process.platform }) {
+  if (platform !== "darwin") return false;
+  app.commandLine.appendSwitch("disable-gpu-process-crash-limit");
+  return true;
+}
+
 /** True when GPU feature status `status` says pictures are drawn or put together on the CPU. */
 export function gpuFellBack(status) {
   return ["gpu_compositing", "rasterization"].some((key) => String(status?.[key] ?? "").startsWith("disabled_software"));
