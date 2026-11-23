@@ -28,6 +28,7 @@ import { darkUnderTitle, lowFpsMotion, sourceJump } from "./rules/sourcePixels.j
 import { headCutOff } from "./rules/people.js";
 import { shapeGuess } from "./rules/shape.js";
 import { askUnmet } from "./rules/ask.js";
+import { musicIgnored } from "./rules/musicFollow.js";
 import { outOfSync } from "./rules/sync.js";
 import { beatKick, cutMotivation, deckUnused, fewTechniques, flatSections, metronome, plainBeats, styleAvoided, styleWanted, techniqueRepeat, textSlides } from "./rules/style.js";
 import { TASTE_WARNINGS, accentBudget, brandConsistency, endingCount, hookReadable, templateEnd, textOnlyOpen, overlayCoversSubject, pacingJump, roleFontDrift, storyStall, vocabularyBudget } from "./rules/consistency.js";
@@ -110,7 +111,8 @@ export const RULES = [
   rule("speech_fragment", "warn", speechFragment, "a sound does not start on the tail (up to 3 words, within 1.5 s) of a sentence said before its in point, unless a voice as loud covers it or its volume is 0.25 or lower; needs a transcript"),
   rule("mute_word", "warn", muteWord, "a ramp of 0.5 s or less that ducks a voice to 35% or less ends 0.03 s before the word it hides, and the ramp back up starts after it (auto when no other word is lowered); end fades and duck_audio dips that do not mute aside"),
   rule("music_stall", "warn", musicStall, "loud music never runs 2.5 s with no cut and no clip at full strength over 40% of the frame"),
-  rule("music_turn", "warn", musicTurn, "at a spine turn the music changes: a song section within 0.5 s, 4 dB either way, or a 0.5 s dip just before"),
+  rule("music_follow", "info", musicIgnored, "advice: with a measured song, one band's strong hits lift the layers' motion 1.15x (the 4 frames after them over the rest) and the motion lands on or before the hit; from the model (footage content and color effects not counted); the fix drives a layer with behavior.audio hits"),
+  rule("music_turn", "warn", musicTurn,"at a spine turn the music changes: a song section within 0.5 s, 4 dB either way, or a 0.5 s dip just before"),
   rule("music_hard_stop", "warn", musicHardStop, "a song does not stop while loud (last 120 ms within 10 dB of its median, volume 0.08+) with no fade, unless on a cue or beat; fix: fit_music, else a 0.25 s fade (auto)"),
   rule("voice_under_bed", "warn", voiceUnderBed, "each spoken line is 6 LU over the beds under it (music, street sound: sounds of 3 s or more), every 2 words in a row 3 LU (LUFS, voice leveled to -16 as exported, volumes and ducks applied; after a full check measures the files)"),
   rule("bed_jump", "warn", bedJump, "the beds together rise at most 8 LU at an in point or volume step (first 0.1 s after vs 0.3 s before; a 0.2 s fade in passes)"),

@@ -48,6 +48,21 @@ check, look and Lottie (baked to keyframes) see exactly what plays.
 - A copy fully under a full-frame layer above it is raised above that layer and the receipt names it; when raising it would cover words, it stays and the receipt gives the `move_layers` call.
 - `vary` steps a field over the places in time order: {op:"duplicate_layers",layers:["ring"],at:["cue:drop",11.3],vary:{scaleX:[0.4,1.6],scaleY:[0.4,1.6]}}; or one per place: text:["1","2","3"]
 
+## Motion that follows the music
+
+`audio` with `hits:true` follows the band's onsets (1 on a strong hit, 0 between), the way an editor
+keys a punch per kick. `lead` (frames, 0-30) starts the rise before each hit, `attack` (default
+lead, so it peaks on the hit), `release` (default 6) falls back. `shake` (swings a second) swings
+it both ways: a jolt per hit. Any number: scaleX/scaleY punch, x/y, rotation, opacity, blur, an
+effect's setting (glow strength, exposure, color-grade). A stem (drums.wav) works as a muted audio
+layer. check's `music_follow` says when the layers ignore the song (each band's lift and lag).
+
+```json
+{"op":"add_layer","layerType":"audio","name":"Song","properties":{"src":"/api/media/<song-id>"}}
+{"op":"add_animation","layer":"plate","animation":{"kind":"custom","start":0,"duration":8,"from":{},"to":{},"behavior":{"audio":{"layer":"Song","band":"low","hits":true,"amount":{"scaleX":0.06,"scaleY":0.06},"lead":2,"release":6}}}}
+{"op":"add_animation","layer":"plate","effect":"glow","parameters":{"strength":0},"start":0,"duration":8,"behavior":{"audio":{"layer":"Song","band":"high","hits":true,"amount":{"strength":2},"lead":1}}}
+```
+
 ## Pivot and skew
 
 - `anchor:[x, y]` (layer property, percent of the box, default 50 50) is the point rotation,

@@ -6,9 +6,25 @@
 // A level is the band's energy in decibels over the 48 dB below the band's loudest moment in the
 // file: 1 at that moment, 0 at 48 dB quieter or silence. So a quiet bass line still moves the
 // whole amount, and a loud stretch reads higher than a quiet one.
+// `hits` holds each band's onsets (spectral flux on the band's level): how hard the level rises
+// into each frame, 1 at the size of the file's strong hits (the mean of its top 2% of rises),
+// rises under a tenth of that 0. The audio behavior's hits:true reads them (musicDrive.js).
 import { fft } from "./beatDetection.js";
 
-export const AUDIO_LEVELS_VERSION = 2;
+export const AUDIO_LEVELS_VERSION = 3;
+const STRONG_SHARE = 0.02;
+const HIT_FLOOR = 0.1;
+
+/** Onsets 0..1 of a list of levels: each frame's rise over the one before, scaled to the strong hits. */
+export function hitsOf(levels) {
+  const rises = levels.map((value, index) => (index ? Math.max(0, value - levels[index - 1]) : 0));
+  const top = rises.filter((rise) => rise > 0).sort((a, b) => b - a).slice(0, Math.max(1, Math.ceil(rises.length * STRONG_SHARE)));
+  const strong = top.length ? top.reduce((sum, rise) => sum + rise, 0) / top.length : 0;
+  return rises.map((rise) => {
+    const hit = strong > 0 ? Math.min(1, rise / strong) : 0;
+    return hit >= HIT_FLOOR ? round3(hit) : 0;
+  });
+}
 export const LEVELS_PER_SECOND = 30;
 const FRAME = 1024;
 const RANGE_DB = 48;
@@ -46,5 +62,6 @@ export function measureAudioLevels(samples, sampleRate, { rate = LEVELS_PER_SECO
     const top = values.reduce((most, value) => Math.max(most, value), -100);
     return [band, values.map((value) => (top <= -100 ? 0 : round3(Math.max(0, Math.min(1, (value - (top - RANGE_DB)) / RANGE_DB)))))];
   }));
-  return { version: AUDIO_LEVELS_VERSION, rate, duration: samples.length / sampleRate, ...levels };
+  const hits = Object.fromEntries(Object.entries(levels).map(([band, values]) => [band, hitsOf(values)]));
+  return { version: AUDIO_LEVELS_VERSION, rate, duration: samples.length / sampleRate, ...levels, hits };
 }

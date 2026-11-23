@@ -271,9 +271,12 @@ const recorder = createRecorder({ dataRoot, mediaRoot, addMedia: (...args) => ad
   onChange: (recording) => dashboard.publish({ type: "recording", recording }) });
 // Pieces saved in the workspace (<data>/pieces); their media files stay in the shared media folder.
 const pieces = createPieces({ directory: path.join(dataRoot, "pieces"), mediaRoot, workDirectory: path.join(agentDirectory, "tmp"), importMedia: (files) => importPieceMedia(files) });
+// Each sound's band levels and hits (sound-bands.mjs): audio behaviors and check's music_follow.
+const soundBands = createSoundBandsCache();
 const agentService = createAgentService({
   store,
   pieces,
+  soundBands,
   // fit_music's song seams (.song beside each file); whisper's vocal spans give the vocal-in seams
   // (measured again once a whisper model is there, when the file was measured without one).
   songShapes: createSongShapeCache({ vocals: (file, seconds) => songVocals(file, { seconds }), vocalsReady: whisperModelReady }),
@@ -1082,7 +1085,6 @@ async function operationContext(document, operations, access) {
   const soundLevels = await soundLevelsFor(document, list, { mediaRoot, cache: soundBands });
   return { fonts, mediaBySrc, mediaById, soundLevels };
 }
-const soundBands = createSoundBandsCache();
 // Only a draft goes ahead while the video's stops are open (direction plan B2c): anything else
 // these older export routes make is full quality, so it counts as a final render. Answers the
 // refusal's words, or null when the export may go on.

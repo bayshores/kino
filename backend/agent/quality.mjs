@@ -38,6 +38,7 @@ import { sceneKey } from "./look.mjs";
 import { inBackground, waitForQuiet } from "../render-activity.mjs";
 import { round as round3 } from "../../engine/numbers.js";
 import { mediaPlaybackRange } from "../../engine/playback.js";
+import { isMusicLayer } from "../../engine/quality/rules/sound.js";
 
 const CACHE_SIZE = 64;
 // The models kept are also bounded by the bytes of their samples: a ten-minute scene with a
@@ -554,6 +555,19 @@ export function staleWaivers(waivers, silencing, { pixelsRan }) {
 // `songOf(layer)` gives a song file's saved shape ({sections}, null when not measured); a song's
 // entry carries its loudest change that plays, in scene seconds, as `change` (reference_range):
 // the played section with the most weight (not the intro or outro, nor one the scene starts in).
+/** {layerId: bands} for the scene's music layers whose band hits are known (make: measure them), or null. */
+async function songBands(scene, speech, bandsOf, make) {
+  if (!bandsOf) return null;
+  const heard = new Map(speech.map((entry) => [entry.layer?.id, entry]));
+  const found = {};
+  for (const layer of scene.layers) {
+    if (!isMusicLayer(layer, scene, heard.get(layer.id))) continue;
+    const bands = await bandsOf(layer, { make }).catch(() => null);
+    if (bands?.hits) found[layer.id] = bands;
+  }
+  return Object.keys(found).length ? found : null;
+}
+
 async function heardSpeech(scene, transcriptOf, make, loudnessOf = null, levelsOf = null, songOf = null) {
   const layers = scene.layers.filter((layer) => (layer.type === "audio" || layer.type === "video") && layer.src && layer.enabled !== false
     && (Number(layer.volume ?? 1) > 0 || (layer.animations ?? []).some((animation) => animation?.to && "volume" in animation.to)));
@@ -770,7 +784,7 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
     return hit;
   }
 
-  async function sceneFindings(document, scene, { fonts, codes, pixels, outputFps, signal, refs = [], seenRefs = refs, closeRefs = [], houseMoments = [], styleSpec = null, deck = null, briefFonts = [], length = null, asks = null, speech = [], sceneLines = [], savedLines = [], people = null, soundSearch = false, media = { sizes: {}, names: {} }, isVideo = false, heroMoments = null, origin = null, playsOn = null, sourceLooks = null, base = sceneBase(document, scene, { fonts, codes, styleSpec, deck, briefFonts, length, asks }) }) {
+  async function sceneFindings(document, scene, { fonts, codes, pixels, outputFps, signal, refs = [], seenRefs = refs, closeRefs = [], houseMoments = [], styleSpec = null, deck = null, briefFonts = [], length = null, asks = null, speech = [], musicBands = null, sceneLines = [], savedLines = [], people = null, soundSearch = false, media = { sizes: {}, names: {} }, isVideo = false, heroMoments = null, origin = null, playsOn = null, sourceLooks = null, base = sceneBase(document, scene, { fonts, codes, styleSpec, deck, briefFonts, length, asks }) }) {
     const key = keyOf(base, { pixels, outputFps });
     if (pixels && renderFrames) {
       const at = baseKey(base);
@@ -865,7 +879,7 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
       // The project's deck (engine/deck.js): deck_unused counts the cards the video uses.
       // The moves the scene holds (a move marks the layers it makes), so a set piece counts too.
       // The scene's heard sound with its word transcripts (speech_cut, speech_captions).
-      speech, speechScene: scene,
+      speech, speechScene: scene, ...(musicBands ? { musicBands } : {}),
       // The lines the video's clips say (heard or muted), for reference_range's fix.
       clipLines: sceneLines,
       // Every saved line of the video's clips, in every check (speech_unplayed: muted clips count too).
@@ -942,7 +956,7 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
    * that check. `unchecked` lists the IDs of the scenes whose rendered rules did not run, so a
    * count can say what it leaves out; it stays empty when this checker cannot render at all.
    */
-  async function check(document, { fonts, codes, sceneId = null, pixels = false, listen = true, outputFps = 30, signal, styleSpec = null, deck = null, briefFonts = [], length = null, asks = null, transcriptOf = null, loudnessOf = null, levelsOf = null, songOf = null, clipLines = null, peopleOf = null, heroesOf = null, soundSearch = false, origin = null, playsOn = null, sourceLooks = null } = {}) {
+  async function check(document, { fonts, codes, sceneId = null, pixels = false, listen = true, outputFps = 30, signal, styleSpec = null, deck = null, briefFonts = [], length = null, asks = null, transcriptOf = null, loudnessOf = null, levelsOf = null, songOf = null, bandsOf = null, clipLines = null, peopleOf = null, heroesOf = null, soundSearch = false, origin = null, playsOn = null, sourceLooks = null } = {}) {
     const started = performance.now();
     const scenes = document.scenes.filter((scene) => (sceneId ? scene.id === sceneId : !scene.isComponent));
     const waivers = document.checkWaivers ?? [];
@@ -995,7 +1009,9 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
       const sceneAsks = asks?.length && isVideo ? asks : null;
       // The transcripts change what the speech rules say, so whether each is known is in the key.
       const speech = await heardSpeech(scene, transcriptOf, pixels, loudnessOf, levelsOf, songOf);
-      const speechStamp = speech.map((entry) => `${entry.layer.id}:${entry.transcript ? `${entry.transcript.model}@${entry.transcript.version}` : entry.music ? "music" : "none"}${entry.loudness ? `:peaks${entry.loudness.duration}` : ""}${entry.levels ? `:lufs${entry.levels.duration}` : ""}${entry.change ? `:change${entry.change.time}` : ""}`).join(",");
+      // Each song's band hits (music_follow): saved ones, a full check measures; whether known is in the key.
+      const musicBands = await songBands(scene, speech, bandsOf, pixels);
+      const speechStamp = speech.map((entry) => `${entry.layer.id}:${entry.transcript ? `${entry.transcript.model}@${entry.transcript.version}` : entry.music ? "music" : "none"}${entry.loudness ? `:peaks${entry.loudness.duration}` : ""}${entry.levels ? `:lufs${entry.levels.duration}` : ""}${entry.change ? `:change${entry.change.time}` : ""}`).join(",") + (musicBands ? `\nbands:${Object.entries(musicBands).map(([id, bands]) => `${id}@${bands.stamp ?? bands.duration}`).join(",")}` : "");
       // The lines the video's clips say, heard or muted (reference_range names them in its fix).
       // Read for every check of the video scene: a transcript saved after a full check (look source
       // {layer}) changes its lines, so the stamp below is in the cache key (a quick check hands the rules none).
@@ -1024,7 +1040,7 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
       if (!pixels && !full && renderFrames) unchecked.push(scene.id);
       // A rule without its input (a transcript, the people found) finds nothing: no waiver is judged stale then.
       if (speech.some((entry) => entry.missing) || peopleWhy) measuredAll = false;
-      const { model, findings: found, notes: sceneNotes, techniques: used = {}, uses: sceneUses, pending } = full ?? await sceneFindings(document, scene, { fonts, codes, pixels, outputFps, signal, refs, seenRefs: listed, closeRefs, houseMoments, styleSpec: sceneStyle, deck: sceneDeck, briefFonts, length: sceneLength, asks: sceneAsks, speech, sceneLines, savedLines, people, soundSearch, media, isVideo, heroMoments: swaps, origin, playsOn, sourceLooks, base });
+      const { model, findings: found, notes: sceneNotes, techniques: used = {}, uses: sceneUses, pending } = full ?? await sceneFindings(document, scene, { fonts, codes, pixels, outputFps, signal, refs, seenRefs: listed, closeRefs, houseMoments, styleSpec: sceneStyle, deck: sceneDeck, briefFonts, length: sceneLength, asks: sceneAsks, speech, musicBands, sceneLines, savedLines, people, soundSearch, media, isVideo, heroMoments: swaps, origin, playsOn, sourceLooks, base });
       if (pending) measuredAll = false;
       // How much of the video scene (or the one scene asked for) is designed: a fact, with the references' own.
       // The deck part counts the cards deck_unused counts, from this scene's own techniques and made cards.

@@ -9,8 +9,13 @@ import { selectionTransformFromFields } from "../engine/selectionTransformFields
 import { importSvg } from "../engine/svgImport.js";
 import { createDocument, createLayer, createScene, parseDocument } from "../engine/model.js";
 import { expandComponents } from "../engine/linkedComponents.js";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { musicFollow } from "../engine/musicDrive.js";
+import { mediaIdFromSource } from "../engine/replaceMedia.js";
 import { exportScene } from "./export.mjs";
-import { readImage, startTestServer } from "./media.test.support.mjs";
+import { ffmpeg, readImage, run, skipWithoutMediaTools, startTestServer } from "./media.test.support.mjs";
 // These tests are about reaching features; approvals (D3) are tested in dashboard tests and
 // in agent-reach-workspace's approval test, so the person here allows them.
 const REACH_ALLOW = ["delete-scene", "delete-project", "share-link", "final-render", "overwrite-export", "large-import"];
@@ -429,4 +434,56 @@ test("overshoot and follow reach the agent; audio without a measured sound is re
     { op: "add_animation", layer: "blue", animation: { kind: "custom", name: "Pulse", start: 0, duration: 1, from: {}, to: {}, behavior: { audio: { layer: "Red", amount: { scaleX: 0.2 } } } } }] });
   assert.equal(refused.isError, true);
   assert.match(refused.text, /audio.layer .{0,4}Red.{0,4} is a rectangle layer/);
+});
+
+test("a scale punch driven by a kick track's hits moves the rendered picture on the hits; check says when motion ignores the music", { skip: skipWithoutMediaTools }, async (t) => {
+  // A kick (a 60 Hz thump) every 0.5 s from 0.25 s, 4 s long.
+  const folder = await mkdtemp(path.join(tmpdir(), "kino-kick-"));
+  const file = path.join(folder, "kick.wav");
+  await run(ffmpeg, ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "aevalsrc='if(gte(t,0.25),sin(2*PI*60*mod(t-0.25,0.5))*exp(-mod(t-0.25,0.5)*25),0)':s=22050:d=4", file]);
+  const upload = await server.api("/api/media", { method: "POST", headers: { "Content-Type": "audio/wav", "X-File-Name": "kick.wav" }, body: await readFile(file) });
+  assert.equal(upload.status, 201);
+  const media = await upload.json();
+  await rm(folder, { recursive: true, force: true });
+  const id = "music-drive";
+  await createProject(id, parseDocument(createDocument({ id, name: id, scenes: [createScene({ id: "main", name: "Main", width: 320, height: 180, duration: 4, background: "#101114",
+    layers: [createLayer("rectangle", { id: "plate", name: "Plate", x: 60, y: 30, width: 200, height: 120, fill: "#e8e8e8", strokeWidth: 0, radius: 0 })] })] })));
+  const reply = await agent("edit", { project: id, ops: [
+    { op: "add_layer", layerType: "audio", name: "Song", properties: { src: media.src ?? media.media?.src } },
+    { op: "add_animation", layer: "plate", animation: { kind: "custom", name: "Punch", start: 0, duration: 4, from: {}, to: {},
+      behavior: { audio: { layer: "Song", band: "low", hits: true, amount: { scaleX: 0.15, scaleY: 0.15 }, lead: 2, release: 6 } } } },
+  ] });
+  assert.equal(reply.isError, undefined, reply.text);
+  const mediaRoot = path.join(server.dataDirectory, "media");
+  const bands = JSON.parse(await readFile(path.join(mediaRoot, `${mediaIdFromSource(media.src ?? media.media?.src)}.bands`), "utf8"));
+  // The rendered frames, 64x36 gray: motion is each frame's mean change from the one before.
+  const motionOf = async (document) => {
+    const outputPath = path.join(server.dataDirectory, `${id}.mp4`);
+    await exportScene(document.scenes[0], { format: "mp4", fps: 30, width: 320 }, { mediaRoot, outputPath });
+    const raw = await run(ffmpeg, ["-v", "error", "-i", outputPath, "-vf", "scale=64:36,format=gray", "-f", "rawvideo", "pipe:1"]);
+    const size = 64 * 36, frames = Math.floor(raw.length / size);
+    return Array.from({ length: frames }, (_, f) => (f ? raw.subarray(f * size, (f + 1) * size).reduce((sum, value, i) => sum + Math.abs(value - raw[(f - 1) * size + i]), 0) / size : 0));
+  };
+  const driven = (await saved(id)).document;
+  const follow = musicFollow(await motionOf(driven), { low: bands.hits.low }).low;
+  assert.ok(follow.lift >= 1.5 && follow.lag <= 0, `driven: ${JSON.stringify(follow)}`);
+  // check: with the driver nothing to say; without it, motion ignores the music (lift 1.00).
+  const quiet = await agent("check", { project: id, pixels: false, rules: ["music_follow"] });
+  assert.doesNotMatch(quiet.text, /music_follow/);
+  const plate = driven.scenes[0].layers.find((layer) => layer.id === "plate");
+  await agent("edit", { project: id, ops: [{ op: "delete_animation", layer: "plate", animation: plate.animations[0].id }] });
+  const loud = await agent("check", { project: id, pixels: false, rules: ["music_follow"] });
+  assert.match(loud.text, /Motion ignores the music \(best lift 1\.00/);
+  assert.match(loud.text, /hits:true/);
+  // The same render without the driver scores lower on the same measure.
+  const still = musicFollow(await motionOf((await saved(id)).document), { low: bands.hits.low }).low;
+  assert.ok(still.lift < follow.lift, `without ${JSON.stringify(still)}, with ${JSON.stringify(follow)}`);
+  t.diagnostic(`rendered low band: with the driver ${JSON.stringify(follow)}, without ${JSON.stringify(still)}`);
+  // An effect's setting follows the hits too (behaviors.md's glow example): baked shaped, peaking on a kick.
+  const glow = await agent("edit", { project: id, ops: [{ op: "add_animation", layer: "plate", effect: "glow", parameters: { strength: 0 }, start: 0, duration: 4,
+    behavior: { audio: { layer: "Song", band: "low", hits: true, amount: { strength: 2 }, lead: 1 } } }] });
+  assert.equal(glow.isError, undefined, glow.text);
+  const levels = (await saved(id)).document.scenes[0].layers.find((layer) => layer.id === "plate").animations.at(-1).behavior.audio.levels;
+  assert.equal(levels.shaped, true);
+  assert.ok(Math.max(...levels.values) > 0.9 && levels.values[Math.round(0.5 * levels.rate)] < 0.1, "a peak on the kicks, nothing between");
 });
