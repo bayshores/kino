@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createDocument, createLayer, createScene, parseDocument } from "./model.js";
 import { applyOperations } from "./operations.js";
 import { presetAnimation, evaluateLayer } from "./animation.js";
+import { effectsAt } from "./effects/animation.js";
 import { resizeTextLayer } from "./textLayout.js";
 import { createComponentInstance } from "./linkedComponents.js";
 import { defaultFonts } from "./fonts.js";
@@ -388,6 +389,26 @@ test("a ranged effect added with a start and duration runs in that window, not f
   assert.deepEqual(timing(lastAnimation(addTo(source, { effect: "rgb-shift" }))), { start: 0, duration: 6, keepStill: "both" }, "without a time it covers the whole scene and holds both ends");
   const full = lastAnimation(addTo(source, { animation: { name: "Split", kind: "effect", effect: "rgb-shift", to: { amount: 0.5 }, start: 1.2, duration: 0.6 } }));
   assert.deepEqual(timing(full), { start: 1.2, duration: 0.6, keepStill: "off" });
+});
+
+test("beat pulses and blooms added with a start and duration draw nothing outside their window; a saved one without keepStill still holds", () => {
+  const pulse = (start) => ({ animation: { kind: "effect", effect: "color-grade", start, duration: 0.133, easing: "ease-out", from: { stops: 0.35 }, to: { stops: 0 } } });
+  const bloom = { animation: { kind: "effect", effect: "glow", start: 3.9, duration: 0.3, easing: "ease-out", from: { strength: 4, radius: 70 }, to: { strength: 0, radius: 70 } } };
+  const edited = [pulse(1), pulse(2), bloom].reduce((document, operation) => addTo(document, operation), cardScene());
+  const layer = edited.scenes.find((scene) => scene.id === "s").layers[0];
+  assert.deepEqual(layer.animations.map((animation) => animation.keepStill), ["off", "off", "off"]);
+  const drawn = (time) => effectsAt(layer, time).map(({ effect, parameters }) => `${effect.key} ${effect.key === "glow" ? parameters.strength : parameters.stops}`);
+  assert.deepEqual([0, 1.5, 2.5, 3.5, 4.5, 5.9].map(drawn), [[], [], [], [], [], []], "before, between and after the windows nothing is drawn");
+  assert.equal(drawn(1.05).length, 1, "inside a pulse it is drawn");
+  assert.equal(drawn(4).length, 1, "inside the bloom it is drawn");
+
+  // A saved document that has no keepStill keeps the old default: its first and last values hold.
+  const saved = structuredClone(edited);
+  for (const animation of saved.scenes.find((scene) => scene.id === "s").layers[0].animations) delete animation.keepStill;
+  const reread = parseDocument(saved).scenes.find((scene) => scene.id === "s").layers[0];
+  assert.deepEqual(reread.animations.map((animation) => animation.keepStill), ["both", "both", "both"]);
+  assert.equal(effectsAt(reread, 0).length, 3, "before every window the first value holds");
+  assert.equal(effectsAt(reread, 5.9).length, 3, "after every window the last value holds");
 });
 
 test("a full animation without a name or easing gets defaults instead of a document error", () => {

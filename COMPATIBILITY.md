@@ -698,6 +698,7 @@ How to read it:
   before its start; without it nothing changes. Evidence: `engine/animation.test.js`. Gap: Lottie not checked.
 - **Effect pulse (peak, return)**: Verified. One effect (value or ranged, such as glow) rises to `to`
   and returns. Evidence: `engine/effects/animation.test.js`, `backend/agent-answers.test.mjs`.
+- **Windowed ranged effects (keepStill off)**: Verified. A ranged effect (color-grade, glow) added by add_animation with a start or duration, as flat fields or a full `animation` object, gets keepStill "off" unless given, so beat pulses and blooms draw nothing outside their window; a saved one without keepStill still holds both ends. Evidence: `engine/operations.test.js`.
 - **Short effects return to rest (hold)**: Verified. An agent's blur-like effect under 0.3 s returns to 0
   on its end frame unless hold:true; the receipt says which. Evidence: `engine/effects/animation.test.js`.
 - **Short whip-pan, clip edges held**: Verified. whip-pan `frames:n` down to one frame, every frame smeared;
