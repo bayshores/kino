@@ -48,6 +48,7 @@ import { colorFilterSteps } from "./colorFilter.js";
 import { RESIZE_ANCHORS } from "./resizeAnchor.js";
 import { refreshBehaviorLinks } from "./behaviorLinks.js";
 import { HAND_DRAWN_EASING, drawsStroke, withDoodle } from "./doodle.js";
+import { applyPoses } from "./poses.js";
 import { frameShot } from "./footage/layout.js";
 import { normalizeLetterbox, normalizeSceneFinish } from "./sceneFinishFields.js";
 import { settleDeletedMoves } from "./moveLeftovers.js";
@@ -198,8 +199,10 @@ export function applyOperations(source, operations, {fonts, mediaBySrc, mediaByI
     }
     if (operation.type === "add_layer") {
       // A doodle is drawn here, where the layer it goes around (maybe added just before) and the fonts are known.
-      const properties = operation.properties?.doodle === undefined ? operation.properties || {} : withDoodle(operation.properties, { scene, fonts, scenes: document.scenes });
+      // poses become the layer's path and its Poses animation once it exists (poses.js).
+      const { poses, ...properties } = operation.properties?.doodle === undefined ? operation.properties || {} : withDoodle(operation.properties, { scene, fonts, scenes: document.scenes });
       const added = fitNewText(createLayer(operation.layerType, properties), properties, scene, fonts);
+      if (poses !== undefined) applyPoses(added, poses);
       validatePathFillRule([added], properties, "add_layer");
       validateMaskFields([added], properties, "add_layer");
       const problem = animationListProblem(added, [], scene.duration);
@@ -375,7 +378,13 @@ export function applyOperations(source, operations, {fonts, mediaBySrc, mediaByI
       continue;
     }
     if (operation.type === "update_layer") {
-      const changes = operation.properties?.doodle === undefined ? operation.properties : withDoodle(operation.properties, { scene, fonts, scenes: document.scenes, layer });
+      let changes = operation.properties?.doodle === undefined ? operation.properties : withDoodle(operation.properties, { scene, fonts, scenes: document.scenes, layer });
+      // poses become the layer's path and its Poses animation after the other changes (poses.js).
+      const poses = changes?.poses;
+      if (poses !== undefined) {
+        changes = { ...changes };
+        delete changes.poses;
+      }
       validatePathFillRule([layer], changes, "update_layer");
       validateMaskFields([layer], changes, "update_layer");
       const previousAnimations = layer.animations;
@@ -389,6 +398,7 @@ export function applyOperations(source, operations, {fonts, mediaBySrc, mediaByI
         id: layer.id,
         type: layer.type,
       });
+      if (poses !== undefined) applyPoses(layer, poses);
       // Its presets move with it (presetMove.js), unless this op sets the animations itself.
       if (!Object.hasOwn(operation.properties ?? {}, "animations")) reportMoved(reports, operation, [...carryPresets(before, layer, { document, fonts }), ...carryVolume(before, layer)]);
       const problem = animationListProblem(layer, previousAnimations, scene.duration);

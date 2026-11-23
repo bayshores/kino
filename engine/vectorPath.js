@@ -655,10 +655,21 @@ function interpolatePoint(a, b, progress) {
   return [a[0] + (b[0] - a[0]) * progress, a[1] + (b[1] - a[1]) * progress];
 }
 
-/** Subdivide corresponding contours without changing their curve geometry. */
-function matchContourSets(sets) {
+/**
+ * Subdivide corresponding contours without changing their curve geometry. With `pad`, a path with
+ * fewer contours gets a contour of no size at the start of each one it lacks (taken from the
+ * first path that has it), so a stroke one pose has and the next lacks shrinks to a point.
+ */
+function matchContourSets(sets, { pad = false } = {}) {
   const reference = sets[0];
   if (!reference) return sets;
+  if (pad) {
+    const count = Math.max(...sets.map((contours) => contours.length));
+    for (let index = 0; index < count; index += 1) {
+      const owner = sets.find((contours) => contours[index])[index];
+      for (const contours of sets) if (!contours[index]) contours[index] = { start: [...owner.start], segments: [], closed: owner.closed };
+    }
+  }
   for (const contours of sets) {
     if (contours.length !== reference.length) {
       throw new Error("Paths must have the same number of corresponding contours.");
@@ -676,12 +687,17 @@ function matchContourSets(sets) {
   return sets;
 }
 
-export function matchPathContours(paths) {
+/** Paths parsed and matched contour by contour; `{pad:true}` lets their contour counts differ. */
+export function matchPathContours(paths, options) {
   if (!Array.isArray(paths)) throw new TypeError("Paths must be an array.");
-  return matchContourSets(paths.map(parsePath));
+  return matchContourSets(paths.map(parsePath), options);
 }
 
-/** Interpolate corresponding cubic paths, splitting long curves to match topology. */
+/**
+ * Interpolate corresponding cubic paths, splitting long curves to match their point counts. A
+ * contour one path lacks grows from (or shrinks to) a point at the other's start. Open and closed
+ * contours still have to correspond.
+ */
 export function interpolatePath(from, to, progress) {
   if (!Number.isFinite(progress)) throw new TypeError("Path progress must be finite.");
   if (typeof from !== "string" || typeof to !== "string") {
@@ -691,7 +707,7 @@ export function interpolatePath(from, to, progress) {
   const right = parsePath(to);
   if (progress <= 0) return from;
   if (progress >= 1) return to;
-  matchContourSets([left, right]);
+  matchContourSets([left, right], { pad: true });
 
   const mixed = left.map((a, index) => {
     const b = right[index];

@@ -6,6 +6,8 @@
 //   kind  circle, underline, double-underline, arrow, cross, check, star, sparkle, bracket,
 //         frame, scribble, spiral or burst
 //   seed  0..9999: which variant; the same seed draws the same mark                        (0)
+//   poses 2..12: draws that many variants (seed, seed + 1...) in the same box as the layer's
+//         poses (poses.js), so the mark wobbles or flickers on twos                   (none)
 //
 // `around` (withDoodle) sizes the layer to another layer's box plus `pad`, once, at edit time
 // (a bake, not a link: the receipt says to send the doodle again if that layer moves). Where the
@@ -22,7 +24,8 @@ import { layoutText, resizeTextLayer } from "./textLayout.js";
 import { componentGeometry, point, worldMatrix } from "./geometry.js";
 
 export const DOODLE_KINDS = ["circle", "underline", "double-underline", "arrow", "cross", "check", "star", "sparkle", "bracket", "frame", "scribble", "spiral", "burst"];
-const KEYS = ["kind", "around", "pad", "seed"];
+const KEYS = ["kind", "around", "pad", "seed", "poses"];
+const MAX_DOODLE_POSES = 12;
 const PLACES = { circle: "enclose", burst: "enclose", frame: "enclose", bracket: "enclose", cross: "cover", scribble: "cover", underline: "under", "double-underline": "under",
   arrow: "beside", check: "beside", spiral: "beside", star: "beside", sparkle: "beside" };
 // The box of a doodle with no size given and no `around`.
@@ -61,7 +64,9 @@ export function doodleOptions(given) {
     return given[key];
   };
   if (given.around !== undefined && !(typeof given.around === "string" && given.around.trim())) throw new Error(`doodle around is a layer's name or code, such as "title".`);
-  return { kind: given.kind, seed: Math.round(number("seed", 0, 9999, 0)), pad: number("pad", 0, 400, DOODLE_PAD), ...(given.around !== undefined ? { around: given.around } : {}) };
+  if (given.poses !== undefined && !(Number.isInteger(given.poses) && given.poses >= 2 && given.poses <= MAX_DOODLE_POSES)) throw new Error(`doodle poses is how many variants to draw as poses, 2 to ${MAX_DOODLE_POSES}.`);
+  return { kind: given.kind, seed: Math.round(number("seed", 0, 9999, 0)), pad: number("pad", 0, 400, DOODLE_PAD),
+    ...(given.around !== undefined ? { around: given.around } : {}), ...(given.poses !== undefined ? { poses: given.poses } : {}) };
 }
 
 // ---- strokes, in a unit box (0..1 each way) ----
@@ -222,6 +227,10 @@ function contourOf(stroke, width, height, flip) {
 /** SVG path data of a doodle in a width x height box (see the top of this file); flip mirrors it left to right. */
 export function doodlePath(given, width, height, { inner, flip = false } = {}) {
   const { kind, seed } = doodleOptions(given);
+  return drawDoodle(kind, seed, width, height, { inner, flip });
+}
+
+function drawDoodle(kind, seed, width, height, { inner, flip = false } = {}) {
   const rand = random(seed + 1 + DOODLE_KINDS.indexOf(kind) * 10007);
   return serializePath(KIND_STROKES[kind](rand, { inner }).map((stroke) => contourOf(stroke, width, height, flip)));
 }
@@ -326,7 +335,19 @@ export function withDoodle(properties, { scene, fonts, scenes, layer = null } = 
     const height = typeof rest.height === "number" && rest.height > 0 ? rest.height : layer?.height ?? h;
     box = { width, height };
   }
-  const path = doodlePath(options, box.width, box.height, { inner: box.inner, flip: box.flip });
+  const path = drawDoodle(options.kind, options.seed, box.width, box.height, { inner: box.inner, flip: box.flip });
+  // poses: the next seeds' variants in the same box become the layer's poses (poses.js), with
+  // any timing the properties' own poses give. A doodle sent again keeps its poses unless
+  // poses:null takes them off.
+  const count = options.poses ?? (rest.poses === null || rest.poses === false ? undefined : layer?.doodleFrom?.poses);
+  let poses = {};
+  if (count) {
+    if (Array.isArray(rest.poses) || rest.poses?.paths) throw new Error("give the poses' paths or doodle poses, not both.");
+    const paths = Array.from({ length: count }, (_, index) => index
+      ? drawDoodle(options.kind, (options.seed + index) % 10000, box.width, box.height, { inner: box.inner, flip: box.flip }) : path);
+    poses = { poses: { ...(rest.poses ?? {}), paths } };
+    made = { ...made, poses: count };
+  }
   const placed = around ? { x: box.x, y: box.y, width: box.width, height: box.height } : layer ? (rest.width || rest.height ? { width: box.width, height: box.height } : {}) : { width: box.width, height: box.height };
   // The pen's size follows what the mark is around (or its own box): about a twelfth of a line
   // of type, 4 to 16 px.
@@ -336,7 +357,7 @@ export function withDoodle(properties, { scene, fonts, scenes, layer = null } = 
   const pen = hasPen ? {} : { penSize: size, penTaperStart: 0.1, penTaperEnd: 0.35, penJitter: Math.round(size * 2) / 10, penSeed: options.seed, penOrder: "sequence" };
   for (const key of PEN_FIELDS) if (rest[key] !== undefined) delete pen[key];
   const paint = layer ? {} : { fillEnabled: false, ...(rest.stroke === undefined ? { stroke: lightness(scene?.background) > 0.5 ? "#111111" : "#FFFFFF" } : {}) };
-  return { ...paint, ...pen, ...rest, ...placed, doodleFrom: made, path };
+  return { ...paint, ...pen, ...rest, ...placed, ...poses, doodleFrom: made, path };
 }
 
 // A hex color's lightness 0..1 (0 when it is not a hex color).

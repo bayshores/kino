@@ -118,7 +118,8 @@ test("morphs matching closed contours and rejects incompatible contour topology"
   assert.deepEqual(middle[0].start, [5, 5]);
   assert.equal(middle[0].segments.length, 3);
 
-  assert.throws(() => interpolatePath("M0 0L1 1", "M0 0L1 1 M2 2L3 3", 0.5), /same number.*contours/);
+  // A contour one path lacks grows from a point at the other's start (2 2), half way at 0.5.
+  assert.deepEqual(parsePath(interpolatePath("M0 0L1 1", "M0 0L1 1 M2 2L4 4", 0.5))[1].segments.at(-1).end, [3, 3]);
   assert.throws(() => interpolatePath("M0 0L1 1", "M0 0L1 1Z", 0.5), /open in both.*closed in both/);
 });
 

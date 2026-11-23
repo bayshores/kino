@@ -2,7 +2,7 @@ import { matchPathContours, parsePath, pathBounds, serializePath } from "../engi
 import { resolvedCornerRadii, shapeContours, shapePath } from "../engine/shapes.js";
 import { gradientCoordinates, pathGradientBounds, withVisibleFill } from "../engine/paints.js";
 import { isGradientPaint } from "../engine/paintInterpolation.js";
-import { holdKeyframesAt } from "./lottie-visibility.mjs";
+import { holdKeyframesAt, stepFrames } from "./lottie-visibility.mjs";
 import { isTrimmed, trimOf } from "../engine/strokeTrim.js";
 import { hatchOf, modifiersOf, modifyContours, penOf } from "../engine/shapeModifiers.js";
 import { penPath } from "../engine/pen.js";
@@ -551,7 +551,8 @@ function contourSets(states, label) {
     throw new Error(`${label} changes between empty and nonempty path geometry; Lottie cannot preserve that topology change.`);
   }
   try {
-    return matchPathContours(paths);
+    // A stroke one pose lacks is a point there, as kino draws the morph (vectorPath.js interpolatePath).
+    return matchPathContours(paths, { pad: true });
   } catch (error) {
     throw new Error(`${label} path topology cannot be represented in Lottie: ${error.message}`);
   }
@@ -560,12 +561,14 @@ function contourSets(states, label) {
 function pathGeometry(states, layer, label) {
   const contours = contourSets(states, label);
   const sizing = states.map((state) => pathSizing(state, layer));
+  const steps = stepFrames(states);
   const shapeSets = Array.from({ length: contours[0].length }, (_, contourIndex) => {
     const shapes = contours.map((set, sample) => {
       const contour = set[contourIndex];
       return contourShape(scaledContour(contour, sizing[sample]));
     });
-    return { ty: "sh", ks: shapeProperty(shapes), nm: `Path ${contourIndex + 1}`, hd: false };
+    // A held drawing (frameRate, a steps curve) changes at once, not across the frame gap.
+    return { ty: "sh", ks: holdKeyframesAt(shapeProperty(shapes), steps), nm: `Path ${contourIndex + 1}`, hd: false };
   });
   const position = states.map(() => [0, 0]);
   const scale = states.map(() => [100, 100]);

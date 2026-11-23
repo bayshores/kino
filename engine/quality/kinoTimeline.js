@@ -601,6 +601,18 @@ export function kinoTimeline(document, sceneId, { fonts, fps, reuse = true } = {
     }
   }
 
+  // A path whose drawing changes (a path morph, pose keys: engine/poses.js) moves on screen while its
+  // box stays put; a looping one (a wiggling arrow) keeps changing until the scene ends.
+  for (const item of items) {
+    const morphs = flattenAnimations(item._layer.animations, { enabledOnly: true }).filter((animation) => animationKeys(animation).includes("path"));
+    if (!morphs.length) continue;
+    item.samples.moving ??= new Uint8Array(count);
+    for (let index = 0; index < count; index += 1) {
+      if (item.samples.opacity[index] >= 0.05 && morphs.some((animation) => times[index] > finite(animation.start)
+        && (loops(animation) || times[index] < finite(animation.start) + finite(animation.duration)))) item.samples.moving[index] = 1;
+    }
+  }
+
   // Text revealed letter by letter or word by word (type-on, a write-on) changes on screen while
   // its box and its opacity as a whole stay put, so a prompt being typed is not standing still.
   for (const item of items) {

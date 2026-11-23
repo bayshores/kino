@@ -139,6 +139,9 @@ const SEEN_AS = {
   // (A search reads a hyphen as a space: "hand-drawn circle" is found as "hand drawn circle".)
   "hand drawn circle": ["doodle"], "drawn circle": ["doodle"], "circle it": ["doodle"], "hand drawn arrow": ["doodle"], "drawn arrow": ["doodle"], "hand drawn underline": ["doodle"],
   "scribble out": ["doodle"], "cross out": ["doodle"], "check mark": ["doodle"], "doodle star": ["doodle"], "doodle sparkle": ["doodle"], "hand drawn frame": ["doodle"],
+  // Pose keys (engine/poses.js): a small drawn loop, its poses held on twos.
+  wiggle: ["wiggle", "poses"], wiggling: ["poses", "wiggle"], wiggly: ["poses"], flicker: ["poses"], flickering: ["poses"], twinkle: ["poses", "doodle"], twinkling: ["poses", "doodle"],
+  "hand animated": ["poses", "doodle"], "hand drawn animation": ["poses", "doodle"], "drawn loop": ["poses"], wobble: ["poses"], wobbly: ["poses"],
   // Hatch fills (engine/hatch.js): shading drawn as pen strokes.
   hatch: ["hatch"], hatching: ["hatch"], hatched: ["hatch"], crosshatch: ["hatch"], crosshatching: ["hatch"], "cross hatch": ["hatch"], "cross-hatch": ["hatch"],
   "pen shading": ["hatch"], "sketch shading": ["hatch"], "hatch fill": ["hatch"], "scribble fill": ["hatch"], "sketch fill": ["hatch"], "pencil shading": ["hatch"], "drawn fill": ["hatch"],
@@ -153,7 +156,7 @@ const SEEN_AS = {
   // Whole-frame cinema bars: scene letterbox.
   widescreen: ["scene-background"], "wide screen": ["scene-background"], cinemascope: ["scene-background"], "scope bars": ["scene-background"], bars: ["scene-background"],
   // On twos and on threes: the frameRate of a layer; choppy is also the clip's mediaFrameRate.
-  "on twos": ["layer-frame-rate"], "on threes": ["layer-frame-rate"], twos: ["layer-frame-rate"], threes: ["layer-frame-rate"], choppy: ["layer-frame-rate", "clip-speed"], stepped: ["layer-frame-rate"], "stop motion": ["layer-frame-rate", "clip-speed"],
+  "on twos": ["layer-frame-rate", "poses"], "on threes": ["layer-frame-rate"], twos: ["layer-frame-rate"], threes: ["layer-frame-rate"], choppy: ["layer-frame-rate", "clip-speed"], stepped: ["layer-frame-rate"], "stop motion": ["layer-frame-rate", "clip-speed"],
   stopmotion: ["layer-frame-rate", "clip-speed"], "posterized time": ["layer-frame-rate"], "held frames": ["layer-frame-rate"], "hold frames": ["layer-frame-rate"], "low frame rate": ["layer-frame-rate", "clip-speed"],
   // Motion blur from movement (render shutterAngle), and the effects that smear on purpose.
   "rotation motion blur": ["motion-blur", "spin-blur"], "rotation blur": ["spin-blur", "motion-blur"], "rotational blur": ["spin-blur", "motion-blur"],
@@ -217,6 +220,7 @@ const TOPICS = { "clip-speed": "layer properties mediaSpeed and speed animations
   pen: 'layer properties penSize (px), penTaperEnd, penJitter and penBoil on a path: each subpath drawn as a hand-made stroke in the stroke color',
   doodle: 'add_layer {layerType:"path", properties:{doodle:{kind:"circle"|"underline"|"arrow"|"cross"|"check"|"star"|"sparkle"|"frame"|"scribble"|…, around:"<layer>", pad, seed}}}: one hand-drawn mark with the pen',
   hatch: 'layer properties fillStyle "hatch", "crosshatch" or "scribble" with hatchGap and hatchAngle on a shape or path: the fill drawn as hand-made pen strokes',
+  poses: 'layer property poses:{paths:["<pose 1>", "<pose 2>"], every:0.25, loop:true} on a path (or doodle:{kind, poses:3}): a small drawn loop, in-betweens held on twos (a wiggling arrow, a flickering sparkle)',
   "layer-style": 'layer properties fill (a color, or a gradient {type, angle, stops} for a light plate or wash), strokes (dash:[10,8] dashed, dash:[1,12] with cap:"round" dotted), shadows and outlineGlow (hollow letters with a glowing outline)',
   // Layer fields that live in a guide topic of their own: the name is a plain handle, TOPIC_ID the topic that reads it.
   "layer-frame-rate": 'layer property frameRate (1 to 120; null removes it) steps a layer\'s motion: "on twos" is 12 at 24 fps, "on threes" 8; mediaFrameRate steps a clip\'s picture',
