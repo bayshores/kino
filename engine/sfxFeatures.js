@@ -265,7 +265,19 @@ export const centroidAt = (track, at) => (track?.centroid?.[Math.round(at / (tra
 // it, CLAP labels it, soundFeatures measures it), so the agent judges fit from words, with no model
 // at edit time. A record is {words, use?, family, clap: [[label, score] x3], facts}.
 
-export const SOUND_FAMILIES = Object.freeze(["whoosh", "impact", "riser", "hit", "glitch", "ui", "foley", "tonal", "game", "sci-fi", "cartoon", "other"]);
+export const SOUND_FAMILIES = Object.freeze(["whoosh", "impact", "riser", "hit", "glitch", "ui", "foley", "tonal", "game", "sci-fi", "cartoon", "voice", "other"]);
+// A voice (a laugh, words, a scream, singing) is never an effect: its measured shape can read as a
+// whoosh (the AMV pack's giggle did, and the automatic pass put it on a transition). The words a
+// model named a sound with say so; VOICE_TERMS are the words a voice is found by in a search.
+const VOICE = /\b(laugh\w*|giggl\w*|chuckl\w*|cackl\w*|speech|speak\w*|talk\w*|voices?|vocals?|sing|singing|singer|screams?|scream\w+|shout\w*|yell\w*|shriek\w*|cry|crying|cries|sob\w*|moan\w*|groan\w*|grunt\w*|gasp\w*|whisper\w*|choir|chant\w*)\b/i;
+const VOICE_TERMS = [[/laugh|giggl|chuckl|cackl/i, "laugh"], [/scream|shout|yell|shriek/i, "scream"], [/speech|speak|talk|whisper/i, "speech"], [/sing|choir|chant|vocal/i, "singing"]];
+/** Whether a sound's heard record ({words, family}) is a voice: its family, or a voice in the words a model named it with. */
+export const isVoiceHeard = (heard) => !!heard && (heard.family === "voice" || VOICE.test(String(heard.words ?? "")));
+/** The search words of a voice: "voice", what it was heard as, and its kind of voice ("voice giggling laugh"). */
+export const voiceWords = (heard) => {
+  const named = String(heard?.words ?? "").toLowerCase().trim();
+  return [...new Set(["voice", ...named.split(/\s+/), ...VOICE_TERMS.filter(([pattern]) => pattern.test(named)).map(([, term]) => term)].filter(Boolean))].join(" ");
+};
 // Families that sound like a game, a film's spaceship or a cartoon: the automatic pass never picks
 // them and a placed one gets a note (the owner, 2026-11-22: a laser on every flash "sounds like a
 // fucking laser gun is shooting"), unless the brief or the song calls for them.
@@ -311,6 +323,7 @@ export const labelPrompt = (label) => `the sound of a ${label}`;
 
 // The words a model's name for a sound points to a family by (first column, a pattern).
 const FAMILY_WORDS = [
+  ["voice", VOICE],
   ["sci-fi", /laser|\bzap|\bpew\b|blaster|sci-?fi|spaceship|space\b|alien|robot|futuristic|phaser|lightsaber/],
   ["game", /video game|arcade|8-?bit|power-?up|\bcoin\b|chiptune|retro game/],
   ["cartoon", /cartoon|boing|slide whistle|bonk|squeak|comic|\bspring\b|honk|toy\b/],

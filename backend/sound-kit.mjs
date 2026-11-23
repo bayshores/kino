@@ -10,7 +10,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { classifyEffect, soundFeatures } from "../engine/sfxFeatures.js";
+import { classifyEffect, isVoiceHeard, soundFeatures, voiceWords } from "../engine/sfxFeatures.js";
 import { makeTempFolder, removeTempFolder } from "./temp-folders.mjs";
 import { kitHeardFor } from "./sound-heard.mjs";
 
@@ -43,6 +43,7 @@ const LEAD = 0.01, TAIL = 0.04, FADE = 0.01;
 export const KIT_WORDS = Object.freeze({
   whoosh: "whoosh swoosh swish transition edit", impact: "impact boom hit bass edit", hit: "hit punch snap edit",
   click: "click shutter snap edit", glitch: "glitch stutter digital edit", riser: "riser rise build swell transition edit", tone: "tone pitched",
+  voice: "voice vocal",
 });
 
 export class SoundKitError extends Error {
@@ -103,11 +104,12 @@ export function monoWav(samples, sampleRate, fadeSeconds = FADE, level = 1) {
 
 /**
  * deps: directory (<data>/sound-kit), downloadAudio(videoId, folder) → file (inspire's audio-only
- * download), decode(file, {sampleRate}) → {samples, sampleRate}, packs, limits, now.
+ * download), decode(file, {sampleRate}) → {samples, sampleRate}, packs, limits, now, heardFor(pack, cut)
+ * → a heard record or null (kitHeardFor, the shipped records).
  * entries(): the kit's cuts as library sounds; ensure(): fetches the packs not yet kept (one at a
  * time) and answers {fetched, failed}; file(id): a cut's WAV path.
  */
-export function createSoundKit({ directory, downloadAudio, decode, packs = KIT_PACKS, limits = KIT_LIMITS, now = () => Date.now() } = {}) {
+export function createSoundKit({ directory, downloadAudio, decode, packs = KIT_PACKS, limits = KIT_LIMITS, now = () => Date.now(), heardFor = kitHeardFor } = {}) {
   const index = path.join(directory, "kit.json");
   let cached = null;
   // kit.json, read once per size and modified time.
@@ -128,11 +130,34 @@ export function createSoundKit({ directory, downloadAudio, decode, packs = KIT_P
 
   function entries() {
     const data = read();
-    return packs.flatMap((pack) => (data.packs?.[pack.id]?.cuts ?? []).map((cut) => ({
-      id: cut.id, words: KIT_WORDS[cut.kind] ?? cut.kind, seconds: cut.seconds, lufs: -70, peak: cut.peak, source: "edit-kit", kit: { pack: pack.id, file: cut.file }, fx: { kind: cut.kind, ...cut.fx },
-      // What the cut sounds like, from the shipped record of the same cut of the same pack (sound-heard.mjs).
-      ...(kitHeardFor(pack.id, cut) ? { heard: kitHeardFor(pack.id, cut) } : {}),
-    })));
+    return packs.flatMap((pack) => {
+      let voices = 0;
+      return (data.packs?.[pack.id]?.cuts ?? []).map((cut) => {
+        // What the cut sounds like, from the shipped record of the same cut of the same pack (sound-heard.mjs).
+        const heard = heardFor(pack.id, cut);
+        // A cut heard as a voice (a laugh, words, a scream) is no effect whatever its shape measured:
+        // kind "voice" (no move's EDIT_KINDS has it, so the automatic pass never places it), named
+        // kit-voice-<pack>-<n> and found by what it is ("laugh"), not by the kind it measured as.
+        if (isVoiceHeard(heard)) {
+          voices += 1;
+          return { id: `kit-voice-${pack.key}-${voices}`, words: voiceWords(heard), seconds: cut.seconds, lufs: -70, peak: cut.peak, source: "edit-kit", kit: { pack: pack.id, file: cut.file, cut: cut.id },
+            fx: { ...cut.fx, kind: "voice" }, heard: { ...heard, family: "voice" } };
+        }
+        return { id: cut.id, words: KIT_WORDS[cut.kind] ?? cut.kind, seconds: cut.seconds, lufs: -70, peak: cut.peak, source: "edit-kit", kit: { pack: pack.id, file: cut.file }, fx: { kind: cut.kind, ...cut.fx },
+          ...(heard ? { heard } : {}) };
+      });
+    });
+  }
+  // A kept cut by its id in entries() (a voice's kit-voice id) or in kit.json: { pack, cut } or null.
+  function cutOf(id) {
+    const data = read();
+    const listed = entries().find((entry) => entry.id === id);
+    const cutId = listed?.kit.cut ?? id;
+    for (const pack of packs) {
+      const cut = data.packs?.[pack.id]?.cuts?.find((item) => item.id === cutId);
+      if (cut) return { pack, cut };
+    }
+    return null;
   }
 
   async function fetchPack(pack) {
@@ -230,15 +255,13 @@ export function createSoundKit({ directory, downloadAudio, decode, packs = KIT_P
   }
 
   function file(id) {
-    for (const pack of Object.values(read().packs ?? {})) {
-      const cut = pack.cuts?.find((item) => item.id === id);
-      if (cut) { const full = path.join(directory, cut.file); return existsSync(full) ? full : null; }
-    }
-    return null;
+    const found = cutOf(id);
+    if (!found) return null;
+    const full = path.join(directory, found.cut.file);
+    return existsSync(full) ? full : null;
   }
   function credit(id) {
-    const data = read();
-    const found = packs.find((pack) => data.packs?.[pack.id]?.cuts?.some((cut) => cut.id === id));
+    const found = cutOf(id)?.pack;
     if (!found) return null;
     const page = `https://www.youtube.com/watch?v=${found.id}`;
     return { source: "kino edit kit", id: `sfx:${id}`, title: id, creator: found.channel, page, license: "unknown (YouTube)", licenseUrl: "",

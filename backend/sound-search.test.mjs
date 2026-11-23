@@ -12,12 +12,13 @@ import { after, before, test } from "node:test";
 import { promisify } from "node:util";
 import { boardAsk } from "./agent/board-text.mjs";
 import { askText } from "./agent/stops.mjs";
-import { themesCalledFor } from "../engine/sfxFeatures.js";
+import { EDIT_KINDS, themesCalledFor } from "../engine/sfxFeatures.js";
+import { KIND_WORDS as SOUND_KIND_WORDS } from "../engine/soundActions.js";
 import { defaultSettings, mergeSettings } from "./agent/dashboard.mjs";
 import { startTestServer } from "./media.test.support.mjs";
 import { actionSoundsText, createSoundLibrary, curlBytes, librarySoundsText, musicDrop, reversedWav } from "./sound-library.mjs";
 import { createSoundKit, KIT_LIMITS } from "./sound-kit.mjs";
-import { kitHeardKey } from "./sound-heard.mjs";
+import { kitHeardFor, kitHeardKey } from "./sound-heard.mjs";
 import { createSoundSearch, freesoundLicense } from "./sound-search.mjs";
 import { askedShape, junkSound, rankSounds, sfxPrompt } from "./sfx-rank.mjs";
 import { countOnsets } from "./inspire.mjs";
@@ -322,6 +323,21 @@ test("the edit kit: fetched once, cut at silences, measured, credited, trimmed o
   assert.match(librarySoundsText(lib.searchSounds("whoosh")), /^1 of 1 library sounds \(1 from the edit kit, license unknown\) for "whoosh"[\s\S]*^sfx:kit-whoosh-t1-1 .* \(edit kit\)$/m);
   const imported = await lib.importItem("sfx:kit-whoosh-t1-1");
   assert.match(imported.credit.line, /^"kit-whoosh-t1-1" cut from "Edit SFX pack" by someone \(https:\/\/www\.youtube\.com\/watch\?v=abcdefghijk\), license unknown \(YouTube\)$/);
+  // A cut heard as a voice (a stub record: the AMV pack's giggle, which measured as a whoosh) is a
+  // voice: its own id and words, found by "laugh" with its label, never offered to any move's kinds
+  // (the automatic pass, place_sounds at:"all", picks only through those), and still importable.
+  const giggle = { words: "Giggling", family: "whoosh", clap: [["8-bit power up", 0.17]], facts: { kind: "whoosh" } };
+  const voiced = createSoundKit({ directory: path.join(folder, "kit"), packs: packs.slice(0, 1), ...stubs, heardFor: (pack, cut) => (cut.id === "kit-whoosh-t1-1" ? giggle : null) });
+  const voiceLib = createSoundLibrary({ directory: "/nowhere", catalog: { sources: {}, music: [], sounds: [] }, kit: voiced, addMedia: async (file, options) => ({ name: options.name, credit: options.extra.credit }) });
+  assert.deepEqual(voiceLib.catalog().sounds.filter((sound) => sound.source === "edit-kit").map((sound) => [sound.id, sound.fx.kind, sound.heard?.family ?? null]),
+    [["kit-voice-t1-1", "voice", "voice"], ["kit-impact-t1-1", "impact", null], ["kit-tone-t1-1", "tone", null]]);
+  for (const [kind, kinds] of Object.entries(EDIT_KINDS)) assert.equal(voiceLib.offerSounds(SOUND_KIND_WORDS[kind], { edit: kinds, count: 40 }).some((sound) => sound.id === "kit-voice-t1-1"), false, kind);
+  assert.deepEqual(voiceLib.searchSounds("whoosh").results.map((sound) => sound.id), [], "not found as the whoosh it measured");
+  assert.match(librarySoundsText(voiceLib.searchSounds("laugh")), /^sfx:kit-voice-t1-1 [\d.]+s peak -1 dB: voice giggling laugh \(edit kit\) \[voice: Giggling\]$/m);
+  assert.match((await voiceLib.importItem("sfx:kit-voice-t1-1")).credit.line, /^"kit-voice-t1-1" cut from "Edit SFX pack"/);
+  // The shipped record of the real giggle is found on a download that cut it 95 ms later (same length).
+  assert.equal(kitHeardFor("eCs8w3aAdSg", { from: 24.455, seconds: 0.97 })?.words, "Giggling");
+  assert.equal(kitHeardFor("eCs8w3aAdSg", { from: 24.9, seconds: 0.97 }), null, "too far from any record");
   // Past the byte limit the pack fetched first goes, files and all.
   const small = createSoundKit({ directory: path.join(folder, "kit-small"), packs, limits: { ...KIT_LIMITS, bytes: 1 }, ...stubs });
   await small.ensure();

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { centroidAt, centroidTrack, classifyEffect, EDIT_KINDS, isLaserSweep, LASER_FALL, heardText, nameAndUse, pickForHit, soundFamily, soundFeatures, TONAL } from "./sfxFeatures.js";
+import { centroidAt, centroidTrack, classifyEffect, EDIT_KINDS, isLaserSweep, isVoiceHeard, LASER_FALL, heardText, nameAndUse, pickForHit, soundFamily, soundFeatures, TONAL, voiceWords } from "./sfxFeatures.js";
 
 const RATE = 22050;
 let seed = 7;
@@ -42,6 +42,10 @@ test("a sound's family comes from its words, CLAP's labels and its pitch fall, a
   assert.equal(soundFamily({}), "other");
   // The pitch fall alone points at a laser when the words and labels are vague.
   assert.equal(soundFamily({ words: "a sharp sound", facts: { tonality: 0.9, fall: 22 } }), "sci-fi");
+  // A voice is a voice whatever its shape measured: the AMV pack's giggle measured as a whoosh.
+  assert.equal(soundFamily({ words: "Giggling", clap: [["8-bit power up", 0.17]], facts: { kind: "whoosh" } }), "voice");
+  assert.deepEqual([isVoiceHeard({ words: "Giggling", family: "whoosh" }), isVoiceHeard({ words: "Whoosh transition", family: "whoosh" }), isVoiceHeard(null)], [true, false, false]);
+  assert.deepEqual([voiceWords({ words: "Giggling" }), voiceWords({ words: "Evil laugh" })], ["voice giggling laugh", "voice evil laugh"]);
   assert.equal(heardText({ words: "airy swish", family: "whoosh", facts: { tonality: 0.9, fall: 3 } }), "whoosh: airy swish, falls 3 st");
   assert.equal(heardText({ words: "airy swish", family: "whoosh", facts: { tonality: 0.1, fall: 9 } }), "whoosh: airy swish");
   assert.equal(heardText(null), null);
