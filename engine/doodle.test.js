@@ -43,3 +43,15 @@ test("a doodle around a box clears it: a ring encloses the padded box, an underl
   assert.deepEqual(made.doodleFrom, { kind: "circle", seed: 0, pad: 16, layer: "t", box: [400, 300, 1000, 400] });
   assert.throws(() => withDoodle({ doodle: { kind: "circle", around: "nope" } }, { scene }), /not a layer/);
 });
+
+test("doodle poses are the same mark with its points moved by wiggle: 2 to 4% of the box by default, tips more", () => {
+  const posesOf = (doodle) => withDoodle({ doodle, width: 200, height: 200 }, {}).poses.paths.map(parsePath);
+  // The largest move of any point between pose 0 and each other pose, a share of the 200 px box.
+  const moves = (poses) => poses.slice(1).map((pose) => Math.max(...pose.flatMap((contour, c) => [contour.start, ...contour.segments.map((s) => s.end)]
+    .map((point, i) => { const base = poses[0][c]; const at = i ? base.segments[i - 1].end : base.start; return Math.hypot(point[0] - at[0], point[1] - at[1]) / 200; }))));
+  const arrow = posesOf({ kind: "arrow", poses: 3 });
+  assert.ok(arrow.every((pose) => pose.length === 2 && pose.map((contour) => contour.segments.length).join() === arrow[0].map((contour) => contour.segments.length).join()), "the same strokes and points");
+  for (const move of moves(arrow)) assert.ok(move >= 0.025 && move <= 0.065, `the default moves points visibly: ${move.toFixed(3)}`);
+  for (const move of moves(posesOf({ kind: "arrow", poses: 3, wiggle: 0.01 }))) assert.ok(move <= 0.022, `a small wiggle moves them a little: ${move.toFixed(3)}`);
+  assert.throws(() => withDoodle({ doodle: { kind: "arrow", wiggle: 0.02 } }, {}), /give poses too/);
+});

@@ -160,7 +160,7 @@ test("a doodle circle goes around a text layer added in the same edit, draws on 
   assert.equal((await layers()).find((layer) => layer.name === "ring").animations.at(-1).easing, "linear");
 });
 
-test("poses reach the agent: a doodle's seeded variants loop on twos, look draws what export does, and Lottie holds a key a drawing", async () => {
+test("poses reach the agent: a doodle's wiggled poses loop on twos, look draws what export does, and Lottie holds a key a drawing", async () => {
   const document = parseDocument(createDocument({ id: "poses", name: "poses", scenes: [createScene({ id: "main", name: "Main", width: 320, height: 160, duration: 2, background: "#000000" })] }));
   assert.equal((await server.api("/api/projects", { method: "POST", body: { document } })).status, 201);
   const made = await agent("edit", { project: "poses", ops: [{ op: "add_layer", layerType: "path", name: "arrow",
