@@ -66,6 +66,8 @@ export const rgbSplitHit = {
 
 // ---- parallax-stack -------------------------------------------------------------------------
 const SIDES = ["left", "right", "up", "down"];
+// The drift time (seconds) at which the distances are the full ones.
+const FULL_DRIFT = 1.5;
 
 export const parallaxStack = {
   name: "parallax-stack",
@@ -73,7 +75,8 @@ export const parallaxStack = {
   fits: "a still picture, a cut-out or UI cards over a backdrop that should still breathe",
   tags: ["parallax", "depth-blur", "drift"],
   length: 3,
-  shortest: 1.5,
+  shortest: 0.5,
+  lasts: "default 3; at least 0.5 (under 1.5 s the drift moves proportionally less)",
   fields: {
     layers: { kind: "layers", required: true, min: 2, most: 4, about: "the layers from the farthest to the nearest" },
     direction: { kind: "choice", values: SIDES, about: "where the layers drift (default a seeded left or right)" },
@@ -89,6 +92,9 @@ export const parallaxStack = {
     const sign = direction === "left" || direction === "up" ? -1 : 1;
     const span = across ? ctx.frame.width : ctx.frame.height;
     const amount = input.amount ?? 1;
+    // Under 1.5 s the distances shrink with the time (a 0.76 s drift moves half as far), so the speed
+    // stays that of a 1.5 s drift and the move never reads as a jump.
+    const fit = Math.min(1, ctx.duration / FULL_DRIFT);
     layers.forEach((layer, index) => {
       // depth 1 is the nearest layer, smaller numbers are farther away.
       const depth = (index + 1) / layers.length;
@@ -99,15 +105,15 @@ export const parallaxStack = {
       if (softness) ctx.animate(layer.id, "focus", motion({ name: "Rack focus", start: ctx.start, duration: Math.min(0.8, ctx.duration * 0.4), easing: CURVES.settle,
         from: { blur: layer.blur ?? 0 }, to: { blur: softness } }), role);
       if (ctx.reduced) return;
-      const travel = Math.round(span * 0.07 * amount * depth);
-      const grow = round(1 + 0.05 * amount * depth * depth);
+      const travel = Math.round(span * 0.07 * amount * depth * fit);
+      const grow = round(1 + 0.05 * amount * depth * depth * fit);
       const box = boxOf(layer);
       const covers = coversFrameAt(ctx, layer.id, ctx.start);
       // A plate that fills the frame mirrors its picture past its edges, so the drift never shows a gap.
       if (covers) ctx.animate(layer.id, "edges", effect({ name: "Edge fill", effect: "edge-fill", start: ctx.start, duration: ctx.duration, easing: CURVES.drift, to: { mode: "mirror", extend: 0.25 }, keepStill: "end" }), role);
       // It drifts from where the layer is once its own moves are done (from the start when it has none).
       const driftAt = ctx.settledAt(layer.id, TRANSFORM_KEYS, ctx.start, ctx.end);
-      if (ctx.end - driftAt < MIN_PUSH) { ctx.note(`no drift: ${layer.id} moves by its own animations until ${driftAt} s`); return; }
+      if (ctx.end - driftAt < Math.min(MIN_PUSH, ctx.duration * 0.6)) { ctx.note(`no drift: ${layer.id} moves by its own animations until ${driftAt} s`); return; }
       const state = ctx.stateAt(layer.id, driftAt);
       const key = across ? "x" : "y";
       const now = { x: state.x, y: state.y, width: state.width, height: state.height };
