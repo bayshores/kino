@@ -160,6 +160,34 @@ test("a doodle circle goes around a text layer added in the same edit, draws on 
   assert.equal((await layers()).find((layer) => layer.name === "ring").animations.at(-1).easing, "linear");
 });
 
+test("poses reach the agent: a doodle's seeded variants loop on twos, look draws what export does, and Lottie holds a key a drawing", async () => {
+  const document = parseDocument(createDocument({ id: "poses", name: "poses", scenes: [createScene({ id: "main", name: "Main", width: 320, height: 160, duration: 2, background: "#000000" })] }));
+  assert.equal((await server.api("/api/projects", { method: "POST", body: { document } })).status, 201);
+  const made = await agent("edit", { project: "poses", ops: [{ op: "add_layer", layerType: "path", name: "arrow",
+    properties: { x: 40, y: 20, width: 240, height: 120, doodle: { kind: "arrow", poses: 3 }, poses: { every: 0.25 }, stroke: "#ffffff" } }] });
+  assert.equal(made.isError, undefined, made.text);
+  assert.match(made.text, /3 poses, one every 0.25 s/);
+  assert.match((await agent("library", { topic: "rules", name: "poses" })).text, /pingpong/);
+  assert.doesNotMatch((await agent("check", { project: "poses" })).text, /held_static/, "a looping drawing is motion");
+  const scene = parseDocument((await (await server.api("/api/projects/poses")).json()).document).scenes[0];
+  const arrow = scene.layers[0];
+  assert.deepEqual([arrow.frameRate, arrow.animations[0].keys.length, arrow.animations[0].behavior.loop.mode], [12, 4, "cycle"]);
+  const look = async (t) => readImage(Buffer.from((await agent("look", { project: "poses", scene: "main", mode: "frame", t, width: 320 })).images[0].data, "base64"));
+  const same = (a, b) => Array.from({ length: a.height }, (_, y) => Array.from({ length: a.width }, (_, x) => a.pixel(x, y).join() === b.pixel(x, y).join()).every(Boolean)).every(Boolean);
+  // 0.3 and 0.32 s are one drawing (1/12 s steps); 0.4 s is the next in-between.
+  const held = await look(0.3);
+  assert.ok(same(held, await look(0.32)), "a drawing holds for its step");
+  assert.ok(!same(held, await look(0.4)), "the next step draws a new in-between");
+  assert.ok(same(held, await readImage((await exportScene(scene, { format: "png", time: 0.3, width: 320 })).buffer)), "look and export draw the same in-between");
+  // Lottie at 24 fps: the pen outline is a held key a drawing, every second frame.
+  const lottie = JSON.parse((await exportScene(scene, { format: "lottie", fps: 24, width: 320, height: 160 })).buffer.toString("utf8"));
+  const pens = [];
+  const walk = (value) => { if (Array.isArray(value)) value.forEach(walk); else if (value && typeof value === "object") { if (value.ty === "gr" && / Pen$/.test(value.nm)) pens.push(value); Object.values(value).forEach(walk); } };
+  walk(lottie.layers);
+  const keys = pens.flatMap((group) => group.it).filter((item) => item.ty === "sh").flatMap((shape) => shape.ks.k);
+  assert.ok(keys.length > 10 && keys.every((key) => key.h === 1 && key.t % 2 === 0), `held keys on even frames: ${keys.map((key) => key.t).slice(0, 12)}`);
+});
+
 test("a hatch fill reaches the agent: edit sets fillStyle, look draws fill-colored strokes inside the shape and none outside it, and export draws the same pixels", async () => {
   const document = parseDocument(createDocument({ id: "hatch", name: "hatch", scenes: [createScene({ id: "main", name: "Main", width: 320, height: 200, duration: 2, background: "#000000" })] }));
   assert.equal((await server.api("/api/projects", { method: "POST", body: { document } })).status, 201);

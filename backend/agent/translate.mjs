@@ -33,6 +33,7 @@ import { TRIM_KEYS } from "../../engine/strokeTrim.js";
 import { withOutlineGlow } from "../../engine/outlineGlow.js";
 import { withSplatter } from "../../engine/splatter.js";
 import { doodleOptions } from "../../engine/doodle.js";
+import { posesOptions } from "../../engine/poses.js";
 import { materialWords, normalizeMaterial } from "../../engine/typeMaterial.js";
 import { REPEAT_KEYS } from "../../engine/repeater.js";
 import { MODIFIER_CHOICE_KEYS, MODIFIER_KEYS } from "../../engine/shapeModifiers.js";
@@ -191,7 +192,7 @@ const OPERATION_FIELDS = {
 };
 
 // Shorthands checkLayerProperties turns into layer fields, so they may sit at the top level too.
-const SHORTHANDS = new Set(["splatter", "generate", "doodle"]);
+const SHORTHANDS = new Set(["splatter", "generate", "doodle", "poses"]);
 
 function liftLayerFields(operation, fixes) {
   const own = OPERATION_FIELDS[operation.type];
@@ -388,6 +389,27 @@ function doodleShorthand(operation, properties, fixes, resolver, document) {
   return rest;
 }
 
+// poses ({paths, every?, loop?, start?} or a list of paths) draw a path layer as poses on twos
+// (engine/poses.js). Checked here; the animation is made when the edit applies. A doodle with
+// poses:n draws the paths, so poses then only times them.
+function posesShorthand(operation, properties, fixes, resolver, document) {
+  const drawn = typeof properties.doodle === "object" && properties.doodle?.poses !== undefined;
+  if (properties.poses === undefined && !drawn) return properties;
+  if (operation.type !== "add_layer" && operation.type !== "update_layer") throw new Error("poses work on add_layer and update_layer.");
+  if (properties.poses === null || properties.poses === false) {
+    if (operation.type === "add_layer" || drawn) throw new Error("poses:null takes poses off a layer with update_layer; leave it out on add_layer and with doodle poses.");
+    return properties;
+  }
+  const options = posesOptions(properties.poses ?? {}, { paths: !drawn });
+  if (operation.type === "add_layer" && operation.layerType !== "path") { fixes.push(`layerType ${operation.layerType} → path (poses)`); operation.layerType = "path"; }
+  const { layerType } = layerContext(operation, resolver, document);
+  if (operation.type === "update_layer" && layerType && layerType !== "path")
+    throw new Error(`poses draw a path layer; ${operation.layerId} is a ${layerType}. Add a path layer: add_layer {layerType:"path", properties:{poses:{paths:["<pose 1>", "<pose 2>"]}}}.`);
+  const count = options.paths?.length ?? properties.doodle.poses;
+  resolver?.notes?.push(`poses: ${count} poses, one every ${options.every} s (whole drawings), ${options.loop === true ? "looping" : options.loop === "pingpong" ? "ping-ponging" : "once"}; the layer draws on twos (frameRate 12) unless it has a frameRate`);
+  return properties;
+}
+
 // The fill of the layer an update names (a texture color left out follows it), else a new text layer's.
 function layerFill(operation, resolver, document) {
   if (operation.type === "add_layer") return createLayer("text").fill;
@@ -415,6 +437,7 @@ function checkLayerProperties(operation, fixes, resolver, document) {
   if (properties.outlineGlow !== undefined) properties = withOutlineGlow(properties, outlineGlowFontSize(operation, resolver, document));
   properties = splatterShorthand(operation, properties, fixes, resolver, document);
   properties = doodleShorthand(operation, properties, fixes, resolver, document);
+  properties = posesShorthand(operation, properties, fixes, resolver, document);
   operation.properties = fixLayerProperties(properties, fixes, { ...layerContext(operation, resolver, document), known: LAYER_PROPERTIES,
     exampleOp: (changes) => sameOpWith(operation, changes) });
   showWindowAsAnimations(operation, fixes, resolver, document);
@@ -428,7 +451,7 @@ function checkLayerProperties(operation, fixes, resolver, document) {
     }
     delete operation.properties[alias];
   }
-  const unknown = Object.keys(operation.properties).filter((key) => !LAYER_PROPERTIES.has(key) && key !== "doodle");
+  const unknown = Object.keys(operation.properties).filter((key) => !LAYER_PROPERTIES.has(key) && key !== "doodle" && key !== "poses");
   if (unknown.length) {
     // "enabled", "hidden" and the like mean visible, which no spelling distance finds.
     const hiding = unknown.find((key) => HIDING_WORDS.test(key));

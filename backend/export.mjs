@@ -2674,17 +2674,28 @@ function assertLottieFeatures(scene, media = {}) {
 // `warnings` collects what the Lottie file can't show exactly ({ code, message }, once per code).
 function lottieAnimation(scene, options, media, dimensions, fontRegistry, warnings = []) {
   const opacityCache = new WeakMap();
+  // A layer on held clocks (frameRate on it or a group around it, render.js layerClocks) shows the
+  // drawing of its held time, as the renderer draws it ("on twos"): it is sampled at those times,
+  // and each new drawing is marked so its keys hold (lottie-visibility.mjs stepFrames).
+  const clocks = new WeakMap();
+  const heldTimes = (layer, times) => {
+    if (!clocks.has(layer)) clocks.set(layer, layerClocks(scene.layers, layer));
+    const rates = clocks.get(layer);
+    return rates.length ? times.map((time) => heldSceneTime(time, rates)) : times;
+  };
   const sample = (layer, times, unitIndex = 0, unitCount = 1, unit = "layer") => {
+    const at = heldTimes(layer, times);
     let opacity = null;
     if (times === frameTimes) {
       let cache = opacityCache.get(layer);
       if (!cache) opacityCache.set(layer, cache = new Map());
       const key = `${unit}:${unitIndex}:${unitCount}`;
-      if (!cache.has(key)) cache.set(key, discreteOpacityProperty(layer, times, { unitIndex, unitCount, unit, fonts: fontRegistry }));
+      if (!cache.has(key)) cache.set(key, discreteOpacityProperty(layer, at, { unitIndex, unitCount, unit, fonts: fontRegistry }));
       opacity = cache.get(key);
     }
-    return sampleLayer(layer, times, unitIndex, unitCount, unit, fontRegistry)
-      .map((state) => ({ ...resizeTextLayer(state, fontRegistry), ...(opacity ? { _lottieOpacity: opacity } : {}) }));
+    return sampleLayer(layer, at, unitIndex, unitCount, unit, fontRegistry)
+      .map((state, index) => ({ ...resizeTextLayer(state, fontRegistry), ...(opacity ? { _lottieOpacity: opacity } : {}),
+        ...(at === times ? {} : { _stepsAt: `${state._stepsAt ?? ""}held:${at[index]};` }) }));
   };
   assertLottieFeatures(scene, media);
   const fps = clamp(options.fps ?? 60, 1, 120);
@@ -3072,8 +3083,8 @@ function lottieAnimation(scene, options, media, dimensions, fontRegistry, warnin
       layer,
       states,
       `Layer “${layer.name ?? layer.id}”`,
-      // The sample times serve a boiling pen stroke (engine/pen.js).
-      {property, colorToRgba, times: frameTimes},
+      // The sample times serve a boiling pen stroke (engine/pen.js): a held layer's held times.
+      {property, colorToRgba, times: heldTimes(layer, frameTimes)},
     );
     target.push(applyEffects(vectorLayer([parts], transform, {
       name: layer.name ?? layer.type, frameCount, nextIndex,

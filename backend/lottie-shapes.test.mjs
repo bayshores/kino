@@ -539,7 +539,7 @@ test("a solid to gradient paint change exports as one gradient whose solid frame
   assert.deepEqual(fills[0].g.k.k[1].s, [0, 0, 0, 0, 1, 1, 1, 1]);
 });
 
-test("path topology changes fail with a specific explanation", () => {
+test("path closure changes fail with a specific explanation; a contour one sample lacks is a point there", () => {
   const path = layer("path", { path: "M0 0 L20 0" });
   assert.throws(() => lottieShapes(path, [
     { ...path, fill: "#ffffff" },
@@ -547,10 +547,13 @@ test("path topology changes fail with a specific explanation", () => {
   ], "Changed closure", helpers), /contour 1 must be open in both paths or closed/);
 
   const oneContour = layer("path", { path: "M0 0 L20 0 Z" });
-  assert.throws(() => lottieShapes(oneContour, [
+  const shapes = lottieShapes(oneContour, [
     { ...oneContour, fill: "#ffffff" },
     { ...oneContour, path: "M0 0 L20 0 Z M4 4 L8 4 Z", fill: "#ffffff" },
-  ], "Changed contour count", helpers), /same number of corresponding contours/);
+  ], "Changed contour count", helpers).flatMap((group) => group.it).filter((item) => item.ty === "sh");
+  assert.equal(shapes.length, 2);
+  // (4, 4) drawn 10 times larger: pathBounds 20 x 10 at 200 x 100.
+  assert.ok(shapes[1].ks.k[0].s[0].v.every(([x, y]) => x === 40 && y === 40), "the second contour is a point at its start before it appears");
 });
 
 test("trim paths and dashes export as a Lottie tm modifier and d list that read back to the same values", () => {

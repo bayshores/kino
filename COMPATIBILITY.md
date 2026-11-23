@@ -987,6 +987,11 @@ How to read it:
   (a text added in the same edit works). Edit then look: a draw-on circle encloses a text with no stroke pixel on the
   letters, half drawn shows part of it, the same seed gives the same path and another a new one (engine/doodle.test.js,
   backend/agent-shape-modifiers.test.mjs). Gap: a later move of the target needs the doodle sent again (no live link).
+- **Pose keys**: Verified. `poses:{paths, every?, loop?, start?}` on a path layer, or `doodle:{kind, poses:n}` (seeded variants),
+  becomes a keyed path animation "Poses" that loops; poses with different point counts morph point by point (a stroke one pose
+  lacks shrinks to a point) and the layer's frameRate (12 when unset) holds each drawing. Edit then look: two times in one step
+  draw the same pixels, the next step a new in-between, look matches export, and Lottie holds a pen key every second frame at
+  24 fps, also for any layer with frameRate (engine/poses.test.js, backend/agent-shape-modifiers.test.mjs).
 - **Hatch fills**: Verified. `fillStyle` `"hatch"`, `"crosshatch"` or `"scribble"` (`hatchGap`, `hatchAngle`, `hatchSize`, the pen
   fields) draws a shape's fill as pen strokes clipped to the shape (scanlines as in rough.js, MIT, in engine/hatch.js), seeded,
   boiling and drawn on line by line; a cut-out outline takes the pen fields and boils on twos; edit then look draws the same

@@ -118,7 +118,7 @@ export function doodleOffTarget(model, ctx) {
       message: `${ctx.name(item)} was drawn around ${ctx.name(target)}, which is up to ${Math.round(worst)} px away from there from ${sec(model.times[run.from])} s; the mark no longer sits on it.`,
       measured: `${Math.round(worst)} px off the box it was drawn on (${Math.round(left)},${Math.round(top)} to ${Math.round(right)},${Math.round(bottom)})`,
       required: `within ${Math.round(tolerance)} px of that box while both are on screen`,
-      fix: { kind: "hint", text: `Send the doodle again: update_layer {layer:"${item.name ?? item.id}", properties:{doodle:${JSON.stringify({ kind: item.doodleFrom.kind, around: target.name ?? target.id, pad: item.doodleFrom.pad, seed: item.doodleFrom.seed })}}} draws it on ${ctx.name(target)} where it rests now.` },
+      fix: { kind: "hint", text: `Send the doodle again: update_layer {layer:"${item.name ?? item.id}", properties:{doodle:${JSON.stringify({ kind: item.doodleFrom.kind, around: target.name ?? target.id, pad: item.doodleFrom.pad, seed: item.doodleFrom.seed, ...(item.doodleFrom.poses ? { poses: item.doodleFrom.poses } : {}) })}}} draws it on ${ctx.name(target)} where it rests now.` },
     });
   }
   return findings;
