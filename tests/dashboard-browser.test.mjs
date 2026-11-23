@@ -2680,6 +2680,22 @@ async function panelEdge(png, stage) {
 }
 
 /**
+ * Where an edge of a run of pixels is, to a fraction of a pixel: where the colour channel is
+ * halfway between what is outside the run and what is inside it (a brighter run). `index` is the
+ * run's first pixel (`side` 1, its left edge) or its last pixel (`side` -1, its right edge); `data`
+ * is one row of RGBA. Answers null when the row has no such crossing there.
+ */
+function edgeAt(data, index, channel, side) {
+  const value = (x) => data[x * 4 + channel];
+  const level = (value(index - 4 * side) + value(index + 4 * side)) / 2;
+  for (let x = index - 3 * side; x !== index + 3 * side; x += side) {
+    const [from, to] = [value(x), value(x + side)];
+    if (from < level && to >= level) return x + 0.5 + (side * (level - from)) / (to - from);
+  }
+  return null;
+}
+
+/**
  * What one painted frame of the window (`bytes`, a PNG or JPEG) shows on the stage, read on the row
  * at scene y 740 through the panel and the marker: `filled` when the scene fills the stage there
  * (the panel 200 scene pixels wide at x 60, and the marker), and then `markerX`, the marker's scene
@@ -2715,7 +2731,16 @@ async function raysFrame(bytes, stages) {
     const panel = runs((r, g, b) => r > 100 && r < 160 && Math.abs(r - g) < 20 && Math.abs(r - b) < 20).find(sized(200));
     const marker = runs((r, g, b) => g > 170 && g - r > 80 && g - b > 80).find(sized(100));
     const panelX = panel ? (panel[0] / perCssPixel - stage.left) / (stage.width / 1920) : null;
-    if (panel && marker && Math.abs(panelX - 60) <= 10) return { filled: true, markerX: Math.round(60 + (marker[0] - panel[0]) / perScenePixel) };
+    if (panel && marker && Math.abs(panelX - 60) <= 10) {
+      // Where each edge is to a fraction of a pixel, and the scale from the panel's own width: a
+      // frame painted while the window resizes has a stage of a size none of `stages` has exactly
+      // (949 wide where 988 was tried), and whole-pixel edges at the assumed scale put the marker up
+      // to 4 scene pixels (0.17 s of its movement) off, so a frame looked older than the one before.
+      const left = edgeAt(data, panel[0], 0, 1), right = edgeAt(data, panel[1], 0, -1);
+      const markerLeft = edgeAt(data, marker[0], 1, 1);
+      const perScene = left !== null && right !== null && markerLeft !== null && right > left ? (right - left) / 200 : perScenePixel;
+      return { filled: true, markerX: Math.round(60 + (left === null || markerLeft === null ? marker[0] - panel[0] : markerLeft - left) / perScene) };
+    }
     missed ??= { filled: false, panelX: panelX && Math.round(panelX), marker: Boolean(marker) };
   }
   return missed ?? { filled: false };
