@@ -87,17 +87,15 @@ absolute folder (the `kino` command resolves a relative one or `~`).
   whole mix (after ducking) to a loudness target: options:{loudness} auto (default: the median
   LUFS of the saved references measured with it, each named in the receipt; with none, a song-led
   mix keeps the song's own LUFS when over -14, else -14), a number from -30 to -6 LUFS
-  (`loudness:-10`; the receipt says 'target -10 asked'), web (-14), podcast (-16), broadcast (-23),
+  (`loudness:-10`: 'target -10 asked'), web (-14), podcast (-16), broadcast (-23),
   off; wait says why. Always -14: options:{loudness:"web"}. `audioLoudness` warns 2 LU off target.
-  A saved reference without measured loudness: the auto receipt names the call that listens again
-  and stores it, `library {topic:"inspire", name:"measure yt:..."}`.
-  `wait` shows `sound: -14 LUFS (target -14 web), range 4.2 LU, true peak -1.1 dBTP`. The limiter
-  takes at most 6 dB off the mix, more only off brief peaks (each run 0.3 s or less, 5% of the sound
-  in all, 20 dB at most): the receipt adds `the limiter takes up to 13 dB off 1 brief peak (0.1 s:
-  5.3 s 13 dB)`; past that the gain holds and `held under:` says what held it. Without a
-  target, a mix that would have clipped gets a warning naming the moment and the sounds playing
-  then: lower those volumes and render again. To find every clipping place in one call, read
-  `check`'s `mix:` line instead (its xN clears a place with `loudness:"off"`; sound reference).
+  A saved reference without measured loudness: the auto receipt names the call that listens again,
+  `library {topic:"inspire", name:"measure yt:..."}`.
+  `wait` shows `sound: -14 LUFS (target -14 web), true peak -1.1 dBTP`. Over 6 dB of
+  limiting only on brief peaks (0.3 s each, 5% in all), else the gain holds (`held under:` says why).
+  Without a target, a mix that would clip gets a warning naming the moment and the sounds playing:
+  lower them. Every clipping place: `check`'s `mix:` line (its xN clears a place with
+  `loudness:"off"`; sound reference).
 - Drafts and finals (mp4, webm, mov) list each cut's brightness and hue jump and each section's
   brightness range, read from the rendered file, beside your measured references' (older ones:
   `library {topic:"inspire", name:"measure <id>"}`).
