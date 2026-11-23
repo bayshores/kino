@@ -2,7 +2,7 @@
 // and the two <video> elements that play them over the live picture (previewPick.js picks which).
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../client.js";
-import { previewRate } from "./previewPick.js";
+import { previewRate, segmentShows } from "./previewPick.js";
 
 // While playing, the list is asked again this often with playing=1, so background renders wait.
 const POLL_MS = 1500;
@@ -75,6 +75,7 @@ export function PreviewVideos({ pick, time, soundTime, playing, onCover }) {
     };
     const show = playing ? pick.show : null;
     let shown = null;
+    let at = 0;
     if (show) {
       shown = videos.find((video) => keyOf(video) === show.key)
         ?? videos.find((video) => keyOf(video) !== pick.preload?.key) ?? videos[0];
@@ -85,7 +86,7 @@ export function PreviewVideos({ pick, time, soundTime, playing, onCover }) {
       // segment (the sound looped first) gives way to the stage's.
       let heard = soundTime ? soundTime() - show.start : NaN;
       if (!(heard > -0.25 && heard < show.end - show.start + 0.25)) heard = time - show.start;
-      const at = Math.min(show.end - show.start, Math.max(0, heard));
+      at = Math.min(show.end - show.start, Math.max(0, heard));
       if (keyOf(shown) !== show.key || shown.paused) load(shown, show, at);
       // Once it plays, a large drift is seeked and a small one played away.
       if (shown.readyState >= 2 && !shown.seeking && !shown.paused) {
@@ -106,8 +107,9 @@ export function PreviewVideos({ pick, time, soundTime, playing, onCover }) {
     const next = playing ? pick.preload : pick.show;
     const nextAt = playing || !next ? 0 : Math.max(0, time - next.start);
     if (next && next.key !== show?.key) load(others.find((video) => keyOf(video) === next.key) ?? others[0], next, nextAt);
-    // On screen only with a picture for this moment; until then the live stage shows.
-    const ready = Boolean(shown && shown.readyState >= 2 && !shown.seeking);
+    // On screen only with a picture for this moment, never older than the live picture it covers
+    // (segmentShows); until then the live stage shows.
+    const ready = segmentShows(shown, at, covering.current);
     if (shown) shown.style.visibility = ready ? "visible" : "hidden";
     if (ready !== covering.current) { covering.current = ready; onCover(ready); }
   });
