@@ -181,7 +181,8 @@
 .voice-facts > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .voice-facts > span::first-letter { text-transform: uppercase; }
 .voice-meter { flex: none; width: 220px; height: 3px; background: var(--line); }
-.voice-meter > span { display: block; height: 100%; background: var(--yellow); transition: width 400ms linear; }
+.voice-meter > span { display: block; height: 100%; background: var(--yellow); transform-origin: left; transform: scaleX(var(--fill, 0)); transition: transform var(--fill-ms, 0ms) linear; }
+@media (prefers-reduced-motion: reduce) { .voice-meter > span { transition: none; } }
 
 /* ---- the strip: the shots, the music's wave and the playhead ---- */
 .screening > .p-timeline { grid-row: strip-start / strip-end; grid-column: center; min-width: 0; display: block; position: relative; }
@@ -406,7 +407,8 @@
 .dash .p-session .render-row a.ui-btn { color: var(--fg0); text-decoration: none; padding: 0; }
 .dash .p-session .render-row .ui-btn.icon-only { min-height: 28px; width: 28px; }
 .dash .render-bar { flex: none; width: 72px; height: 3px; background: var(--line-soft); }
-.dash .render-bar > span { display: block; height: 100%; background: var(--yellow); transition: width var(--panel) linear; }
+.dash .render-bar > span { display: block; height: 100%; background: var(--yellow); transform-origin: left; transform: scaleX(var(--fill, 0)); transition: transform var(--fill-ms, 0ms) linear; }
+@media (prefers-reduced-motion: reduce) { .dash .render-bar > span { transition: none; } }
 .dash .p-session .agent-row { display: flex; align-items: center; gap: 10px; }
 .dash .p-session .agent-row .agent-bot { display: inline-flex; }
 

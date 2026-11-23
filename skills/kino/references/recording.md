@@ -25,6 +25,8 @@ Contents: Recording · Steps and marks · Editing a recording · Privacy and per
   is kept the next time a recording starts (all but its last 2 s).
 - CLI: `kino project record start target='{"app":"Notes"}' maxSeconds=60`, `kino project record
   mark Open the menu`, `kino project record stop`.
+- Recording kino's own window: open its page with `?follow=off` and Follow agent starts off, so
+  the view stays put with no click. Turned on, it moves only at the agent's next change.
 
 ## Steps and marks
 

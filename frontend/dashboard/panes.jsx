@@ -33,6 +33,7 @@ import { BriefLines } from "./brief.jsx";
 import { StopLines } from "./stops.jsx";
 import { APPROVAL_WORDS, STOP_WORDS } from "./words.js";
 import { MaterialChoices, RenderDock } from "./live.jsx";
+import { useRenderFill } from "./renderFill.js";
 
 const capital = (text) => String(text ?? "").replace(/^./, (letter) => letter.toUpperCase());
 
@@ -271,6 +272,15 @@ function saveStored(key, value) {
 // A render in any other state (queued, inProgress …) is still going and can be canceled.
 const RENDER_FINISHED = ["done", "canceled", "failed", "error", "gone"];
 
+/** A running render's bar and percent in the render list: the bar fills at its speed (renderFill.js). */
+function RenderProgress({ job }) {
+  const fill = useRenderFill(job);
+  return (<>
+    <span className="render-bar" aria-hidden="true"><span style={fill.style} /></span>
+    <span className="need-id">{fill.percent}%</span>
+  </>);
+}
+
 // The session sections that open and close, and how they start: open, except the brief, which
 // is long (six lines with quotes) and would push the plan and the renders out of view; closed, it
 // says how many lines it has and whether it is confirmed. The phone's brief and stops cards share
@@ -508,8 +518,7 @@ export function SessionPane({ data, still, cursor, sections: open, onSections: s
               <span className="ui-chip">Done</span>
               <a href={renderFileUrl(job.id)} download className="ui-btn quiet icon-only" aria-label={`Download the ${job.quality} render ${job.id}`} title="Download"><ControlIcon name="download" /></a>
             </> : !RENDER_FINISHED.includes(job.status) ? <>
-              <span className="render-bar" aria-hidden="true"><span style={{ width: `${Math.round((job.progress ?? 0) * 100)}%` }} /></span>
-              <span className="need-id">{Math.round((job.progress ?? 0) * 100)}%</span>
+              <RenderProgress job={job} />
               <button type="button" className="ui-btn quiet icon-only" onClick={() => onCancelRender(job.id)} aria-keyshortcuts="x" title="Cancel" aria-label={`Cancel the ${job.quality} render ${job.id}`}><ControlIcon name="x" /></button>
             </> : <span className={job.status === "canceled" ? "dim" : "s-failed"}>{capital(job.status)}</span>}
           </div>

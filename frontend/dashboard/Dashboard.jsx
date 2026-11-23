@@ -41,6 +41,7 @@ import { clock, cut } from "./format.js";
 import { Icon, LogPane, lookMoment, Menu, SeenPane, SessionPane, StagePane, StatusLine, TimelinePane, useSections } from "./panes.jsx";
 import { Icon as LineIcon } from "./controls.jsx";
 import { agentChips, idleLine, renderAgent, runningRender } from "./topbar.js";
+import { useRenderFill } from "./renderFill.js";
 import { usePreviewList } from "./previewCache.jsx";
 import { AgentPane } from "./agentPane.jsx";
 import { agentOfCalls, canWake, needWords, shownAgent, wakeFor } from "./agentView.js";
@@ -61,7 +62,7 @@ import { directionWords } from "./boardRows.js";
 import { QUESTION_HOLD_MS, TryScreen } from "./tries.jsx";
 import { LibraryScreen } from "./library.jsx";
 import { CrewScreen } from "./crew.jsx";
-import { followOpen } from "./follow.js";
+import { followAtStart, followChange, followOpen } from "./follow.js";
 import { InspireScreen, ReferenceFrame } from "./inspire.jsx";
 import { JudgeBox } from "./judge.jsx";
 import { PickBox } from "./picks.jsx";
@@ -368,7 +369,8 @@ export function Dashboard() {
   const [view, setView] = useState({ sceneId: null, time: 0 });
   const [playing, setPlaying] = useState(false);
   const [full, setFull] = useState(false);
-  const [follow, setFollow] = useState(true);
+  // On unless the page asks for off (?follow=off: a recording that keeps the view still).
+  const [follow, setFollow] = useState(() => followAtStart(globalThis.location?.search));
   const [checkpoint, setCheckpoint] = useState(null);
   // findings: the check's boxes; marks: the agents' outlines. The stage's outlines button turns
   // both on or off; the person's choice is kept in this browser.
@@ -471,13 +473,20 @@ export function Dashboard() {
   useEffect(() => { if (projectId) saveDraft(projectId, draft); }, [projectId, draft]);
 
   // ---- follow the agent -----------------------------------------------------------------------
+  // Only the agent's own moves move the view (follow.js followChange): turning follow on keeps the
+  // view where it is until the agent's next call. A call in another project opens that project;
+  // an edit's focus brings the stage to it.
+  const followedCall = useRef({ seen: null });
+  const followedFocus = useRef({ seen: null });
+  const agentCallAt = (data?.agents ?? []).reduce((newest, agent) => (agent.lastAt > newest ? agent.lastAt : newest), "");
   useEffect(() => {
-    if (follow && data?.current && data.current !== data.projectId) load(data.current);
-  }, [follow, data?.current, data?.projectId, load]);
+    const to = followChange(followedCall.current, data?.current ? `${data.current} ${agentCallAt}` : null, follow);
+    if (to && data.current !== data.projectId) load(data.current);
+  }, [data?.current, agentCallAt]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (!follow || checkpoint || playing || !data?.focus) return;
-    setView({ sceneId: data.focus.sceneId, time: data.focus.time ?? 0 });
-  }, [data?.focus, follow]); // eslint-disable-line react-hooks/exhaustive-deps
+    const focus = followChange(followedFocus.current, data?.focus ?? null, follow && !checkpoint && !playing);
+    if (focus) setView({ sceneId: focus.sceneId, time: focus.time ?? 0 });
+  }, [data?.focus]); // eslint-disable-line react-hooks/exhaustive-deps
   // An agent's write that starts in a scene not on the stage brings the stage there before its
   // focus does, at most once every 2 s (followStart in presence.js). A read stays where it is.
   const startedCall = useRef(null);
@@ -1493,7 +1502,7 @@ export function Dashboard() {
       case "transcript": setScreen({ name: "transcript" }); return;
       case "seen": markTimelineSeen(); return;
       case "cancel-render": cancelRender(); return;
-      case "follow": setFollow((value) => { say(value ? "Follow agent off." : "Follow agent on: the stage jumps to the agent's last edit."); return !value; }); return;
+      case "follow": setFollow((value) => { say(value ? "Follow agent off." : "Follow agent on: the stage goes to the agent's next edit."); return !value; }); return;
       case "duplicate": { const project = data?.projects[cursors.projects]; if (project) projectAction("duplicate", project.id); return; }
       case "archive": { const project = data?.projects[cursors.projects]; if (project) archive(project.id); return; }
       case "reject": rejectVariants(null); return;
@@ -1618,6 +1627,8 @@ export function Dashboard() {
   // timeline shows which are ready. None at a checkpoint or with the setting off.
   const previewList = usePreviewList({ projectId: data?.projectId, sceneId: scene?.id, rev: checkpoint?.rev ?? data?.record?.revision, playing, time,
     bump: data?.previewSeq, off: Boolean(checkpoint) || data?.settings?.compute?.previewCache === false });
+  // The render button's line fills at the render's own speed (renderFill.js).
+  const renderFill = useRenderFill(runningRender(data));
   if (!data) {
     return (
       <div className="dash">
@@ -1721,7 +1732,7 @@ export function Dashboard() {
   const workChips = agentChips(data, now);
   const rendering = runningRender(data);
   const renderBy = rendering ? renderAgent(data, rendering) : null;
-  const renderPercent = rendering ? Math.round((rendering.progress ?? 0) * 100) : null;
+  const renderPercent = rendering ? renderFill?.percent ?? 0 : null;
   // The project menu: the open project first, then the others (newest first), then all projects.
   const renderOptions = [
     { value: "final", label: "Final MP4" }, { value: "draft", label: "Draft MP4" },
@@ -1826,7 +1837,7 @@ export function Dashboard() {
             title={rendering ? `Rendering ${renderPercent}%${renderBy ? ` for ${theAgent(renderBy.name)}` : ""}: show the renders` : "Render this scene, final mp4 (r)"}
             aria-label={rendering ? `Rendering, ${renderPercent} percent. Show the renders.` : "Render"}>
             {rendering ? `${renderPercent}%` : "Render"}
-            {rendering ? <span className="render-line" style={{ width: `${renderPercent}%` }} aria-hidden="true" /> : null}
+            {rendering ? <span className="render-line" style={renderFill?.style} aria-hidden="true" /> : null}
           </button>
           <Menu id="render-menu" label="" ariaLabel="Render options" listLabel="Render" title="Render: final, draft, format, cancel"
             value={null} options={renderOptions} onPick={pickRender} className="render-more" />
@@ -1953,6 +1964,8 @@ export function Dashboard() {
         const target = data.live?.latest?.[agent.id]?.target;
         const shown = target?.sceneId ? doc?.scenes.find((entry) => entry.id === target.sceneId) : null;
         if (shown) { stopPlaying(); setView({ sceneId: shown.id, time: Math.max(0, Math.min(Number(shown.duration) || 0, target.time ?? target.range?.[0] ?? 0)) }); }
+        // Asked to watch: its project now (turning follow on alone waits for the agent's next call).
+        else if (data.current && data.current !== data.projectId) load(data.current);
         setFollow(true);
         say(shown ? `Follow agent on, showing where ${theAgent(agent.name)} works.` : "Follow agent on.");
         focusPane(1);

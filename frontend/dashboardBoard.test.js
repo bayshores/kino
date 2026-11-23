@@ -361,6 +361,11 @@ test("try options: the round shown, the rounds and planned topics on the left, t
   assert.deepEqual(moves([["p1:T3", "main"], ["p1:T3", "main"], [null, "main"]]), ["try", null, null], "left by hand: not opened again, no move when answered");
   assert.deepEqual(moves([["p1:T4", "main", false], [null, "main"], ["p1:T5", "settings"], [null, "try"]]), [null, null, null, null], "follow off or another screen: left alone");
   assert.deepEqual([followOpen(memory, { waiting: "yt:1", follow: true, screen: "main" }, "reference"), followOpen(memory, { waiting: null, follow: true, screen: "reference" }, "reference")], ["reference", "main"], "a reference being read, the same way");
+  // Turning follow on moves nothing; the agent's next change does. ?follow=off starts it off.
+  const { followAtStart, followChange } = await import("./dashboard/follow.js");
+  const seen = { seen: null };
+  assert.deepEqual([followChange(seen, "edit 1", false), followChange(seen, "edit 1", true), followChange(seen, "edit 2", true), followChange(seen, null, true)], [null, null, "edit 2", null]);
+  assert.deepEqual([followAtStart("?follow=off"), followAtStart("?project=x"), followAtStart("")], [false, true, true]);
 });
 
 test("the library: a group, a kind or a search; what this video uses and on which shots; the note to the agent", () => {
