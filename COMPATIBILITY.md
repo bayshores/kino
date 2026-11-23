@@ -1343,6 +1343,12 @@ How to read it:
   and 66 kit records in 2 min 15 s; a 12-semitone fall in 0.15 s marks a laser. No model runs at edit time. The pass
   never picks game, sci-fi or cartoon sounds; the note is advice only. Evidence: `engine/sfxFeatures.test.js`,
   `engine/audioDucking.test.js`, `backend/sound-search.test.mjs`. Gap: words are one local model's; no mix is judged.
+- **Voice cuts are no effects** (edit kit `kit-voice-<pack>-<n>`): Test-verified with a stub record and on a real kit
+  folder. A kit cut whose heard words name a voice (laugh, giggle, speech, scream, singing) gets kind and family
+  `voice`, no move's kinds, and words that find it ("voice giggling laugh"); a record is found on a download cut
+  up to 0.15 s apart (same length within 0.03 s): on the real kit 0 of 65 cuts matched exactly, 59 now. Moved:
+  `kit-whoosh-amv-6` (heard "Giggling") to `kit-voice-amv-1`. Evidence: `backend/sound-search.test.mjs`,
+  `engine/sfxFeatures.test.js`. Gap: a cut with no record is judged by its shape only (CLAP's labels have no voice).
 - **Song moves** (`song_move` gap, stutter, reverse, muffle, tape_stop, echo_out; `move:"auto"` and `place_sounds
   {at:"all"}` pick them): Engine-tested and rendered once through the agent path (one edit, one MP4 draft, measured
   on the left channel by `scripts/song-moves-proof.mjs`) on a 14 s 120 bpm synthetic song after detect_beats; every

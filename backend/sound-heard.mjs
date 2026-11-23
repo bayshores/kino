@@ -47,8 +47,39 @@ function fileReader(file, empty) {
 const kitTable = fileReader(KIT_HEARD_FILE, { cuts: {} });
 const vectorTable = fileReader(LABEL_VECTORS_FILE, { model: null, labels: {} });
 
-/** The stored record of an edit-kit cut (`cut` as kit.json keeps it: from, seconds), or null. */
-export const kitHeardFor = (pack, cut) => kitTable().cuts?.[kitHeardKey(pack, cut)] ?? null;
+// Another download of the same pack can decode a few ms apart: the AMV pack's cuts on a fresh data
+// folder started 95 ms after the shipped records (one 10 ms before), each the same length. A record
+// in the same pack starting within KIT_HEARD_SLACK seconds and as long within KIT_HEARD_LENGTH is
+// the same cut (cuts sit 0.25 s of silence or more apart, so no two are that close).
+const KIT_HEARD_SLACK = 0.15;
+const KIT_HEARD_LENGTH = 0.03;
+let packIndex = null;
+// The shipped records by pack, [{from, seconds, record}], built once per read of the table.
+function recordsOf(pack) {
+  const table = kitTable();
+  if (packIndex?.table !== table) {
+    const byPack = new Map();
+    for (const [key, record] of Object.entries(table.cuts ?? {})) {
+      const [id, from, to] = key.split(":");
+      if (!byPack.has(id)) byPack.set(id, []);
+      byPack.get(id).push({ from: Number(from) / 1000, seconds: (Number(to) - Number(from)) / 1000, record });
+    }
+    packIndex = { table, byPack };
+  }
+  return packIndex.byPack.get(pack) ?? [];
+}
+
+/** The stored record of an edit-kit cut (`cut` as kit.json keeps it: from, seconds), or null: the same key, else the nearest within a few ms. */
+export function kitHeardFor(pack, cut) {
+  const exact = kitTable().cuts?.[kitHeardKey(pack, cut)];
+  if (exact) return exact;
+  let best = null;
+  for (const entry of recordsOf(pack)) {
+    const apart = Math.abs(entry.from - cut.from);
+    if (apart <= KIT_HEARD_SLACK && Math.abs(entry.seconds - cut.seconds) <= KIT_HEARD_LENGTH && (!best || apart < best.apart)) best = { apart, record: entry.record };
+  }
+  return best?.record ?? null;
+}
 
 let vectors = null;
 /** SOUND_LABELS' CLAP vectors as [[label, Float32Array]] (shipped), or null when the file is missing or another model's. */
