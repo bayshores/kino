@@ -2802,6 +2802,27 @@ test("doodle_off_target: the layer a doodle was drawn around has moved, resized 
   await silent("doodle_off_target", scene({ layers: [inked("ring", placed)] }));
 });
 
+// ---------------------------------------------------------------- rhythm_arc
+
+test("rhythm_arc: 3 or more 2-bar phrases about as busy fire; a hold, a doubling or no song does not", async () => {
+  // 120 bpm: a 2-bar phrase is 4 s. The cuts are the events here.
+  const cutsAt = (cuts, duration, rhythm = { bpm: 120, offset: 0 }, extra = []) => scene({ duration, rhythm, layers: [...[0, ...cuts].map((at, index) => footage(`shot${index}`, { start: at, duration: (cuts[index] ?? duration) - at, mediaStart: at, mediaDuration: duration })), ...extra] });
+  // One cut a second: 3, 4, 4, 4 events in the four phrases.
+  const steady = cutsAt(Array.from({ length: 15 }, (_, index) => index + 1), 16);
+  const [finding] = await fires("rhythm_arc", steady);
+  assert.equal(finding.severity, "warn");
+  assert.match(finding.measured, /4 phrases of 2 bars \(0s to 16s\) with 3, 4, 4, 4 events/);
+  assert.match(finding.fix.text, /^vary the 3rd phrase \(8s to 12s\): hold one shot/);
+  // 4, 1, 6, 0 events: a hold and a rest between busier phrases, then a rise.
+  await silent("rhythm_arc", cutsAt([0.5, 1.5, 2.5, 3.5, 6, 8.4, 9, 9.6, 10.2, 10.8, 11.4], 16));
+  // Three alike phrases after a hold still count: 1, 3, 3, 3 fires from the second phrase.
+  assert.match((await fires("rhythm_arc", cutsAt([2, 4.5, 5.5, 6.5, 8.5, 9.5, 10.5, 12.5, 13.5, 14.5], 16)))[0].measured, /3 phrases of 2 bars \(4s to 16s\) with 3, 3, 3 events/);
+  // No song, no bar grid: it does not run, and a scene with sound says so.
+  await silent("rhythm_arc", cutsAt(Array.from({ length: 15 }, (_, index) => index + 1), 16, null));
+  const notes = await silent("rhythm_arc", cutsAt(Array.from({ length: 15 }, (_, index) => index + 1), 16, null, [{ type: "audio", id: "music", name: "music", src: "" }]));
+  assert.ok(notes.some((note) => /^rhythm_arc did not run: the project has no rhythm/.test(note)), notes.join("\n"));
+});
+
 // ---------------------------------------------------------------- coverage
 
 test("every data rule has a bad and a good example above", () => {
