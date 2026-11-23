@@ -10,7 +10,9 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { BURNED_TEXT_VERSION } from "./footage/burned-text.mjs";
 import { estimateImageTokens, estimateTextTokens, pngSize } from "./meter.mjs";
 import { ffmpeg, makeVideo, run, skipWithoutMediaTools, startTestServer, withoutNext } from "./media.test.support.mjs";
 import { jsonBlocks, skillSection } from "./skill.test.support.mjs";
@@ -53,6 +55,16 @@ async function makeClip(name, source, seconds) {
   const file = path.join(folder, name);
   await run(ffmpeg, ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", `${source}:duration=${seconds}`, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", file]);
   return file;
+}
+
+// Resolves with a media record's burnedText once the current reader has saved its read (the
+// background read is done); the test's own timeout ends a read that never comes.
+async function burnedTextRead(recordPath) {
+  for (;;) {
+    const { burnedText } = JSON.parse(await readFile(recordPath, "utf8"));
+    if (burnedText?.version >= BURNED_TEXT_VERSION) return burnedText;
+    await delay(10);
+  }
 }
 
 const before0 = (text) => text.split("\nimage ")[0];
@@ -316,12 +328,18 @@ test("look heroes measures the clips once and ranks their best moments; look sou
 test("look source answers with an older reader's burned-in text and reads it again in the background, without waiting", { skip: skipWithoutMediaTools, timeout: 60_000 }, async () => {
   const media = await upload(server, await makeClip("stale-text.mp4", "testsrc2=size=320x180:rate=15", 2));
   const recordPath = path.join(server.dataDirectory, "media", `${media.src.replace(/^\/api\/media\//, "")}.json`);
-  const record = JSON.parse(await readFile(recordPath, "utf8"));
-  await writeFile(recordPath, JSON.stringify({ ...record, burnedText: { version: 2, step: 0.25, read: 5, marks: [], subtitles: [], overlays: [] } }));
   await agent("project", { action: "create", id: "stale-text", name: "Stale text", width: 1920, height: 1080, duration: 2 });
   await agent("edit", { project: "stale-text", ops: [{ op: "add_layer", layerType: "video", name: "clip", properties: { src: media.src, x: 0, y: 0, width: 1920, height: 1080, mediaSourceDuration: 2 } }] });
+  // The edit's own check reads the clip's burned-in text in the background (it has none yet) and
+  // saves it. Let that finish first: it would otherwise replace the older record written next, before
+  // the look reads it, and the look would answer from the current read instead.
+  await burnedTextRead(recordPath);
+  const record = JSON.parse(await readFile(recordPath, "utf8"));
+  await writeFile(recordPath, JSON.stringify({ ...record, burnedText: { version: 2, step: 0.25, read: 5, marks: [], subtitles: [], overlays: [] } }));
   const seen = await agent("look", { project: "stale-text", mode: "source", layer: "clip", t: 1 });
   assert.match(seen.text, /^burned-in text: none \(5 frames read\)\.$/m);
+  // The look did not wait: its own read was started and saves the current version.
+  assert.ok((await burnedTextRead(recordPath)).version >= BURNED_TEXT_VERSION);
 });
 
 test("look source and mark_subject refuse what they cannot do, in words", { skip: skipWithoutMediaTools, timeout: 120_000 }, async () => {
