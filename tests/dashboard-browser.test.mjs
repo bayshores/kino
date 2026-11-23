@@ -2743,7 +2743,8 @@ async function raysFrame(bytes, stages) {
       const markerX = 60 + (left === null || markerLeft === null ? marker[0] - panel[0] : markerLeft - left) / perScene;
       // The picture's size: while the window resizes, the protocol sends some frames scaled (1152×720
       // for a 1440×900 window) or cut to the new height, which read less exactly (the check says).
-      return { filled: true, markerX: Math.round(markerX * 100) / 100, size: `${image.width}×${image.height}` };
+      // `cssPixel`: one CSS pixel of the window in scene pixels at this frame's stage scale.
+      return { filled: true, markerX: Math.round(markerX * 100) / 100, size: `${image.width}×${image.height}`, cssPixel: Math.round((perCssPixel / perScene) * 100) / 100 };
     }
     missed ??= { filled: false, panelX: panelX && Math.round(panelX), marker: Boolean(marker) };
   }
@@ -3012,17 +3013,21 @@ test("light rays play at a lower resolution on a large 2× stage; no older or un
       // the check below would compare little; measured, 97 to 100 in 100 pairs agree (on a Mac and
       // under xvfb on Linux).
       assert.ok(agreed >= 0.8 * pairs, `the arrival order and the drawn times agree for ${agreed} of ${pairs} pairs of frames`);
-      // Read to a fraction of a pixel, the same picture gives the marker within 0.5 scene pixels
-      // (10 runs on a Mac): a step back of 1 (0.04 s, a frame and a bit) is an older picture.
-      // A frame painted while the window resizes can come scaled (1152×720) or cut to the new
-      // height, and reads up to 2.25 scene pixels below the moment the page drew then (12 runs on a
-      // Mac, drawing on the CPU at 4× and 6× slowdown, each frame against the page's own record):
-      // one in a 1-pixel step back failed a run where the stage drew 498 throughout. Such frames
-      // are held to a step back of 3 (0.13 s), which still catches the stage going back to an
-      // older picture.
+      // Whether the stage draws an older moment is the page's own record above; this check is about
+      // what reaches the window, read from its pixels, so it allows the reading's own error. At rest
+      // a step back may be one CSS pixel at the frame's stage scale (about 1.79 scene pixels on this
+      // stage) plus 0.25: on CI the same picture read one CSS pixel apart for 1 to 4 frames (1.70
+      // to 1.79 in five cases). A moment 2 frames older (1.56 back) passes here; the page's record
+      // catches the stage drawing one, and a step back to the frame before the play is 100. A frame
+      // painted while the window resizes can come scaled (1152×720) or cut to the new height, and
+      // reads up to 2.25 scene pixels below the moment the page drew then (12 runs on a Mac,
+      // drawing on the CPU at 4× and 6× slowdown, each frame against the page's own record); such
+      // frames are held to a step back of 3 (0.13 s), which still catches the stage going back to
+      // an older picture.
       const during = (index) => index >= resizing.from && index < resizing.to;
+      const allowed = (before, index) => (during(index) || during(before) ? 3 : Math.max(frames[before].cssPixel, frames[index].cssPixel) + 0.25);
       const wrong = frames.map((item, index) => ({ index, ...item })).filter((item, index) =>
-        !item.filled || frames.slice(0, index).some((earlier, before) => drawnBefore(before, index) && earlier.markerX > item.markerX + (during(index) || during(before) ? 3 : 1)));
+        !item.filled || frames.slice(0, index).some((earlier, before) => drawnBefore(before, index) && earlier.markerX > item.markerX + allowed(before, index)));
       // For each such frame, what the page drew in the second before the protocol says it was drawn.
       const drewThen = wrong.map((item) => ({ index: item.index, drawn: drawnMarkers.filter((mark) => mark.at <= painted[item.index].drawnAt * 1000 && mark.at > painted[item.index].drawnAt * 1000 - 1000).map((mark) => mark.x).join(" ") }));
       assert.deepEqual(wrong, [], `every frame fills the stage and is no older than the ones before it: ${JSON.stringify(frames)}; frames ${resizing.from} to ${resizing.to - 1} were painted while the window resized; the page drew, in the second before each: ${JSON.stringify(drewThen)}`);
