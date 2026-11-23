@@ -2176,7 +2176,11 @@ async function renderQualityFrame(scene, time, media, fonts, dimensions, options
     } else {
       // Too much SVG text for one worker request (large footage pictures in many samples).
       const blend = createSampleBlend(dimensions.width, dimensions.height);
-      for (const svg of svgs) blend.add({ ...await defaultRenderPool.render(resvgSvg(svg), rendererOptions, { raw: true, signal: context.signal, draft: Boolean(context.draft) }), premultiplied: true });
+      for (const svg of svgs) {
+        const drawn = await defaultRenderPool.render(resvgSvg(svg), rendererOptions, { raw: true, signal: context.signal, draft: Boolean(context.draft) })
+          .catch((error) => { throw resvgCrashError(error, scene, time); });
+        blend.add({ ...drawn, premultiplied: true });
+      }
       const blended = blend.finish(options);
       result = context.pixels ? { ...blended, reference: frameReference(blended.pixels, dimensions.width, dimensions.height) } : await blendedPng(blended, dimensions);
     }
