@@ -22,12 +22,15 @@ import { chmod, mkdir, readFile, rename } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { launchPath } from "../launch-files.mjs";
 import { ffmpegCommand } from "../media-probe.mjs";
 import { ffmpegArgs, lowerIfBackground } from "../render-activity.mjs";
 import { fingerprint, pixelStats, shotPrints } from "./fingerprint.mjs";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
-const SOURCE = path.join(ROOT, "backend", "measure", "kino-measure.swift");
+// The source as the server started with it (launch-files.mjs), so a build after a pull still
+// speaks this server's protocol.
+const source = () => launchPath("backend/measure/kino-measure.swift");
 const HELPER_OFF = "none";
 
 /** Frames a second kino samples, how often it reads text, and the longest side it measures at. */
@@ -59,14 +62,14 @@ function abortError() {
 export async function measureHelperPath({ build = true, fromSource = false } = {}) {
   if (process.env.KINO_MEASURE_HELPER === HELPER_OFF) return null;
   // A newer job than the bundled helper knows (people): this checkout's source, built once.
-  if (fromSource) return process.platform === "darwin" && !process.env.KINO_MEASURE_HELPER && existsSync(SOURCE) ? buildFromSource() : null;
+  if (fromSource) return process.platform === "darwin" && !process.env.KINO_MEASURE_HELPER && existsSync(source()) ? buildFromSource() : null;
   const candidates = [
     process.env.KINO_MEASURE_HELPER,
     process.resourcesPath && path.join(process.resourcesPath, "bin", "kino-measure"),
     path.join(ROOT, ".local", "macos-tools", "dist", "bin", "kino-measure"),
   ];
   const found = candidates.find((candidate) => candidate && existsSync(candidate));
-  if (found || !build || process.platform !== "darwin" || !existsSync(SOURCE)) return found ?? null;
+  if (found || !build || process.platform !== "darwin" || !existsSync(source())) return found ?? null;
   return buildFromSource();
 }
 
@@ -74,14 +77,14 @@ let building = null;
 async function buildFromSource() {
   building ??= (async () => {
     if (spawnSync("xcrun", ["--find", "swiftc"], { stdio: "ignore" }).status !== 0) return null;
-    const hash = createHash("sha256").update(await readFile(SOURCE)).digest("hex").slice(0, 16);
+    const hash = createHash("sha256").update(await readFile(source())).digest("hex").slice(0, 16);
     const folder = path.join(os.tmpdir(), `kino-measure-helper-${hash}`);
     const binary = path.join(folder, "kino-measure");
     if (existsSync(binary)) return binary;
     await mkdir(folder, { recursive: true });
     const partial = `${binary}.${process.pid}`;
     const target = `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos13.0`;
-    const made = spawnSync("xcrun", ["swiftc", "-O", "-target", target, SOURCE, "-o", partial], { stdio: "ignore" });
+    const made = spawnSync("xcrun", ["swiftc", "-O", "-target", target, source(), "-o", partial], { stdio: "ignore" });
     if (made.status !== 0) return null;
     await chmod(partial, 0o755);
     await rename(partial, binary);

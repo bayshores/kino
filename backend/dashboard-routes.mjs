@@ -83,6 +83,7 @@ import { autoGraphics, listGraphics, savedGraphics } from "./render-devices.mjs"
 import { listVideoEncoders } from "./mp4-encoders.mjs";
 import { workerCap } from "./raster-workers.mjs";
 import { makeTempFolder, removeTempFolder } from "./temp-folders.mjs";
+import { restartNeeded } from "./launch-files.mjs";
 import { createPreviewScheduler } from "./preview-scheduler.mjs";
 import { lowPriorityRender } from "./render-activity.mjs";
 import { openNeeds } from "./agent/needs.mjs";
@@ -312,6 +313,9 @@ export function createDashboardRoutes(deps) {
       // Inspire (F3, backend/inspire.mjs): this project's searches, saved references and their numbers.
       inspire: chosen && deps.inspire ? await deps.inspire.projectView(chosen) : null,
       storage: { dataDirectory },
+      // A worker could not start because kino's files changed while it ran (launch-files.mjs):
+      // the status line's "restart to update"; a "restart" event turns it on.
+      restart: restartNeeded(),
       // The crew screen's data (agent/crew.mjs view); "crew" events replace it.
       crew: crew ? crew.view() : null,
       // The blind pick box (agent/picks.mjs view); "picks" events replace it.

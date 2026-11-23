@@ -18,9 +18,12 @@ import os from "node:os";
 import path from "node:path";
 import { ffmpegCommand, videoGridArgs } from "./media-probe.mjs";
 import { runExportProcess as runProcess } from "./export-process.mjs";
+import { launchPath } from "./launch-files.mjs";
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
-const SOURCE = path.join(ROOT, "backend", "frames", "kino-frames.swift");
+// The source as the server started with it (launch-files.mjs), so a build after a pull still
+// speaks this server's protocol.
+const source = () => launchPath("backend/frames/kino-frames.swift");
 const HELPER_OFF = "none";
 // Bump when a proxy made from the same input would change.
 export const FRAMES_FORMAT = 1;
@@ -38,7 +41,7 @@ export async function framesHelperPath() {
     path.join(ROOT, ".local", "macos-tools", "dist", "bin", "kino-frames"),
   ];
   const found = candidates.find((candidate) => candidate && existsSync(candidate));
-  if (found || process.platform !== "darwin" || !existsSync(SOURCE)) return found ?? null;
+  if (found || process.platform !== "darwin" || !existsSync(source())) return found ?? null;
   return buildFromSource();
 }
 
@@ -46,14 +49,14 @@ let building = null;
 function buildFromSource() {
   building ??= (async () => {
     if (spawnSync("xcrun", ["--find", "swiftc"], { stdio: "ignore" }).status !== 0) return null;
-    const hash = createHash("sha256").update(await readFile(SOURCE)).digest("hex").slice(0, 16);
+    const hash = createHash("sha256").update(await readFile(source())).digest("hex").slice(0, 16);
     const folder = path.join(os.tmpdir(), `kino-frames-helper-${hash}`);
     const binary = path.join(folder, "kino-frames");
     if (existsSync(binary)) return binary;
     await mkdir(folder, { recursive: true });
     const partial = `${binary}.${process.pid}`;
     const target = `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos13.0`;
-    const made = spawnSync("xcrun", ["swiftc", "-O", "-target", target, SOURCE, "-o", partial], { stdio: "ignore" });
+    const made = spawnSync("xcrun", ["swiftc", "-O", "-target", target, source(), "-o", partial], { stdio: "ignore" });
     if (made.status !== 0) return null;
     await chmod(partial, 0o755);
     await rename(partial, binary);

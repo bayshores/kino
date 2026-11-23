@@ -1,8 +1,9 @@
 import { fork } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { availableParallelism, totalmem } from "node:os";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { serialize } from "node:v8";
+import { explainStartFailure, launchPath } from "./launch-files.mjs";
 import { MAX_MOTION_SAMPLES } from "./render-quality.mjs";
 
 const DEFAULT_SIZE = 2;
@@ -15,7 +16,9 @@ const MAX_POOL_SIZE = 8;
 // The SVG text of one request, its shutter samples included (export.mjs draws larger frames one
 // sample at a time).
 export const MAX_SVG_BYTES = 64 * 1024 * 1024;
-const WORKER_URL = new URL("./render-worker.mjs", import.meta.url);
+// Each worker starts from the copy the server pinned when it started (launch-files.mjs), so a
+// checkout that changed since cannot start a worker of another version.
+const workerUrl = () => pathToFileURL(launchPath("backend/render-worker.mjs"));
 
 function abortError(reason) {
   const message = typeof reason?.message === "string" && reason.message.trim()
@@ -326,7 +329,7 @@ export function createRenderPool({
   function spawnSlot(task) {
     let worker;
     try {
-      worker = workerFactory(WORKER_URL, {});
+      worker = workerFactory(workerUrl(), {});
       if (!worker || typeof worker.postMessage !== "function" || typeof worker.terminate !== "function" ||
           typeof worker.on !== "function") throw new TypeError("workerFactory did not return a Worker.");
     } catch (error) {
@@ -347,12 +350,17 @@ export function createRenderPool({
     slots.add(slot);
     worker.ref?.();
     worker.on("message", (message) => handleMessage(slot, message));
+    // A worker that stops before it is ready: the error says so when kino's files changed since start.
+    const crash = (message) => {
+      const error = poolError(message, "RENDER_WORKER_CRASH");
+      return slot.ready ? error : explainStartFailure(error, "the Resvg render worker");
+    };
     worker.on("error", (error) => {
-      void retireSlot(slot, poolError(workerFailureMessage(error), "RENDER_WORKER_CRASH"));
+      void retireSlot(slot, crash(workerFailureMessage(error)));
     });
     worker.on("exit", (code) => {
       if (slot.state !== "stopping") {
-        void retireSlot(slot, poolError(`Resvg worker exited unexpectedly (${code}).`, "RENDER_WORKER_CRASH"));
+        void retireSlot(slot, crash(`Resvg worker exited unexpectedly (${code}).`));
       }
     });
   }

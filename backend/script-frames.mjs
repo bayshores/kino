@@ -8,13 +8,12 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { SCRIPT_LIMITS, tooLongMessage } from "../engine/scriptRuntime.js";
 import { resolveExecutable } from "./chromium-raster.mjs";
+import { explainStartFailure, launchPath } from "./launch-files.mjs";
 import { scriptLibrariesFor } from "./script-libraries.mjs";
 import { lowerIfBackground } from "./render-activity.mjs";
 
-const workerEntry = fileURLToPath(new URL("../desktop/script-worker.cjs", import.meta.url));
 const STARTUP_MS = 15_000;
 // The worker times each mount and draw itself and answers "took too long". This process waits
 // longer than that (the PNG may take a while after a big draw) before it stops the worker.
@@ -113,7 +112,8 @@ export function createScriptRenderer(options = {}) {
       `--disk-cache-dir=${path.join(folder, "profile", "cache")}`,
       `--crash-dumps-dir=${path.join(folder, "crashes")}`,
     ];
-    if (!packaged) args.unshift(workerEntry);
+    // The copy pinned when the server started (launch-files.mjs), not the checkout as it is now.
+    if (!packaged) args.unshift(launchPath("desktop/script-worker.cjs"));
     const child = spawn(executable, args, { env: launchEnv, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     lowerIfBackground(child);
     const state = { child, folder, pending: new Map(), stderr: "", stopped: null, exited: null };
@@ -160,6 +160,8 @@ export function createScriptRenderer(options = {}) {
     const startTimer = setTimeout(() => stop(new Error("The script worker did not start within 15 seconds.")), STARTUP_MS);
     try {
       await ready;
+    } catch (error) {
+      throw explainStartFailure(error, "the script worker");
     } finally {
       clearTimeout(startTimer);
     }

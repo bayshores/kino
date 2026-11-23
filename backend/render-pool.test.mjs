@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { EventEmitter, getEventListeners } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { serialize } from "node:v8";
 import { Resvg } from "@resvg/resvg-js";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { createRenderPool, processWorkerFactory, renderPoolSize, waitingPool } from "./render-pool.mjs";
+import { launchClosure, pinLaunchFiles, restartNeeded, unpinLaunchFiles } from "./launch-files.mjs";
 import { frameReference } from "./render-output-audit.mjs";
 import { blendRenderSamples } from "./render-quality.mjs";
 import { encodeRenderPng } from "./render-png.mjs";
@@ -510,4 +511,36 @@ test("a worker process that dies mid-frame (a Resvg panic aborts it) fails only 
   t.after(() => real.close());
   const frame = await real.render(SVG, OPTIONS);
   assert.equal(frame.buffer.subarray(0, 8).toString("hex"), "89504e470d0a1a0a", "default workers are processes that draw");
+});
+
+test("a worker started after the checkout changed still starts from the files the server pinned at launch", async (t) => {
+  const directory = await mkdtemp(join(process.env.TMPDIR ?? tmpdir(), "render-pool-pin-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  // A checkout in the repository's layout: the real worker files, package.json and the packages.
+  const checkout = join(directory, "checkout");
+  for (const [relative, bytes] of await launchClosure()) {
+    await mkdir(dirname(join(checkout, relative)), { recursive: true });
+    await writeFile(join(checkout, relative), bytes);
+  }
+  await writeFile(join(checkout, "package.json"), '{ "type": "module" }\n');
+  await symlink(fileURLToPath(new URL("../node_modules", import.meta.url)), join(checkout, "node_modules"), "dir");
+  const { folder } = await pinLaunchFiles({ root: checkout, tempRoot: directory });
+  t.after(() => unpinLaunchFiles());
+  // A real path: an Electron worker starts only when given its own __filename (raster-worker.cjs).
+  assert.equal(folder, await realpath(folder));
+  const started = [];
+  // idleMs 0: each frame's worker stops after it, so the next frame starts a new process.
+  const pool = createRenderPool({ size: 1, idleMs: 0, workerFactory: (url) => { started.push(fileURLToPath(url)); return processWorkerFactory(url); } });
+  t.after(() => pool.close());
+  const before = await pool.render(SVG, OPTIONS);
+  // A pull while kino runs: the checkout's worker is now one this server cannot use.
+  await writeFile(join(checkout, "backend/render-worker.mjs"), 'throw new Error("a worker of another version");\n');
+  const after = await pool.render(SVG, OPTIONS);
+  assert.deepEqual(after.buffer, before.buffer, "the second worker started and drew the same frame");
+  assert.deepEqual(started, [join(folder, "backend/render-worker.mjs"), join(folder, "backend/render-worker.mjs")]);
+  // A start that still fails says plainly that kino's files changed, and turns on the dashboard chip.
+  const unstartable = createRenderPool({ size: 1, workerFactory: (url) => processWorkerFactory(url, { execPath: join(directory, "no-such-node") }) });
+  t.after(() => unstartable.close());
+  await assert.rejects(unstartable.render(SVG), /^Error: kino's files changed while it ran, so the Resvg render worker could not start\. Restart kino to pick them up\./);
+  assert.equal(restartNeeded(), true);
 });

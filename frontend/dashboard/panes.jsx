@@ -2186,9 +2186,21 @@ export function StatusLine({ data, scene, time, playing, timeStore, checks, onCh
       {/* The check counts are a link: it opens the checks view, which says what each one is. */}
       <button type="button" className={`tb s-checks${checks?.data?.errors ? " err" : checks?.data?.warnings ? " warn" : ""}`} onClick={onChecks} disabled={!data.projectId}
         title={checks?.error ?? "Show the checks: each error and warning, the layer it is about and its fix"}>{counts}</button>
+      {data.restart ? <RestartChip /> : null}
       <span className={`s-live ${connection.state === "live" ? "is-live" : "warn"}`}><span className="live-dot" aria-hidden="true" />{connection.text}</span>
     </footer>
   );
+}
+
+/**
+ * kino's files changed while it ran and a worker could not start (backend/launch-files.mjs): a
+ * restart picks them up. In the Mac app the chip restarts kino; elsewhere it only says so.
+ */
+function RestartChip({ desktop = globalThis.kinoDesktop }) {
+  const title = "kino's files changed while it ran. Restart kino to use them";
+  return desktop?.relaunch
+    ? <button type="button" className="tb tb-box restart-chip" title={title} aria-label={title} onClick={() => desktop.relaunch()}>restart to update</button>
+    : <span className="restart-chip" title={title}>restart to update</span>;
 }
 
 export { bytes };

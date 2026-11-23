@@ -21,10 +21,13 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { compactRecording } from "../../engine/recording.js";
+import { launchPath } from "../launch-files.mjs";
 import { runMediaTool } from "../media-probe.mjs";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
-const SOURCE = path.join(ROOT, "backend", "recorder", "kino-recorder.swift");
+// The source as the server started with it (launch-files.mjs), so a build after a pull still
+// speaks this server's protocol.
+const source = () => launchPath("backend/recorder/kino-recorder.swift");
 export const RECORD_STEPS = Object.freeze(["start", "mark", "pause", "resume", "stop", "status", "windows", "displays", "permissions"]);
 // Fields start passes to the helper (kino-recorder schema has their meanings).
 const START_FIELDS = ["target", "fps", "size", "codec", "audio", "mic", "keys", "caret", "maxSeconds", "idleSeconds", "excludeApps"];
@@ -41,7 +44,7 @@ export async function recorderHelperPath({ build = true } = {}) {
     path.join(ROOT, ".local", "macos-tools", "dist", "bin", "kino-recorder"),
   ];
   const found = candidates.find((candidate) => candidate && existsSync(candidate));
-  if (found || !build || process.platform !== "darwin" || !existsSync(SOURCE)) return found ?? null;
+  if (found || !build || process.platform !== "darwin" || !existsSync(source())) return found ?? null;
   return buildFromSource();
 }
 
@@ -49,7 +52,7 @@ let building = null;
 function buildFromSource() {
   building ??= (async () => {
     if (spawnSync("xcrun", ["--find", "swiftc"], { stdio: "ignore" }).status !== 0) return null;
-    const hash = createHash("sha256").update(await readFile(SOURCE)).digest("hex").slice(0, 16);
+    const hash = createHash("sha256").update(await readFile(source())).digest("hex").slice(0, 16);
     const folder = path.join(os.tmpdir(), `kino-recorder-helper-${hash}`);
     const binary = path.join(folder, "kino-recorder");
     if (existsSync(binary)) return binary;
@@ -57,7 +60,7 @@ function buildFromSource() {
     const partial = `${binary}.${process.pid}`;
     const target = `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos13.0`;
     // A compiler that cannot start counts as a failed build, not an error that stops the service.
-    const made = await new Promise((resolve) => spawn("xcrun", ["swiftc", "-O", "-target", target, SOURCE, "-o", partial], { stdio: "ignore" })
+    const made = await new Promise((resolve) => spawn("xcrun", ["swiftc", "-O", "-target", target, source(), "-o", partial], { stdio: "ignore" })
       .once("error", () => resolve(null)).once("close", resolve));
     if (made !== 0) return null;
     await chmod(partial, 0o755);

@@ -2032,7 +2032,8 @@ function frameSvg(scene, time, media, fonts, dimensions, { design = false, raste
 // resvg's panics have come from (a clipped cell of Edge fill, a spin blur). The pool's own code
 // stays, and the effect list is only added, never used to decide anything.
 export function resvgCrashError(error, scene, time) {
-  if (error?.code !== "RENDER_WORKER_CRASH") return error;
+  // A worker that could not start because kino's files changed already says so (launch-files.mjs).
+  if (error?.code !== "RENDER_WORKER_CRASH" || error.filesChanged) return error;
   const effects = [];
   for (const layer of scene?.layers ?? [])
     for (const operation of enabledAnimations(layer.animations))

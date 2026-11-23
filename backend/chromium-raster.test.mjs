@@ -280,7 +280,7 @@ test("bytes that do not belong inside the last frame's pixels fail it instead of
 
 test("a worker from another kino version is refused with a message that says to restart kino", async (t) => {
   const f = fixture(t, { childOptions: { readyMessage: { ...READY, version: 2 } } });
-  await assert.rejects(f.create(), /worker is version 2, but this kino needs version 5\. Restart kino/);
+  await assert.rejects(f.create(), /worker is version 2, but this kino needs version 5: kino's files changed while it ran\. Restart kino/);
   await waitFor(() => f.children[0].closed, "the old worker exited");
   assertDetached(f.children[0]);
 });

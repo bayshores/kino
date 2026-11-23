@@ -1005,6 +1005,9 @@
 .statusline .live-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .statusline .s-live.is-live { color: var(--fg-mid); }
 .statusline .s-live.is-live .live-dot { background: var(--ok); }
+/* "restart to update": kino's files changed while it ran (backend/launch-files.mjs). */
+.statusline .restart-chip { color: var(--warn); border: 1px solid var(--warn); padding: 0 1ch; line-height: 16px; }
+.statusline button.restart-chip:hover { color: var(--fg0); border-color: var(--fg0); }
 
 /* The command list (⌘K): a box over the dashboard, its field, then the matching commands. */
 .command-backdrop { position: fixed; inset: 0; z-index: 39; }
