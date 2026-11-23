@@ -15,7 +15,7 @@ import { energyMean } from "../engine/mixLevels.js";
 import { cueRise, songEnding } from "../engine/mixReadout.js";
 import { applyLinePeak, capLinePeak } from "./line-peak.mjs";
 import { createAgentClient } from "./agent/client.mjs";
-import { askedLead, describeLevels, describeMixFix, describeMixPeaks, limiterPlaces, restCallFor, loudMixWarning, loudnessGain, loudnessOption, measureFileLevels, mixLead, readLevels, readPeakWindows, referenceLead } from "./audio-levels.mjs";
+import { askedLead, describeLevels, describeMixFix, describeMixPeaks, fitGain, limiterPlaces, restCallFor, loudMixWarning, loudnessGain, loudnessOption, measureFileLevels, mixLead, readLevels, readPeakWindows, referenceLead } from "./audio-levels.mjs";
 import { createLoudnessCurves, measureLoudnessCurve, readMomentary, savedWordsOf } from "./loudness-curve.mjs";
 import { exportScene, measureMixPeaks, sceneSoundClips, soundCurve, soundMixArgs } from "./export.mjs";
 import { ffmpeg, makeToneAfterSilence, run, skipWithoutMediaTools, startTestServer } from "./media.test.support.mjs";
@@ -244,6 +244,20 @@ test("the meter reads loudness, true peak and the loudest moment from FFmpeg's p
   assert.equal(describeLevels({ integratedLufs: -14.2, truePeakDbtp: -1.1 }), "-14.2 LUFS, true peak -1.1 dBTP");
   assert.equal(describeLevels({ integratedLufs: -9, truePeakDbtp: 1.4 }), "-9 LUFS, true peak +1.4 dBTP (clips)");
   assert.equal(describeLevels({ integratedLufs: null, truePeakDbtp: null }), "silent");
+});
+
+test("a render that misses its target says why, whichever trial lands closest (fitGain)", async () => {
+  // Dense sound near full scale asked -6. The held second trial lands no closer than the first, as
+  // CI's Linux encoder made it (this Mac's landed closer), so the closest trial was never held itself.
+  const windows = Array.from({ length: 40 }, (_, index) => ({ t: index / 10, peak: index % 4 ? -2 : -0.3 }));
+  const levels = { integratedLufs: -10.1, truePeakDbtp: -0.3, loudestAt: 0.5, windows };
+  const landed = [-10.3, -10.4];
+  const fitted = await fitGain(levels, "asked", askedLead(-6), async () => ({ integratedLufs: landed.shift() }));
+  assert.deepEqual([fitted.trials, fitted.off, fitted.loudness.gainDb, fitted.loudness.held], [2, 4.3, 4.1, true]);
+  assert.match(describeLevels({ integratedLufs: -10.3, truePeakDbtp: -1 }, fitted.loudness), /\(target -6 asked: the number in render options, held under: over 6 dB of limiting would cover 1 s \(25% of the sound/);
+  // A quiet mix at the gain's +20 dB cap says so too.
+  const capped = await fitGain({ integratedLufs: -50, truePeakDbtp: -40, loudestAt: 1 }, "web", {}, async () => ({ integratedLufs: -30 }));
+  assert.match(describeLevels({ integratedLufs: -30, truePeakDbtp: -20 }, capped.loudness), /held under: the gain stops at \+20 dB/);
 });
 
 test("the loud-mix warning names the moment and the sounds playing then, and stays quiet under +0.5 dBTP", () => {
@@ -545,7 +559,8 @@ test("a song-like bed with one hot 50 ms tick reaches -10 LUFS (the tick limited
   const denseReceipt = describeLevels({ integratedLufs: denseFile.lufs, truePeakDbtp: denseFile.peak }, dense.loudness);
   t.diagnostic(`${(await summary(join(mediaRoot, "dense.wav"))).lufs} LUFS in; ${denseReceipt}`);
   assert.ok(dense.loudness.held && denseFile.lufs < -6.5 && denseFile.peak <= -1, denseReceipt);
-  assert.match(denseReceipt, /held under: .*(would need over 6 dB of limiting|would cover [\d.]+ s).*: lower those sounds to reach it/);
+  // Which trial lands closest differs by platform (the encoder): either way the receipt says why it missed.
+  assert.match(denseReceipt, /\(target -6 asked: the number in render options, held under: /);
 });
 
 test("a quiet mix passes the limiter unchanged and in step with the picture", { skip: skipWithoutMediaTools }, async (t) => {

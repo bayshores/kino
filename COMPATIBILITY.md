@@ -1543,7 +1543,8 @@ How to read it:
   the gain is read every 0.1 s (one more FFmpeg run); windows the limiter takes over 6 dB off may stay when each run
   is 0.3 s or less, all of them 5% of the sound or less and none over 20 dB. A song-like bed (-18.6 LUFS) with one
   50 ms tick near full scale, asked -10: file -10.3 LUFS, -1.8 dBTP, the tick limited 13 dB (was held at the tick).
-  Dense pink noise (-10.1) asked -6 holds at -10.3 with `held under:` naming 10% of the sound. Evidence:
+  Dense pink noise (-10.1) asked -6 holds at -10.3 with `held under:` naming 10% of the sound; a miss always says why,
+  whichever trial lands closest (CI's Linux encoder picked an unheld one). Evidence:
   `backend/audio-levels.test.mjs`. Gap: not heard; the 0.3 s, 5% and 20 dB limits are guesses.
 - **Loudness from references and by number**: Verified on generated tones with stubbed reference
   measures. `loudness` takes a number of LUFS (-30 to -6, target "asked"); auto follows the median of
