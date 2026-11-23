@@ -61,6 +61,24 @@ test("pixel ratio 2 doubles the PNG with the same drawing code", { skip }, async
   assert.deepEqual(picture.at(22, 30), [0, 0, 0, 0]);
 });
 
+test("a canvas the script sizes a pixel short (three.js floors width times ratio) still gives the frame's size; further off names both sizes", { skip }, async () => {
+  // 40 x 20 at ratio 0.333 is 13 x 7 rounded, 13 x 6 floored (as three.js's setSize does).
+  const sized = (size) => `export default function setup(layer) {
+    layer.canvas.width = ${size}(layer.width * layer.pixelRatio);
+    layer.canvas.height = ${size}(layer.height * layer.pixelRatio);
+    const ctx = layer.canvas.getContext("2d");
+    return () => { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = "#ff0000"; ctx.fillRect(0, 0, layer.canvas.width, layer.canvas.height); };
+  }`;
+  const [floored] = await renderer.render({ script: sized("Math.floor"), width: 40, height: 20, pixelRatio: 0.333, frames: [frameAt(0.5)] });
+  assert.ok(floored.png, floored.error?.message);
+  const picture = await pixels(floored.png);
+  assert.deepEqual([picture.width, picture.height], [13, 7]);
+  assert.deepEqual(picture.at(12, 6), [255, 0, 0, 255], "the picture is scaled to the frame, no empty row");
+  const [doubled] = await renderer.render({ script: sized("2 * Math.round"), width: 40, height: 20, pixelRatio: 0.333, frames: [frameAt(0.5)] });
+  assert.match(doubled.error.message, /^The script made layer\.canvas 26 by 14 pixels where this frame is 13 by 7 \(layer\.width and layer\.height times layer\.pixelRatio\)/);
+  assert.equal(doubled.error.time, 0.5);
+});
+
 test("Math.random, Date.now and performance.now give the same picture again and in reverse order", { skip }, async () => {
   const script = `export default function setup(layer) {
     const ctx = layer.canvas.getContext("2d");
