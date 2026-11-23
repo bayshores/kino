@@ -63,11 +63,15 @@ function validate({ script, width, height, pixelRatio, frames, images, models })
 }
 
 // A PNG whose header says the size the frame should have. The page's answer passes through a
-// frame the script could write to, so its bytes are checked before anyone reads them.
+// frame the script could write to, so its bytes are checked before anyone reads them. Gives {png},
+// or {problem}: what came back instead, for the error.
 function checkedPng(base64, width, height) {
   const png = Buffer.from(String(base64 ?? ""), "base64");
-  if (png.length < 24 || !png.subarray(0, 8).equals(PNG_SIGNATURE) || png.toString("latin1", 12, 16) !== "IHDR") return null;
-  return png.readUInt32BE(16) === width && png.readUInt32BE(20) === height ? png : null;
+  if (!png.length) return { problem: "no picture" };
+  if (png.length < 24 || !png.subarray(0, 8).equals(PNG_SIGNATURE) || png.toString("latin1", 12, 16) !== "IHDR") return { problem: `${png.length} bytes that are not a PNG` };
+  const [gotWidth, gotHeight] = [png.readUInt32BE(16), png.readUInt32BE(20)];
+  if (gotWidth !== width || gotHeight !== height) return { problem: `a ${gotWidth} by ${gotHeight} pixel picture where ${width} by ${height} was asked` };
+  return { png };
 }
 
 function errorOf(reply, time) {
@@ -220,8 +224,8 @@ export function createScriptRenderer(options = {}) {
       }
       if (reply.reset) mountedKey = null;
       if (reply.ok) {
-        const png = checkedPng(reply.png, pixelWidth, pixelHeight);
-        results.push(png ? { png, empty: reply.empty === true } : { error: { message: "The script's frame came back damaged.", phase: "draw", time } });
+        const { png, problem } = checkedPng(reply.png, pixelWidth, pixelHeight);
+        results.push(png ? { png, empty: reply.empty === true } : { error: { message: `The script's frame came back as ${problem}.`, phase: "draw", time } });
         continue;
       }
       const error = errorOf(reply, time);

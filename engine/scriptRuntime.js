@@ -244,9 +244,11 @@ function scriptRuntime(inWorker) {
     } catch (error) {
       return post(failure(id, `An image input could not be read: ${error && error.message || error}`, "load", 0, {}));
     }
-    const canvas = new OffscreenCanvas(Math.max(1, Math.round(width * pixelRatio)), Math.max(1, Math.round(height * pixelRatio)));
+    // The frame's size in pixels; backend/script-frames.mjs checks the PNG against the same sum.
+    const pixelWidth = Math.max(1, Math.round(width * pixelRatio)), pixelHeight = Math.max(1, Math.round(height * pixelRatio));
+    const canvas = new OffscreenCanvas(pixelWidth, pixelHeight);
     const models = modelBuffers(message.models);
-    const state = { canvas, kind: null, context: null, draw: null, width, height, pixelRatio, images, models };
+    const state = { canvas, kind: null, context: null, draw: null, width, height, pixelRatio, pixelWidth, pixelHeight, images, models };
     const getContext = canvas.getContext.bind(canvas);
     canvas.getContext = (kind, options) => {
       const context = getContext(kind, options);
@@ -280,10 +282,28 @@ function scriptRuntime(inWorker) {
     post({ id, type: "done", ok: true, context: state.kind });
   }
 
-  // True when every pixel is fully transparent.
-  function isEmpty(state) {
-    const { canvas } = state;
-    let reader = state.kind === "2d" ? state.context : null;
+  // The drawn picture at the frame's size: {canvas, reader} (reader: a 2d context that reads it,
+  // or null). A script may size layer.canvas itself: three.js's setSize floors width times pixel
+  // ratio where the frame rounds, so at a ratio like 0.333 its canvas is a pixel short. A pixel
+  // off is scaled onto a canvas of the frame's size; further off is the script's mistake.
+  function pictureOf(state) {
+    const { canvas, pixelWidth, pixelHeight } = state;
+    if (canvas.width === pixelWidth && canvas.height === pixelHeight) return { canvas, reader: state.kind === "2d" ? state.context : null };
+    if (!canvas.width || !canvas.height || Math.abs(canvas.width - pixelWidth) > 1 || Math.abs(canvas.height - pixelHeight) > 1) {
+      throw new Error(`The script made layer.canvas ${canvas.width} by ${canvas.height} pixels where this frame is ${pixelWidth} by ${pixelHeight} `
+        + "(layer.width and layer.height times layer.pixelRatio): leave its size, or set it from layer.pixelRatio.");
+    }
+    if (!state.fitted) state.fitted = new OffscreenCanvas(pixelWidth, pixelHeight).getContext("2d", { willReadFrequently: true });
+    const fitted = state.fitted;
+    fitted.clearRect(0, 0, pixelWidth, pixelHeight);
+    fitted.drawImage(canvas, 0, 0, pixelWidth, pixelHeight);
+    return { canvas: fitted.canvas, reader: fitted };
+  }
+
+  // True when every pixel of the picture is fully transparent.
+  function isEmpty(state, picture) {
+    const { canvas } = picture;
+    let reader = picture.reader;
     if (!reader) {
       if (!state.scratch) state.scratch = new OffscreenCanvas(canvas.width, canvas.height).getContext("2d", { willReadFrequently: true });
       state.scratch.clearRect(0, 0, canvas.width, canvas.height);
@@ -330,13 +350,19 @@ function scriptRuntime(inWorker) {
     }
     stopTimers();
     post({ id, type: "drew" });
+    let picture;
     try {
-      const empty = isEmpty(state);
+      picture = pictureOf(state);
+    } catch (error) {
+      return post(failure(id, error, "draw", time, {}));
+    }
+    try {
+      const empty = isEmpty(state, picture);
       if (message.output === "bitmap") {
-        const bitmap = await createImageBitmap(state.canvas);
+        const bitmap = await createImageBitmap(picture.canvas);
         return post({ id, type: "done", ok: true, context: state.kind, bitmap, empty }, [bitmap]);
       }
-      const blob = await state.canvas.convertToBlob({ type: "image/png" });
+      const blob = await picture.canvas.convertToBlob({ type: "image/png" });
       const png = await blob.arrayBuffer();
       post({ id, type: "done", ok: true, context: state.kind, png, empty }, [png]);
     } catch (error) {

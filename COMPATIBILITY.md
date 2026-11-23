@@ -549,6 +549,9 @@ How to read it:
   draws each shown script layer every 0.45 s at 320 px and counts a changed picture (0.5% of its pixels) as
   motion for `held_static`; a one-shot Rive animation is still after it ends. Evidence:
   `engine/qualityPolish.test.js`, `backend/script-layer-export.test.mjs`.
+- **Script canvas size**: Verified. A script that sizes `layer.canvas` itself a pixel off the frame (three.js
+  floors width times pixel ratio, kino rounds) gets its picture scaled to the frame; further off fails naming
+  both sizes, and a bad PNG names what came back. Evidence: `backend/script-frames.test.mjs`.
 - **Artboard positions**: Verified. Scenes store `canvasX`/`canvasY`, never exported. Evidence:
   `engine/sceneLayout.test.js`.
 - **Bulk create from CSV**: Verified. `project manage csv` then `bulk_create` makes linked variants;
