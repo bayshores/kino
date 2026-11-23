@@ -107,3 +107,40 @@ test("a pen stroke reaches the agent: a pressure-shaped, tapered outline that dr
     assert.ok(same(frame, exported), `look and export match at ${t} s`);
   }
 });
+
+test("a doodle circle goes around a text layer added in the same edit, draws on in stroke order, and its seed picks the variant", async () => {
+  const document = parseDocument(createDocument({ id: "ring", name: "ring", scenes: [createScene({ id: "main", name: "Main", width: 480, height: 240, duration: 2, background: "#000000" })] }));
+  assert.equal((await server.api("/api/projects", { method: "POST", body: { document } })).status, 201);
+  const made = await agent("edit", { project: "ring", ops: [
+    { op: "add_layer", layerType: "text", name: "title", properties: { text: "SALE", x: 170, y: 90, fontSize: 48, fill: "#ffffff" } },
+    { op: "add_layer", layerType: "path", name: "ring", properties: { doodle: { kind: "circle", around: "title", pad: 10, seed: 3 }, color: "#ff0000" },
+      animations: [{ preset: "draw-on", start: 0.2, duration: 0.8 }] }] });
+  assert.equal(made.isError, undefined, made.text);
+  assert.match(made.text, /send the doodle again/);
+  const layers = async () => parseDocument((await (await server.api("/api/projects/ring")).json()).document).scenes[0].layers;
+  const ring = (await layers()).find((layer) => layer.name === "ring");
+  assert.deepEqual([ring.type, ring.stroke.toLowerCase(), ring.fillEnabled, ring.penOrder, ring.animations[0].to.strokeEnd], ["path", "#ff0000", false, "sequence", 1]);
+  const frame = async (t) => readImage(Buffer.from((await agent("look", { project: "ring", scene: "main", mode: "frame", t, width: 480 })).images[0].data, "base64"));
+  const red = ([r, g, b]) => r > 150 && g < 90 && b < 90, white = ([r, g, b]) => r > 150 && g > 150 && b > 150;
+  const drawn = await frame(1.5);
+  const where = (test) => { const found = []; for (let y = 0; y < 240; y += 1) for (let x = 0; x < 480; x += 1) if (test(drawn.pixel(x, y))) found.push([x, y]); return found; };
+  const ink = where(white), mark = where(red);
+  const box = (points) => ({ left: Math.min(...points.map(([x]) => x)), right: Math.max(...points.map(([x]) => x)), top: Math.min(...points.map(([, y]) => y)), bottom: Math.max(...points.map(([, y]) => y)) });
+  const text = box(ink), loop = box(mark);
+  // The ring is drawn on every side of the text, and none of it lands on the letters' box.
+  assert.ok(loop.left < text.left && loop.right > text.right && loop.top < text.top && loop.bottom > text.bottom, `ring ${JSON.stringify(loop)} around text ${JSON.stringify(text)}`);
+  assert.equal(mark.filter(([x, y]) => x >= text.left && x <= text.right && y >= text.top && y <= text.bottom).length, 0, "no ring pixel on the text");
+  // Half way through the draw-on only part of the ring shows.
+  const half = await frame(0.3);
+  let shown = 0;
+  for (const [x, y] of mark) if (red(half.pixel(x, y))) shown += 1;
+  assert.ok(shown > mark.length * 0.15 && shown < mark.length * 0.85, `half drawn: ${shown} of ${mark.length} px`);
+  // The same seed draws the same path, another seed another.
+  const again = await agent("edit", { project: "ring", ops: [{ op: "update_layer", layer: "ring", properties: { doodle: { kind: "circle", around: "title", pad: 10, seed: 3 } } }] });
+  assert.equal(again.isError, undefined, again.text);
+  assert.equal((await layers()).find((layer) => layer.name === "ring").path, ring.path);
+  await agent("edit", { project: "ring", ops: [{ op: "update_layer", layer: "ring", properties: { doodle: { kind: "circle", around: "title", pad: 10, seed: 4 } } }] });
+  assert.notEqual((await layers()).find((layer) => layer.name === "ring").path, ring.path);
+  const wrong = await agent("edit", { project: "ring", ops: [{ op: "update_layer", layer: "title", properties: { doodle: "underline" } }] });
+  assert.match(wrong.text, /doodle draws a path layer/);
+});

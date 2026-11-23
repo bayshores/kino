@@ -47,6 +47,7 @@ import { songPieceOperations } from "./songMoves.js";
 import { colorFilterSteps } from "./colorFilter.js";
 import { RESIZE_ANCHORS } from "./resizeAnchor.js";
 import { refreshBehaviorLinks } from "./behaviorLinks.js";
+import { withDoodle } from "./doodle.js";
 import { frameShot } from "./footage/layout.js";
 import { normalizeLetterbox, normalizeSceneFinish } from "./sceneFinishFields.js";
 import { settleDeletedMoves } from "./moveLeftovers.js";
@@ -196,7 +197,8 @@ export function applyOperations(source, operations, {fonts, mediaBySrc, mediaByI
       continue;
     }
     if (operation.type === "add_layer") {
-      const properties = operation.properties || {};
+      // A doodle is drawn here, where the layer it goes around (maybe added just before) and the fonts are known.
+      const properties = operation.properties?.doodle === undefined ? operation.properties || {} : withDoodle(operation.properties, { scene, fonts, scenes: document.scenes });
       const added = fitNewText(createLayer(operation.layerType, properties), properties, scene, fonts);
       validatePathFillRule([added], properties, "add_layer");
       validateMaskFields([added], properties, "add_layer");
@@ -373,13 +375,14 @@ export function applyOperations(source, operations, {fonts, mediaBySrc, mediaByI
       continue;
     }
     if (operation.type === "update_layer") {
-      validatePathFillRule([layer], operation.properties, "update_layer");
-      validateMaskFields([layer], operation.properties, "update_layer");
+      const changes = operation.properties?.doodle === undefined ? operation.properties : withDoodle(operation.properties, { scene, fonts, scenes: document.scenes, layer });
+      validatePathFillRule([layer], changes, "update_layer");
+      validateMaskFields([layer], changes, "update_layer");
       const previousAnimations = layer.animations;
       const before = { ...layer };
       // axes merge per axis (fontAxes.js): {axes:{wdth:80}} keeps a set wght, {wdth:null} drops one.
       // A script layer's values merge too (scriptLayer.js scriptPatch).
-      const properties = scriptPatch(layer, operation.properties?.axes ? { ...operation.properties, axes: mergeAxes(layer.axes, operation.properties.axes) } : operation.properties);
+      const properties = scriptPatch(layer, changes?.axes ? { ...changes, axes: mergeAxes(layer.axes, changes.axes) } : changes);
       const next = patchTextLayer(layer, boxStylePatch(layer, properties));
       if (!Object.hasOwn(next, "textStyleRanges")) delete layer.textStyleRanges;
       Object.assign(layer, next, {

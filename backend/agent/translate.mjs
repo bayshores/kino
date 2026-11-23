@@ -32,6 +32,7 @@ import { MEDIA_TIMING_TYPES } from "../../engine/mediaTime.js";
 import { TRIM_KEYS } from "../../engine/strokeTrim.js";
 import { withOutlineGlow } from "../../engine/outlineGlow.js";
 import { withSplatter } from "../../engine/splatter.js";
+import { doodleOptions } from "../../engine/doodle.js";
 import { materialWords, normalizeMaterial } from "../../engine/typeMaterial.js";
 import { REPEAT_KEYS } from "../../engine/repeater.js";
 import { MODIFIER_CHOICE_KEYS, MODIFIER_KEYS } from "../../engine/shapeModifiers.js";
@@ -190,7 +191,7 @@ const OPERATION_FIELDS = {
 };
 
 // Shorthands checkLayerProperties turns into layer fields, so they may sit at the top level too.
-const SHORTHANDS = new Set(["splatter", "generate"]);
+const SHORTHANDS = new Set(["splatter", "generate", "doodle"]);
 
 function liftLayerFields(operation, fixes) {
   const own = OPERATION_FIELDS[operation.type];
@@ -363,6 +364,30 @@ function splatterShorthand(operation, properties, fixes, resolver, document) {
   return withSplatter(properties, layer ? { width: layer.width, height: layer.height } : null);
 }
 
+// doodle ("circle" or {kind, around?, pad?, seed?}) draws a hand-made mark with the pen on a path
+// layer (engine/doodle.js). It is checked here and drawn when the edit applies (engine/operations.js),
+// where the layer it goes around is known even when this edit adds it. A color is its stroke.
+function doodleShorthand(operation, properties, fixes, resolver, document) {
+  if (properties.doodle === undefined || properties.doodle === null || properties.doodle === false) return properties;
+  if (operation.type !== "add_layer" && operation.type !== "update_layer") throw new Error("doodle works on add_layer and update_layer.");
+  const options = doodleOptions(properties.doodle);
+  if (operation.type === "add_layer" && operation.layerType !== "path") { fixes.push(`layerType ${operation.layerType} → path (doodle)`); operation.layerType = "path"; }
+  const { layerType } = layerContext(operation, resolver, document);
+  if (operation.type === "update_layer" && layerType && layerType !== "path")
+    throw Object.assign(new Error(`doodle draws a path layer; ${operation.layerId} is a ${layerType}. Add one: add_layer {layerType:"path", properties:{doodle:{kind:"${options.kind}", around:"${operation.layerId}"}}}.`),
+      { example: { op: "add_layer", layerType: "path", name: `${options.kind}`, properties: { doodle: { kind: options.kind, around: operation.layerId } } } });
+  let { color, ...rest } = properties;
+  if (color !== undefined && rest.stroke === undefined) { rest.stroke = color; fixes.push("color → stroke (a doodle is drawn with its stroke)"); }
+  else if (color !== undefined) rest.color = color;
+  if (options.around !== undefined) {
+    let id;
+    try { id = resolver.resolve(options.around, "layer"); } catch { throw new Error(`doodle around "${options.around}" is not a layer; name the layer to draw around, by name or code.`); }
+    rest = { ...rest, doodle: { ...options, around: id } };
+    resolver?.notes?.push(`doodle ${options.kind} around ${options.around}: sized to its box now, plus pad ${options.pad} px; if ${options.around} moves or changes later, send the doodle again`);
+  } else rest = { ...rest, doodle: options };
+  return rest;
+}
+
 // The fill of the layer an update names (a texture color left out follows it), else a new text layer's.
 function layerFill(operation, resolver, document) {
   if (operation.type === "add_layer") return createLayer("text").fill;
@@ -389,6 +414,7 @@ function checkLayerProperties(operation, fixes, resolver, document) {
   // Width and halo scale with the font: the layer's own size on an update, a new text layer's 48 on add.
   if (properties.outlineGlow !== undefined) properties = withOutlineGlow(properties, outlineGlowFontSize(operation, resolver, document));
   properties = splatterShorthand(operation, properties, fixes, resolver, document);
+  properties = doodleShorthand(operation, properties, fixes, resolver, document);
   operation.properties = fixLayerProperties(properties, fixes, { ...layerContext(operation, resolver, document), known: LAYER_PROPERTIES,
     exampleOp: (changes) => sameOpWith(operation, changes) });
   showWindowAsAnimations(operation, fixes, resolver, document);
@@ -402,7 +428,7 @@ function checkLayerProperties(operation, fixes, resolver, document) {
     }
     delete operation.properties[alias];
   }
-  const unknown = Object.keys(operation.properties).filter((key) => !LAYER_PROPERTIES.has(key));
+  const unknown = Object.keys(operation.properties).filter((key) => !LAYER_PROPERTIES.has(key) && key !== "doodle");
   if (unknown.length) {
     // "enabled", "hidden" and the like mean visible, which no spelling distance finds.
     const hiding = unknown.find((key) => HIDING_WORDS.test(key));

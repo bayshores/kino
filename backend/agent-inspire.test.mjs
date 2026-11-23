@@ -410,6 +410,7 @@ test("every look word an agent can search names an effect, move or op that exist
   assert.match(seenNames("rough brush edge mask", { ops })[0], /^shape-modifiers \(topic: layer properties roughenSize/);
   assert.match(seenNames("torn paper edge texture", { ops })[0], /^shape-modifiers \(.*"torn"/);
   assert.match(seenNames("paint splatter splash shapes", { ops })[0], /^splatter \(topic: add_layer \{layerType:"path"/);
+  assert.match(seenNames("hand-drawn circle", { ops })[0], /^doodle \(topic: add_layer \{layerType:"path", properties:\{doodle:/);
   assert.equal(noMakerLine("Dirt texture!"), 'no kino name for "dirt texture" yet: build it from shapes and draw-on, or say it is missing');
   assert.equal(searchGuide("dirt texture").split("\n")[0], noMakerLine("dirt texture"));
   for (const word of ["halftone dots", "screen tone", "comic dots"]) assert.match(seenNames(word, { ops })[0], /^dot-grid \(effect/, word);

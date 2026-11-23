@@ -965,7 +965,13 @@ How to read it:
 - **Check advice for drawn strokes**: Verified. Info-level `pen_too_thin` (pen under 2 px at output size, scale counted; fix
   sets the penSize that draws 3 px), `boil_too_fast` (penBoil or roughenBoil over 15 a second; fix sets 10) and
   `doodle_clutter` (over 2 pen-stroked paths on screen together for 0.5 s, traced line art aside; hint only), read from the
-  model; no `doodle_off_target` yet, as the `doodle` shorthand is not on main (engine/qualityRules.test.js).
+  model; no `doodle_off_target` yet (engine/qualityRules.test.js).
+- **Doodles**: Verified. `doodle:{kind, around?, pad?, seed?}` on a path layer writes open centerline strokes in drawing
+  order and pen fields for 13 kinds (circle, underline, double-underline, arrow, cross, check, star, sparkle, bracket,
+  frame, scribble, spiral, burst); `around` places it on that layer's letters' box plus pad once, when the edit applies
+  (a text added in the same edit works). Edit then look: a draw-on circle encloses a text with no stroke pixel on the
+  letters, half drawn shows part of it, the same seed gives the same path and another a new one (engine/doodle.test.js,
+  backend/agent-shape-modifiers.test.mjs). Gap: a later move of the target needs the doodle sent again (no live link).
 - **Type material**: Verified. A text layer's `material {wear, texture, print}` (seeded edge wear, grain/brush/crackle/halftone
   inside the letters, a misregistered second print) draws on the glyph outlines in the export renderer: wear 0.5 removes 24-26% of
   Inter 700's pixels, seeds differ, amount 0 is the same SVG, letters animated apart with outside strokes match the whole word
