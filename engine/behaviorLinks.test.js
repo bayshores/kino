@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { evaluateLayer } from "./animation.js";
 import { createDocument, createLayer, createScene, parseDocument } from "./model.js";
 import { applyOperations } from "./operations.js";
-import { bandEdges, measureAudioLevels } from "./audioLevels.js";
+import { bandEdges, hitsOf, measureAudioLevels } from "./audioLevels.js";
+import { driveEnvelope, musicFollow } from "./musicDrive.js";
 import { audioLevelAt, overshootOffset, retimeBehavior } from "./behavior.js";
 
 const doc = (layers, duration = 6) => parseDocument(createDocument({ scenes: [createScene({ id: "s", duration, layers })] }));
@@ -118,4 +119,35 @@ test("audio moves a number higher on a loud stretch than a quiet one, per band",
   assert.equal(audioLevelAt({ ...audio, smoothing: 0 }, 0.2), 0);
   // Saved levels draw the same after a reload with no measuring.
   assert.equal(evaluateLayer(parseDocument(JSON.stringify(applyOperations(doc([music, box], 2), [add("box", animation)], { soundLevels }))).scenes[0].layers[1], 1.6).scaleX, scale(1.6));
+});
+
+test("hits drive a punch: lead frames of build into each hit, attack, release, and the follow measure", () => {
+  // Onsets: a level that jumps at frame 30 is one hit there, nothing elsewhere.
+  assert.deepEqual(hitsOf([0.2, 0.2, 0.9, 0.9, 0.85, 0.2]).map((hit) => hit > 0), [false, false, true, false, false, false]);
+  const signal = Array.from({ length: 60 }, (_, i) => (i === 30 ? 1 : 0));
+  const at = (frames, options) => driveEnvelope(signal, 30, 1 + frames / 30, { fps: 30, ...options });
+  // lead 2 (attack defaults to lead): rises over the 2 frames before the hit (ease-in), peaks on it.
+  assert.deepEqual([-3, -2, -1, 0].map((f) => Math.round(at(f, { lead: 2 }) * 1000) / 1000), [0, 0, 0.25, 1]);
+  // release 6: an ease-out back to 0 six frames after the peak.
+  assert.deepEqual([3, 6].map((f) => Math.round(at(f, { lead: 2, release: 6 }) * 1000) / 1000), [0.25, 0]);
+  assert.equal(at(-2, { lead: 2, attack: 0 }), 1, "attack 0: the peak jumps in lead frames early");
+  assert.ok(Math.abs(at(2, { lead: 0, attack: 2 }) - 1) < 1e-9, "lead 0, attack 2: it peaks 2 frames after the hit");
+  // Through the edit: a scale punch from the low band's hits, baked at the project's frames.
+  const music = createLayer("audio", { id: "music", name: "Music", src: "/api/media/abc", mediaDuration: 2 });
+  const box = createLayer("rectangle", { id: "box", x: 0, y: 0, scaleX: 1 });
+  const bands = { version: 3, rate: 30, all: signal, low: signal, mid: signal, high: signal, hits: { all: signal, low: signal, mid: signal, high: signal } };
+  const punch = { kind: "custom", start: 0, duration: 2, easing: "linear", from: {}, to: {}, behavior: { audio: { layer: "Music", band: "low", hits: true, amount: { scaleX: 0.2 }, lead: 2, release: 6 } } };
+  const layer = applyOperations(doc([music, box], 2), [add("box", punch)], { soundLevels: new Map([["/api/media/abc", bands]]) }).scenes[0].layers[1];
+  assert.equal(layer.animations[0].behavior.audio.levels.shaped, true);
+  assert.ok(Math.abs(evaluateLayer(layer, 1).scaleX - 1.2) < 1e-9 && evaluateLayer(layer, 0.5).scaleX === 1, "1.2 on the hit, 1 between hits");
+  assert.ok(Math.abs(evaluateLayer(layer, 29 / 30).scaleX - 1.05) < 1e-3, "a quarter of the way one frame before it");
+  assert.throws(() => applyOperations(doc([music, box], 2), [add("box", { ...punch, behavior: { audio: { ...punch.behavior.audio, lead: 31 } } })]), /audio.lead/);
+  // The measure: motion that spikes on the hits lifts them; motion on its own clock does not.
+  const hits = Array.from({ length: 300 }, (_, i) => (i % 15 === 3 ? 1 : 0));
+  const onHits = hits.map((_, i) => ((i - 3) % 15 === 0 ? 4 : (i - 2) % 15 === 0 ? 2 : 1));
+  const ownClock = hits.map((_, i) => (i % 15 === 10 ? 4 : 1));
+  const driven = musicFollow(onHits, { low: hits }).low, ignored = musicFollow(ownClock, { low: hits }).low;
+  assert.ok(driven.lift >= 1.5 && driven.lag === 0, JSON.stringify(driven));
+  assert.ok(ignored.lift <= 1.01, JSON.stringify(ignored));
+  assert.equal(musicFollow(hits.map((_, i) => ((i - 2) % 15 === 0 ? 4 : 1)), { low: hits }).low.lag, -1, "a motion a frame early leads");
 });

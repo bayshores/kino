@@ -26,6 +26,9 @@
 //   audio { layer, band?: "all", amount, smoothing?: 0.15 }  adds amount times the sound layer's
 //     level 0..1 in a band (low under 150 Hz, mid to 2.5 kHz, high above, all); the level rises at
 //     once and falls with smoothing seconds. The levels are measured into `levels` by the edit.
+//     hits: true follows the band's onsets instead (1 on a strong hit, 0 between); lead, attack
+//     and release (frames) shape each peak (musicDrive.js driveEnvelope), baked into `levels`
+//     already shaped. shake (swings a second) swings the offset both ways, sized by the level.
 //   loop { mode: "cycle" | "pingpong" }  plays the animation again and again after its start:
 //     cycle starts over each time, pingpong plays forward then backward.
 // amount (and ramp's to and from) is one number for every animated number, or { key: number }.
@@ -42,6 +45,7 @@
 // animation's own value (no jump), and a cycling loop repeats it seamlessly.
 import { isRecord } from "./numbers.js";
 import { easingAt, normalizeEasing } from "./easing.js";
+import { DRIVE_RELEASE, MAX_DRIVE_FRAMES } from "./musicDrive.js";
 
 export const LOOP_MODES = Object.freeze(["cycle", "pingpong"]);
 export const WIGGLE_RATE = 2;
@@ -150,6 +154,7 @@ const MAX_DECAY = 100;
 const MAX_RANDOM_RATE = 60;
 // randomize draws from its own noise channels, so the same seed as a wiggle gives another pattern.
 const RANDOM_SALT = 104729;
+const SHAKE_SALT = 7919;
 
 const fract = (value) => value - Math.floor(value);
 const amountFor = (spec, key) => (finiteNumber(spec) ? spec : isRecord(spec) && finiteNumber(spec[key]) ? spec[key] : undefined);
@@ -231,18 +236,22 @@ export function audioLevelAt(audio, local) {
   if (!Array.isArray(values) || !values.length) return 0;
   const x = Math.max(0, Math.min(values.length - 1, local * audio.levels.rate));
   const raw = sampled(values, x);
-  if (!(audio.smoothing > 0)) return raw;
+  // A driven envelope (hits, lead, attack or release) is baked already shaped (behaviorLinks.js).
+  if (audio.levels.shaped || !(audio.smoothing > 0)) return raw;
   const keep = Math.exp(-1 / (audio.levels.rate * audio.smoothing));
   let level = 0;
   for (let i = 0; i <= Math.floor(x); i += 1) level = Math.max(values[i], level * keep);
   return Math.max(raw, level * keep ** (x - Math.floor(x)));
 }
 
-/** audio: amount times the level at `local` (held after the animation). */
+/** audio: amount times the level at `local` (held after the animation); with shake, swung both ways. */
 export function audioOffset(audio, key, local, duration) {
   const amount = amountFor(audio?.amount, key);
   if (!amount) return 0;
-  return amount * audioLevelAt(audio, Math.max(0, Math.min(duration, local)));
+  const time = Math.max(0, Math.min(duration, local));
+  const level = audioLevelAt(audio, time);
+  // shake: the push becomes seeded noise `shake` swings a second, its size the level (a hit's jolt).
+  return audio.shake > 0 ? amount * level * noise1(0, keyNumber(key) + SHAKE_SALT, time * audio.shake) : amount * level;
 }
 
 /**
@@ -385,16 +394,26 @@ function normalizeFollow(raw, isKey, options) {
   return follow;
 }
 
+/** True when an audio behavior drives a shaped envelope (hits, lead, attack or release; musicDrive.js). */
+export const drivesEnvelope = (audio) => Boolean(audio?.hits) || ["lead", "attack", "release"].some((key) => audio?.[key] != null);
+
 function normalizeAudio(raw, isKey, options) {
-  onlyFields(raw, "audio", ["layer", "band?", "amount", "smoothing?", "levels?"]);
+  onlyFields(raw, "audio", ["layer", "band?", "amount", "smoothing?", "hits?", "lead?", "attack?", "release?", "shake?", "levels?"]);
   const band = raw.band ?? "all";
   if (!AUDIO_BANDS.includes(band)) throw new Error(`audio.band must be ${AUDIO_BANDS.join(", ")}`);
+  if (raw.hits != null && typeof raw.hits !== "boolean") throw new Error("audio.hits must be true (follow the band's hits) or false (its level)");
   const audio = {
     layer: layerRef(raw.layer, "audio.layer"),
     band,
     amount: amountSpec(raw.amount, "audio.amount", isKey, options, { min: -MAX_AMOUNT, verb: "move with sound" }),
-    smoothing: numberIn(raw.smoothing, "audio.smoothing", 0.15, 0, 5, { unit: " seconds" }),
   };
+  if (raw.hits) audio.hits = true;
+  // Frames of the project: the rise starts lead frames before each hit, takes attack, falls over release.
+  if (raw.lead != null) audio.lead = numberIn(raw.lead, "audio.lead", 0, 0, 30, { integer: true, unit: " frames" });
+  if (raw.attack != null) audio.attack = numberIn(raw.attack, "audio.attack", 0, 0, 30, { integer: true, unit: " frames" });
+  if (raw.release != null) audio.release = numberIn(raw.release, "audio.release", DRIVE_RELEASE, 1, MAX_DRIVE_FRAMES, { integer: true, unit: " frames" });
+  if (!drivesEnvelope(audio) || raw.smoothing != null) audio.smoothing = numberIn(raw.smoothing, "audio.smoothing", 0.15, 0, 5, { unit: " seconds" });
+  if (raw.shake != null && raw.shake !== 0) audio.shake = numberIn(raw.shake, "audio.shake", 0, 0, MAX_RATE, { above: true, unit: " (swings a second)" });
   const levels = bakedList(raw.levels, "audio.levels", false);
   if (levels) audio.levels = levels;
   return audio;

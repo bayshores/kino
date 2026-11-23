@@ -210,6 +210,7 @@ import { mediaIdFromSource } from "../../engine/replaceMedia.js";
 import { lookupLyrics } from "../lyrics-lookup.mjs";
 import { createBeatAnalysisCache, foundSong, isSoundEffect, soundIsMusic, steadyBeat } from "../audio-analysis.mjs";
 import { createSongShapeCache } from "../song-shape.mjs";
+import { createSoundBandsCache } from "../sound-bands.mjs";
 import { createAudioPeaksCache } from "../audio-peaks.mjs";
 import { createLoudnessCurves, measureLoudnessCurve } from "../loudness-curve.mjs";
 import { captionEvents, writeCaptionFiles } from "./caption-export.mjs";
@@ -780,6 +781,8 @@ export function createAgentService(deps) {
   const beatAnalysis = deps.beatAnalysis ?? createBeatAnalysisCache();
   // fit_music: the song's sections (song-shape.mjs), kept in a .song file beside each media file.
   const songShapes = deps.songShapes ?? createSongShapeCache();
+  // Each song's band levels and hits (sound-bands.mjs): check's music_follow and look motion read them.
+  const soundBands = deps.soundBands ?? createSoundBandsCache();
   // speech_cut hears each cut: the waveform peaks the Timeline draws, in a .peaks file beside each media file.
   const audioPeaks = deps.audioPeaks ?? createAudioPeaksCache();
   // Each sound file's loudness in LUFS over time (duck_audio's depth, the measured sound rules).
@@ -1149,12 +1152,17 @@ export function createAgentService(deps) {
     };
     // A song's saved shape (.song file, never a new measure): reference_range reads its loudest change.
     const songOf = async (layer) => (await songShapes.saved?.(mediaFileOf(layer))) ?? null;
+    // A song's band hits (music_follow): saved ones; a full check measures them (one decode a file).
+    const bandsOf = async (layer, { make: asked }) => {
+      const file = mediaFileOf(layer);
+      return asked && listen ? soundBands.get(file) : soundBands.saved(file);
+    };
     // The lines the clips say (saved transcripts only), heard or muted: reference_range names them.
     // {partial: true} adds lines a layer plays only part of (speech_unplayed).
     const clipLinesOf = async (doc, scene, options) => (await sceneLines(scene, doc, codes, options)).map(({ layer, layerId, text, from, to, slowed, how, speedAnimations: speeds, partial }) => ({ layer, layerId, text, from, to, ...(slowed ? { slowed, how, speedAnimations: speeds } : {}), ...(partial ? { partial } : {}) }));
     const asks = askedItems(saved);
     // listen:false (the dashboard's own check) never starts a reference's voice measure either.
-    const checked = await quality.check(document, { fonts, codes, sceneId, pixels, listen, outputFps, styleSpec, deck, briefFonts, length, asks, transcriptOf, loudnessOf, levelsOf: levelsOfLayer, songOf, clipLines: clipLinesOf, peopleOf, heroesOf: async (doc) => (await projectHeroes(doc, saved, { most: 40 })).heroes, soundSearch: songSearchOn(), origin: saved?.origin ?? null, playsOn: saved?.brief?.fields?.plays_on ?? null, sourceLooks: movedLooks(saved?.sourceLooks ?? {}, lookMoves) });
+    const checked = await quality.check(document, { fonts, codes, sceneId, pixels, listen, outputFps, styleSpec, deck, briefFonts, length, asks, transcriptOf, loudnessOf, levelsOf: levelsOfLayer, songOf, bandsOf, clipLines: clipLinesOf, peopleOf, heroesOf: async (doc) => (await projectHeroes(doc, saved, { most: 40 })).heroes, soundSearch: songSearchOn(), origin: saved?.origin ?? null, playsOn: saved?.brief?.fields?.plays_on ?? null, sourceLooks: movedLooks(saved?.sourceLooks ?? {}, lookMoves) });
     const findings = mergeFindings(basic, checked.findings, { document, codes });
     const missed = checked.unchecked ?? [];
     const unchecked = missed.length && missed.length === checked.scenes ? "all" : missed.map((id) => refName(id, codes));

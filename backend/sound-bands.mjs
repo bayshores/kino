@@ -1,7 +1,9 @@
-// The audio behavior's band levels (engine/audioLevels.js) of a sound file: decoded like the beat
-// analysis (decodeMono, one decode at a time), measured once and kept beside the file as
-// <file>.bands. soundLevelsFor gives applyOperations its soundLevels context.
-import { readFile, rename, rm, writeFile } from "node:fs/promises";
+// The audio behavior's band levels and hits (engine/audioLevels.js) of a sound file: decoded like
+// the beat analysis (decodeMono, one decode at a time), measured once and kept beside the file as
+// <file>.bands with the file's size and modified time (a changed file is measured again; the
+// sidecar is deleted with its media, project-media-retention.mjs). soundLevelsFor gives
+// applyOperations its soundLevels context; saved() is check's read (music_follow), never a measure.
+import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { existsSync } from "node:fs";
@@ -14,16 +16,36 @@ export async function measureSoundBands(filename) {
   return measureAudioLevels(samples, sampleRate);
 }
 
-/** {get(file)}: the band levels, measured once and kept as <file>.bands. */
+// Parsed sidecars kept in memory, keyed by the file and its size and modified time.
+const KEPT_BANDS = 8;
+
+/** {get(file), saved(file)}: the band levels, measured once and kept as <file>.bands. */
 export function createSoundBandsCache({ measure = measureSoundBands } = {}) {
   const pending = new Map();
-  async function readOrMeasure(file) {
-    const sidecar = `${file}.bands`;
+  const kept = new Map();
+  const stampOf = async (file) => {
+    try { const info = await stat(file); return `${info.size}:${Math.round(info.mtimeMs)}`; } catch { return null; }
+  };
+  async function readSaved(file, stamp) {
+    if (stamp && kept.get(file)?.stamp === stamp) return kept.get(file).bands;
     try {
-      const saved = JSON.parse(await readFile(sidecar, "utf8"));
-      if (saved?.version === AUDIO_LEVELS_VERSION && Array.isArray(saved.all)) return saved;
-    } catch { /* missing or old: measured again */ }
-    const result = await measure(file);
+      const saved = JSON.parse(await readFile(`${file}.bands`, "utf8"));
+      // An older sidecar without the file's stamp still counts when its version is current.
+      if (saved?.version === AUDIO_LEVELS_VERSION && Array.isArray(saved.all) && (!saved.stamp || saved.stamp === stamp)) {
+        kept.delete(file);
+        kept.set(file, { stamp, bands: saved });
+        if (kept.size > KEPT_BANDS) kept.delete(kept.keys().next().value);
+        return saved;
+      }
+    } catch { /* missing or old */ }
+    return null;
+  }
+  async function readOrMeasure(file) {
+    const stamp = await stampOf(file);
+    const saved = await readSaved(file, stamp);
+    if (saved) return saved;
+    const result = { ...(await measure(file)), ...(stamp ? { stamp } : {}) };
+    const sidecar = `${file}.bands`;
     const temporary = `${sidecar}.${randomUUID()}.tmp`;
     try {
       await writeFile(temporary, JSON.stringify(result), { mode: 0o600, flag: "wx" });
@@ -36,7 +58,11 @@ export function createSoundBandsCache({ measure = measureSoundBands } = {}) {
     if (!pending.has(file)) pending.set(file, readOrMeasure(file).finally(() => pending.delete(file)));
     return pending.get(file);
   }
-  return { get };
+  /** The kept bands of `file`, or null when it has none current (nothing is measured). */
+  async function saved(file) {
+    return readSaved(file, await stampOf(file));
+  }
+  return { get, saved };
 }
 
 // The layer names or IDs that audio behaviors in `value` (operations) read.

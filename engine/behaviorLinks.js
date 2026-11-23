@@ -8,12 +8,16 @@
 //     into audio.levels {rate, values}. The levels of each sound file come from the edit's
 //     context (soundLevels: src -> {rate, all, low, mid, high}, backend/audio-levels.mjs); an edit
 //     without them keeps the levels already saved. A time the sound does not play is 0.
+//     hits, lead, attack or release bake the driven envelope instead (musicDrive.js), at the
+//     project's frame rate and marked shaped, so the evaluation only reads it.
 // Both name their layer by name or ID and save its ID. A leader or sound deleted later leaves the
 // last saved track or levels.
 import { evaluateLayer } from "./animation.js";
 import { animationTreeEntries } from "./animationTree.js";
 import { mediaPlaybackRange, mediaSoundTime } from "./playback.js";
-import { MAX_TRACK_VALUES } from "./behavior.js";
+import { MAX_TRACK_VALUES, drivesEnvelope } from "./behavior.js";
+import { projectFps } from "./frameRate.js";
+import { driveEnvelope } from "./musicDrive.js";
 
 export const FOLLOW_RATE = 60;
 export const LEVEL_RATE = 30;
@@ -47,7 +51,7 @@ export function refreshBehaviorLinks(document, { soundLevels } = {}) {
       for (const { animation, stored } of entries.get(layer)) {
         const label = `"${layer.name}" ${stored.name ?? stored.id}`;
         if (stored.behavior.follow) bakeFollow(scene, layer, animation, stored.behavior.follow, label, refresh);
-        if (stored.behavior.audio) bakeAudio(scene, animation, stored.behavior.audio, label, soundLevels);
+        if (stored.behavior.audio) bakeAudio(scene, animation, stored.behavior.audio, label, soundLevels, projectFps(document));
       }
       visiting.delete(layer);
       done.add(layer);
@@ -83,7 +87,7 @@ function bakeFollow(scene, layer, animation, follow, label, refresh) {
   follow.track = { rate, values };
 }
 
-function bakeAudio(scene, animation, audio, label, soundLevels) {
+function bakeAudio(scene, animation, audio, label, soundLevels, fps) {
   const sound = findLayer(scene, audio.layer);
   if (sound && !(SOUND_TYPES.has(sound.type) && sound.src)) throw new Error(`${label}: behavior.audio.layer "${sound.name}" is a ${sound.type} layer; name an audio or video layer with sound`);
   const file = sound ? soundLevels?.get?.(sound.src) : null;
@@ -94,17 +98,24 @@ function bakeAudio(scene, animation, audio, label, soundLevels) {
       : `${label}: behavior.audio.layer "${audio.layer}" is not a layer of this scene`);
   }
   audio.layer = sound.id;
-  const bandLevels = file[audio.band] ?? [];
+  // hits:true reads the band's onsets (a file measured before them has none: refused, measured again).
+  const bandLevels = (audio.hits ? file.hits?.[audio.band] : file[audio.band]) ?? [];
+  if (audio.hits && !file.hits) throw new Error(`${label}: behavior.audio.hits: the sound of "${sound.name}" was measured before kino kept its hits; send this edit through kino's edit tool, which measures it again`);
+  const shaped = drivesEnvelope(audio);
+  const options = { lead: audio.lead ?? 0, attack: audio.attack, release: audio.release, fps: Number(fps) || 30 };
   const range = mediaPlaybackRange(sound, scene.duration);
   const duration = Math.max(0, animation.duration ?? 0);
-  const { rate, count } = grid(duration, LEVEL_RATE);
+  // A driven envelope is baked at the project's frames (at least LEVEL_RATE), so a peak lands on its frame.
+  const { rate, count } = grid(duration, shaped ? Math.max(LEVEL_RATE, Math.min(120, options.fps)) : LEVEL_RATE);
   const values = [];
   for (let index = 0; index < count; index += 1) {
     const time = (animation.start ?? 0) + Math.min(duration, index / rate);
     if (!range || time < range.start || time > range.end) { values.push(0); continue; }
-    const at = Math.max(0, mediaSoundTime(sound, time) * file.rate);
+    const seconds = Math.max(0, mediaSoundTime(sound, time));
+    if (shaped) { values.push(round3(driveEnvelope(bandLevels, file.rate, seconds, options))); continue; }
+    const at = seconds * file.rate;
     const i = Math.floor(at), a = bandLevels[i] ?? 0, b = bandLevels[i + 1] ?? a;
     values.push(round3(a + (b - a) * (at - i)));
   }
-  audio.levels = { rate, values };
+  audio.levels = shaped ? { rate, values, shaped: true } : { rate, values };
 }
