@@ -39,5 +39,7 @@ test("a doodle around a box clears it: a ring encloses the padded box, an underl
   const made = withDoodle({ doodle: { kind: "circle", around: "title" }, penSize: 9 }, { scene });
   assert.deepEqual([made.x, made.y, made.width, made.height], [ring.x, ring.y, ring.width, ring.height]);
   assert.deepEqual([made.penSize, made.penOrder, made.fillEnabled, made.stroke, made.doodle], [9, "sequence", false, "#FFFFFF", undefined]);
+  // It keeps what it was drawn around and the box then (check: doodle_off_target).
+  assert.deepEqual(made.doodleFrom, { kind: "circle", seed: 0, pad: 16, layer: "t", box: [400, 300, 1000, 400] });
   assert.throws(() => withDoodle({ doodle: { kind: "circle", around: "nope" } }, { scene }), /not a layer/);
 });

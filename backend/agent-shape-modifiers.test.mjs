@@ -1,6 +1,8 @@
 // An agent reaches a shape's zig zag and offset path through edit.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
+import { HAND_DRAWN_EASING } from "../engine/doodle.js";
+import { easingAt } from "../engine/easing.js";
 import { createDocument, createLayer, createScene, parseDocument } from "../engine/model.js";
 import { exportScene } from "./export.mjs";
 import { readImage, startTestServer } from "./media.test.support.mjs";
@@ -117,8 +119,16 @@ test("a doodle circle goes around a text layer added in the same edit, draws on 
       animations: [{ preset: "draw-on", start: 0.2, duration: 0.8 }] }] });
   assert.equal(made.isError, undefined, made.text);
   assert.match(made.text, /send the doodle again/);
+  // No easing named: the draw-on gets a hand's speed (the receipt says so), and half the time draws about half the mark.
+  assert.match(made.text, /no easing given, so the draw-on runs at a hand's speed/);
   const layers = async () => parseDocument((await (await server.api("/api/projects/ring")).json()).document).scenes[0].layers;
   const ring = (await layers()).find((layer) => layer.name === "ring");
+  assert.deepEqual(ring.animations[0].easing, HAND_DRAWN_EASING);
+  // The doodle keeps what it was drawn around, so check can say when that layer moves (doodle_off_target).
+  const title = (await layers()).find((layer) => layer.name === "title");
+  assert.deepEqual([ring.doodleFrom.kind, ring.doodleFrom.layer, ring.doodleFrom.box.length], ["circle", title.id, 4]);
+  const atHalf = easingAt(ring.animations[0].easing, 0.5);
+  assert.ok(atHalf > 0.4 && atHalf < 0.65, `${Math.round(atHalf * 100)}% drawn at half time (expo-out, the trim default, has ${Math.round(easingAt("expo-out", 0.5) * 100)}%)`);
   assert.deepEqual([ring.type, ring.stroke.toLowerCase(), ring.fillEnabled, ring.penOrder, ring.animations[0].to.strokeEnd], ["path", "#ff0000", false, "sequence", 1]);
   const frame = async (t) => readImage(Buffer.from((await agent("look", { project: "ring", scene: "main", mode: "frame", t, width: 480 })).images[0].data, "base64"));
   const red = ([r, g, b]) => r > 150 && g < 90 && b < 90, white = ([r, g, b]) => r > 150 && g > 150 && b > 150;
@@ -131,7 +141,7 @@ test("a doodle circle goes around a text layer added in the same edit, draws on 
   assert.ok(loop.left < text.left && loop.right > text.right && loop.top < text.top && loop.bottom > text.bottom, `ring ${JSON.stringify(loop)} around text ${JSON.stringify(text)}`);
   assert.equal(mark.filter(([x, y]) => x >= text.left && x <= text.right && y >= text.top && y <= text.bottom).length, 0, "no ring pixel on the text");
   // Half way through the draw-on only part of the ring shows.
-  const half = await frame(0.3);
+  const half = await frame(0.6);
   let shown = 0;
   for (const [x, y] of mark) if (red(half.pixel(x, y))) shown += 1;
   assert.ok(shown > mark.length * 0.15 && shown < mark.length * 0.85, `half drawn: ${shown} of ${mark.length} px`);
@@ -143,6 +153,11 @@ test("a doodle circle goes around a text layer added in the same edit, draws on 
   assert.notEqual((await layers()).find((layer) => layer.name === "ring").path, ring.path);
   const wrong = await agent("edit", { project: "ring", ops: [{ op: "update_layer", layer: "title", properties: { doodle: "underline" } }] });
   assert.match(wrong.text, /doodle draws a path layer/);
+  // An easing the agent names is kept.
+  const named = await agent("edit", { project: "ring", ops: [{ op: "add_animation", layer: "ring", preset: "trim", start: 1.2, duration: 0.5, easing: "linear" }] });
+  assert.equal(named.isError, undefined, named.text);
+  assert.doesNotMatch(named.text, /hand's speed/);
+  assert.equal((await layers()).find((layer) => layer.name === "ring").animations.at(-1).easing, "linear");
 });
 
 test("a hatch fill reaches the agent: edit sets fillStyle, look draws fill-colored strokes inside the shape and none outside it, and export draws the same pixels", async () => {

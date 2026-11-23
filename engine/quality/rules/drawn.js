@@ -1,7 +1,7 @@
 // Advice for hand-drawn strokes (never a gate): pen strokes and boiling edges (engine/pen.js,
 // shapeModifiers.js) that read as weak drawing. Each reads the model (no render): a layer's `drawn`
 // facts (kinoTimeline.js) and its sampled opacity and scale.
-import { longestRun, runs } from "../model.js";
+import { boxAt, longestRun, runs } from "../model.js";
 import { sec } from "../analysis.js";
 
 // Under this many pixels at output size a pen line reads as a hairline, not a hand stroke.
@@ -85,4 +85,41 @@ export function doodleClutter(model, ctx) {
     required: `at most ${DOODLES_MAX} on screen together for over ${CLUTTER_HOLD} s: one doodle per subject, on a hit, gone soon after`,
     fix: { kind: "hint", text: "Keep one doodle per subject: hide or delete the extras, or stagger them so one leaves before the next draws." },
   }];
+}
+
+// A doodle off its target: the layer it was drawn around moved this far (px, or this share of the box's short side).
+export const OFF_TARGET_PX = 12;
+export const OFF_TARGET_SHARE = 0.08;
+
+/**
+ * doodle_off_target: a doodle is drawn once, on the box of the layer it goes around (doodleFrom). When
+ * that layer has since moved, resized or animates away from that box while both are on screen for
+ * over 0.3 s, the mark no longer sits on it. Advice only; the fix is to send the doodle again.
+ */
+export function doodleOffTarget(model, ctx) {
+  const findings = [];
+  const hold = Math.max(1, Math.round(THIN_HOLD * model.fps));
+  for (const item of model.items) {
+    const placed = item.doodleFrom?.box;
+    const target = placed && model.items.find((entry) => entry.id === item.doodleFrom.layer);
+    if (!target || target === item || placed.length !== 4) continue;
+    const [left, top, right, bottom] = placed;
+    const tolerance = Math.max(OFF_TARGET_PX, OFF_TARGET_SHARE * Math.min(right - left, bottom - top));
+    const off = (index) => {
+      const { x0, y0, x1, y1 } = boxAt(target, index);
+      return Math.max(Math.abs(x0 - left), Math.abs(y0 - top), Math.abs(x1 - right), Math.abs(y1 - bottom));
+    };
+    const away = (index) => seenAt(item, index) && seenAt(target, index) && off(index) > tolerance;
+    const run = longestRun(runs(model.times.length, away).filter((one) => one.length >= hold));
+    if (!run) continue;
+    const worst = Math.max(...Array.from({ length: run.length }, (_, step) => off(run.from + step)));
+    findings.push({
+      rule: "doodle_off_target", severity: "info", itemId: item.id, at: sec(model.times[run.from]), until: sec(model.times[run.to]),
+      message: `${ctx.name(item)} was drawn around ${ctx.name(target)}, which is up to ${Math.round(worst)} px away from there from ${sec(model.times[run.from])} s; the mark no longer sits on it.`,
+      measured: `${Math.round(worst)} px off the box it was drawn on (${Math.round(left)},${Math.round(top)} to ${Math.round(right)},${Math.round(bottom)})`,
+      required: `within ${Math.round(tolerance)} px of that box while both are on screen`,
+      fix: { kind: "hint", text: `Send the doodle again: update_layer {layer:"${item.name ?? item.id}", properties:{doodle:${JSON.stringify({ kind: item.doodleFrom.kind, around: target.name ?? target.id, pad: item.doodleFrom.pad, seed: item.doodleFrom.seed })}}} draws it on ${ctx.name(target)} where it rests now.` },
+    });
+  }
+  return findings;
 }
