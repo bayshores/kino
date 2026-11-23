@@ -11,7 +11,8 @@ import path from "node:path";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { makeVideo, nextCallOf, skipWithoutMediaTools, startTestServer } from "./media.test.support.mjs";
 import { frameSignature, nearDuplicate, newFindingsLine, reviewEvents, reviewSizes } from "./agent/review.mjs";
-import { captionSpoilers, captionWindows, directionMiss, heardLines, heardText, musicSections, openStoryBugs, packetKind, parseViewer, viewerGap, viewerTimes, writePacket } from "./agent/viewer.mjs";
+import { captionSpoilers, captionWindows, directionMiss, heardLines, heardText, musicSections, openStoryBugs, packetKind, parseViewer, songEditLine, viewerGap, viewerTimes, writePacket } from "./agent/viewer.mjs";
+import { buildMusicMap, songJoins } from "../engine/musicMap.js";
 import { addNeeds, answerNeed, emptyNeeds, finishNeed, needsCall, needsLine, openNeeds, parseNeedItems, splitImported } from "./agent/needs.mjs";
 import { unfilledSlot } from "./agent/next-call.mjs";
 import { addVerdict, anchorLines, barOf, barPairs, barTimeAt, parseVerdict } from "./agent/bar.mjs";
@@ -410,8 +411,23 @@ test("viewer packet text: heard lines by voice and pause, a caption's words over
   const pieces = [{ start: 0, end: 7, offset: 0 }, { start: 6.9, end: 20, offset: 68 }].flatMap((range) => musicSections(range, () => 0, 0.1, "song.wav"));
   assert.deepEqual(pieces[1].song, [68, 81.1]);
   const joined = heardText({ duration: 20, sheets: 5, lines: [], music: pieces });
-  assert.match(joined, /song \(full\), 0 to 7 s of the recording\n {4}6\.9s {2}the song jumps from 6\.9 s to 68 s of its recording\n/);
-  assert.doesNotMatch(heardText({ duration: 20, sheets: 5, lines: [], music: [pieces[0], ...musicSections({ start: 7, end: 20, offset: 7 }, () => 0, 0.1, "song.wav")] }), /jumps/, "the recording plays on");
+  // No measure of the song (no kept map): the jump in the recording is named, never called heard.
+  assert.match(joined, /song \(full\), 0 to 7 s of the recording\n {4}6\.9s {2}a song edit: the recording goes from 6\.9 s to 68 s \(how it sounds is not measured\)\n/);
+  assert.doesNotMatch(heardText({ duration: 20, sheets: 5, lines: [], music: [pieces[0], ...musicSections({ start: 7, end: 20, offset: 7 }, () => 0, 0.1, "song.wav")] }), /song edit|jumps/, "the recording plays on");
+  // A measured join (songJoins) is told as it sounds: seamless or audible, on a beat or not, a picture cut near or not.
+  const clean = { at: 3.9, kind: "jump", gap: 0, step: 0, click: { risk: "none" }, left: { on: "the 1" }, right: { on: "beat 3" } };
+  assert.equal(songEditLine(clean, [3.9]), "a song edit at 3.90 s, seamless and on a beat; a picture cut lands within 2 frames of it");
+  assert.equal(songEditLine(clean, [3.5], 30), "a song edit at 3.90 s, seamless and on a beat; no picture cut within 2 frames of it");
+  assert.equal(songEditLine(clean), "a song edit at 3.90 s, seamless and on a beat", "cuts not known: nothing said about them");
+  assert.equal(songEditLine({ ...clean, gap: 0.12, right: { on: null } }, []), "an audible song jump at 3.90 s (0.12 s gap, off the beat); no picture cut within 2 frames of it");
+  const songShape = { version: 7, seconds: 48, sections: [{ at: 0, kind: "intro" }], marks: [], vocals: "whisper", voice: [], bars: { lines: Array.from({ length: 24 }, (_, i) => i * 2), all: Array.from({ length: 24 }, () => -6), out: [], last: { bar: 23 } }, chroma: Array.from({ length: 24 }, () => [9, 1, 7, 1, 8, 7, 1, 9, 1, 7, 1, 6]) };
+  const songPiece = (id, start, offset, duration) => ({ id, name: id, type: "audio", src: "song.mp3", mediaStart: start, mediaOffset: offset, mediaDuration: duration, volume: 1, animations: [] });
+  const joinsOf = (second) => songJoins({ duration: 30, layers: [songPiece("a", 0, 0, 16), songPiece("b", 16.12, second, 13)] }, { "song.mp3": buildMusicMap(songShape, { name: "song" }) }).filter((join) => join.kind === "jump");
+  const [offBeat] = joinsOf(7.3);
+  assert.equal(offBeat.gap, 0.12);
+  const measured = heardText({ duration: 30, sheets: 6, lines: [], music: [{ start: 0, end: 16, what: "song (full)", song: [0, 16], src: "song.mp3" }, { start: 16.12, end: 29.12, what: "song (full)", song: [7.3, 20.3], src: "song.mp3" }], joins: [offBeat], cuts: [16.12] });
+  assert.match(measured, /song \(full\), 0 to 16 s of the recording\n {3}16\.1s {2}an audible song jump at 16\.12 s \(0\.12 s gap, click risk: neither side fades, off the beat\); a picture cut lands within 2 frames of it\n {3}16\.1- 29\.1s/);
+  assert.doesNotMatch(measured, /not measured/);
 
   const beats = [{ from: 0, to: 4, intent: "the viewer knows what he asks for" }, { from: 4, to: 10, intent: "the viewer feels relief at the arrival" }];
   assert.throws(() => parseViewer({ report: "x".repeat(50), matches: [{ beat: 1, got: "yes" }] }, beats), /beat 2 has no/);

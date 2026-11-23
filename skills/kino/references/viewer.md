@@ -31,7 +31,7 @@ no brief needs none: its viewer matches the whole scene as one beat. The final r
 ## 2. The packet
 
 `look {mode:"viewer"}` writes a folder: a frame every 0.5 s, 9 to a sheet with its time on
-each, and `heard.txt`, what is heard and when. Its answer prints the prompt for the viewer.
+each, and `heard.txt`, what is heard and when. A song edit (two pieces of the song joined) is told as it sounds: "a song edit at 3.90 s, seamless and on a beat", or "an audible song jump at 3.90 s (0.12 s gap, off the beat)", then whether a picture cut is within 2 frames of it. Its answer prints the prompt for the viewer.
 
 ```json
 {"tool":"look","mode":"viewer"}

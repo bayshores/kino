@@ -9,15 +9,15 @@ Contents: Check · Looking · Review before final · Building in order
 - Each finding says what it measured, what is required and a fix op. A rule's exact limits:
   `library {topic:"rules", name:"quality", search:"<code>"}`. A topic too long for one answer
   comes back cut with the lines left: `search` reads the lines that mention a word.
-- `check {fix:"auto"}` applies the `(auto)` fixes in one edit, re-checks, up to 3 rounds: call it once. With `rules:[...]` only those rules' fixes apply. A warning's fix skips layers
+- `check {fix:"auto"}` applies the `(auto)` fixes in one edit, re-checks (3 rounds at most): call it once. With `rules:[...]` only those rules' fixes apply. A warning's fix skips layers
   your last edit moved, a waiver names or a spine beat uses.
 - First `check` ends with `Rules:`; a same-rev repeat is 1 line (`{rules:true}`: all).
 - Footage: `speech_cut` (sound reference), `soft_upscale` (drawn over 1.3x its file; block step:
-  color reference; a file on several layers lists them in `refs`; a waiver covers one layer), `crop_no_subject`, `head_cut_off` (Mac), `jump_cut`, `frozen_footage`
+  color reference; a file on several layers lists them in `refs`; waive per layer), `crop_no_subject`, `head_cut_off` (Mac), `jump_cut` (waive either layer), `frozen_footage`
   (picture stops 0.3 s+: start earlier, mediaSpeed 0.85+, or cut away), `out_of_sync`.
 - `covered_layer`: a solid shape, mp4 or jpg above hides a layer (png, webm, mov may be clear).
 - Motion rules (camera, brightness, frozen pictures): motion reference.
-- Contrast: under 0.2 s warns, longer is an error; the fix tries a scrim, a halo, a darker place, larger text, then a plate.
+- Contrast: under 0.2 s warns, longer is an error; the fix tries a scrim, a halo, a darker place, larger text, a plate.
 - With sound in the scene, `check` adds a `mix:` line: each place the mix passes the master
   limiter at loudness `"off"` (time, dB over, layers, xN to clear it), then what the default
   `"auto"` gain does to the same peaks. `look {mode:"motion", ref:"sound"}` lists them (worst 6).
@@ -25,9 +25,9 @@ Contents: Check · Looking · Review before final · Building in order
 - `bare strip`: a full-frame picture leaves an edge uncovered for its whole shot. The line gives the edge, the px, and the scale or x/y that covers it. Facts never block.
 - The counts line of `status`, receipts and `check` reads `err, warn`, then the open finding names, `N waived` then the waived ones, and may end `· N warn stop(s) a final render (rule xN)`: fix or waive those before a final render.
 - Full-frame footage added over a text shown at the same time goes under it; the receipt names the `move_layers` call that puts it back.
-- `default_font` fix: `library {topic:"fonts", search:"<first type label's words>"}`.
+- `default_font` fix: `library {topic:"fonts", search:"<type label words>"}`.
 - `check {rules:["missing_glyphs"], fix:"auto"}` applies the glyph-range fix; with no font that has the characters, the receipt names one to import.
-- `opacity` 0 under a fade-in warns; fix: `update_layer visible:false`.
+- `opacity` 0 under a fade-in warns: `update_layer visible:false`.
 - Errors, and in a real edit warnings except taste ones (they ride on the final's receipt), block final. On purpose:
   `{"op":"waive_check","code":"overlap","target":"*","reason":"meant"}`; a list or glob
   waives each match. `quote` (the person's words) and named layers, never `*`:

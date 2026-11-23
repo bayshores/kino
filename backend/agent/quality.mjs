@@ -513,13 +513,16 @@ function waiverTargets(finding, model) {
 // The waivers that match a finding, and whether they waive it. A finding that names several layers
 // (soft_upscale's layers drawing one file) is waived when each of them is, so a waiver kept from
 // before the grouping covers only its own layer; each matching waiver still counts as in use.
+// jump_cut names a pair (the two pieces of one clip): a waiver on either piece waives that pair.
+const EITHER_LAYER_WAIVERS = new Set(["jump_cut"]);
 export function waiversFor(finding, model, waivers) {
   if (!(finding.itemIds?.length > 1)) {
     const waiver = waiverFor(finding, model, waivers);
     return { waiver, used: waiver ? [waiver] : [] };
   }
   const each = finding.itemIds.map((itemId) => waiverFor({ ...finding, itemId }, model, waivers));
-  return { waiver: each.every(Boolean) ? each[0] : undefined, used: [...new Set(each.filter(Boolean))] };
+  const covered = EITHER_LAYER_WAIVERS.has(finding.rule) ? each.some(Boolean) : each.every(Boolean);
+  return { waiver: covered ? each.find(Boolean) : undefined, used: [...new Set(each.filter(Boolean))] };
 }
 
 function waiverFor(finding, model, waivers) {

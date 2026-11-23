@@ -109,7 +109,7 @@ import { overriddenValues } from "./overridden-values.mjs";
 import { animationJumps, moveHandEdits } from "./jumps.mjs";
 import { pivotNotes } from "./pivot-notes.mjs";
 import { coverNotes, importedNames, liftFootage, liftNotes, textUnderNotes, unseenPresetNotes } from "./silent-receipts.mjs";
-import { BRIEF_RULES, checkDocument, checkReport, checkSummary, explainMissingGlyphs, groupFixLines, liveWaivers, mergeFindings, openFindingLines, staleWaiverLine, stopsNote, triageFindings, waivedRefs, waiverNotes } from "./checks.mjs";
+import { BRIEF_RULES, checkDocument, checkReport, checkSummary, explainMissingGlyphs, groupFixLines, liveWaivers, mergeFindings, openFindingLines, pairWaiverNotes, staleWaiverLine, stopsNote, triageFindings, waivedRefs, waiverNotes } from "./checks.mjs";
 import { addVerdict, anchorLines, barOf, barPairs, barTimeAt, parseVerdict } from "./bar.mjs";
 import { BAR_PROTOCOL, CRITIQUE_ROUNDS, critiqueProtocol, CRITIQUE_WAIVER, barGap, blocksRender, critiqueDirectionKey, critiqueOf, critiqueSpine, critiqueQuestions, critiqueTimes, critiqueWanted, lineText, openCritique, parseCritique, personCall, staleCritique, upLines } from "./critique.mjs";
 import { createQualityChecker, qualityRulesText, videoScene } from "./quality.mjs";
@@ -4589,6 +4589,8 @@ export function createAgentService(deps) {
       // A rule this edit waived past the limit is likely kino's mistake: say so in the receipt.
       const waivedCodes = translation.operations.filter((operation) => operation.type === "waive_check").map((operation) => operation.code);
       const waiverNote = waivedCodes.length ? waiverNotes(liveWaivers(after.checkWaivers, staleWaivers), { codes: waivedCodes }) : [];
+      // A jump_cut waiver on either piece of a pair waives the pair: the receipt names the pair it silenced.
+      if (waivedCodes.includes("jump_cut")) work.notes.push(...pairWaiverNotes(findings, translation.operations, (id) => refName(id, afterCodes)));
       // Spoken lines of the footage that no layer plays: named once, here or in status (linesToName).
       const lineNote = await linesToName(after, afterCodes, await agentState.read(projectId));
       if (lineNote) work.notes.push(lineNote.text);
@@ -5611,7 +5613,21 @@ export function createAgentService(deps) {
       if (!transcript) continue;
       for (const word of speechWords(scene, pieces, transcript)) if (!word.unclear) words.push({ voice: pieces[0].name, start: word.start, end: word.end, text: word.text });
     }
-    return { lines: heardLines(words, captionWindows(scene)), music: music.sort((a, b) => a.start - b.start), missing, ...(saved ? { words } : {}) };
+    // How each song edit sounds (engine/musicMap.js songJoins, from the song's kept map: nothing is
+    // decoded here) and where the picture cuts are, for heard.txt's join lines.
+    let joins;
+    let cuts = null;
+    const fps = projectFps(document);
+    if (!saved && music.length) {
+      const maps = await musicMapsFor(scene).catch(() => ({}));
+      if (Object.keys(maps).length) {
+        joins = songJoins(scene, maps).filter((join) => join.kind === "jump" || join.kind === "gap" || join.kind === "song change");
+        if (joins.length) {
+          try { cuts = plateChanges(kinoTimeline(document, scene.id, { fonts: await fontsFor(document), fps })).map((change) => change.at); } catch { cuts = null; }
+        }
+      }
+    }
+    return { lines: heardLines(words, captionWindows(scene)), music: music.sort((a, b) => a.start - b.start), missing, ...(joins ? { joins, cuts, fps } : {}), ...(saved ? { words } : {}) };
   }
 
   const intentsCall = () => nextOf("notes", { action: "intents", beats: [{ from: 0, to: 5, intent: "<what the viewer should know or feel after this beat>" }] });
