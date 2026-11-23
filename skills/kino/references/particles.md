@@ -68,7 +68,7 @@ leaks, and hand-drawn pen strokes. No stock overlay file is needed.
 ## Pen strokes: drawn lines and doodles
 
 - `penSize` (px) draws each subpath of a path as one hand-made stroke: a filled outline in the `stroke` color that swells with a seeded pressure and tapers (`penTaperStart`, `penTaperEnd`: 0..1 of the stroke). `penJitter` (px) wobbles it, `penBoil` (8 to 12 a second) redraws the wobble, `penSeed` picks it. A draw-on keeps the tip tapered; `penOrder:"sequence"` draws subpaths one after another. Fields: library {topic:"rules", name:"pen"}.
-- Few points a stroke, one doodle per subject, on a hit; people and faces come from footage (cut-out outline), not drawn by hand.
+- Few points a stroke, one doodle per subject, on a hit; people and faces come from footage (cut-out outline), not drawn by hand. check gives advice (never a gate) on `pen_too_thin` (under 2 px drawn), `boil_too_fast` (over 15 a second) and `doodle_clutter` (over 2 pen paths on screen together for 0.5 s).
 
 ```json
 {"op":"add_layer","layerType":"path","name":"mark","properties":{"x":300,"y":200,"width":200,"height":200,"path":"M20 180 L100 20 L180 180 M50 120 L150 120","fillEnabled":false,"stroke":"#FFD166","penSize":12,"penOrder":"sequence"}}

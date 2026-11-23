@@ -2716,6 +2716,38 @@ test("reference_kinds: plain footage far over every reference's plain share warn
   assert.ok(found.some((finding) => finding.severity === "warn" && /is plain picture at 8 of 8 moments; your references are plain at 4 of 6/.test(finding.message)));
 });
 
+// ---------------------------------------------------------------- drawn strokes (advice)
+
+const inked = (id, props = {}) => ({ type: "path", id, name: id, x: 200, y: 200, width: 300, height: 200, path: "M20 180 L100 20 L180 180", fillEnabled: false, stroke: "#ffffff", penSize: 8, ...props });
+
+test("pen_too_thin: a pen stroke under 2 px at output size gets the penSize that draws 3 px", async () => {
+  const [found] = await fires("pen_too_thin", scene({ layers: [inked("ring", { penSize: 1.5 })] }));
+  assert.match(found.message, /^"ring" draws a pen stroke 1\.5 px wide at output size/);
+  assert.deepEqual(found.fix.properties, { penSize: 3 });
+  // A scaled layer counts at its drawn size: penSize 8 at scale 0.2 is 1.6 px.
+  const [scaled] = await fires("pen_too_thin", scene({ layers: [inked("small", { scaleX: 0.2, scaleY: 0.2 })] }));
+  assert.deepEqual(scaled.fix.properties, { penSize: 15 });
+  await silent("pen_too_thin", scene({ layers: [inked("ring"), inked("flat", { penSize: 0, strokeWidth: 1 })] }));
+});
+
+test("boil_too_fast: penBoil or roughenBoil over 15 a second gets boil 10", async () => {
+  const [found] = await fires("boil_too_fast", scene({ layers: [inked("ring", { penBoil: 24 })] }));
+  assert.match(found.message, /^"ring" redraws its stroke 24 times a second/);
+  assert.deepEqual(found.fix.properties, { penBoil: 10 });
+  const [edge] = await fires("boil_too_fast", scene({ layers: [rect("slab", { roughenSize: 6, roughenBoil: 20 })] }));
+  assert.deepEqual(edge.fix.properties, { roughenBoil: 10 });
+  await silent("boil_too_fast", scene({ layers: [inked("ring", { penBoil: 10 }), rect("slab", { roughenSize: 6, roughenBoil: 12 }), inked("still", { penBoil: 0 })] }));
+});
+
+test("doodle_clutter: over two pen-stroked paths on screen together for 0.5 s is advice; staggered or traced line art is not", async () => {
+  const three = (starts) => scene({ layers: starts.map((start, index) => inked(`d${index + 1}`, { animations: [show(start), hide(start + 1)] })) });
+  const [found] = await fires("doodle_clutter", three([0.5, 0.6, 0.7]));
+  assert.match(found.message, /^3 pen-stroked doodles are on screen together/);
+  assert.equal(found.fix.kind, "hint");
+  await silent("doodle_clutter", three([0.2, 1.4, 2.6]));
+  await silent("doodle_clutter", scene({ layers: [inked("a"), inked("b"), inked("trace", { lineArt: { src: "x", of: "clip" } }), inked("plain", { penSize: 0, strokeWidth: 4 })] }));
+});
+
 // ---------------------------------------------------------------- coverage
 
 test("every data rule has a bad and a good example above", () => {
