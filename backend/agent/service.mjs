@@ -202,7 +202,7 @@ import { spokenLine } from "../../engine/blocks/moves/footage.js";
 import { VIDEO_FORMAT_NAMES, videoFormatsText } from "../../engine/blocks/videoFormats.js";
 import { existsSync } from "node:fs";
 import { avOffsetFinding } from "./av-offset.mjs";
-import { LIMITER_CEILING_DB, describeLevels, describeMixFix, describeMixPeaks, measureFileLevels, peakOver, restCallFor } from "../audio-levels.mjs";
+import { LIMITER_CEILING_DB, describeLevels, describeMixFix, describeMixPeaks, measureFileLevels, peakOver, referenceLead, restCallFor } from "../audio-levels.mjs";
 import { applyLinePeak, capLinePeak } from "../line-peak.mjs";
 import { hearKeptLines, keptLines, languageGuessOf, linesHeardText, sceneMixSamples } from "../lines-heard.mjs";
 import { dipAt, PEAK_RAMP, peakTrims } from "../../engine/peakTrim.js";
@@ -972,7 +972,9 @@ export function createAgentService(deps) {
       if (await deps.inspire?.thumbFile?.(clip.ref)) return { media: "video" };
       throw new Error(`${field}.ref ${clip.ref} is not a reference kino keeps: find and measure it with library {topic:"inspire"} first.`);
     },
-    renderClip: async (document, sceneId, from, to, outputPath, { sound = false } = {}) => look.clip(await prepare(document, sceneId, await fontsFor(document)), { from, to, outputPath, sound }),
+    renderClip: async (document, sceneId, from, to, outputPath, { sound = false, loudness = null } = {}) => look.clip(await prepare(document, sceneId, await fontsFor(document)), { from, to, outputPath, sound, loudness }),
+    // The one loudness a sketch round plays at when the project has one: the saved references' median, as a render's "auto".
+    sketchLoudness: async (projectId) => { const lead = referenceLead(await referenceLoudness(projectId)); return lead ? { lufs: lead.targetLufs, why: lead.why } : null; },
     // Sketch rounds (sketches.mjs): the shown treatments, the clip's numbers, and the pick saved as their typed pick is.
     briefOf: (state) => ({ treatments: state.brief?.treatments ?? null, known: Boolean(state.brief?.treatments?.list && knownDropped(state.brief.treatments, state.origin, asksOf(state.brief).map((entry) => entry.text))) }),
     measureSketch,
