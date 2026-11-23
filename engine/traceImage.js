@@ -223,7 +223,8 @@ function distanceToSegment([px, py], [ax, ay], [bx, by]) {
   return Math.hypot(px - ax - t * dx, py - ay - t * dy);
 }
 
-function simplifyOpen(points, tolerance) {
+/** Douglas-Peucker on an open polyline: the points kept within `tolerance` (engine/lineArt.js uses it too). */
+export function simplifyOpen(points, tolerance) {
   if (points.length < 3) return points;
   const keep = new Uint8Array(points.length);
   keep[0] = keep[points.length - 1] = 1;

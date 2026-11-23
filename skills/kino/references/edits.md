@@ -28,6 +28,7 @@ Contents: Ops and names · Refusals and fixes · Examples · Animations · Fonts
 - style_text_range {layer, text:"P", style:{scaleX:-1}} mirrors one letter in place (scaleX/scaleY -10..10, not 0).
 - import_svg {name:"logo", svg} names its top-level layers "logo", "logo 2"; a receipt note lists them.
 - Drawn prop, logo or brush word in footage? Trace it into vector shapes: {op:"trace_image", layer:"<clip layer>", time:2.6, region:[x,y,w,h], name:"logo"}
+- A person or object as drawn lines (rotoscope look)? Never draw them point by point: cut_out the clip, then {op:"trace_image", layer:"<clip layer>", lines:true, name:"ink"}. One path layer of open strokes on twos; color, stroke width and draw-on work as on any path.
 
 ## Refusals and fixes
 

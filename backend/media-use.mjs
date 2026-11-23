@@ -34,7 +34,7 @@ export function documentMediaIds(document, { fonts } = {}) {
     if (parsed) ids.add(parsed.id);
   }
   for (const layer of layers) {
-    for (const source of [layer?.src, ...scriptMediaSources(layer), layer?.fontSource, ...(layer?.textStyleRanges ?? []).map((range) => range.style?.fontSource)]) {
+    for (const source of [layer?.src, layer?.lineArt?.src, ...scriptMediaSources(layer), layer?.fontSource, ...(layer?.textStyleRanges ?? []).map((range) => range.style?.fontSource)]) {
       const parsed = parseMediaSource(source);
       if (parsed) ids.add(parsed.id);
     }

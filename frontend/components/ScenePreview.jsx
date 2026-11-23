@@ -15,6 +15,7 @@ import { useVideoFrames } from "../useVideoFrames.js";
 import { CAPTURE_LEAD, capturingAt, INITIAL_VIDEO_FRAME, videoCaptureWindows } from "../videoPreview.js";
 import { audibleRanges, heardAt, shownWithGroups } from "../../engine/videoSound.js";
 import { useSceneLuts } from "../useSceneLuts.js";
+import { useSceneLineArt } from "../useSceneLineArt.js";
 import { patchSvgMarkup, releaseMedia } from "../svgPatch.js";
 import { useFilterPrewarm } from "../filterPrewarm.js";
 import { drawSoftVideos } from "../softVideo.js";
@@ -111,6 +112,8 @@ export function ScenePreview({ document, scene: originalScene, time, design, pla
   const scene = resolved.scene;
   const imageFrames = useGifFrames(scene.layers, mediaActive);
   const luts = useSceneLuts(scene.layers);
+  // Traced line art layers draw from their side files (trace_image lines:true).
+  const lineArt = useSceneLineArt(scene.layers);
   // Script layers run in sandboxed frames and are painted into their canvases (useScriptFrames.js).
   const scripts = useScriptFrames(scene, time, { active: !resolved.error, container });
   // Videos captured while an effect changes them (videoPreview.js videoCaptureWindows); at other
@@ -155,17 +158,17 @@ export function ScenePreview({ document, scene: originalScene, time, design, pla
         else if (isGifLayer(layer)) staticImages.set(layer.id, frame);
       }
       return { html: renderSceneSvg(scene, time, { design, interactiveMedia: mediaActive, canvas: true, embedMedia,
-        imageFrames: mediaActive ? imageFrames : staticImages, videoFrames, idPrefix, luts, calmLight, liveScripts: scripts.liveScripts,
+        imageFrames: mediaActive ? imageFrames : staticImages, videoFrames, idPrefix, luts, lineArt, calmLight, liveScripts: scripts.liveScripts,
         decodedVideos: mediaActive ? videoLayerIds : undefined, videoLead, previewBlur: true, liveBlurCopies }) };
     } catch (error) {
       return { error: error.message };
     }
-  }, [scene, time, design, resolved.error, fontVersion, imageFrames, videoCapture.videoFrames, idPrefix, mediaActive, luts, calmLight, captureWindows, videoLayerIds, scripts.liveScripts, liveBlurCopies]);
+  }, [scene, time, design, resolved.error, fontVersion, imageFrames, videoCapture.videoFrames, idPrefix, mediaActive, luts, lineArt, calmLight, captureWindows, videoLayerIds, scripts.liveScripts, liveBlurCopies]);
   const html = rendered.html;
   const warm = useRef(null);
   useFilterPrewarm(warm, scene, { active: mediaActive && !design && !resolved.error,
     options: { embedMedia: new Map(scene.layers.filter((layer) => layer.src).map((layer) => [layer.id, authorizedMediaUrl(layer.src)])),
-      imageFrames, idPrefix: `${idPrefix}warm`, luts, calmLight, liveBlurCopies }, skip: skipPrewarm });
+      imageFrames, idPrefix: `${idPrefix}warm`, luts, lineArt, calmLight, liveBlurCopies }, skip: skipPrewarm });
   useLayoutEffect(() => {
     if (!html || !container.current) {
       videoCapture.acknowledgePaint(videoCapture.videoFrames, false);

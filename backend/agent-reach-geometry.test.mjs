@@ -176,6 +176,62 @@ test("trace_image turns an image layer's flat colors into a named group of paths
   assert.ok(red[0] > 150 && red[1] < 80, `red square drawn: ${red}`);
 });
 
+test("trace_image lines:true draws a clip's moving shape as open strokes on its edges, held on twos, from a side file", { skip: skipWithoutMediaTools }, async (t) => {
+  // 1 s at 24 fps: a white 80x60 box on dark gray, moving right 4 px a frame from x 40.
+  const folder = await mkdtemp(path.join(tmpdir(), "kino-lines-"));
+  const file = path.join(folder, "box.mp4");
+  await run(ffmpeg, ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=0x202020:s=320x180:r=24:d=1", "-f", "lavfi", "-i", "color=c=white:s=80x60:r=24:d=1",
+    "-filter_complex", "[0][1]overlay=x='40+t*96':y=60", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "12", file]);
+  const upload = await server.api("/api/media", { method: "POST", headers: { "Content-Type": "video/mp4", "X-File-Name": "box.mp4" }, body: await readFile(file) });
+  assert.equal(upload.status, 201);
+  const src = (await upload.json()).src;
+  await rm(folder, { recursive: true, force: true });
+  const id = "line-art";
+  await createProject(id, fixture(id, [createLayer("video", { id: "clip", name: "clip", src, x: 0, y: 0, width: 320, height: 180, duration: 1 })]));
+  const reply = await agent("edit", { project: id, ops: [
+    { op: "trace_image", layer: "clip", lines: true, name: "ink" },
+    { op: "update_layer", layer: "ink", properties: { stroke: "#ff0000", strokeWidth: 3 } },
+  ] });
+  assert.equal(reply.isError, undefined, reply.text);
+  const summary = reply.data.summaries.find((item) => item.kind === "trace_image");
+  assert.equal(summary.drawings, 12, "1 s of 24 fps on twos");
+  assert.equal(summary.perSecond, 12);
+  assert.equal(summary.cached, false);
+  t.diagnostic(`line art: ${JSON.stringify(summary)}`);
+  const document = (await saved(id)).document;
+  const ink = document.scenes[0].layers.find((layer) => layer.name === "ink");
+  assert.equal(ink.type, "path");
+  assert.equal(ink.stroke, "#ff0000", "a later op in the same edit styles the lines");
+  assert.deepEqual(ink.lineArt.of, "clip");
+  assert.ok(JSON.stringify(ink).length < 1200, "the project holds a reference, not the drawings");
+  // The side file: open strokes on the box's edges, each drawing held for two frames.
+  const data = JSON.parse(await readFile(path.join(server.dataDirectory, "media", mediaIdFromSource(ink.lineArt.src)), "utf8"));
+  assert.deepEqual(data.times.slice(0, 3), [0, 0.0833, 0.1667]);
+  const points = (d) => d.split("M").filter(Boolean).flatMap((stroke) => stroke.split("L").map((pair) => pair.split(" ").map(Number)));
+  for (const [index, drawing] of [[0, data.paths[0]], [6, data.paths[6]]]) {
+    const left = 40 + index * 2 * 4;
+    const off = points(drawing).filter(([x, y]) => Math.min(Math.abs(x - left), Math.abs(x - left - 80), Math.abs(y - 60), Math.abs(y - 120)) > 2);
+    assert.ok(points(drawing).length >= 4 && off.length === 0, `drawing ${index} sits on the box at x ${left}: ${off.length} points off`);
+  }
+  // Drawn by look: red line on the box's left edge at 0 s and, held, at 1/24 s; moved in the next drawing (2/24 to 4/24 s).
+  const red = async (time, x) => {
+    const frame = await agent("look", { project: id, scene: "main", mode: "frame", t: time, width: 320 });
+    const pixel = (await readImage(Buffer.from(frame.images[0].data, "base64"))).pixel(x, 90);
+    return pixel[0] > 150 && pixel[1] < 110;
+  };
+  assert.ok(await red(0, 40), "the line on the edge at 0 s");
+  assert.ok(await red(1 / 24, 40), "held on the next frame");
+  assert.ok(!(await red(3 / 24, 40)) && (await red(3 / 24, 48)), "the next drawing follows the box");
+  // The same trace again answers from the side file; traced afresh it draws the same strokes.
+  const again = await agent("edit", { project: id, ops: [{ op: "trace_image", layer: "clip", lines: true, name: "ink" }] });
+  const second = again.data.summaries.find((item) => item.kind === "trace_image");
+  assert.equal(second.cached, true);
+  assert.equal(second.file, summary.file);
+  await rm(path.join(server.dataDirectory, "media", mediaIdFromSource(ink.lineArt.src)));
+  await agent("edit", { project: id, ops: [{ op: "trace_image", layer: "clip", lines: true, name: "ink" }] });
+  assert.deepEqual(JSON.parse(await readFile(path.join(server.dataDirectory, "media", mediaIdFromSource(ink.lineArt.src)), "utf8")).paths, data.paths, "deterministic");
+});
+
 test("multi-transform coalesces a selected group and child and refuses unresolved selected IDs", async () => {
   const before = fixture("geometry-group", [
     createLayer("group", { id: "group", name: "Group", x: 28, y: 112, width: 100, height: 76 }),

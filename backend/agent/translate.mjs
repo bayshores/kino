@@ -767,7 +767,7 @@ function translateOne(raw, resolver, document) {
   }
   // A group's name becomes its ID the same way, so later operations can use it.
   // trace_image makes a group too, named "trace" when no name is given.
-  if (type === "trace_image" && operation.name === undefined) operation.name = "trace";
+  if (type === "trace_image" && operation.name === undefined) operation.name = operation.lines === true ? "lines" : "trace";
   if ((type === "group_layers" || type === "create_mask" || type === "trace_image") && operation.groupId === undefined && typeof operation.name === "string") {
     const id = idFromName(operation.name, "layer", resolver);
     if (id) operation.groupId = id;
@@ -829,7 +829,7 @@ function translateOne(raw, resolver, document) {
       if (!failure && operation.id === undefined && operation.animation?.id === undefined) operation.id = randomUUID();
       resolver.declare("animation", operation.id ?? operation.animation?.id, { sceneId, layerId: operation.layerId, kind: animationKind(operation), animationName: operation.animation?.name ?? operation.name });
     }
-    if (type === "group_layers" || type === "create_mask" || type === "trace_image") resolver.declare("layer", operation.groupId, { sceneId, name: operation.name, type: "group" });
+    if (type === "group_layers" || type === "create_mask" || type === "trace_image") resolver.declare("layer", operation.groupId, { sceneId, name: operation.name, type: type === "trace_image" && operation.lines === true ? "path" : "group" });
     if (type === "isolate_voice") resolver.declare("layer", operation.backgroundId, { sceneId, name: operation.backgroundName, type: "audio" });
     // A cut-out is a copy of its layer.
     if (type === "cut_out") resolver.declare("layer", operation.cutoutId, { sceneId, name: operation.cutoutName, type: typeof operation.layerId === "string" ? resolver.layerTypeOf(operation.layerId) : null });

@@ -1160,6 +1160,11 @@ How to read it:
   path per region, largest first, background dropped (holes kept), in a named group later ops can use; look draws it.
   Evidence: `backend/agent-reach-geometry.test.mjs` ("trace_image"), `engine/svgImport.test.js` ("traceImage").
   Gap: a busy picture inside the region is traced too (posterized); no saved-reference (ref) source yet.
+- **Line art traced from footage** (`trace_image {layer, lines:true}`): Verified. Canny edges thinned to open centerlines
+  inside the clip's cut-out, one drawing every second frame, in a `.lines` side file (media size and modified time in its
+  name, 256 MB for all, oldest out); the project holds one path layer with a reference. Export, look and the dashboard
+  draw it. Measured: 6.2 ms a drawing at 480x270 (testsrc2). Evidence: `backend/agent-reach-geometry.test.mjs`
+  ("lines:true"), `engine/lineArt.test.js`. Gap: Lottie export draws nothing for it; plain edges, no learned line model.
 
 ### Syncing two clips
 
