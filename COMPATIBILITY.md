@@ -1681,6 +1681,10 @@ How to read it:
 - **music_hard_stop** (warning): a song that stops loud with no fade (a fade still running at the stop is
   moved to end there, and a file that runs out stops where it ends); the fix names `fit_music`, then an auto 0.25 s fade. Verified on a real trailer project. Evidence: `engine/qualityPolish.test.js`,
   `backend/quality-cache.test.mjs`.
+- **music_hard_stop fix clears itself**: Verified. The volume is read at the last millisecond before the stop (the export
+  samples every 1 ms) and a piece too short for a "before" window is judged from its start, so the offered fade on a 0.24 s
+  stutter piece is no longer flagged again (it read 0.575 and was offered a second fade). Evidence: `engine/qualityPolish.test.js`
+  (offered fix applied on pieces of 0.1 to 2.5 s), `backend/quality-cache.test.mjs` (applied as an `add_animation` edit).
 - **music_turn** (warning): at a spine `turn` beat the music changes (a `song-*` cue within 0.5 s,
   4 dB either way, or a 0.5 s dip before); the fix names `fit_music` and gives the song's own dip
   in dB with a duck for about 10 dB in all (none when it drops 10 or more). Unverified by ear. Evidence:
@@ -2278,6 +2282,9 @@ edit by hand. Dark and light, no purple. Main tests: `backend/dashboard.test.mjs
 - **Agent labels**: Verified. The dashboard shows "Agent" (or "Agent 1", "Agent 2" in the order they joined) in
   place of the agents' own names; agents keep their names in the tools. Evidence: `frontend/dashboardAgentView.test.js`,
   `tests/dashboard-presence-browser.test.mjs`. Gaps: text an agent wrote and server error text keep the name.
+- **Inspire watch screen label**: Verified. "Agent is watching ..." names the agent reading a reference by its
+  label, never its session name, even before the dashboard has labeled it (`agentBy`, `frontend/dashboard/agentLabels.js`).
+  Evidence: `frontend/dashboardAgentView.test.js`.
 - **Notes on the frame**: Verified. A click opens a note bubble on the outermost group; open notes
   show as numbered dots and a `you` lane. Evidence: `frontend/dashboardNotes.test.js`, browser tests.
   Gaps: the dot sits mid-area (click point not saved); on a phone notes are written in the notes view.
