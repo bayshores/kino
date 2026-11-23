@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classify, creditsText, platformFacts, platformsFor, publishLine, sourcesOf } from "./publish.mjs";
+import { classify, cleanRenderCredits, creditFromFields, creditsText, platformFacts, platformsFor, publishLine, renderCreditsFile, sourcesOf } from "./publish.mjs";
 import { notesPublishText, swapCalls } from "./agent/publish-options.mjs";
 import { PLATFORMS, platformById, platformsNamed, unconfirmedFields } from "../engine/platforms.js";
 
@@ -63,6 +63,31 @@ test("the credits file lists a CC BY track with title, author, license and link"
   assert.match(text, /^Sound effects: Pack Channel \(YouTube\)$/m);
   assert.match(text, /^Fonts: Inter \(SIL OFL\)$/m);
   assert.equal(creditsText({ sources: [], fonts: [] }), "No third-party sources.\n");
+});
+
+test("a render's credits cover only the scene and stretch it plays, once each, and an imported render adds its own", () => {
+  const stretch = (name, mediaStart, mediaDuration) => ({ type: "video", src: records[name].src, mediaStart, mediaDuration });
+  const doc = { scenes: [
+    { id: "a", duration: 20, layers: [stretch("studio", 0, 5), stretch("studio", 5, 5), stretch("fan", 12, 5)] },
+    { id: "b", duration: 20, layers: [stretch("ccby", 0, 5)] }] };
+  const all = Object.values(records);
+  assert.deepEqual(sourcesOf(doc, all, { sceneIds: ["a"] }).sources.map((entry) => entry.title), ["Ep 1 fight", "Fan cut"], "the other scene's credit is not in this file; a clip used twice is listed once");
+  assert.deepEqual(sourcesOf(doc, all, { sceneIds: ["a"] }).sources[0].seconds, 10, "its two uses add up");
+  assert.deepEqual(sourcesOf(doc, all, { sceneIds: ["a"], range: { from: 0, to: 6 } }).sources.map((entry) => entry.title), ["Ep 1 fight"], "a stretch plays only the clips inside it");
+  // The file lists what it plays, and the cleaner keeps only known kinds and short text.
+  const file = renderCreditsFile(sourcesOf(doc, all, { sceneIds: ["a"] }), { project: "p", rev: 3, render: "R1" });
+  assert.deepEqual([file.kino, file.project, file.credits.map((entry) => entry.title)], ["render-credits", "p", ["Ep 1 fight", "Fan cut"]]);
+  assert.equal(file.credits.some((entry) => "src" in entry), false);
+  assert.deepEqual(cleanRenderCredits([...file.credits, { kind: "own", title: "x" }, { kind: "ccby", title: "" }, "x"]).map((entry) => entry.title), ["Ep 1 fight", "Fan cut"]);
+  // Imported into another project: the render file has no credit of its own; the ones it carried are listed once, with where they came from.
+  const render = { id: "r.mp4", src: "/api/media/r.mp4", mime: "video/mp4", name: "night.mp4", duration: 30, renderCredits: { from: { project: "p", rev: 3, render: "R1" }, sources: file.credits } };
+  const trailer = sourcesOf({ scenes: [{ id: "t", duration: 30, layers: [{ type: "video", src: render.src }, stretch("studio", 0, 4)] }] }, [render, records.studio]);
+  assert.deepEqual(trailer.sources.map((entry) => [entry.title, entry.fromRender]), [["Ep 1 fight", "p rev 3 R1"], ["Fan cut", "p rev 3 R1"]]);
+  assert.match(creditsText(trailer), /^Clip: "Fan cut" \(A Fan\)/m);
+  // A credit typed by hand reads like any found one.
+  const typed = creditFromFields({ title: "Night road", author: "A. Driver", license: "CC BY 4.0", source: "https://example.org/n" });
+  assert.equal(typed.line, '"Night road" by A. Driver, CC BY 4.0 (https://example.org/n)');
+  assert.equal(classify({ mime: "video/mp4", credit: typed }).kind, "ccby");
 });
 
 test("publish options give ready swap calls and apply none", () => {

@@ -246,7 +246,16 @@ export function createAgentClient(connection, { name = "mcp", session, app = nul
       const media = await response.json();
       // The video's size (from the check) sizes the layer a Rive file's answer suggests.
       const frame = check.data.frame?.width > 0 && check.data.frame?.height > 0 ? { frame: check.data.frame } : {};
-      return { ...media, ...frame, ...(copy ? { note: copy.note } : {}) };
+      // A kino render brings the credits of what it plays (its .credits.json): they join the new file's record.
+      const carried = await readRenderCredits(file.actualPath, size);
+      let credits = {};
+      if (carried) {
+        try {
+          const kept = await call("project", { action: "manage", options: { resource: "media", action: "credit", id: media.id, credits: carried.credits, from: carried.from } }, { signal, client });
+          credits = kept?.isError ? { creditsNote: `its credits were not attached: ${kept.text}` } : { creditsFrom: { ...carried.from, count: carried.credits.length } };
+        } catch (error) { credits = { creditsNote: `its credits were not attached: ${error.message}` }; }
+      }
+      return { ...media, ...frame, ...credits, ...(copy ? { note: copy.note } : {}) };
     } finally { await copy?.cleanup(); }
   }
 
@@ -295,6 +304,18 @@ export function createAgentClient(connection, { name = "mcp", session, app = nul
   return { call, importFile, read, post, stream, tools, get toolsHash() { return toolsHash; }, get connection() { return current; } };
 }
 
+// The credits a kino render lists beside it (<name>.credits.json, service.mjs finishRender), when they
+// are for this very file (same size): { credits, from: {project, rev, render} }, else null.
+export async function readRenderCredits(filePath, size) {
+  try {
+    const sidecar = `${String(filePath).replace(/\.[a-z0-9]+$/i, "")}.credits.json`;
+    if ((await stat(sidecar)).size > 256 * 1024) return null;
+    const listed = JSON.parse(await readFile(sidecar, "utf8"));
+    if (listed?.kino !== "render-credits" || !Array.isArray(listed.credits) || !listed.credits.length || listed.size !== size) return null;
+    return { credits: listed.credits, from: { project: listed.project, rev: listed.rev, render: listed.render } };
+  } catch { return null; }
+}
+
 // Imports kino makes itself rather than a local file: sounds, songs and found footage codes.
 export const KINO_IMPORT = /^(?:(?:openverse|archive|yt|sfx|music|clip):|F\d{1,3}(?:\.\d+)?$)/i;
 
@@ -331,5 +352,8 @@ export function importedText(media) {
     : record?.lut ? `, a ${record.lut.type.toUpperCase()} LUT of size ${record.lut.size}. Grade a layer with it: edit {ops:[{op:"add_animation", layer, effect:"lut", parameters:{lut:"${record?.src}"}}]}`
     : record?.mime === RIVE_MIME ? `, a Rive file. Play it with kino's Rive player (the default artboard's first animation; the rive reference shows how to pick another): edit ${JSON.stringify({ ops: [riveLayerOp(record.src, media?.frame ?? {})] })}` : ""}`;
   const note = typeof media?.note === "string" ? `\n${media.note}` : "";
-  return `${kind === "video" ? `${text}\n${shotsLine(record)}` : text}${note}`;
+  const from = media?.creditsFrom;
+  const credits = from ? `\ncredits kept with the file: ${from.count} from ${[from.project, from.render].filter(Boolean).join(" ")} (render's .credits.json); a final render of a project that plays it lists them. project {action:"manage", options:{resource:"media", action:"credits"}} reads them.`
+    : media?.creditsNote ? `\n${media.creditsNote}` : "";
+  return `${kind === "video" ? `${text}\n${shotsLine(record)}` : text}${note}${credits}`;
 }
