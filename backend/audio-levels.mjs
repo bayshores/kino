@@ -306,6 +306,17 @@ export async function fitGain(levels, target, lead, trial) {
   // A peak that limited the gain but still let the mix land on target (a loud song's own level
   // sits close to its peaks) is not named as the reason the target was missed.
   if (best.loudness?.held && Math.abs(best.off) <= TARGET_TOLERANCE_LU) { const { heldBy, ...loudness } = best.loudness; best = { ...best, loudness: { ...loudness, held: false, loudestAt: null } }; }
+  // A miss always says why. The closest trial can be one that was not held, when the held louder
+  // one landed no closer (dense noise asked -6: on this Mac the held +5.5 dB trial landed closer,
+  // on CI's Linux runner the first +4 dB one did, and its receipt gave no reason): the hold that
+  // stopped the trials is the reason then, else the gain's cap, else the trials themselves.
+  if (Math.abs(best.off) > TARGET_TOLERANCE_LU && !best.loudness.held) {
+    const stop = loudness;
+    const reason = stop.held ? { loudestAt: stop.loudestAt ?? null, ...(stop.heldBy ? { heldBy: stop.heldBy } : {}) }
+      : stop.capped ? { loudestAt: null, heldBy: `the gain stops at +${MAX_GAIN_DB} dB: raise the quiet sounds to reach it` }
+      : { loudestAt: null, heldBy: `${trials} trial encodes from ${signed(first)} to ${signed(stop.gainDb)} dB came no closer: the limiter and the encoder take back part of each gain` };
+    best = { ...best, loudness: { ...best.loudness, held: true, ...reason } };
+  }
   return { ...best, trials, first };
 }
 
@@ -337,8 +348,8 @@ export async function fitLimiterCeiling(inputs, graph, { codecArgs, format, dire
  */
 export function describeLevels({ integratedLufs, loudnessRangeLu = null, truePeakDbtp }, loudness = null) {
   if (truePeakDbtp === null) return "silent";
-  const held = !loudness?.held ? "" : loudness.heldBy ? `, held under: ${loudness.heldBy}: lower those sounds to reach it`
-    : `, held under by the peak at ${loudness.loudestAt} s: lower that sound to reach it`;
+  const held = !loudness?.held ? "" : loudness.heldBy ? `, held under: ${loudness.heldBy}${loudness.loudestAt == null ? "" : ": lower those sounds to reach it"}`
+    : loudness.loudestAt == null ? ", held under by its loudest peak: lower it to reach it" : `, held under by the peak at ${loudness.loudestAt} s: lower that sound to reach it`;
   const why = loudness?.why ? `: ${loudness.why}` : "";
   // Brief peaks limited past 6 dB to reach the target: how much, where, and the most taken elsewhere.
   const limiting = loudness?.limiting;
