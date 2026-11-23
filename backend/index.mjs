@@ -87,11 +87,18 @@ import { createCommonsSource } from "./footage-finder/licensed.mjs";
 import { createHouseMemory } from "./house-memory.mjs";
 import { createSongShapeCache, songVocals, whisperModelReady } from "./song-shape.mjs";
 import { makeTempFolder, removeTempFolder, sweepSummary, sweepTempFolders } from "./temp-folders.mjs";
+import { onRestartNeeded, pinLaunchFiles } from "./launch-files.mjs";
 import { stopChildren } from "./child-exit.mjs";
 import { sendScriptFrame, sendScriptLibrary } from "./script-frame-page.mjs";
 import { SCRIPT_FRAME_PATH, SCRIPT_LIBRARY_PATH } from "../engine/scriptLayer.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+// The files this server starts workers from, copied now (launch-files.mjs), so a pull or a merge
+// while kino runs cannot start a worker of another version. A packaged app's files sit in its
+// bundle and do not change while it runs. When the copy fails, workers start from the checkout.
+if (process.env.KINO_ELECTRON_PACKAGED !== "1") {
+  await pinLaunchFiles().catch((error) => console.error(`kino could not copy its worker files: ${error.message}`));
+}
 const activeExports = new Set();
 const dataRoot = path.resolve(
   process.env.MOTION_DATA_DIR || path.join(root, ".local/data"),
@@ -152,6 +159,8 @@ const agentState = createAgentStateStore(dataRoot);
 // The dashboard (plan §5): settings, approvals, hold and its event stream. The stage frames
 // come from the same frame cache and renderer as the agent's look.
 const dashboard = await createDashboard({ agentDirectory, agentState });
+// A worker could not start because kino's files changed while it ran: "restart to update".
+onRestartNeeded(() => dashboard.publish({ type: "restart", restart: true }));
 // The live view (milestone LIVE): each agent's name and color, what its calls are about and the
 // layers it has not looked at since it changed them, published on the dashboard's stream.
 // Agents kino started (the crew, below) keep their own identity for their session.

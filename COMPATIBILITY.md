@@ -2525,6 +2525,13 @@ edit by hand. Dark and light, no purple. Main tests: `backend/dashboard.test.mjs
   (`docs/bundled-tools.md`) and passes a deep strict ad-hoc signature check. Gaps: not notarized; no Intel build; not run on a fresh Mac;
   menus and shortcuts not clicked by hand; bundle not
   rebuilt with the cut-out helper; Dock icon not looked at.
+- **Checkout updated while kino runs**: Test-verified, and run with real Electron workers. At start the server
+  copies every file it later starts a process from (Resvg, Chromium raster and script workers, the DPDFNet runner,
+  the Swift helper sources) and the kino files they import into `kino-launch-p<pid>-*` in the temp folder (20
+  files, 0.33 MB, about 10 ms; deleted on exit, the temp sweep clears a killed server's), so a pull or merge
+  cannot start a worker of another version. A worker that still cannot start after kino's files or packages
+  changed says so, and the status line shows "restart to update". Evidence: `backend/render-pool.test.mjs`,
+  `backend/chromium-raster.test.mjs`. Gap: modules the server imports on first use still load from the checkout.
 - **kino:// links**: Partly verified. `kino://open` opens the viewer in the running app. Not
   verified: opening a link while the app is closed.
 - **Nothing opens outside under automation**: Test-verified and seen in a hidden window. With Playwright's

@@ -145,7 +145,9 @@ test("the server sweeps the temp folder when it starts and says what it removed"
     await new Promise((resolve) => setTimeout(resolve, 50));
     names = await readdir(root);
   }
-  assert.deepEqual(names, ["kino-frames-BBBBBB"]);
+  // The running server's own copy of its worker files (launch-files.mjs) stays.
+  assert.deepEqual(names.filter((name) => !name.startsWith("kino-launch-")), ["kino-frames-BBBBBB"]);
+  assert.equal(names.filter((name) => name.startsWith("kino-launch-")).length, 1);
   for (const until = Date.now() + 5000; !server.output().includes("leftover") && Date.now() < until;)
     await new Promise((resolve) => setTimeout(resolve, 50));
   assert.match(server.output(), /kino removed 1 leftover temporary folder \(0\.0 MB\)\./);

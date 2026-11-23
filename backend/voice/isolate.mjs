@@ -24,6 +24,7 @@ import { createRequire } from "node:module";
 import { availableParallelism, release } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { launchPath } from "../launch-files.mjs";
 import { ffmpegCommand, runMediaTool } from "../media-probe.mjs";
 import { measureLag } from "./lag.mjs";
 import { DPDFNET_MODEL, ensureVoiceModel, sha256File, voiceModelReady } from "./model.mjs";
@@ -36,7 +37,6 @@ const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const SAMPLE_RATE = 48000;
 // Bump when the stems a given input produces would change, so old cache entries are not reused.
 const STEM_FORMAT = 1;
-const RUNNER = fileURLToPath(new URL("./dpdfnet-runner.mjs", import.meta.url));
 const RNNOISE_MODEL = fileURLToPath(new URL("../../assets/voice/std.rnnn", import.meta.url));
 const RNNOISE_MODEL_SHA256 = "6b8943dc4a9b6b24425873992a44f29c0577503276456af46a8854774faeb294";
 // The longest delay looked for when lining an engine's output up with its input.
@@ -155,7 +155,8 @@ async function runDpdfnet({ input, output, model, signal, onFraction }) {
   const env = { ...process.env, ...(electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}) };
   const threads = Math.max(1, Math.min(4, availableParallelism() - 1));
   try {
-    await runProcess(command, [RUNNER, input, output, model, String(threads)], { env, signal,
+    // The runner pinned when the server started (launch-files.mjs), not the checkout as it is now.
+    await runProcess(command, [launchPath("backend/voice/dpdfnet-runner.mjs"), input, output, model, String(threads)], { env, signal,
       onLine: (line) => progressLine(line, onFraction) });
   } catch (error) {
     if (error.name === "AbortError") throw error;

@@ -1,8 +1,9 @@
 import { createRequire } from "node:module";
 import { spawn as nodeSpawn } from "node:child_process";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { lstat, mkdir } from "node:fs/promises";
 import path from "node:path";
+import { explainStartFailure, launchPath, noteRestartNeeded } from "./launch-files.mjs";
 import { graphicsCacheInput, graphicsLaunch, graphicsNeedsCards, hostPlatform, listGraphics } from "./render-devices.mjs";
 import { lowerIfBackground } from "./render-activity.mjs";
 
@@ -40,7 +41,6 @@ const PROTOCOL_VERSION = 5;
 // The most frames one batch request sends (desktop/raster-worker.cjs checks the same number).
 export const MAX_BATCH_FRAMES = 64;
 const require = createRequire(import.meta.url);
-const workerEntryPath = fileURLToPath(new URL("../desktop/raster-worker.cjs", import.meta.url));
 
 let activeClients = 0;
 // Workers a pool started beyond its first one. They take no queue slot (MAX_ACTIVE_CLIENTS) but
@@ -176,7 +176,9 @@ function createLaunch(directory, dependencies, mediaDirectory, graphics) {
   delete env.ELECTRON_RUN_AS_NODE;
   const executable = resolveExecutable(env, dependencies);
   const packaged = dependencies.isPackaged ?? env.KINO_ELECTRON_PACKAGED === "1";
-  const workerEntry = dependencies.workerEntry ?? workerEntryPath;
+  // The copy pinned when the server started (launch-files.mjs): a checkout that changed since
+  // cannot hand this server a worker of another protocol version.
+  const workerEntry = dependencies.workerEntry ?? launchPath("desktop/raster-worker.cjs");
   const args = [
     "--kino-raster-worker",
     `--kino-raster-directory=${directory}`,
@@ -491,10 +493,11 @@ class ChromiumRasterClient {
     }
 
     if (!this.ready) {
-      // A server that kept running while kino was updated still has the old version of this file,
-      // but starts the worker from the new file on disk (or the other way round).
+      // The server starts the worker from the copy it pinned at start (launch-files.mjs), so this
+      // happens only when it could not pin one: the worker came from a checkout that changed since.
       if (message.type === "ready" && Number.isSafeInteger(message.version) && message.version !== PROTOCOL_VERSION) {
-        void this.stop(new Error(`The Chromium export worker is version ${message.version}, but this kino needs version ${PROTOCOL_VERSION}. Restart kino after updating it.`));
+        noteRestartNeeded();
+        void this.stop(new Error(`The Chromium export worker is version ${message.version}, but this kino needs version ${PROTOCOL_VERSION}: kino's files changed while it ran. Restart kino to pick them up.`));
         return;
       }
       // `renderer` and `card` are new in the same version 3, so an older worker may leave them out.
@@ -732,7 +735,7 @@ class ChromiumRasterClient {
     if (this.closed) return;
     let reason = this.stopReason;
     if (!this.closing) {
-      if (!this.ready) reason = new Error(`Chromium raster worker exited before startup completed. ${this.stderrSummary()}`.slice(0, 500));
+      if (!this.ready) reason = explainStartFailure(new Error(`Chromium raster worker exited before startup completed. ${this.stderrSummary()}`.slice(0, 500)), "the Chromium export worker");
       else if (this.stdoutLength || this.incomingPixels || this.awaitingPixelsEnd) reason = retryable(new Error("Chromium raster worker ended during a response."));
       else reason = retryable(this.exitError(code, childSignal));
       this.stopReason = reason;

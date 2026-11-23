@@ -110,6 +110,9 @@ export function fromSnapshot(snapshot, previous = null, clientNow = Date.now()) 
     // Inspire (F3): the project's YouTube searches and measured references (inspireView.js).
     inspire: snapshot.inspire ?? null,
     storage: snapshot.storage ?? null,
+    // kino's files changed while it ran and a worker could not start (backend/launch-files.mjs):
+    // the status line shows "restart to update". A "restart" event turns it on.
+    restart: snapshot.restart === true,
     // The crew (backend/agent/crew.mjs view): members, held parts, start rules, activity. Null
     // from a server without one. Each "crew" event replaces it whole.
     crew: snapshot.crew ?? null,
@@ -252,6 +255,9 @@ export function applyEvent(state, event) {
       return next;
     case "recording":
       next.recording = event.recording ?? null;
+      return next;
+    case "restart":
+      next.restart = event.restart === true;
       return next;
     case "resume":
       if (here) next.resume = event.resume ?? null;
