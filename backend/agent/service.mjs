@@ -148,6 +148,7 @@ import { joinsText, musicMapText, songJoins, songPieces } from "../../engine/mus
 import { heardAt, songPlays } from "../../engine/songPlay.js";
 import { barGrid } from "../../engine/fitMusic.js";
 import { makeTempFolder, removeTempFolder } from "../temp-folders.mjs";
+import { createMixMeasureStore, mixSoundKey, placedMix, portableMix, soundLayersOf } from "../mix-measure-cache.mjs";
 import { heardLines as soundLines, sectionsInVideo, soundMapImage, soundMapText, volumeDips } from "./sound-map.mjs";
 // look sound measures each line on its own layer alone for at most this many layers (one FFmpeg run each).
 const SOUND_LINE_LAYERS = 6;
@@ -4897,7 +4898,7 @@ export function createAgentService(deps) {
     lines.push(`techniques: ${techniquesLine(result.techniques, 8)} · style: ${result.styleSpec ? "spec" : "kino default"}`);
     // What comes back in the checked (or main) scene: a fact beside techniques, never a finding.
     const returnsScene = scene ? record.document.scenes.find((item) => item.id === scene.id) : videoScene(record.document);
-    if (returnsScene) lines.push(options.pixels ? await returnsLineFor(returnsScene, record.document, fonts) : sceneReturnsLine(returnsScene, { scenes: record.document.scenes }));
+    if (returnsScene) lines.push(options.pixels ? await returnsLineFor(returnsScene, record.document, fonts, record.revision) : sceneReturnsLine(returnsScene, { scenes: record.document.scenes }));
     // Where the background shows between two full-frame shots, measured: a fact beside it, never a finding.
     if (returnsScene) lines.push(...await bareGapLines(returnsScene, codes), ...bareStripLines(returnsScene, codes));
     // And how much of it is designed, with the deck's unused cards and the references' own share.
@@ -5268,11 +5269,21 @@ export function createAgentService(deps) {
     return { scene, fonts, key: sceneKey(scene, fonts) };
   }
   // The scene's returns line with the likeness of its first and last pictures (two small frames, look's
-  // endsLikeness); without it (a frame that will not draw) the line is as it was.
-  async function returnsLineFor(scene, document, fonts) {
+  // endsLikeness); without it (a frame that will not draw) the line is as it was. With `revision`,
+  // a line with its likeness is kept for that revision of the scene (the newest 64), so a check and
+  // a look of one revision expand the scene, draw and compare its two frames once.
+  const returnsLinesKept = new Map();
+  async function returnsLineFor(scene, document, fonts, revision = null) {
+    const key = Number.isInteger(revision) ? `${document.id}\n${revision}\n${scene.id}` : null;
+    if (key && returnsLinesKept.has(key)) return returnsLinesKept.get(key);
     let likeness = null;
     try { likeness = await look.endsLikeness?.(await prepare(document, scene.id, fonts)) ?? null; } catch { /* the line is as it was */ }
-    return sceneReturnsLine(scene, { scenes: document.scenes, likeness });
+    const line = sceneReturnsLine(scene, { scenes: document.scenes, likeness });
+    if (key && likeness !== null) {
+      returnsLinesKept.set(key, line);
+      if (returnsLinesKept.size > 64) returnsLinesKept.delete(returnsLinesKept.keys().next().value);
+    }
+    return line;
   }
 
   // The scene's variety line (engine/quality/variety.js), or "" with nothing to say. The style bible's
@@ -5393,7 +5404,7 @@ export function createAgentService(deps) {
           text = `sheet ${refName(scene.id, codes)}: ${times.map((time, index) => `${index + 1}=${time}s`).join(" ")}${!stretch && apart > SHEET_GAP_HINT ? ` (${apart}s apart; look {mode:"sheet", from, to} spreads 12 over a stretch)` : ""}`;
         }
         for (const line of cuts.unknownLines) text += `\n${line}`;
-        text += `\n${await returnsLineFor(scene, document, fonts)}`; // the saved scene: instances stay instances
+        text += `\n${await returnsLineFor(scene, document, fonts, record.revision)}`; // the saved scene: instances stay instances
         const madeText = madeBesideOf(await findingsFor(document, { fonts, codes, sceneId: scene.id, pixels: false }).catch(() => null));
         if (madeText) text += `\n${madeText}`;
       }
@@ -7073,27 +7084,37 @@ export function createAgentService(deps) {
   }
 
   // Where a scene's mix passes the master limiter (export.mjs measureMixPeaks: the render's own mix,
-  // one FFmpeg run, nothing drawn or encoded), kept per sound setup so a check that changed no
-  // sound does not measure again. Null when nothing is heard or the sound cannot be read.
+  // FFmpeg runs, nothing drawn), kept by what is heard (mix-measure-cache.mjs mixSoundKey) so a check
+  // that changed no sound (a moved picture, a rebuild with new ids) does not measure again: the
+  // newest 32 in memory, and on disk so a restarted kino reads them. Null when nothing is heard or
+  // the sound cannot be read.
   const mixPeaksKept = new Map();
+  const mixMeasures = createMixMeasureStore(agentDirectory ? path.join(agentDirectory, "mix-measure") : null);
   // perLayer: each layer sharing a place is measured alone too (check {fix:"auto"}).
   // projectId: "auto" reads that project's saved references' loudness, as a render does.
   // heard: also the momentary loudness as a default render plays the mix (the drop readout).
   async function mixPeaksOf(scene, { perLayer = false, projectId = null, heard = false } = {}) {
-    if (!scene.layers.some((layer) => (layer.type === "audio" || layer.type === "video") && layer.src)) return null;
+    const sounds = soundLayersOf(scene);
+    if (!sounds.length) return null;
     const references = projectId ? await referenceLoudness(projectId) : [];
-    // Groups too: a hidden group silences the video inside it.
-    const key = createHash("sha1").update(JSON.stringify([scene.duration, perLayer, heard, references, scene.layers.filter((layer) => ["audio", "video", "group"].includes(layer.type))])).digest("hex");
+    const key = await mixSoundKey(scene, { mediaRoot: deps.mediaRoot, options: { perLayer, heard, references } });
     if (!mixPeaksKept.has(key)) {
+      // Kept with each layer as its place among the sound layers (portableMix), so a scene with the
+      // same sound and other ids reads it named with its own (placedMix).
       mixPeaksKept.set(key, (async () => {
+        const saved = await mixMeasures.get(key);
+        if (saved) return saved.mix;
         const directory = await makeTempFolder("kino-mix-");
-        try { return await measureMixPeaks(await sceneSoundClips(scene, { mediaRoot: deps.mediaRoot, directory, duration: scene.duration, lead: true }), scene.duration, undefined, { perLayer, references, heard }); }
-        catch { mixPeaksKept.delete(key); return null; }
+        try {
+          const mix = portableMix(await measureMixPeaks(await sceneSoundClips(scene, { mediaRoot: deps.mediaRoot, directory, duration: scene.duration, lead: true }), scene.duration, undefined, { perLayer, references, heard }), sounds);
+          await mixMeasures.set(key, mix).catch(() => {});
+          return mix;
+        } catch { mixPeaksKept.delete(key); return null; }
         finally { await removeTempFolder(directory); }
       })());
       if (mixPeaksKept.size > 32) mixPeaksKept.delete(mixPeaksKept.keys().next().value);
     }
-    return mixPeaksKept.get(key);
+    return placedMix(await mixPeaksKept.get(key), sounds);
   }
 
   // look {mode:"motion", ref:"lines"} (lines-heard.mjs): every line keep_line kept, heard in the

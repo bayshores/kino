@@ -18,6 +18,7 @@ import { createAgentClient } from "./agent/client.mjs";
 import { askedLead, describeLevels, describeMixFix, describeMixPeaks, fitGain, limiterPlaces, restCallFor, loudMixWarning, loudnessGain, loudnessOption, measureFileLevels, mixLead, readLevels, readPeakWindows, referenceLead } from "./audio-levels.mjs";
 import { createLoudnessCurves, measureLoudnessCurve, readMomentary, savedWordsOf } from "./loudness-curve.mjs";
 import { exportScene, measureMixPeaks, sceneSoundClips, soundCurve, soundMixArgs } from "./export.mjs";
+import { createMixMeasureStore, mixSoundKey, placedMix, portableMix, soundLayersOf } from "./mix-measure-cache.mjs";
 import { ffmpeg, makeToneAfterSilence, run, skipWithoutMediaTools, startTestServer } from "./media.test.support.mjs";
 import { validateRenderFile } from "./render-validation.mjs";
 
@@ -403,6 +404,21 @@ test("measuring the mix finds every limiter place, and the loudest matches the r
   assert.equal(three.restDbfs.length, 1);
   assert.ok(Math.abs(three.restDbfs[0] - (three.playing[0].peakDbfs + 6)) <= 0.3, `${three.restDbfs[0]} vs ${three.playing[0].peakDbfs}`);
   assert.equal(two.restDbfs, undefined);
+  // Kept by what is heard (mix-measure-cache.mjs): a rebuild with new ids, names and moved pictures has
+  // the same key, and the kept answer, read back from disk, is what measuring the rebuild gives; a
+  // volume is heard. One entry kept: the next one deletes the oldest.
+  const options = { perLayer: true, heard: false, references: [] };
+  const key = await mixSoundKey(scene, { mediaRoot, options });
+  const rebuilt = { ...scene, layers: scene.layers.map((layer, index) => ({ ...layer, id: `new-${index}`, name: `Line ${index}`, x: layer.x + 40,
+    animations: [{ id: `push-${index}`, kind: "custom", start: 0, duration: 1, easing: "linear", from: { scaleX: 1 }, to: { scaleX: 1.2 } }] })) };
+  assert.equal(await mixSoundKey(rebuilt, { mediaRoot, options }), key);
+  assert.notEqual(await mixSoundKey({ ...scene, layers: scene.layers.map((layer, index) => (index ? layer : { ...layer, volume: 0.5 })) }, { mediaRoot, options }), key);
+  const store = createMixMeasureStore(join(root, "mix-measure"), { entries: 1 });
+  await store.set(key, portableMix(mix, soundLayersOf(scene)));
+  const kept = placedMix((await store.get(key)).mix, soundLayersOf(rebuilt));
+  assert.deepEqual(kept, await measureMixPeaks(await sceneSoundClips(rebuilt, { mediaRoot, directory, duration: 4 }), 4, undefined, { perLayer: true }));
+  await store.set("next", null);
+  assert.equal(await store.get(key), null);
   const result = await exportScene(scene, { profile: "mp4.alt", fps: 10 }, { mediaRoot, outputPath: join(root, "loud.mp4") });
   const [, peak, at] = result.warnings.find((entry) => entry.code === "audio-limited").message.match(/peaked at \+([\d.]+) dBTP at ([\d.]+) s/);
   assert.ok(Math.abs(Number(at) - mix.places[0].at) <= 0.1 && Math.abs(Number(peak) - mix.places[0].peakDbtp) <= 0.5, `render ${peak} at ${at}`);
