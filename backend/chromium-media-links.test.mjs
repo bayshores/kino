@@ -140,6 +140,34 @@ test("pictures that arrive late still show in their <image> and its <use> copies
   }
 });
 
+// A tilted layer is drawn flat once and its triangles share that bitmap (raster-page.cjs
+// flattenTilts). One with effects that linked a picture kept its triangles, each drawing the whole
+// layer and its effects again: a 2560x1440 still on ui-plane with a kept-color tritone, a glow and a
+// color-grade pulse took 542.6 s for a 2 s draft at 960x540 (25.5 s flat). The page now gets the
+// picture from the worker (kino:picture), so the group paints what it paints with the picture in a
+// data URL; drawn by its triangles it painted other pixels (this test failed before).
+test("a tilted group with an effect that links a picture is drawn flat once, as with the picture in a data URL", async (t) => {
+  const { raster, media } = await worker(t, "kino-a&b'c-");
+  const file = join(media, "still.png");
+  const group = createLayer("group", { id: "plane", name: "Plane", x: 20, y: 10, width: 280, height: 160, rotateX: 24, rotateY: -16, perspective: 900,
+    animations: [{ id: "grade", name: "grade", kind: "effect", effect: "color-grade", start: 0, duration: 1, easing: "linear", from: { saturation: 1.6 }, to: { saturation: 1.6 } }] });
+  const still = createLayer("image", { id: "still", name: "Still", parentId: "plane", x: 0, y: 0, width: 280, height: 160, src: "/api/media/still.png" });
+  const scene = parseDocument(createDocument({ id: "tilt", name: "Tilt", scenes: [createScene({ id: "s", width: 320, height: 180, duration: 1,
+    background: "#101418", layers: [group, still] })] })).scenes[0];
+  for (const seed of [81, 82]) {
+    // The same file with other bytes: a flat bitmap is kept by the file's size and modified time.
+    await writeFile(file, noise(320, 180, seed));
+    const data = dataUrl(noise(320, 180, seed));
+    const embedded = renderSceneSvg(scene, 0.5, { raster: false, embedMedia: new Map([["still", data]]) });
+    assert.match(embedded, /data-kino-flatten="/);
+    const fromData = (await raster.renderPixels(embedded, 320, 180)).pixels;
+    for (let paint = 1; paint <= 2; paint += 1) {
+      const fromLink = (await raster.renderPixels(embedded.replaceAll(data, escapeXml(raster.mediaUrl(file))), 320, 180)).pixels;
+      assert.ok(fromLink.equals(fromData), `picture ${seed}, paint ${paint}: the linked group paints the data URL's pixels`);
+    }
+  }
+});
+
 // The export's temporary folder can have any name: "&" and "'" in it reach the SVG escaped.
 test("an effect picture linked from a folder whose name has & and ' paints the same pixels", async (t) => {
   const { raster, media } = await worker(t, "kino-a&b'c-");

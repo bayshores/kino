@@ -54,9 +54,10 @@ function checkedSvg(markup) {
 const hrefOf = element => element.getAttribute("href") || element.getAttributeNS(XLINK_NAMESPACE, "href") || "";
 
 // Loads each picture once before the SVG goes into the page, so the capture never shows a
-// picture that is still loading. Answers the loaded Image objects.
+// picture that is still loading. Answers the loaded Image objects. A tilted drawing's flat bitmap
+// (flattenTilts) is waited for once in the page instead (flatImagesLoaded).
 function loadPictures(parsed) {
-  const sources = new Set([...parsed.querySelectorAll("image,feImage")].map(hrefOf)
+  const sources = new Set([...parsed.querySelectorAll("image:not([data-kino-flat]),feImage")].map(hrefOf)
     .filter(value => RASTER_DATA.test(value) || MEDIA_LINK.test(value)));
   return Promise.all([...sources].map(src => new Promise((resolve, reject) => {
     const image = new Image();
@@ -117,10 +118,15 @@ let shownPictures = [];
 // points to, so a tilted page of code (about 4,000 glyph paths, 2,048 triangles) became millions of
 // elements: frames of a product trailer took over 45 s and the worker grew to 2.8 GB. So the page
 // draws each such drawing once, as vector, into a bitmap at OVERSAMPLE times the most output pixels
-// one of its units reaches (data-kino-flatten), and the triangles share that one picture. A drawing
-// that links pictures of the export (kino-frame://) keeps the old way, since a picture drawn from an
-// SVG file cannot load links. The last few bitmaps are kept by their SVG text, so frames where the
-// flat drawing does not change (only the tilt moves) skip the drawing.
+// one of its units reaches (data-kino-flatten), and the triangles share that one picture. A picture
+// drawn from an SVG file cannot load links, so a drawing with effects that links pictures of the
+// export (kino-frame://) gets them from the worker as data: URLs (kino:picture, linkedPicture in
+// raster-worker.cjs). It used to keep its triangles, and its effects ran once per triangle: a
+// 2560x1440 still on ui-plane with a kept-color tritone (about 925 filter steps), a glow and a
+// color-grade pulse took 542.6 s for a 2 s draft at 960x540, 25.5 s flat; one final frame of a
+// trailer passed the 45 s limit. The last few bitmaps are kept by their SVG text (a linked picture
+// by its link and its file's size and modified time), so frames where the flat drawing does not
+// change (only the tilt moves) skip the drawing.
 const OVERSAMPLE = 2;
 const FLAT_PIXELS = 48 * 1024 * 1024;
 // A draft frame (check and look frames, a few hundred pixels wide) caps the bitmap at 16 times
@@ -138,7 +144,9 @@ function referencedIds(markup) {
   return ids;
 }
 
-async function flatBitmap(svgText, width, height) {
+// `svgText` is the flat drawing, `drawnText` (when given) gives the text to draw: the same drawing
+// with its linked pictures put in.
+async function flatBitmap(svgText, width, height, drawnText = async () => svgText) {
   const key = `${width}x${height}\0${svgText}`;
   if (flatBitmaps.has(key)) {
     const picture = flatBitmaps.get(key);
@@ -146,7 +154,9 @@ async function flatBitmap(svgText, width, height) {
     flatBitmaps.set(key, picture);
     return picture;
   }
-  const link = URL.createObjectURL(new Blob([svgText], { type: "image/svg+xml" }));
+  const text = await drawnText();
+  if (text === null) return null;
+  const link = URL.createObjectURL(new Blob([text], { type: "image/svg+xml" }));
   try {
     const image = new Image();
     image.src = link;
@@ -166,12 +176,35 @@ async function flatBitmap(svgText, width, height) {
   }
 }
 
+// The flat bitmap of a drawing that links pictures (`links`, each with this paint's ?paint=): kept
+// by each link without it and its file's size and modified time, and drawn with the pictures put
+// in as data: URLs. Null when the worker has no such picture: the drawing then keeps its
+// triangles, and the picture's own load says what is wrong.
+async function linkedFlatBitmap(svgText, pixels, links) {
+  // A link as the SVG text writes it (a folder name may hold & and '; XMLSerializer escapes them).
+  const plain = link => link.split("?")[0].replace(/&(amp|quot|lt|gt|apos);/g, (_, name) => ({ amp: "&", quot: '"', lt: "<", gt: ">", apos: "'" })[name]);
+  const ask = (link, data = false) => ipcRenderer.invoke("kino:picture", { link: plain(link), data }).catch(() => null);
+  const stamps = await Promise.all(links.map(link => ask(link)));
+  if (stamps.some(answer => typeof answer?.stamp !== "string")) return null;
+  let key = svgText;
+  links.forEach((link, index) => { key = key.replaceAll(link, () => `${link.split("?")[0]}?stamp=${stamps[index].stamp}`); });
+  return flatBitmap(key, ...pixels, async () => {
+    const pictures = await Promise.all(links.map(link => ask(link, true)));
+    if (pictures.some((answer, index) => typeof answer?.data !== "string" || answer.stamp !== stamps[index].stamp)) return null;
+    let text = svgText;
+    links.forEach((link, index) => {
+      text = text.replaceAll(link, () => pictures[index].data);
+      sinceCollect += pictures[index].data.length;
+    });
+    return text;
+  });
+}
+
 async function flattenTilts(parsed, draft = false) {
   const root = parsed.documentElement;
   const limit = draft ? Math.min(FLAT_PIXELS, Math.max(DRAFT_FLAT_MIN, DRAFT_FLAT_FACTOR * Number(root.getAttribute("width")) * Number(root.getAttribute("height")) || 0)) : FLAT_PIXELS;
   const serializer = new XMLSerializer();
-  // Inner ones first, so an outer drawing holds the inner one's picture... unless it is a link,
-  // which a picture drawn from an SVG file cannot load: then the outer one keeps the old way.
+  // Inner ones first, so an outer drawing holds the inner one's picture.
   for (const source of [...parsed.querySelectorAll("[data-kino-flatten]")].reverse()) {
     // Already in output pixels: render.js counts the export's size in (its rasterScale).
     const reach = Number(source.getAttribute("data-kino-flatten"));
@@ -179,7 +212,6 @@ async function flattenTilts(parsed, draft = false) {
     source.removeAttribute("data-kino-flatten");
     source.removeAttribute("data-kino-box");
     if (!(reach > 0) || ![x, y, width, height].every(Number.isFinite) || !(width > 0) || !(height > 0)) continue;
-    if ([...source.querySelectorAll("image,feImage")].some((element) => !hrefOf(element).startsWith("data:"))) continue;
     // Up to the next quarter step, so frames where only the tilt moves share one bitmap.
     let scale = Math.ceil(reach * OVERSAMPLE * 4) / 4;
     if (width * height * scale * scale > limit) scale = Math.sqrt(limit / (width * height));
@@ -200,7 +232,13 @@ async function flattenTilts(parsed, draft = false) {
     }
     const pixels = [Math.max(1, Math.ceil(width * scale)), Math.max(1, Math.ceil(height * scale))];
     const svgText = `<svg xmlns="${SVG_NAMESPACE}" xmlns:xlink="${XLINK_NAMESPACE}" width="${pixels[0]}" height="${pixels[1]}" viewBox="${x} ${y} ${width} ${height}" preserveAspectRatio="none"><defs>${defs.join("")}</defs>${content}</svg>`;
-    const link = await flatBitmap(svgText, ...pixels);
+    // Its linked pictures (checkedSvg lets no other kind of link in), each by its link of this paint.
+    // Without effects (filters) the triangles draw a linked picture cheaply, and a picture that
+    // changes every frame (a video's) would cost a flat bitmap every frame: those keep the triangles.
+    const links = [...new Set(svgText.match(/kino-frame:\/\/media\/[^"]*/gi) ?? [])];
+    if (links.length && !/\bfilter(?:="|:\s*)url\(/.test(svgText)) continue;
+    const link = await (links.length ? linkedFlatBitmap(svgText, pixels, links) : flatBitmap(svgText, ...pixels));
+    if (!link) continue;
     // Its pixels (the canvas, the PNG text, the decoded picture) count toward the next collection.
     sinceCollect += pixels[0] * pixels[1] * 4;
     const image = parsed.createElementNS(SVG_NAMESPACE, "image");
@@ -588,9 +626,10 @@ async function paintSvg(markup, marker, id, draft = false, width, height, passMa
   if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1) throw new Error("The frame size must be whole pixels.");
   const { parsed, svg } = checkedSvg(markup);
   paintLinks(parsed, id);
+  // Tilted drawings first: the pictures they hold are drawn into their flat bitmaps, not the page.
+  await flattenTilts(parsed, draft === true);
   const pictures = await loadPictures(parsed);
   for (const picture of pictures) sinceCollect += picture.naturalWidth * picture.naturalHeight * 4;
-  await flattenTilts(parsed, draft === true);
   const node = document.importNode(svg, true);
   const loaded = Promise.all([linkedImagesLoaded(node), flatImagesLoaded(node)]);
   const root = document.getElementById("root");
