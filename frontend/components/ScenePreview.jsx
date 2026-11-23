@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { renderSceneSvg } from "../../engine/render.js";
 import { LIVE_BLUR_COPIES } from "../../engine/effects/motionBlurs.js";
-import { lowpassSampler, volumeAt } from "../../engine/animation.js";
+import { highpassSampler, lowpassSampler, volumeAt } from "../../engine/animation.js";
 import { applyMediaLowpass } from "../mediaLowpass.js";
 import { previewFontScene } from "../../engine/fontDocuments.js";
 import { audioSyncState, isGifLayer, syncMediaElement, videoSyncState } from "../../engine/mediaPlay.js";
@@ -196,7 +196,7 @@ export function ScenePreview({ document, scene: originalScene, time, design, pla
       // (A media element's volume stops at 1; an export can turn a layer up to 4.)
       media.volume = Math.max(0, Math.min(1, volumeAt(layer, time)));
       // The low-pass cutoff at this moment (Web Audio, only once the layer has one).
-      if (ownSound) applyMediaLowpass(media, lowpassSampler(layer)(time));
+      if (ownSound) applyMediaLowpass(media, lowpassSampler(layer)(time), highpassSampler(layer)(time));
       const video = media.localName === "video";
       const silent = !ownSound || (video && !heardAt(videoSound.get(layer.id) ?? [], time));
       syncMediaElement(media, video

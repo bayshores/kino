@@ -49,6 +49,7 @@ import { CORNER_LAYER_TYPES, STROKE_LAYER_TYPES, effectiveBoxStyle, legacyBoxSty
 import { BACKDROP_STYLE_KEYS, defaultBackdropStyle, normalizeBackdropStyle } from "./backdropStyles.js";
 import { MAX_ANIMATION_GROUP_DEPTH, flattenAnimations, isComposedAnimation } from "./animationTree.js";
 import { LOWPASS_MIN, LOWPASS_OPEN } from "./lowpass.js";
+import { HIGHPASS_MAX, HIGHPASS_MIN, HIGHPASS_OPEN } from "./highpass.js";
 import { MORPH_MAX, MORPH_MIN } from "./morphCut.js";
 import { TRIM_KEYS, TRIM_LAYER_TYPES } from "./strokeTrim.js";
 import { REPEAT_FRACTION_KEYS, REPEAT_KEYS, REPEAT_LAYER_TYPES, REPEAT_REST, repeatRange } from "./repeater.js";
@@ -125,6 +126,8 @@ const VALUE_KEYS = new Set([
   "speed",
   // Low-pass cutoff in Hz, 20..20000 (lowpass.js), like layer.lowpass; only video and audio have sound.
   "lowpass",
+  // High-pass cutoff in Hz, 20..20000 (highpass.js), like layer.highpass; only video and audio have sound.
+  "highpass",
   // 2.5D tilt (tilt.js): rotateX and rotateY in degrees, perspective in px.
   "rotateX",
   "rotateY",
@@ -590,6 +593,8 @@ function validateAnimatedValue(key, value, path) {
       return requireNumber(value, path, 0, MAX_MEDIA_SPEED);
     case "lowpass":
       return requireNumber(value, path, LOWPASS_MIN, LOWPASS_OPEN);
+    case "highpass":
+      return requireNumber(value, path, HIGHPASS_MIN, HIGHPASS_MAX);
     case "blur":
       return requireNumber(value, path, 0, 1_000);
     case "letterSpacing":
@@ -778,7 +783,8 @@ function normalizeAnimation(raw, path, ids, layer, depth = 0, offset = 0) {
     // A Lowpass animation starts from the layer's cutoff, or fully open when it has none.
     const layerRest = key === "speed" ? layer.mediaSpeed ?? 1
       : key === "lowpass" ? (layer.lowpass > 0 ? Math.max(LOWPASS_MIN, layer.lowpass) : LOWPASS_OPEN)
-        : effectiveBoxStyle(layer)[key];
+        : key === "highpass" ? (layer.highpass > 0 ? Math.max(HIGHPASS_MIN, layer.highpass) : HIGHPASS_OPEN)
+          : effectiveBoxStyle(layer)[key];
     const rest = layerRest === undefined && BACKDROP_STYLE_KEYS.includes(key) ? defaultBackdropStyle(key)
       : layerRest === undefined && TILT_REST[key] !== undefined ? TILT_REST[key]
         : layerRest === undefined && Object.hasOwn(TRIM_REST, key) ? structuredClone(TRIM_REST[key])
@@ -818,6 +824,8 @@ function normalizeAnimation(raw, path, ids, layer, depth = 0, offset = 0) {
       fail(path, `a Volume animation needs a video or audio layer; a ${layer.type} layer has no sound`);
     if (key === "lowpass" && layer.type !== "video" && layer.type !== "audio")
       fail(path, `a Lowpass animation needs a video or audio layer; a ${layer.type} layer has no sound`);
+    if (key === "highpass" && layer.type !== "video" && layer.type !== "audio")
+      fail(path, `a Highpass animation needs a video or audio layer; a ${layer.type} layer has no sound`);
     if (key === "speed" && !MEDIA_TIMING_TYPES.mediaSpeed.includes(layer.type))
       fail(path, `a Speed animation needs a video, audio or GIF image layer; a ${layer.type} layer plays no file`);
     const requiredType = SHAPE_PROPERTY_TYPES[key];
@@ -865,7 +873,7 @@ function normalizeAnimation(raw, path, ids, layer, depth = 0, offset = 0) {
     try { animation.behavior = normalizeBehavior(animation.behavior, (key) => typeof normalizedTo[key] === "number", { duration: animation.duration }); }
     catch (error) { fail(`${path}.behavior`, error.message); }
     // The sound and clip clock read each animation once (mediaTime.js, audio mix): no repeats.
-    const media = ["speed", "volume", "lowpass"].filter((key) => propertyKeys.has(key));
+    const media = ["speed", "volume", "lowpass", "highpass"].filter((key) => propertyKeys.has(key));
     if (media.length) fail(`${path}.behavior`, `can't loop or wiggle ${media.join(", ")}: give each change its own animation`);
     // One wiggle number is in each key's own units: 8 is fine for x and rotation, 800% for scale.
     const numeric = Object.keys(normalizedTo).filter((key) => typeof normalizedTo[key] === "number");
@@ -1523,6 +1531,15 @@ function normalizeLayer(raw, path, animationIds, counters) {
     layer.lowpass = requireNumber(layer.lowpass, `${path}.lowpass`, 0, LOWPASS_OPEN);
     if (layer.lowpass > 0 && layer.lowpass < LOWPASS_MIN)
       fail(`${path}.lowpass`, `must be 0 (off) or from ${LOWPASS_MIN} to ${LOWPASS_OPEN} Hz`);
+  }
+  // High-pass cutoff in Hz (highpass.js): optional, 0 is off, null removes it.
+  if (layer.highpass === null) delete layer.highpass;
+  if (layer.highpass !== undefined) {
+    if (layer.type !== "video" && layer.type !== "audio")
+      fail(`${path}.highpass`, `needs a video or audio layer; a ${layer.type} layer has no sound`);
+    layer.highpass = requireNumber(layer.highpass, `${path}.highpass`, 0, HIGHPASS_MAX);
+    if (layer.highpass > 0 && layer.highpass < HIGHPASS_MIN)
+      fail(`${path}.highpass`, `must be 0 (off) or from ${HIGHPASS_MIN} to ${HIGHPASS_MAX} Hz`);
   }
   // Morph cut into this speech piece, in seconds (morphCut.js): optional, 0 is off, null removes it.
   if (layer.morphIn === null) delete layer.morphIn;

@@ -30,6 +30,7 @@ import { behaviorJumps, behaviorOffset, behaviorTime, hasOffsets, overshootOffse
 
 import { easingAt } from "./easing.js";
 import { LOWPASS_MIN, LOWPASS_OPEN } from "./lowpass.js";
+import { HIGHPASS_MAX, HIGHPASS_MIN, HIGHPASS_OPEN } from "./highpass.js";
 export { EASINGS, easingAt } from "./easing.js";
 import { DEFAULT_PERSPECTIVE } from "./tilt.js";
 import { TRIM_LAYER_TYPES } from "./strokeTrim.js";
@@ -849,11 +850,36 @@ export function volumeAt(layer, time) {
   return Math.max(0, Math.min(MAX_VOLUME, numberForAnimation(state.volume, 1)));
 }
 
-/** True when one of the layer's operations that play changes its low-pass cutoff (a Lowpass animation). */
-export function animatesLowpass(layer) {
+// True when one of the layer's operations that play changes its `key` (a sound filter's cutoff).
+function animatesFilter(layer, key) {
   return (layer?.type === "video" || layer?.type === "audio") &&
     enabledAnimations(layer.animations ?? []).some((animation) =>
-      Object.hasOwn(animation?.from ?? {}, "lowpass") || Object.hasOwn(animation?.to ?? {}, "lowpass"));
+      Object.hasOwn(animation?.from ?? {}, key) || Object.hasOwn(animation?.to ?? {}, key));
+}
+
+// A sampler of a sound filter's cutoff (`key` is "lowpass" or "highpass") in Hz over scene time,
+// 0 where `isOpen(hz)` says the filter passes everything. Animations run on log2(Hz), so their
+// easing is in octaves, as the ear hears it.
+function filterSampler(layer, key, rest, isOpen) {
+  // Both filters run from 20 to 20000 Hz (lowpass.js, highpass.js); an eased overshoot is held in it.
+  const cutoff = (hz) => (isOpen(hz) || !(hz > 0) ? 0 : Math.min(20_000, Math.max(20, hz)));
+  if (!animatesFilter(layer, key)) return () => cutoff(rest);
+  const toOctaves = (values) => values && Object.hasOwn(values, key) ? { ...values, [key]: Math.log2(values[key]) } : values;
+  const animations = enabledAnimations(layer.animations).map((animation) => ({ ...animation, from: toOctaves(animation.from), to: toOctaves(animation.to),
+    ...(animation.keys ? { keys: animation.keys.map((step) => ({ ...step, value: toOctaves(step.value) })) } : {}) }));
+  const ordered = orderedAnimations(animations);
+  const withRest = { ...layer, [key]: Math.log2(rest) };
+  return (time) => {
+    const state = { [key]: Math.log2(rest) };
+    applyOperations(state, withRest, ordered, resolvePlayback(layer, time).time,
+      { unitIndex: 0, unitCount: 1 }, { onlyKeys: [key] });
+    return cutoff(2 ** numberForAnimation(state[key], Math.log2(rest)));
+  };
+}
+
+/** True when one of the layer's operations that play changes its low-pass cutoff (a Lowpass animation). */
+export function animatesLowpass(layer) {
+  return animatesFilter(layer, "lowpass");
 }
 
 /**
@@ -863,21 +889,22 @@ export function animatesLowpass(layer) {
  * 20000 Hz it is at about 2800 Hz, not 10200. Export samples it (backend/lowpass-track.mjs).
  */
 export function lowpassSampler(layer) {
-  const cutoff = (hz) => (hz >= LOWPASS_OPEN - 0.5 || !(hz > 0) ? 0 : Math.max(LOWPASS_MIN, hz));
   const rest = layer?.lowpass > 0 ? Math.max(LOWPASS_MIN, layer.lowpass) : LOWPASS_OPEN;
-  if (!animatesLowpass(layer)) return () => cutoff(rest);
-  // The animations are run on log2(Hz), so their easing is in octaves.
-  const toOctaves = (values) => values && Object.hasOwn(values, "lowpass") ? { ...values, lowpass: Math.log2(values.lowpass) } : values;
-  const animations = enabledAnimations(layer.animations).map((animation) => ({ ...animation, from: toOctaves(animation.from), to: toOctaves(animation.to),
-    ...(animation.keys ? { keys: animation.keys.map((key) => ({ ...key, value: toOctaves(key.value) })) } : {}) }));
-  const ordered = orderedAnimations(animations);
-  const withRest = { ...layer, lowpass: Math.log2(rest) };
-  return (time) => {
-    const state = { lowpass: Math.log2(rest) };
-    applyOperations(state, withRest, ordered, resolvePlayback(layer, time).time,
-      { unitIndex: 0, unitCount: 1 }, { onlyKeys: ["lowpass"] });
-    return cutoff(2 ** numberForAnimation(state.lowpass, Math.log2(rest)));
-  };
+  return filterSampler(layer, "lowpass", rest, (hz) => hz >= LOWPASS_OPEN - 0.5);
+}
+
+/** True when one of the layer's operations that play changes its high-pass cutoff (a Highpass animation). */
+export function animatesHighpass(layer) {
+  return animatesFilter(layer, "highpass");
+}
+
+/**
+ * The same for the layer's high-pass cutoff in Hz (highpass.js): 0 when the filter is off or fully
+ * open (HIGHPASS_OPEN and below). Export samples it (backend/lowpass-track.mjs).
+ */
+export function highpassSampler(layer) {
+  const rest = layer?.highpass > 0 ? Math.min(HIGHPASS_MAX, Math.max(HIGHPASS_MIN, layer.highpass)) : HIGHPASS_OPEN;
+  return filterSampler(layer, "highpass", rest, (hz) => hz <= HIGHPASS_OPEN + 0.5);
 }
 
 // Clip speed (mediaTime.js): video, audio and GIF images play their file faster or slower.

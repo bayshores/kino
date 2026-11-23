@@ -65,7 +65,7 @@ export function isAnimationCompatible(layer, animation) {
     // Only text has variable font axes (fontAxes.js).
     if (key === "axes" && layer?.type !== "text") return false;
     // Only video and audio have sound (a Volume animation).
-    if ((key === "volume" || key === "lowpass") && layer?.type !== "video" && layer?.type !== "audio") return false;
+    if ((key === "volume" || key === "lowpass" || key === "highpass") && layer?.type !== "video" && layer?.type !== "audio") return false;
     // Only video, audio and GIF images play a file (a Speed animation, mediaTime.js).
     if (key === "speed" && layer?.type !== "video" && layer?.type !== "audio" && layer?.type !== "image") return false;
   }

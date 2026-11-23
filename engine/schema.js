@@ -31,7 +31,7 @@
  *   spikes?:number,starThickness?:number,stroke?:string|Gradient,strokeWidth?:number,path?:string,
  *   shadow?:{color:string,x:number,y:number,blur:number}|null,letterSpacing?:number,
  *   lineHeight?:number,reveal?:{progress:number,direction:'up'|'down'|'left'|'right',softness:number,shape?:'linear'|'radial'|'iris'|'clock',angle?:number,centerX?:number,centerY?:number,edgeColor?:string,edgeWidth?:number,invert?:boolean},
- *   effectPreset?:{id:string,parameters:Object,progress:number},volume?:number,speed?:number,lowpass?:number}} Values
+ *   effectPreset?:{id:string,parameters:Object,progress:number},volume?:number,speed?:number,lowpass?:number,highpass?:number}} Values
  *   A Shadow animation's `shadow` may be null (no shadow): it then fades in or out as the other
  *   end's shadow with zero alpha (see shadowInterpolation.js).
  *   `letterSpacing` (percent of the font size) is only animated on text layers. A Letter spacing
@@ -43,7 +43,8 @@
  *   preview and the exported sound follow it (animation.js volumeAt, backend/volume-track.mjs).
  *   `lowpass` (a cutoff in Hz, 20 to 20000, like the layer's optional lowpass) is also only
  *   animated on video and audio layers; it moves in octaves (animation.js lowpassSampler,
- *   backend/lowpass-track.mjs).
+ *   backend/lowpass-track.mjs). `highpass` (20 to 20000 Hz, the bass cut away) is the same
+ *   (highpassSampler, engine/highpass.js).
  *   `speed` (0.05 to 16, times normal speed) is only animated on video, audio and GIF layers: it
  *   sets how fast the clip plays its file, and the file time is the integral of the speed
  *   (engine/mediaTime.js). It never moves the layer, so the motion checks ignore it.
@@ -144,7 +145,7 @@
  *   textCase:'normal'|'upper'|'lower',kerning:boolean,ligatures:boolean,tabularNumbers?:boolean,path:string,
  *   convertedFrom?:'rectangle'|'ellipse'|'star',pathBounds?:{x?:number,y?:number,width:number,height:number},
  *   src:string,mediaStart:number,mediaDuration:number,mediaOffset:number,
- *   mediaFreeze:'none'|'first'|'last'|'both',mediaSourceDuration:number,volume:number,lowpass?:number,morphIn?:number,
+ *   mediaFreeze:'none'|'first'|'last'|'both',mediaSourceDuration:number,volume:number,lowpass?:number,highpass?:number,morphIn?:number,
  *   mediaSpeed?:number,mediaReverse?:boolean,mediaFrameRate?:number,
  *   mediaInterpolation?:'nearest'|'blend'|'flow',mediaPitch?:'keep'|'follow',mediaMotionBlur?:number,log?:'apple-log',uiZoom?:number,
  *   playbackWindows:Array<{start:number,end:number,visibility:'during'|'before'|'after'|'both',hold:boolean}>,

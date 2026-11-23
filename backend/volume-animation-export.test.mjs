@@ -184,9 +184,9 @@ test("a sound without a Volume animation is mixed exactly as before", { skip: sk
 });
 
 // The level of one frequency in a 10 ms window (Goertzel), as a ratio of a full-scale sine.
-function toneLevel(samples, from, frequency) {
+function toneLevel(samples, from, frequency, window = WINDOW) {
   const first = Math.round(from * RATE);
-  const count = Math.round(WINDOW * RATE);
+  const count = Math.round(window * RATE);
   const k = 2 * Math.cos((2 * Math.PI * frequency) / RATE);
   let previous = 0, before = 0;
   for (let index = first; index < first + count; index += 1) {
@@ -223,4 +223,38 @@ test("exported sound follows a Lowpass sweep: highs gone while muffled, back whe
   assert.ok(Math.abs(open) < 0.5, `the highs are back when open (${open.toFixed(1)} dB)`);
   assert.ok(Math.abs(level(1, 300)) < 3, "the lows play while muffled");
   assert.ok(Math.abs(level(3.5, 300)) < 0.5, "the lows are unchanged when open");
+});
+
+test("exported sound follows a highpass: the 50 Hz bass is cut and the 2 kHz stays, a held cut comes back", { skip: skipWithoutMediaTools }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "kino-highpass-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const mediaRoot = join(root, "media");
+  await mkdir(mediaRoot);
+  // A 50 Hz and a 2 kHz tone together (both whole waves in 10 ms).
+  await run(ffmpeg, ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", `sine=frequency=50:sample_rate=${RATE}:duration=4`,
+    "-f", "lavfi", "-i", `sine=frequency=2000:sample_rate=${RATE}:duration=4`, "-filter_complex", "amix=inputs=2:normalize=0,pan=stereo|c0=c0|c1=c0",
+    join(mediaRoot, "music.wav")]);
+  const exportLevels = async (name, properties, operations) => {
+    const scene = createScene({ id: name, name, width: SIZE, height: SIZE, duration: 4, background: "#000000",
+      layers: [createLayer("audio", { id: "music", name: "Music", src: "/api/media/music.wav", ...properties })] });
+    const document = applyOperations(parseDocument({ ...createDocument(), scenes: [scene] }), operations);
+    const outputPath = join(root, `${name}.mov`);
+    await exportScene(document.scenes[0], { profile: "mov", fps: 10 }, { mediaRoot, outputPath });
+    const samples = await firstChannel(outputPath);
+    return (time, frequency) => dB(toneLevel(samples, time, frequency, 0.04) / AMPLITUDE);
+  };
+  // A steady cutoff at 500 Hz: a 2-pole filter takes 50 Hz down about 40 dB and leaves 2 kHz.
+  const steady = await exportLevels("steady", { highpass: 500 }, []);
+  t.diagnostic(`steady 500 Hz: 50 Hz ${steady(1, 50).toFixed(1)} dB, 2 kHz ${steady(1, 2000).toFixed(1)} dB`);
+  assert.ok(steady(1, 50) < -30, `the bass is gone (${steady(1, 50).toFixed(1)} dB)`);
+  assert.ok(Math.abs(steady(1, 2000)) < 0.5, `the 2 kHz tone stays (${steady(1, 2000).toFixed(1)} dB)`);
+  // The bass cut for 1 s and back full: Highpass animations to 500 Hz at 1 s and back to 20 at 2 s.
+  const cut = (start, from, to) => ({ type: "add_animation", sceneId: "moves", layerId: "music",
+    animation: { kind: "custom", start, duration: 0.05, easing: "linear", from: { highpass: from }, to: { highpass: to } } });
+  const moves = await exportLevels("moves", {}, [cut(1, 20, 500), cut(2, 500, 20)]);
+  t.diagnostic(`50 Hz: ${moves(0.5, 50).toFixed(1)} dB at 0.5 s, ${moves(1.5, 50).toFixed(1)} dB at 1.5 s, ${moves(3, 50).toFixed(1)} dB at 3 s`);
+  assert.ok(Math.abs(moves(0.5, 50)) < 0.5, "the bass plays before the cut");
+  assert.ok(moves(1.5, 50) < -30, `the bass is cut in the middle (${moves(1.5, 50).toFixed(1)} dB)`);
+  assert.ok(Math.abs(moves(3, 50)) < 0.5, "the bass is back full after");
+  assert.ok(Math.abs(moves(1.5, 2000)) < 0.5, "the 2 kHz tone plays throughout");
 });

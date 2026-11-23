@@ -586,7 +586,8 @@ export function createDashboardRoutes(deps) {
       const track = clip.volumeTrack;
       return [clip.source?.path ?? clip.path, file.size, file.mtimeMs, clip.source?.timing ?? null, clip.channels, clip.start, clip.source?.offset ?? clip.offset ?? 0, clip.duration ?? null, clip.end ?? null, clip.volume,
         track ? [track.sampleRate, createHash("sha256").update(await readFile(track.path)).digest("hex")] : null,
-        clip.lowpass ? [clip.lowpass.cutoff, clip.lowpass.commands ?? null] : null, clip.levelDb ?? null, clip.levelLines ?? null, clip.voiceChain ?? false];
+        clip.lowpass ? [clip.lowpass.cutoff, clip.lowpass.commands ?? null] : null,
+        clip.highpass ? [clip.highpass.cutoff, clip.highpass.commands ?? null] : null, clip.levelDb ?? null, clip.levelLines ?? null, clip.voiceChain ?? false];
     }));
     return createHash("sha256").update(JSON.stringify([duration, parts])).digest("hex").slice(0, 32);
   }

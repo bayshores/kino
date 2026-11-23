@@ -274,7 +274,7 @@ function applyOne(document, sceneId, entry, grid, { layerId, fps, ids }) {
 // update_layer only for these properties: a timing change (mediaStart, mediaOffset, ...) set on
 // every piece would stack them.
 const PIECE_OPS = new Set(["update_layer", "add_animation", "delete_layer"]);
-const PIECE_PROPERTIES = new Set(["volume", "lowpass", "name", "visible", "enabled", "locked", "mediaPitch"]);
+const PIECE_PROPERTIES = new Set(["volume", "lowpass", "highpass", "name", "visible", "enabled", "locked", "mediaPitch"]);
 
 /** The other pieces of the song with ID `songId` (the layers whose fitMusic links to it), in time order. */
 export function songPieces(scene, songId) {

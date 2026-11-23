@@ -70,7 +70,7 @@ const PROPERTY_LAYERS = {
   isMaskGroup: ofTypes("group"),
   componentStart: ofTypes("component"), componentVisibility: ofTypes("component"),
   mediaStart: hasMediaPlay, mediaDuration: hasMediaPlay, mediaOffset: hasMediaPlay,
-  mediaFreeze: hasMediaPlay, volume: ofTypes("video", "audio"), lowpass: ofTypes("video", "audio"),
+  mediaFreeze: hasMediaPlay, volume: ofTypes("video", "audio"), lowpass: ofTypes("video", "audio"), highpass: ofTypes("video", "audio"),
   voiceCleanup: ofTypes("video", "audio"), morphIn: ofTypes("video"), log: ofTypes("video"),
   // Clip speed (mediaSpeed, mediaReverse, …) only on the layer types that play a file at a speed.
   ...Object.fromEntries(Object.entries(MEDIA_TIMING_TYPES).map(([key, types]) => [key, ofTypes(...types)])),

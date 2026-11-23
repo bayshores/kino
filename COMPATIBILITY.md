@@ -730,6 +730,10 @@ How to read it:
 - **Lowpass (muffled until the drop)**: Verified by measurement in export. `lowpass` (Hz) on video and
   audio, animated in octaves. Evidence: `backend/volume-animation-export.test.mjs`,
   `backend/agent-volume.test.mjs`. Gap: view-link Web Audio filter not measured; not checked by ear.
+- **Highpass (bass cut before a hit)**: Verified by measurement in export. `highpass` (Hz) on video and
+  audio, animated like lowpass; a 50 Hz plus 2 kHz tone through 500 Hz loses 40 dB of the 50 Hz and none of
+  the 2 kHz, and a cut and return restores the bass. Evidence: `backend/volume-animation-export.test.mjs`,
+  `backend/agent-volume.test.mjs`. Gap: view-link Web Audio filter not measured; not checked by ear.
 - **Exact frame times**: Verified. `exportFrameTime` drifts under 0.5 ms over ten minutes at up to
   120 fps. Evidence: `engine/exportOptions.test.js`.
 
