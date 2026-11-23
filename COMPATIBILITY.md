@@ -2233,6 +2233,10 @@ How to read it:
   app shows "Your agent is waiting for your answer" while it does; a chat answer is recorded with `{id, pick, words}`
   (`backend/tries.test.mjs` server path, `frontend/dashboardBoard.test.js`; seen in the desktop app at 820x900, 1100x700,
   1440x900 and 1728x800, both themes, with a waiting agent answered at once).
+- **Wait for a stop's answer**: Verified. `notes {action:"ask", id:"C3"}` (and `kino notes ask id=C3`) waits like a question's
+  wait: it wakes on the person's answer in kino, returns `read_as` and their words, repeats while `waiting`, answers an
+  answered stop at once, and is not logged as a slow call; the agent cannot answer, withdraw or skip a stop that way
+  (`backend/dashboard-stops.test.mjs`).
 - **Asks queue**: Verified. An ask while others wait is queued behind them (`T4 is queued behind T3 (1 ahead)`), never
   replaced; the app shows the first with a count chip, the next after an answer; at most 5 wait (`queue_full`);
   `notes {action:"withdraw", id}` ends a wait with `withdrawn`; status names the first and the queue

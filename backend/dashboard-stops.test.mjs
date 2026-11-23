@@ -369,7 +369,7 @@ test("a stop waiting in a project that is not open is in the snapshot of another
 
 // A service of its own on a project with a stop waiting (C1 rough), with a wall clock and a
 // steady clock the test moves (boot 0: this service's steady clock counts from boot 0).
-async function clockService(t, id) {
+async function clockService(t, id, extra = {}) {
   const dataRoot = await mkdtemp(path.join(tmpdir(), "kino-dstops-clock-"));
   t.after(() => rm(dataRoot, { recursive: true, force: true }));
   const store = await openStore(dataRoot);
@@ -385,7 +385,7 @@ async function clockService(t, id) {
     saveDocument: (projectId, before, document, expectedRevision, { request, resultMetadata } = {}) => store.updateProject(projectId, document, expectedRevision, { request, resultMetadata }),
     now: () => wall.at, steadyNow: () => steady.at,
     // The person's settings: every request allowed, and the board skipped (stops.test.support.mjs).
-    approvals: SKIP_BOARD_APPROVALS,
+    approvals: SKIP_BOARD_APPROVALS, ...extra,
   });
   const call = (verb, input) => service.call(verb, { project: id, ...input }, { client: "claude-code" });
   const edited = await call("edit", { ops: [TITLE] });
@@ -405,6 +405,46 @@ test("a dashboard answer's afterSeconds is measured on the steady clock: a wall 
   wall.at += 15_000;
   const summary = await service.answerStop(id, { id: "C1", rev, read_as: "approve" });
   assert.equal(summary.rounds[0].answer.afterSeconds, 6, "6.4 s on the steady clock, not 15 s on the wall clock");
+});
+
+test("notes ask on a stop waits for the person's answer like a question: it wakes on their dashboard answer, tells it once, and is no slow call", async (t) => {
+  const id = "dstops-wait";
+  const { service, wall, rev } = await clockService(t, id, { askWaitMs: 5000 });
+  const warnings = [];
+  t.mock.method(console, "warn", (...line) => warnings.push(line.join(" ")));
+  const call = (input) => service.call("notes", { project: id, ...input }, { client: "claude-code" });
+  const waiting = call({ action: "ask", id: "C1" });
+  // The wait is on (nothing answered it yet), then the person approves with a note in kino.
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  wall.at += 60_000;
+  await service.answerStop(id, { id: "C1", rev, read_as: "approve with notes", words: "a little warmer" });
+  const reply = await waiting;
+  assert.equal(reply.isError, undefined, reply.text);
+  assert.deepEqual([reply.data.status, reply.data.id, reply.data.read_as, reply.data.words, reply.data.passed], ["answered", "C1", "approve with notes", "a little warmer", true]);
+  assert.match(reply.text, /C1 rough approved by the person in kino, with notes: "a little warmer"/);
+  assert.equal(JSON.stringify(reply).split("approved by the person in kino").length, 2, "the answer is told once: its inbox line is not repeated");
+  assert.deepEqual(warnings.filter((line) => /slow call/.test(line)), [], "a wait for the person is not a slow call");
+  // Asked again, an answered stop returns at once (its wait would hold 5 s).
+  const started = Date.now();
+  assert.equal((await call({ action: "ask", id: "c1" })).data.status, "answered");
+  assert.ok(Date.now() - started < 2000);
+});
+
+test("notes ask on a stop: still waiting repeats the call, an unknown stop is not_found, and the agent cannot answer one", async (t) => {
+  const id = "dstops-wait-more";
+  const { service } = await clockService(t, id, { askWaitMs: 150 });
+  const call = (input) => service.call("notes", { project: id, ...input }, { client: "claude-code" });
+  const still = await call({ action: "ask", id: "C1" });
+  assert.deepEqual([still.data.status, still.data.waiting], ["waiting", ["C1"]]);
+  assert.match(still.text, /still waiting for C1 \(rough cut\) in the app/);
+  assert.match(still.text, /^next: notes .*"ask".*"C1"/m, "the next call repeats the wait");
+  const missing = await call({ action: "ask", id: "C9" });
+  assert.equal(missing.isError, true);
+  assert.match(missing.text, /No stop C9 in this project\. Asked so far: C1 \(rough\)\./);
+  const picked = await call({ action: "ask", id: "C1", pick: "A", words: "yes" });
+  assert.equal(picked.isError, true);
+  assert.match(picked.text, /C1 is a stop: the person answers it in the kino app/);
+  assert.equal((await call({ action: "ask", id: "C1" })).data.status, "waiting", "the stop still waits");
 });
 
 test("after a reboot a dashboard answer's afterSeconds is the time since askedAt: the old boot's steady stamp is not used", async (t) => {

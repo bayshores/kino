@@ -87,7 +87,7 @@ import { applySwap, cardCall, dealDue, deckData, deckInputs, deckRequest, deckSt
 import { madeNamesIn } from "../../engine/deck.js";
 import { BANK_BEATS, BANK_EVENTS, BANK_SECTIONS, BANK_SOUNDS, bankCueLine, bankMoveText, bankSection, cueOfWords, cueWords, nearestMoves, usedNames } from "../../engine/moveBank.js";
 import { moveBank, projectMoveBank } from "../move-bank.mjs";
-import { answerStep, checkpointStep, dashboardAnswerStep, finalRefusal, openStops, reopenStep, openWords, reviseWaitingBoard, settleWaiting, statusLines, statusMove, StopError, stopRules, stopsSummary, topRules, waitingData, waitingStop, waivedLine, workPrint } from "./stops.mjs";
+import { answerStep, checkpointStep, dashboardAnswerStep, finalRefusal, openStops, reopenStep, openWords, reviseWaitingBoard, settleWaiting, statusLines, statusMove, StopError, stopRules, stopsSummary, stopWaitReply, topRules, waitingData, waitingStop, waivedLine, workPrint } from "./stops.mjs";
 import { finishLog, logCall, stepNameOf, stepRows, stepsLine, stepsTable } from "./step-log.mjs";
 import { controlsLine } from "./controls.mjs";
 import { addRejected } from "./style.mjs";
@@ -1451,6 +1451,8 @@ export function createAgentService(deps) {
   async function notesAsk(record, input, meta) {
     const projectId = record.document.id;
     const id = input.id === undefined ? null : String(input.id).trim().toUpperCase();
+    // A stop (C1, C2, ...) is waited for the same way; it is the person's to answer, never recorded here.
+    if (id && /^C\d+$/.test(id)) return notesAskStop(record, id, input, meta);
     if (id && input.pick !== undefined) {
       const you = meta.by === "you";
       if (!you && !String(input.words ?? "").trim()) throw new AgentError("bad_input", `words is what the person said in the chat, as they said it: notes {action:"ask", id:"${id}", pick:"A", words:"<their words>"}.`);
@@ -1493,6 +1495,59 @@ export function createAgentService(deps) {
       `Tell the person in one line that it waits for them in kino (${made.ahead.length ? `after ${made.ahead.join(", ")}` : "the app opens it by itself"}), then wait: notes {action:"ask", id:"${first}"} returns as soon as they answer (up to ${Math.round((deps.askWaitMs ?? ASK_WAIT_MS) / 1000)} s a call); in a shell, \`kino notes ask id=${first}\` waits until they do (run it in the background if your app can).`,
     ].join("\n");
     return done(projectId, { text, nextCall: nextOf("notes", { action: "ask", id: first }), data: { ids, status: "waiting", ...(made.ahead.length ? { queued: true, ahead: made.ahead } : {}) } });
+  }
+  // notes {action:"ask", id:"C3"}: waits up to ASK_WAIT_MS for the person to answer stop C3 (a
+  // checkpoint), then answers its status and their answer (read_as and words), or "waiting" with the
+  // same call to repeat (the CLI's `kino notes ask id=C3` repeats it until answered). It wakes when
+  // the stop changes (wakeStopWaiters), never polls the file. An answered stop returns at once.
+  // Stops are the person's approval: no pick or words here (use notes answer for a chat reply).
+  async function notesAskStop(record, id, input, meta) {
+    const projectId = record.document.id;
+    if (input.pick !== undefined) throw new AgentError("bad_input", `${id} is a stop: the person answers it in the kino app, or in the chat, where you record their reply with notes {action:"answer", id:"${id}", rev, words, read_as}.`);
+    const { round, known } = await waitForStop(record, id, meta.by === "you" ? 0 : deps.askWaitMs ?? ASK_WAIT_MS);
+    if (!round) throw new AgentError("not_found", `No stop ${id} in this project.${known.length ? ` Asked so far: ${known.map((entry) => `${entry.id} (${entry.kind})`).join(", ")}.` : ""} A stop is asked with notes {action:"checkpoint", id:"rough"} (or board, color, sound).`);
+    // The person's dashboard answer is told here: its inbox line would say it again.
+    let told = null;
+    if (round.status !== "waiting") await agentState.update(projectId, (draft) => {
+      const line = draft.inbox.find((item) => item.kind === "stop" && item.stopId === id);
+      if (line) { told = line.text; draft.inbox = draft.inbox.filter((item) => item !== line); }
+      const kept = draft.stops?.find((entry) => entry.id === id);
+      if (kept?.answer && !kept.answer.heardAt) kept.answer.heardAt = new Date(now()).toISOString();
+    });
+    const reply = stopWaitReply(round, told);
+    return done(projectId, { ...reply, ...(round.status === "waiting" ? { nextCall: nextOf("notes", { action: "ask", id }) } : {}) });
+  }
+
+  // Wakes the waits on this project's stops (notesAskStop) after anything that can change a stop:
+  // the person's answer or reopen, an answer recorded from the chat, a stop that no longer stands.
+  const stopWaiters = new Map();
+  const wakeStopWaiters = (projectId) => { for (const wake of stopWaiters.get(projectId) ?? []) wake(); };
+  // Waits up to `ms` for stop `id` to leave "waiting". Answers {round, known}: the round as it is
+  // then (null when no such stop), and the stops asked so far. A waiting stop that no longer stands
+  // is closed first (liveStop). Reads the state again only after a change, never polls.
+  async function waitForStop(record, id, ms) {
+    const projectId = record.document.id;
+    await liveStop(record);
+    const read = async () => { const state = await agentState.read(projectId); return { round: state.stops?.find((entry) => entry.id === id) ?? null, known: (state.stops ?? []).map(({ id: each, kind }) => ({ id: each, kind })) }; };
+    let found = await read();
+    // One real timer for the whole wait: a jump of the wall clock neither ends it early nor holds it.
+    let over = false;
+    let wake = () => {};
+    const timer = setTimeout(() => { over = true; wake(); }, ms);
+    timer.unref?.();
+    try {
+      while (found.round?.status === "waiting" && ms > 0 && !over) {
+        const woken = new Promise((resolve) => { wake = resolve; });
+        const mine = wake;
+        stopWaiters.set(projectId, new Set([...(stopWaiters.get(projectId) ?? []), mine]));
+        await woken;
+        const left = stopWaiters.get(projectId);
+        left?.delete(mine);
+        if (!left?.size) stopWaiters.delete(projectId);
+        found = await read();
+      }
+    } finally { clearTimeout(timer); }
+    return found;
   }
   const answerData = (round) => ({ id: round.id, pick: round.pick, answer: questionAnswer(round), ...(round.words ? { words: round.words } : {}) });
   // " T4 is queued behind T3 (1 ahead): ..." for an ask made while others wait; "" when it shows at once.
@@ -1611,7 +1666,9 @@ export function createAgentService(deps) {
     const projectId = record.document.id;
     if (!waitingStop(await agentState.read(projectId))) return null;
     const facts = { video: await videoFactsFor(record.document), rules: stopRulesNow(), rev: record.revision, work: workPrint(record.document), now: now(), board: boardFacts(record.document) };
-    return agentState.update(projectId, (draft) => { settleWaiting(draft, facts); return structuredClone(waitingStop(draft)); });
+    const still = await agentState.update(projectId, (draft) => { settleWaiting(draft, facts); return structuredClone(waitingStop(draft)); });
+    if (!still) wakeStopWaiters(projectId);
+    return still;
   }
 
   // videoFacts, where footage also counts clips uploaded to the project but not placed yet, so
@@ -2128,6 +2185,7 @@ export function createAgentService(deps) {
         throw error;
       }
     });
+    wakeStopWaiters(projectId);
     if (refused) throw refused;
     return stops;
   }
@@ -8469,6 +8527,9 @@ export function createAgentService(deps) {
 
   // The FIFO part of notesStop: a checkpoint or answer recorded under the project's stop line.
   async function stopTurn(projectId, input, meta, checkpoint) {
+    try { return await stopTurnLine(projectId, input, meta, checkpoint); } finally { wakeStopWaiters(projectId); }
+  }
+  async function stopTurnLine(projectId, input, meta, checkpoint) {
     return oneAtATime(projectId, async () => {
       const steady = steadyNow();
       const record = await store.getProject(projectId);
@@ -11909,7 +11970,9 @@ export function createAgentService(deps) {
       // A slow call is named in the server log (first passes keep it), so the next slow run shows
       // which call and mode waited. Only the verb and the mode or action words: never content.
       const took = now() - started;
-      if (took > SLOW_CALL_MS) console.warn(`[kino] slow call: ${verb}${input?.mode ? ` mode ${input.mode}` : ""}${input?.action ? ` ${input.action}` : ""}${input?.fix ? " fix" : ""} took ${Math.round(took / 1000)} s`);
+      // A wait for the person (notes ask with an id, no pick) is not a slow call: it holds up to ASK_WAIT_MS by design.
+      const waitsForPerson = verb === "notes" && input?.action === "ask" && input.id !== undefined && input.pick === undefined;
+      if (took > SLOW_CALL_MS && !waitsForPerson) console.warn(`[kino] slow call: ${verb}${input?.mode ? ` mode ${input.mode}` : ""}${input?.action ? ` ${input.action}` : ""}${input?.fix ? " fix" : ""} took ${Math.round(took / 1000)} s`);
       return reply;
     } catch (error) {
       if (live) try { liveFailed(live, now() - started); } catch { /* the live view never hides the error */ }
