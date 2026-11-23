@@ -530,7 +530,9 @@ test("a scale punch driven by a kick track's hits moves the rendered picture on 
   await agent("edit", { project: id, ops: [{ op: "delete_animation", layer: "plate", animation: plate.animations[0].id }] });
   const loud = await agent("check", { project: id, pixels: false, rules: ["music_follow"] });
   assert.match(loud.text, /Motion ignores the music \(best lift 1\.00/);
-  assert.match(loud.text, /hits:true/);
+  // The hint lands designed moves on hits, never a pulse on every hit (owner 2026-11-23: "cringe").
+  assert.match(loud.text, /land a few designed moves on the strongest hits/);
+  assert.doesNotMatch(loud.text, /hits:true/);
   // The same render without the driver scores lower on the same measure.
   const still = musicFollow(await motionOf((await saved(id)).document), { low: bands.hits.low }).low;
   assert.ok(still.lift < follow.lift, `without ${JSON.stringify(still)}, with ${JSON.stringify(follow)}`);
