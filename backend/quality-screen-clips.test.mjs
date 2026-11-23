@@ -8,6 +8,7 @@ import test from "node:test";
 import { defaultFonts } from "../engine/fonts.js";
 import { createDocument, createLayer, createScene, parseDocument } from "../engine/model.js";
 import { createQualityChecker } from "./agent/quality.mjs";
+import { BURNED_TEXT_VERSION } from "./footage/burned-text.mjs";
 
 const ID = "0f0f0f0f-1111-2222-3333-444444444444.mp4";
 const clip = (width) => parseDocument(createDocument({ scenes: [createScene({ id: "s", name: "s", width: 1920, height: 1080, duration: 4,
@@ -103,7 +104,8 @@ test("a burned-in text read by an older reader is read again and waited on by a 
   // lines, and its lettering is never a subtitle.
   const recording = { ...record, recording: { frame: [1920, 1080] } };
   await writeFile(path.join(mediaRoot, `${ID}.json`), JSON.stringify(recording));
-  const panel = { ...text(4, [subtitle]), words: [{ t: 0, lines: Array.from({ length: 8 }, (_, n) => [0.5, 0.1 + n * 0.1, 0.04, 2, `k${n}`]) }] };
+  // Its UI lines as the current reader keeps them; a recording's lines count even where they do not read as words (shaped 0).
+  const panel = { ...text(BURNED_TEXT_VERSION, [subtitle]), words: [{ t: 0, lines: Array.from({ length: 8 }, (_, n) => [0.5, 0.1 + n * 0.1, 0.04, 2, `k${n}`, n % 2]) }] };
   const recorded = createQualityChecker({ mediaRoot, videoFacts: async () => {
     await writeFile(path.join(mediaRoot, `${ID}.json`), JSON.stringify({ ...recording, burnedText: panel }));
     return { burnedText: panel };

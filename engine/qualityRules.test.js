@@ -14,7 +14,7 @@ import { RULES, blocksFinal, ruleOf, runQuality, tasteNotes } from "./quality/in
 import { kinoTimeline } from "./quality/kinoTimeline.js";
 import { haloOf, haloShadow, turnedBox } from "./quality/pixels.js";
 import { cropCounts, cropLine, seenMark } from "./quality/rules/footage.js";
-import { burnedTextFacts, cleanShift, cropPast, subjectLost, subtitleRanges, subtitlesIn } from "./footage/burned.js";
+import { burnedTextFacts, cleanShift, cropPast, readsAsWords, subjectLost, subtitleRanges, subtitlesIn } from "./footage/burned.js";
 import { askLine } from "./quality/rules/ask.js";
 import { CLASS_OFFERS } from "./quality/typeClasses.js";
 import { judderBlurId } from "./quality/techniques.js";
@@ -2185,6 +2185,11 @@ test("burnedTextFacts: words in one place on most frames are a mark, low middle 
   assert.deepEqual(facts.subtitles.map((sub) => [sub.from, sub.to, sub.words]), [[1, 1, "Run."], [1.14, 1.14, "but I'll stay."]]);
   // word_load's lines: each frame's lines kept as [middle across, middle down, height, words, key], the tallest first.
   assert.deepEqual(facts.words.at(-1).lines.map((line) => line.slice(0, 4)), [[0.5, 0.91, 0.054, 3], [0.05, 0.03, 0.032, 1]]);
+  // Night aerial texture read as letters (lit windows, road dashes, light streaks: lines Vision read on the trailer's clips) is
+  // marked 0 and does not read as words; titles, captions, misread UI words and numbers do.
+  for (const said of ["11111", "Iill", "ii", "I", "4", "Tl", ".J tr ap.*i", "11 •T'", "Hiii", "141"]) assert.equal(readsAsWords(said), false, said);
+  for (const said of ["night drive, cut hard", "check", "kino", "your agent edits video.", "NEEDS A FRIEND", "Die!", "Tirnelini", "16", "10:42"]) assert.equal(readsAsWords(said), true, said);
+  assert.deepEqual(burnedTextFacts([{ t: 0, lines: [{ box: [0.3, 0.4, 0.1, 0.03], s: "Iill" }, { box: [0.3, 0.6, 0.2, 0.03], s: "kino" }] }]).words[0].lines.map((line) => line[5]), [0, 1]);
   // A line read once is no mark; nothing read is no frame.
   assert.deepEqual(burnedTextFacts([{ t: 0, lines: [site] }, { t: 1, lines: [] }, { t: 2, lines: [] }]).marks, []);
   // A sign held mid-picture on every frame (a shop name in a still shot) is not a mark; nor a wide title along the top.
@@ -2256,6 +2261,12 @@ test("word_load: footage words come from the reader's saved lines on screen; a c
   assert.equal(frame.severity, "info");
   // Cropped to the file's lower half: the panel is off the frame.
   assert.deepEqual((await run({ ...full, y: -1080, height: 2160, x: -960, width: 3840 })).findings, []);
+  // The same lines marked as stroke texture (shaped 0) are no words in camera footage; a screen recording's lettering all counts.
+  const texture = { [TALL_CROP.src]: { ...read[TALL_CROP.src], words: read[TALL_CROP.src].words.map((frame) => ({ ...frame, lines: frame.lines.map((line) => [...line, 0]) })) } };
+  assert.deepEqual((await run(full, texture)).findings, []);
+  const recorded = scene({ duration: 2, layers: [full] });
+  const screen = await check("word_load", recorded, { scene: recorded.scenes[0], mediaSizes: { [TALL_CROP.src]: { width: 1920, height: 1080, screen: true } }, burnedText: texture });
+  assert.ok(screen.findings.some((finding) => /^40 words to read at once/.test(finding.message)));
   // Not read yet: nothing counted, and the note says the count is partial.
   const unread = await run(full, {});
   assert.deepEqual(unread.findings, []);

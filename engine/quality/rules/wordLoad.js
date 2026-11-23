@@ -18,7 +18,9 @@
 // Counted: reading texts drawn at the readable size (type_min's floor), a logo aside; footage lines
 // the burned-text reader already read on the file at that moment (ctx.burnedText[src].words,
 // backend/footage/burned-text.mjs; nothing is read here), drawn LINE_FLOOR of the frame's shorter
-// side tall or more with their middle on the frame. A file not read yet is left out and a note says
+// side tall or more with their middle on the frame, and outside a screen recording only the lines that
+// read as words (burned.js readsAsWords: lit windows and road dashes read as "Iill" or "11" are
+// footage texture, not words). A file not read yet is left out and a note says
 // the count is partial (the backend reads it in the background). Script layers draw their own text,
 // which kino cannot read: a note says so.
 import { drawnSize, readableFloor, readableRuns, readingTexts, sec } from "../analysis.js";
@@ -26,6 +28,7 @@ import { boxAt } from "../model.js";
 import { coveredAt } from "../techniques.js";
 import { mediaFrameState } from "../../playback.js";
 import { wordCount, wordsKey } from "../../footage/burned.js";
+import { screenLettering } from "./footage.js";
 
 export const BUDGETS = Object.freeze({ plain: { rate: 2, frame: 12 }, relaxed: { rate: 3.5, frame: 24 } });
 const WINDOW_SECONDS = 5;
@@ -89,7 +92,8 @@ function wordsOnScreen(model, ctx, step) {
     const read = ctx.burnedText?.[item.src];
     const layer = scene?.layers?.find((entry) => entry.id === item.source?.layerId);
     if (!Array.isArray(read?.words) || !layer) { unread.push(ctx.name(item)); continue; }
-    if (read.words.length) videos.push({ item, layer, frames: read.words, step: Math.max(0.25, Number(read.step) || 0.25), size: ctx.mediaSizes?.[item.src] });
+    const size = ctx.mediaSizes?.[item.src];
+    if (read.words.length) videos.push({ item, layer, frames: read.words, step: Math.max(0.25, Number(read.step) || 0.25), size, screen: screenLettering(layer, size ?? {}) });
   }
   const samples = [];
   for (let index = 0; index < model.times.length; index += step) {
@@ -100,13 +104,15 @@ function wordsOnScreen(model, ctx, step) {
       const words = wordCount(said);
       if (words) shown.push({ keys: [`t:${wordsKey(said)}`], words, from: item, label: ctx.name(item) });
     }
-    for (const { item, layer, frames, step: readStep, size } of videos) {
+    for (const { item, layer, frames, step: readStep, size, screen } of videos) {
       if (item.samples.opacity[index] < SHOWN || item.samples.blur[index] > 2 || coveredAt(model, item, index)) continue;
       const second = mediaFrameState(layer, model.times[index]).sourceTime;
       const frame = frameNear(frames, second, readStep);
       if (!frame?.lines?.length) continue;
       const picture = pictureIn(boxAt(item, index), size);
-      for (const [across, down, tall, words, key] of frame.lines) {
+      for (const [across, down, tall, words, key, shaped] of frame.lines) {
+        // Stroke texture read as letters (lit windows, road dashes) is no word, except in a screen recording, whose lettering is its content.
+        if (shaped === 0 && !screen) continue;
         const x = picture.x + across * picture.width, y = picture.y + down * picture.height;
         if (x < 0 || y < 0 || x > model.width || y > model.height || tall * picture.height < lineFloor) continue;
         // The same words, or a line of as many words in the same place of the file (the reader reads a letter differently on the next frame).

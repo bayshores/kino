@@ -162,19 +162,56 @@ export function wordsKey(text) {
 // The lines word_load counts (rules/wordLoad.js), kept per frame read: a line under this share of the
 // picture's height is too small to read on screen unless the clip is zoomed over 2x (a 1440p screen
 // recording's 14 px menu text), and a frame keeps at most WORD_LINES_MOST lines, the tallest first
-// (a full UI panel read 72 words in about 30 lines). Kept small: about 25 bytes a line.
+// (a full UI panel read 72 words in about 30 lines). Kept small: about 27 bytes a line.
 export const WORD_LINE_LEAST = 0.012;
 export const WORD_LINES_MOST = 48;
 const round2 = (value) => Math.round(value * 100) / 100;
 
-/** Each frame's readable-sized lines as [{t, lines: [[across, down, height, words, key]]}] (the line's middle and height, fractions of the picture). */
+// Footage texture read as letters. The fast reader (no language correction) turns thin bright
+// strokes into the letters they look like: lit windows, street lamps, road dashes and light streaks
+// come back as "11111", "Iill", "ii", "I", "4", ".J tr ap.*i". Measured 2026-11-23 on 14 night aerial
+// and light-trail clips: 634 words read, all footage texture; 484 of the 487 lines at confidence 0.5,
+// the same as real text (5586 of 5699 lines on 7 clips of captions, subtitles, titles and app UI), so
+// confidence cannot tell them apart. The shape of the words can: a line reads as words when one of
+// its words (between spaces, end marks off) is letters or digits joined at most by ' or -, and
+//   has 3 letters or more, a vowel among them (or letters of a script without a, e, i, o, u), and
+//     at most half of it thin strokes (I l 1 | ! i j J): "CONAN", "Render", "Tirnelini" (a misread
+//     "Timeline") are words, "Iill", "lllll", "Hill" and "Tl" are not; or
+//   is a number of 2 digits or more, one not a stroke (1, 4 or 7): "16", "2/3", "10:42"; "11", "141" are not.
+// On those clips the texture fell from 634 words to 52, the real text from 14760 to 13192 (what went:
+// lone stroke digits, a channel logo, glitched letters, a waveform and badly misread UI). word_load
+// counts every line of a screen recording (its lettering is its content), elsewhere only these.
+const END_MARKS = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
+const JOINED = /^[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*$/u;
+const NUMBER = /^\p{N}+(?:[.,:/'"-]+\p{N}+)*$/u;
+const VOWEL = /[aeiouàáâãäåæèéêëìíîïòóôõöøùúûü]/iu;
+const THIN = /[Il1|!ijJ]/gu;
+
+/** True for a word kino takes as a word: see the note above (a stroke texture read as "Iill" is not one). */
+export function wordShaped(word) {
+  const core = String(word ?? "").replace(END_MARKS, "");
+  if (NUMBER.test(core)) return (core.match(/\p{N}/gu)?.length ?? 0) >= 2 && /[02-35-689]/u.test(core);
+  if (!JOINED.test(core)) return false;
+  const letters = core.match(/\p{L}/gu) ?? [];
+  if (letters.length < 3 || (!VOWEL.test(core) && letters.every((letter) => /\p{Script=Latin}/u.test(letter)))) return false;
+  return (core.match(THIN)?.length ?? 0) <= core.length / 2;
+}
+
+/** True when a line read on footage has a word in it (wordShaped), not only stroke texture. */
+export const readsAsWords = (text) => String(text ?? "").split(/\s+/).some(wordShaped);
+
+/**
+ * Each frame's readable-sized lines as [{t, lines: [[across, down, height, words, key, shaped]]}]
+ * (the line's middle and height, fractions of the picture; shaped: 1 when the line reads as words,
+ * readsAsWords, else 0).
+ */
 export function wordLines(read) {
   return read.map((frame) => ({
     t: frame.t,
     lines: frame.lines
       .filter((line) => Array.isArray(line?.box) && line.box.length === 4 && line.box[3] >= WORD_LINE_LEAST && wordCount(line.s))
       .sort((a, b) => b.box[3] - a.box[3]).slice(0, WORD_LINES_MOST)
-      .map((line) => { const [cx, cy] = middleOf(line.box); return [round2(cx), round2(cy), round3(line.box[3]), wordCount(line.s), wordsKey(line.s)]; }),
+      .map((line) => { const [cx, cy] = middleOf(line.box); return [round2(cx), round2(cy), round3(line.box[3]), wordCount(line.s), wordsKey(line.s), readsAsWords(line.s) ? 1 : 0]; }),
   }));
 }
 
