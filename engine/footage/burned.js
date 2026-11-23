@@ -266,14 +266,21 @@ export function burnedTextFacts(frames = []) {
 export const SHIFT_MOST = 1;
 
 /**
+ * A clip's subtitles that read as words (readsAsWords, word_load's test): a night aerial's road
+ * dashes and lit windows low in the middle, read as "11111" or "Iill", are footage texture, no subtitle.
+ */
+export const wordSubtitles = (burned) => (burned?.subtitles ?? []).filter((sub) => readsAsWords(sub?.words));
+
+/**
  * The file seconds where a subtitle shows: [{from, to, box, words}] from a clip's burnedText
- * ({step, subtitles}), each stretch widened by half a step (at least 0.125 s, half the shortest
- * step) and touching ones joined (the box their union, the words the first's). An unread clip answers [].
+ * ({step, subtitles}; only those that read as words, wordSubtitles), each stretch widened by half a
+ * step (at least 0.125 s, half the shortest step) and touching ones joined (the box their union, the
+ * words the first's). An unread clip answers [].
  */
 export function subtitleRanges(burned) {
   const reach = Math.max(0.125, (Number(burned?.step) || 0) / 2);
   const ranges = [];
-  for (const sub of burned?.subtitles ?? []) {
+  for (const sub of wordSubtitles(burned)) {
     if (!Number.isFinite(sub?.from) || !Number.isFinite(sub?.to) || !Array.isArray(sub.box)) continue;
     const range = { from: Math.max(0, round3(sub.from - reach)), to: round3(sub.to + reach), box: sub.box, words: sub.words };
     const last = ranges.at(-1);

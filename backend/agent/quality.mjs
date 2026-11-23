@@ -23,6 +23,7 @@ import { kinoTimeline } from "../../engine/quality/kinoTimeline.js";
 import { markScriptMotion, scriptMotionTimes } from "../../engine/quality/scriptMotion.js";
 import { askLine } from "../../engine/quality/rules/ask.js";
 import { cropCounts, heldStill } from "../../engine/quality/rules/footage.js";
+import { wordSubtitles } from "../../engine/footage/burned.js";
 import { judderBlurId, techniqueCounts, techniquesUsed } from "../../engine/quality/techniques.js";
 import { mediaIdFromSource } from "../../engine/replaceMedia.js";
 import { mediaAllowedIn } from "../media-use.mjs";
@@ -1027,8 +1028,8 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
       const linesStamp = savedLines.length ? createHash("sha256").update(JSON.stringify(savedLines.map((line) => [line.layerId, line.text, line.from, line.to, line.slowed ?? false]))).digest("hex").slice(0, 12) : "";
       const { people, stamp: peopleStamp, why: peopleWhy } = await peopleIn(scene, peopleOf, pixels);
       if (peopleWhy && !notes.includes(peopleWhy)) notes.push(peopleWhy);
-      // burned_subtitles' swap offers: the project's ranked moments (saved ones, no measuring), asked only when a clip shows subtitles and kept in the key.
-      const swaps = isVideo && heroesOf && Object.values(media.burnedText ?? {}).some((entry) => entry.subtitles?.length) ? await heroesOf(document).catch(() => []) : [];
+      // burned_subtitles' swap offers: the project's ranked moments (saved ones, no measuring), asked only when a clip shows subtitles (lines that read as words) and kept in the key.
+      const swaps = isVideo && heroesOf && Object.values(media.burnedText ?? {}).some((entry) => wordSubtitles(entry).length) ? await heroesOf(document).catch(() => []) : [];
       const swapStamp = swaps.length ? `\nswaps:${createHash("sha256").update(JSON.stringify(swaps.map((hero) => [hero.src, hero.t, hero.score]))).digest("hex").slice(0, 12)}` : "";
       if (isVideo) {
         crops = cropCounts(scene, { mediaSizes: media.sizes, sourceLooks, people });
