@@ -13,7 +13,7 @@ import { plainWordsProblem, storedQuoteProblem } from "./agent/brief.mjs";
 import { createBlockRunner, translateBlock } from "./agent/blocks.mjs";
 import { layerHash, LAYERS_PER_PAGE, projectOutline } from "./agent/outline.mjs";
 import { inspectTargets, MAX_INSPECT } from "./agent/inspect.mjs";
-import { adviceLine, checkDocument, checkReport, checkSummary, groupFixLines, liveWaivers, MAX_FINDINGS, mergeFindings, openFindingLines, staleWaiverLine, stopsNote, waivedRefs, waiverNotes } from "./agent/checks.mjs";
+import { adviceLine, checkDocument, checkReport, checkSummary, groupFixLines, liveWaivers, MAX_FINDINGS, mergeFindings, openFindingLines, pairWaiverNotes, staleWaiverLine, stopsNote, waivedRefs, waiverNotes } from "./agent/checks.mjs";
 import { staleWaivers, waiversFor } from "./agent/quality.mjs";
 import { matchReferences } from "./agent/exposure-match.mjs";
 import { besideSubject, labelColors, labelTechniques, madeIds, placeMade, shotSpans, splatterSpot, subjectBoxAt } from "./agent/made-match.mjs";
@@ -963,6 +963,15 @@ test("advice is one line and not a warning; open findings list by rule; a rule w
   assert.deepEqual([one.waiver, one.used.length], [undefined, 1]);
   assert.equal(waiversFor(grouped, model, [soft("a"), soft("b"), soft("c")]).waiver?.target, "a");
   assert.equal(waiversFor(grouped, model, [soft("s1")]).waiver?.target, "s1");
+  // jump_cut names a pair of pieces: a waiver on either piece waives it; one on neither leaves it open.
+  const pair = { rule: "jump_cut", itemId: "b", itemIds: ["a", "b"], ref: "L2", refs: ["L1", "L2"], at: 3.9, waived: "kept" };
+  const jump = (target) => ({ code: "jump_cut", target, reason: "a planned beat" });
+  assert.deepEqual([waiversFor(pair, model, [jump("a")]).waiver?.target, waiversFor(pair, model, [jump("b")]).waiver?.target, waiversFor(pair, model, [jump("c")]).waiver], ["a", "b", undefined]);
+  assert.deepEqual(waiversFor(pair, model, [jump("a"), jump("b")]).used.length, 2);
+  // The receipt names the pair the waiver silenced; a target that matches no finding says nothing.
+  const nameOf = (id) => ({ a: "L1", b: "L2", z: "L9" })[id] ?? id;
+  assert.deepEqual(pairWaiverNotes([pair], [{ type: "waive_check", code: "jump_cut", target: "a" }], nameOf), ["waive_check jump_cut L1 waived the jump_cut finding L1 + L2 at 3.9 s"]);
+  assert.deepEqual(pairWaiverNotes([pair], [{ type: "waive_check", code: "jump_cut", target: "z" }, { type: "waive_check", code: "hold", target: "a" }], nameOf), []);
   // frozen_footage: a drawn-hold waiver keeps a stop on the file's own still pose (native) under 2 s, never a stop the edit made.
   const drawn = { code: "frozen_footage", target: "a", reason: "drawn hold: the file holds this pose" };
   assert.equal(waiversFor({ rule: "frozen_footage", itemId: "a", at: 0, until: 1.9, native: { start: 1, end: 1.4 } }, model, [drawn]).waiver, drawn);

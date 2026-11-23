@@ -161,8 +161,36 @@ export function musicSections(range, cutoffAt, step = 0.1, src = null) {
   }));
 }
 
-/** heard.txt: what a first-time viewer hears, and when. Nothing from the brief or the plan. */
-export function heardText({ duration, sheets, lines, music, missing = [] }) {
+// A song edit is audible from this gap (seconds, musicMap.js songJoins' own limit) or this level
+// step (energy points, 0 to 100 over 24 dB: about 8 dB, like check's bed_jump).
+const AUDIBLE_GAP = 0.05;
+const LEVEL_STEP = 33;
+
+/**
+ * One heard line for a song join (engine/musicMap.js songJoins: at, kind, gap, step, click, left,
+ * right) as it sounds: seamless or audible (a gap, a click with no fade, a level step, off the
+ * beat), on a beat or not, and whether a picture cut is within 2 frames. cuts: scene seconds of the
+ * picture cuts, or null when not known.
+ */
+export function songEditLine(join, cuts = null, fps = 30) {
+  const problems = [];
+  if (join.gap >= AUDIBLE_GAP) problems.push(`${join.gap.toFixed(2)} s gap`);
+  if (join.click?.risk === "high") problems.push("click risk: neither side fades");
+  if (Math.abs(join.step ?? 0) >= LEVEL_STEP) problems.push(`level step, ${join.step > 0 ? "louder" : "quieter"}`);
+  const onBeat = Boolean(join.left?.on && join.right?.on);
+  const noun = join.kind === "gap" ? "gap" : join.kind === "song change" ? "change" : "jump";
+  const where = `at ${join.at.toFixed(2)} s`;
+  const cut = !Array.isArray(cuts) ? "" : cuts.some((at) => Math.abs(at - join.at) <= 2 / fps + 1e-6) ? "; a picture cut lands within 2 frames of it" : "; no picture cut within 2 frames of it";
+  if (!problems.length && onBeat) return `a song edit ${where}, seamless and on a beat${cut}`;
+  return `an audible song ${noun} ${where} (${[...problems, onBeat ? "on a beat" : "off the beat"].join(", ")})${cut}`;
+}
+
+/**
+ * heard.txt: what a first-time viewer hears, and when. Nothing from the brief or the plan. joins
+ * (songJoins, measured on the song's kept map) say how each song edit sounds; without a measure a
+ * jump in the recording is named as unmeasured, never as heard.
+ */
+export function heardText({ duration, sheets, lines, music, missing = [], joins = null, cuts = null, fps = 30 }) {
   const time = (value) => `${value.toFixed(1)}`.padStart(5);
   const out = [`Video length ${sec(duration)} s. Frames every ${VIEWER_STEP} s on ${sheets} sheets, ${VIEWER_PER_SHEET} to a sheet, left to right, top to bottom, each labeled with its time.`];
   out.push(lines.length ? "What is heard (lines not shown as captions are a machine transcript, so a few words may be misheard):" : "No words are heard.");
@@ -171,11 +199,16 @@ export function heardText({ duration, sheets, lines, music, missing = [] }) {
   out.push(music.length ? "Music:" : "No music.");
   // The song's own seconds are listed, and a join is named where the recording does not play on.
   let last = null;
+  const told = new Set();
   for (const section of [...music].sort((a, b) => a.start - b.start)) {
-    if (last?.song && section.song && section.start - last.end < 0.5) {
+    const measured = (joins ?? []).find((join) => !told.has(join) && Math.abs(join.at - section.start) <= 0.1);
+    if (measured) {
+      told.add(measured);
+      out.push(`  ${time(section.start)}s  ${songEditLine(measured, cuts, fps)}`);
+    } else if (last?.song && section.song && section.start - last.end < 0.5) {
       const playsOn = last.song[1] + section.start - last.end;
-      if (section.src !== last.src) out.push(`  ${time(section.start)}s  another recording takes over`);
-      else if (Math.abs(section.song[0] - playsOn) > 0.3) out.push(`  ${time(section.start)}s  the song jumps from ${sec(playsOn)} s to ${section.song[0]} s of its recording`);
+      if (section.src !== last.src) out.push(`  ${time(section.start)}s  a song edit: another recording takes over (how it sounds is not measured)`);
+      else if (Math.abs(section.song[0] - playsOn) > 0.3) out.push(`  ${time(section.start)}s  a song edit: the recording goes from ${sec(playsOn)} s to ${section.song[0]} s (how it sounds is not measured)`);
     }
     out.push(`  ${time(section.start)}-${time(section.end)}s  ${section.what}${section.song ? `, ${section.song[0]} to ${section.song[1]} s of the recording` : ""}`);
     last = section;

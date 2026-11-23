@@ -338,6 +338,23 @@ export function waiverNotes(waivers = [], { codes = null } = {}) {
       : `${code} is waived ${count} times here: likely a kino false positive, not taste. Tell the kino maintainers what it flagged and why it was right.`);
 }
 
+/**
+ * One receipt note for each waive_check of jump_cut an edit sent that silenced a finding: which pair
+ * of layers it was ("waive_check jump_cut L1 waived the jump_cut finding L1 + L2 at 3.9 s"). A
+ * waiver on either piece of the pair waives it. `nameOf(id)` is the name a finding's ref uses; a
+ * target that matches no finding makes no note (check's stale waivers line covers it).
+ */
+export function pairWaiverNotes(findings, operations, nameOf) {
+  const notes = [];
+  for (const operation of operations) {
+    if (operation?.type !== "waive_check" || operation.code !== "jump_cut") continue;
+    const names = [operation.target].flat().map((id) => nameOf(id));
+    const hit = findings.filter((finding) => finding.rule === "jump_cut" && finding.waived != null && (finding.refs ?? [finding.ref]).some((ref) => operation.target === "*" || names.includes(ref)));
+    for (const finding of hit.slice(0, 3)) notes.push(`waive_check jump_cut ${names.join(", ")} waived the jump_cut finding ${(finding.refs ?? [finding.ref]).join(" + ")}${finding.at != null ? ` at ${finding.at} s` : ""}`);
+  }
+  return [...new Set(notes)];
+}
+
 // frozen_picture on drawn animation: a cel held on purpose. The agent waives one by naming the
 // hold as drawn in its reason ("drawn hold", "held cel"); such a waiver covers only holds shorter
 // than DRAWN_HOLD_SECONDS (2 s is a guess: the study's held cels ran about 0.4 to 1.5 s). A longer

@@ -287,13 +287,13 @@ function joinOf(map, mapB, a, b, at, kind, ref) {
   const nameB = ref(b.layer);
   if (!right.edge && right.nearest) advice.push(`enter on the phrase edge: {"op":"update_layer","layer":"${nameB}","properties":{"mediaOffset":${right.nearest.t}}}`);
   if (!left.edge && left.nearest) advice.push(`end ${ref(a.layer)} on the phrase edge at song ${left.nearest.t} s (bar ${left.nearest.bar}): its mediaDuration ${round(a.layer.mediaDuration ?? a.end - a.start, 3)} becomes ${round((a.end - a.start) + left.nearest.t - a.to, 3)} (the join moves ${round(left.nearest.t - a.to, 2)} s; move its fade out and the next piece with it)`);
-  return { at: round(at, 2), kind, left, right, step, keyDistance: keys, chroma: similarity == null ? null : round(similarity, 2), click, flags, advice, layers: [ref(a.layer), ref(b.layer)] };
+  return { at: round(at, 2), kind, gap: round(Math.max(0, b.start - a.end), 3), left, right, step, keyDistance: keys, chroma: similarity == null ? null : round(similarity, 2), click, flags, advice, layers: [ref(a.layer), ref(b.layer)] };
 }
 
 /**
  * Facts for every place the song is cut, jumped or joined in a scene: `maps` {src: map}, `ref(layer)`
  * names a layer for a call. Each join {at, kind, left, right, step, keyDistance, chroma, click, flags,
- * advice, layers}. Kinds: "in" (the song starts mid-song), "jump" (a piece joins one that does not play on
+ * advice, layers} (gap: seconds of silence between the pieces, on a jump, gap or song change). Kinds: "in" (the song starts mid-song), "jump" (a piece joins one that does not play on
  * from it), "gap" (the song is out for a moment and resumes on its own clock), "song change" (another
  * song), "out" (the song is cut before its own ending). A split that plays on with no gap is no join.
  */
