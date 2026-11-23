@@ -2046,13 +2046,67 @@ export function resvgCrashError(error, scene, time) {
   return wrapped;
 }
 
+// The contents of linked picture files, by file: "<path>\0<size>:<change time>:<file number>" → a
+// hash of the bytes. At most PICTURE_HASHES entries, the oldest out first.
+const PICTURE_HASHES = 4096;
+const pictureHashes = new Map();
+
+// `svg` with each linked picture named by its bytes instead of its path, for the frame cache key.
+// A check or look render writes its footage pictures into a temporary folder of its own
+// (renderSceneFramesNow), so the same picture had another path on every call and no drawn frame
+// with footage was ever reused: after an edit to a clip in a group, check drew all 172 frames of
+// luma_jump again (7.7 s of an 11 s check on a 32 s trailer, 2026-11-23). Same bytes, same picture.
+// A file that cannot be read keeps its path and "missing".
+// Exported for tests.
+export function linkedContentSvg(svg) {
+  if (!svg.includes("kino-frame://")) return svg;
+  return svg.replace(/kino-frame:\/\/media\/[^"'\s<>]+/g, (link) => {
+    const file = linkedFile(link);
+    let id;
+    try {
+      const info = statSync(file, { bigint: true });
+      id = `${file}\0${info.size}:${info.mtimeNs}:${info.ino}`;
+    } catch { return `${link}#missing`; }
+    let hash = pictureHashes.get(id);
+    if (!hash) {
+      try { hash = createHash("sha256").update(readFileSync(file)).digest("base64url"); } catch { return `${link}#missing`; }
+      pictureHashes.set(id, hash);
+      if (pictureHashes.size > PICTURE_HASHES) pictureHashes.delete(pictureHashes.keys().next().value);
+    }
+    return `kino-picture:${extname(file).toLowerCase()}:${hash}`;
+  });
+}
+
+const RANDOM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const LAYER_ID_ATTRIBUTE = / data-layer-id="([^"]*)"/g;
+
+// `svg` with the scene's random layer IDs renamed in the order they first appear, for the frame
+// cache key. An agent that rebuilds its video (every layer deleted and added again) gets its named
+// layers back with the same IDs, but the ones without a name of their own (a trace_image outline's
+// 60 paths) get new random IDs, which the SVG names in data-layer-id (render.js renderLayerAt; its
+// element IDs are counters): the 28 heaviest frames of a trailer (4 to 5 MB of SVG each) were drawn
+// again on every rebuild (2026-11-23). The attribute only names a group, so two SVGs equal up to a
+// renaming of them draw the same picture.
+// Exported for tests.
+export function renamedLayerIdsSvg(svg, scene) {
+  const random = new Set();
+  for (const layer of scene?.layers ?? []) if (typeof layer.id === "string" && RANDOM_ID.test(layer.id)) random.add(layer.id);
+  if (!random.size) return svg;
+  const names = new Map();
+  return svg.replace(LAYER_ID_ATTRIBUTE, (whole, id) => {
+    if (!random.has(id)) return whole;
+    if (!names.has(id)) names.set(id, ` data-layer-id="\u0001${names.size}"`);
+    return names.get(id);
+  });
+}
+
 // The renderFrameCache key of a drawn frame. Chromium's pixels depend on the card it draws with
 // (rasterizer.graphicsKey), so a frame drawn on the processor is not reused for an export that asks
-// for the card, or the other way round.
-function frameCacheKey(svg, rendererOptions, { raw, rasterizer, draft }) {
-  return renderFrameCache.key(svg, { rendererOptions, raw, renderer: rasterizer ? "chromium" : "resvg", ...(draft ? { draft } : {}),
-    ...(rasterizer?.graphicsKey ? { graphics: rasterizer.graphicsKey } : {}),
-    ...(svg.includes("kino-frame://") ? { linkedFiles: linkedFilesKey(svg) } : {}) });
+// for the card, or the other way round. Linked pictures count by their bytes (linkedContentSvg) and
+// random layer IDs by where they first appear (renamedLayerIdsSvg).
+function frameCacheKey(svg, rendererOptions, { raw, rasterizer, draft, scene }) {
+  return renderFrameCache.key(renamedLayerIdsSvg(linkedContentSvg(svg), scene), { rendererOptions, raw, renderer: rasterizer ? "chromium" : "resvg", ...(draft ? { draft } : {}),
+    ...(rasterizer?.graphicsKey ? { graphics: rasterizer.graphicsKey } : {}) });
 }
 
 // Check frames up to BATCH_FRAME_PIXELS go to Chromium in batches of at most BATCH_FRAMES, painted
@@ -2088,7 +2142,7 @@ async function batchedCheckFrames(scene, times, media, fonts, dimensions, { rast
       const scriptProblems = media.scripts ? await media.scripts.prepare([time], signal) : [];
       const svg = frameSvg(scene, time, media, fonts, dimensions, { rasterizer, draft: true });
       // Its own key: a frame drawn in a batch may differ a little from one drawn alone.
-      const key = batchable(svg) ? `batch\n${frameCacheKey(svg, rendererOptions, { raw: true, rasterizer, draft: true })}` : null;
+      const key = batchable(svg) ? `batch\n${frameCacheKey(svg, rendererOptions, { raw: true, rasterizer, draft: true, scene })}` : null;
       drawn.push({ time, svg, key, frame: key ? renderFrameCache.get(key) : null, scriptProblems });
     }
     const wanted = drawn.filter((entry) => !entry.frame && entry.key);
@@ -2122,7 +2176,7 @@ async function renderPng(scene, time, media, fonts, dimensions, { design = false
   if (!rasterizer) await resvgReadsFiles();
   svg ??= frameSvg(scene, time, media, fonts, dimensions, { design, rasterizer, mediaTime, draft, previewBlur });
   const rendererOptions = makeRendererOptions(scene, fonts, dimensions);
-  const key = frameCacheKey(svg, rendererOptions, { raw, rasterizer, draft });
+  const key = frameCacheKey(svg, rendererOptions, { raw, rasterizer, draft, scene });
   const cached = renderFrameCache.get(key);
   if (cached) return cached;
   let result;
