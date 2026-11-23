@@ -517,7 +517,78 @@ export function layerBounds(prepared, layer, time) {
   const xs = corners.map((corner) => corner.x);
   const ys = corners.map((corner) => corner.y);
   const box = { left: Math.min(...xs) - pad, top: Math.min(...ys) - pad, right: Math.max(...xs) + pad, bottom: Math.max(...ys) + pad };
-  return { at, xs, ys, left: Math.max(0, box.left), top: Math.max(0, box.top), right: Math.min(scene.width, box.right), bottom: Math.min(scene.height, box.bottom) };
+  return { at, matrix, xs, ys, left: Math.max(0, box.left), top: Math.max(0, box.top), right: Math.min(scene.width, box.right), bottom: Math.min(scene.height, box.bottom) };
+}
+
+// look zoom grid:true: how many columns (letters) and rows (numbers) divide a box `width` x
+// `height` in the layer's own units: the long side in 8, the short side in as many square-ish
+// cells as fit (at least 1), so A-H by 1-8 at most.
+const GRID_LONG = 8;
+export function gridCells(width, height) {
+  const long = Math.max(width, height), short = Math.min(width, height);
+  const count = Math.max(1, Math.min(GRID_LONG, Math.round((GRID_LONG * short) / Math.max(long, 1e-6))));
+  return width >= height ? { columns: GRID_LONG, rows: count } : { columns: count, rows: GRID_LONG };
+}
+const GRID_LETTERS = "ABCDEFGH";
+const gridNumber = (value) => String(Number(value.toFixed(1)));
+
+// The words that map a grid label to the layer's own coordinates (a path's points and a layer's
+// x, y, width and height use them), with one worked cell.
+export function gridText({ width, height, columns, rows }) {
+  const cellWidth = width / columns, cellHeight = height / rows;
+  const column = Math.min(2, columns - 1), row = Math.min(1, rows - 1);
+  const span = (index, size, count) => `${gridNumber(index * size)}-${gridNumber(index === count - 1 ? count * size : (index + 1) * size)}`;
+  return `grid ${GRID_LETTERS[0]}-${GRID_LETTERS[columns - 1]} × 1-${rows} over the layer's own box ${gridNumber(width)}×${gridNumber(height)} (0,0 is its top left; a path's points use these units), cells ${gridNumber(cellWidth)}×${gridNumber(cellHeight)}: cell ${GRID_LETTERS[column]}${row + 1} is x ${span(column, cellWidth, columns)}, y ${span(row, cellHeight, rows)}. Letters run left to right (x), numbers top to bottom (y). Drawn on this picture only.`;
+}
+
+// Draws the labeled grid on the zoom crop `context` (`width`×`height` px): the layer's own box
+// divided as gridCells says, put through the layer's matrix (so a turned or scaled layer's grid
+// turns and scales with it). `toCrop(x, y)` maps a layer-local point to crop pixels.
+function drawGrid(context, { width, height, columns, rows }, toCrop, canvasWidth, canvasHeight) {
+  ensureLabelFont();
+  // The layer's own right and down directions on the crop, as unit steps, and a cell's size in px.
+  const origin = toCrop(0, 0), right = toCrop(width, 0), down = toCrop(0, height);
+  const unit = (to) => { const length = Math.max(Math.hypot(to.x - origin.x, to.y - origin.y), 1e-6); return { x: (to.x - origin.x) / length, y: (to.y - origin.y) / length }; };
+  const along = unit(right), below = unit(down);
+  const cellPixels = Math.min(Math.hypot(right.x - origin.x, right.y - origin.y) / columns, Math.hypot(down.x - origin.x, down.y - origin.y) / rows);
+  const size = Math.round(Math.min(18, Math.max(11, Math.min(canvasWidth, canvasHeight) / 28)));
+  const line = (a, b) => { context.beginPath(); context.moveTo(a.x, a.y); context.lineTo(b.x, b.y); context.stroke(); };
+  const lines = () => {
+    for (let column = 0; column <= columns; column += 1) line(toCrop((width * column) / columns, 0), toCrop((width * column) / columns, height));
+    for (let row = 0; row <= rows; row += 1) line(toCrop(0, (height * row) / rows), toCrop(width, (height * row) / rows));
+  };
+  context.save();
+  context.lineJoin = "round";
+  context.strokeStyle = "rgba(0,0,0,0.55)"; // a dark edge under the line, so it shows on light pictures too
+  context.lineWidth = 3;
+  lines();
+  context.strokeStyle = "rgba(255,43,214,0.95)";
+  context.lineWidth = 1;
+  lines();
+  // Labels sit just inside the top edge (letters) and the left edge (numbers), at each cell's middle.
+  if (cellPixels >= size + 2) {
+    context.font = `600 ${size}px kino-label, sans-serif`;
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.lineWidth = 3;
+    const inset = size * 0.8;
+    const label = (text, point) => {
+      const x = Math.min(Math.max(point.x, size), canvasWidth - size), y = Math.min(Math.max(point.y, size), canvasHeight - size);
+      context.strokeStyle = "rgba(0,0,0,0.85)";
+      context.strokeText(text, x, y);
+      context.fillStyle = "#ff2bd6";
+      context.fillText(text, x, y);
+    };
+    for (let column = 0; column < columns; column += 1) {
+      const top = toCrop((width * (column + 0.5)) / columns, 0);
+      label(GRID_LETTERS[column], { x: top.x + below.x * inset, y: top.y + below.y * inset });
+    }
+    for (let row = 0; row < rows; row += 1) {
+      const left = toCrop(0, (height * (row + 0.5)) / rows);
+      label(String(row + 1), { x: left.x + along.x * inset, y: left.y + along.y * inset });
+    }
+  }
+  context.restore();
 }
 
 /**
@@ -816,9 +887,11 @@ export function createLook({ cache, outDirectory, mediaRoot, renderSettings }) {
     // its letters too). The crop is drawn `size` px on its long edge, at most 2× (a small layer)
     // and never in less detail than look frame's default width (`frameWidth` px across the
     // scene); the image is at most `maxEdge` px on its long side.
-    async zoomImage(prepared, { layer, time, size = ZOOM_EDGE, frameWidth = 480, maxEdge = 1280 }) {
+    // `grid` (true) draws a labeled grid over the layer's own box on the crop only (gridCells,
+    // drawGrid); the answer's `grid` has the box and cell counts for gridText.
+    async zoomImage(prepared, { layer, time, size = ZOOM_EDGE, frameWidth = 480, maxEdge = 1280, grid = false }) {
       const scene = prepared.scene;
-      const { at, xs, ys, left, top, right, bottom } = layerBounds(prepared, layer, time);
+      const { at, matrix, xs, ys, left, top, right, bottom } = layerBounds(prepared, layer, time);
       if (!(right - left >= 1 && bottom - top >= 1)) throw new Error(`Layer ${layer.id} is outside the scene at ${time}s, so there is nothing to zoom into. Look at a frame instead.`);
       const longEdge = Math.max(right - left, bottom - top);
       const detail = Math.max(size / longEdge, Math.min(frameWidth, scene.width) / scene.width);
@@ -832,8 +905,15 @@ export function createLook({ cache, outDirectory, mediaRoot, renderSettings }) {
       const width = Math.max(1, Math.min(image.width, Math.ceil(right * realScale)) - x);
       const height = Math.max(1, Math.min(image.height, Math.ceil(bottom * realScale)) - y);
       const canvas = createCanvas(width, height);
-      canvas.getContext("2d").drawImage(image, x, y, width, height, 0, 0, width, height);
-      return { png: canvas.toBuffer("image/png"), frames: [{ time, key: rendered.key, width: renderWidth }],
+      const context = canvas.getContext("2d");
+      context.drawImage(image, x, y, width, height, 0, 0, width, height);
+      let gridBox = null;
+      const ownWidth = at.width ?? 0, ownHeight = at.height ?? 0;
+      if (grid && ownWidth > 0 && ownHeight > 0) {
+        gridBox = { width: ownWidth, height: ownHeight, ...gridCells(ownWidth, ownHeight) };
+        drawGrid(context, gridBox, (lx, ly) => { const p = point(matrix, lx, ly); return { x: p.x * realScale - x, y: p.y * realScale - y }; }, width, height);
+      }
+      return { png: canvas.toBuffer("image/png"), grid: gridBox, frames: [{ time, key: rendered.key, width: renderWidth }],
         crop: { x: Math.round(x / realScale), y: Math.round(y / realScale), width: Math.round(width / realScale), height: Math.round(height / realScale), scale: Number(realScale.toFixed(2)) },
         layerSize: { width: Math.round(Math.abs((at.width ?? 0) * (at.scaleX ?? 1))), height: Math.round(Math.abs((at.height ?? 0) * (at.scaleY ?? 1))) },
         // Whether part of the layer itself (not the margin around it) is off screen, so the crop
@@ -1014,7 +1094,7 @@ export function createLook({ cache, outDirectory, mediaRoot, renderSettings }) {
           context.lineTo(still.x, band);
           context.lineTo(left, band);
           context.closePath();
-          context.fillStyle = "rgba(0,0,0,0.45)";
+          context.fillStyle = "rgba(0,0,0,0.55)";
           context.fill();
           context.setLineDash([4, 3]);
           context.lineWidth = 1;
