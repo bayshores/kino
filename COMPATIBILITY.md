@@ -958,6 +958,10 @@ How to read it:
   one-point spikes, `"brush"` streaks along `roughenAngle` (engine/shapeModifiers.test.js, backend/agent-shape-modifiers.test.mjs).
 - **Splatter paths**: Verified. `add_layer {layerType:"path", properties:{splatter:true}}` draws a seeded splat (body,
   drops shrinking with distance, streaks; splash, drip, spray) as plain path data (engine/shapes.test.js, agent-shape-modifiers).
+- **Pen strokes**: Verified. `penSize` (thinning, tapers, jitter, boil, seed, order) draws each subpath as a filled
+  outline (perfect-freehand, MIT, in engine/pen.js) that swells with seeded pressure, tapers, keeps a pointed tip while it
+  draws on and boils per step; edit then look draws the same pixels as export; Lottie holds a path key per change
+  (engine/pen.test.js, backend/agent-shape-modifiers.test.mjs).
 - **Type material**: Verified. A text layer's `material {wear, texture, print}` (seeded edge wear, grain/brush/crackle/halftone
   inside the letters, a misregistered second print) draws on the glyph outlines in the export renderer: wear 0.5 removes 24-26% of
   Inter 700's pixels, seeds differ, amount 0 is the same SVG, letters animated apart with outside strokes match the whole word

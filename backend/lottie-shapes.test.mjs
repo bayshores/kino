@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { lottieShapeParts, lottieShapes, roundedBoxMask } from "./lottie-shapes.mjs";
-import { interpolatePath, pathBounds, serializePath } from "../engine/vectorPath.js";
+import { interpolatePath, parsePath, pathBounds, serializePath } from "../engine/vectorPath.js";
+import { penPath } from "../engine/pen.js";
 
 function property(values, dimension = 1) {
   const normalized = values.map((value) => Array.isArray(value) ? value.slice(0, dimension) : [value]);
@@ -593,4 +594,15 @@ test("a twist, bloat and round corners export the outline kino draws, keyed whil
   const shape = groups.flatMap((group) => group.it).find((item) => item.ty === "sh");
   assert.equal(shape.ks.a, 1, "the changing outline is keyed");
   assert.ok(shape.ks.k[1].s[0].v.length > shape.ks.k[0].s[0].v.length / 2, "the twisted frame has its fine points");
+});
+
+test("a pen path exports the outline kino draws, filled with the stroke color, a held key per boil step", () => {
+  const pen = layer("path", { path: "M0 50 L200 50", pathBounds: { width: 200, height: 100 }, fill: "none", stroke: "#ff0000", strokeWidth: 0, penSize: 8, penBoil: 10 });
+  const [still] = lottieShapes(pen, [pen], "Pen", { ...helpers, times: [0] });
+  assert.equal(still.nm, "Shape Pen");
+  assert.deepEqual(still.it.find((item) => item.ty === "fl").c.k, [1, 0, 0]);
+  const drawn = parsePath(penPath("M0 50 L200 50", { ...pen, type: "path" }, 0))[0];
+  assert.deepEqual(still.it.find((item) => item.ty === "sh").ks.k.v, [drawn.start, ...drawn.segments.map((segment) => segment.end)]);
+  const [boiling] = lottieShapes(pen, [pen, pen, pen], "Pen", { ...helpers, times: [0, 0.05, 0.15] });
+  assert.deepEqual(boiling.it.find((item) => item.ty === "sh").ks.k.map((key) => key.t), [0, 2]);
 });

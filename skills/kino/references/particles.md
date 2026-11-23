@@ -1,7 +1,7 @@
 # Particles
 
 Overlays made inside kino: embers, sparks, snow, dust, rain, streaks, bokeh, fog and light
-leaks. No stock overlay file is needed.
+leaks, and hand-drawn pen strokes. No stock overlay file is needed.
 
 ## Particles and overlays
 
@@ -64,3 +64,13 @@ leaks. No stock overlay file is needed.
 - Lightning, electric arcs: add_animation {layer, effect:"lightning", start, duration} draws white jagged bolts with glow, redrawn 12/s; from:[x,y], to:[x,y] (0..1 of the box) pin an arc.
 - Bolts over a shot: {"op":"add_animation","layer":"shot","effect":"lightning","start":1,"duration":0.3,"parameters":{"bolts":4,"breaks":0.35}} (breaks: brushed dashes).
 - library {topic:"search", search:"particles"} lists all nine looks (embers, sparks, bokeh, dust, snow, rain, fog, streaks, light-leaks), each with when it fits.
+
+## Pen strokes: drawn lines and doodles
+
+- `penSize` (px) draws each subpath of a path as one hand-made stroke: a filled outline in the `stroke` color that swells with a seeded pressure and tapers (`penTaperStart`, `penTaperEnd`: 0..1 of the stroke). `penJitter` (px) wobbles it, `penBoil` (8 to 12 a second) redraws the wobble, `penSeed` picks it. A draw-on keeps the tip tapered; `penOrder:"sequence"` draws subpaths one after another. Fields: library {topic:"rules", name:"pen"}.
+- Few points a stroke, one doodle per subject, on a hit; people and faces come from footage (cut-out outline), not drawn by hand.
+
+```json
+{"op":"add_layer","layerType":"path","name":"mark","properties":{"x":300,"y":200,"width":200,"height":200,"path":"M20 180 L100 20 L180 180 M50 120 L150 120","fillEnabled":false,"stroke":"#FFD166","penSize":12,"penOrder":"sequence"}}
+{"op":"add_animation","layer":"mark","preset":"trim","start":0.5,"duration":0.6}
+```

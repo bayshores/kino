@@ -241,6 +241,8 @@ function worldBox(matrix, box) {
 }
 
 const finite = (value, fallback = 0) => (Number.isFinite(value) ? value : fallback);
+// How wide a layer's outline draws: its stroke, or a pen stroke (shapeModifiers.js penSize). Text strokes are not counted.
+const strokeWeight = (layer) => layer.type === "text" ? 0 : Math.max(finite(layer.strokeWidth), finite(layer.penSize));
 const clamp01 = (value) => Math.max(0, Math.min(1, finite(value, 1)));
 // The paint's alpha (0 to 1): a gradient's most opaque stop, or with `least` its clearest one (a
 // vignette or a scrim that is clear somewhere hides nothing whole, so it is not opaque).
@@ -349,13 +351,13 @@ export function kinoTimeline(document, sceneId, { fonts, fps, reuse = true } = {
       // Letter spacing (percent of the font size) and case: page_chrome finds tracked caps labels.
       letterSpacing: isTextLayer ? finite(layer.letterSpacing) : null, textCase: isTextLayer ? layer.textCase ?? "normal" : null,
       sceneBackground: layer.sceneBackground === true,
-      fill, painted: media || (fill != null && fillAlpha(fill) > 0.05) || (layer.strokeWidth > 0 && layer.type !== "text"),
+      fill, painted: media || (fill != null && fillAlpha(fill) > 0.05) || (strokeWeight(layer) > 0),
       opaque: (media && !keyed) || (fill != null && fillAlpha(fill, true) >= 0.5),
       ...(keyed ? { keyed: true } : {}),
       // The paint's clearest alpha: a scrim's fill alpha hides what is under it no more than its opacity would.
       ...(!media && fill != null ? { paintAlpha: fillAlpha(fill, true) } : {}),
       // An outline's paint and width (accent_budget counts an accent stroke).
-      stroke: layer.strokeWidth > 0 && layer.type !== "text" ? { paint: layer.stroke ?? null, width: finite(layer.strokeWidth) } : null,
+      stroke: strokeWeight(layer) > 0 ? { paint: layer.stroke ?? null, width: strokeWeight(layer) } : null,
       shadow: layer.shadow ? { blur: finite(layer.shadow.blur), x: finite(layer.shadow.x), y: finite(layer.shadow.y), color: layer.shadow.color ?? null } : null,
       blur: finite(layer.blur), radius: finite(layer.radius),
       restWidth: finite(layer.width), restHeight: finite(layer.height), restX: finite(layer.x), textResize: isTextLayer ? layer.textResize ?? "fixed" : null,
@@ -578,7 +580,7 @@ export function kinoTimeline(document, sceneId, { fonts, fps, reuse = true } = {
   // A stroke drawing on, or a dash marching along (engine/strokeTrim.js), moves on screen while its
   // box stays put, so a diagram whose lines draw themselves is not standing still.
   for (const item of items) {
-    if (!(item._layer.strokeWidth > 0)) continue;
+    if (!(strokeWeight(item._layer) > 0)) continue;
     const trims = tweens.filter((tween) => tween.itemId === item.id && tween.keys.some((key) => TRIM_MOTION_KEYS.has(key)));
     if (!trims.length) continue;
     item.samples.moving ??= new Uint8Array(count);

@@ -2975,7 +2975,8 @@ function lottieAnimation(scene, options, media, dimensions, fontRegistry, warnin
       layer,
       states,
       `Layer “${layer.name ?? layer.id}”`,
-      {property, colorToRgba},
+      // The sample times serve a boiling pen stroke (engine/pen.js).
+      {property, colorToRgba, times: frameTimes},
     );
     target.push(applyEffects(vectorLayer([parts], transform, {
       name: layer.name ?? layer.type, frameCount, nextIndex,
