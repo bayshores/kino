@@ -68,6 +68,8 @@ Contents: Taste · Basics and style · Keep it small · Polish (what a viewer ca
   headline: `stacked_label` warns and its fix deletes the label. Let the headline stand alone.
 - Give each cut a reason: a beat (half-beat grid or cue, within a frame), a word edge or pause, or the
   fastest point of a move (cut on action). `cut_motivation` warns when over 40% of 8+ cuts have none.
+- Vary the busyness every 2-bar phrase: a hold, a stutter, a beat of stillness, then a release.
+  With a rhythm, `rhythm_arc` warns on 3 phrases in a row with about the same count of visual events.
 
 ## Keep it small
 

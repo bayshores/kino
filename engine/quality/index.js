@@ -30,6 +30,7 @@ import { headCutOff } from "./rules/people.js";
 import { shapeGuess } from "./rules/shape.js";
 import { askUnmet } from "./rules/ask.js";
 import { musicIgnored } from "./rules/musicFollow.js";
+import { rhythmArc } from "./rules/rhythmArc.js";
 import { boilTooFast, doodleClutter, doodleOffTarget, penTooThin } from "./rules/drawn.js";
 import { outOfSync } from "./rules/sync.js";
 import { beatKick, cutMotivation, deckUnused, fewTechniques, flatSections, metronome, plainBeats, styleAvoided, styleWanted, techniqueRepeat, textSlides } from "./rules/style.js";
@@ -143,6 +144,7 @@ export const RULES = [
   rule("transitions_dense", "warn", transitionsDense, "at most 2 large transitions per 6 beats, or as often as 2+ saved references cut (a full-frame shot's move from its first frame is camera, and an effect on a layer that stays on screen is a look, not a transition)"),
   rule("static_scene", "warn", staticScene, "something changes within the hold + 2 s"),
   rule("off_beat", "warn", offBeat, "an accent near a beat lands on it (1 frame to 70 ms off is a near miss; one clearly between beats is syncopation and is left alone)"),
+  rule("rhythm_arc", "warn", rhythmArc, "with a rhythm, not 3 equally busy 2-bar phrases in a row (no hold, stop or doubling)"),
   rule("centered_run", "warn", centeredRun, "not everything centred in 3 sections in a row"),
   rule("card_grid", "warn", cardGrid, "no identical card grids"),
   rule("accent_stripe", "warn", accentStripe, "no left-edge accent stripes"),
@@ -230,7 +232,7 @@ export const FINAL_GATES = Object.freeze(RULES.filter((entry) => entry.final).ma
 // receipt as open notes instead (TASTE_WARNINGS from consistency.js are the same kind). word_load
 // too: how many words a video shows is a style (a lyric video is all words); each text's own
 // reading time stays reading_time's gate.
-export const TASTE_RULES = Object.freeze(["reference_kinds", "restraint", "first_entrance", "off_beat", "reference_drift", "jump_cut", "end_on_fade", "word_load", ...TASTE_WARNINGS]);
+export const TASTE_RULES = Object.freeze(["reference_kinds", "restraint", "first_entrance", "off_beat", "rhythm_arc", "reference_drift", "jump_cut", "end_on_fade", "word_load", ...TASTE_WARNINGS]);
 /**
  * True for a finding that blocks a final render (unless waived with a reason). In a real edit
  * (a brief, over 30 layers: `real`, the default) every error and every warning but a taste one
