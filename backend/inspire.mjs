@@ -21,10 +21,10 @@
 // only sent, never saved.
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { beatFit, beatFitLine } from "./measure/beat-fit.mjs";
 import { readReplay, replayLines } from "./measure/replay-graph.mjs";
 import { ONSCREEN_KINDS, onscreenMoments, onscreenNote, suggestStyleLines, suggestionText, typeNote } from "./measure/suggest.mjs";
@@ -149,6 +149,25 @@ export const LIVE_EVERY_MS = 250;
 export const LIVE_WIDTH = 320;
 
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+const FILE_ID = /^file:[0-9a-f]{16}$/i;
+
+/**
+ * The id of a local video file, file:<16 hex>: a hash of its size and its first and last megabyte
+ * (reads at most 2 MiB, never the whole file). The same bytes give the same id wherever they sit.
+ */
+export async function fileRefId(file) {
+  const handle = await open(file, "r");
+  try {
+    const { size } = await handle.stat();
+    const hash = createHash("sha256").update(String(size));
+    const edge = Buffer.alloc(Math.min(size, 1 << 20));
+    for (const at of size > edge.length * 2 ? [0, size - edge.length] : [0]) {
+      const { bytesRead } = await handle.read(edge, 0, edge.length, at);
+      hash.update(edge.subarray(0, bytesRead));
+    }
+    return `file:${hash.digest("hex").slice(0, 16)}`;
+  } finally { await handle.close(); }
+}
 const THUMB_HOST = "i.ytimg.com";
 const MAX_THUMB_BYTES = 2 * 1024 * 1024;
 
@@ -204,6 +223,8 @@ export const NO_YTDLP = "yt-dlp is not installed, so kino cannot search YouTube.
  */
 export function refId(text) {
   const value = String(text ?? "").trim();
+  // A local video file kino measured (addFile): file:<16 hex>, from the file's size and its first and last megabyte.
+  if (FILE_ID.test(value)) return value.toLowerCase();
   if (VIDEO_ID.test(value)) return `yt:${value}`;
   if (value.startsWith("yt:") && VIDEO_ID.test(value.slice(3))) return value;
   let url;
@@ -1253,12 +1274,14 @@ export function createInspire(deps) {
     return started;
   }
 
-  const fileOf = (id, ext) => path.join(directory, `${id.slice(3)}.${ext}`);
-  const stripsOf = (id) => path.join(directory, "strips", id.slice(3));
-  const stillsOf = (id) => path.join(directory, "stills", id.slice(3));
-  const soundOf = (id) => path.join(directory, "sounds", `${id.slice(3)}.m4a`);
+  // The name a reference's files go by: the video id, or file.<hex> for a local file (a YouTube id has no dot).
+  const keyOf = (id) => (id.startsWith("file:") ? `file.${id.slice(5)}` : id.slice(3));
+  const fileOf = (id, ext) => path.join(directory, `${keyOf(id)}.${ext}`);
+  const stripsOf = (id) => path.join(directory, "strips", keyOf(id));
+  const stillsOf = (id) => path.join(directory, "stills", keyOf(id));
+  const soundOf = (id) => path.join(directory, "sounds", `${keyOf(id)}.m4a`);
   const clipsRoot = path.join(directory, "clips");
-  const clipOf = (id, ext = "mp4") => path.join(clipsRoot, `${id.slice(3)}.${ext}`);
+  const clipOf = (id, ext = "mp4") => path.join(clipsRoot, `${keyOf(id)}.${ext}`);
 
   // Keeps a measure's downloaded copy (mp4 or webm) as the reference's clip; returns its extension.
   async function keepClip(record, file) {
@@ -1321,7 +1344,7 @@ export function createInspire(deps) {
     return {
       id: record.id, title: record.title, channel: record.channel, duration: record.duration, url: record.url,
       thumb: Boolean(record.thumb), kind: isSound(record) ? "sound" : "video", ...(record.vertical ? { vertical: true } : record.vertical === false ? { vertical: false } : {}),
-      ...(record.clip ? { clip: true } : {}),
+      ...(record.clip ? { clip: true } : {}), ...(record.local ? { local: true } : {}),
       ...(record.views != null ? { views: record.views } : {}), ...(record.verified ? { verified: true } : {}), ...(record.followers != null ? { followers: record.followers } : {}),
       ...(record.doubt ? { doubt: record.doubt } : {}), ...(measured ? { measuredDoubt: measured } : {}), ...(record.same ? { same: true } : {}), ...(record.copies?.length ? { copies: record.copies } : {}),
       state: running?.id === record.id ? "measuring" : waiting >= 0 ? "queued" : isSound(record) && !record.sound && record.state === "measured" ? "found" : record.state,
@@ -1506,12 +1529,15 @@ export function createInspire(deps) {
     // Queued only for its voice facts (measureHeardLater): a full measure when it needs one anyway.
     if (heardOnly.delete(id) && !forced.has(id) && !isSound(record) && !unmeasured(record)) return measureHeard(record, signal);
     if (isSound(record)) return measureSound(record, signal);
-    const folder = path.join(workRoot, `${record.id.slice(3)}-${randomUUID().slice(0, 8)}`);
+    const folder = path.join(workRoot, `${keyOf(record.id)}-${randomUUID().slice(0, 8)}`);
     const force = forced.delete(id);
+    // A local file is read where it is: nothing is downloaded, copied or moved.
+    const local = record.local?.path ?? null;
     try {
-      if (!force && youtube.paused()) throw botCheckError();
+      if (local) { if (!existsSync(local)) throw new Error(`${local} is not there any more.`); }
+      else if (!force && youtube.paused()) throw botCheckError();
       await mkdir(folder, { recursive: true, mode: 0o700 });
-      const file = await heavy.download(record.id.slice(3), folder, { signal, force });
+      const file = local ?? await heavy.download(record.id.slice(3), folder, { signal, force });
       setPhase(record, "reading cuts");
       const probed = await heavy.probe(file, { signal });
       // The downloaded picture tells a vertical edit for sure (a search only guesses from the link).
@@ -1577,7 +1603,7 @@ export function createInspire(deps) {
       Object.assign(record, { state: "measured", numbers, bpm: beat?.bpm ?? null, error: null, measuredAt: new Date(now()).toISOString(), version: INSPIRE_VERSION,
         fingerprint, strips, fingerprintError, stills, stillsEach: STILLS_EACH, seconds, ...(heard ? { heard } : {}), ...(look ? { look, same: sameFrames(look) } : {}) });
       // The copy is kept for the inspire screen's player (keepClip); a failure only leaves it out.
-      try { const ext = await keepClip(record, file); if (ext) record.clip = ext; } catch { /* played on its page only */ }
+      if (!local) { try { const ext = await keepClip(record, file); if (ext) record.clip = ext; } catch { /* played on its page only */ } }
     } catch (error) {
       if (signal.aborted) record.state = "found";
       else Object.assign(record, { state: "failed", error: String(error?.message ?? error).split("\n")[0].slice(0, 200) });
@@ -1798,6 +1824,35 @@ export function createInspire(deps) {
   }
 
   /**
+   * Adds a video file on this computer as a reference (file:<hash>, see fileRefId). It is measured
+   * where it sits, by the same queue and steps as a downloaded copy; only the small things measuring
+   * makes (strips, stills, numbers) are kept, never the video. A file kino knows is answered as it is.
+   */
+  async function addFile(projectId, file, { by, signal } = {}) {
+    const id = await fileRefId(file);
+    const known = await load(id);
+    if (known) {
+      // The same bytes from another place: measure from where the file is now.
+      if (known.local && known.local.path !== file) { known.local.path = file; await save(known).catch(() => {}); }
+      return summary(known);
+    }
+    await start();
+    const probed = deps.probe ? await deps.probe(file, { signal }) : null;
+    if (probed && !(probed.width > 0 && probed.height > 0)) throw new Error(`${path.basename(file)} has no picture.`);
+    const title = path.basename(file, path.extname(file)).slice(0, 100) || "local video";
+    const record = { id, title, channel: "local file", duration: Number(probed?.duration) > 0 ? probed.duration : 0, state: "found", thumb: false, local: { path: file }, replayAt: new Date(now()).toISOString(),
+      ...(probed?.width > 0 ? { vertical: probed.height > probed.width } : {}) };
+    refs.set(id, record);
+    await save(record);
+    await updateProject(projectId, (state) => {
+      const made = { n: state.nextSearch, query: `file ${title}`, by: by ?? "you", at: new Date(now()).toISOString(), state: "done", wanted: 1, ids: [id], count: 1 };
+      state.nextSearch += 1;
+      state.searches = [...state.searches, made].slice(-MAX_SEARCHES);
+    });
+    return summary(record);
+  }
+
+  /**
    * One reference. With `wait` (ms), a reference not measured yet moves to the front of the queue
    * and this waits up to that long for its numbers.
    */
@@ -1827,7 +1882,7 @@ export function createInspire(deps) {
    */
   const replayAsks = new Map();
   function fillReplay(record) {
-    if (!deps.replay || isSound(record) || record.replayAt || youtube.paused()) return null;
+    if (!deps.replay || isSound(record) || record.local || record.replayAt || youtube.paused()) return null;
     if (!replayAsks.has(record.id)) {
       replayAsks.set(record.id, (async () => {
         try {
@@ -1844,7 +1899,7 @@ export function createInspire(deps) {
 
   // A reference measured on its own (no whisper yet) gets its voice facts when an agent reads or saves it.
   function wantVoice(record) {
-    if (!record?.heard?.voiceLater || isSound(record) || record.state !== "measured" || !heavy.heard || !heavy.download || heardOnly.has(record.id)) return;
+    if (!record?.heard?.voiceLater || isSound(record) || record.state !== "measured" || !heavy.heard || !(heavy.download || record.local) || heardOnly.has(record.id)) return;
     heardPending.add(record.id);
     heardOnly.add(record.id);
     enqueue(record.id, { first: true });
@@ -1859,7 +1914,7 @@ export function createInspire(deps) {
       enqueue(id, { first: true });
     } else if (record.heard?.voiceLater) {
       wantVoice(record);
-    } else if (!isSound(record) && record.state === "measured" && !Number.isFinite(record.heard?.lufs) && heavy.heard && heavy.download && !heardOnly.has(id)) {
+    } else if (!isSound(record) && record.state === "measured" && !Number.isFinite(record.heard?.lufs) && heavy.heard && (heavy.download || record.local) && !heardOnly.has(id)) {
       // Measured before its loudness was kept (heard.lufs, render loudness "auto"): only the listen
       // runs again, on the same small copy, when the agent asks (library inspire "measure yt:…").
       heardPending.add(id);
@@ -2161,7 +2216,7 @@ export function createInspire(deps) {
   // small copy and runs heard() only, never for every project at launch. A failure leaves it out
   // (never guessed) and is not tried again this run.
   function measureHeardLater(record) {
-    if (heardTried.has(record.id) || !heavy.heard || !heavy.download) return;
+    if (heardTried.has(record.id) || !heavy.heard || !(heavy.download || record.local)) return;
     heardTried.add(record.id);
     heardPending.add(record.id);
     heardOnly.add(record.id);
@@ -2169,11 +2224,12 @@ export function createInspire(deps) {
   }
 
   async function measureHeard(record, signal) {
-    const folder = path.join(workRoot, `${record.id.slice(3)}-heard-${randomUUID().slice(0, 8)}`);
+    const folder = path.join(workRoot, `${keyOf(record.id)}-heard-${randomUUID().slice(0, 8)}`);
+    const local = record.local?.path ?? null;
     try {
-      if (youtube.paused()) return;
+      if (local ? !existsSync(local) : youtube.paused()) return;
       await mkdir(folder, { recursive: true, mode: 0o700 });
-      const file = await heavy.download(record.id.slice(3), folder, { signal });
+      const file = local ?? await heavy.download(record.id.slice(3), folder, { signal });
       const heard = await heavy.heard(file, { seconds: record.seconds, bpm: record.bpm ?? null, signal, voice: true });
       if (heard) { record.heard = heard; await save(record); }
     } catch { /* left out */ } finally {
@@ -2283,11 +2339,11 @@ export function createInspire(deps) {
 
   /** The ids of every reference kept in the cache. */
   async function cachedIds() {
-    try { return (await readdir(directory)).filter((name) => name.endsWith(".json")).map((name) => `yt:${name.slice(0, -5)}`); }
+    try { return (await readdir(directory)).filter((name) => name.endsWith(".json")).map((name) => (name.startsWith("file.") ? `file:${name.slice(5, -5)}` : `yt:${name.slice(0, -5)}`)); }
     catch { return []; }
   }
 
-  return { start, search, origin, searchView, soundTasteEntry, add, forget, importSound, soundFile, reference, remeasure, cancel, setSaved, setSeen, typeLabels, seenStatus, setTake, savedTakes, savedCount, labelsRevision, savedIds, savedKeys, setLooking, setIdeas, toggleIdea, answerIdeas, projectView, thumbFile, clipFile, stripsFor, savedStills, savedFingerprints, savedRhythms, savedLoudness, savedPace, cachedIds, summary: (id) => summary(refs.get(id)) };
+  return { start, search, origin, searchView, soundTasteEntry, add, addFile, forget, importSound, soundFile, reference, remeasure, cancel, setSaved, setSeen, typeLabels, seenStatus, setTake, savedTakes, savedCount, labelsRevision, savedIds, savedKeys, setLooking, setIdeas, toggleIdea, answerIdeas, projectView, thumbFile, clipFile, stripsFor, savedStills, savedFingerprints, savedRhythms, savedLoudness, savedPace, cachedIds, summary: (id) => summary(refs.get(id)) };
 }
 
 /**
@@ -2554,7 +2610,7 @@ export function searchText(query, results, { kind = "videos", collapsed = [], dr
 
 /** One reference in full: its numbers, where the longest shot is and its cut times. */
 export function referenceText(ref, { full = false } = {}) {
-  const head = `${ref.id} ${quoted(ref.title)} · ${ref.channel || "?"} · ${clock(ref.duration)}${shapeWords(ref)}${sourceWords(ref)} · ${ref.url}`;
+  const head = `${ref.id} ${quoted(ref.title)} · ${ref.channel || "?"} · ${clock(ref.duration)}${shapeWords(ref)}${sourceWords(ref)}${ref.local ? "" : ` · ${ref.url}`}`;
   if (ref.kind === "sound") {
     if (!ref.sound) return `${head}\nsound effect: ${numbersLine(ref)}`;
     const s = ref.sound;

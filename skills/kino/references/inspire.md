@@ -5,7 +5,7 @@ How other edits are cut and move: kino searches YouTube (the person's yt-dlp; no
 ## What is measured
 
 - Cuts: shots, cuts a second, median and longest shot (in beats too), the bpm and cuts on the beat (within 0.08 s).
-- The fingerprint (Apple Vision, Mac only; elsewhere named as not measured): motion and holds, camera moves, cuts in motion, blur dips, dissolves, text on screen, what stays in place, palette and brightness. Text numbers are reliable; motion numbers advise (handheld reads as camera moves); reveals can mistake interface labels for captions.
+- The fingerprint (Apple Vision, Mac only; elsewhere named as not measured): motion and holds, camera moves, cuts in motion, blur dips, dissolves, text on screen, what stays in place, palette and brightness. Text numbers are reliable; motion numbers advise (handheld reads as camera moves).
 - A measured reference lists words heard in it (a voice or the song) and a footage `said:` call; a scan of a captionless video offers that line as `library {"topic":"footage","scan":"F1","said":"<line>"}`.
 - One video is measured at a time. Searches and saved references belong to the project; the numbers are shared.
 - yt-dlp missing: the search says how to install it (`KINO_YTDLP`). Downloads need deno, node or bun (`KINO_YTDLP_JS`). On YouTube's "not a bot" sign-in, kino pauses 15 minutes.
@@ -13,7 +13,7 @@ How other edits are cut and move: kino searches YouTube (the person's yt-dlp; no
 ## Before the plan
 
 - After the brief, `step:` asks for 2+ saved references, each studied (`look {mode:"reference"}`) and labeled (`name:"seen …"`), before `set_plan`. Its search comes from the brief's names, quotes and song (`Or without the song` is in both). Results far longer than the video and song releases are dropped (`Dropped N:` names 3; `name:"yt:<id>"` opens one); `shared:` lists words many titles have, dropped ones too. Until then the first edit that adds layers or animations is refused (`order_needed`). A final render of 5 s or more with none saved is refused (`reference_needed`), as is one whose references were all saved after its first build. `waive_check {code:"reference", target:"*", reason}` skips all.
-- Saving the brief's `about` line searches its quote (and the quote with up to 6 words beside it in their message) and keeps what the subject is known for in `state.origin` (a word in 40% of 6+ titles; the 3 most viewed). With a word and none of their footage, `next:` leads to a footage search for `<about quote> <word>`, then a scan with `want:"<word>"`.
+- Saving the brief's `about` line searches its quote (and the quote with up to 6 words beside it in their message) and keeps what the subject is known for in `state.origin`. With a word and none of their footage, `next:` leads to a footage search for `<about quote> <word>`, then a scan with `want:"<word>"`.
 - Best first: views, verified channel, 2 a channel, then frames (SigLIP) against the words and taste (saved = liked, unsaved = rejected). Copies collapse (`N copies hidden`). `doubt:` is slop from the title (AI, SEO, tutorial, template, stock, hashtags, few views, under 6 s) or kino's measure (a patch in place 60%+, almost no cuts, text on plain, 10 min+); `same frames`: an AI loop or a still. `fit:` holds it to the brief (`3:08 for a 20 s edit: name the stretch you take`; 9:16 once measured). Reject AI imagery or voice, templates, stock, reuploads.
 - Compare first: one search (same words again = one) and under 3 results read (a study or look): `step:` and a save lead to a second search with new results. A save needs `take:"<structure, pacing, type, transitions or sound: what>"`, plus `1:02 to 1:20` for a reference 3x the video; a longer take is cut at a whole word (stretch kept; it says so).
 
@@ -21,8 +21,9 @@ How other edits are cut and move: kino searches YouTube (the person's yt-dlp; no
 
 - `library {topic:"inspire", search:"walking tour edit"}` lists what it found, with ids like `yt:tgEWNHVbk3U`. `library {topic:"inspire"}` lists the project's searches and saved ones.
 - `library {topic:"inspire", name:"yt:…"}` waits for its numbers, prints a `skeleton:` line (shots, holds, fast runs, change point, lettering, motion, beat cuts) and lists its cut times (`*` on the beat); `full:true` lists all.
-- It also prints up to 3 public "most replayed" humps with kino's shot count and median shot inside each. Facts only: a graph is scaled to its own video, a hump can be a liked part or an unclear one, and `check` and the defaults never read them.
-- A video the person linked needs no search: `name:"yt:<id>"` or `name:"measure yt:<id>"`, or the whole link in `search` (watch, youtu.be or `/shorts/`). kino reads its title and length and measures it.
+- It also prints up to 3 public "most replayed" humps with kino's shot count and median shot inside each. Facts only: `check` and the defaults never read them.
+- A linked video needs no search: `name:"yt:<id>"` or `name:"measure yt:<id>"`, or the whole link in `search` (watch, youtu.be or `/shorts/`).
+- A video file on this computer works too: `name:"save /abs/path/edit.mp4"` (or an imported `/api/media/<id>.mp4`) gives `file:<hash>`, measured where it sits (no copy kept); `look reference`, `versus` and `borrow_rhythm` take it.
 - `name:"save yt:…"` (`"save yt:… as launch"` keys it for a board `move.ref` `"launch@3.1"`), `"unsave yt:…"`, `"measure yt:…"` (after a failure), `"cancel"` and `"copy <project>"` (its saved references) work as named. A saved one keeps a still a second for `look versus`.
 - `borrow_rhythm {ref, seed?, order?, fit?}` lends the skeleton as cue marks `rhythm-1`, … (`at:"cue:rhythm-3"`), scaled to the scene (`fit:false` keeps its seconds). Sections are shuffled by a seed from the project id (`seed:<n>` changes it, `order:"exact"` keeps the reference's order); the receipt prints the seed and the scale. `reference_closeness` warns on copied cut timing.
 - Search, read, borrow:

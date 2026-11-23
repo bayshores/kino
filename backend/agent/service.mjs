@@ -9913,9 +9913,20 @@ export function createAgentService(deps) {
       const keyed = verb === "save" ? /^(.*?)\s+as\s+(\S+)$/i.exec(rest.trim()) : null;
       const key = keyed?.[2] ?? null;
       if (key && !/^[a-z0-9][a-z0-9_-]{0,47}$/i.test(key)) throw new AgentError("bad_input", `"${key}" is not a reference key: letters, digits, - and _ (up to 48), such as phone-film or teaser-2026.`);
-      const id = refId(keyed ? keyed[1] : rest);
-      if (!id) throw new AgentError("bad_input", `"${rest}" is not a YouTube reference: use an id from the search, such as yt:dQw4w9WgXcQ, or a youtube.com link.`);
-      let known = await deps.inspire.reference(id);
+      const target = keyed ? keyed[1] : rest;
+      let id = refId(target);
+      // A video on this computer (an absolute path, or an imported media src) is measured where it is.
+      let known = null;
+      if (!id && verb !== "unsave" && deps.inspire.addFile) {
+        const file = await localVideoFile(target);
+        if (file) {
+          try { known = await deps.inspire.addFile(projectId, file, { by }); }
+          catch (error) { throw new AgentError("bad_input", `kino could not read ${file} as a video: ${error.message}`); }
+          id = known.id;
+        }
+      }
+      if (!id) throw new AgentError("bad_input", `"${rest}" is not a reference: use an id from the search, such as yt:dQw4w9WgXcQ, a youtube.com link, an absolute path to a video file, or an imported video's src (/api/media/<id>.mp4).`);
+      known ??= await deps.inspire.reference(id);
       // A video no search found yet (a link the person gave): kino reads its title and length
       // with yt-dlp (nothing is downloaded) and measures it like a search result.
       if (!known && verb !== "unsave") {
@@ -9990,6 +10001,16 @@ export function createAgentService(deps) {
     }
     const view = await deps.inspire.projectView(projectId);
     return { project: projectId, text: projectText(view), data: { searches: view.searches.length, saved: view.saved } };
+  }
+
+  // The file behind a reference named by an absolute path or an imported media src
+  // (/api/media/<id>.mp4), or null when the text is neither or the file is not there.
+  async function localVideoFile(text) {
+    const value = String(text ?? "").trim();
+    const id = mediaIdFromSource(value);
+    const file = id && deps.mediaRoot ? path.join(deps.mediaRoot, id) : path.isAbsolute(value) ? value : null;
+    if (!file) return null;
+    return (await stat(file).catch(() => null))?.isFile() ? file : null;
   }
 
   // An agent's new save (saving one again, to add a key, always passes): refused while the one

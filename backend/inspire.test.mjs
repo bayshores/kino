@@ -630,6 +630,41 @@ test("the queue measures one reference at a time, keeps the numbers, the thumbna
   assert.deepEqual((await failing.projectView("p2")).searches.map((search) => [search.state, search.error]), [["failed", "yt-dlp failed: HTTP Error 429"]]);
 });
 
+test("a local video file is a reference: a file: id from its bytes, measured where it sits (no download, no copy), saved like any other", async () => {
+  const directory = path.join(folder, "local");
+  const video = path.join(folder, "local-edit.mp4");
+  await writeFile(video, "not really a video");
+  let downloads = 0;
+  const measured = [];
+  const inspire = createInspire({
+    directory,
+    projectState: memoryProjects(),
+    download: async () => { downloads += 1; throw new Error("a local file is never downloaded"); },
+    probe: async () => ({ duration: 12, width: 1920, height: 1080 }),
+    findShots: async (file) => { measured.push(file); return { shots: [{ start: 0 }, { start: 4 }, { start: 8 }], flashes: [], fps: 25, levels: [] }; },
+    findBeats: async () => ({ beats: [0, 4, 8], bpm: 15 }),
+  });
+  const added = await inspire.addFile("p1", video, { by: "you" });
+  assert.match(added.id, /^file:[0-9a-f]{16}$/);
+  assert.equal(refId(added.id), added.id, "refId takes it back");
+  assert.equal(refId("file:xyz"), null);
+  assert.deepEqual([added.title, added.local, added.vertical], ["local-edit", true, false]);
+  // The same bytes from another place are the same reference (and are read from there from now on).
+  const copy = path.join(folder, "local-edit-copy.mp4");
+  await writeFile(copy, "not really a video");
+  assert.equal((await inspire.addFile("p1", copy)).id, added.id);
+  const ref = await inspire.reference(added.id, { wait: 5000 });
+  assert.equal(ref.state, "measured", JSON.stringify(ref));
+  assert.deepEqual([ref.numbers.shots, ref.numbers.cuts, ref.bpm], [3, [4, 8], 15]);
+  assert.deepEqual([downloads, measured], [0, [copy]], "measured in place, from where the file is now");
+  assert.equal(ref.clip, undefined, "no copy of the video is kept");
+  assert.equal(await readFile(copy, "utf8"), "not really a video", "the person's file stays where it is");
+  assert.ok((await readdir(directory)).includes(`file.${added.id.slice(5)}.json`));
+  assert.ok((await inspire.cachedIds()).includes(added.id));
+  assert.equal(await inspire.setSaved("p1", added.id), 1);
+  assert.deepEqual((await inspire.projectView("p1")).saved, [added.id]);
+});
+
 test("while an agent call runs, measuring waits, but a ref a call waits for goes at once, with the one ahead of it", async () => {
   const ended = callStarted();
   try {
