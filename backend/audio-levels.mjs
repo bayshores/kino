@@ -35,10 +35,20 @@ export function loudnessOption(value) {
 }
 // Plain gain raises a quiet mix by at most this much, so near silence is not turned into hiss.
 const MAX_GAIN_DB = 20;
-// The limiter takes peaks down by at most this much. When reaching the target would take more, the
-// gain stops there and the file comes out quieter: one gain for the whole mix keeps every line's
-// balance, where a moving gain (loudnorm's dynamic mode) would shift lines against each other.
+// The limiter takes the mix down by at most this much (dB over the -1 dBTP target), except on brief
+// peaks. When reaching the target would take more, the gain stops there and the file comes out
+// quieter: one gain for the whole mix keeps every line's balance, where a moving gain (loudnorm's
+// dynamic mode) would shift lines against each other.
 const MAX_LIMITING_DB = 6;
+// Brief peaks (a tick, a click, a hit's attack) may be limited by more. The measure, from the mix's
+// 0.1 s peaks (PEAK_WINDOWS) at a gain: the windows the limiter takes more than MAX_LIMITING_DB off.
+// Joined where they touch, each such run must be BRIEF_PEAK_SECONDS or shorter, all of them together
+// BRIEF_SHARE of the sounding mix or less, and none over MAX_PEAK_LIMITING_DB; past any of these the
+// gain holds, so a dense mix asked far louder is not crushed. One short tick at volume 1.6 held a 40 s
+// music edit asked for -10 at -15.7 LUFS under the single-peak cap (the bar edits sit at -8.7 to -10.4).
+const BRIEF_PEAK_SECONDS = 0.3;
+const BRIEF_SHARE = 0.05;
+const MAX_PEAK_LIMITING_DB = 20;
 // A trial encode further than this from the target corrects the gain, at most LOUDNESS_TRIALS trials in all.
 const TARGET_TOLERANCE_LU = 0.3;
 const LOUDNESS_TRIALS = 5;
@@ -107,24 +117,92 @@ export function measureMixLevels(inputs, graph, signal) {
   return measure([...inputs, "-filter_complex", `${graph},${METER}`], signal);
 }
 
+/** The same mix's 0.1 s peaks ([{t, peak}], dBFS at the limiter's 192 kHz): one FFmpeg run that writes nothing. */
+export async function measureMixWindows(inputs, graph, signal) {
+  const printed = await runExportProcess(ffmpeg(), ["-hide_banner", "-nostdin", "-loglevel", "error", ...inputs, "-filter_complex", `${graph},${PEAK_WINDOWS}`, "-f", "null", "-"], signal);
+  return readPeakWindows(printed).windows;
+}
+
+/**
+ * What the limiter takes off a mix raised by `gainDb`, from its 0.1 s peaks (`windows`: [{t, peak}],
+ * dBFS, PEAK_WINDOWS), in dB over the -1 dBTP target: { mostDb, at, restDb, briefSeconds, share,
+ * runs: [{from, to, mostDb, at}], fits }. `runs` are the stretches limited more than MAX_LIMITING_DB,
+ * `restDb` the most taken anywhere else, `share` the runs' part of the sounding windows; `fits` says
+ * whether they stay brief peaks (BRIEF_PEAK_SECONDS each, BRIEF_SHARE in all, MAX_PEAK_LIMITING_DB).
+ */
+export function limitingAt(windows, gainDb) {
+  const runs = [];
+  let most = -Infinity, at = null, rest = 0, hard = 0;
+  for (const window of windows) {
+    const db = window.peak + gainDb - TRUE_PEAK_TARGET_DBTP;
+    if (db > most) { most = db; at = window.t; }
+    if (!(db > MAX_LIMITING_DB)) { rest = Math.max(rest, db); continue; }
+    hard += 1;
+    const last = runs.at(-1);
+    if (last && window.t - last.last <= PEAK_WINDOW + 0.011) Object.assign(last, { last: window.t, to: window.t + PEAK_WINDOW }, db > last.mostDb ? { mostDb: db, at: window.t } : {});
+    else runs.push({ from: window.t, to: window.t + PEAK_WINDOW, last: window.t, mostDb: db, at: window.t });
+  }
+  const share = windows.length ? hard / windows.length : 0;
+  const fits = share <= BRIEF_SHARE && most <= MAX_PEAK_LIMITING_DB && runs.every((run) => run.to - run.from <= BRIEF_PEAK_SECONDS + 1e-6);
+  return { mostDb: round1(Math.max(0, most)), at, restDb: round1(rest), briefSeconds: round1(hard * PEAK_WINDOW), share, fits,
+    runs: runs.map((run) => ({ from: round1(run.from), to: round1(run.to), mostDb: round1(run.mostDb), at: round1(run.at) })) };
+}
+
+// The most gain (dB) between `low` (fits) and `high` whose limiting stays brief peaks (limitingAt).
+function briefHeadroom(windows, low, high) {
+  if (limitingAt(windows, high).fits) return high;
+  for (let step = 0; step < 12 && high - low > 0.05; step += 1) {
+    const middle = (low + high) / 2;
+    if (limitingAt(windows, middle).fits) low = middle; else high = middle;
+  }
+  return Math.floor(low * 10) / 10;
+}
+
+// What a receipt keeps of limitingAt: the counts and the 3 hardest brief peaks in time order.
+const kept = ({ mostDb, at, restDb, briefSeconds, runs }) => ({ mostDb, at: round1(at), restDb, briefSeconds, peaks: runs.length,
+  runs: [...runs].sort((a, b) => b.mostDb - a.mostDb).slice(0, 3).sort((a, b) => a.from - b.from) });
+
+// Why a gain just over `gainDb` would not fit as brief peaks, in words, with the time it names.
+function heldReason(windows, gainDb) {
+  const over = limitingAt(windows, gainDb + 0.2);
+  const long = over.runs.find((run) => run.to - run.from > BRIEF_PEAK_SECONDS + 1e-6);
+  if (over.mostDb > MAX_PEAK_LIMITING_DB) return { at: over.at, text: `the peak at ${round1(over.at)} s would need over ${MAX_PEAK_LIMITING_DB} dB of limiting` };
+  if (long) return { at: long.at, text: `${round1(long.to - long.from)} s at ${long.from}-${long.to} s would need over ${MAX_LIMITING_DB} dB of limiting, longer than a brief peak (${BRIEF_PEAK_SECONDS} s)` };
+  return { at: over.runs[0]?.at ?? over.at, text: `over ${MAX_LIMITING_DB} dB of limiting would cover ${over.briefSeconds} s (${Math.round(over.share * 100)}% of the sound, past the ${BRIEF_SHARE * 100}% brief peaks may take) at ${over.runs.slice(0, 3).map((run) => `${run.at} s`).join(", ")}${over.runs.length > 3 ? ", ..." : ""}` };
+}
+
 /**
  * The FFmpeg filter that brings a mix to a loudness target, placed before the master limiter: one
  * plain gain for the whole mix, so the balance between its sounds never changes. `levels` measure
- * the mix (measureMixLevels); `target` is a LOUDNESS_TARGETS key; `correction` (dB) adds to the
- * gain after a trial encode came out off target. The gain stops at 20 dB (`capped`) and where the
- * limiter would take peaks down more than 6 dB (`held`, with `loudestAt`, the peak that holds it).
- * Returns { target, targetLufs, gainDb, correction, capped, held, loudestAt, filter }, or null for
- * "off", an unknown target, or a mix too short or quiet to measure.
+ * the mix (measureMixLevels, plus `windows` from measureMixWindows when the peaks might hold it);
+ * `target` is a LOUDNESS_TARGETS key; `correction` (dB) adds to the gain after a trial encode came
+ * out off target. The gain stops at 20 dB (`capped`) and where the limiter would take more than 6 dB
+ * off the mix (`held`, with `loudestAt`, the peak that holds it): without windows, off its loudest
+ * peak; with them, off more than brief peaks (limitingAt), `heldBy` saying why and `limiting` what
+ * the limiter takes at the gain. Returns { target, targetLufs, gainDb, correction, capped, held,
+ * loudestAt, filter, limiting?, heldBy? }, or null for "off", an unknown target, or a mix too short or
+ * quiet to measure.
  */
 export function loudnessGain(levels, target, correction = 0, targetLufs = LOUDNESS_TARGETS[target], why = undefined) {
   if (targetLufs === undefined || levels.integratedLufs === null || levels.truePeakDbtp === null) return null;
   correction = round1(correction);
   const wanted = targetLufs - levels.integratedLufs + correction;
-  const headroom = TRUE_PEAK_TARGET_DBTP + MAX_LIMITING_DB - levels.truePeakDbtp;
-  const gainDb = round1(Math.min(MAX_GAIN_DB, wanted, headroom));
-  const held = headroom < Math.min(MAX_GAIN_DB, wanted);
+  const top = Math.min(MAX_GAIN_DB, wanted);
+  const plain = TRUE_PEAK_TARGET_DBTP + MAX_LIMITING_DB - levels.truePeakDbtp;
+  const windows = levels.windows?.length ? levels.windows : null;
+  const headroom = windows && top > plain ? briefHeadroom(windows, plain, top) : plain;
+  const gainDb = round1(Math.min(top, headroom));
+  const held = headroom < top;
+  const reason = held && windows ? heldReason(windows, gainDb) : null;
   return { target, targetLufs, gainDb, correction, capped: wanted > MAX_GAIN_DB, held,
-    loudestAt: held ? levels.loudestAt ?? null : null, filter: `volume=${gainDb}dB`, ...(why ? { why } : {}) };
+    loudestAt: held ? (reason ? round1(reason.at) : levels.loudestAt ?? null) : null, filter: `volume=${gainDb}dB`, ...(why ? { why } : {}),
+    ...(windows ? { limiting: kept(limitingAt(windows, gainDb)) } : {}), ...(reason ? { heldBy: reason.text } : {}) };
+}
+
+/** Whether a mix's loudest peak could hold the gain toward `targetLufs`, a 6 dB correction included: then its 0.1 s peaks are worth reading. */
+export function peaksMayHold(levels, targetLufs) {
+  if (!Number.isFinite(targetLufs) || levels.integratedLufs === null || levels.truePeakDbtp === null) return false;
+  return levels.truePeakDbtp + Math.min(MAX_GAIN_DB, targetLufs - levels.integratedLufs + MAX_LIMITING_DB) > TRUE_PEAK_TARGET_DBTP + MAX_LIMITING_DB;
 }
 
 // A song-led mix is not turned down under the song it is built on. The thresholds are guesses (nothing
@@ -227,7 +305,7 @@ export async function fitGain(levels, target, lead, trial) {
   }
   // A peak that limited the gain but still let the mix land on target (a loud song's own level
   // sits close to its peaks) is not named as the reason the target was missed.
-  if (best.loudness?.held && Math.abs(best.off) <= TARGET_TOLERANCE_LU) best = { ...best, loudness: { ...best.loudness, held: false, loudestAt: null } };
+  if (best.loudness?.held && Math.abs(best.off) <= TARGET_TOLERANCE_LU) { const { heldBy, ...loudness } = best.loudness; best = { ...best, loudness: { ...loudness, held: false, loudestAt: null } }; }
   return { ...best, trials, first };
 }
 
@@ -259,9 +337,14 @@ export async function fitLimiterCeiling(inputs, graph, { codecArgs, format, dire
  */
 export function describeLevels({ integratedLufs, loudnessRangeLu = null, truePeakDbtp }, loudness = null) {
   if (truePeakDbtp === null) return "silent";
-  const held = loudness?.held ? `, held under by the peak at ${loudness.loudestAt} s: lower that sound to reach it` : "";
+  const held = !loudness?.held ? "" : loudness.heldBy ? `, held under: ${loudness.heldBy}: lower those sounds to reach it`
+    : `, held under by the peak at ${loudness.loudestAt} s: lower that sound to reach it`;
   const why = loudness?.why ? `: ${loudness.why}` : "";
-  const target = loudness ? ` (target ${loudness.targetLufs} ${loudness.target}${why}${held})` : "";
+  // Brief peaks limited past 6 dB to reach the target: how much, where, and the most taken elsewhere.
+  const limiting = loudness?.limiting;
+  const brief = limiting?.peaks ? `; the limiter takes up to ${limiting.mostDb} dB off ${limiting.peaks} brief ${limiting.peaks === 1 ? "peak" : "peaks"} (${limiting.briefSeconds} s: ` +
+    `${limiting.runs.map((run) => `${run.at} s ${run.mostDb} dB`).join(", ")}${limiting.peaks > limiting.runs.length ? ", ..." : ""}), ${limiting.restDb > 0 ? `at most ${limiting.restDb} dB elsewhere` : "nothing elsewhere"}` : "";
+  const target = loudness ? ` (target ${loudness.targetLufs} ${loudness.target}${why}${held}${brief})` : "";
   const measured = integratedLufs === null ? "too short to measure LUFS" : `${integratedLufs} LUFS${target}`;
   const range = loudnessRangeLu === null ? "" : `, range ${loudnessRangeLu} LU`;
   return `${measured}${range}, true peak ${signed(truePeakDbtp)} dBTP${truePeakDbtp > 0 ? " (clips)" : ""}`;

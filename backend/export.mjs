@@ -22,7 +22,7 @@ import { normalizeRenderQuality, motionSampleTimes, createSampleBlend, MAX_MOTIO
 import { shutterFps, shutterSampleCount } from "../engine/previewBlur.js";
 import { frameReference, inspectMotion, inspectRenderedOutput } from "./render-output-audit.mjs";
 import { cuts as modelCuts } from "../engine/quality/analysis.js";
-import { LIMITER_CEILING_DB, PEAK_METER, PEAK_WINDOWS, askedLead, fitGain, fitLimiterCeiling, fitLoudness, limiterPlaces, loudMixWarning, loudnessGain, masterLimiter, measureMixLevels, mixLead, peakOver, readPeakWindows, referenceLead } from "./audio-levels.mjs";
+import { LIMITER_CEILING_DB, LOUDNESS_TARGETS, PEAK_METER, PEAK_WINDOWS, askedLead, fitGain, fitLimiterCeiling, fitLoudness, limiterPlaces, loudMixWarning, loudnessGain, masterLimiter, measureMixLevels, measureMixWindows, mixLead, peakOver, peaksMayHold, readPeakWindows, referenceLead } from "./audio-levels.mjs";
 import { analyzeAudioFile, isSoundEffect, steadyBeat } from "./audio-analysis.mjs";
 import { encodeRenderPng } from "./render-png.mjs";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
@@ -1068,7 +1068,7 @@ export async function measureMixPeaks(clips, duration, signal, { perLayer = fals
   }
   // "auto" as a render reads it: the saved references' measured loudness first (`references`, [{id, lufs}]).
   const lead = referenceLead(references) ?? await autoLoudness(heard, duration, 0, signal);
-  const gain = loudnessGain({ integratedLufs, truePeakDbtp, loudestAt: null }, lead.target, 0, lead.targetLufs, lead.why);
+  const gain = loudnessGain({ integratedLufs, truePeakDbtp, loudestAt: null, windows }, lead.target, 0, lead.targetLufs, lead.why);
   let auto = null;
   if (gain) {
     // A gain of g dB puts each peak g dB higher, so the limiter works where the peak passes ceiling - g.
@@ -1091,7 +1091,7 @@ export async function measureMixPeaks(clips, duration, signal, { perLayer = fals
       const encoder = await resolveMp4Encoder(undefined, { width: 1920, height: 1080, fps: 30 }, { signal }).catch(() => null);
       const codecArgs = encoder ? mp4AudioArgs(encoder.id, encoder.aacCodec) : mp4AudioArgs("mp4.alt");
       const graph = audioMixGraph(heard, duration, "mp4", 0);
-      fitted = await fitGain({ integratedLufs, truePeakDbtp, loudestAt: null }, lead.target, lead,
+      fitted = await fitGain({ integratedLufs, truePeakDbtp, loudestAt: null, windows }, lead.target, lead,
         (loudness) => fitLimiterCeiling(audioInputArgs(heard), `${graph},${loudness.filter}`, { codecArgs, format: "mp4", directory, signal }));
     } finally { await removeTempFolder(directory); }
     const ceiling = fitted.ceiling;
@@ -3291,6 +3291,9 @@ async function planMasterLimiter(audioInputs, duration, format, options, directo
   // level and anything else gets the web's (mixLead).
   const lead = typeof options.loudness === "number" ? askedLead(options.loudness)
     : options.loudness === "auto" ? referenceLead(options.referenceLoudness) ?? withoutReferences(await autoLoudness(clips, duration, start, signal), options.referenceLoudness) : null;
+  // A mix whose loudest peak could hold the gain is read every 0.1 s too (one more FFmpeg run), so
+  // brief peaks may be limited past 6 dB while the rest of the mix is not (audio-levels.mjs limitingAt).
+  if (peaksMayHold(levels, lead ? lead.targetLufs : LOUDNESS_TARGETS[options.loudness])) levels.windows = await measureMixWindows(inputs, graph, signal);
   const sound = await fitLoudness(inputs, graph, levels, lead ? lead.target : options.loudness, { codecArgs: audioCodecArgs(format, options), format, directory, signal }, lead ?? {});
   const { loudness } = sound;
   // A clip with a Volume animation is named with its volume at the loudest moment.
@@ -3298,8 +3301,8 @@ async function planMasterLimiter(audioInputs, duration, format, options, directo
   const named = clips.map((clip) => clip.volumeTrack && sceneLevels.loudestAt !== null
     ? { ...clip, volume: trackVolumeAt(clip, sceneLevels.loudestAt) } : clip);
   // With a loudness target, kino's own gain sets the peaks: lowering clip volumes would be undone by
-  // the next render's gain, and the limiter takes at most 6 dB off them (past that, the gain holds
-  // and the file comes out quieter). Sound that still clips after encoding is warned about by the file checks.
+  // the next render's gain, and the limiter takes at most 6 dB off them except on brief peaks (past
+  // that, the gain holds and the file comes out quieter). Sound that still clips after encoding is warned about by the file checks.
   return { ceiling: sound.ceiling, loudness, warning: loudness ? null : loudMixWarning(sceneLevels, named, sound) };
 }
 
@@ -3617,8 +3620,8 @@ async function fitSound(audio, duration, format, options, directory, signal, war
     let loudness, loudnessFilter;
     if (limiter.loudness) {
       loudnessFilter = limiter.loudness.filter;
-      const { target, targetLufs, gainDb, held, loudestAt, why } = limiter.loudness;
-      loudness = { target, targetLufs, gainDb, held, loudestAt, ...(why ? { why } : {}) };
+      const { target, targetLufs, gainDb, held, loudestAt, why, limiting, heldBy } = limiter.loudness;
+      loudness = { target, targetLufs, gainDb, held, loudestAt, ...(why ? { why } : {}), ...(limiting ? { limiting } : {}), ...(heldBy ? { heldBy } : {}) };
     }
     if (limiter.warning) warnings.push(limiter.warning);
     return { limiterCeiling: limiter.ceiling, loudnessFilter, loudness };

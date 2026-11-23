@@ -91,7 +91,10 @@ absolute folder (the `kino` command resolves a relative one or `~`).
   off; wait says why. Always -14: options:{loudness:"web"}. `audioLoudness` warns 2 LU off target.
   A saved reference without measured loudness: the auto receipt names the call that listens again
   and stores it, `library {topic:"inspire", name:"measure yt:..."}`.
-  `wait` shows `sound: -14 LUFS (target -14 web), range 4.2 LU, true peak -1.1 dBTP`. Without a
+  `wait` shows `sound: -14 LUFS (target -14 web), range 4.2 LU, true peak -1.1 dBTP`. The limiter
+  takes at most 6 dB off the mix, more only off brief peaks (each run 0.3 s or less, 5% of the sound
+  in all, 20 dB at most): the receipt adds `the limiter takes up to 13 dB off 1 brief peak (0.1 s:
+  5.3 s 13 dB)`; past that the gain holds and `held under:` says what held it. Without a
   target, a mix that would have clipped gets a warning naming the moment and the sounds playing
   then: lower those volumes and render again. To find every clipping place in one call, read
   `check`'s `mix:` line instead (its xN clears a place with `loudness:"off"`; sound reference).
