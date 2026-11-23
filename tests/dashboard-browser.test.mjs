@@ -2739,7 +2739,9 @@ async function raysFrame(bytes, stages) {
       const left = edgeAt(data, panel[0], 0, 1), right = edgeAt(data, panel[1], 0, -1);
       const markerLeft = edgeAt(data, marker[0], 1, 1);
       const perScene = left !== null && right !== null && markerLeft !== null && right > left ? (right - left) / 200 : perScenePixel;
-      return { filled: true, markerX: Math.round(60 + (left === null || markerLeft === null ? marker[0] - panel[0] : markerLeft - left) / perScene) };
+      // To a hundredth of a scene pixel: the check below catches a step back of 1 (0.04 s).
+      const markerX = 60 + (left === null || markerLeft === null ? marker[0] - panel[0] : markerLeft - left) / perScene;
+      return { filled: true, markerX: Math.round(markerX * 100) / 100 };
     }
     missed ??= { filled: false, panelX: panelX && Math.round(panelX), marker: Boolean(marker) };
   }
@@ -2807,6 +2809,11 @@ test("light rays play at a lower resolution on a large 2× stage; no older or un
   browser.listeners.add(keepFrame);
   const size = (height) => browser.send("Emulation.setDeviceMetricsOverride", { width: 1440, height, deviceScaleFactor: 2, mobile: false });
 
+  // This test is about the pictures the stage draws live, so it plays without the preview cache.
+  // With it, a segment kino drew before Play could take over in some runs and not in others
+  // (when the agent turns the rays back on, the scene is the one that segment shows again); the
+  // rule for when a segment takes over is previewPick.js segmentShows (playbackClock.test.js).
+  await asDashboard("settings", { compute: { previewCache: false } }, "PUT");
   // A 2× screen with the stage zoomed: about 2770×1560 device pixels, three times 1280×720.
   await size(900);
   try {
@@ -2973,8 +2980,10 @@ test("light rays play at a lower resolution on a large 2× stage; no older or un
       // the check below would compare little; measured, 97 to 100 in 100 pairs agree (on a Mac and
       // under xvfb on Linux).
       assert.ok(agreed >= 0.8 * pairs, `the arrival order and the drawn times agree for ${agreed} of ${pairs} pairs of frames`);
+      // Read to a fraction of a pixel, the same picture gives the marker within 0.5 scene pixels
+      // (10 runs on a Mac): a step back of 1 (0.04 s, a frame and a bit) is an older picture.
       const wrong = frames.map((item, index) => ({ index, ...item })).filter((item, index) =>
-        !item.filled || frames.slice(0, index).some((earlier, before) => drawnBefore(before, index) && earlier.markerX > item.markerX + 3));
+        !item.filled || frames.slice(0, index).some((earlier, before) => drawnBefore(before, index) && earlier.markerX > item.markerX + 1));
       assert.deepEqual(wrong, [], `every frame fills the stage and is no older than the ones before it: ${JSON.stringify(frames)}`);
       assert.ok(Math.max(...markers) > markerAt(1.5), `the frames show the scene playing: ${markers.join(" ")}`);
     } else {
@@ -3038,6 +3047,7 @@ test("light rays play at a lower resolution on a large 2× stage; no older or un
     await browser.send("Page.stopScreencast").catch(() => {});
     await browser.key("_").catch(() => {});
     await browser.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await asDashboard("settings", { compute: { previewCache: true } }, "PUT");
     await agent("project", { action: "open", id: "orbit" });
   }
 });

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createPlaybackClock, createTimeStore, frameStart } from "./dashboard/playbackClock.js";
-import { previewPick, previewRate, readyRuns } from "./dashboard/previewPick.js";
+import { previewPick, previewRate, readyRuns, segmentShows } from "./dashboard/previewPick.js";
 
 // A sound card whose time moves only when the test says so. `latency` is how long a sample takes
 // to reach the speakers.
@@ -176,7 +176,7 @@ test("the time store tells only on a change, and frames start on the fps grid", 
   assert.equal(frameStart(1 / 30, 30), 1 / 30, "a time on a frame is that frame, despite rounding");
 });
 
-test("the stage plays a ready preview segment, preloads the next and hands back to live at its end", () => {
+test("the stage plays a ready preview segment, preloads the next, takes over with no older picture and hands back to live at its end", () => {
   const segment = (index, ready) => ({ index, start: index * 2, end: index * 2 + 2, key: `k${index}`, ready, ...(ready ? { url: `/k${index}.mp4` } : {}) });
   const list = { on: true, rev: 7, fps: 30, projectId: "p", sceneId: "s", segments: [segment(0, true), segment(1, true), segment(2, false), segment(3, true)] };
   const at = (time, more = {}) => previewPick(list, { projectId: "p", sceneId: "s", rev: 7, time, ...more });
@@ -192,6 +192,17 @@ test("the stage plays a ready preview segment, preloads the next and hands back 
   // The timeline's line: runs of ready segments joined, for this revision only.
   assert.deepEqual(readyRuns(list, { projectId: "p", sceneId: "s", rev: 7 }), [[0, 4], [6, 8]]);
   assert.deepEqual(readyRuns(list, { projectId: "p", sceneId: "s", rev: 8 }), []);
+  // A segment takes over from the live picture only with a picture no older than the sound's time
+  // (half a frame at most): not the picture it was loaded at while the sound moved on (measured
+  // 0.05 s behind in the browser test when an edit brought its scene back). Once on the stage it
+  // stays while it has a picture.
+  const video = (currentTime, more = {}) => ({ readyState: 4, seeking: false, currentTime, ...more });
+  assert.equal(segmentShows(video(0.051), 0.1, false), false, "behind the sound: the live picture stays");
+  assert.equal(segmentShows(video(0.09), 0.1, false), true, "within half a frame");
+  assert.equal(segmentShows(video(0.3), 0.1, false), true, "ahead is not older");
+  assert.equal(segmentShows(video(0.051), 0.1, true), true, "already on the stage");
+  assert.equal(segmentShows(video(0.1, { seeking: true }), 0.1, true), false);
+  assert.equal(segmentShows(video(0.1, { readyState: 1 }), 0.1, false), false);
 });
 
 test("the play/pause key: a silent track plays while the stage plays, and the key calls play or pause", async () => {

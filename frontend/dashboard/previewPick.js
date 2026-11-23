@@ -51,6 +51,26 @@ export function readyRuns(list, { projectId, sceneId, rev }) {
 // was 70 ms, so a video could stay two frames late).
 const NUDGE_DRIFT = 0.015;
 
+// How far behind the sound a segment video may be when it takes over the stage from the live
+// picture: half a 30 fps frame.
+const REVEAL_BEHIND = NUDGE_DRIFT;
+
+/**
+ * Whether a segment `video` (an HTMLVideoElement, or the same fields) shows on the stage, `at`
+ * seconds into its segment being the sound's time there. It needs a picture for its time and no
+ * seek under way. While the live picture shows (`covering` false) it takes over only when its
+ * picture is no older than the sound by more than REVEAL_BEHIND. The live picture is drawn ahead
+ * of the sound by the time a frame takes to show, so on screen it is at the sound's time. Before,
+ * a segment showed as soon as it had a picture: when an agent's edit brought back a scene that had
+ * a segment (light rays turned off and on again), that was the picture it was loaded at while the
+ * sound moved on, and the stage went back 0.05 to 0.07 s (measured on a Mac; on a busy one the
+ * light rays browser test saw steps back of 0.1 to 0.17 s).
+ */
+export function segmentShows(video, at, covering) {
+  if (!video || video.readyState < 2 || video.seeking) return false;
+  return covering || video.currentTime >= at - REVEAL_BEHIND;
+}
+
 /**
  * The playbackRate that brings a segment video `drift` seconds ahead (+) or behind (-) of the
  * sound back to it: 10% slower or faster past NUDGE_DRIFT, and back to 1 once it is within a third
