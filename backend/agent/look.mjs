@@ -1094,7 +1094,7 @@ export function createLook({ cache, outDirectory, mediaRoot, renderSettings }) {
           context.lineTo(still.x, band);
           context.lineTo(left, band);
           context.closePath();
-          context.fillStyle = "rgba(0,0,0,0.55)";
+          context.fillStyle = "rgba(0,0,0,0.45)";
           context.fill();
           context.setLineDash([4, 3]);
           context.lineWidth = 1;
