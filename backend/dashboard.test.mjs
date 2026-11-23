@@ -12,6 +12,8 @@ import WebSocket from "ws";
 import { createAgentClient } from "./agent/client.mjs";
 import { startTestServer } from "./media.test.support.mjs";
 import { createSegmentCache } from "./render-segment-cache.mjs";
+import { createDashboard } from "./agent/dashboard.mjs";
+import { RENDER_WATCH_MS, renderReports } from "./render-watch.mjs";
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -128,6 +130,26 @@ test("the event stream says hello, replays what a reconnecting window missed, an
   assert.equal(restarted.found.length, 1);
   const tooOld = await streamEvents(`?since=999999&boot=${boot}`, (event) => event.type === "resync");
   assert.equal(tooOld.found.length, 1);
+});
+
+test("a running render is reported at each new frame 4 times a second; a report that only moves the count is not replayed", async () => {
+  const states = new Map();
+  const job = (status, progress, extra = {}) => ({ id: "R1", projectId: "p", status, progress, ...extra });
+  const sent = (jobs) => { const check = renderReports(states, jobs); return [check.reports.map((report) => [report.job.progress, report.keep]), check.running]; };
+  assert.deepEqual(sent([job("inProgress", 0.1)]), [[[0.1, true]], true]);
+  assert.deepEqual(sent([job("inProgress", 0.1)]), [[], true], "no new frame: nothing sent");
+  assert.deepEqual(sent([job("inProgress", 0.1 + 1 / 480)]), [[[0.1 + 1 / 480, false]], true], "one more frame: sent, not kept");
+  assert.deepEqual(sent([job("done", 1, { path: "/r.mp4" })]), [[[1, true]], false], "done: kept, and the checks slow down");
+  assert.deepEqual([RENDER_WATCH_MS.running, RENDER_WATCH_MS.idle, sent([])[1], states.size], [250, 1000, false, 0]);
+  // A window that reconnects gets the kept events only.
+  const directory = await mkdtemp(path.join(tmpdir(), "kino-dashboard-keep-"));
+  try {
+    const board = await createDashboard({ agentDirectory: directory, agentState: {} });
+    const first = board.publish({ type: "render", job: { id: "R1" } });
+    board.publish({ type: "render", job: { id: "R1", progress: 0.5 } }, { keep: false });
+    const last = board.publish({ type: "render", job: { id: "R1", status: "done" } });
+    assert.deepEqual(board.replay(first.seq - 1, board.boot).map((event) => event.seq), [first.seq, last.seq]);
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
 test("the images the agent saw are served for pane [3]", async () => {

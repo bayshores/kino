@@ -1,13 +1,13 @@
 // A running render's bar fills steadily: the render button's line, the render dock, the agent's
-// lane and the render list. The server reports a running render about once a second
-// (backend/index.mjs), so a bar set to each report lands in steps. Instead the bar moves at the
-// speed the render went between its last two reports, toward the newest report: never past it,
-// never back. The CSS transition does the moving (--fill-ms); reduced motion turns it off, so the
-// bar is set to each report directly.
+// lane, the line under the frame and the render list. The server reports a running render 4
+// times a second (backend/render-watch.mjs), so a bar set to each report lands in small steps.
+// Instead the bar moves at the speed the render went between its last two reports, toward the
+// newest report: never past it, never back, about one report behind. The CSS transition does the
+// moving (--fill-ms); reduced motion turns it off, so the bar is set to each report directly.
 import { useRef } from "react";
 
 /** A bar reaches a report in this long while no speed is measured yet: the report interval. */
-export const FILL_MS = 1000;
+export const FILL_MS = 250;
 // The longest one move takes (a render that hardly moves).
 const LONGEST_MS = 60_000;
 
