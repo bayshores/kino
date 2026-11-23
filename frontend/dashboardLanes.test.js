@@ -2,7 +2,9 @@
 // waveforms, agent marks and the range a "needs you" row outlines.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { agentLanes, audioLanes, beatLines, captionBlocks, knownAgents, mediaId, mixBars, MOST_TILES, needRange, rulerCues, rulerTicks, shotTiles, soundKind, soundRows, spaced, waveBars } from "./dashboard/lanes.js";
+import { agentLanes, audioLanes, beatLines, captionBlocks, knownAgents, mediaId, mixBars, MOST_TILES, needRange, rulerCues, rulerTicks, shotTiles, soundKind, soundRows, spaced, tileFootage, waveBars } from "./dashboard/lanes.js";
+import { createDocument, createLayer, createScene, parseDocument } from "../engine/model.js";
+import { splitLayer } from "../engine/splitLayer.js";
 import { createThumbnailQueue, MOST_LOADING } from "./dashboard/thumbnails.js";
 
 test("each shot is cut into tiles about a frame wide, each showing its middle frame", () => {
@@ -165,6 +167,41 @@ test("thumbnails wait for the stage's first frame, pause while it waits or plays
   queue.stage({ hidden: false });
   await settle();
   assert.deepEqual(started.slice(5), ["f"]);
+});
+
+test("after a split, each tile still loading shows a loaded thumbnail of the same footage nearby, never its neighbor's", async () => {
+  const clip = createLayer("video", { id: "clip", name: "clip", src: "/api/media/long.mp4", mediaStart: 0, mediaOffset: 2, mediaDuration: 10, mediaFreeze: "both" });
+  const title = createLayer("text", { id: "title", name: "title", text: "Hi" });
+  const document = parseDocument(createDocument({ id: "d", name: "d", scenes: [createScene({ id: "s", name: "s", width: 1280, height: 720, duration: 10, layers: [clip, title] })] }));
+  const lane = { duration: 10, width: 800, height: 40, aspect: 16 / 9 };
+  const before = shotTiles([{ start: 0, end: 10 }], lane);
+  assert.deepEqual(tileFootage(document.scenes[0].layers, before[0]), { src: clip.src, at: 2.455, reach: 0.455 }, "the file time of the tile's middle");
+  const started = [];
+  const queue = createThumbnailQueue({ load: async (url) => { started.push(url); } });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  queue.stage({ ready: true });
+  const footage = before.map((tile) => tileFootage(document.scenes[0].layers, tile));
+  queue.want(["old0"], [footage[0]]);
+  assert.equal(queue.near(footage[0]), null, "only a loaded thumbnail stands in");
+  await settle();
+  assert.equal(queue.near(footage[1]), null, "a tile never shows its neighbor's picture while the lane first loads");
+  queue.want(before.map((_, index) => `old${index}`), footage);
+  for (let round = 0; round < before.length; round += 1) await settle();
+  // The agent splits the clip at 3.7 s: the shot is cut in two, the tiles move, every key changes.
+  const layers = splitLayer(document, "s", "clip", { at: 3.7 }).document.scenes[0].layers;
+  const after = shotTiles([{ start: 0, end: 3.7 }, { start: 3.7, end: 10 }], lane);
+  const next = after.map((tile) => tileFootage(layers, tile));
+  queue.stage({ playing: true }); // nothing new loads, yet every tile has a picture
+  queue.want(after.map((_, index) => `new${index}`), next);
+  for (const [index, shows] of next.entries()) {
+    const stand = queue.near(shows);
+    assert.ok(stand, `tile ${index} has a picture`);
+    assert.ok(Math.abs(footage[Number(stand.slice(3))].at - shows.at) <= 0.5, `tile ${index} shows the file within half a tile`);
+  }
+  assert.equal(started.filter((url) => url.startsWith("new")).length, 0, "no thumbnail drawn for it");
+  assert.equal(queue.near({ ...next[0], src: "/api/media/other.mp4" }), null, "another file never stands in");
+  // A video layer hidden then shows no footage.
+  assert.equal(tileFootage([{ ...clip, visible: false }], before[0]), null);
 });
 
 test("the ruler and the shots lane never draw marks closer than a few px: a thousand beats are not a solid bar", () => {

@@ -5,6 +5,11 @@
 // browser's low priority; the server draws them only while it draws no other frame (low=1, see
 // GET /api/dashboard/frame). Plain code, tested in frontend/dashboardLanes.test.js; StagePane
 // (panes.jsx) tells the queue about the stage, TimelineLanes (lanes.jsx) asks for the thumbnails.
+//
+// An edit that splits or trims a clip moves the tiles and changes every frame's still key, so
+// each tile needs a new thumbnail. Until it loads, near() finds a loaded thumbnail of the same
+// video file at about the same file time (lanes.js tileFootage), and the lane shows that real
+// picture instead of a gray box. It costs no drawing: only thumbnails already loaded are used.
 
 // Thumbnails loading at once, at most.
 export const MOST_LOADING = 2;
@@ -13,8 +18,10 @@ const MOST_REMEMBERED = 2000;
 
 /**
  * A queue of thumbnail addresses. `load(url)` loads one (a promise). The stage's state:
- * stage({ready, waiting, playing}); the thumbnails wanted now, in order: want(urls).
- * has(url) says whether one has loaded; subscribe(listener) hears each one that finishes.
+ * stage({ready, waiting, playing}); the thumbnails wanted now, in order: want(urls, footage),
+ * where footage[i] is what urls[i] shows ({src, at, reach}, lanes.js tileFootage) or null.
+ * has(url) says whether one has loaded; near(footage) a loaded one of the same file within reach;
+ * subscribe(listener) hears each one that finishes.
  */
 export function createThumbnailQueue({ load, most = MOST_LOADING }) {
   // hidden: the window is hidden (document.hidden). Nobody sees the thumbnails, so none load and
@@ -25,11 +32,34 @@ export function createThumbnailQueue({ load, most = MOST_LOADING }) {
   const active = new Set();
   const listeners = new Set();
   let wanted = [];
+  // What each wanted or loaded footage thumbnail shows (url → {src, at, reach}), and the loaded
+  // ones by file (src → Map(url → {at, reach})). Both forget a thumbnail when `loaded` does, so
+  // neither holds more than MOST_REMEMBERED loaded ones (plus the ones wanted now).
+  const footageOf = new Map();
+  const byFile = new Map();
+  const forget = (url) => {
+    const shows = footageOf.get(url);
+    footageOf.delete(url);
+    const file = shows ? byFile.get(shows.src) : null;
+    file?.delete(url);
+    if (file && !file.size) byFile.delete(shows.src);
+  };
+  const remember = (url) => {
+    const shows = loaded.has(url) ? footageOf.get(url) : null;
+    if (!shows) return;
+    if (!byFile.has(shows.src)) byFile.set(shows.src, new Map());
+    byFile.get(shows.src).set(url, { at: shows.at, reach: shows.reach });
+  };
   const free = () => stage.ready && !stage.waiting && !stage.playing && !stage.hidden;
   const finish = (url, done) => {
     active.delete(url);
     done.add(url);
-    if (done.size > MOST_REMEMBERED) done.delete(done.values().next().value);
+    remember(url);
+    if (done.size > MOST_REMEMBERED) {
+      const oldest = done.values().next().value;
+      done.delete(oldest);
+      if (done === loaded) forget(oldest);
+    }
     for (const listener of listeners) listener();
     pump();
   };
@@ -43,8 +73,32 @@ export function createThumbnailQueue({ load, most = MOST_LOADING }) {
   }
   return {
     stage(change) { Object.assign(stage, change); pump(); },
-    want(urls) { wanted = [...urls]; pump(); },
+    want(urls, footage = []) {
+      wanted = [...urls];
+      urls.forEach((url, index) => { if (footage[index] && !footageOf.has(url)) { footageOf.set(url, footage[index]); remember(url); } });
+      // Thumbnails asked for once and never loaded (an older revision's) are forgotten.
+      if (footageOf.size > MOST_REMEMBERED * 2) {
+        const keep = new Set(wanted);
+        for (const url of [...footageOf.keys()]) if (!loaded.has(url) && !active.has(url) && !keep.has(url)) footageOf.delete(url);
+      }
+      pump();
+    },
     has: (url) => loaded.has(url),
+    /**
+     * A loaded thumbnail of the same file as `footage` at the nearest file time, when the two
+     * tiles' stretches meet (no farther apart than the longer reach), else null. Tiles side by
+     * side are a whole tile apart, so a tile never stands in for its neighbor.
+     */
+    near(footage) {
+      const file = footage ? byFile.get(footage.src) : null;
+      let best = null;
+      let gap = Infinity;
+      for (const [url, shown] of file ?? []) {
+        const distance = Math.abs(shown.at - footage.at);
+        if (distance < gap && distance <= Math.max(shown.reach, footage.reach)) { best = url; gap = distance; }
+      }
+      return best;
+    },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     status: () => ({ ...stage, loading: active.size }),
   };
