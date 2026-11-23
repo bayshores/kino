@@ -311,11 +311,14 @@ export function withDoodle(properties, { scene, fonts, scenes, layer = null } = 
   const options = doodleOptions(doodle);
   let box;
   let around = null;
+  // What the mark was made from, kept on the layer: doodle_off_target (the layer it was drawn around, and its box then) and the draw-on easing read it.
+  let made = { kind: options.kind, seed: options.seed, pad: options.pad };
   if (options.around !== undefined) {
     const target = scene?.layers?.find((entry) => entry.id === options.around) ?? scene?.layers?.find((entry) => entry.name === options.around);
     if (!target) throw new Error(`doodle around "${options.around}" is not a layer of this scene.`);
     if (layer && target.id === layer.id) throw new Error("doodle around can't be the doodle itself.");
     around = targetBox(target, scene, { fonts, scenes });
+    made = { ...made, layer: target.id, box: [around.left, around.top, around.right, around.bottom].map((value) => Math.round(value * 10) / 10) };
     box = doodleBox(options.kind, around, options.pad, scene);
   } else {
     const [w, h] = SIZES[options.kind] ?? DEFAULT_SIZE;
@@ -333,7 +336,7 @@ export function withDoodle(properties, { scene, fonts, scenes, layer = null } = 
   const pen = hasPen ? {} : { penSize: size, penTaperStart: 0.1, penTaperEnd: 0.35, penJitter: Math.round(size * 2) / 10, penSeed: options.seed, penOrder: "sequence" };
   for (const key of PEN_FIELDS) if (rest[key] !== undefined) delete pen[key];
   const paint = layer ? {} : { fillEnabled: false, ...(rest.stroke === undefined ? { stroke: lightness(scene?.background) > 0.5 ? "#111111" : "#FFFFFF" } : {}) };
-  return { ...paint, ...pen, ...rest, ...placed, path };
+  return { ...paint, ...pen, ...rest, ...placed, doodleFrom: made, path };
 }
 
 // A hex color's lightness 0..1 (0 when it is not a hex color).
@@ -342,4 +345,14 @@ function lightness(color) {
   if (!match) return 0;
   const value = parseInt(match[1], 16);
   return (0.2126 * (value >> 16) + 0.7152 * ((value >> 8) & 255) + 0.0722 * (value & 255)) / 255;
+}
+
+// The easing a doodle's draw-on gets when the agent names none: a short slow start, then an even
+// speed, as a hand draws. The default (expo-out for a trim) has about 97% of the mark down at half
+// time. A cubic bezier, so every export draws it the same; half the time is half the mark.
+export const HAND_DRAWN_EASING = [0.25, 0.05, 0.75, 0.95];
+
+/** True when an animation draws a stroke on or off (it changes strokeStart or strokeEnd). */
+export function drawsStroke(animation) {
+  return [animation?.from, animation?.to].some((values) => values && ("strokeEnd" in values || "strokeStart" in values));
 }

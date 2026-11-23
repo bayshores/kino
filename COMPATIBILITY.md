@@ -965,7 +965,13 @@ How to read it:
 - **Check advice for drawn strokes**: Verified. Info-level `pen_too_thin` (pen under 2 px at output size, scale counted; fix
   sets the penSize that draws 3 px), `boil_too_fast` (penBoil or roughenBoil over 15 a second; fix sets 10) and
   `doodle_clutter` (over 2 pen-stroked paths on screen together for 0.5 s, traced line art aside; hint only), read from the
-  model; no `doodle_off_target` yet (engine/qualityRules.test.js).
+  model (engine/qualityRules.test.js).
+- **Doodle off its target** (`doodle_off_target`): Verified. Info advice when the layer a doodle was drawn around has moved, resized
+  or animates over 8% of the box (12 px at least) away from the box saved on the doodle (`doodleFrom`) for 0.3 s while both are
+  on screen; the hint is the update_layer that sends the doodle again (engine/qualityRules.test.js, engine/doodle.test.js).
+- **Hand-drawn draw-on speed**: Verified. A trim or draw-on added to a doodle with no easing named gets a short slow start, then an even
+  speed (cubic bezier 0.25, 0.05, 0.75, 0.95: half the mark at half time, expo-out has 97%); the receipt says so
+  (backend/agent-shape-modifiers.test.mjs).
 - **Doodles**: Verified. `doodle:{kind, around?, pad?, seed?}` on a path layer writes open centerline strokes in drawing
   order and pen fields for 13 kinds (circle, underline, double-underline, arrow, cross, check, star, sparkle, bracket,
   frame, scribble, spiral, burst); `around` places it on that layer's letters' box plus pad once, when the edit applies

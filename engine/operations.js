@@ -47,7 +47,7 @@ import { songPieceOperations } from "./songMoves.js";
 import { colorFilterSteps } from "./colorFilter.js";
 import { RESIZE_ANCHORS } from "./resizeAnchor.js";
 import { refreshBehaviorLinks } from "./behaviorLinks.js";
-import { withDoodle } from "./doodle.js";
+import { HAND_DRAWN_EASING, drawsStroke, withDoodle } from "./doodle.js";
 import { frameShot } from "./footage/layout.js";
 import { normalizeLetterbox, normalizeSceneFinish } from "./sceneFinishFields.js";
 import { settleDeletedMoves } from "./moveLeftovers.js";
@@ -433,6 +433,11 @@ export function applyOperations(source, operations, {fonts, mediaBySrc, mediaByI
       // A caller-chosen id (operation.id) lets later operations in the same call address it.
       const added = { ...animation, id: operation.id || animation.id || uid() };
       if (operation.easing !== undefined) added.easing = operation.easing;
+      // A doodle's draw-on or trim with no easing named draws at a hand's even speed, not expo-out (doodle.js).
+      else if (layer.doodleFrom && operation.animation?.easing === undefined && drawsStroke(added)) {
+        added.easing = HAND_DRAWN_EASING;
+        if (reports) reports.set(operation, { handDrawn: { layerId: layer.id, easing: HAND_DRAWN_EASING } });
+      }
       if (operation.intensity !== undefined) added.intensity = operation.intensity;
       // A name the caller gave the animation (preset, effect and flat forms) is kept on it.
       if (typeof operation.name === "string" && operation.name && !operation.animation) added.name = operation.name;

@@ -368,6 +368,8 @@ export function kinoTimeline(document, sceneId, { fonts, fps, reuse = true } = {
       stroke: strokeWeight(layer) > 0 ? { paint: layer.stroke ?? null, width: strokeWeight(layer) } : null,
       // A hand-drawn look (the drawn rules): the pen's size and boil, a roughen's boil, and whether the path is traced line art.
       ...(drawnOf(layer) ? { drawn: drawnOf(layer) } : {}),
+      // What a doodle was drawn around ({layer, box: [left, top, right, bottom]}, engine/doodle.js): doodle_off_target.
+      ...(layer.doodleFrom?.layer ? { doodleFrom: layer.doodleFrom } : {}),
       shadow: layer.shadow ? { blur: finite(layer.shadow.blur), x: finite(layer.shadow.x), y: finite(layer.shadow.y), color: layer.shadow.color ?? null } : null,
       blur: finite(layer.blur), radius: finite(layer.radius),
       restWidth: finite(layer.width), restHeight: finite(layer.height), restX: finite(layer.x), textResize: isTextLayer ? layer.textResize ?? "fixed" : null,

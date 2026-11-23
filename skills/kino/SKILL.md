@@ -24,14 +24,14 @@ fill `<angle brackets>` with your words. A new video, idea first:
 
 ## Tools
 
-`mcp__kino__<verb>` (plugin: `mcp__plugin_kino_kino__<verb>`); CLI: `kino look frame t=3`, `kino <verb> --help`.
+`mcp__kino__<verb>` (plugin: `mcp__plugin_kino_kino__<verb>`); CLI: `kino <verb> --help`.
 
 | Tool | Use |
 |---|---|
 | `status` | The outline, `direction:`, `step:`, the plan and your inbox. Call it first. |
 | `edit {ops}` | Every change: a list of `{op, …}`, saved as one revision. |
 | `check` | Findings with fix ops; `{fix:"auto"}` fixes and re-checks. |
-| `look` | `sheet`, `review`, `changed`, `zoom`, `board`, … `source`: every clip. |
+| `look` | `sheet`, `review`, `changed`, `zoom`, … `source`: every clip. |
 | `inspect {targets}` | Exact fields; several at once. |
 | `render` | Files: `{action:"start", quality:"final", out:"<absolute folder>", wait:true}`. Final waits on defects. |
 | `library` | Exact rules: `{topic:"op", name}` (fields), presets, fonts, blocks. |
@@ -90,7 +90,7 @@ fill `<angle brackets>` with your words. A new video, idea first:
 - [storyboard](references/storyboard.md).
 - [sound](references/sound.md): ducking, voiceover; [library](references/sound-library.md): SFX, music; [lines](references/lines.md).
 - [color](references/color.md): grades; [cutout](references/cutout.md): cut-outs, track, pin.
-- [blur](references/blur.md), [light](references/light.md), [particles](references/particles.md); [scripts](references/script-layers.md): [3D](references/script-3d.md), [Rive](references/rive.md).
+- [blur](references/blur.md), [light](references/light.md), [particles](references/particles.md), [drawing](references/drawing.md); [scripts](references/script-layers.md): [3D](references/script-3d.md), [Rive](references/rive.md).
 - [check-and-look](references/check-and-look.md): findings; [motion](references/motion.md).
 - [ideas](references/ideas.md): story; [spine](references/spine.md): idea and lock.
 - [taste](references/taste.md): readability; [lettering](references/lettering.md).

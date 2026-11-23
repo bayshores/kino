@@ -3415,6 +3415,11 @@ export function createAgentService(deps) {
         (fields.movedWithLayer ??= []).push(...found.presetsMoved.map(({ layerId, animationId, name, what }) => `${refName(animationId, codes)}${name ? ` (${name})` : ""}${what ? ` ${what}` : ""} with ${refName(layerId, codes)}`));
         continue;
       }
+      // add_animation of a draw-on on a doodle with no easing named: the hand-drawn easing it got (engine/doodle.js).
+      if (found.handDrawn) {
+        (fields.handDrawn ??= []).push(`${refName(found.handDrawn.layerId, codes)}: no easing given, so the draw-on runs at a hand's speed (slow start, then even; easing [${found.handDrawn.easing.join(", ")}]); send easing to choose another`);
+        continue;
+      }
       // update_scene with a new duration: whole-scene animations that now end with the scene (engine/sceneLength.js).
       if (found.sceneLength) {
         const { was, now: length, animations } = found.sceneLength;

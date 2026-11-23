@@ -2748,6 +2748,21 @@ test("doodle_clutter: over two pen-stroked paths on screen together for 0.5 s is
   await silent("doodle_clutter", scene({ layers: [inked("a"), inked("b"), inked("trace", { lineArt: { src: "x", of: "clip" } }), inked("plain", { penSize: 0, strokeWidth: 4 })] }));
 });
 
+test("doodle_off_target: the layer a doodle was drawn around has moved, resized or slid away: send the doodle again", async () => {
+  const placed = { doodleFrom: { kind: "circle", seed: 3, pad: 16, layer: "card", box: [200, 200, 520, 380] } };
+  // Moved since (saved at x 600), slid away by an animation, and grown: each is advice.
+  const [moved] = await fires("doodle_off_target", scene({ layers: [rect("card", { x: 600 }), inked("ring", placed)] }));
+  assert.match(moved.message, /^"ring" was drawn around "card", which is up to 400 px away from there/);
+  assert.equal(moved.fix.kind, "hint");
+  assert.match(moved.fix.text, /^Send the doodle again/);
+  await fires("doodle_off_target", scene({ layers: [rect("card", { animations: [move(1, 1, "linear", { x: 0 }, { x: 500 })] }), inked("ring", placed)] }));
+  await fires("doodle_off_target", scene({ layers: [rect("card", { width: 480 }), inked("ring", placed)] }));
+  // On its box (a few pixels off is not), gone from the screen while it is away, or its target deleted: nothing to say.
+  await silent("doodle_off_target", scene({ layers: [rect("card", { x: 206 }), inked("ring", placed)] }));
+  await silent("doodle_off_target", scene({ layers: [rect("card", { x: 600, animations: [show(0), hide(0.2)] }), inked("ring", placed)] }));
+  await silent("doodle_off_target", scene({ layers: [inked("ring", placed)] }));
+});
+
 // ---------------------------------------------------------------- coverage
 
 test("every data rule has a bad and a good example above", () => {

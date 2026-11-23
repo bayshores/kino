@@ -29,7 +29,7 @@ import { headCutOff } from "./rules/people.js";
 import { shapeGuess } from "./rules/shape.js";
 import { askUnmet } from "./rules/ask.js";
 import { musicIgnored } from "./rules/musicFollow.js";
-import { boilTooFast, doodleClutter, penTooThin } from "./rules/drawn.js";
+import { boilTooFast, doodleClutter, doodleOffTarget, penTooThin } from "./rules/drawn.js";
 import { outOfSync } from "./rules/sync.js";
 import { beatKick, cutMotivation, deckUnused, fewTechniques, flatSections, metronome, plainBeats, styleAvoided, styleWanted, techniqueRepeat, textSlides } from "./rules/style.js";
 import { TASTE_WARNINGS, accentBudget, brandConsistency, endingCount, hookReadable, templateEnd, textOnlyOpen, overlayCoversSubject, pacingJump, roleFontDrift, storyStall, vocabularyBudget } from "./rules/consistency.js";
@@ -116,6 +116,7 @@ export const RULES = [
   rule("pen_too_thin", "info", penTooThin, "advice: pen strokes 2 px or wider at output size"),
   rule("boil_too_fast", "info", boilTooFast, "advice: boil at most 15 a second (hand-drawn: 8 to 12)"),
   rule("doodle_clutter", "info", doodleClutter, "advice: at most 2 doodles on screen at once"),
+  rule("doodle_off_target", "info", doodleOffTarget, "advice: a doodle sits on the layer it was drawn around"),
   rule("music_turn", "warn", musicTurn,"at a spine turn the music changes: a song section within 0.5 s, 4 dB either way, or a 0.5 s dip just before"),
   rule("music_hard_stop", "warn", musicHardStop, "a song does not stop while loud (last 120 ms within 10 dB of its median, volume 0.08+) with no fade, unless on a cue or beat; fix: fit_music, else a 0.25 s fade (auto)"),
   rule("voice_under_bed", "warn", voiceUnderBed, "each spoken line is 6 LU over the beds under it (music, street sound: sounds of 3 s or more), every 2 words in a row 3 LU (LUFS, voice leveled to -16 as exported, volumes and ducks applied; after a full check measures the files)"),
