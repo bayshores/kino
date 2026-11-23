@@ -25,6 +25,7 @@ import { createCutoutMedia } from "./cutout/media.mjs";
 import { createDocument, createLayer, createScene, parseDocument } from "../engine/model.js";
 import { applyOperations } from "../engine/operations.js";
 import { createEffectAnimation } from "../engine/effects/animation.js";
+import { renderSceneSvg } from "../engine/render.js";
 import { cutoutHelperPath } from "./cutout/cutout.mjs";
 import { makeBallClip, skipWithoutVision, standInHelper, visionHelper } from "./cutout.test.support.mjs";
 import { ffmpeg, ffprobe, makeAnimatedGif, run, skipWithoutMediaTools, startTestServer } from "./media.test.support.mjs";
@@ -539,6 +540,18 @@ test("cut_out outline: with no subject it holds 0.5 s then fades, states the sub
   const shapes = (layer) => layer.animations.find((animation) => animation.kind === "custom" && animation.from?.path);
   assert.equal(shapes(after).start, shapes(line).start + 1);
   assert.equal(after.animations.find((animation) => animation.kind === "out").start, 1.667);
+});
+
+test("a cut_out outline takes the pen fields: it draws as a hand-made stroke that boils on twos at frameRate 12", async (t) => {
+  const { root, cutoutMedia, document, operation } = await fakeOutline(t);
+  const made = await runCutOut(document, operation, { mediaRoot: root, cutoutMedia, reports: new Map(), operationContext: async () => ({}) });
+  const drawn = applyOperations(made, [{ type: "update_layer", sceneId: "scene", layerId: "clip-line", properties: { penSize: 6, penJitter: 2, penBoil: 12, penSeed: 3, frameRate: 12 } }]);
+  const outlineOnly = (document) => ({ ...document.scenes[0], layers: document.scenes[0].layers.filter((layer) => layer.id === "clip-line") });
+  const stroke = (time) => renderSceneSvg(outlineOnly(drawn), time).match(/<path d="(M[^"]+)" fill="#ffffff" fill-rule="nonzero"\/>/)?.[1];
+  assert.ok(stroke(0.02)?.length > 200, "the outline is a filled pen outline, not a plain stroke");
+  assert.equal(stroke(0.02), stroke(0.06), "one twos step draws one stroke");
+  assert.notEqual(stroke(0.02), stroke(0.1), "the next step boils to a new one");
+  assert.doesNotMatch(renderSceneSvg(outlineOnly(made), 0.02), /fill-rule="nonzero"\/>/, "without the pen it stays a plain stroke");
 });
 
 test("a subject cut-out leaves the clip's glow on the clip, so the glow sits behind the subject", async (t) => {

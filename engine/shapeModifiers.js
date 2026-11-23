@@ -30,6 +30,13 @@
 //   penSeed        0..9999 (0): which pressure and wobble; the same seed draws the same stroke
 //   penOrder       "together" (each subpath trims by the same share, as a stroke does) or
 //                  "sequence" (a draw-on draws the subpaths one after another)
+//   fillStyle      "solid" (absent) or "hatch", "crosshatch", "scribble": the fill is drawn as pen
+//                  strokes in the fill paint (hatch.js) instead of a flat color
+//   hatchGap       px between hatch lines, 0..500 (0 = from the shape's size); animates
+//   hatchAngle     degrees, -360..360 (-41): the direction of the hatch lines; animates
+//   hatchSize      px, 0..200 (0 = penSize, else from the gap): the hatch pen's width; animates
+//                  A hatch pen also reads penThinning, penTaperStart, penTaperEnd, penJitter,
+//                  penBoil, penSeed and penOrder (hatch lines default to "sequence").
 // The pen outlines the outline the other modifiers made; a trim draws on its centerline first.
 // Peaks of the zig zag sit on the outline's corners and segment ends. Curves are offset and
 // twisted as fine straight pieces; an outline shrunk past its middle disappears. Each step keeps
@@ -38,15 +45,17 @@
 export const MODIFIER_LAYER_TYPES = new Set(["rectangle", "ellipse", "star", "path"]);
 export const MODIFIER_REST = Object.freeze({ roundCorners: 0, bloatAmount: 0, twistAngle: 0, twistX: 0, twistY: 0, zigzagSize: 0, zigzagCount: 5, offsetAmount: 0,
   roughenSize: 0, roughenDetail: 0.5, roughenSeed: 0, roughenBoil: 0, roughenAngle: 0,
-  penSize: 0, penThinning: 0.5, penTaperStart: 0.15, penTaperEnd: 0.3, penJitter: 0, penBoil: 0, penSeed: 0 });
+  penSize: 0, penThinning: 0.5, penTaperStart: 0.15, penTaperEnd: 0.3, penJitter: 0, penBoil: 0, penSeed: 0,
+  hatchGap: 0, hatchAngle: -41, hatchSize: 0 });
 export const MODIFIER_KEYS = Object.keys(MODIFIER_REST);
 export const MODIFIER_CHOICES = Object.freeze({ zigzagPoints: ["corner", "smooth"], offsetJoin: ["miter", "round", "bevel"], roughenStyle: ["teeth", "torn", "brush"],
-  penOrder: ["together", "sequence"] });
+  penOrder: ["together", "sequence"], fillStyle: ["solid", "hatch", "crosshatch", "scribble"] });
 export const MODIFIER_CHOICE_KEYS = Object.keys(MODIFIER_CHOICES);
 const RANGES = { roundCorners: [0, 1000], bloatAmount: [-1, 1], twistAngle: [-3600, 3600], twistX: [-10000, 10000], twistY: [-10000, 10000],
   zigzagSize: [-1000, 1000], zigzagCount: [1, 100], offsetAmount: [-1000, 1000],
   roughenSize: [0, 500], roughenDetail: [0, 1], roughenSeed: [0, 9999], roughenBoil: [0, 30], roughenAngle: [-360, 360],
-  penSize: [0, 500], penThinning: [-1, 1], penTaperStart: [0, 1], penTaperEnd: [0, 1], penJitter: [0, 200], penBoil: [0, 30], penSeed: [0, 9999] };
+  penSize: [0, 500], penThinning: [-1, 1], penTaperStart: [0, 1], penTaperEnd: [0, 1], penJitter: [0, 200], penBoil: [0, 30], penSeed: [0, 9999],
+  hatchGap: [0, 500], hatchAngle: [-360, 360], hatchSize: [0, 200] };
 const MITER_LIMIT = 4;
 const ROUND_STEP = Math.PI / 18;
 // Point budgets. vectorPath.js draws at most 10,000 segments and 1,000,000 characters (about
@@ -99,11 +108,29 @@ export function penOf(state = {}, time = 0) {
     jitter: number(state, "penJitter"), seed: Math.round(number(state, "penSeed")) + step * 7919, order: state.penOrder === "sequence" ? "sequence" : "together" };
 }
 
+/**
+ * The hatch fill of a layer state at `time` seconds (hatch.js), or null when its fillStyle is
+ * solid. `gap` and `angle` (degrees) place the lines; `pen` is the pen they are drawn with: the
+ * layer's pen fields where it has them, else defaults from the gap (a hatch needs no penSize).
+ */
+export function hatchOf(state = {}, time = 0) {
+  if (!MODIFIER_LAYER_TYPES.has(state.type) || !["hatch", "crosshatch", "scribble"].includes(state.fillStyle)) return null;
+  const width = Math.max(0, finite(state.width, 0)), height = Math.max(0, finite(state.height, 0));
+  const gap = number(state, "hatchGap") || Math.max(3, Math.min(60, Math.min(width, height) / 12 || 6));
+  const size = number(state, "hatchSize") || number(state, "penSize") || Math.max(1.2, gap * 0.2);
+  const own = (key, fallback) => (typeof state[key] === "number" ? number(state, key) : fallback);
+  const boil = number(state, "penBoil");
+  const step = boil > 0 ? Math.floor(finite(time, 0) * boil + 1e-6) : 0;
+  return { style: state.fillStyle, gap, angle: number(state, "hatchAngle"),
+    // step: the pen's points sit this far apart at least (hatch lines are short and need no fine points).
+    pen: { size, step: Math.max(4, gap * 0.45), thinning: own("penThinning", 0.5), taperStart: own("penTaperStart", state.fillStyle === "scribble" ? 0.02 : 0.25), taperEnd: own("penTaperEnd", state.fillStyle === "scribble" ? 0.04 : 0.25), jitter: own("penJitter", gap * 0.08),
+      seed: Math.round(number(state, "penSeed")) + step * 7919, order: state.penOrder === "together" ? "together" : "sequence" } };
+}
+
 /** How far past the outline the modifiers can draw, in px. */
 export function modifierReach(state) {
-  const pen = penOf(state);
-  // The widest pen radius (pressure 0 or 1) plus its wobble.
-  const penReach = pen ? pen.size * (0.5 + 0.5 * Math.abs(pen.thinning)) + pen.jitter : 0;
+  // The widest pen radius (pressure 0 or 1) plus its wobble, of the outline pen or the hatch pen.
+  const penReach = Math.max(...[penOf(state), hatchOf(state)?.pen].map((pen) => (pen ? pen.size * (0.5 + 0.5 * Math.abs(pen.thinning)) + pen.jitter : 0)));
   const modifiers = modifiersOf(state);
   if (!modifiers) return penReach;
   const width = Math.max(0, finite(state.width, 0)), height = Math.max(0, finite(state.height, 0));

@@ -972,6 +972,10 @@ How to read it:
   (a text added in the same edit works). Edit then look: a draw-on circle encloses a text with no stroke pixel on the
   letters, half drawn shows part of it, the same seed gives the same path and another a new one (engine/doodle.test.js,
   backend/agent-shape-modifiers.test.mjs). Gap: a later move of the target needs the doodle sent again (no live link).
+- **Hatch fills**: Verified. `fillStyle` `"hatch"`, `"crosshatch"` or `"scribble"` (`hatchGap`, `hatchAngle`, `hatchSize`, the pen
+  fields) draws a shape's fill as pen strokes clipped to the shape (scanlines as in rough.js, MIT, in engine/hatch.js), seeded,
+  boiling and drawn on line by line; a cut-out outline takes the pen fields and boils on twos; edit then look draws the same
+  pixels as export and Lottie holds a path key per step (engine/hatch.test.js, backend/agent-shape-modifiers.test.mjs).
 - **Type material**: Verified. A text layer's `material {wear, texture, print}` (seeded edge wear, grain/brush/crackle/halftone
   inside the letters, a misregistered second print) draws on the glyph outlines in the export renderer: wear 0.5 removes 24-26% of
   Inter 700's pixels, seeds differ, amount 0 is the same SVG, letters animated apart with outside strokes match the whole word

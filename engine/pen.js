@@ -160,7 +160,7 @@ const MAX_STROKES = 400;
 const PRESSURE_WAVE = 8;
 const WOBBLE_WAVE = 5;
 
-const hash = (seed, index, salt) => {
+export const hash = (seed, index, salt) => {
   let h = Math.imul((seed + 1) ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(index + salt * 0x632be5ab + 1, 0xc2b2ae35);
   h ^= h >>> 15; h = Math.imul(h, 0x2c1b3c6d); h ^= h >>> 12; h = Math.imul(h, 0x297a2d39); h ^= h >>> 15;
   return (h >>> 0) / 4294967296;
@@ -177,7 +177,7 @@ const cubicAt = (p0, s, t) => {
 };
 
 // A contour as fine straight pieces: its points and the distance along it to each.
-function polyline(contour) {
+export function polyline(contour) {
   const points = [contour.start];
   let from = contour.start;
   for (const segment of contour.segments) {
@@ -259,18 +259,19 @@ function polygonContour(points) {
 /**
  * Pen outlines of centerline `contours` (vectorPath.js form): one closed contour a stroke, to fill
  * with the stroke paint. `pen` is shapeModifiers.js penOf; `trim` is strokeTrim.js trimOf: the
- * centerline is trimmed before it is outlined, so a draw-on keeps a tapered tip.
+ * centerline is trimmed before it is outlined, so a draw-on keeps a tapered tip. A hatch fill
+ * (hatch.js) draws more strokes: it passes its own `maxStrokes` (at most 400 a layer otherwise).
  */
-export function penOutline(contours, pen, trim = { start: 0, end: 1, offset: 0 }) {
+export function penOutline(contours, pen, trim = { start: 0, end: 1, offset: 0 }, maxStrokes = MAX_STROKES) {
   if (!pen || !(pen.size > 0)) return [];
   const lines = contours.map(polyline).filter((line) => line.length > 1e-6);
   const total = lines.reduce((sum, line) => sum + line.length, 0);
-  const step = Math.max(1, pen.size * SPACING, total / CENTER_POINTS);
+  const step = Math.max(pen.step ?? 1, pen.size * SPACING, total / CENTER_POINTS);
   const polygons = [];
   keptStretches(lines, trim, pen.order).forEach((stretches, index) => {
     const line = lines[index];
     for (const [from, to] of stretches) {
-      if (to - from < 0.5 || polygons.length >= MAX_STROKES) continue;
+      if (to - from < 0.5 || polygons.length >= maxStrokes) continue;
       const points = strokePoints(strokeInput(line, from, to, pen, step), pen.size);
       const outline = strokeOutline(points, { size: pen.size, thinning: pen.thinning,
         taperStart: pen.taperStart * line.length, taperEnd: pen.taperEnd * line.length });
@@ -316,7 +317,7 @@ export function penPath(source, state, time = 0) {
 }
 
 // What the shape modifiers do at `time`: the fields they read, and the roughen's boil step.
-function modifierKey(state, time) {
+export function modifierKey(state, time) {
   const boil = Number.isFinite(state.roughenBoil) && state.roughenBoil > 0 && state.roughenSize > 0 ? Math.floor(time * state.roughenBoil + 1e-6) : 0;
   return [state.width, state.height, state.roundCorners, state.bloatAmount, state.twistAngle, state.twistX, state.twistY, state.zigzagSize, state.zigzagCount,
     state.zigzagPoints, state.offsetAmount, state.offsetJoin, state.roughenSize, state.roughenDetail, state.roughenSeed, state.roughenStyle, state.roughenAngle, boil];

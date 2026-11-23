@@ -4,8 +4,9 @@ import { gradientCoordinates, pathGradientBounds, withVisibleFill } from "../eng
 import { isGradientPaint } from "../engine/paintInterpolation.js";
 import { holdKeyframesAt } from "./lottie-visibility.mjs";
 import { isTrimmed, trimOf } from "../engine/strokeTrim.js";
-import { modifiersOf, modifyContours, penOf } from "../engine/shapeModifiers.js";
+import { hatchOf, modifiersOf, modifyContours, penOf } from "../engine/shapeModifiers.js";
 import { penPath } from "../engine/pen.js";
+import { hatchPath } from "../engine/hatch.js";
 import { lottieGradientTracks, trackSwitchFrames } from "./lottie-paints.mjs";
 
 const MAX_PARAMETRIC_VERTICES = 500_000;
@@ -671,42 +672,60 @@ function modifiedContours(layer, states, label, copies) {
   return matchParametricContours(sampled, label);
 }
 
-// A pen layer (engine/pen.js): the outline kino draws each frame, as held path keys filled with
-// the stroke paint, over the shape's fill. helpers.times are the samples' times (a boiling pen).
+// A pen or hatch layer (engine/pen.js, engine/hatch.js): the outlines kino draws each frame, as
+// held path keys, over the shape's fill: the hatch strokes filled with the fill paint, under the
+// pen outline filled with the stroke paint. helpers.times are the samples' times (a boiling pen).
 function penShapeGroups(layer, states, label, helpers, splitTrim) {
-  const hasPen = (state) => !!penOf({ ...state, type: layer.type });
-  const sources = new Map(), outlines = new Map();
-  let vertices = 0;
-  const sampled = states.map((state, index) => {
-    if (!hasPen(state)) return [];
+  const type = layer.type;
+  const timeOf = (index) => helpers.times?.[index] ?? 0;
+  const hasPen = (state) => !!penOf({ ...state, type });
+  // A hatch needs a visible fill (lottieShapes made a turned-off fill null).
+  const hasHatch = (state, index) => !!hatchOf({ ...state, type }, timeOf(index)) && paintKind(state.fill, label) !== "none";
+  const sources = new Map();
+  // The same centerline data the renderer outlines (engine/render.js penGeometry).
+  const sourceOf = (state) => {
     const sourceKey = JSON.stringify([state.width, state.height, state.path, state.pathBounds, state.radius, state.cornerRadii, state.donut, state.sweep,
       state.startAngle, state.spikes, state.starThickness]);
     if (!sources.has(sourceKey)) {
-      // The same centerline data the renderer outlines (engine/render.js penGeometry).
-      const sizing = layer.type === "path" ? pathSizing(state, layer) : null;
-      sources.set(sourceKey, layer.type !== "path" ? shapePath(layer.type, state) : sizing.x === 1 && sizing.y === 1 ? String(state.path ?? "")
+      const sizing = type === "path" ? pathSizing(state, layer) : null;
+      sources.set(sourceKey, type !== "path" ? shapePath(type, state) : sizing.x === 1 && sizing.y === 1 ? String(state.path ?? "")
         : serializePath(parsePath(String(state.path ?? "")).map((contour) => scaledContour(contour, sizing))));
     }
-    const d = penPath(sources.get(sourceKey), { ...state, type: layer.type }, helpers.times?.[index] ?? 0);
-    if (!outlines.has(d)) {
-      const contours = d ? parsePath(d) : [];
-      vertices += contours.reduce((sum, contour) => sum + contour.segments.length + 1, 0);
-      if (vertices > MAX_PARAMETRIC_VERTICES)
-        throw new RangeError(`${label} has too much changing pen stroke geometry for a safe Lottie export (limit ${MAX_PARAMETRIC_VERTICES.toLocaleString()} shape vertices). Use less penBoil, a shorter stroke or a larger penSize.`);
-      outlines.set(d, contours);
-    }
-    return outlines.get(d);
-  });
-  const fill = basicShapeGroups(layer, states.map((state) => ({ ...state, penSize: 0, ...(hasPen(state) ? { strokeWidth: 0 } : {}) })), label, helpers, splitTrim);
-  if (!sampled.some((contours) => contours.length)) return fill;
-  const geometry = parametricGeometry(matchParametricContours(sampled, label));
-  const paintStates = states.map((state) => ({ ...state, fill: hasPen(state) ? state.stroke : "none" }));
-  const paints = resolvePaints(paintStates, label);
-  const tracks = paints.kind === "gradient" ? validatedGradients(paintStates, label, helpers) : null;
-  const fillItems = paints.kind === "solid" ? solidFillItems(paintStates, label, helpers)
-    : tracks ? gradientTrackItems(tracks, label, helpers, paints.kinds.map((kind) => kind === "none" ? 0 : 1), states.map((state) => paintBounds(layer, state, label))) : [];
-  const pen = makeGroup([...geometry.shapeItems, ...fillItems, groupTransform(geometry.position, geometry.scale, helpers)], `${layer.name ?? layer.type} Pen`);
-  return [pen, ...fill].filter(Boolean);
+    return sources.get(sourceKey);
+  };
+  let vertices = 0;
+  // The contours each sample draws (none where `pathOf` gives ""), parsed once for each distinct path.
+  const sampledOutlines = (pathOf, what) => {
+    const parsed = new Map();
+    return states.map((state, index) => {
+      const d = pathOf(state, index);
+      if (!d) return [];
+      if (!parsed.has(d)) {
+        const contours = parsePath(d);
+        vertices += contours.reduce((sum, contour) => sum + contour.segments.length + 1, 0);
+        if (vertices > MAX_PARAMETRIC_VERTICES)
+          throw new RangeError(`${label} has too much changing ${what} geometry for a safe Lottie export (limit ${MAX_PARAMETRIC_VERTICES.toLocaleString()} shape vertices). Use less penBoil, a shorter stroke, a larger penSize or a larger hatchGap.`);
+        parsed.set(d, contours);
+      }
+      return parsed.get(d);
+    });
+  };
+  const outlineGroup = (sampled, paintStates, name) => {
+    if (!sampled.some((contours) => contours.length)) return null;
+    const geometry = parametricGeometry(matchParametricContours(sampled, label));
+    const paints = resolvePaints(paintStates, label);
+    const tracks = paints.kind === "gradient" ? validatedGradients(paintStates, label, helpers) : null;
+    const fillItems = paints.kind === "solid" ? solidFillItems(paintStates, label, helpers)
+      : tracks ? gradientTrackItems(tracks, label, helpers, paints.kinds.map((kind) => kind === "none" ? 0 : 1), states.map((state) => paintBounds(layer, state, label))) : [];
+    return makeGroup([...geometry.shapeItems, ...fillItems, groupTransform(geometry.position, geometry.scale, helpers)], `${layer.name ?? type} ${name}`);
+  };
+  const pen = outlineGroup(sampledOutlines((state, index) => hasPen(state) ? penPath(sourceOf(state), { ...state, type }, timeOf(index)) : "", "pen stroke"),
+    states.map((state) => ({ ...state, fill: hasPen(state) ? state.stroke : "none" })), "Pen");
+  const hatch = outlineGroup(sampledOutlines((state, index) => hasHatch(state, index) ? hatchPath(sourceOf(state), { ...state, type }, timeOf(index)) : "", "hatch"),
+    states.map((state, index) => ({ ...state, fill: hasHatch(state, index) ? state.fill : "none" })), "Hatch");
+  const fill = basicShapeGroups(layer, states.map((state, index) => ({ ...state, penSize: 0, fillStyle: "solid",
+    ...(hasPen(state) ? { strokeWidth: 0 } : {}), ...(hasHatch(state, index) ? { fill: "none" } : {}) })), label, helpers, splitTrim);
+  return [pen, hatch, ...fill].filter(Boolean);
 }
 
 function parametricGroup(layer, states, label, helpers, fillKind, fillItems, strokes, modified = false) {
@@ -753,7 +772,7 @@ function basicShapeGroups(layer, states, label, helpers, splitTrim = true) {
   if (!layer || !["rectangle", "ellipse", "path", "star"].includes(layer.type)) return [];
   if (!Array.isArray(states) || states.length === 0) throw new TypeError("Lottie shape export requires at least one sampled state.");
   const name = String(label ?? `Layer “${layer.name ?? layer.id ?? layer.type}”`);
-  if (states.some((state) => penOf({ ...state, type: layer.type }))) return penShapeGroups(layer, states, name, helpers, splitTrim);
+  if (states.some((state) => penOf({ ...state, type: layer.type }) || hatchOf({ ...state, type: layer.type }))) return penShapeGroups(layer, states, name, helpers, splitTrim);
   const fillRule = layer.type === "path" && layer.fillRule === "evenodd" ? 2 : 1;
   const paints = resolvePaints(states, name);
   const tracks = paints.kind === "gradient" ? validatedGradients(states, name, helpers) : null;

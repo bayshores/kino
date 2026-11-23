@@ -606,3 +606,13 @@ test("a pen path exports the outline kino draws, filled with the stroke color, a
   const [boiling] = lottieShapes(pen, [pen, pen, pen], "Pen", { ...helpers, times: [0, 0.05, 0.15] });
   assert.deepEqual(boiling.it.find((item) => item.ty === "sh").ks.k.map((key) => key.t), [0, 2]);
 });
+
+test("a hatch fill exports as a Hatch group of pen strokes in the fill color, with no flat fill left", () => {
+  const box = layer("path", { path: "M0 0 H200 V100 H0 Z", pathBounds: { width: 200, height: 100 }, fill: "#00ff00", strokeWidth: 0, fillStyle: "crosshatch", hatchGap: 20, penSeed: 4 });
+  const shapes = lottieShapes(box, [box], "Box", { ...helpers, times: [0] });
+  const hatch = shapes.find((shape) => /Hatch/.test(shape.nm));
+  assert.ok(hatch, "a Hatch group");
+  assert.deepEqual(hatch.it.find((item) => item.ty === "fl").c.k, [0, 1, 0]);
+  assert.ok(hatch.it.filter((item) => item.ty === "sh").length >= 3, "one outline per hatch line");
+  assert.equal(shapes.filter((shape) => shape.it?.some((item) => item.ty === "fl" && item.c.k.join() === "0,1,0")).length, 1, "the green is drawn only by the hatch");
+});
