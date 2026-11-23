@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createDocument, createLayer, createScene, parseDocument } from "../engine/model.js";
 import { renderSceneSvg } from "../engine/render.js";
 import { TILT_TOLERANCE, tiltDepthProjector, tiltGrid, tiltProjector, tiltTriangles, tiltVisiblePart } from "../engine/tilt.js";
-import { tiltFan } from "./liveTilt.js";
+import { tiltFan, watchContextLoss } from "./liveTilt.js";
 
 test("a tilted plane's corner lands where the perspective math puts it", () => {
   // rotateX 30 alone: the top corner (-500, -300) goes back by 300·sin 30 = 150 px, so with the
@@ -73,6 +73,18 @@ test("the live picture draws a tilt as one GPU quad of its visible part", () => 
   assert.deepEqual(fan.slice(0, 5), [-1, 1, 1, 0, 0]);
   assert.deepEqual(fan.slice(10, 15), [1, -1, 0.5, 1, 1]);
   assert.equal(fan.length, 2 * 3 * 5);
+});
+
+test("a tilt whose WebGL context the window's GPU loss took asks for it back and draws again once restored", () => {
+  const canvas = Object.assign(new EventTarget(), { isConnected: true });
+  const redrawn = [];
+  watchContextLoss(canvas, (drawn) => redrawn.push(drawn));
+  watchContextLoss(canvas, (drawn) => redrawn.push(drawn));
+  const lost = new Event("webglcontextlost", { cancelable: true });
+  canvas.dispatchEvent(lost);
+  assert.equal(lost.defaultPrevented, true, "without this Chromium never gives the context back");
+  canvas.dispatchEvent(new Event("webglcontextrestored"));
+  assert.deepEqual(redrawn, [canvas], "drawn once, by one listener");
 });
 
 test("tilt values out of range are refused with the reason", () => {

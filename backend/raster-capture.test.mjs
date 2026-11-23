@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import test from "node:test";
 
 const require = createRequire(import.meta.url);
-const { capturePage, captureFrame, drawingRenderer, exitOnUncaught, exitWithParent, frameMarker, rgbaPixels, windowHeight } = require("../desktop/raster-worker.cjs");
+const { capturePage, captureFrame, drawingRenderer, exitOnGpuGone, exitOnUncaught, exitWithParent, frameMarker, rgbaPixels, windowHeight } = require("../desktop/raster-worker.cjs");
 
 // A stand-in for Electron's webContents whose first `failures` captures reject with `message`.
 function contentsThatFail(failures, message = "UnknownVizError") {
@@ -193,4 +193,22 @@ test("an export worker exits once its parent is gone (it becomes process 1's chi
   process.off("uncaughtException", quit);
   process.off("unhandledRejection", quit);
   assert.equal(quits, 1, "an uncaught error exits even when the parent's pipe is gone");
+});
+
+test("an export worker whose GPU process is gone says why and exits, so a new worker draws the frame", async () => {
+  const { EventEmitter } = await import("node:events");
+  const gpu = new EventEmitter(), lines = [];
+  let exits = 0;
+  exitOnGpuGone({ gpu, exit: () => { exits += 1; }, write: (text, done) => { lines.push(text); done(); } });
+  gpu.emit("child-process-gone", {}, { type: "Utility", reason: "crashed", exitCode: 1 });
+  assert.equal(exits, 0, "another child process does not stop it");
+  gpu.emit("child-process-gone", {}, { type: "GPU", reason: "crashed", exitCode: 8704 });
+  assert.deepEqual([exits, lines], [1, ["graphics process gone: crashed (exit code 8704)\n"]]);
+  assert.equal(exitOnGpuGone({ gpu: new EventEmitter(), off: true }), null, "a worker on the processor has no GPU process to watch");
+  // Without a card (Linux under Xvfb, as on CI) a GPU process that quits is no reason to stop.
+  const noCard = new EventEmitter();
+  exitOnGpuGone({ gpu: noCard, onCard: () => false, exit: () => { exits += 1; }, write: (text, done) => done() });
+  noCard.emit("child-process-gone", {}, { type: "GPU", reason: "crashed", exitCode: 8704 });
+  gpu.emit("child-process-gone", {}, { type: "GPU", reason: "clean-exit", exitCode: 0 });
+  assert.equal(exits, 1);
 });
