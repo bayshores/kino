@@ -79,6 +79,8 @@ export const punchIn = {
   example: { layer: "shot-a", scale: 1.1, point: [50, 40], at: 1 },
   setup: "shot-a, a full-frame picture",
   timing: (input) => ({ length: round(punchLength(input)) }),
+  // align land (the default at a cue): the snap ends on the hit.
+  lands: { share: (input, { duration, reduced }) => (reduced ? 0 : Math.min(input.in ?? 0.1, duration) / duration), on: "the end of its snap" },
   build(ctx, input) {
     const layer = ctx.layer(input.layer, "layer");
     const t = ctx.start;
@@ -128,6 +130,8 @@ export const shake = {
   },
   example: { layer: "shot-a", strength: 24, at: 1, dur: 0.5 },
   setup: "shot-a, a full-frame picture",
+  // The jolt is its first frames: it lands where it starts.
+  lands: { share: 0, on: "its jolt, at its start" },
   timing: (input) => ({ length: STYLE[input.style ?? "random"].length }),
   build(ctx, input) {
     const layer = ctx.layer(input.layer, "layer");

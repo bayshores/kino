@@ -60,6 +60,8 @@ function motivesOf(cue, cues) {
 
 // The cue under an effect at `at`: the effect starts at most 2 frames before it, never after.
 const onCue = (at, time) => time - at >= -LATE && time - at <= EARLY;
+// A zoom punch whose top sits on the cue (a move landed on its hit, align land) is on time too.
+const onTime = (use, time) => onCue(use.at, time) || (use.peak !== undefined && Math.abs(use.peak - time) <= FRAME + 0.006);
 
 /** The song sections from the fitted seams: [{kind, from, to, energy}], or [] without them. */
 export function songSections(cues, duration) {
@@ -88,7 +90,7 @@ function loudEffects(model, cues, motivated, changes = []) {
   // names its cue for is read from the move's record.
   const named = (used["beat-kick"] ?? []).filter((use) => use.cue);
   const kicks = [...named, ...punches(model).filter((punch) => !named.some((use) => Math.abs(use.at - punch.at) < 0.1))
-    .map((punch) => ({ at: sec(punch.at), itemId: punch.itemId, strength: Math.round(Math.min(1, punch.amount / 0.1) * 100) / 100, frames: 12, shape: "pulse", animationIds: punch.animationIds }))];
+    .map((punch) => ({ at: sec(punch.at), peak: sec(punch.peak), itemId: punch.itemId, strength: Math.round(Math.min(1, punch.amount / 0.1) * 100) / 100, frames: 12, shape: "pulse", animationIds: punch.animationIds }))];
   const list = [];
   // A zoom punch on the same layer within 0.1 s of another loud effect is that effect's own part
   // (the shake move scales up as it shakes): one effect, one finding. The ceiling study's director
@@ -101,10 +103,10 @@ function loudEffects(model, cues, motivated, changes = []) {
     if (use.cue) {
       // An accent move names its cue: it fits while the cue is still there, on its frame.
       const found = motivated.find((entry) => entry.cue.name === use.cue) ?? (cues.some((cue) => cue.name === use.cue) ? { cue: cues.find((cue) => cue.name === use.cue), best: null } : null);
-      if (found && onCue(use.at, found.cue.time)) trigger = { cue: found.cue.name, weight: use.strength ?? found.best?.weight ?? 0.5, motive: found.best?.motive ?? "cue" };
+      if (found && onTime(use, found.cue.time)) trigger = { cue: found.cue.name, weight: use.strength ?? found.best?.weight ?? 0.5, motive: found.best?.motive ?? "cue" };
     } else {
       for (const { cue, best } of motivated) {
-        if (onCue(use.at, cue.time) && (!trigger || best.weight > trigger.weight)) trigger = { cue: cue.name, weight: best.weight, motive: best.motive };
+        if (onTime(use, cue.time) && (!trigger || best.weight > trigger.weight)) trigger = { cue: cue.name, weight: best.weight, motive: best.motive };
       }
     }
     list.push({ tag, ...use, ...(trigger ? { trigger } : {}) });

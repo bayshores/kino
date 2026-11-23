@@ -172,7 +172,7 @@ const OPERATIONS = {
   },
   move: {
     fields: ["name", "id", "sceneId", "remove", ...MOVE_KEYS, ...MOVE_FIELDS],
-    rules: 'move {name, at, align?, dur?, scene?, id?, seed?, reduced?, look?, brand?, …its fields}: builds a designed set piece (zoom-through, whip-pan, caption-words, …) from your layers, pictures and brand. at: seconds or any at form ("cue:drop", "after:title.in"); align: start (default), center or end puts the span starting at, centered on or ending at at (end lands a transition on the beat). Layer fields take names or codes of top-level layers (give a group for nested ones; type-on, accent-hit and light-sweep take a layer inside a group as itself). The same id again makes it again with your changes; {name, id, remove:true} takes it away. id names its parts (<id>-<part>) and the animations it puts on your layers (<id>.<role>-<name>). library {topic:"moves"} lists them; library {topic:"moves", name} gives one\'s fields and an example.',
+    rules: 'move {name, at, align?, dur?, scene?, id?, seed?, reduced?, look?, brand?, …its fields}: builds a designed set piece (zoom-through, whip-pan, caption-words, …) from your layers, pictures and brand. at: seconds or any at form ("cue:drop", "after:title.in"); align: start, center or end puts the span starting at, centered on or ending at at; land puts its landing point (a flash\'s peak, a whip\'s cut, the end of a punch-in\'s snap) on at and is the default at "cue:<name>" (start is the default at seconds). Layer fields take names or codes of top-level layers (give a group for nested ones; type-on, accent-hit and light-sweep take a layer inside a group as itself). The same id again makes it again with your changes; {name, id, remove:true} takes it away. id names its parts (<id>-<part>) and the animations it puts on your layers (<id>.<role>-<name>). library {topic:"moves"} lists them; library {topic:"moves", name} gives one\'s fields and an example.',
   },
   compose: {
     fields: ["sceneId", "id", "name", "videoType", "from", ...COMPOSE_KEYS.filter((key) => key !== "type"), ...FOOTAGE_FIELDS],
@@ -1495,6 +1495,10 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
     const frame = { width: scene.width, height: scene.height };
     const style = styleFor({ look, brand, frame, faces, feel: settings.feel ?? composition.feel ?? null });
     const start = resolveAt(settings.at ?? "auto", timeLookup(document, scene, fonts, work));
+    // A move at a cue (a beat, hit, accent or song section) lands on it: its peak, impact or cut
+    // sits on the cue's time, so it starts that much earlier (motion that started on hits trailed
+    // them by 3 to 4 frames). align:"start" keeps it starting there; seconds start there unless align says.
+    const align = settings.align ?? (definition.lands && typeof settings.at === "string" && /^\s*cue:/.test(settings.at) ? "land" : "start");
     const alphas = await alphasOf(scene, input);
     // The faces measured in each named clip's file, so a pane or an inset is cropped on them.
     const subjects = new Map();
@@ -1524,7 +1528,7 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
       made = runMove(definition, {
         cueFacts, fps: document.fps ?? null,
         holds: (src) => work.mediaList?.find((entry) => entry.src === src || `/api/media/${entry.id}` === src)?.holds ?? null,
-        id: operation.id, input, scene, style, fonts, start, align: settings.align ?? "start", dur: settings.dur ?? null, media, logo: logoOf(brand, media),
+        id: operation.id, input, scene, style, fonts, start, align, dur: settings.dur ?? null, media, logo: logoOf(brand, media),
         reduced: settings.reduced ?? composition.reduced ?? false, seed: settings.seed ?? 1, brandFonts: Boolean(faces), bpm: document.rhythm?.bpm ?? null,
         alpha: (src) => alphas.get(src) ?? null, samples: (layerId) => subjects.get(layerId) ?? [], shotColor: (layerId) => hues.get(layerId) ?? null, fontFaces: Object.fromEntries(Object.entries(fontFaces).filter(([, face]) => face)),
         fileSize: (src) => {
@@ -1555,8 +1559,19 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
     // at a time): the start, the middle (a guess at the peak: the move's own timing has no
     // single peak) and the end, side by side in one look. Left out for a move under 0.1 s.
     const span = Number(made.end) - Number(made.start);
-    const lookNote = span >= 0.1 ? `; look {"mode":"frame","times":[${[made.start, round(Number(made.start) + span / 2), made.end].join(",")}]}` : "";
-    work.notes.push(`move ${operation.id}${again}: ${made.start}–${made.end} s; ${made.added.length} new layer${made.added.length === 1 ? "" : "s"}${madeNames}${touched.length ? `, animates ${touched.join(", ")}` : ""}${cutNote}; ${made.tags.join(", ")}${made.notes.length ? `; ${made.notes.join("; ")}` : ""}${cueNote}${earlierNote}${lookNote}`);
+    // A landed move's middle frame is its landing point, the one moment that must read on the hit.
+    const landing = made.landing;
+    const middleTime = landing ? round(landing.at + (landing.late ?? 0)) : round(Number(made.start) + span / 2);
+    const lookNote = span >= 0.1 ? `; look {"mode":"frame","times":[${[made.start, middleTime, made.end].join(",")}]}` : "";
+    const landNote = landing ? `; lands on ${round(landing.at)} s (${definition.lands.on}; starts ${landing.offset} s before it)` : "";
+    work.notes.push(`move ${operation.id}${again}: ${made.start}–${made.end} s${landNote}; ${made.added.length} new layer${made.added.length === 1 ? "" : "s"}${madeNames}${touched.length ? `, animates ${touched.join(", ")}` : ""}${cutNote}; ${made.tags.join(", ")}${made.notes.length ? `; ${made.notes.join("; ")}` : ""}${cueNote}${earlierNote}${lookNote}`);
+    // Once per edit: how many moves were landed on their hits, and how to start one there instead.
+    if (landing) {
+      const landed = (work.landed ??= { count: 0, index: work.notes.length });
+      if (landed.count === 0) work.notes.push("");
+      landed.count += 1;
+      work.notes[landed.index] = `${landed.count} move${landed.count === 1 ? " lands on its hit" : "s land on their hits"} (peak, impact or cut on the at, so each starts earlier); align:"start" on a move starts it on its at instead`;
+    }
   }
 
   // ---- compose ------------------------------------------------------------------------------
@@ -3454,6 +3469,7 @@ export function movesLibraryText(name) {
       `fits: ${move.fits}.`,
       `fields (* = required): ${Object.entries(move.fields).filter(([, field]) => !field.retired).map(([key, field]) => `${key}${field.required ? "*" : ""}: ${field.about}`).join("; ")}.`,
       `at${move.needsAt ? "*" : ""}: when it starts; dur: seconds (${move.lasts ?? `default ${move.length}`}${move.shortest ? `, at least ${move.shortest}` : ""}); seed: other choices; reduced:true (or a reduced composition): ${move.reduced ?? "a calm version with fades, no blur sweeps"}.`,
+      move.lands ? `lands: ${move.lands.on}.` : "",
       move.nested?.length ? `${move.nested.join(" and ")} may be a layer inside a group (used as itself; its parts go in that group).` : "",
       `example: ${JSON.stringify({ op: "move", name: move.name, ...move.example })}`,
       move.setup ? `the example's layers: ${move.setup}` : "",

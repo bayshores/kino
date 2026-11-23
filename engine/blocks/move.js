@@ -217,14 +217,62 @@ function readField(move, key, field, value) {
   }
 }
 
+/** Where a move's span sits on its at: starting there, centered, ending there, or with its landing point there. */
+export const ALIGNS = Object.freeze(["start", "center", "end", "land"]);
+
+/**
+ * Seconds from a move's start to its landing point (its peak, impact or cut: the moment that
+ * belongs on a hit), or null when the move names none. definition.lands is {share, on}: share is
+ * a share of its length, or (input, {duration, reduced, fps}) => share; on says what lands.
+ */
+export function landingOffset(definition, input, { duration, reduced = false, fps = DEFAULT_FPS }) {
+  const share = typeof definition.lands?.share === "function" ? definition.lands.share(input, { duration, reduced, fps }) : definition.lands?.share;
+  return Number.isFinite(share) ? Math.max(0, Math.min(1, share)) * duration : null;
+}
+
+/** Whether a scene layer is on screen at `time` (switched on, shown, inside its clip, over 2% opacity; a group by its parts). */
+function shownIn(layers, layerId, time) {
+  const shown = (layer) => {
+    if (!layer || layer.visible === false || !visibleByOperations(layer.animations ?? [], time)) return false;
+    if (layer.type === "video" && Number.isFinite(layer.mediaDuration) && layer.mediaDuration > 0) {
+      const begins = layer.mediaStart ?? 0;
+      if (time < begins || time > begins + layer.mediaDuration) return false;
+    }
+    if ((evaluateLayer(layer, time).opacity ?? 1) <= 0.02) return false;
+    if (layer.type !== "group") return true;
+    return layers.some((child) => child.parentId === layer.id && shown(child));
+  };
+  return shown(layers.find((layer) => layer.id === layerId));
+}
+
+/**
+ * The earliest time from `earliest` to `at` since which a layer has been on screen up to `at`:
+ * its cut in, when that falls in the window (`at` when it is not on screen just before `at`).
+ */
+function shownSince(layers, layerId, at, earliest, fps) {
+  const step = 1 / fps;
+  let shownFrom = at;
+  for (let time = at - step; ; time -= step) {
+    const probe = Math.max(earliest, time);
+    if (!shownIn(layers, layerId, probe)) {
+      // The cut sits between probe (hidden) and shownFrom (shown): halve the gap to a millisecond.
+      let [hidden, seen] = [probe, shownFrom];
+      while (seen - hidden > 0.001) { const middle = (hidden + seen) / 2; if (shownIn(layers, layerId, middle)) seen = middle; else hidden = middle; }
+      return seen;
+    }
+    shownFrom = probe;
+    if (probe <= earliest + 1e-9) return earliest;
+  }
+}
+
 /**
  * Where a move of `duration` starts so that it starts at, is centered on, or ends at `at`.
  * Ported from ArtCraft FilmCraft, filmcraft/crates/edit/src/transitions.rs (`Alignment`,
  * `start_for`, `set_span`; MIT OR Apache-2.0, (c) the ArtCraft authors). Like set_span, a span
- * that would start before 0 s is refused rather than cut short.
+ * that would start before 0 s is refused rather than cut short. (align land is runMove's own.)
  */
 export function alignedStart(at, duration, align = "start", name = "move") {
-  if (!["start", "center", "end"].includes(align)) throw new Error(`${name} align is start, center or end.`);
+  if (!["start", "center", "end"].includes(align)) throw new Error(`${name} align is ${ALIGNS.join(", ")}.`);
   const start = align === "end" ? at - duration : align === "center" ? at - duration / 2 : at;
   if (start < -1e-9) throw new Error(`${name} with align:"${align}" would start at ${round(start)} s; give a later at or a shorter dur.`);
   return round(Math.max(0, start));
@@ -238,8 +286,11 @@ export function alignedStart(at, duration, align = "start", name = "move") {
  *   style     from looks.styleFor (colors, fonts, type sizes, feel)
  *   fonts     the font registry for measuring text
  *   start     seconds of its `at`
- *   align     where the move's span sits on `at`: "start" (the default, it starts there), "center"
- *             or "end" (it ends there, so a transition lands on the beat)
+ *   align     where the move's span sits on `at`: "start" (the default, it starts there), "center",
+ *             "end" (it ends there) or "land" (its landing point, definition.lands, sits there: a
+ *             flash's peak or a whip's cut on the hit; it starts that much earlier, never before
+ *             the scene or the cut that brought its layer or from on screen: then it is shortened
+ *             or, when it cannot be, lands late, and a note says so). A move with no landing point starts on at.
  *   dur       seconds it lasts, or null for the move's own length
  *   media     media(ref) → {id, src, width, height, name} for an uploaded picture
  *   logo      the brand's logo, if any: {media} or {text}
@@ -251,10 +302,13 @@ export function alignedStart(at, duration, align = "start", name = "move") {
  *   samples   layer ID → the subjects measured in that video layer's file ([] when none)
  *   cueFacts  for a move that needs a cue: {at (as given), cues, events: footage events in scene s}
  *   holds     src → how the file holds its pictures (record.holds {frames, fps}), or null
- * Returns {added: [{layer, place}], animations: [{layerId, animation}], start, end, notes}.
+ * Returns {added: [{layer, place}], animations: [{layerId, animation}], start, end, notes,
+ * landing?: {at, offset (s before at it starts), shortened?: true, late?: s}} (landing with align land and a lead).
  */
 export function runMove(definition, options) {
-  const { id, input, scene, style, fonts, start: at, align = "start", dur = null, media, logo = null, reduced = false, seed = 1, brandFonts = false, bpm = null, fileSize = () => null, alpha = () => null, samples = () => [], shotColor = () => null, fontFaces = {}, cueFacts = null, fps = null, holds = () => null } = options;
+  const { id, input, scene, style, fonts, start: at, dur = null, media, logo = null, reduced = false, seed = 1, brandFonts = false, bpm = null, fileSize = () => null, alpha = () => null, samples = () => [], shotColor = () => null, fontFaces = {}, cueFacts = null, fps = null, holds = () => null } = options;
+  let align = options.align ?? "start";
+  if (!ALIGNS.includes(align)) throw new Error(`${definition.name} align is ${ALIGNS.join(", ")}.`);
   const frame = { width: scene.width, height: scene.height };
   const added = [];
   const animations = [];
@@ -270,9 +324,42 @@ export function runMove(definition, options) {
   const timing = { length: definition.length, shortest: definition.shortest, ...definition.timing?.(input, { reduced, fps: rate }) };
   // frames:n (a move that has it) sets its length in frames of the project's rate, instead of dur.
   if (input.frames !== undefined && dur !== null) throw new Error(`${definition.name} takes frames or dur, not both.`);
-  const duration = dur ?? (definition.untilEnd ? Math.max(0.1, scene.duration - at) : timing.length);
-  const start = alignedStart(at, duration, align, definition.name);
+  let duration = dur ?? (definition.untilEnd ? Math.max(0.1, scene.duration - at) : timing.length);
   if (dur !== null && timing.shortest && dur < timing.shortest - 1e-6) throw new Error(`${definition.name} needs dur of at least ${round(timing.shortest)} s${input.frames === undefined && definition.fields.frames ? " (or frames:1 for one frame)" : ""}.`);
+  let start;
+  let landing = null;
+  if (align === "land") {
+    let offset = landingOffset(definition, input, { duration, reduced, fps: rate });
+    if (offset === null) {
+      notes.push(`${definition.name} has no landing point yet, so it starts on its at`);
+      align = "start";
+    } else if (offset > 1e-6) {
+      // Not before the scene, nor before the cut that brought the shot it works on on screen.
+      let floor = Math.max(0, at - offset);
+      for (const key of ["layer", "from"]) if (definition.fields[key]?.kind === "layer" && typeof input[key] === "string" && scene.layers.some((layer) => layer.id === input[key]))
+        floor = Math.max(floor, shownSince(scene.layers, input[key], at, floor, rate));
+      landing = { at, offset: round(offset) };
+      if (at - offset < floor - 1e-6) {
+        // A landing that is a share of the length fits the room in a shorter move; one that is not (a punch-in's snap) lands late.
+        const room = at - floor;
+        const shorter = room / (offset / duration);
+        const fits = shorter >= Math.max(timing.shortest ?? 0, 1 / rate) - 1e-6 && (landingOffset(definition, input, { duration: shorter, reduced, fps: rate }) ?? Infinity) <= room + 1e-6;
+        if (fits) {
+          notes.push(`shortened from ${round(duration)} s to ${round(shorter)} s so it starts at ${round(floor)} s (the scene's start or the cut before it) and still lands on ${round(at)} s`);
+          duration = shorter;
+          offset = room;
+          landing.shortened = true;
+        } else {
+          notes.push(`lands ${round(offset - room)} s after ${round(at)} s: no room before it (it starts at ${round(floor)} s, the scene's start or the cut before it)`);
+          landing.late = round(offset - room);
+          offset = room;
+        }
+        landing.offset = round(offset);
+      }
+      start = round(Math.max(0, at - offset));
+    }
+  }
+  start ??= align === "land" ? round(at) : alignedStart(at, duration, align, definition.name);
   const ctx = {
     move: definition.name, recipe: definition.name, id, frame, style, fonts, reduced, logo, brandFonts,
     scale: frameScale(frame), portrait: isPortraitFrame(frame),
@@ -512,19 +599,7 @@ export function runMove(definition, options) {
      * hide steps, inside its clip's time (a video), seen (opacity above 2%), and for a group,
      * with at least one part on screen.
      */
-    shownAt(layerId, time) {
-      const shown = (layer) => {
-        if (!layer || layer.visible === false || !visibleByOperations(layer.animations ?? [], time)) return false;
-        if (layer.type === "video" && Number.isFinite(layer.mediaDuration) && layer.mediaDuration > 0) {
-          const begins = layer.mediaStart ?? 0;
-          if (time < begins || time > begins + layer.mediaDuration) return false;
-        }
-        if ((evaluateLayer(layer, time).opacity ?? 1) <= 0.02) return false;
-        if (layer.type !== "group") return true;
-        return scene.layers.some((child) => child.parentId === layer.id && shown(child));
-      };
-      return shown(scene.layers.find((layer) => layer.id === layerId));
-    },
+    shownAt(layerId, time) { return shownIn(scene.layers, layerId, time); },
     /** A scene layer's box on screen at `time` (its own moves and scale about its center applied). */
     boxAt(layerId, time) {
       const state = evaluateLayer(scene.layers.find((layer) => layer.id === layerId), time);
@@ -571,7 +646,7 @@ export function runMove(definition, options) {
   // A move may name moments for sound (roll: one cue per item), in scene seconds.
   // A move that times itself from its fields (caption-words from its first word) says when it starts.
   // An accent move names the cue that motivates it ({cue, at, motive, weight}): effect_fit reads it.
-  return { added, animations, raises, sets, start: round(built.start ?? ctx.start), end, notes, tags: [...(built.tags ?? definition.tags)], cues: built.cues ?? [], ...(built.trigger ? { trigger: built.trigger } : {}) };
+  return { added, animations, raises, sets, start: round(built.start ?? ctx.start), end, notes, tags: [...(built.tags ?? definition.tags)], cues: built.cues ?? [], ...(built.trigger ? { trigger: built.trigger } : {}), ...(landing ? { landing } : {}) };
 }
 
 /** Removes what the move `id` made in a scene: its layers and the animations it put on others. */

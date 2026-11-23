@@ -295,6 +295,29 @@ test("align puts a move's span starting at, centered on or ending at its at (Fil
   assert.throws(() => runMove(MOVES.flash, { id: "flash", input: readMoveInput(MOVES.flash, { from: "shot-a", to: "shot-b" }), scene, style: styleFor({ look: "crisp", frame: { width: 1920, height: 1080 } }), fonts: defaultFonts, start: 0.1, dur: 0.4, align: "end", media }), /would start at -0.3 s/);
 });
 
+test("align land puts a move's landing point on its hit: a punch-in's snap ends there, a flash peaks there; start starts on it", () => {
+  const style = styleFor({ look: "crisp", frame: { width: 1920, height: 1080 } });
+  const placed = (name, fields, align, at = 2) => {
+    const scene = sceneFor(1920, 1080);
+    const made = runMove(MOVES[name], { id: name, input: readMoveInput(MOVES[name], fields), scene, style, fonts: defaultFonts, start: at, align, media });
+    placeMove(scene, { id: name, name, settings: {} }, made);
+    return { made, layer: (id) => scene.layers.find((layer) => layer.id === id) };
+  };
+  const land = placed("punch-in", { layer: "shot-a", scale: 1.2 }, "land");
+  assert.deepEqual([land.made.start, land.made.landing.offset], [1.9, 0.1]);
+  assert.equal(evaluateLayer(land.layer("shot-a"), 2).scaleX, 1.2);
+  const start = placed("punch-in", { layer: "shot-a", scale: 1.2 }, "start");
+  assert.equal(start.made.start, 2);
+  assert.equal(evaluateLayer(start.layer("shot-a"), 2).scaleX, 1);
+  const flash = placed("flash", { from: "shot-a", to: "shot-b" }, "land");
+  assert.equal(flash.made.start, 1.895);
+  assert.equal(evaluateLayer(flash.layer("flash-flash"), 2).opacity, 1);
+  // No room before the scene's start: the flash is shortened so it still peaks on the hit.
+  const early = placed("flash", { from: "shot-a", to: "shot-b" }, "land", 0.07);
+  assert.deepEqual([early.made.start, early.made.landing.shortened], [0, true]);
+  assert.match(early.made.notes.join("; "), /shortened from 0.3 s to 0.2 s/);
+});
+
 test("flash frames:1 is one flat frame with the cut under it; four of them close together are one run for the flashing check", () => {
   const scene = sceneFor(1920, 1080);
   const style = styleFor({ look: "crisp", frame: { width: 1920, height: 1080 } });

@@ -501,6 +501,8 @@ export const impactAccent = {
   fits: "a measured hit, light, seam, rest or fill; most moments need none",
   tags: ["flash", "shake"],
   length: 0.2,
+  // It builds itself around its cue (a flash peaks on it, light rises 1 to 3 frames before).
+  lands: { share: 0, on: "its cue (it builds itself around it)" },
   fields: {
     kind: { kind: "choice", values: IMPACT_KINDS, required: true, about: "flash (light, a seam or a top accent), shake (an impact in the footage, a seam or a top accent), impact-frame (an impact in the footage), dip (a rest), strobe (a drum fill before the cue), hit: several parts one frame apart, as many and as strong as the cue's weight (any cue or time; a weak one gets 2 small parts)" },
     layer: { kind: "layer", about: "the shot (default the clip the impact or light is in, else the top shot on screen)" },

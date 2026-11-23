@@ -66,6 +66,7 @@ export const zoomBlur = {
   tags: ["zoom-through"],
   length: 0.4,
   shortest: 0.24,
+  lands: { share: 0.5, on: "the cut, the top of its push and blur" },
   fields: {
     ...shots,
     point: { kind: "point", about: "[x, y] in % of from's box the zoom aims at (default its center)" },
@@ -197,6 +198,8 @@ export const flash = {
     ...FLASH_SHARED, ...SPEED,
   },
   timing: (input, { fps }) => (input.frames !== undefined ? { shortest: 1 / fps, length: input.frames / fps } : {}),
+  // The peak, a third of the way in, with the cut under it; flat frames start on the hit.
+  lands: { share: (input) => (input.frames !== undefined ? 0 : 0.35), on: "its peak, the cut under it" },
   example: { from: "shot-a", to: "shot-b", at: 1 },
   setup: SETUP,
   build(ctx, input) {
@@ -227,6 +230,7 @@ export const lightLeak = {
   tags: ["flash"],
   length: 0.6,
   shortest: 0.4,
+  lands: { share: 0.45, on: "its brightest moment (the bloom), the cut under it" },
   fields: {
     ...shots,
     ...shared({ color: `the light's color, hex (default warm amber ${COLORS.leak})`, accent: `the short wash at its brightest moment, hex (default ${COLORS.wash})` }),

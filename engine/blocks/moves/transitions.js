@@ -280,6 +280,8 @@ export const zoomThrough = {
   // a push through to another shot needs room for the cut and the settle.
   timing: (input) => (input.reverse ? { length: 0.4, shortest: 0.2 } : input.target ? { shortest: 0.2 } : { shortest: 0.3 }),
   lasts: "default 0.9 (0.4 with reverse); at least 0.3 (0.2 with reverse or target)",
+  // The cut: 0.9 of the push (0.62 of dur); a push to a target lands at its end (0.8 with to), a pull at its start.
+  lands: { share: (input, { reduced }) => (input.reverse ? 0 : input.target ? (input.to ? 0.8 : 1) : reduced ? 0.5 : 0.62 * 0.9), on: "the cut" },
   example: { from: "shot-a", to: "shot-b", at: 1, point: [62, 40] },
   setup: "shot-a and shot-b, two full-frame pictures or videos",
   build(ctx, input) {
@@ -344,6 +346,7 @@ export const whipPan = {
   // Down to one frame of the project's rate (GAPS 8: the old 0.3 s floor was 7.5 frames at 25 fps
   // where fast edits whip in 1 to 2 frames).
   timing: (input, { fps }) => ({ shortest: 1 / fps, ...(input.frames !== undefined ? { length: input.frames / fps } : {}) }),
+  lands: { share: 0.5, on: "the cut, its fastest and most smeared frame" },
   fields: {
     from: { kind: "layer", required: true, about: "the shot that leaves" },
     to: { kind: "layer", required: true, about: "the shot that arrives" },
@@ -385,7 +388,7 @@ export const whipPan = {
     const middle = begin + half;
     // speed gathers the pan toward the moment at names: its start (align start), middle or end
     // (it was always the middle, which put a quick whip asked at 0.52 s on 0.62 to 0.72 s).
-    const pace = ctx.pace(ctx.align === "end" ? finish : ctx.align === "center" ? middle : begin);
+    const pace = ctx.pace(ctx.align === "end" ? finish : ctx.align === "center" || ctx.align === "land" ? middle : begin);
     const whip = ctx.ease(CURVE.whip);
     holdClipEdges(ctx, input, from.id, "from", { until: pace.at(finish) });
     holdClipEdges(ctx, input, to.id, "to", { since: begin });

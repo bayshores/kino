@@ -97,6 +97,7 @@ export const backdropFlash = {
   tags: ["flash", "punch-in"],
   length: PATTERN.length * FRAME,
   shortest: FRAME,
+  lands: { share: 0, on: "its first flash frame" },
   fields: {
     layer: { kind: "layer", required: true, about: "the clip or picture (full frame); its subject cut-out is made or reused in the same edit" },
     subject: { kind: "layer", cutout: { of: "layer", auto: true, own: true }, about: "the subject cut-out (default: kino makes one for the flash, shown only on its frames and without the clip's glow, or reuses a cut_out of layer; a plain clip given here is cut out too)" },
