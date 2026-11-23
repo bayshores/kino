@@ -962,6 +962,10 @@ How to read it:
   outline (perfect-freehand, MIT, in engine/pen.js) that swells with seeded pressure, tapers, keeps a pointed tip while it
   draws on and boils per step; edit then look draws the same pixels as export; Lottie holds a path key per change
   (engine/pen.test.js, backend/agent-shape-modifiers.test.mjs).
+- **Check advice for drawn strokes**: Verified. Info-level `pen_too_thin` (pen under 2 px at output size, scale counted; fix
+  sets the penSize that draws 3 px), `boil_too_fast` (penBoil or roughenBoil over 15 a second; fix sets 10) and
+  `doodle_clutter` (over 2 pen-stroked paths on screen together for 0.5 s, traced line art aside; hint only), read from the
+  model; no `doodle_off_target` yet, as the `doodle` shorthand is not on main (engine/qualityRules.test.js).
 - **Type material**: Verified. A text layer's `material {wear, texture, print}` (seeded edge wear, grain/brush/crackle/halftone
   inside the letters, a misregistered second print) draws on the glyph outlines in the export renderer: wear 0.5 removes 24-26% of
   Inter 700's pixels, seeds differ, amount 0 is the same SVG, letters animated apart with outside strokes match the whole word

@@ -23,6 +23,7 @@ import { textAnimationPlan, textAnimationUnitState } from "../textAnimation.js";
 import { hasCounters, hasTextChanges } from "../textChange.js";
 import { shownTextAt } from "../textChangeDraw.js";
 import { cutoutSubjectBox } from "../subjectRoom.js";
+import { MODIFIER_LAYER_TYPES } from "../shapeModifiers.js";
 import { layoutText, resizeTextLayer, textUnits } from "../textLayout.js";
 import { totalUnitDelay, unitDelay } from "../textTiming.js";
 import { hexRgba, isGradient, luminance, paintColors } from "./model.js";
@@ -243,6 +244,13 @@ function worldBox(matrix, box) {
 const finite = (value, fallback = 0) => (Number.isFinite(value) ? value : fallback);
 // How wide a layer's outline draws: its stroke, or a pen stroke (shapeModifiers.js penSize). Text strokes are not counted.
 const strokeWeight = (layer) => layer.type === "text" ? 0 : Math.max(finite(layer.strokeWidth), finite(layer.penSize));
+// A pen stroke or a boiling rough edge on a shape or path layer: {penSize, penBoil, roughenSize, roughenBoil, lineArt}, else null.
+function drawnOf(layer) {
+  if (!MODIFIER_LAYER_TYPES.has(layer.type)) return null;
+  const penSize = finite(layer.penSize), roughenSize = finite(layer.roughenSize);
+  if (!(penSize > 0) && !(roughenSize > 0)) return null;
+  return { penSize, penBoil: finite(layer.penBoil), roughenSize, roughenBoil: finite(layer.roughenBoil), lineArt: Boolean(layer.lineArt) };
+}
 const clamp01 = (value) => Math.max(0, Math.min(1, finite(value, 1)));
 // The paint's alpha (0 to 1): a gradient's most opaque stop, or with `least` its clearest one (a
 // vignette or a scrim that is clear somewhere hides nothing whole, so it is not opaque).
@@ -358,6 +366,8 @@ export function kinoTimeline(document, sceneId, { fonts, fps, reuse = true } = {
       ...(!media && fill != null ? { paintAlpha: fillAlpha(fill, true) } : {}),
       // An outline's paint and width (accent_budget counts an accent stroke).
       stroke: strokeWeight(layer) > 0 ? { paint: layer.stroke ?? null, width: strokeWeight(layer) } : null,
+      // A hand-drawn look (the drawn rules): the pen's size and boil, a roughen's boil, and whether the path is traced line art.
+      ...(drawnOf(layer) ? { drawn: drawnOf(layer) } : {}),
       shadow: layer.shadow ? { blur: finite(layer.shadow.blur), x: finite(layer.shadow.x), y: finite(layer.shadow.y), color: layer.shadow.color ?? null } : null,
       blur: finite(layer.blur), radius: finite(layer.radius),
       restWidth: finite(layer.width), restHeight: finite(layer.height), restX: finite(layer.x), textResize: isTextLayer ? layer.textResize ?? "fixed" : null,

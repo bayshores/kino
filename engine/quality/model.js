@@ -15,6 +15,8 @@
 //     text, texts, fontSize, fontWeight, fontFamily, textAlign, letterSpacing, textCase, fill, painted, opaque, keyed (a color keyed out), sceneBackground,
 //     shadow: {blur, x, y, color} | null, blur, radius, restWidth, restHeight, source, src,
 //     samples: { x0, y0, x1, y1, opacity, scale, blur, textIndex, turn?, colors?, matrix? } }
+//   `drawn` (optional, shape and path layers with a pen or a roughen) is {penSize, penBoil,
+//   roughenSize, roughenBoil, lineArt}: the hand-drawn look the drawn rules (rules/drawn.js) read.
 //   `matrix` (optional, not text) is the world transform [a, b, c, d, e, f] of each sample, 6
 //   floats a sample (sample i at i * 6), parents included.
 //   `clipIds` are the groups that clip it and the mask over it; `maskId` (a mask group only) is
