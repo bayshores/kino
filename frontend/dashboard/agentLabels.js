@@ -37,6 +37,9 @@ export function agentLabels(data, known = []) {
   for (const presence of Object.values(data?.live?.latest ?? {})) seen(presence?.agent?.id, presence?.at, true);
   for (const agent of data?.agents ?? []) seen(agent.id, agent.lastAt, open(agent.projectId));
   for (const approval of data?.approvals ?? []) seen(approval.agent?.id, approval.createdAt, open(approval.projectId));
+  // An agent only known from the inspire screen (reading a reference, asking about ideas) still gets a label.
+  seen(data?.inspire?.looking?.by?.id, data?.inspire?.looking?.at, true);
+  seen(data?.inspire?.ideas?.by?.id, data?.inspire?.ideas?.at, true);
   const fresh = [...first.entries()].filter(([id]) => !known.includes(id))
     .sort(([, a], [, b]) => Number(b.here) - Number(a.here) || a.at - b.at || a.order - b.order).map(([id]) => id);
   const ids = [...known.filter((id) => first.has(id)), ...fresh];
@@ -48,6 +51,20 @@ export function agentLabels(data, known = []) {
  * label ("Agent 2").
  */
 export const theAgent = (name, start = false) => (!name || name === ONE_AGENT ? (start ? "The agent" : "the agent") : name);
+
+/**
+ * The agent behind a search, an idea or a reading ("looking"): {label, name, color, row}. `label`
+ * is what the dashboard calls it ("Agent", "Agent 2"); `name` is the same for a sentence ("the
+ * agent"). It is never the session's own name: an agent with no label yet is "Agent". Agents of
+ * older servers (legacy ids) keep their client's name. `by` "you" (or none) is the person.
+ */
+export function agentBy(data, by) {
+  if (!by || by === "you") return { label: "you", name: "you", color: null, row: null };
+  const row = data?.agents?.find((agent) => agent.id === by.id) ?? null;
+  const legacy = typeof by.id === "string" && by.id.startsWith("legacy-");
+  const label = data?.agentLabels?.get?.(by.id) ?? (legacy ? by.name ?? row?.name ?? ONE_AGENT : ONE_AGENT);
+  return { label, name: theAgent(label), color: row?.color ?? by.color ?? null, row };
+}
 
 // An object that names an agent ({id, name, ...}) with its label as `name` and its real name as `agentName`.
 function labelled(agent, labels, id = agent?.id) {
@@ -101,6 +118,8 @@ export function withAgentLabels(data, known = []) {
     ...data.inspire,
     searches: (data.inspire.searches ?? []).map((search) => (search.by && search.by !== "you" ? { ...search, by: one(search.by) } : search)),
     ...(data.inspire.ideas ? { ideas: { ...data.inspire.ideas, by: one(data.inspire.ideas.by) } } : {}),
+    // The agent reading a reference now (the watch screen's "Agent is watching").
+    ...(data.inspire.looking?.by && data.inspire.looking.by !== "you" ? { looking: { ...data.inspire.looking, by: one(data.inspire.looking.by) } } : {}),
   } : data.inspire;
   return {
     ...data,

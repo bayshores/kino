@@ -3,7 +3,7 @@
 // the orange "needs you" line and the action strip under the stage.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { agentLabels, withAgentLabels } from "./dashboard/agentLabels.js";
+import { agentLabels, agentBy, withAgentLabels } from "./dashboard/agentLabels.js";
 import { agentGoal, canWake, wakeFor, agentLog, asAsk, asSentence, agentOfCalls, agentSaid, agentTask, CREW_MS, crewAgents, crewFeed, currentCall, DETAIL_CHARS, leftWords, paneIdle, railAgents, renderDock, renderDoneFacts, minutes, needWords, planStep, shownAgent, specWords, stepWords, turnWords, usefulDetails, verbKind, voiceLine } from "./dashboard/agentView.js";
 
 const NOW = Date.parse("2026-10-26T10:00:30Z");
@@ -206,6 +206,13 @@ test("people never see the names kino gives agents: one is Agent, several are Ag
   assert.deepEqual([...agentLabels(data(), ["a1"])], [["a1", "Agent 1"], ["a2", "Agent 2"]]);
   // An older server's agent has no id of its own: it keeps its client's name.
   assert.equal(withAgentLabels({ agents: [{ id: "legacy-codex", name: "codex" }], calls: [] }).agents[0].name, "codex");
+  // The inspire watch screen ("Agent is watching ..."): the agent reading a reference is never drawn by its session name.
+  const watching = { agents: [], calls: [], inspire: { looking: { id: "v1", by: { id: "a1", name: "Nova", color: "#fa0" } } } };
+  assert.equal(withAgentLabels(watching).inspire.looking.by.name, "Agent");
+  assert.equal(agentBy(watching, watching.inspire.looking.by).label, "Agent", "even on data that was never labelled");
+  assert.equal(agentBy(withAgentLabels(data()), { id: "a1", name: "Nova" }).label, "Agent 2");
+  assert.equal(agentBy({}, "you").label, "you", "the person stays you");
+  assert.equal(agentBy({}, { id: "legacy-codex", name: "codex" }).label, "codex");
 });
 
 test("the line under the frame: the call as a sentence, the line before it, and what waits for you first", () => {
