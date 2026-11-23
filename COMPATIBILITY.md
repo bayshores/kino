@@ -1533,12 +1533,18 @@ How to read it:
   `loudness` auto (default: a song-led mix keeps the song's own LUFS when over -14, otherwise -14; a
   song is an audio file with a steady beat, found at render when no beat op saved one; the reply says
   which rule applied), web -14, podcast -16 or broadcast -23 LUFS with one plain gain, so
-  lines keep their balance; a peak that would need over 6 dB of limiting holds the gain and is named.
+  lines keep their balance; more than 6 dB of limiting past brief peaks holds the gain and is named.
   A kept line the +12 dB lift cannot bring to the music gets the music out under it, with the shortfall
   in LU and the `dip:` that holds the mix in the note. Checks warn on
   peak (`audioPeak`) and target (`audioLoudness`). Volume goes to 4 (+12 dB). Evidence:
   `backend/audio-levels.test.mjs`, `engine/volumeAnimation.test.js`. Gap: the dashboard preview mix is
   not leveled and plays volume at most 1.
+- **Brief peaks limited past 6 dB**: Verified on generated audio. With a target, a mix whose loudest peak would hold
+  the gain is read every 0.1 s (one more FFmpeg run); windows the limiter takes over 6 dB off may stay when each run
+  is 0.3 s or less, all of them 5% of the sound or less and none over 20 dB. A song-like bed (-18.6 LUFS) with one
+  50 ms tick near full scale, asked -10: file -10.3 LUFS, -1.8 dBTP, the tick limited 13 dB (was held at the tick).
+  Dense pink noise (-10.1) asked -6 holds at -10.3 with `held under:` naming 10% of the sound. Evidence:
+  `backend/audio-levels.test.mjs`. Gap: not heard; the 0.3 s, 5% and 20 dB limits are guesses.
 - **Loudness from references and by number**: Verified on generated tones with stubbed reference
   measures. `loudness` takes a number of LUFS (-30 to -6, target "asked"); auto follows the median of
   the saved references' measured LUFS (`heard.lufs`, read where a reference's sound is measured) and

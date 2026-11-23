@@ -521,6 +521,33 @@ test("dense, loud sound stays at or under -1 dBTP after AAC and Opus encoding", 
   t.diagnostic(results.join("; "));
 });
 
+test("a song-like bed with one hot 50 ms tick reaches -10 LUFS (the tick limited past 6 dB); a dense mix asked far louder holds", { skip: skipWithoutMediaTools, timeout: 60_000 }, async (t) => {
+  const { root, mediaRoot } = await setup(t);
+  // The bed: a four-note chord that swells, a soft kick every 0.5 s and a little pink noise; the tick: 50 ms of 2 kHz near full scale at 5.3 s.
+  await run(ffmpeg, ["-v", "error", "-y", "-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.02:seed=3:sample_rate=48000:duration=10",
+    "-f", "lavfi", "-i", "aevalsrc=0.05*(sin(2*PI*220*t)+sin(2*PI*277*t)+sin(2*PI*330*t)+sin(2*PI*440*t))*(0.8+0.2*sin(2*PI*0.5*t))+0.05*sin(2*PI*55*t)*exp(-8*mod(t\\,0.5))+if(between(t\\,5.3\\,5.35)\\,0.95*sin(2*PI*2000*t)\\,0):s=48000:d=10",
+    "-filter_complex", "[0][1]amix=inputs=2:normalize=0,pan=stereo|c0=c0|c1=c0", join(mediaRoot, "bed.wav")]);
+  const scene = (src, duration) => createScene({ id: "s", name: "Bed", width: 32, height: 32, duration, background: "#000000",
+    layers: [createLayer("audio", { id: "bed", name: "Bed", src, mediaSourceDuration: duration })] });
+  const outputPath = join(root, "tick.mp4");
+  const result = await exportScene(scene("/api/media/bed.wav", 10), { profile: "mp4.alt", fps: 10, loudness: -10 }, { mediaRoot, outputPath });
+  const file = await summary(outputPath);
+  const receipt = describeLevels({ integratedLufs: file.lufs, truePeakDbtp: file.peak }, result.loudness);
+  t.diagnostic(`${(await summary(join(mediaRoot, "bed.wav"))).lufs} LUFS in; ${receipt}`);
+  assert.ok(Math.abs(file.lufs + 10) <= 0.5 && file.peak <= -1, `${file.lufs} LUFS, ${file.peak} dBTP`);
+  assert.equal(result.loudness.held, false);
+  assert.ok(result.loudness.limiting.mostDb > 6 && result.loudness.limiting.peaks === 1 && result.loudness.limiting.restDb <= 6, JSON.stringify(result.loudness.limiting));
+  assert.match(receipt, /\(target -10 asked: the number in render options; the limiter takes up to [\d.]+ dB off 1 brief peak \(0\.\d s: 5\.3 s [\d.]+ dB\), (at most [\d.]+ dB|nothing) elsewhere\)/);
+  // Dense pink noise already near full scale, asked for -6: past brief peaks the gain holds and says why.
+  await makePinkNoise(join(mediaRoot, "dense.wav"), { seconds: 4 });
+  const dense = await exportScene(scene("/api/media/dense.wav", 4), { profile: "mp4.alt", fps: 10, loudness: -6 }, { mediaRoot, outputPath: join(root, "dense.mp4") });
+  const denseFile = await summary(join(root, "dense.mp4"));
+  const denseReceipt = describeLevels({ integratedLufs: denseFile.lufs, truePeakDbtp: denseFile.peak }, dense.loudness);
+  t.diagnostic(`${(await summary(join(mediaRoot, "dense.wav"))).lufs} LUFS in; ${denseReceipt}`);
+  assert.ok(dense.loudness.held && denseFile.lufs < -6.5 && denseFile.peak <= -1, denseReceipt);
+  assert.match(denseReceipt, /held under: .*(would need over 6 dB of limiting|would cover [\d.]+ s).*: lower those sounds to reach it/);
+});
+
 test("a quiet mix passes the limiter unchanged and in step with the picture", { skip: skipWithoutMediaTools }, async (t) => {
   const { root, mediaRoot } = await setup(t);
   const outputPath = join(root, "quiet.mov");
@@ -720,13 +747,14 @@ test("a final render brings a quiet mix to the web's -14 LUFS, and holds a peaky
   const before = await finalRender("quiet", quiet, 4.5, "webm", /sound: -1[34]\.?\d* LUFS \(target -14 web: no saved reference with measured loudness\), range [\d.]+ LU, true peak -\d+(\.\d)? dBTP/);
   assert.ok(before.lufs < -24, `the track starts quiet (${before.lufs} LUFS)`);
   // A soft bed with a loud 20 ms click every second: plain gain would need far more than 6 dB of
-  // limiting, so the gain holds and the file comes out quieter, naming the click that held it.
+  // limiting on 10% of the sound, more than brief peaks may take, so the gain holds and the file
+  // comes out quieter, naming the clicks that held it.
   const peaky = join(server.dataDirectory, "peaky.wav");
   await run(ffmpeg, ["-v", "error", "-y", "-f", "lavfi", "-i",
     "aevalsrc=0.05*sin(2*PI*220*t)+if(lt(mod(t\\,1)\\,0.02)\\,0.6*sin(2*PI*440*t)\\,0):s=48000:d=6", "-ac", "2", peaky]);
   // Its clicks are a steady beat: the render finds that song itself (no beat op, no saved .beats
   // needed) and says why the web's target stands.
-  await finalRender("peaky", peaky, 6, "mp4", /sound: -\d+(\.\d)? LUFS \(target -14 web: the song \(-\d+(\.\d)?\) is under -14; no saved reference with measured loudness, held under by the peak at [\d.]+ s/, true);
+  await finalRender("peaky", peaky, 6, "mp4", /sound: -\d+(\.\d)? LUFS \(target -14 web: the song \(-\d+(\.\d)?\) is under -14; no saved reference with measured loudness, held under(: over 6 dB of limiting would cover [\d.]+ s| by the peak at [\d.]+ s)/, true);
 });
 
 // keep_line evens a kept line's own words and keeps its lift under the limiter (engine/keepLine.js
