@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { createDocument, createLayer, createScene, parseDocument } from "../engine/model.js";
-import { startTestServer } from "./media.test.support.mjs";
+import { exportScene } from "./export.mjs";
+import { readImage, startTestServer } from "./media.test.support.mjs";
 
 let server;
 before(async () => { server = await startTestServer(); });
@@ -66,4 +67,43 @@ test("edit sets and animates zig zag and offset fields, and refuses them on text
   const ragged = await agent("edit", { project: "badge", ops: [{ op: "update_layer", layer: "Badge", properties: { roughenSize: 5 } }] });
   assert.equal(ragged.isError, undefined, ragged.text);
   assert.equal((await layers()).find((layer) => layer.name === "Badge").roughenStyle, "torn");
+});
+
+test("a pen stroke reaches the agent: a pressure-shaped, tapered outline that draws on with a tapered tip, boils by seed, and look draws what export does", async () => {
+  const document = parseDocument(createDocument({ id: "pen", name: "pen", scenes: [createScene({ id: "main", name: "Main", width: 320, height: 120, duration: 2, background: "#000000" })] }));
+  assert.equal((await server.api("/api/projects", { method: "POST", body: { document } })).status, 201);
+  const made = await agent("edit", { project: "pen", ops: [{ op: "add_layer", layerType: "path", name: "mark", properties: { x: 20, y: 40, width: 280, height: 40,
+    path: "M0 20 L280 20", fillEnabled: false, stroke: "#ffffff", penSize: 16, penTaperStart: 0.1, penTaperEnd: 0.3, penJitter: 2, penBoil: 10, penSeed: 4 },
+  animations: [{ preset: "draw-on", start: 0, duration: 1 }] }] });
+  assert.equal(made.isError, undefined, made.text);
+  const saved = parseDocument((await (await server.api("/api/projects/pen")).json()).document);
+  const mark = saved.scenes[0].layers.find((layer) => layer.name === "mark");
+  assert.deepEqual([mark.penSize, mark.penBoil, mark.animations[0].to.strokeEnd], [16, 10, 1]);
+  assert.match((await agent("library", { topic: "op", name: "add_layer" })).text, /\bpen\b/);
+  assert.match((await agent("library", { topic: "rules", name: "pen" })).text, /penTaperEnd/);
+  const look = async (t) => {
+    const frame = await agent("look", { project: "pen", scene: "main", mode: "frame", t, width: 320 });
+    assert.equal(frame.isError, undefined, frame.text);
+    return readImage(Buffer.from(frame.images[0].data, "base64"));
+  };
+  const lit = (image, x) => Array.from({ length: image.height }, (_, y) => image.pixel(x, y)[0] > 128).filter(Boolean).length;
+  const same = (a, b) => Array.from({ length: a.height }, (_, y) => Array.from({ length: a.width }, (_, x) => a.pixel(x, y).join() === b.pixel(x, y).join()).every(Boolean)).every(Boolean);
+  // Drawn: the width follows the pressure and tapers to the stroke's end (x 300).
+  const drawn = await look(1.5);
+  const widths = [70, 110, 150, 190, 230].map((x) => lit(drawn, x));
+  assert.ok(Math.max(...widths) - Math.min(...widths) >= 2, `widths vary: ${widths}`);
+  assert.ok(lit(drawn, 298) <= Math.max(...widths) / 3, `the end tapers: ${lit(drawn, 298)} of ${Math.max(...widths)} px`);
+  // The boil: one picture a step (1.5 and 1.55 s are step 15), a new one the next step.
+  assert.ok(same(drawn, await look(1.55)), "the same boil step draws the same stroke");
+  assert.ok(!same(drawn, await look(1.65)), "the next boil step draws a new stroke");
+  // Half drawn: the tip of the drawn part is a point, not a square cut.
+  const half = await look(0.5);
+  const tip = Array.from({ length: 320 }, (_, x) => x).filter((x) => lit(half, x) > 0).at(-1);
+  assert.ok(tip > 60 && tip < 290, `the stroke is drawing on (tip at ${tip})`);
+  assert.ok(lit(half, tip - 2) <= 4 && lit(half, tip - 40) >= 8, `tip ${lit(half, tip - 2)} px, behind it ${lit(half, tip - 40)} px`);
+  // look and the export draw the same pixels.
+  for (const [t, frame] of [[0.5, half], [1.5, drawn]]) {
+    const exported = await readImage((await exportScene(saved.scenes[0], { format: "png", time: t, width: 320 })).buffer);
+    assert.ok(same(frame, exported), `look and export match at ${t} s`);
+  }
 });

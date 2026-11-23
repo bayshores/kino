@@ -28,7 +28,8 @@ import { textAnimationMode, textAnimationPlan, textAnimationUnitState } from "./
 import { resolvedCornerRadii, shapePath } from "./shapes.js";
 import { contourLengths, hasStrokePattern, trimDash } from "./strokeTrim.js";
 import { repeatBounds, repeatMarkup, repeaterOf } from "./repeater.js";
-import { modifierReach, modifiersOf, modifyContours } from "./shapeModifiers.js";
+import { modifierReach, modifiersOf, modifyContours, penOf } from "./shapeModifiers.js";
+import { penPath } from "./pen.js";
 import { gradientCoordinates, isFillEnabled, pathGradientBounds } from "./paints.js";
 import { pathBounds, parsePath, serializePath } from "./vectorPath.js";
 import { backgroundPaintAt } from "./sceneBackground.js";
@@ -651,6 +652,8 @@ function singleStrokePainted(element, state, context, fill, bounds, paintBounds,
 function geometry(layer, state, context, overrides = {}) {
   const width = Math.max(0, finite(state.width));
   const height = Math.max(0, finite(state.height));
+  // A pen draws each subpath as a filled stroke outline over the shape's fill (pen.js).
+  if (penOf({ ...state, type: layer.type })) return penGeometry(layer, state, context, overrides, width, height);
   // A trimmed or dashed stroke follows the shape's path data, so it starts where Lottie's does.
   const patterned = finite(state.strokeWidth) > 0 && hasStrokePattern(state);
   const paint = (element, bounds = { x: 0, y: 0, width, height }, d = null, strokeBounds = bounds) => {
@@ -731,6 +734,22 @@ function modifiedGeometry(layer, state, context, paint, width, height) {
   const reach = modifierReach({ ...state, type: layer.type });
   return paint((attributes) => `<path d="${escapeXml(d)}" fill-rule="${fillRule}" ${attributes}/>`, paintBounds, d,
     { x: -reach, y: -reach, width: width + reach * 2, height: height + reach * 2 });
+}
+
+// A pen layer: its fill (no plain stroke), then each subpath's pen outline filled with the
+// stroke paint, nonzero so a stroke that crosses itself stays filled.
+function penGeometry(layer, state, context, overrides, width, height) {
+  const fill = geometry(layer, { ...state, penSize: 0, strokeWidth: 0 }, context, overrides);
+  let source, paintBounds = { x: 0, y: 0, width, height };
+  if (layer.type === "path") {
+    const path = String(state.path ?? "");
+    if (!path.trim()) return fill;
+    source = scaledPathData(layer, state, path, width, height);
+    if (!layer.convertedFrom) paintBounds = pathGradientBounds(pathBounds(source), paintBounds);
+  } else source = shapePath(layer.type, state);
+  const d = penPath(source, { ...state, type: layer.type }, context.time);
+  const paint = d ? paintFor({ ...state, fill: state.stroke }, context, paintBounds) : "none";
+  return paint === "none" ? fill : `${fill}<path d="${escapeXml(d)}" fill="${escapeXml(paint)}" fill-rule="nonzero"/>`;
 }
 
 // The first animation by letters, words or lines that is used in playback sets the units.

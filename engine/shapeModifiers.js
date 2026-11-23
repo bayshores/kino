@@ -21,19 +21,32 @@
 //                  paper: lobes of several sizes with fine fibers, no one-point spikes) or "brush"
 //                  (dry brush: bristle streaks pulled along roughenAngle)
 //   roughenAngle   degrees, -360..360 (0 = to the right): the brush direction; animates
+//   penSize        px, 0..500 (0 = off): each subpath is drawn as one hand-made pen stroke (pen.js),
+//                  a filled outline in the layer's `stroke` paint instead of a plain stroke; animates
+//   penThinning    -1..1 (0.5): how much pressure thins the stroke (below 0 it thickens it)
+//   penTaperStart, penTaperEnd  0..1 (0.15, 0.3): the share of each stroke that tapers to a point
+//   penJitter      px, 0..200 (0): a seeded wobble off the line
+//   penBoil        0..30 (0 = still): new pressure and wobble this many times a second
+//   penSeed        0..9999 (0): which pressure and wobble; the same seed draws the same stroke
+//   penOrder       "together" (each subpath trims by the same share, as a stroke does) or
+//                  "sequence" (a draw-on draws the subpaths one after another)
+// The pen outlines the outline the other modifiers made; a trim draws on its centerline first.
 // Peaks of the zig zag sit on the outline's corners and segment ends. Curves are offset and
 // twisted as fine straight pieces; an outline shrunk past its middle disappears. Each step keeps
 // the outline under a point budget (fewer teeth or coarser pieces past it) so the path can draw.
 // Roughen runs after the zig zag and before the offset path.
 export const MODIFIER_LAYER_TYPES = new Set(["rectangle", "ellipse", "star", "path"]);
 export const MODIFIER_REST = Object.freeze({ roundCorners: 0, bloatAmount: 0, twistAngle: 0, twistX: 0, twistY: 0, zigzagSize: 0, zigzagCount: 5, offsetAmount: 0,
-  roughenSize: 0, roughenDetail: 0.5, roughenSeed: 0, roughenBoil: 0, roughenAngle: 0 });
+  roughenSize: 0, roughenDetail: 0.5, roughenSeed: 0, roughenBoil: 0, roughenAngle: 0,
+  penSize: 0, penThinning: 0.5, penTaperStart: 0.15, penTaperEnd: 0.3, penJitter: 0, penBoil: 0, penSeed: 0 });
 export const MODIFIER_KEYS = Object.keys(MODIFIER_REST);
-export const MODIFIER_CHOICES = Object.freeze({ zigzagPoints: ["corner", "smooth"], offsetJoin: ["miter", "round", "bevel"], roughenStyle: ["teeth", "torn", "brush"] });
+export const MODIFIER_CHOICES = Object.freeze({ zigzagPoints: ["corner", "smooth"], offsetJoin: ["miter", "round", "bevel"], roughenStyle: ["teeth", "torn", "brush"],
+  penOrder: ["together", "sequence"] });
 export const MODIFIER_CHOICE_KEYS = Object.keys(MODIFIER_CHOICES);
 const RANGES = { roundCorners: [0, 1000], bloatAmount: [-1, 1], twistAngle: [-3600, 3600], twistX: [-10000, 10000], twistY: [-10000, 10000],
   zigzagSize: [-1000, 1000], zigzagCount: [1, 100], offsetAmount: [-1000, 1000],
-  roughenSize: [0, 500], roughenDetail: [0, 1], roughenSeed: [0, 9999], roughenBoil: [0, 30], roughenAngle: [-360, 360] };
+  roughenSize: [0, 500], roughenDetail: [0, 1], roughenSeed: [0, 9999], roughenBoil: [0, 30], roughenAngle: [-360, 360],
+  penSize: [0, 500], penThinning: [-1, 1], penTaperStart: [0, 1], penTaperEnd: [0, 1], penJitter: [0, 200], penBoil: [0, 30], penSeed: [0, 9999] };
 const MITER_LIMIT = 4;
 const ROUND_STEP = Math.PI / 18;
 // Point budgets. vectorPath.js draws at most 10,000 segments and 1,000,000 characters (about
@@ -74,10 +87,25 @@ export function modifiersOf(state = {}, time = 0) {
   };
 }
 
+/** The pen of a layer state at `time` seconds (pen.js), or null when it has none (penSize 0). */
+export function penOf(state = {}, time = 0) {
+  if (!MODIFIER_LAYER_TYPES.has(state.type)) return null;
+  const size = number(state, "penSize");
+  if (!size) return null;
+  const boil = number(state, "penBoil");
+  // A boiling pen draws a new seed each 1/boil s, as a boiling roughen does.
+  const step = boil > 0 ? Math.floor(finite(time, 0) * boil + 1e-6) : 0;
+  return { size, thinning: number(state, "penThinning"), taperStart: number(state, "penTaperStart"), taperEnd: number(state, "penTaperEnd"),
+    jitter: number(state, "penJitter"), seed: Math.round(number(state, "penSeed")) + step * 7919, order: state.penOrder === "sequence" ? "sequence" : "together" };
+}
+
 /** How far past the outline the modifiers can draw, in px. */
 export function modifierReach(state) {
+  const pen = penOf(state);
+  // The widest pen radius (pressure 0 or 1) plus its wobble.
+  const penReach = pen ? pen.size * (0.5 + 0.5 * Math.abs(pen.thinning)) + pen.jitter : 0;
   const modifiers = modifiersOf(state);
-  if (!modifiers) return 0;
+  if (!modifiers) return penReach;
   const width = Math.max(0, finite(state.width, 0)), height = Math.max(0, finite(state.height, 0));
   // A bloat moves points at most its amount times the box diagonal.
   let reach = Math.abs(modifiers.bloat ?? 0) * Math.hypot(width, height);
@@ -91,7 +119,7 @@ export function modifierReach(state) {
   const rough = (modifiers.roughen?.size ?? 0) * ROUGHEN_REACH;
   // Outer miters and inner corners move at most MITER_LIMIT x the amount.
   const grow = Math.abs(modifiers.offset?.amount ?? 0) * MITER_LIMIT;
-  return reach + zig + rough + grow;
+  return reach + zig + rough + grow + penReach;
 }
 
 /** `contours` (vectorPath.js form) with the state's modifiers applied at `time` seconds. */

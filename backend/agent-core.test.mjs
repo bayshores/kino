@@ -697,7 +697,7 @@ test("inspect by name lists only non-default fields and every animation; fields 
 
   // A field that is not set is null; a name that is no layer field says so (it was "fontsize null").
   const picked = inspectTargets(resolver, codes, { targets: ["L1"], fields: ["fontSize", "text", "role", "fontsize"] });
-  assert.equal(picked.text, 'L1 title text in main\n  fontSize 72\n  text "title"\n  role null\nfontsize: not a layer field. Did you mean fontSize, fontStyle, fontSource?');
+  assert.equal(picked.text, 'L1 title text in main\n  fontSize 72\n  text "title"\n  role null\nfontsize: not a layer field. Did you mean fontSize, fontStyle, penSize?');
   // Names that are no field are one line for every target, not one each.
   const many = inspectTargets(resolver, codes, { targets: ["text", "rectangle"], fields: ["fontsize", "opacty"] });
   assert.equal(many.text.split("\n").filter((line) => /not layer fields/.test(line)).length, 1);

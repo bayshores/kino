@@ -132,6 +132,9 @@ const SEEN_AS = {
   splatter: ["splatter"], splat: ["splatter"], splats: ["splatter"], splash: ["splatter"], splashes: ["splatter"], "ink splash": ["splatter"], "paint splash": ["splatter"],
   "paint splatter": ["splatter"], "ink splatter": ["splatter"], blot: ["splatter"], "ink blot": ["splatter"], drips: ["splatter"], "paint drips": ["splatter"], "spray paint": ["splatter"],
   "torn paper edge": ["shape-modifiers"], roughen: ["shape-modifiers"], roughened: ["shape-modifiers"],
+  // Pen strokes on a path (engine/pen.js): drawn lines that swell, taper and boil.
+  "hand-drawn": ["pen"], "hand drawn": ["pen"], doodle: ["pen"], doodles: ["pen"], "pen stroke": ["pen"], "drawn line": ["pen"], "marker line": ["pen"],
+  "ink line": ["pen"], "line boil": ["pen"], "boiling line": ["pen"], "tapered line": ["pen"], scribble: ["pen"], "sketchy line": ["pen"],
   "film burn": ["film-burn"], burn: ["film-burn"], "light burn": ["film-burn"], "film damage": ["film-burn", "grain"], "old film": ["film-burn", "grain", "vignette"],
   // Findability round (recreate test, GAPS "Findability"): kino had each of these and the director's words missed it.
   // Halftone and dots: dot-grid draws the picture as dots (dithering is the retro dot-pattern posterize).
@@ -204,6 +207,7 @@ const TOPICS = { "clip-speed": "layer properties mediaSpeed and speed animations
   "text-ranges": "textStyleRanges (rotation, baselineShift, scaleX -1 mirrors, fill) and the layer field jitter",
   "shape-modifiers": 'layer properties roughenSize and roughenStyle "torn" (torn paper) or "brush" (dry-brush streaks along roughenAngle) on a shape or path',
   splatter: 'add_layer {layerType:"path", properties:{splatter:{style:"splat"|"splash"|"drip"|"spray", seed}, width, height, fill}}',
+  pen: 'layer properties penSize (px), penTaperEnd, penJitter and penBoil on a path: each subpath drawn as a hand-made stroke in the stroke color',
   "layer-style": 'layer properties fill (a color, or a gradient {type, angle, stops} for a light plate or wash), strokes (dash:[10,8] dashed, dash:[1,12] with cap:"round" dotted), shadows and outlineGlow (hollow letters with a glowing outline)',
   // Layer fields that live in a guide topic of their own: the name is a plain handle, TOPIC_ID the topic that reads it.
   "layer-frame-rate": 'layer property frameRate (1 to 120; null removes it) steps a layer\'s motion: "on twos" is 12 at 24 fps, "on threes" 8; mediaFrameRate steps a clip\'s picture',
