@@ -1,9 +1,26 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 const require = createRequire(import.meta.url);
-const { capturePage, captureFrame, drawingRenderer, exitOnGpuGone, exitOnUncaught, exitWithParent, frameMarker, rgbaPixels, windowHeight } = require("../desktop/raster-worker.cjs");
+const { capturePage, captureFrame, drawingRenderer, exitOnGpuGone, exitOnUncaught, exitWithParent, frameMarker, keptPictureBytes, rgbaPixels, windowHeight } = require("../desktop/raster-worker.cjs");
+
+test("a picture file's bytes are kept while its size and modified time stay, within the byte limit", async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "kino-picture-bytes-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  // Bytes written under the same size and modified time are not read again; a new time is.
+  const write = (file, text, seconds) => { writeFileSync(file, text); utimesSync(file, seconds, seconds); return { file, info: statSync(file) }; };
+  const a = join(folder, "a.png"), b = join(folder, "b.png");
+  assert.equal(String(await keptPictureBytes(write(a, "aaaa", 1000), 10)), "aaaa");
+  assert.equal(String(await keptPictureBytes(write(a, "AAAA", 1000), 10)), "aaaa", "kept");
+  assert.equal(String(await keptPictureBytes(write(a, "AAAA", 2000), 10)), "AAAA", "read again after a change");
+  // b takes the room: a (the least recently asked for) goes, and is read again next time.
+  assert.equal(String(await keptPictureBytes(write(b, "bbbbbbbb", 1000), 10)), "bbbbbbbb");
+  assert.equal(String(await keptPictureBytes(write(a, "ZZZZ", 2000), 10)), "ZZZZ", "read again after it was let go");
+});
 
 // A stand-in for Electron's webContents whose first `failures` captures reject with `message`.
 function contentsThatFail(failures, message = "UnknownVizError") {

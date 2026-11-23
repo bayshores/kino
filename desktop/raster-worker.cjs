@@ -145,13 +145,54 @@ async function mediaFile(link, mediaRoot) {
   }
 }
 
+// The bytes of the picture files the page asked for lately, by path, while the file keeps its size
+// and modified time. Each paint asks for its pictures under links of its own (raster-page.cjs
+// paintLinks), so a frame's shutter samples and every frame a still image is on read the same file
+// again: about 3,600 answers for a 40 s draft, 4.0 ms each (Mac, 2026-11-22), 2.0 ms with this.
+// Only the file's bytes are kept: Chromium still decodes each paint's pictures afresh, so the
+// pixels stay those of a first drawing. At most PICTURE_BYTES_LIMIT, the least recently asked for
+// out first.
+const PICTURE_BYTES_LIMIT = 64 * 1024 * 1024;
+const pictureBytes = new Map();
+let pictureBytesSize = 0;
+
+// `found`: what mediaFile answered ({ file, info }). `limit` is for tests.
+async function keptPictureBytes(found, limit = PICTURE_BYTES_LIMIT) {
+  const stamp = `${found.info.size}:${found.info.mtimeMs}`;
+  let kept = pictureBytes.get(found.file);
+  if (kept) {
+    pictureBytes.delete(found.file);
+    if (kept.stamp !== stamp) {
+      pictureBytesSize -= kept.bytes.length;
+      kept = null;
+    }
+  }
+  if (!kept) {
+    kept = { stamp, bytes: await fs.promises.readFile(found.file) };
+    // Another answer may have kept this file while it was being read.
+    const other = pictureBytes.get(found.file);
+    if (other) {
+      pictureBytes.delete(found.file);
+      pictureBytesSize -= other.bytes.length;
+    }
+    pictureBytesSize += kept.bytes.length;
+  }
+  pictureBytes.set(found.file, kept);
+  for (const [file, entry] of pictureBytes) {
+    if (pictureBytesSize <= limit) break;
+    pictureBytes.delete(file);
+    pictureBytesSize -= entry.bytes.length;
+  }
+  return kept.bytes;
+}
+
 async function mediaResponse(request, mediaRoot) {
   const missing = () => new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
   if (PICTURE_DELAY) await delay(PICTURE_DELAY);
   const found = request.method === "GET" ? await mediaFile(request.url, mediaRoot) : null;
   if (!found) return missing();
   try {
-    const bytes = await fs.promises.readFile(found.file);
+    const bytes = await keptPictureBytes(found);
     return new Response(bytes, { headers: { "content-type": found.type, "cache-control": "no-store" } });
   } catch {
     return missing();
@@ -600,7 +641,7 @@ async function runRasterWorker() {
   process.stdin.on("error", () => app.exit(1));
 }
 
-module.exports = { runRasterWorker, exitWithParent, exitOnUncaught, exitOnGpuGone, capturePage, captureFrame, frameMarker, windowHeight, rgbaPixels, cleanRenderer, describeRenderer, drawingRenderer };
+module.exports = { runRasterWorker, exitWithParent, exitOnUncaught, exitOnGpuGone, capturePage, captureFrame, frameMarker, windowHeight, rgbaPixels, cleanRenderer, describeRenderer, drawingRenderer, keptPictureBytes };
 // Electron loads its application entry through its own bootstrap module, so
 // require.main does not identify this file there. Packaged main imports it and
 // calls runRasterWorker explicitly; only the development entry auto-starts.
