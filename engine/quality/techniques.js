@@ -81,21 +81,28 @@ function topPlate(model, index) {
  * [{ index, at, from, to }] with the plates' item IDs. Changes within 0.3 s are one change.
  */
 export function plateChanges(model) {
-  return memo(model, "plateChanges", () => {
-    const found = [];
-    let previous = topPlate(model, 0);
-    for (let index = 1; index < model.times.length; index += 1) {
-      const current = topPlate(model, index);
-      if (current?.id === previous?.id) continue;
-      if (current && previous) {
-        const last = found.at(-1);
-        if (last && model.times[index] - last.at < 0.3) last.to = current.id;
-        else found.push({ index, at: model.times[index], from: previous.id, to: current.id });
-      }
-      if (current) previous = current;
+  return memo(model, "plateChanges", () => scanPlateChanges(model, 0.3));
+}
+
+/** Every shot change, none merged (eighth-note cuts 0.24 s apart stay two): same shape as plateChanges. */
+export function allPlateChanges(model) {
+  return memo(model, "allPlateChanges", () => scanPlateChanges(model, 0));
+}
+
+function scanPlateChanges(model, mergeWithin) {
+  const found = [];
+  let previous = topPlate(model, 0);
+  for (let index = 1; index < model.times.length; index += 1) {
+    const current = topPlate(model, index);
+    if (current?.id === previous?.id) continue;
+    if (current && previous) {
+      const last = found.at(-1);
+      if (last && model.times[index] - last.at < mergeWithin) last.to = current.id;
+      else found.push({ index, at: model.times[index], from: previous.id, to: current.id });
     }
-    return found;
-  });
+    if (current) previous = current;
+  }
+  return found;
 }
 
 // A window of sample indexes around a time: [from, to], inclusive.
