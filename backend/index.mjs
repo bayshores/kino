@@ -369,6 +369,11 @@ const agentService = createAgentService({
     } finally { release(); }
   },
   listMedia: () => readMediaRecords(),
+  // Sets fields on one library record (a credit set by hand, the credits a render carried in); in turn with the other record writes.
+  async updateMedia(id, fields) {
+    if (!mediaFilePattern.test(id) || !existsSync(path.join(mediaRoot, `${id}.json`))) throw new Error(`No media file ${id}.`);
+    await saveMediaRecord(id, fields);
+  },
   noteMediaUse: (projectId, ids) => noteMediaUse(projectId, ids),
   commentsChanged: broadcastComments,
   origin: () => `http://127.0.0.1:${server.address().port}`,
@@ -922,7 +927,7 @@ function saveMediaRecord(id, fields) {
       await rename(temporary, record);
     } catch (error) {
       await rm(temporary, { force: true }).catch(() => {});
-      console.warn(`[kino] Could not save the shots of ${id}: ${error.message}`);
+      console.warn(`[kino] Could not save the record of ${id}: ${error.message}`);
     }
   }).finally(() => { if (mediaRecordWrites.get(id) === write) mediaRecordWrites.delete(id); });
   mediaRecordWrites.set(id, write);

@@ -214,7 +214,7 @@ import { createSoundBandsCache } from "../sound-bands.mjs";
 import { createAudioPeaksCache } from "../audio-peaks.mjs";
 import { createLoudnessCurves, measureLoudnessCurve } from "../loudness-curve.mjs";
 import { captionEvents, writeCaptionFiles } from "./caption-export.mjs";
-import { creditsText, platformsFor, publishLine, sourcesOf } from "../publish.mjs";
+import { creditsText, platformsFor, publishLine, renderCreditsFile, sourcesOf } from "../publish.mjs";
 import { notesPublishText, swapCalls } from "./publish-options.mjs";
 import { platformsNamed } from "../../engine/platforms.js";
 import { renderRange, rangeCaptions, fastPreviewOptions } from "../render-range.mjs";
@@ -6997,8 +6997,17 @@ export function createAgentService(deps) {
   // else's and what platforms usually do about it, for when the person uploads (backend/publish.mjs,
   // engine/platforms.js). Read from the credits the files keep: no network, nothing asked or checked,
   // never a gate. creditsName is the file a video's credits are written to beside it.
-  async function finalSources(document, creditsName = "") {
-    const facts = sourcesOf(document, (await deps.listMedia?.()) ?? []);
+  // The sources a render plays: only its scenes and, for a draft excerpt, its from/to stretch. The
+  // library is read only when one of those scenes has a media layer. `byScene` is each scene's own,
+  // for the .credits.json beside each file (a file imported into another project carries them).
+  async function renderSources(document, scenes, range) {
+    const sceneIds = scenes.map((scene) => scene.id);
+    const plays = scenes.some((scene) => (scene.layers ?? []).some((layer) => layer.src && ["audio", "video", "image"].includes(layer.type)));
+    const media = plays ? ((await deps.listMedia?.()) ?? []) : [];
+    const scope = (ids) => ({ sceneIds: ids, ...(range ? { range: { from: range.from, to: range.to } } : {}) });
+    return { all: sourcesOf(document, media, scope(sceneIds)), byScene: Object.fromEntries(scenes.map((scene) => [scene.id, sourcesOf(document, media, scope([scene.id]))])) };
+  }
+  async function finalSources(document, facts, creditsName = "") {
     const playsOn = (await agentState.read(document.id)).brief?.fields?.plays_on ?? null;
     return { line: publishLine(facts, playsOn, creditsName), credits: creditsText(facts) };
   }
@@ -9131,12 +9140,22 @@ export function createAgentService(deps) {
             saved.creditsFile = creditsFile;
           } catch (error) { saved.warnings = [...saved.warnings, `credits file not written: ${error.message}`]; }
         }
+        // The same credits as data, per file: project import of this file reads them (publish.mjs).
+        const creditsJson = job.publish?.creditsJson?.[item.sceneId];
+        if (creditsJson) {
+          try {
+            const file = `${target.replace(/\.[a-z0-9]+$/i, "")}.credits.json`;
+            await writeFile(file, JSON.stringify({ ...creditsJson, size: item.size }), { mode: 0o600 });
+            saved.creditsJson = { path: file, count: creditsJson.credits.length };
+          } catch (error) { saved.warnings = [...saved.warnings, `credits.json not written: ${error.message}`]; }
+        }
         // After a final render with sound: are the picture and the sound in step (ITU-R BT.1359)?
         if (job.quality === "final" && ["mp4", "webm", "mov"].includes(job.format)) {
           try { const finding = await avOffsetFinding(target); if (finding) saved.avOffset = finding; }
           catch (error) { saved.avOffset = { severity: "warn", rule: "av_offset", message: `The sound sync could not be measured: ${error.message}` }; }
         }
       }
+      if (job.publish) delete job.publish.creditsJson; // written beside each file; not kept in the saved job list
       job.files = files; job.path = files.length === 1 ? files[0].path : undefined;
       job.size = files.reduce((sum, file) => sum + file.size, 0);
       job.warnings = [...files.flatMap(file => file.warnings), ...(job.captionWarnings ?? [])];
@@ -9250,6 +9269,7 @@ export function createAgentService(deps) {
     for (const file of job.files ?? []) parts.push(`${job.files.length > 1 ? `${file.scene}: ` : ""}${drawnText(file)}`);
     for (const file of job.files ?? []) if (file.captionFiles) parts.push(`captions ${file.captionFiles.join(", ")}`);
     if (job.publish?.line && data.status === "done") parts.push(`${job.publish.line}${job.files?.some((file) => file.creditsFile) ? ` Credits file: ${job.files.filter((file) => file.creditsFile).map((file) => file.creditsFile).join(", ")}.` : ""}`);
+    for (const file of job.files ?? []) if (file.creditsJson) parts.push(`${job.files.length > 1 ? `${file.scene}: ` : ""}credits: ${file.creditsJson.count} in ${file.creditsJson.path}; project import of this file attaches them to the new project (media credits lists them).`);
     for (const file of job.files ?? []) if (file.motion?.stills.length || file.motion?.jumps.length) parts.push(motionText(file.motion, job.files.length > 1 ? file.scene : null));
     for (const file of job.files ?? []) if (file.cutFacts) parts.push(...cutLines(file.cutFacts, file.cutFacts.refs, { older: file.cutFacts.older, label: `${job.quality} ${job.id}${job.files.length > 1 ? ` ${file.scene}` : ""}` }));
     for (const file of job.files ?? []) if (file.avOffset) parts.push(`${file.avOffset.severity === "error" ? "E" : file.avOffset.severity === "warn" ? "W" : "ok"} av_offset${job.files.length > 1 ? ` ${file.scene}` : ""}: ${file.avOffset.message}`);
@@ -9384,14 +9404,20 @@ export function createAgentService(deps) {
       if (waiting) return waiting;
       // A final render's publish line and credits text, read from the files' stored credits (publish.mjs).
       const videoFile = ["mp4", "webm", "mov"].includes(format);
-      const publish = quality === "final" ? await finalSources(record.document, videoFile ? `${path.basename(targets[0]).replace(/\.[a-z0-9]+$/i, "")}.credits.txt` : "") : null;
+      const sources = await renderSources(record.document, scenes, range);
+      const publish = quality === "final" ? await finalSources(record.document, sources.all, videoFile ? `${path.basename(targets[0]).replace(/\.[a-z0-9]+$/i, "")}.credits.txt` : "") : null;
+      // Every render of one picture or video file (a draft too) lists the credits of what it plays in a .credits.json beside it
+      // (publish.mjs renderCreditsFile): importing the file into another project brings them along.
+      const creditsJson = {};
+      if (["mp4", "webm", "mov", "gif", "apng", "png", "jpeg"].includes(format)) for (const entry of scenes) if (sources.byScene[entry.id].sources.length)
+        creditsJson[entry.id] = renderCreditsFile(sources.byScene[entry.id], { project: projectId, rev: record.revision, render: id });
       const batch = await exportBatches.create({ document: record.document, sceneIds: scenes.map(scene => scene.id), options, fonts, grantId: null });
       const snapshot = exportBatches.snapshot(batch).jobs[0];
       nextRenderId += 1;
       const job = { id, batchId: batch.id, projectId, rev: record.revision, quality, format, startedAt: now(), status: "queued",
         width: snapshot.width, height: snapshot.height, fps: snapshot.fps ?? fps, duration: snapshot.duration, ...(range ? { range } : {}), out: outFolder ? directory : null,
         by: caller.getStore()?.by === "you" ? "you" : "agent", client: caller.getStore()?.client ?? null,
-        ...(publish ? { publish: { line: publish.line, ...(videoFile ? { credits: publish.credits } : {}) } } : {}) };
+        ...(publish || Object.keys(creditsJson).length ? { publish: { ...(publish ? { line: publish.line } : {}), ...(publish && videoFile ? { credits: publish.credits } : {}), ...(Object.keys(creditsJson).length ? { creditsJson } : {}) } } : {}) };
       // Captions in each scene also go into .srt and .vtt files beside its video (caption-export.mjs),
       // cut at options.duration. Only videos get them: a still, GIF, APNG or Lottie file has no
       // caption track, and a reversed or boomerang GIF does not follow the scene's clock.
@@ -9671,7 +9697,7 @@ export function createAgentService(deps) {
       const found = media.filter((item) => !search || matches(item));
       const { items: shown, page, pages, left } = pageOf(found, input.page);
       const isVideo = (item) => String(item.mime ?? "").startsWith("video/");
-      const lines = shown.map((item) => `${item.src ?? `/api/media/${item.id}`} '${item.name}' ${item.mime}${item.width ? ` ${item.width}×${item.height}` : ""}${item.duration ? ` ${sec(item.duration)}s` : ""}${isVideo(item) && Array.isArray(item.shots) ? ` · ${plural(item.shots.length, "shot")}` : ""}${item.credit?.line ? ` · credit: ${item.credit.line}` : ""}`);
+      const lines = shown.map((item) => `${item.src ?? `/api/media/${item.id}`} '${item.name}' ${item.mime}${item.width ? ` ${item.width}×${item.height}` : ""}${item.duration ? ` ${sec(item.duration)}s` : ""}${isVideo(item) && Array.isArray(item.shots) ? ` · ${plural(item.shots.length, "shot")}` : ""}${item.credit?.line ? ` · credit: ${item.credit.line}` : ""}${item.renderCredits?.sources?.length ? ` · carries ${item.renderCredits.sources.length} credits from its render` : ""}`);
       // One video: all of its shots (found now when it was imported before kino found shots).
       if (shown.length === 1 && isVideo(shown[0])) {
         const found = await fileShots(shown[0].src ?? `/api/media/${shown[0].id}`);
@@ -10945,7 +10971,7 @@ export function createAgentService(deps) {
     const action = input.action ?? "list";
     if (action === "manage") {
       const options = input.options ?? {};
-      const needsProject = ["comments", "shares", "csv", "exports"].includes(options.resource) || (options.resource === "pieces" && options.action === "save") || options.action === "move" || options.sourceAnimation || (options.resource === "document" && options.action === "export");
+      const needsProject = ["comments", "shares", "csv", "exports"].includes(options.resource) || (options.resource === "pieces" && options.action === "save") || options.action === "move" || options.sourceAnimation || (options.resource === "document" && options.action === "export") || (options.resource === "media" && options.action === "credits");
       const record = needsProject ? await projectFor({ project: input.id ?? input.project }) : null;
       if (options.resource === "exports" && (options.action ?? "start") === "start") {
         checkOutFolder(options.out);

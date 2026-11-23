@@ -11,6 +11,7 @@ import { planBulkCreate, bulkCreateSummary, bulkCreateTemplate } from "../../eng
 import { copyLayers } from "../../engine/layerClipboard.js";
 import { copyScene } from "../../engine/sceneClipboard.js";
 import { namedItem } from "./reach-operations.mjs";
+import { cleanRenderCredits, creditFromFields, sourcesOf } from "../publish.mjs";
 import { assignCodes, createResolver, documentObjects } from "./refs.mjs";
 import { shareUrl } from "../../engine/shareUrls.js";
 import { TEMPLATE_CATALOG, createTemplateDocument } from "../../engine/templates.js";
@@ -26,7 +27,7 @@ trash: list, restore {id}, delete {id,confirm:true}. Only trashed files may be d
 shares: list, create {role:view|comment|edit,label?,scene?,layer?,origin?}, revoke {id}. Tokens appear only in URL fragments and are omitted from activity logs.
 document: import {document} (migrates old versions, creates an independent project), export (saved JSON).
 csv: template {scene,variants?:true adds the base row and saved variants}, review {scene,csv} (validation and planned changes; nothing is saved).
-media: list {search?}, original {id} (copies original bytes to a private output file), peaks {id} (cached waveform).
+media: list {search?}, original {id} (copies original bytes to a private output file), peaks {id} (cached waveform). credits (id: the project) lists every credit the project plays, imported renders' included. credit {id, credit:{title,creator|author,license,licenseUrl?,url?} | null, credits?:[{kind,title,creator,license,page,seconds}], from?:{project,rev,render}} sets, fixes or clears a file's credit (a CC BY clip, a kino render's sources).
 exports: start {sceneIds?,quality:draft|final,options:{format,profile?,width?,height?,fps?,transparent?,loop?,playbackDirection?,time?,design?},out?:absolute folder}; status/wait/cancel/resume/zip/close {batch}. A draft is half size at 30fps (fps up to 30) unless options give a width, height or size. Formats include png, jpeg, apng, lottie, png-sequence, mp4, webm, mov, gif.
 pieces: list, save {name,layers:[..] or scene,description?,replace?}, rename {piece,name}, delete {piece}, export {piece,out?} writes a .kinopiece file, import {file}. edit use_piece {piece,scene?,at?,x?,y?,name?} puts one in a project.
 These are individual workspace actions, not document undo steps. library {topic:"op",name:"apply_easing"|"apply_text_effect"} applies named presets in an atomic edit.`;
@@ -162,6 +163,36 @@ export function createReachWorkspace(deps) {
     } else if (resource === "media") {
       const media = await deps.listMedia();
       if (action === "list") result = { media: media.filter((item) => !input.search || item.name.toLowerCase().includes(String(input.search).toLowerCase())) };
+      // credit {id, credit?:{title,creator|author,license,licenseUrl?,url?}|null, credits?:[...], from?}: sets or fixes who made a
+      // file (publish.mjs creditFromFields), and credits lists what is in a kino render's file (cleanRenderCredits).
+      else if (action === "credit") {
+        const item = namedItem(media, String(input.id ?? input.media ?? "").replace(/^\/api\/media\//, ""), "media");
+        if (input.credit === undefined && input.credits === undefined) throw new Error('credit needs credit:{title, creator, license, url} and/or credits:[...] (the sources inside a render); credit:null clears it.');
+        const fields = {};
+        if (input.credit === null) fields.credit = undefined;
+        else if (input.credit !== undefined) {
+          if (typeof input.credit !== "object" || Array.isArray(input.credit)) throw new Error("credit is an object: {title, creator, license, url}.");
+          fields.credit = creditFromFields(input.credit, item.credit);
+        }
+        if (input.credits !== undefined) {
+          if (!Array.isArray(input.credits)) throw new Error("credits is a list of sources: [{kind, title, creator, license, licenseUrl, page, seconds}].");
+          const sources = cleanRenderCredits(input.credits);
+          const from = Object.fromEntries(["project", "rev", "render"].filter((key) => input.from?.[key] !== undefined).map((key) => [key, String(input.from[key]).slice(0, 80)]));
+          fields.renderCredits = sources.length ? { from, sources } : undefined;
+        }
+        await deps.updateMedia(item.id, fields);
+        const now = { ...item, ...fields };
+        result = { id: item.id, name: item.name, credit: now.credit ?? null, renderCredits: now.renderCredits?.sources?.length ?? 0 };
+        text = `${item.name}: ${now.credit ? `credit kept: ${now.credit.line}` : "no credit of its own"}${now.renderCredits ? `; carries ${now.renderCredits.sources.length} from its render` : ""}. A final render of a project that plays it lists them.`;
+      }
+      // credits: every third-party source this project plays (media library credits and the ones imported renders carry).
+      else if (action === "credits") {
+        needProject();
+        const facts = sourcesOf(document, media);
+        const lines = facts.sources.map((entry) => `${entry.audio ? "sound" : "clip"} "${entry.title}"${entry.creator ? ` by ${entry.creator}` : ""}${entry.license ? `, ${entry.license}` : ""}${entry.page || entry.licenseUrl ? ` (${entry.page || entry.licenseUrl})` : ""}${entry.fromRender ? ` [from render ${entry.fromRender}]` : ""} · ${entry.name}`);
+        result = { credits: facts.sources.map(({ src, ...entry }) => entry), fonts: facts.fonts };
+        text = lines.length ? `${lines.length} credit${lines.length === 1 ? "" : "s"} in ${projectId}:\n${lines.join("\n")}\nFix one: project {action:"manage", options:{resource:"media", action:"credit", id:"<media id>", credit:{title, creator, license, url}}}.` : "No third-party sources in this project.";
+      }
       else if (action === "original" || action === "peaks") {
         const item = namedItem(media, input.id, "media");
         if (action === "peaks") result = await deps.mediaPeaks(item.id);

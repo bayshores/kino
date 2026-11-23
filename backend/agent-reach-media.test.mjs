@@ -5,7 +5,7 @@ import http from "node:http";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { createCanvas } from "@napi-rs/canvas";
-import { createAgentClient } from "./agent/client.mjs";
+import { createAgentClient, importedText } from "./agent/client.mjs";
 import {
   makeAnimatedGif,
   makeToneAfterSilence,
@@ -379,4 +379,34 @@ test("a stalled upload does not hold up a save, and an unreadable media record d
   const listed = await server.api("/api/media");
   assert.equal(listed.status, 200);
   assert.ok(Array.isArray((await listed.json()).media));
+});
+
+test("a credit set on a media file travels with a render into another project", async () => {
+  const clip = await importFile("night-drive.png", solidPng("#223344"));
+  // The op: set a credit on any media item (here a file imported with none), then fix one field of it.
+  const set = await manage(null, "media", "credit", { id: clip.id, credit: { title: "Night road", author: "A. Driver", license: "CC BY 4.0", source: "https://example.org/night" } });
+  assert.match(set.text, /credit kept: "Night road" by A\. Driver, CC BY 4\.0 \(https:\/\/example\.org\/night\)/);
+  await manage(null, "media", "credit", { id: clip.src, credit: { license: "CC BY 3.0" } });
+  const stored = (await manage(null, "media", "list")).data.media.find((item) => item.id === clip.id);
+  assert.deepEqual([stored.credit.creator, stored.credit.license, stored.credit.page], ["A. Driver", "CC BY 3.0", "https://example.org/night"]);
+
+  // A render of a project that plays it lists the credit beside the file.
+  const scene = await createProject("credit-night");
+  await edit("credit-night", [{ op: "add_layer", scene, layerType: "image", properties: { id: "road", name: "Road", src: clip.src, x: 0, y: 0, width: 64, height: 32 } }]);
+  const started = await agent("render", { project: "credit-night", action: "start", quality: "final", format: "png" });
+  const finished = await agent("render", { project: "credit-night", action: "wait", job: started.data.job, timeout_s: 60 });
+  const rendered = finished.data.files[0];
+  const listed = JSON.parse(await readFile(rendered.creditsJson.path, "utf8"));
+  assert.deepEqual(listed.credits.map((entry) => [entry.kind, entry.title, entry.creator, entry.license]), [["ccby", "Night road", "A. Driver", "CC BY 3.0"]]);
+  assert.equal(listed.project, "credit-night");
+
+  // Importing that file into a second project brings the credit; its credit list shows where it came from.
+  await createProject("credit-trailer");
+  const brought = await client.importFile(rendered.path);
+  assert.equal(brought.creditsFrom.count, 1);
+  assert.match(importedText(brought), /credits kept with the file: 1 from credit-night/);
+  await edit("credit-trailer", [{ op: "add_layer", layerType: "image", properties: { id: "drive", name: "Drive", src: brought.src, x: 0, y: 0, width: 64, height: 32 } }]);
+  const credits = await manage("credit-trailer", "media", "credits");
+  assert.match(credits.text, /^clip "Night road" by A\. Driver, CC BY 3\.0 \(https:\/\/example\.org\/night\) \[from render credit-night rev \d+ R\d+\]/m);
+  assert.deepEqual(credits.data.credits.map((entry) => entry.title), ["Night road"]);
 });
