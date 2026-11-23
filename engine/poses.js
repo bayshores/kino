@@ -3,7 +3,8 @@
 // is the same mark, a little different.
 //
 //   poses: {paths, every?, loop?, start?} on a path layer (add_layer, update_layer), or
-//   doodle {kind, poses: n} for n seeded variants of the doodle's own mark (doodle.js).
+//   doodle {kind, poses: n, wiggle?} for n copies of the doodle's own mark, each after the first
+//   with its points moved by wiggle (doodle.js).
 //     paths  2 to 24 path data strings, the poses in order (a plain list is {paths: list})
 //     every  seconds from one pose to the next, rounded to whole drawings          (0.25)
 //     loop   true cycles A, B, C, A... until the scene ends; "pingpong" goes A, B, C, B, A...;

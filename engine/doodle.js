@@ -6,8 +6,10 @@
 //   kind  circle, underline, double-underline, arrow, cross, check, star, sparkle, bracket,
 //         frame, scribble, spiral or burst
 //   seed  0..9999: which variant; the same seed draws the same mark                        (0)
-//   poses 2..12: draws that many variants (seed, seed + 1...) in the same box as the layer's
-//         poses (poses.js), so the mark wobbles or flickers on twos                   (none)
+//   poses 2..12: draws the mark that many times as the layer's poses (poses.js), each copy
+//         after the first with its points moved, so it wiggles or flickers on twos      (none)
+//   wiggle 0.005..0.1: how far a pose's points move, a share of the box; tips and stroke ends
+//         move half again as far                                                       (0.03)
 //
 // `around` (withDoodle) sizes the layer to another layer's box plus `pad`, once, at edit time
 // (a bake, not a link: the receipt says to send the doodle again if that layer moves). Where the
@@ -24,8 +26,11 @@ import { layoutText, resizeTextLayer } from "./textLayout.js";
 import { componentGeometry, point, worldMatrix } from "./geometry.js";
 
 export const DOODLE_KINDS = ["circle", "underline", "double-underline", "arrow", "cross", "check", "star", "sparkle", "bracket", "frame", "scribble", "spiral", "burst"];
-const KEYS = ["kind", "around", "pad", "seed", "poses"];
+const KEYS = ["kind", "around", "pad", "seed", "poses", "wiggle"];
 const MAX_DOODLE_POSES = 12;
+// How far a pose's points move, a share of the box: 0.03 moves them 2 to 4% (tips 3 to 6%), which
+// reads as a wiggle at a glance; 0.01 is a faint one.
+export const DOODLE_WIGGLE = 0.03;
 const PLACES = { circle: "enclose", burst: "enclose", frame: "enclose", bracket: "enclose", cross: "cover", scribble: "cover", underline: "under", "double-underline": "under",
   arrow: "beside", check: "beside", spiral: "beside", star: "beside", sparkle: "beside" };
 // The box of a doodle with no size given and no `around`.
@@ -64,9 +69,11 @@ export function doodleOptions(given) {
     return given[key];
   };
   if (given.around !== undefined && !(typeof given.around === "string" && given.around.trim())) throw new Error(`doodle around is a layer's name or code, such as "title".`);
-  if (given.poses !== undefined && !(Number.isInteger(given.poses) && given.poses >= 2 && given.poses <= MAX_DOODLE_POSES)) throw new Error(`doodle poses is how many variants to draw as poses, 2 to ${MAX_DOODLE_POSES}.`);
+  if (given.poses !== undefined && !(Number.isInteger(given.poses) && given.poses >= 2 && given.poses <= MAX_DOODLE_POSES)) throw new Error(`doodle poses is how many poses to draw, 2 to ${MAX_DOODLE_POSES}.`);
+  const wiggle = number("wiggle", 0.005, 0.1, undefined);
   return { kind: given.kind, seed: Math.round(number("seed", 0, 9999, 0)), pad: number("pad", 0, 400, DOODLE_PAD),
-    ...(given.around !== undefined ? { around: given.around } : {}), ...(given.poses !== undefined ? { poses: given.poses } : {}) };
+    ...(given.around !== undefined ? { around: given.around } : {}), ...(given.poses !== undefined ? { poses: given.poses } : {}),
+    ...(wiggle !== undefined ? { wiggle } : {}) };
 }
 
 // ---- strokes, in a unit box (0..1 each way) ----
@@ -230,9 +237,47 @@ export function doodlePath(given, width, height, { inner, flip = false } = {}) {
   return drawDoodle(kind, seed, width, height, { inner, flip });
 }
 
-function drawDoodle(kind, seed, width, height, { inner, flip = false } = {}) {
+// `pose` above 0 is the same mark redrawn for a pose: its points moved by `wiggle` (wiggled below).
+function drawDoodle(kind, seed, width, height, { inner, flip = false, wiggle = 0, pose = 0 } = {}) {
   const rand = random(seed + 1 + DOODLE_KINDS.indexOf(kind) * 10007);
-  return serializePath(KIND_STROKES[kind](rand, { inner }).map((stroke) => contourOf(stroke, width, height, flip)));
+  let strokes = KIND_STROKES[kind](rand, { inner });
+  if (pose > 0 && wiggle > 0) strokes = wiggled(strokes, wiggle, random(seed * 31 + pose * 7919 + DOODLE_KINDS.indexOf(kind)));
+  return serializePath(strokes.map((stroke) => contourOf(stroke, width, height, flip)));
+}
+
+// A pose's points move `amount` of the box (two thirds to four thirds of it, a seeded direction).
+// Along a stroke the move changes smoothly between a few knots, so a ring wobbles instead of
+// jittering; a stroke's ends and a sharp stroke's corners (an arrowhead, a star's or a sparkle's
+// tips) move TIP times as far, and a curve's handles follow their point halfway.
+const TIP = 1.5;
+const KNOTS = 4;
+function wiggled(strokes, amount, rand) {
+  const offset = (weight) => {
+    const angle = rand() * TAU, size = (amount * weight * (2 + 2 * rand())) / 3;
+    return [Math.cos(angle) * size, Math.sin(angle) * size];
+  };
+  const add = (point, [dx, dy], share = 1) => [point[0] + dx * share, point[1] + dy * share];
+  return strokes.map((stroke) => {
+    if (stroke.segments) {
+      const first = offset(TIP);
+      let before = first;
+      const segments = stroke.segments.map(({ c1, c2, end }) => {
+        const own = offset(TIP), segment = { c1: add(c1, before, 0.5), c2: add(c2, own, 0.5), end: add(end, own) };
+        before = own;
+        return segment;
+      });
+      return { start: add(stroke.start, first), segments };
+    }
+    const n = stroke.points.length, knots = Array.from({ length: Math.min(n, KNOTS) }, () => offset(1));
+    return { ...stroke, points: stroke.points.map((point, i) => {
+      // The smooth move at this point (a cosine blend of the two knots around it), more at the ends.
+      const at = n > 1 ? (i / (n - 1)) * (knots.length - 1) : 0, k = Math.min(knots.length - 2, Math.floor(at));
+      const t = knots.length > 1 ? (1 - Math.cos(Math.PI * (at - Math.max(0, k)))) / 2 : 0;
+      const a = knots[Math.max(0, k)], b = knots[Math.min(knots.length - 1, Math.max(0, k) + 1)];
+      const weight = stroke.sharp || i === 0 || i === n - 1 ? TIP : 1;
+      return add(point, [(a[0] + (b[0] - a[0]) * t) * weight, (a[1] + (b[1] - a[1]) * t) * weight]);
+    }) };
+  });
 }
 
 // ---- around another layer ----
@@ -336,17 +381,19 @@ export function withDoodle(properties, { scene, fonts, scenes, layer = null } = 
     box = { width, height };
   }
   const path = drawDoodle(options.kind, options.seed, box.width, box.height, { inner: box.inner, flip: box.flip });
-  // poses: the next seeds' variants in the same box become the layer's poses (poses.js), with
-  // any timing the properties' own poses give. A doodle sent again keeps its poses unless
-  // poses:null takes them off.
+  // poses: the same mark with its points moved by wiggle, one copy a pose, become the layer's poses
+  // (poses.js), with any timing the properties' own poses give. A doodle sent again keeps its
+  // poses and wiggle unless poses:null takes them off.
   const count = options.poses ?? (rest.poses === null || rest.poses === false ? undefined : layer?.doodleFrom?.poses);
   let poses = {};
+  if (options.wiggle !== undefined && !count) throw new Error("doodle wiggle moves the points of each pose: give poses too, such as {kind, poses:3, wiggle:0.02}.");
   if (count) {
     if (Array.isArray(rest.poses) || rest.poses?.paths) throw new Error("give the poses' paths or doodle poses, not both.");
+    const wiggle = options.wiggle ?? layer?.doodleFrom?.wiggle ?? DOODLE_WIGGLE;
     const paths = Array.from({ length: count }, (_, index) => index
-      ? drawDoodle(options.kind, (options.seed + index) % 10000, box.width, box.height, { inner: box.inner, flip: box.flip }) : path);
+      ? drawDoodle(options.kind, options.seed, box.width, box.height, { inner: box.inner, flip: box.flip, wiggle, pose: index }) : path);
     poses = { poses: { ...(rest.poses ?? {}), paths } };
-    made = { ...made, poses: count };
+    made = { ...made, poses: count, wiggle };
   }
   const placed = around ? { x: box.x, y: box.y, width: box.width, height: box.height } : layer ? (rest.width || rest.height ? { width: box.width, height: box.height } : {}) : { width: box.width, height: box.height };
   // The pen's size follows what the mark is around (or its own box): about a twelfth of a line
