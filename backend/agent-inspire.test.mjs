@@ -238,6 +238,30 @@ test("an agent given a YouTube link measures it directly, as name or as search, 
   await agent("library", { topic: "inspire", project: "insp", name: "cancel" });
 });
 
+test("a video file on this computer is a reference: save its path, read its strips, look versus it, and the file stays where it is", { skip: skipWithoutMediaTools }, async () => {
+  const file = path.join(folder, "generated.mp4");
+  const before = (await readFile(file)).length;
+  await agent("project", { action: "create", id: "insp-file", name: "Inspire file", width: 640, height: 360, duration: 3 });
+  const saved = await agent("library", { topic: "inspire", project: "insp-file", name: `save ${file} as local-cut`, take: "pacing: short shots" });
+  assert.notEqual(saved.isError, true, saved.text);
+  const id = /Saved (file:[0-9a-f]{16}) as local-cut/.exec(saved.text)?.[1];
+  assert.ok(id, saved.text);
+  const one = await agent("library", { topic: "inspire", project: "insp-file", name: id });
+  assert.match(one.text, /^file:[0-9a-f]{16} 'generated' · local file · 0:06\n/);
+  assert.match(one.text, /measured all 6 s: 5 shots/);
+  const strips = await agent("look", { project: "insp-file", mode: "reference", ref: id, t: 2 });
+  assert.match(strips.text, /^reference file:[0-9a-f]{16} strips \(nearest 2s\)/);
+  assert.equal(strips.images.length, 1);
+  // Not in kino's data as a copy: only strips, stills and numbers, and the file is as it was.
+  assert.equal((await readFile(file)).length, before);
+  const { inspire } = await (await server.api("/api/dashboard/snapshot?project=insp-file")).json();
+  assert.deepEqual([inspire.refs[id].local, inspire.refs[id].clip], [true, undefined]);
+  assert.match((await agent("library", { topic: "inspire", project: "insp-file" })).text, new RegExp(`saved 1:\\n${id}`));
+  const versus = await agent("look", { project: "insp-file", mode: "versus" });
+  assert.doesNotMatch(versus.text, /needs a saved reference/);
+  assert.equal((await agent("library", { topic: "inspire", project: "insp-file", name: `${path.join(folder, "missing.mp4")}` })).isError, true);
+});
+
 test("sound effects: a sounds search measures each, the dashboard plays its preview, import keeps the credit, forget drops the search", { skip: skipWithoutMediaTools }, async () => {
   const found = await asYou("library", { topic: "inspire", project: "insp", search: "fast cut", kind: "sounds" });
   assert.match(found.text, /^inspire sounds "fast cut": 2 sound effects on YouTube \(60 s or less\)/);
