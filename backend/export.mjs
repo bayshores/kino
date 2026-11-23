@@ -573,19 +573,28 @@ async function extractVideoFrames(layer, videoPath, { folder, fps, sceneTimes, d
   await mkdir(folder, { mode: 0o700 });
   const label = `Video layer “${layer.name ?? layer.id}”`;
   const remapped = isRemapped(layer) || mediaInterpolationOf(layer) !== "nearest" || mediaMotionBlurOf(layer) > 0;
+  // A clip with a speed or backwards whose pictures are the file's own frames, nearest or blended:
+  // they depend on the file and the source times alone, like a plain clip's (flow and motion blur
+  // read proxies of their own, kept on disk).
+  const plainRemap = remapped && mediaMotionBlurOf(layer) === 0 && (design || mediaInterpolationOf(layer) !== "flow");
   // A check render reads the pictures an earlier check render of the same timing kept
   // (check-pictures.mjs) instead of running FFmpeg again.
-  const cacheKey = checkCache && !remapped ? await checkCache.keyFor(videoPath, { needed, width, height, fps, decoderArgs, design, limits }) : null;
+  const cacheKey = checkCache && (!remapped || plainRemap) ? await checkCache.keyFor(videoPath, { needed, width, height, fps, decoderArgs, design, limits,
+    ...(remapped ? { mode: design ? "nearest" : mediaInterpolationOf(layer) } : {}) }) : null;
   const cached = cacheKey ? checkCache.get(cacheKey) : null;
   if (cached) return keptPictures(cached, folder);
   shared.probe ??= mediaStep(signal, () => probeMedia(videoPath, { signal }));
   const probe = await shared.probe;
   const end = probe.duration > 0 ? probe.duration : Infinity;
   // A clip with a speed, backwards, choppy or blended shows the file's own frames (media-remap.mjs).
+  // Check and look read those from the file's small proxy too (it keeps the file's frame times).
   if (remapped) {
-    shared.remap ??= mediaStep(signal, () => remappedSource(layer, videoPath, allNeeded ?? needed, { end, width, height, fileSize: probe, decoderArgs, design, signal, warnings, flowCacheDir }));
+    const input = plainRemap && proxy ? await checkProxy(videoPath, { probe, width, height, decoderArgs }) : null;
+    shared.remap ??= mediaStep(signal, () => remappedSource(layer, videoPath, allNeeded ?? needed, { end, width, height, fileSize: probe, decoderArgs, design, signal, warnings, flowCacheDir, input }));
     const source = await shared.remap;
-    return mediaStep(signal, () => remappedPictures(source, needed, { folder, width, height, signal }));
+    const pictures = await mediaStep(signal, () => remappedPictures(source, needed, { folder, width, height, signal }));
+    if (cacheKey) await keepPictures(checkCache, cacheKey, needed, end, pictures.frameFor);
+    return pictures;
   }
   const clampToEnd = (time) => Math.min(time, end);
   const filters = [pictureScale(width, height, probe)];
@@ -702,21 +711,23 @@ async function extractVideoFrames(layer, videoPath, { folder, fps, sceneTimes, d
     const main = mains.findLast((grid) => grid.first <= sample + MEDIA_SAMPLE_TOLERANCE) ?? mains[0];
     return pictures.get(sampleKey(sample)) ?? gridPathFor(sample) ?? main.path(videoFrameIndex(sample, main.first, fps, main.count));
   };
-  // A check or look render keeps the picture each of its times draws, for the next one, unless
-  // they are more than the cache keeps for one layer (reading stops there).
-  if (cacheKey) {
-    const kept = new Map();
-    let bytes = 0;
-    for (const item of needed) {
-      const key = sampleKey(clampToEnd(item.time));
-      if (kept.has(key)) continue;
-      kept.set(key, await readFile(frameFor(item.time)));
-      bytes += kept.get(key).byteLength;
-      if (bytes > (checkCache.maxEntryBytes ?? Infinity)) break;
-    }
-    if (bytes <= (checkCache.maxEntryBytes ?? Infinity)) checkCache.set(cacheKey, end, kept);
-  }
+  if (cacheKey) await keepPictures(checkCache, cacheKey, needed, end, frameFor);
   return { frameFor };
+}
+
+// A check or look render keeps the picture each of its times draws, for the next one, unless
+// they are more than the cache keeps for one layer (reading stops there).
+async function keepPictures(checkCache, cacheKey, needed, end, frameFor) {
+  const kept = new Map();
+  let bytes = 0;
+  for (const item of needed) {
+    const key = sampleKey(Math.min(item.time, end));
+    if (kept.has(key)) continue;
+    kept.set(key, await readFile(frameFor(item.time)));
+    bytes += kept.get(key).byteLength;
+    if (bytes > (checkCache.maxEntryBytes ?? Infinity)) return;
+  }
+  checkCache.set(cacheKey, end, kept);
 }
 
 /**

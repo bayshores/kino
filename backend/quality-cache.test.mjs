@@ -137,6 +137,16 @@ test("a scene with a mask reuses its frames when nothing changed or the change i
   assert.equal(rendered, 1, "a change away from the mask, not drawn at 1 s, reused the frame");
   await draw("#444444", "#999999");
   assert.equal(rendered, 2, "a change to the layer the mask paints is always drawn again");
+  // Drawn with that layer hidden (a clip alone, or the texts left out for contrast), at a time it
+  // shows: a change to it paints nothing, so the frame is reused (13 s of a check after one edit).
+  const without = (target) => {
+    const drawn = scene("#444444", target);
+    drawn.layers.find((entry) => entry.id === "target").visible = false;
+    return reuse.framesFor(drawn, [3], { width: 48, render });
+  };
+  await without("#999999");
+  await without("#123456");
+  assert.equal(rendered, 3, "the hidden layer's change reused the frame");
 });
 
 test("speech_cut reads transcripts through transcriptOf, and a transcript made later is not hidden by a kept check", async () => {
