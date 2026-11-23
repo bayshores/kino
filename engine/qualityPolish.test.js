@@ -892,6 +892,27 @@ test("music_hard_stop: a song that stops dead while loud", async () => {
   assert.match(runsOut.message, /"song" stops dead at 4 s while its own sound is still loud/);
 });
 
+test("music_hard_stop: the fix it offers, applied, is never flagged again (short pieces, late pieces, a fade running past the stop)", async () => {
+  const loudness = peaksOf(10, [[0, 10]]);
+  const stops = (layers) => soundFindings("music_hard_stop", layers, () => ({ transcript: null, music: true, loudness }));
+  // A fix as the agent's edit makes it: add_layer_animation adds the animation, layer_animation updates one.
+  const applied = (layer, fix) => (fix.kind === "add_layer_animation"
+    ? { ...layer, animations: [...layer.animations, { id: "offered", ...fix.animation }] }
+    : { ...layer, animations: layer.animations.map((animation) => (animation.id === fix.animationId ? { ...animation, ...fix.properties } : animation)) });
+  const pieces = [];
+  for (const length of [0.1, 0.24, 0.3, 0.6, 1, 2.5]) for (const mediaStart of [0, 1.077, 3.257]) pieces.push({ mediaStart, mediaDuration: length, animations: [] });
+  pieces.push({ mediaStart: 3, mediaDuration: 0.24, animations: [{ id: "running", kind: "out", start: 3.2, duration: 0.5, easing: "ease-in", from: { volume: 1 }, to: { volume: 0 } }] });
+  for (const props of pieces) {
+    const layer = voice("song-stutter-1", { src: "/api/media/song.wav", mediaOffset: 3, volume: 1, ...props });
+    const [first] = await stops([layer]);
+    assert.ok(first?.fix?.auto, `a piece of ${props.mediaDuration} s from ${props.mediaStart} s stops dead and offers a fix: ${JSON.stringify(first)}`);
+    assert.deepEqual(await stops([applied(layer, first.fix)]), [], `the fix for ${props.mediaDuration} s from ${props.mediaStart} s clears it`);
+  }
+  // The fade the rule offers on a 0.24 s piece is 0.06 s, from 3.257 s.
+  const [stutter] = await stops([voice("song-stutter-1", { src: "/api/media/song.wav", mediaStart: 3.077, mediaOffset: 3, mediaDuration: 0.24, volume: 1 })]);
+  assert.deepEqual([stutter.fix.kind, stutter.fix.animation.start, stutter.fix.animation.duration], ["add_layer_animation", 3.257, 0.06]);
+});
+
 // T4 mix rules, on measured loudness curves (LUFS every 0.1 s, backend/loudness-curve.mjs).
 const curve = (lufs, seconds = 10) => ({ step: 0.1, momentary: Array(seconds * 10).fill(lufs) });
 const LINE = { model: "small.en", version: 1, duration: 3, words: [["Ship", 0.2, 0.6], ["it", 0.7, 1], ["today.", 1.1, 1.8]].map(([text, start, end]) => ({ text, start, end, cut: start, p: 0.9 })) };

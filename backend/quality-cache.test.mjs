@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { defaultFonts } from "../engine/fonts.js";
 import { createDocument, createLayer, createScene, parseDocument } from "../engine/model.js";
+import { applyOperations } from "../engine/operations.js";
 import { createFrameReuse } from "./agent/frame-reuse.mjs";
 import { SCENE_CHECKS, createQualityChecker } from "./agent/quality.mjs";
 import { renderSceneFrames } from "./export.mjs";
@@ -159,6 +160,16 @@ test("speech_cut reads transcripts through transcriptOf, and a transcript made l
   assert.deepEqual(song.findings.filter((entry) => entry.rule.startsWith("speech")), []);
   const [stop] = song.findings.filter((entry) => entry.rule === "music_hard_stop");
   assert.deepEqual([stop.auto, stop.fix.op, stop.fix.layerId, stop.fix.animation.start, stop.fix.animation.to], [true, "add_animation", "voice", 1.05, { volume: 0 }]);
+  // A fix the rule offers never gets flagged again: applied as the agent's edit, a second check finds no hard stop, on the long layer
+  // and on a 0.24 s stutter piece (its fade is 0.06 s, the volume sampled where it stops was 0.575 before).
+  const stutter = createLayer("audio", { id: "stutter", name: "stutter", src: "/api/media/voice.wav", mediaStart: 0.8, mediaOffset: 0.8, mediaDuration: 0.24 });
+  for (const layers of [[document.scenes[0].layers.find((entry) => entry.id === "voice")], [stutter]]) {
+    const own = parseDocument(createDocument({ scenes: [createScene({ ...document.scenes[0], layers })] }));
+    const hardStops = async (doc) => (await checker.check(doc, { fonts: defaultFonts, transcriptOf: async () => ({ music: true }), loudnessOf: async () => peaks })).findings.filter((entry) => entry.rule === "music_hard_stop");
+    const [flagged] = await hardStops(own);
+    assert.equal(flagged?.fix.op, "add_animation", `${layers[0].id} is flagged`);
+    assert.deepEqual(await hardStops(applyOperations(own, [{ ...flagged.fix, type: flagged.fix.op, sceneId: own.scenes[0].id }])), [], `${layers[0].id}: the offered fade clears it`);
+  }
   // A waiver that silences nothing is stale only when every rule had its input: not while a transcript is missing.
   const waiver = { code: "speech_cut", target: "voice", reason: "meant" };
   document.checkWaivers = [waiver];

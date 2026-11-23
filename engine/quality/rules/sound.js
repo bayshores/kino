@@ -209,6 +209,8 @@ const AUDIBLE = 0.08;
 const FADED_SHARE = 0.3;
 const FADE = 0.25;
 const FRAME = 1 / 30;
+// The last volume sample before a stop, in seconds (backend/volume-track.mjs samples every 1 ms).
+const LAST_SAMPLE = 0.002;
 
 function medianLevel(sound) {
   if (sound.median != null) return sound.median;
@@ -267,11 +269,15 @@ export function musicHardStop(model, ctx) {
       return next && Math.abs(next.start - end) <= 0.1 && Math.abs(next.offset - out) <= 0.1;
     })());
     if (joined || fitJoin(scene, layer, end, "starts")) continue;
-    const stopping = volumeAt(layer, end - 0.01);
+    // The volume at the last sample before the stop (the export samples the volume every millisecond):
+    // a short fade out that ends at the stop (the one this rule offers) must read as faded.
+    const stopping = volumeAt(layer, end - LAST_SAMPLE);
     // A song fit_music already cut ends where it can: only the fade is offered.
     const fitted = layer.fitMusic || scene.layers.some((other) => other.fitMusic === layer.id);
     const refit = fitted ? "" : `fit_music {layer:"${layer.name}"} `;
-    let earlier = 0;
+    // The volume a moment before: the loudest over the stretch before the fade, or at the start of
+    // a piece too short to have one (a stutter piece of 0.3 s or less).
+    let earlier = volumeAt(layer, Math.max(range.start, end - 1.5));
     for (let time = Math.max(range.start, end - 1.5); time <= end - 0.3; time += FRAME) earlier = Math.max(earlier, volumeAt(layer, time));
     if (stopping < AUDIBLE || (earlier > 0 && stopping <= earlier * FADED_SHARE)) continue;
     const level = levelBetween(sound, out - 0.12, out);
