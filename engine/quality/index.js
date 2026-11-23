@@ -114,7 +114,7 @@ export const RULES = [
   rule("speech_fragment", "warn", speechFragment, "a sound does not start on the tail (up to 3 words, within 1.5 s) of a sentence said before its in point, unless a voice as loud covers it or its volume is 0.25 or lower; needs a transcript"),
   rule("mute_word", "warn", muteWord, "a ramp of 0.5 s or less that ducks a voice to 35% or less ends 0.03 s before the word it hides, and the ramp back up starts after it (auto when no other word is lowered); end fades and duck_audio dips that do not mute aside"),
   rule("music_stall", "warn", musicStall, "loud music never runs 2.5 s with no cut and no clip at full strength over 40% of the frame"),
-  rule("music_follow", "info", musicIgnored, "advice: with a measured song, one band's strong hits lift the layers' motion 1.15x (the 4 frames after them over the rest) and the motion lands on or before the hit; from the model (footage content and color effects not counted); the fix drives a layer with behavior.audio hits"),
+  rule("music_follow", "info", musicIgnored, "advice: with a measured song, one band's strong hits lift the layers' motion 1.15x (the 4 frames after them over the rest) and the motion lands on or before the hit; from the model (footage content and color effects not counted); the fix lands designed moves on the strongest hits"),
   rule("pen_too_thin", "info", penTooThin, "advice: pen strokes 2 px or wider at output size"),
   rule("boil_too_fast", "info", boilTooFast, "advice: boil at most 15 a second (hand-drawn: 8 to 12)"),
   rule("doodle_clutter", "info", doodleClutter, "advice: at most 2 doodles on screen at once"),

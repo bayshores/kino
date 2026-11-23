@@ -104,6 +104,10 @@ export function musicIgnored(model, ctx) {
       : `Motion trails the music by ${driver.lag} frames (${band} lift ${driver.lift.toFixed(2)}): it lands after the hits instead of building into them.`,
     measured: `${followWords(found.bands)} (motion of the layers, from the model; lift: motion in the 4 frames after a strong hit over the rest; lag: frames the motion trails the hit)`,
     required: `one band lifts the motion ${FOLLOW_LIFT}x or more and it lands on or before the hit (bar edits: lift 1.2 to 1.9, lag -4 to -1)`,
-    fix: { kind: "hint", text: `${trails ? 'put each move on its hit at "cue:<hit>" with align:"land" (the default at a cue: its peak or cut on the hit, not its start), or ' : ""}drive a layer from the song: add_animation {layer:"<the picture>", animation:{kind:"custom", start:${sec(found.from)}, duration:${sec(found.to - found.from)}, from:{}, to:{}, behavior:{audio:{layer:"${found.layer.name ?? found.layer.id}", band:"${ignores ? "low" : band}", hits:true, amount:{scaleX:0.06, scaleY:0.06}, lead:2, release:6}}}} (or a glow, exposure or shake: library guide behaviors)` },
+    // Not a pulse on every hit (behavior.audio on the picture): the owner called that zoom "cringe
+    // as hell" on a trailer (2026-11-23); one motion repeated on every hit reads mechanical.
+    fix: { kind: "hint", text: trails
+      ? 'put each move on its hit at "cue:<hit>" with align:"land" (the default at a cue: its peak or cut on the hit, not its start)'
+      : 'land a few designed moves on the strongest hits: a push, whip or punch at "cue:<hit>" (its peak lands on the hit: library moves), or cut on them; a pulse on every hit repeats one motion and reads mechanical' },
   }];
 }
