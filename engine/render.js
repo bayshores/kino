@@ -37,6 +37,7 @@ import { PREVIEW_BLUR_FROM, previewSampleTimes, previewShutter, shutterTravel, s
 import { TILT_TOLERANCE, hasTilt, tiltPivot, tiltTriangles, tiltVisiblePart, tiltedBounds } from "./tilt.js";
 import { footageLogMarkup } from "./footageLog.js";
 import { withSceneFinish } from "./sceneFinish.js";
+import { lineArtPathAt } from "./lineArt.js";
 
 const SAFE_RASTER_DATA =
   /^data:image\/(?:png|jpeg|jpg|webp|gif|avif);base64,[a-z0-9+/=]+$/i;
@@ -135,7 +136,12 @@ function evaluatedState(layer, context, { unitIndex = 0, unitCount = 1, unit } =
     shareAnimations: context.interactiveMedia ? "remember" : true,
   });
   // evaluateLayer's result is already a new copy of the layer with its values (a script layer's
-  // `values` are its inputs, not the layer's state).
+  // `values` are its inputs, not the layer's state). Traced line art draws the drawing its clip
+  // shows now, from the side file the drawing loaded (lineArt.js).
+  if (layer.lineArt && layer.type === "path" && context.lineArt) {
+    const path = lineArtPathAt(layer, context.lineArt, context.time, context.layersById);
+    if (path !== null) evaluated.path = path;
+  }
   return evaluated;
 }
 
@@ -1650,7 +1656,7 @@ export function renderLayerSvg(layer, time = 0, options = {}) {
 export function renderSceneSvg(
   scene,
   time = 0,
-  { design = false, embedMedia, videoFrames, decodedVideos, videoLead, imageFrames, scriptFrames, liveScripts, interactiveMedia = false, canvas = false, raster = false, rasterScale = { x: 1, y: 1 }, fonts = defaultFonts, idPrefix = "", capture, mediaTime = time, luts, levels, calmLight = false, draft = false, previewBlur = false, liveBlurCopies } = {},
+  { design = false, embedMedia, videoFrames, decodedVideos, videoLead, imageFrames, scriptFrames, liveScripts, interactiveMedia = false, canvas = false, raster = false, rasterScale = { x: 1, y: 1 }, fonts = defaultFonts, idPrefix = "", capture, mediaTime = time, luts, levels, lineArt, calmLight = false, draft = false, previewBlur = false, liveBlurCopies } = {},
 ) {
   if (!scene || !Array.isArray(scene.layers))
     throw new TypeError("A scene with a layers array is required.");
@@ -1698,6 +1704,8 @@ export function renderSceneSvg(
     luts,
     // Map of layer id → [low, high] luma levels of its media, for grades that normalize (relight.js).
     levels,
+    // Map of line art side file src → its parsed drawings (lineArt.js), for traced path layers.
+    lineArt,
     // Reduced motion in the dashboard preview: short Light bursts are drawn calmly (light.js).
     calmLight: Boolean(calmLight),
     // The motion-blur preview's shutter in seconds, 0 when off (previewBlur.js). Never in Design,

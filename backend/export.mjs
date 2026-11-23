@@ -101,6 +101,8 @@ import { videoWindows } from "./video-windows.mjs";
 import { sceneNeedsChromium } from "./raster-policy.mjs";
 import { sceneScriptFrames } from "./script-layer-frames.mjs";
 import { layersLutSources, loadedLut, missingLut } from "../engine/effects/lutFiles.js";
+import { layersLineArtSources } from "../engine/lineArt.js";
+import { readLineArt } from "./line-art.mjs";
 import { makeTempFolder, removeTempFolder } from "./temp-folders.mjs";
 import { checkPictures } from "./check-pictures.mjs";
 import { checkProxy } from "./check-proxy.mjs";
@@ -1391,6 +1393,7 @@ async function prepareMedia(
     });
   }
   const luts = await loadSceneLuts(scene, mediaRoot, renderedIds, signal);
+  const lineArt = await loadSceneLineArt(scene, mediaRoot, renderedIds, signal);
   const levels = await measureSceneLevels(scene, videoSources, { directory, signal, warnings, brightImages });
   // `morph` false: check and look draw morph joins as morphDissolveScene's dissolve, without the flow.
   const morphs = design || !morph ? new Map() : await morphPictures(scene, videoSources, { directory, fps, frameTimes, signal, warnings });
@@ -1398,7 +1401,7 @@ async function prepareMedia(
   // so a long export never holds them all (script-layer-frames.mjs).
   const scripts = format === "lottie" ? null : sceneScriptFrames(scene, { dimensions, warnings, final: options.renderQuality === "final",
     readImage: (src, label) => readMediaSource(src, mediaRoot, label) });
-  return { images, imageSources, imageFrames, videos, videoPlans, audio, lottieVideoIds, lottieVideoLayerIds, luts, levels, directory, morphs, scripts };
+  return { images, imageSources, imageFrames, videos, videoPlans, audio, lottieVideoIds, lottieVideoLayerIds, luts, lineArt, levels, directory, morphs, scripts };
 }
 
 // The sound clips of a movie, as prepareMedia collects them, without its pictures: an export
@@ -1685,6 +1688,20 @@ async function loadSceneLuts(scene, mediaRoot, renderedIds, signal) {
     }
   }
   return luts;
+}
+
+// The line art side files the drawn path layers trace from (line-art.mjs: parsed once per file
+// size and modified time). A missing or broken file stops the export with its message.
+async function loadSceneLineArt(scene, mediaRoot, renderedIds, signal) {
+  const files = new Map();
+  const layers = scene.layers.filter((layer) => layer.visible !== false && renderedIds.has(layer.id));
+  for (const source of layersLineArtSources(layers)) {
+    aborted(signal);
+    const data = await readLineArt(source, mediaRoot);
+    if (data.error) throw new Error(data.error);
+    files.set(source, data);
+  }
+  return files;
 }
 
 export function getOutputSize(scene, options) {
@@ -1992,6 +2009,7 @@ function frameSvg(scene, time, media, fonts, dimensions, { design = false, raste
     scriptFrames: media.scripts?.frames,
     fonts,
     luts: media.luts,
+    lineArt: media.lineArt,
     levels: media.levels,
   }).replace(/^(<svg[^>]*?) width="[^"]+" height="[^"]+"/, `$1 width="${dimensions.width}" height="${dimensions.height}" preserveAspectRatio="none"`);
   return rasterizer ? linkEmbeddedPictures(svg, rasterizer, media.directory) : svg;
@@ -4010,7 +4028,7 @@ async function exportSceneNow(
           rasterize: (svg, width, height) => rasterizer.render(linkEmbeddedPictures(svg, rasterizer, rasterMedia.directory), width, height),
           capture: (target, time) => captureLayerSvg(scene, target.id, time, {
             raster: false, rasterScale: { x: density, y: density }, embedMedia: rasterMedia.images,
-            imageFrames, videoFrames, fonts, luts: rasterMedia.luts, levels: rasterMedia.levels,
+            imageFrames, videoFrames, fonts, luts: rasterMedia.luts, lineArt: rasterMedia.lineArt, levels: rasterMedia.levels,
           }),
         });
         for (const description of effectPlan.descriptions) warnings.push({ code: "lottie-effect-rasterized", layerId: description.id,

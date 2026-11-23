@@ -17,6 +17,7 @@ import { importSvg, moveRootLayers } from "../../engine/svgImport.js";
 import { parseDocument } from "../../engine/model.js";
 import { traceImage, traceSvg } from "../../engine/traceImage.js";
 import { runMediaTool } from "../media-probe.mjs";
+import { applyLineArt } from "../line-art.mjs";
 
 // The traced grid: twice the file's pixels (anti-aliased edges become smooth half-pixel steps; the
 // benchmark wordmark, 316 px wide in the file, kept its star cut and open 6 at 632), at most a
@@ -93,6 +94,8 @@ async function regionPixels(document, op, mediaRoot) {
 
 /** Runs one translated trace_image op on `document`: {document, summary, warnings}. */
 export async function applyTraceImage(document, op, { mediaRoot } = {}) {
+  // lines:true draws the clip's subject as line art over time (backend/line-art.mjs).
+  if (op.lines === true) return applyLineArt(document, op, { mediaRoot });
   // src is what agents call an imported file elsewhere (add_layer properties.src): taken as media.
   if (!op.media && typeof op.src === "string") op = { ...op, media: op.src };
   if (!op.layerId && !op.media) throw new Error("trace_image needs layer (a video or image layer) or media (an imported src).");
