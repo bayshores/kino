@@ -219,6 +219,16 @@ test("check's cue line names the clip under a cut-out of it, not the cut-out fil
     ["on the drop at 3.00 s: layer payoff (a.mp4) repeats 2 s of file 4-7 s shown at 0-3 s", "one take fills 100% of the edit: a.mp4 (6 s)"]);
 });
 
+test("check's drop line follows a song cut into two pieces: the drop is where it plays, not where the straight file puts it", () => {
+  const piece = (id, start, offset, duration) => ({ id, name: id, type: "audio", src: "/api/media/song.wav", mediaStart: start, mediaOffset: offset, mediaDuration: duration });
+  // The file's drop is at 6 s; the piece after the cut skips file 2-4 s, so the drop plays at 4 s.
+  const shape = { version: SONG_SHAPE_VERSION, seconds: 10, whole: true, sections: [{ at: 0, kind: "intro" }, { at: 6, kind: "drop", weight: 1 }], seams: [] };
+  const scene = { duration: 8, layers: [piece("a", 0, 0, 2), piece("b", 2, 4, 6),
+    { id: "clip", name: "clip", type: "video", src: "/api/media/a.mp4", mediaStart: 4, mediaOffset: 0, mediaDuration: 4 }] };
+  const lines = cueShowLines(sceneCueShows({ scene, music: scene.layers[0], shape, media: { nameOf: (src) => src.split("/").pop() } }));
+  assert.match(lines[0], /^on the drop at 4\.00 s: /, lines.join("\n"));
+});
+
 test("the payoff's cue line reads the scene's song when the board names none, and counts grouped layers on their group's clock and pictures", () => {
   const video = (id, src, mediaStart, mediaOffset, mediaDuration, extra = {}) => ({ id, name: id, type: "video", src, mediaStart, mediaOffset, mediaDuration, ...extra });
   const music = { id: "song", name: "song", type: "audio", src: "/api/media/song.wav", mediaStart: 0, mediaOffset: 0, mediaDuration: 8 };

@@ -22,7 +22,7 @@
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import path from "node:path";
 import { mediaKind, shotKinds } from "../../engine/movePicks.js";
-import { mediaPlaybackRange } from "../../engine/playback.js";
+import { loudestPlayed } from "../../engine/songPlay.js";
 import { CONTRAST_GAP, CONTRAST_RATIO, cellContrast, frameContrast } from "../../engine/quality/motionPixels.js";
 import { CELL_COLS, CELL_ROWS, pixelStats } from "../measure/fingerprint.mjs";
 
@@ -320,11 +320,9 @@ export async function shapeLoudest(scenes, shapeOf) {
       if ((layer.type !== "audio" && layer.type !== "video") || !layer.src || layer.enabled === false) continue;
       if (!(Number(layer.volume ?? 1) > 0 || (layer.animations ?? []).some((animation) => animation?.to && "volume" in animation.to))) continue;
       const shape = await Promise.resolve().then(() => shapeOf(layer)).catch(() => null);
-      const range = shape ? mediaPlaybackRange(layer, scene.duration) : null;
-      if (!range || range.remapped) continue;
-      const top = (shape.sections ?? []).filter((part) => part.kind !== "intro" && part.kind !== "outro" && Number.isFinite(part.weight) && part.at > range.offset && part.at < range.offset + range.duration)
-        .sort((a, b) => b.weight - a.weight || a.at - b.at)[0];
-      const time = top ? offset + range.start + top.at - range.offset : null;
+      // Through every layer that plays the song's file (engine/songPlay.js), as heardSpeech reads it.
+      const change = shape ? loudestPlayed(scene, layer.src, shape.sections) : null;
+      const time = change ? offset + change.time : null;
       if (time !== null && (best === null || time < best)) best = time;
     }
     offset += scene.duration;

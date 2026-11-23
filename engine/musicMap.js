@@ -234,7 +234,7 @@ export function sideFacts(map, t, side) {
 const where = (side) => `bar ${side.bar} ${side.on ? (side.on === "the 1" ? "on the 1" : `on ${side.on}`) : `beat ${side.beat} (mid-beat)`}`;
 
 /** The length of the fade at a piece's start (dir 1) or end (dir -1), in seconds: 0 when it starts at full volume. */
-function fadeLength(layer, range, dir) {
+export function fadeLength(layer, range, dir) {
   const edge = dir > 0 ? range.start : range.end - 1e-4;
   const plateau = volumeAt(layer, (range.start + range.end) / 2);
   if (!(plateau > 0)) return 0;
