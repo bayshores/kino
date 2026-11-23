@@ -89,6 +89,9 @@ a shell: `kino notes ask id=T1`, in the background if your app can). Answers: a 
 words (`other`) or `yours` (your call: decide). An answer given in the chat: `notes {action:"ask",
 id:"T1", pick:"A", words:"<their words>"}` closes it in the app. The person can go back and change an
 answer: the inbox then says `changed their answer (it was A ...)`; undo what the first one led to.
+An ask while others wait is queued behind them (`T4 is queued behind T3 (1 ahead)`): the app shows
+the first, the rest after it; at most 5 wait (a sixth is refused, `queue_full`). Its wait still
+works. `notes {action:"withdraw", id:"T4"}` takes one back; a wait on it returns `withdrawn`.
 Sound first: when `next:` says "sound first", `notes {action:"radio"}` makes 3 audio-only soundtracks they pick blind; after the pick, `notes {action:"radio", apply:"<id>"}` and cut the picture on its `song-*` cues.
 
 People pick a picture or a sound better than words: for looks, cuts or songs give each option a

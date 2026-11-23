@@ -134,6 +134,8 @@
 .ask-step-go:focus-visible { outline: 2px solid var(--yellow); outline-offset: 0; }
 
 .ask-head { display: grid; gap: 12px; }
+/* Questions from later asks, queued behind this one: one count chip above the question. */
+.ask-queued { justify-self: start; color: var(--fg1); font-family: var(--mono-ui); }
 /* The question is the agent's line (stage.css .voice-line): yellow words in the dark theme, black
    words on a yellow box in the light one; the box follows each line when it wraps. */
 .dash .screen .ask-question { margin: 0; font-size: clamp(26px, 1.4vw + 14px, 36px); line-height: 1.18; font-weight: 650; letter-spacing: -0.024em; color: var(--voice); text-wrap: balance; animation: ask-rise 460ms var(--ease-big) backwards; }

@@ -150,7 +150,7 @@ import { makeTempFolder, removeTempFolder } from "../temp-folders.mjs";
 import { heardLines as soundLines, sectionsInVideo, soundMapImage, soundMapText, volumeDips } from "./sound-map.mjs";
 // look sound measures each line on its own layer alone for at most this many layers (one FFmpeg run each).
 const SOUND_LINE_LAYERS = 6;
-import { answerText as roundAnswerText, createTries, pickQuote, questionAnswer, triesView } from "./tries.mjs";
+import { answerText as roundAnswerText, askQueueLine, createTries, pickQuote, questionAnswer, triesView } from "./tries.mjs";
 import { beatsIn, lineFixOps, lineFixText, lineWindow, measureSketch, moveOps, movePlan, moveText, pickedSketch, readType, sketchOps, songEntry, treatmentDefaults, treatmentOf, typeText } from "./sketches.mjs";
 import { legibleFix } from "../../engine/quality/legible.js";
 import { boxAt } from "../../engine/quality/model.js";
@@ -1405,13 +1405,13 @@ export function createAgentService(deps) {
     let made;
     const ask = radioQuestion(versions, input.recommend ? String(input.recommend).toUpperCase() : null);
     try { made = await tries.ask(record, ask, { by: "agent", radio: { versions, key: askKey, render: (version, outputPath) => renderRadioClip(record, version, seconds, scene.id, outputPath) } }); }
-    catch (error) { throw new AgentError("bad_input", error.message, { safeToRetry: true }); }
+    catch (error) { throw error.code === "queue_full" ? new AgentError("queue_full", error.message) : new AgentError("bad_input", error.message, { safeToRetry: true }); }
     const round = made.rounds[0];
     await Promise.race([made.rendered, new Promise((resolve) => setTimeout(resolve, RADIO_WAIT_MS).unref())]);
     // A version whose audio could not be made says why on its tile and here.
     const failed = ((await agentState.read(projectId)).tries ?? []).find((entry) => entry.id === round.id)?.options.filter((option) => option.clip?.error) ?? [];
     const text = [`radio edit ${round.id}: ${versions.length} audio-only soundtracks of ${Math.round(seconds)} s, before any picture is cut (the tiles play in the kino app):`,
-      ...radioLines(versions, skipped), ...failed.map((option) => `${option.letter} could not be rendered: ${option.clip.error}`),
+      ...radioLines(versions, skipped), ...failed.map((option) => `${option.letter} could not be rendered: ${option.clip.error}`), ...(made.ahead.length ? [queuedWords([round.id], made.ahead).trim()] : []),
       `Tell the person in one line that it waits for them in kino, then wait: notes {action:"ask", id:"${round.id}"}. "Your call" takes ${round.recommend}. Then notes {action:"radio", apply:"${round.id}"} puts it in the project, and the picture is cut on its cues (song-*).`].join("\n");
     return done(projectId, { text, nextCall: nextOf("notes", { action: "ask", id: round.id }), data: { id: round.id, status: "waiting", versions: versions.map((version) => ({ letter: version.letter, key: version.key, summary: version.summary })) } });
   }
@@ -1453,37 +1453,58 @@ export function createAgentService(deps) {
       return done(projectId, { text: `${round.id}: ${questionAnswer(round)}${you ? "" : ", recorded from the chat; the app shows it answered"}.`, data: { id: round.id, status: round.status, pick: round.pick } });
     }
     if (id) {
-      let rounds;
-      try { ({ rounds } = await tries.wait(projectId, id, meta.by === "you" ? 0 : deps.askWaitMs ?? ASK_WAIT_MS)); }
+      let rounds, ahead;
+      try { ({ rounds, ahead } = await tries.wait(projectId, id, meta.by === "you" ? 0 : deps.askWaitMs ?? ASK_WAIT_MS)); }
       catch (error) { throw new AgentError("not_found", error.message); }
-      if (!rounds.length) return done(projectId, { text: `${id} was replaced by a newer question; wait on that one.`, data: { status: "replaced", id } });
+      if (!rounds.length) return done(projectId, { text: `${id} is no longer kept (asked long ago): ask again if it still matters.`, data: { status: "gone", id } });
       const open = rounds.filter((round) => round.status === "waiting");
-      const answered = rounds.filter((round) => round.status !== "waiting");
+      const withdrawn = rounds.filter((round) => round.status === "withdrawn").map((round) => round.id);
+      const answered = rounds.filter((round) => round.status !== "waiting" && round.status !== "withdrawn");
       // Answers given here are told here: their inbox lines would say them again.
       if (answered.length) await agentState.update(projectId, (draft) => { draft.inbox = draft.inbox.filter((item) => !(item.kind === "try" && answered.some((round) => round.id === item.round))); });
-      const lines = answered.map((round) => roundAnswerText(round));
+      const lines = [...answered.map((round) => roundAnswerText(round)), ...(withdrawn.length ? [`${withdrawn.join(", ")} withdrawn (notes withdraw): no answer comes.`] : [])];
+      const left = { ...(withdrawn.length ? { withdrawn } : {}) };
       if (open.length) {
         const ids = open.map((round) => round.id).join(", ");
-        return done(projectId, { text: [...lines, `still waiting for ${ids} in the app (the person may also answer in the chat: record it with notes {action:"ask", id, pick, words}).`].join("\n"),
-          nextCall: nextOf("notes", { action: "ask", id: open[0].id }), data: { status: "waiting", waiting: open.map((round) => round.id), answers: answered.map(answerData) } });
+        // A wait on a question queued behind others says which one the app shows now.
+        const queued = ahead?.length ? `, queued behind ${ahead.join(", ")} (${ahead.length} ahead)` : "";
+        return done(projectId, { text: [...lines, `still waiting for ${ids} in the app${queued} (the person may also answer in the chat: record it with notes {action:"ask", id, pick, words}).`].join("\n"),
+          nextCall: nextOf("notes", { action: "ask", id: open[0].id }), data: { status: "waiting", waiting: open.map((round) => round.id), answers: answered.map(answerData), ...left, ...(ahead?.length ? { ahead } : {}) } });
       }
-      return done(projectId, { text: lines.join("\n"), data: { status: "answered", answers: answered.map(answerData) } });
+      return done(projectId, { text: lines.join("\n"), data: { status: answered.length ? "answered" : "withdrawn", answers: answered.map(answerData), ...left } });
     }
     let made;
     try { made = await tries.ask(record, input, { by: meta.by === "you" ? "you" : "agent" }); }
-    catch (error) { throw new AgentError("bad_input", error.message, { safeToRetry: true }); }
+    catch (error) { throw error.code === "queue_full" ? new AgentError("queue_full", error.message) : new AgentError("bad_input", error.message, { safeToRetry: true }); }
     const ids = made.rounds.map((round) => round.id);
     const first = ids[0];
-    const replaced = made.replaced.length ? ` It replaces ${made.replaced.join(", ")}, not answered.` : "";
+    const queued = queuedWords(ids, made.ahead);
     const clips = made.rounds.reduce((sum, round) => sum + round.options.filter((option) => option.clip).length, 0);
     const shown = clips ? ` ${clips} option${clips === 1 ? "" : "s"} show${clips === 1 ? "s" : ""} as a tile to play${made.rendered ? " (stretches render now, one after another)" : ""}.` : "";
     const text = [
-      `asked ${ids.join(", ")} in the kino app: ${made.rounds.length > 1 ? `${made.rounds.length} questions, shown one after another` : `"${made.rounds[0].question}"`}.${replaced}${shown}`,
-      `Tell the person in one line that it waits for them in kino (the app opens it by itself), then wait: notes {action:"ask", id:"${first}"} returns as soon as they answer (up to ${Math.round((deps.askWaitMs ?? ASK_WAIT_MS) / 1000)} s a call); in a shell, \`kino notes ask id=${first}\` waits until they do (run it in the background if your app can).`,
+      `asked ${ids.join(", ")} in the kino app: ${made.rounds.length > 1 ? `${made.rounds.length} questions, shown one after another` : `"${made.rounds[0].question}"`}.${queued}${shown}`,
+      `Tell the person in one line that it waits for them in kino (${made.ahead.length ? `after ${made.ahead.join(", ")}` : "the app opens it by itself"}), then wait: notes {action:"ask", id:"${first}"} returns as soon as they answer (up to ${Math.round((deps.askWaitMs ?? ASK_WAIT_MS) / 1000)} s a call); in a shell, \`kino notes ask id=${first}\` waits until they do (run it in the background if your app can).`,
     ].join("\n");
-    return done(projectId, { text, nextCall: nextOf("notes", { action: "ask", id: first }), data: { ids, status: "waiting" } });
+    return done(projectId, { text, nextCall: nextOf("notes", { action: "ask", id: first }), data: { ids, status: "waiting", ...(made.ahead.length ? { queued: true, ahead: made.ahead } : {}) } });
   }
   const answerData = (round) => ({ id: round.id, pick: round.pick, answer: questionAnswer(round), ...(round.words ? { words: round.words } : {}) });
+  // " T4 is queued behind T3 (1 ahead): ..." for an ask made while others wait; "" when it shows at once.
+  const queuedWords = (ids, ahead) => (ahead.length
+    ? ` ${ids.join(", ")} ${ids.length === 1 ? "is" : "are"} queued behind ${ahead.join(", ")} (${ahead.length} ahead): the app shows ${ids.length === 1 ? "it" : "them"} once those are answered; notes {action:"withdraw", id:"${ids[0]}"} takes ${ids.length === 1 ? "it" : "one"} back.`
+    : "");
+
+  // notes {action:"withdraw", id}: takes back a question still waiting (asked or queued): the app stops
+  // showing it, the next one waiting comes forward, and a wait on it returns "withdrawn".
+  async function notesWithdraw(record, input) {
+    const projectId = record.document.id;
+    const id = String(input.id ?? "").trim().toUpperCase();
+    if (!id) throw new AgentError("bad_input", 'withdraw needs id, the question to take back: notes {action:"withdraw", id:"T3"}.');
+    let made;
+    try { made = await tries.withdraw(projectId, id); }
+    catch (error) { throw new AgentError(/^No question/.test(error.message) ? "not_found" : "bad_input", error.message); }
+    const next = made.next ? ` ${made.next} is now first in the app.` : " No question waits in the app now.";
+    return done(projectId, { text: `${id} withdrawn: the app no longer shows it, and a wait on it returns.${next}`, data: { id, status: "withdrawn", ...(made.next ? { next: made.next } : {}) } });
+  }
 
   async function approvalFor(kinds, projectId, verb, input, rev) {
     const meta = caller.getStore() ?? {};
@@ -4707,10 +4728,11 @@ export function createAgentService(deps) {
     const soundLine = silentCount >= SILENT_MIN ? `sound: ${silentLine(silentCount, refName(focus.id, codes), songMovesOffered(document, focusScene, checkedNow.uses?.[focus.id]))}` : "";
     // The song's sections and its joins off the phrase grid, from its kept .song result (the music map).
     const musicLine = await musicLineFor(document, focusScene).catch(() => "");
-    // What waits for the person: approvals, and a hold on agent writes.
+    // What waits for the person: approvals, the questions asked in the app, and a hold on agent writes.
     const waiting = deps.approvals?.pending?.(projectId) ?? [];
     const extra = [
       waiting.length ? `awaiting the person's approval: ${waiting.slice(0, 5).map((entry) => `${entry.id} ${entry.summary}`).join("; ")}` : "",
+      askQueueLine(state),
       deps.hold?.().on ? "HOLD: the person paused agent writes; reads still work." : "",
       // What the person did while watching in the app (reactions.mjs): facts, at most 3 lines.
       ...reactionLines(state, document, record.revision, { name: (id) => refName(id, codes) }),
@@ -8183,6 +8205,7 @@ export function createAgentService(deps) {
     if (action === "try") return notesTry(record, input.options === undefined && input.fields && typeof input.fields === "object" && !Array.isArray(input.fields) && input.fields.options !== undefined ? { ...input.fields, ...input, fields: undefined } : input, meta);
     // The same for ask: its question, options and questions may come inside fields.
     if (action === "ask") return notesAsk(record, input.options === undefined && input.questions === undefined && input.fields && typeof input.fields === "object" && !Array.isArray(input.fields) ? { ...input.fields, ...input, fields: undefined } : input, meta);
+    if (action === "withdraw") return notesWithdraw(record, input);
     if (action === "list") {
       const state = await agentState.read(projectId);
       const open = state.notes.filter((note) => note.status !== "resolved");

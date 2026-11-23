@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { beatsIn, clipFacts, colorOverlap, cutTimes, lineEntry, lineExit, lineFixText, lineWindow, moveOps, movePlan, moveText, pickedSketch, readMove, readType, sketchKey, sketchLines, sketchOps, songEntry, treatmentDefaults, typeText } from "./agent/sketches.mjs";
 import { legibleFix } from "../engine/quality/legible.js";
 import { coverBox } from "../engine/footage/layout.js";
-import { answerText, createTries, readQuestions, readTry, triesView } from "./agent/tries.mjs";
+import { answerText, askQueueLine, createTries, readQuestions, readTry, triesView, waitingQuestions } from "./agent/tries.mjs";
 import { createTasteLog, pairChoice, roundChoice } from "./agent/taste-log.mjs";
 import { buildVersions, radioPhase, radioQuestion } from "./agent/radio.mjs";
 import { createAgentService } from "./agent/service.mjs";
@@ -111,6 +111,70 @@ test("a question waits at once; a wait returns the moment the person answers, an
   await tries.answer("p", { id: "T4", pick: "yours", via: "chat" });
   assert.deepEqual([state.tries.at(-1).status, state.tries.at(-1).via, state.inbox.length], ["yours", "chat", 2]);
   await assert.rejects(tries.answer("p", { id: "T3", pick: "A", via: "chat" }), /only the person picks one, on the dashboard/);
+});
+
+// Asks queue (notes ask while another waits): a question tries on a state kept in memory.
+function askQueue() {
+  const box = { state: { inbox: [] } };
+  const agentState = { read: async () => structuredClone(box.state), update: async (_id, edit) => edit(box.state) };
+  const tries = createTries({ agentState, directory: "/nonexistent", quietMs: 0, documentWith: async (record) => record.document, renderClip: () => new Promise(() => {}) });
+  const record = { revision: 1, document: { id: "p", scenes: SCENES } };
+  const ask = (question) => tries.ask(record, { question, options: ["Yes", "No"] });
+  return { box, tries, ask };
+}
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+test("asks queue: a second ask waits behind the first instead of replacing it", async () => {
+  const { box, ask } = askQueue();
+  await ask("Which song?");
+  const second = await ask("Which ending?");
+  assert.deepEqual([second.rounds[0].id, second.ahead], ["T2", ["T1"]]);
+  assert.deepEqual(box.state.tries.map((round) => [round.id, round.status]), [["T1", "waiting"], ["T2", "waiting"]]);
+  assert.equal(askQueueLine(box.state), 'asks: T1 "Which song?" is open in the app, 1 queued behind it (T2); notes {action:"ask", id:"T1"} waits for its answer.');
+});
+
+test("asks queue: answering the first puts the second first in the app", async () => {
+  const { box, tries, ask } = askQueue();
+  await ask("Which song?");
+  await ask("Which ending?");
+  await tries.answer("p", { id: "T1", pick: "A" });
+  assert.deepEqual(waitingQuestions(box.state).map((round) => round.id), ["T2"]);
+  assert.match(askQueueLine(box.state), /^asks: T2 "Which ending\?" is open in the app; /);
+});
+
+test("asks queue: a wait on a queued ask says what is ahead and returns its own answer", async () => {
+  const { tries, ask } = askQueue();
+  await ask("Which song?");
+  await ask("Which ending?");
+  assert.deepEqual((await tries.wait("p", "T2", 0)).ahead, ["T1"]);
+  const waiting = tries.wait("p", "T2", 60_000);
+  await tick();
+  await tries.answer("p", { id: "T1", pick: "A" });
+  await tries.answer("p", { id: "T2", pick: "B" });
+  const { rounds, ahead } = await waiting;
+  assert.deepEqual([rounds.map((round) => [round.id, round.pick]), ahead], [[["T2", "B"]], []]);
+});
+
+test("asks queue: withdraw takes a question back and ends a wait on it", async () => {
+  const { box, tries, ask } = askQueue();
+  await ask("Which song?");
+  await ask("Which ending?");
+  const waiting = tries.wait("p", "T1", 60_000);
+  await tick();
+  const began = Date.now();
+  assert.equal((await tries.withdraw("p", "T1")).next, "T2");
+  const { rounds } = await waiting;
+  assert.ok(Date.now() - began < 1000, "woken by the withdraw");
+  assert.deepEqual([rounds[0].status, waitingQuestions(box.state).map((round) => round.id)], ["withdrawn", ["T2"]]);
+  await assert.rejects(tries.withdraw("p", "T1"), /already withdrawn/);
+  await assert.rejects(tries.answer("p", { id: "T1", pick: "A" }), /withdrawn, not waiting/);
+});
+
+test("asks queue: at most 5 questions wait at once; a sixth is refused and nothing is saved", async () => {
+  const { box, ask } = askQueue();
+  for (const number of [1, 2, 3, 4, 5]) await ask(`Question ${number}?`);
+  await assert.rejects(ask("Question 6?"), (error) => error.code === "queue_full" && /5 questions already wait for the person \(T1, T2, T3, T4, T5\) and at most 5 wait at once\. .*notes \{action:"withdraw", id:"T5"\}/.test(error.message));
+  assert.equal(box.state.tries.length, 5);
 });
 
 test("a question's options carry clips: a stretch rendered with sound and measured, a kept reference, a song; each refusal in words", async () => {
@@ -599,4 +663,14 @@ test("a question: the agent asks, the app shows it, the person answers there and
   await agent("notes", { project: id, action: "ask", question: "Which ending?", options: ["Stop dead", "Ring out"] });
   assert.match((await agent("notes", { project: id, action: "ask", id: "T2", pick: "B" })).text, /words is what the person said in the chat/);
   assert.match((await agent("notes", { project: id, action: "ask", id: "T2", pick: "B", words: "let it ring" })).text, /T2: B \(Ring out\), recorded from the chat/);
+  // A second ask while one waits is queued; status names the first and the queue; a withdraw brings the next forward and ends its wait.
+  await agent("notes", { project: id, action: "ask", question: "Which song?", options: ["Fast", "Slow"] });
+  const queued = await agent("notes", { project: id, action: "ask", question: "Which font?", options: ["Serif", "Sans"] });
+  assert.match(queued.text, /asked T4 in the kino app: "Which font\?"\. T4 is queued behind T3 \(1 ahead\): the app shows it once those are answered; notes \{action:"withdraw", id:"T4"\} takes it back\./);
+  assert.match((await agent("status", { project: id })).text, /asks: T3 "Which song\?" is open in the app, 1 queued behind it \(T4\)/);
+  const withdrawn = await agent("notes", { project: id, action: "withdraw", id: "T3" });
+  assert.match(withdrawn.text, /^T3 withdrawn: the app no longer shows it, and a wait on it returns\. T4 is now first in the app\./);
+  const ended = await agent("notes", { project: id, action: "ask", id: "T3" });
+  assert.deepEqual([ended.data.status, ended.data.withdrawn], ["withdrawn", ["T3"]]);
+  assert.equal((await (await server.api(`/api/dashboard/snapshot?project=${id}`)).json()).agent.tries.rounds.find((round) => round.status === "waiting").id, "T4");
 });

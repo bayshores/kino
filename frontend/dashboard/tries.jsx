@@ -14,7 +14,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { clockWords } from "./boardRows.js";
 import { Btn, Icon } from "./controls.jsx";
-import { ANSWER_WORDS, answerWords, questionGroup, roundList, shownRound } from "./tryRows.js";
+import { ANSWER_WORDS, answerWords, questionGroup, queuedCount, roundList, shownRound } from "./tryRows.js";
 import { ToolIcon } from "./voice.jsx";
 import "./tries.css";
 
@@ -60,7 +60,7 @@ export function TryScreen({ projectId, tries, shots = [], onAnswer }) {
     return (
       <section ref={ref} className="screen try-screen ask-screen" tabIndex={-1} aria-labelledby="screen-title">
         <h2 id="screen-title" className="sr-only">A question from your agent</h2>
-        <QuestionRound key={`${round.id}-${round.id === back ? "back" : "first"}`} projectId={projectId} round={round} group={questionGroup(tries, round)} onAnswer={answer}
+        <QuestionRound key={`${round.id}-${round.id === back ? "back" : "first"}`} projectId={projectId} round={round} group={questionGroup(tries, round)} queued={queuedCount(tries, round)} onAnswer={answer}
           again={round.id === back} onGo={going} />
       </section>
     );
@@ -316,13 +316,14 @@ const OWN_MOST = 500;
  * person may write their own answer, or leave it to the agent ("Your call"). A letter key goes to
  * that answer; Enter or a click picks it. After the pick the row fills, the others step back, and
  * the line under them says whether the agent has it now (it waits on this question) or will
- * with its next call. Questions asked together show as steps on top.
+ * with its next call. Questions asked together show as steps on top; questions from later asks
+ * (queued behind this one) are one count chip beside the question.
  *
  * Options with a clip show as tiles instead (ClipTile): a still picture with its name as a chip
  * and "Pick A" under it. Nothing plays or sounds until the person presses play on one; only one
  * plays at a time.
  */
-function QuestionRound({ projectId, round, group, onAnswer, again = false, onGo }) {
+function QuestionRound({ projectId, round, group, queued = 0, onAnswer, again = false, onGo }) {
   const [sent, setSent] = useState(null);
   const [own, setOwn] = useState(again && round.pick === "other" ? round.words ?? "" : "");
   const buttons = useRef(new Map());
@@ -399,6 +400,7 @@ function QuestionRound({ projectId, round, group, onAnswer, again = false, onGo 
         </ol>
       ) : null}
       <header className="ask-head">
+        {queued ? <span className="ui-chip ask-queued" title={`${queued} more question${queued === 1 ? "" : "s"} after this one`}>{queued} more</span> : null}
         <h3 className="ask-question" id={`ask-${round.id}`}><span>{round.question}</span></h3>
         {round.context ? <p className="ask-context">{round.context}</p> : null}
       </header>

@@ -2226,6 +2226,10 @@ How to read it:
   app shows "Your agent is waiting for your answer" while it does; a chat answer is recorded with `{id, pick, words}`
   (`backend/tries.test.mjs` server path, `frontend/dashboardBoard.test.js`; seen in the desktop app at 820x900, 1100x700,
   1440x900 and 1728x800, both themes, with a waiting agent answered at once).
+- **Asks queue**: Verified. An ask while others wait is queued behind them (`T4 is queued behind T3 (1 ahead)`), never
+  replaced; the app shows the first with a count chip, the next after an answer; at most 5 wait (`queue_full`);
+  `notes {action:"withdraw", id}` ends a wait with `withdrawn`; status names the first and the queue
+  (`backend/tries.test.mjs` unit and server path, `frontend/dashboardBoard.test.js`; desktop app at 1440x900, light theme).
 - **Questions that play**: Partly verified. An ask option's `clip` (a 0.5 to 10 s stretch of the video, a kept reference
   `{ref}` or a measured song `{song}`) shows as a tile, still and muted until play; a stretch renders with its sound
   and is measured (`backend/tries.test.mjs`: stubbed and server path; desktop screenshot of 3 tiles). Gap: reference
