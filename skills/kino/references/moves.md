@@ -6,7 +6,7 @@ Contents: The move op · The moves · Moves example (trim paths and dashes: beha
 
 ## The move op
 
-- `move {name, at, dur?, id?, seed?, reduced?, look?, brand?, …its fields}`. `at` takes every time form (`1.2`, `"cue:drop"`, `"after:title.in"`). Layer fields take top-level layers or groups (a layer alone in a group means the group).
+- `move {name, at, align?, dur?, id?, seed?, reduced?, look?, brand?, …its fields}`. `at` takes every time form (`1.2`, `"cue:drop"`, `"after:title.in"`). At a cue it lands: its peak or cut on the cue, starting earlier (`align:"land"`); `align:"start"` starts it there, as seconds do. Layer fields take top-level layers or groups (a layer alone in a group means the group).
 - `library {topic:"moves", name}`: one move's fields, defaults and example; read it before the first use. Without `name`: the list. `search:"drop downbeat impact"`: 3 moves human editors made at such a cue, with sources.
 - The receipt: when it plays, the layers it made, which of yours it animates. Its id is its name (`-2` at another time: the receipt has the call to move the first).
 - The same id, or layers and time, replaces it; `{name, id, remove:true}` removes it. Never edit its parts.
@@ -18,8 +18,6 @@ Contents: The move op · The moves · Moves example (trim paths and dashes: beha
 - Status and the deck show `for your words: "aura" -> energy-aura`: moves your stored ask names.
 
 ## The moves
-
-What each is for; fields from `library {topic:"moves", name}`.
 
 - **caption-words**: captions low as written, a phrase at a time, cut on as said; short words hold 0.3 s or pair up; `highlight:"active"` is karaoke. Give forced-aligned `words` [{text, at}] or `text` (captions-beats-sequences).
 - **zoom-through**: pushes into a point (or a layer's `target`) of one shot and comes out in the next; `reverse:true` pulls back to the whole shot.
@@ -89,7 +87,6 @@ lands, the wordmark types beside it), **count-up** (a number counts to `value` w
 - An edge that sweeps across one shot: {op:"move", name:"split-fields", layer:"shot-a", at:1, travel:-1, dur:0.2}; shape-wipe grows a shape from one point instead.
 - Fast whip: {op:"move",name:"whip-pan",from:"S1",to:"S2",at:0.6,frames:2} smears 2 frames from at; a clip ending mid-whip holds its edge frame (holdEnds:false shows the gap).
 - Flash frame: {op:"move",name:"flash",from:"S1",to:"S2",at:"cue:<name>",frames:1}. A flat frame on a cut counts as the cut; the receipt counts flash frames within 1 s (check allows 3).
-- overexpose takes saturation (default 1.4 at the peak, 1 the old wash).
 
 ## Moves example
 

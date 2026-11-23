@@ -181,6 +181,25 @@ test("a move sent again with the same layer and time replaces the first and the 
   assert.ok((await ids()).includes("roll-2"), "a second roll at the same time is its own move");
 });
 
+test("a move at a cue lands on it (its peak or cut on the cue), said once per edit; align start starts it there", { timeout: 60_000 }, async () => {
+  await setUpProject(api, "landing", { width: 640, height: 360 });
+  const landed = await api.agent("landing", "edit", { ops: [
+    { op: "set_cues", cues: [{ name: "hit", time: 2 }, { name: "kick", time: 3 }] },
+    { op: "move", name: "flash", id: "flash", from: "shot-a", to: "shot-b", at: "cue:hit" },
+    { op: "move", name: "punch-in", id: "punch", layer: "shot-b", at: "cue:kick" },
+  ] });
+  assert.equal(landed.isError, undefined, landed.text);
+  assert.match(landed.text, /move flash: 1\.895–2\.3 s; lands on 2 s \(its peak, the cut under it; starts 0\.105 s before it\)/);
+  assert.match(landed.text, /move punch: 2\.9–[\d.]+ s; lands on 3 s/);
+  assert.equal(landed.text.match(/2 moves land on their hits/g)?.length, 1);
+  const up = (await saved("landing")).document.scenes[0].layers.find((layer) => layer.id === "flash-flash").animations.find((animation) => animation.id.endsWith(".up"));
+  assert.ok(Math.abs(up.start + up.duration - 2) < 1e-3, `the flash peaks on the cue (${up.start} + ${up.duration})`);
+  const started = await api.agent("landing", "edit", { ops: [{ op: "move", name: "flash", id: "flash", align: "start" }] });
+  assert.equal(started.isError, undefined, started.text);
+  assert.match(started.text, /move flash \(made again\): 2–/);
+  assert.doesNotMatch(started.text, /land on/);
+});
+
 test("the skill's moves example runs as written and passes every gate", { timeout: 120_000 }, async () => {
   const created = await api.agent("skill", "project", { action: "create", id: "skill", name: "skill", width: 1920, height: 1080, duration: 6, background: "#0B0B0D" });
   assert.equal(created.isError, undefined, created.text);

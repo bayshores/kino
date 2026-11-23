@@ -41,6 +41,7 @@ export const overexpose = {
   tags: ["flash"],
   length: 0.4,
   shortest: 0.1,
+  lands: { share: (input) => input.peak ?? (input.into ? 0.5 : 0.3), on: "its peak (with into, the cut)" },
   fields: {
     layer: { kind: "layer", required: true, about: "the shot that burns out (alone: it also settles back)" },
     into: { kind: "layer", about: "the next shot: hidden until the peak, then it settles out of the wash (the cut lands on the peak)" },

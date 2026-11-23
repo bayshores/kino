@@ -35,6 +35,8 @@ test("effect_fit: quiet outside a music edit and on a shake its cue motivates", 
   // Up to 2 frames early is on the cue; late is not.
   assert.deepEqual(await reasons(edit([shake(2 - 2 / 30)]), [accent("hit", 2)]), []);
   assert.deepEqual(await reasons(edit([shake(2.1)]), [accent("hit", 2)]), ["untriggered"]);
+  // A zoom punch landed on its hit (move align land: its top on the cue, rising 0.08 s before) is on time.
+  assert.deepEqual(await reasons(edit(punch(2 - 0.08)), [accent("hit", 2)]), []);
 });
 
 test("effect_fit: untriggered, and a gate at the final render", async () => {

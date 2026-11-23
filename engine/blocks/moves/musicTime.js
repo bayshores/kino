@@ -42,6 +42,8 @@ export const speedRamp = {
   fits: "a hit on a drop, beat or impact",
   tags: ["speed-ramp"],
   length: 1.2,
+  // Built around its at: the slow stretch runs over seconds before it and the new speed lands on it.
+  lands: { share: 0, on: "the speed change, on its at" },
   lasts: "not needed: before, after and over set it",
   fields: {
     layer: { kind: "layer", required: true, about: "the footage (a video layer) that changes speed" },
@@ -246,6 +248,8 @@ export const beatRepeat = {
   fits: "a moment worth seeing again on the beat",
   tags: ["beat-cut"],
   length: 1.5,
+  // A stutter is cuts: each replay starts on its time.
+  lands: { share: 0, on: "each replay's cut" },
   lasts: "not needed: the times and length set it",
   fields: {
     layer: { kind: "layer", required: true, about: "the footage (a video layer) whose moment is replayed" },
