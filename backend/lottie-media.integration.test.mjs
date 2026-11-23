@@ -405,7 +405,7 @@ test("real Lottie image DPI, audio omission, gzip metadata, batches, and agent e
 
   const deletedBatch = await api("/api/export-batches/" + batch.id, { method: "DELETE" });
   await expectStatus(deletedBatch, 200, "owner closes the inspected batch");
-  assert.deepEqual(await readdir(tempDirectory), [], "the closed batch and resized image files leave no temporary output");
+  assert.deepEqual((await readdir(tempDirectory)).filter((name) => !name.startsWith("kino-launch-")), [], "the closed batch and resized image files leave no temporary output (the running server keeps its launch copy until it exits)");
 
   const invalidRatio = await exports({ action: "start", sceneIds: ["lottie-image-scene"], quality: "draft", out: exportDirectory,
     options: { format: "lottie", imageDPIRatio: "4x" } });
