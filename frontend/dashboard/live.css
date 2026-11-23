@@ -141,7 +141,7 @@
 /* While it runs: its percent beside the chip and a bar along the dock's foot. */
 .live-dock.in { background: var(--bg0); }
 .live-dock-percent { display: inline-flex; align-items: center; padding: 0 10px 0 2px; font-family: var(--mono-ui); font-size: 12px; color: var(--fg1); font-variant-numeric: tabular-nums; }
-.live-dock-bar { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--accent); transition: width 400ms linear; }
+.live-dock-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--accent); transform-origin: left; transform: scaleX(var(--fill, 0)); transition: transform var(--fill-ms, 0ms) linear; }
 /* Done: the render's poster, its length and size, and Open. */
 .live-dock.render-done { align-items: stretch; background: var(--bg0); }
 .render-done-poster { display: block; width: 96px; height: 54px; object-fit: cover; background: var(--bg1); }

@@ -3,6 +3,26 @@
 // when it is over. Plain data, no React.
 
 /**
+ * Whether Follow agent starts on: the page's `?follow=off` starts it off (a recording that wants
+ * the view still), anything else on. `search` is the page's query string.
+ */
+export function followAtStart(search) {
+  try { return new URLSearchParams(search ?? "").get("follow") !== "off"; } catch { return true; }
+}
+
+/**
+ * The agent's change to go to, or null to stay. Only a change not seen before moves the view, and
+ * only while follow is on: turning follow on never moves it, the agent's next change does.
+ * `change` is any value that is new for each change (null for none); `memory` is {seen}, kept by
+ * the caller and changed here.
+ */
+export function followChange(memory, change, follow) {
+  if (change == null || change === memory.seen) return null;
+  memory.seen = change;
+  return follow ? change : null;
+}
+
+/**
  * Where the app moves for one such thing, or null to stay. `waiting` is the thing's key while it
  * is on (a sketch round waiting for a pick, a reference being read), else null. From the stage
  * ("main"), while follow is on, it opens `away`; the stage comes back when the thing that opened

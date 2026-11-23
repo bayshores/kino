@@ -4,6 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { agentLabels, agentBy, withAgentLabels } from "./dashboard/agentLabels.js";
+import { FILL_MS, fillAt, nextFill } from "./dashboard/renderFill.js";
 import { agentGoal, canWake, wakeFor, agentLog, asAsk, asSentence, agentOfCalls, agentSaid, agentTask, CREW_MS, crewAgents, crewFeed, currentCall, DETAIL_CHARS, leftWords, paneIdle, railAgents, renderDock, renderDoneFacts, minutes, needWords, planStep, shownAgent, specWords, stepWords, turnWords, usefulDetails, verbKind, voiceLine } from "./dashboard/agentView.js";
 
 const NOW = Date.parse("2026-10-26T10:00:30Z");
@@ -186,6 +187,16 @@ test("live panels: the render dock while a render runs", () => {
   assert.deepEqual([dock.total, dock.done, dock.left, dock.agent.name], [300, 150, 20, "Nova"]);
   assert.equal(leftWords(dock.left), "0:20");
   assert.equal(renderDock(data({ renders: [{ ...job, status: "done" }] }), NOW), null);
+  // Its bar fills at the render's speed toward the newest report, never past it or back (renderFill.js).
+  let fill = nextFill(null, { id: "R3", progress: 0 }, 0);
+  fill = nextFill(fill, { id: "R3", progress: 0.38 }, 1000);
+  assert.deepEqual([fill.to, fill.ms, Math.round(fillAt(fill, 1500) * 100)], [0.38, FILL_MS, 19], "no speed measured yet: there in one report interval");
+  fill = nextFill(fill, { id: "R3", progress: 0.91 }, 2000);
+  assert.deepEqual([fill.from, fill.to, fill.ms, fillAt(fill, 9000)], [0.38, 0.91, 1000, 0.91], "53 points in the last second: the next 53 take a second, and it stops at the report");
+  assert.equal(nextFill(fill, { id: "R3", progress: null }, 2500), fill, "encoding reports no progress: it holds");
+  assert.equal(nextFill(fill, { id: "R3", progress: 0.5 }, 2500), fill, "never back");
+  const other = nextFill(fill, { id: "R4", progress: 0.6 }, 3000);
+  assert.deepEqual([other.from, other.to, other.ms], [0.6, 0.6, 0], "another render shows where it is");
   // Done: its card says the length and size as chips, never where the file is.
   assert.deepEqual(renderDoneFacts({ ...job, status: "done", duration: 20.72, size: 27_595_210, path: "/Users/x/exports/walk-r4-draft-R3.mp4" }), ["0:21", "28 MB"]);
   assert.deepEqual(renderDoneFacts({ ...job, status: "done", duration: 6, size: 2_100_000 }), ["0:06", "2.1 MB"]);

@@ -8,6 +8,7 @@ import { continueAgent, frameUrl, renderFileUrl, stopContinued } from "./api.js"
 import { continuePrompt } from "../../engine/continuePrompt.js";
 import { clock } from "./format.js";
 import { MaterialChoices } from "./live.jsx";
+import { useRenderFill } from "./renderFill.js";
 
 // One line icon per tool (16 px box, 1.4 px lines), so a line says what kind of call it was
 // before it is read.
@@ -63,6 +64,8 @@ function BeforeAfter({ data, scene, time, before, after }) {
 export function Voice({ data, agent, now, scene, time, still, ask = null, onRun, onAnswer, onMaterial, onCancelRender, onStopRecording, onShare }) {
   const nameOf = (id) => data.agents?.find((entry) => entry.id === id)?.name;
   const live = voiceLine(data, agent, now, nameOf);
+  // A running render's meter fills at the render's speed (renderFill.js).
+  const renderFill = useRenderFill(live.state === "render" ? live.render.job : null);
   // The line a person pastes into their agent's chat to bring it back to this project.
   const [copied, setCopied] = useState(false);
   const projectName = data.record?.document?.name ?? data.projects?.find((entry) => entry.id === data.projectId)?.name ?? "";
@@ -93,7 +96,7 @@ export function Voice({ data, agent, now, scene, time, still, ask = null, onRun,
         </p>
         {line.state === "render" || line.facts.length || need?.more ? (
           <span className="voice-facts">
-            {line.state === "render" ? <span className="voice-meter" aria-hidden="true"><span style={{ width: `${Math.round(line.render.fraction * 100)}%` }} /></span> : null}
+            {line.state === "render" ? <span className="voice-meter" aria-hidden="true"><span style={renderFill?.style} /></span> : null}
             {line.facts.map((fact, index) => <span key={index} title={fact}>{fact}</span>)}
             {need?.more ? <span>{need.more} more waiting</span> : null}
           </span>

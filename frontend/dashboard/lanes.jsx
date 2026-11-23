@@ -10,6 +10,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { frameKeys, frameUrl, mediaPeaks, sceneLanes } from "./api.js";
 import { serverNow } from "./presence.js";
 import { nowBlock, renderAgent, runningRender } from "./topbar.js";
+import { useRenderFill } from "./renderFill.js";
 import { agentLanes, beatLines, captionBlocks, knownAgents, mediaId, mixBars, shotTiles, soundRows, spaced, tileFootage } from "./lanes.js";
 import { spanText } from "./timeline.js";
 import { HoverCard } from "./timeline.jsx";
@@ -139,6 +140,18 @@ function Wave({ bars }) {
   return (
     <span className="wave" aria-hidden="true">
       {bars.map((height, index) => <span key={index} className="wave-bar" style={{ left: `${(index / bars.length) * 100}%`, height: `${Math.max(height > 0 ? 12 : 0, Math.round(height * 100))}%` }} />)}
+    </span>
+  );
+}
+
+/** The render an agent asked for: a thin bar across its lane that fills at the render's speed
+ * (renderFill.js), the percent riding at its end. */
+function LaneRender({ agent, render }) {
+  const fill = useRenderFill(render);
+  return (
+    <span className="lane-render" aria-label={`${agent.name} renders ${render.id ?? ""}: ${fill.percent}%`} role="img">
+      <span className="lane-render-done" style={fill.style} />
+      <span className="lane-render-text" style={{ left: fill.left, "--fill-ms": fill.style["--fill-ms"] }}>{`${render.id ?? "render"} ${fill.percent}%`}</span>
     </span>
   );
 }
@@ -290,7 +303,6 @@ export function TimelineLanes({ model, data, scene, percent, trackWidth, onSeek,
         // What it works on now (a labeled block in its color) and the render it asked for (a bar).
         const block = scene ? nowBlock(data.live?.latest?.[agent.id], scene.id, serverNow(data.live, now)) : null;
         const render = rendering && renderBy?.id === agent.id ? rendering : null;
-        const renderShare = render ? Math.max(0, Math.min(1, render.progress ?? 0)) : 0;
         return (
           <React.Fragment key={`g${row.id}`}>
             <span className="tl-label lane-label agent-lane-label pinned" style={{ height: row.height, color: agent.color ?? undefined, top: pin.top, bottom: pin.bottom }}>
@@ -298,12 +310,7 @@ export function TimelineLanes({ model, data, scene, percent, trackWidth, onSeek,
             </span>
             <div className="track lane-agent pinned" style={{ height: row.height, "--who": agent.color ?? undefined, "--under-shots": `${underShots}px`, top: pin.top, bottom: pin.bottom }} role="group" aria-label={`${agent.name}'s edits`} onClick={seek}>
               {first !== null ? <span className="agent-line" style={{ left: percent(first), width: `calc(${percent(lastMark)} - ${percent(first)})` }} aria-hidden="true" /> : null}
-              {render ? (
-                <span className="lane-render" aria-label={`${agent.name} renders ${render.id ?? ""}: ${Math.round(renderShare * 100)}%`} role="img">
-                  <span className="lane-render-done" style={{ width: `${renderShare * 100}%` }} />
-                  <span className="lane-render-text" style={{ left: `${renderShare * 100}%` }}>{`${render.id ?? "render"} ${Math.round(renderShare * 100)}%`}</span>
-                </span>
-              ) : null}
+              {render ? <LaneRender agent={agent} render={render} /> : null}
               {lane.marks.map((mark, index) => {
                 const firstOfTurn = !seenTurns.has(mark.turn);
                 seenTurns.add(mark.turn);

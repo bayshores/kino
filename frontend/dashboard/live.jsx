@@ -7,6 +7,7 @@ import { Bot } from "./bot.jsx";
 import { needWords, renderDock, renderDoneFacts, specWords } from "./agentView.js";
 import { boardShotUrl, frameUrl, openRender, renderPosterUrl } from "./api.js";
 import { ago } from "./format.js";
+import { useRenderFill } from "./renderFill.js";
 import { tickWhileShown } from "./visibleClock.js";
 import { keyTarget, needsYouRows, optionLabel, recommendedOption } from "./state.js";
 import "./live.css";
@@ -63,6 +64,7 @@ const DONE_MS = 12_000;
 export function RenderDock({ data, still }) {
   const now = useNow();
   const dock = renderDock(data, now);
+  const fill = useRenderFill(dock?.job ?? null);
   const [openWhenDone, setOpenWhenDone] = useState(null);
   const [ended, setEnded] = useState(null);
   const [held, setHeld] = useState(false);
@@ -109,14 +111,14 @@ export function RenderDock({ data, still }) {
     );
   }
   if (!dock) return null;
-  const { job, agent, fraction } = dock;
-  const percent = Math.round(fraction * 100);
+  const { job, agent } = dock;
+  const percent = fill.percent;
   return (
     <aside className={`live-dock in${still ? " still" : ""}`} onPointerDown={(event) => event.stopPropagation()} aria-label={`${agent?.name ?? "Your"} render ${job.id}, ${percent}%`}>
       <button type="button" className="tb" aria-pressed={openWhenDone === job.id} onClick={() => setOpenWhenDone((value) => (value === job.id ? null : job.id))}>
         <Glyph name="eye" /> Open when done</button>
       <span className="live-dock-percent" aria-hidden="true">{percent}%</span>
-      <span className="live-dock-bar" style={{ width: `${percent}%` }} aria-hidden="true" />
+      <span className="live-dock-bar" style={fill.style} aria-hidden="true" />
     </aside>
   );
 }
