@@ -1,6 +1,6 @@
 // Media coverage through project manage, project import, edit and rendered look frames.
 import assert from "node:assert/strict";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { after, before, test } from "node:test";
@@ -399,6 +399,16 @@ test("a credit set on a media file travels with a render into another project", 
   const listed = JSON.parse(await readFile(rendered.creditsJson.path, "utf8"));
   assert.deepEqual(listed.credits.map((entry) => [entry.kind, entry.title, entry.creator, entry.license]), [["ccby", "Night road", "A. Driver", "CC BY 3.0"]]);
   assert.equal(listed.project, "credit-night");
+
+  // A render that plays no credited source writes no sidecar, says nothing about credits, and leaves none from an earlier file of that name.
+  const plainScene = await createProject("credit-plain");
+  const plain = await importFile("plain.png", solidPng("#445566"));
+  await edit("credit-plain", [{ op: "add_layer", scene: plainScene, layerType: "image", properties: { id: "plain", name: "Plain", src: plain.src, x: 0, y: 0, width: 64, height: 32 } }]);
+  const plainStarted = await agent("render", { project: "credit-plain", action: "start", quality: "final", format: "png" });
+  const plainDone = await agent("render", { project: "credit-plain", action: "wait", job: plainStarted.data.job, timeout_s: 60 });
+  assert.equal(plainDone.data.files[0].creditsJson, undefined);
+  assert.doesNotMatch(plainDone.text, /credits/i);
+  assert.equal((await readdir(path.dirname(plainDone.data.files[0].path))).some((name) => name.endsWith(".credits.json")), false);
 
   // Importing that file into a second project brings the credit; its credit list shows where it came from.
   await createProject("credit-trailer");
