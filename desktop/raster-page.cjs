@@ -654,9 +654,10 @@ async function paintSvg(markup, marker, id, draft = false, width, height, passMa
 // A batch of frames of one size (raster-worker.cjs batchLayout): each frame in a box of its own at
 // its cell, drawn as paintSvg draws one frame, and all shown in one step with the marker. Each frame
 // sits in a shadow root of its own, so the IDs its effects, masks and gradients name stay its own
-// (frames of one scene share them). A batch holds no tilted layer and no LUT drawn in its own pass
-// (backend/export.mjs sends those one by one).
-async function paintBatch(markups, marker, id, width, height, cells, gridWidth, gridHeight) {
+// (frames of one scene share them). A tilted layer is drawn flat first, as paintSvg does
+// (flattenTilts), one frame after the other, so frames where only the tilt moves share one bitmap.
+// A batch holds no LUT drawn in its own pass (backend/export.mjs sends those one by one).
+async function paintBatch(markups, marker, id, width, height, cells, gridWidth, gridHeight, draft = false) {
   if (!Array.isArray(markups) || !Array.isArray(cells) || markups.length !== cells.length || markups.some(markup => typeof markup !== "string"))
     throw new Error("A batch needs one cell for each frame SVG.");
   sinceCollect += markups.reduce((sum, markup) => sum + markup.length, 0);
@@ -667,17 +668,19 @@ async function paintBatch(markups, marker, id, width, height, cells, gridWidth, 
   if (!Number.isInteger(marker) || marker < 0 || marker > 255) throw new Error("The frame marker must be a byte.");
   if (!Number.isSafeInteger(id) || id < 1) throw new Error("The frame request number must be a whole number.");
   if (![width, height, gridWidth, gridHeight].every(value => Number.isSafeInteger(value) && value >= 1)) throw new Error("The frame size must be whole pixels.");
-  const parsedFrames = markups.map((markup, index) => {
+  const parsedFrames = [];
+  for (const [index, markup] of markups.entries()) {
     const { parsed, svg } = checkedSvg(markup);
-    if (parsed.querySelector("[data-kino-flatten]") || (LUT_SHADER && lutChains(svg).length)) throw new Error("A batch frame cannot hold a tilted layer or a LUT layer.");
+    if (LUT_SHADER && lutChains(svg).length) throw new Error("A batch frame cannot hold a LUT layer.");
     // Each frame's pictures under links of its own, as each paint's (paintLinks).
     paintLinks(parsed, `${id}-${index}`);
-    return svg;
-  });
+    await flattenTilts(parsed, draft === true);
+    parsedFrames.push(svg);
+  }
   const pictures = (await Promise.all(parsedFrames.map(svg => loadPictures(svg.ownerDocument)))).flat();
   for (const picture of pictures) sinceCollect += picture.naturalWidth * picture.naturalHeight * 4;
   const nodes = parsedFrames.map(svg => document.importNode(svg, true));
-  const loaded = Promise.all(nodes.map(node => linkedImagesLoaded(node)));
+  const loaded = Promise.all(nodes.flatMap(node => [linkedImagesLoaded(node), flatImagesLoaded(node)]));
   const hosts = nodes.map((node, index) => {
     const host = document.createElement("div");
     // A compositing layer of its own (will-change): drawn in the page's own layer, a frame's pixels
@@ -708,7 +711,7 @@ async function paintBatch(markups, marker, id, width, height, cells, gridWidth, 
 ipcRenderer.on("kino:paint", async (_event, frame) => {
   const id = frame?.id;
   try {
-    if (Array.isArray(frame?.svgs)) await paintBatch(frame.svgs, frame.marker, id, frame.width, frame.height, frame.cells, frame.gridWidth, frame.gridHeight);
+    if (Array.isArray(frame?.svgs)) await paintBatch(frame.svgs, frame.marker, id, frame.width, frame.height, frame.cells, frame.gridWidth, frame.gridHeight, frame.draft);
     else await paintSvg(frame?.svg, frame?.marker, id, frame?.draft, frame?.width, frame?.height, frame?.passMarkers);
     // The renderer's private memory footprint in KB (on a Mac, what Activity Monitor shows).
     const memory = await process.getProcessMemoryInfo();

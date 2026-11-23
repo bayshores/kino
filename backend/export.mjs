@@ -2116,12 +2116,14 @@ function frameCacheKey(svg, rendererOptions, { raw, rasterizer, draft, scene }) 
 // compositing layer of its own (raster-page.cjs paintBatch), which gives the same pixels wherever it
 // sits, and a few frames other pixels than one drawn alone (edges and pictures 1 to 37 levels of 255
 // apart in 2 of 120 at 96 px), so every check frame of that size is drawn in a batch, one alone too.
-// A frame the page draws in steps of its own (a tilted layer's flat bitmap, a LUT's shader pass) is
-// drawn alone, as are bigger frames (soft_upscale's full-size frames).
+// A tilted layer's flat bitmap is drawn in a batch frame as in a frame alone (paintBatch runs
+// flattenTilts for each frame): on a trailer copy its 18 tilted check frames came out the same,
+// byte for byte, in a batch and alone (2026-11-23). A frame with a LUT's shader pass (a capture of
+// its own) is drawn alone, as are bigger frames (soft_upscale's full-size frames).
 const BATCH_FRAMES = 16;
 const BATCH_PIXELS = 1920 * 1080;
 const BATCH_FRAME_PIXELS = 480 * 270;
-const batchable = (svg) => !svg.includes("data-kino-flatten") && !svg.includes('in="lut"');
+const batchable = (svg) => !svg.includes('in="lut"');
 
 /**
  * Draws a check render's frames with Chromium in batches: [{pixels, width, height, warnings?,

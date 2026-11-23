@@ -12,7 +12,7 @@ import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { createCanvas } from "@napi-rs/canvas";
 import { createChromiumRasterizer, rasterFrameCounts } from "./chromium-raster.mjs";
-import { stillWorkerStarts, stopStillWorkers } from "./still-raster.mjs";
+import { stillRasterizer, stillWorkerStarts, stopStillWorkers } from "./still-raster.mjs";
 import { Resvg } from "@resvg/resvg-js";
 import { chromiumFrameMaps, exportScene, linkEmbeddedPictures, linkedContentSvg, linkedFilesKey, renamedLayerIdsSvg, renderSceneFrames, resvgReadsFiles, resvgSvg } from "./export.mjs";
 import { escapeXml, renderSceneSvg } from "../engine/render.js";
@@ -476,6 +476,30 @@ test("check frames drawn in one batch each keep their own effect values under th
   // A pixel 20 px right of the square: dark while the smear is short, lit once it reaches past it.
   const right = frames.map((frame) => frame.pixels[(40 * 160 + 80) * 4]);
   assert.ok(right[0] < 8 && right[2] > right[1] && right[1] > right[0], `smear right of the square grows: ${right}`);
+});
+
+// A tilted layer is drawn flat in the page first (raster-page.cjs flattenTilts), in a batch frame as in
+// a frame alone, so check frames with one go in a batch too (they were drawn one paint each, about
+// 30 ms a 64 px frame) and paint the pixels they paint alone.
+test("check frames with a tilted layer go in one batch and paint the pixels they paint alone", async (t) => {
+  const plane = createLayer("group", { id: "plane", x: 20, y: 10, width: 120, height: 60, perspective: 600,
+    animations: [{ id: "turn", name: "Custom", kind: "custom", start: 0, duration: 1, easing: "linear", from: { rotateX: 10, rotateY: -40 }, to: { rotateX: 10, rotateY: 40 } }] });
+  const face = createLayer("rectangle", { id: "face", parentId: "plane", x: 0, y: 0, width: 120, height: 60, fill: "#E0A030", radius: 8, stroke: "#203040", strokeWidth: 4 });
+  // "add" blending makes the check draw with Chromium.
+  const dot = createLayer("rectangle", { id: "dot", x: 4, y: 4, width: 8, height: 8, fill: "#202020", strokeWidth: 0, blendMode: "add" });
+  const scene = parseDocument(createDocument({ scenes: [createScene({ id: "s", width: 160, height: 80, duration: 1, background: "#101418", layers: [plane, face, dot] })] })).scenes[0];
+  const times = [0.1, 0.5, 0.9];
+  const before = { ...rasterFrameCounts };
+  await renderSceneFrames(scene, times, { width: 160 });
+  assert.deepEqual([rasterFrameCounts.pixels - before.pixels, rasterFrameCounts.batches - before.batches], [3, 1], "three frames in one paint");
+  const svgs = times.map((time) => renderSceneSvg(scene, time, { raster: false, draft: true }));
+  assert.ok(svgs.every((svg) => svg.includes("data-kino-flatten")), "each frame holds the tilted plane");
+  const raster = await stillRasterizer();
+  t.after(() => raster.close());
+  const batched = await raster.renderBatch(svgs, 160, 80, { draft: true });
+  for (const [index, svg] of svgs.entries())
+    assert.ok((await raster.renderPixels(svg, 160, 80, { draft: true })).pixels.equals(batched[index].pixels), `frame ${index}: the batch paints its pixels alone`);
+  assert.ok(!batched[0].pixels.equals(batched[2].pixels), "the plane turns");
 });
 
 test("a Chromium export shows each video frame's own picture through its link", { skip: skipWithoutMediaTools }, async (t) => {
