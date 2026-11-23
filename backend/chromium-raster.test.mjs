@@ -4,9 +4,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { MAX_RASTER_WORKERS, createChromiumRasterizer, frameTimeLimitMs, rasterWorkerStarts, rasterWorkersRunning } from "./chromium-raster.mjs";
+import { MAX_RASTER_WORKERS, createChromiumRasterizer, frameTimeLimitMs, rasterWorkerStarts, rasterWorkersRunning, startSharedRasterClient } from "./chromium-raster.mjs";
 
-const READY = { type: "ready", version: 4, electron: "44.7.1", chromium: "152.0" };
+const READY = { type: "ready", version: 5, electron: "44.7.1", chromium: "152.0" };
 const SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
 function png(width, height) {
@@ -241,6 +241,25 @@ test("raw pixel frames arrive whole however the pipe cuts them, and a wrong byte
   assertDetached(f.children[0]);
 });
 
+test("a batch of frames goes to the worker as one request and comes back as one picture each, with its own bytes", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "kino-raster-client-test-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const requests = [];
+  const dependencies = { electronExecutable: "/test/electron", workerEntry: "/test/raster-worker.cjs", isPackaged: false, startupTimeoutMs: 100, frameTimeoutMs: 100, terminateGraceMs: 10, platform: "linux",
+    spawn: () => new FakeChild({ onRequest(request) {
+      requests.push(request);
+      const size = request.width * request.height * 4;
+      sendPixels(this, { id: request.id, width: request.width, height: request.height, count: request.svgs.length, pixelBytes: size * request.svgs.length },
+        Buffer.concat(request.svgs.map((_, index) => Buffer.alloc(size, index + 7))), [5, 40]);
+    } }) };
+  const { client, ready } = startSharedRasterClient({ directory, dependencies });
+  t.after(() => client.stop());
+  const frames = await (await ready).renderBatch(["<svg>a</svg>", "<svg>b</svg>", "<svg>c</svg>"], 3, 2, { draft: true });
+  assert.deepEqual(requests.map((request) => [request.svgs, request.svg, request.pixels, request.draft]), [[["<svg>a</svg>", "<svg>b</svg>", "<svg>c</svg>"], undefined, true, true]]);
+  assert.deepEqual(frames.map((frame) => [frame.width, frame.height, frame.pixels.length, new Set(frame.pixels).size, frame.pixels[0]]), [[3, 2, 24, 1, 7], [3, 2, 24, 1, 8], [3, 2, 24, 1, 9]]);
+  await assert.rejects((await ready).renderBatch([], 3, 2), /holds 1 to 64 frames/);
+});
+
 test("bytes that do not belong inside the last frame's pixels fail it instead of shifting its picture", async (t) => {
   const f = fixture(t, { childOptions: { onRequest(request) {
     const message = { id: request.id, width: request.width, height: request.height, pixelBytes: request.width * request.height * 4 };
@@ -261,7 +280,7 @@ test("bytes that do not belong inside the last frame's pixels fail it instead of
 
 test("a worker from another kino version is refused with a message that says to restart kino", async (t) => {
   const f = fixture(t, { childOptions: { readyMessage: { ...READY, version: 2 } } });
-  await assert.rejects(f.create(), /worker is version 2, but this kino needs version 4\. Restart kino/);
+  await assert.rejects(f.create(), /worker is version 2, but this kino needs version 5\. Restart kino/);
   await waitFor(() => f.children[0].closed, "the old worker exited");
   assertDetached(f.children[0]);
 });

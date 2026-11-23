@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { createCanvas } from "@napi-rs/canvas";
-import { createChromiumRasterizer } from "./chromium-raster.mjs";
+import { createChromiumRasterizer, rasterFrameCounts } from "./chromium-raster.mjs";
 import { stillWorkerStarts, stopStillWorkers } from "./still-raster.mjs";
 import { Resvg } from "@resvg/resvg-js";
 import { chromiumFrameMaps, exportScene, linkEmbeddedPictures, linkedFilesKey, renderSceneFrames, resvgReadsFiles, resvgSvg } from "./export.mjs";
@@ -432,6 +432,22 @@ test("a document cannot point a layer at an export's picture file", () => {
   // Only the export's own frame maps may hand out these links, never a layer's src or embedMedia.
   assert.throws(() => renderSceneSvg({ ...scene, layers: [{ ...scene.layers[0], src: link }] }, 0, { raster: false }), /must use \/api\/media/);
   assert.throws(() => renderSceneSvg(scene, 0, { raster: false, embedMedia: new Map([["picture", link]]) }), /must use \/api\/media/);
+});
+
+// Small check frames go to Chromium in batches, painted side by side in one page (export.mjs
+// batchedCheckFrames, raster-page.cjs paintBatch). Frames of one scene name the same filter IDs, so
+// each sits in a shadow root of its own: here a smear that grows over the second must be each
+// frame's own, not the first frame's.
+test("check frames drawn in one batch each keep their own effect values under the same filter IDs", async () => {
+  const square = createLayer("rectangle", { id: "square", x: 40, y: 20, width: 20, height: 40, fill: "#FFFFFF", radius: 0, strokeWidth: 0 });
+  square.animations = [{ id: "smear", name: "smear", kind: "effect", effect: "directional-blur", start: 0, duration: 1, easing: "linear", from: { length: 0, angle: 0 }, to: { length: 120, angle: 0 } }];
+  const scene = parseDocument(createDocument({ scenes: [createScene({ id: "s", width: 160, height: 80, duration: 1, background: "#000000", layers: [square] })] })).scenes[0];
+  const before = { ...rasterFrameCounts };
+  const frames = await renderSceneFrames(scene, [0, 0.5, 0.99], { width: 160 });
+  assert.deepEqual([rasterFrameCounts.pixels - before.pixels, rasterFrameCounts.batches - before.batches], [3, 1], "three frames in one paint");
+  // A pixel 20 px right of the square: dark while the smear is short, lit once it reaches past it.
+  const right = frames.map((frame) => frame.pixels[(40 * 160 + 80) * 4]);
+  assert.ok(right[0] < 8 && right[2] > right[1] && right[1] > right[0], `smear right of the square grows: ${right}`);
 });
 
 test("a Chromium export shows each video frame's own picture through its link", { skip: skipWithoutMediaTools }, async (t) => {

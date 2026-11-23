@@ -634,6 +634,7 @@ async function paintSvg(markup, marker, id, draft = false, width, height, passMa
   const loaded = Promise.all([linkedImagesLoaded(node), flatImagesLoaded(node)]);
   const root = document.getElementById("root");
   root.style.visibility = "hidden";
+  root.style.position = "";
   // The frame takes the top of the window, which is taller than the frame (raster-worker.cjs
   // GPU_TILE_ROWS), and the marker row comes right under it.
   document.documentElement.style.setProperty("--kino-width", `${width}px`);
@@ -650,10 +651,65 @@ async function paintSvg(markup, marker, id, draft = false, width, height, passMa
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 }
 
+// A batch of frames of one size (raster-worker.cjs batchLayout): each frame in a box of its own at
+// its cell, drawn as paintSvg draws one frame, and all shown in one step with the marker. Each frame
+// sits in a shadow root of its own, so the IDs its effects, masks and gradients name stay its own
+// (frames of one scene share them). A batch holds no tilted layer and no LUT drawn in its own pass
+// (backend/export.mjs sends those one by one).
+async function paintBatch(markups, marker, id, width, height, cells, gridWidth, gridHeight) {
+  if (!Array.isArray(markups) || !Array.isArray(cells) || markups.length !== cells.length || markups.some(markup => typeof markup !== "string"))
+    throw new Error("A batch needs one cell for each frame SVG.");
+  sinceCollect += markups.reduce((sum, markup) => sum + markup.length, 0);
+  if (sinceCollect > COLLECT_AFTER && typeof gc === "function") {
+    sinceCollect = 0;
+    gc(); // eslint-disable-line no-undef
+  }
+  if (!Number.isInteger(marker) || marker < 0 || marker > 255) throw new Error("The frame marker must be a byte.");
+  if (!Number.isSafeInteger(id) || id < 1) throw new Error("The frame request number must be a whole number.");
+  if (![width, height, gridWidth, gridHeight].every(value => Number.isSafeInteger(value) && value >= 1)) throw new Error("The frame size must be whole pixels.");
+  const parsedFrames = markups.map((markup, index) => {
+    const { parsed, svg } = checkedSvg(markup);
+    if (parsed.querySelector("[data-kino-flatten]") || (LUT_SHADER && lutChains(svg).length)) throw new Error("A batch frame cannot hold a tilted layer or a LUT layer.");
+    // Each frame's pictures under links of its own, as each paint's (paintLinks).
+    paintLinks(parsed, `${id}-${index}`);
+    return svg;
+  });
+  const pictures = (await Promise.all(parsedFrames.map(svg => loadPictures(svg.ownerDocument)))).flat();
+  for (const picture of pictures) sinceCollect += picture.naturalWidth * picture.naturalHeight * 4;
+  const nodes = parsedFrames.map(svg => document.importNode(svg, true));
+  const loaded = Promise.all(nodes.map(node => linkedImagesLoaded(node)));
+  const hosts = nodes.map((node, index) => {
+    const host = document.createElement("div");
+    // A compositing layer of its own (will-change): drawn in the page's own layer, a frame's pixels
+    // changed with where it sat (the edges of pictures up to 113 levels of 255 apart, 17 of 48 frames
+    // at 384 px); in a layer of its own, they are the same wherever it sits in the grid.
+    host.style.cssText = `position:absolute;left:${cells[index].x}px;top:${cells[index].y}px;width:${width}px;height:${height}px;overflow:hidden;margin:0;padding:0;will-change:transform`;
+    // As #root>svg in the page's style (raster-worker.cjs fixedHtml).
+    node.style.display = "block";
+    node.style.width = "100%";
+    node.style.height = "100%";
+    host.attachShadow({ mode: "open" }).append(node);
+    return host;
+  });
+  const root = document.getElementById("root");
+  root.style.visibility = "hidden";
+  root.style.position = "relative";
+  document.documentElement.style.setProperty("--kino-width", `${gridWidth}px`);
+  document.documentElement.style.setProperty("--kino-height", `${gridHeight}px`);
+  root.replaceChildren(...hosts);
+  shownPictures = pictures;
+  await loaded;
+  await document.fonts.ready;
+  root.style.visibility = "";
+  document.getElementById("kino-frame").style.backgroundColor = `rgb(${marker},${marker},${marker})`;
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+}
+
 ipcRenderer.on("kino:paint", async (_event, frame) => {
   const id = frame?.id;
   try {
-    await paintSvg(frame?.svg, frame?.marker, id, frame?.draft, frame?.width, frame?.height, frame?.passMarkers);
+    if (Array.isArray(frame?.svgs)) await paintBatch(frame.svgs, frame.marker, id, frame.width, frame.height, frame.cells, frame.gridWidth, frame.gridHeight);
+    else await paintSvg(frame?.svg, frame?.marker, id, frame?.draft, frame?.width, frame?.height, frame?.passMarkers);
     // The renderer's private memory footprint in KB (on a Mac, what Activity Monitor shows).
     const memory = await process.getProcessMemoryInfo();
     ipcRenderer.send("kino:painted", { id, rendererKB: Math.round(memory.private) });

@@ -2045,6 +2045,69 @@ export function resvgCrashError(error, scene, time) {
   return wrapped;
 }
 
+// The renderFrameCache key of a drawn frame. Chromium's pixels depend on the card it draws with
+// (rasterizer.graphicsKey), so a frame drawn on the processor is not reused for an export that asks
+// for the card, or the other way round.
+function frameCacheKey(svg, rendererOptions, { raw, rasterizer, draft }) {
+  return renderFrameCache.key(svg, { rendererOptions, raw, renderer: rasterizer ? "chromium" : "resvg", ...(draft ? { draft } : {}),
+    ...(rasterizer?.graphicsKey ? { graphics: rasterizer.graphicsKey } : {}),
+    ...(svg.includes("kino-frame://") ? { linkedFiles: linkedFilesKey(svg) } : {}) });
+}
+
+// Check frames up to BATCH_FRAME_PIXELS go to Chromium in batches of at most BATCH_FRAMES, painted
+// side by side in one page (raster-worker.cjs batchLayout), while a batch's frames hold at most
+// BATCH_PIXELS: a 64 px check frame took 28 ms alone, about 15 ms of it the paint's fixed steps
+// (two animation frames and the capture; trailer copy, 2026-11-22). Each frame is drawn in a
+// compositing layer of its own (raster-page.cjs paintBatch), which gives the same pixels wherever it
+// sits, and a few frames other pixels than one drawn alone (edges and pictures 1 to 37 levels of 255
+// apart in 2 of 120 at 96 px), so every check frame of that size is drawn in a batch, one alone too.
+// A frame the page draws in steps of its own (a tilted layer's flat bitmap, a LUT's shader pass) is
+// drawn alone, as are bigger frames (soft_upscale's full-size frames).
+const BATCH_FRAMES = 16;
+const BATCH_PIXELS = 1920 * 1080;
+const BATCH_FRAME_PIXELS = 480 * 270;
+const batchable = (svg) => !svg.includes("data-kino-flatten") && !svg.includes('in="lut"');
+
+/**
+ * Draws a check render's frames with Chromium in batches: [{pixels, width, height, warnings?,
+ * scriptIssues?}] for `times`, as the one-by-one loop of renderSceneFramesNow gives them (raw, draft),
+ * kept in renderFrameCache under keys of their own. A batch's SVGs are made while the batch before it
+ * is drawn (orderedFrames keeps one ahead).
+ */
+async function batchedCheckFrames(scene, times, media, fonts, dimensions, { rasterizer, signal }) {
+  const size = Math.max(1, Math.min(BATCH_FRAMES, Math.floor(BATCH_PIXELS / (dimensions.width * dimensions.height))));
+  const chunks = [];
+  for (let at = 0; at < times.length; at += size) chunks.push(times.slice(at, at + size));
+  const rendererOptions = makeRendererOptions(scene, fonts, dimensions);
+  const frames = [];
+  for await (const { drawn } of orderedFrames(chunks, async (chunk) => {
+    const drawn = [];
+    for (const time of chunk) {
+      aborted(signal);
+      const scriptProblems = media.scripts ? await media.scripts.prepare([time], signal) : [];
+      const svg = frameSvg(scene, time, media, fonts, dimensions, { rasterizer, draft: true });
+      // Its own key: a frame drawn in a batch may differ a little from one drawn alone.
+      const key = batchable(svg) ? `batch\n${frameCacheKey(svg, rendererOptions, { raw: true, rasterizer, draft: true })}` : null;
+      drawn.push({ time, svg, key, frame: key ? renderFrameCache.get(key) : null, scriptProblems });
+    }
+    const wanted = drawn.filter((entry) => !entry.frame && entry.key);
+    if (wanted.length) {
+      const pixels = await rasterizer.renderBatch(wanted.map((entry) => entry.svg), dimensions.width, dimensions.height,
+        { label: `the frames at ${wanted[0].time.toFixed(3)} to ${wanted.at(-1).time.toFixed(3)} s`, draft: true });
+      aborted(signal);
+      wanted.forEach((entry, index) => { entry.frame = pixels[index]; renderFrameCache.set(entry.key, pixels[index]); });
+    }
+    for (const entry of drawn) entry.frame ??= await renderPng(scene, entry.time, media, fonts, dimensions, { raw: true, rasterizer, signal, draft: true, svg: entry.svg });
+    return { drawn };
+  }, signal)) {
+    for (const { time, frame, scriptProblems } of drawn) {
+      const scriptIssues = media.scripts?.issuesAt(time) ?? [];
+      frames.push({ time, ...frame, ...(scriptProblems.length ? { warnings: [...new Set(scriptProblems)] } : {}), ...(scriptIssues.length ? { scriptIssues } : {}) });
+    }
+  }
+  return frames;
+}
+
 // `label` names the frame in a Chromium time-limit error ("frame 151 at 5.033 s").
 // `draft` (check and look frames): tilted layers get a coarser grid with only on-screen triangles
 // (render.js triangleTiltTag) and, in Chromium, a smaller shared bitmap.
@@ -2058,11 +2121,7 @@ async function renderPng(scene, time, media, fonts, dimensions, { design = false
   if (!rasterizer) await resvgReadsFiles();
   svg ??= frameSvg(scene, time, media, fonts, dimensions, { design, rasterizer, mediaTime, draft, previewBlur });
   const rendererOptions = makeRendererOptions(scene, fonts, dimensions);
-  // Chromium's pixels depend on the card it draws with (rasterizer.graphicsKey), so a frame drawn on
-  // the processor is not reused for an export that asks for the card, or the other way round.
-  const key = renderFrameCache.key(svg, { rendererOptions, raw, renderer: rasterizer ? "chromium" : "resvg", ...(draft ? { draft } : {}),
-    ...(rasterizer?.graphicsKey ? { graphics: rasterizer.graphicsKey } : {}),
-    ...(svg.includes("kino-frame://") ? { linkedFiles: linkedFilesKey(svg) } : {}) });
+  const key = frameCacheKey(svg, rendererOptions, { raw, rasterizer, draft });
   const cached = renderFrameCache.get(key);
   if (cached) return cached;
   let result;
@@ -3622,6 +3681,9 @@ async function renderSceneFramesNow(given, times, { mediaRoot, fonts: providedFo
       directory, format: "png", fps: 30, frameTimes: times, dimensions, signal, warnings: [], checkCache, morph: false, proxy: true,
     });
     rasterizer = await starting;
+    // Small frames go to Chromium several at a time (batchedCheckFrames).
+    if (rasterizer?.renderBatch && dimensions.width * dimensions.height <= BATCH_FRAME_PIXELS)
+      return await batchedCheckFrames(scene, times, media, fonts, dimensions, { rasterizer, signal });
     // The next frame's SVG is made while Chromium draws this one (orderedFrames keeps one ahead).
     const frames = [];
     for await (const { index, ...frame } of orderedFrames(times, async (time) => {

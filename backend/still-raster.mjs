@@ -102,7 +102,7 @@ function untilAborted(promise, signal) {
 /**
  * A lease on the shared still worker for one still call, with the interface export.mjs uses of
  * createChromiumRasterizer: render, renderPixels, mediaUrl, memory, renderers, graphicsKey,
- * workers and close. `mediaDirectory` (absolute) is the call's picture folder; `graphics` the
+ * workers and close, plus renderBatch (check frames several at a time). `mediaDirectory` (absolute) is the call's picture folder; `graphics` the
  * dashboard's setting ("auto", "processor" or a card's name); `signal` cancels the call's frames.
  */
 export async function stillRasterizer({ mediaDirectory, signal, graphics: setting = "auto" } = {}) {
@@ -130,11 +130,13 @@ export async function stillRasterizer({ mediaDirectory, signal, graphics: settin
     handle = await untilAborted(entry.ready, signal);
   };
   // A frame, drawn once more by a new worker when this one crashed or ran out of time.
-  const draw = (pixels) => async (svg, width, height, options = {}) => {
+  // `kind`: "png", "pixels" or "batch" (several frames' pixels in one paint, chromium-raster.mjs renderBatch).
+  const draw = (kind) => async (svg, width, height, options = {}) => {
     if (closed) throw new Error("Chromium rasterizer is closed.");
     if (signal?.aborted) throw abortError(signal.reason);
     if (entry.client.closing) await moveFrom(entry);
-    const once = () => untilAborted((pixels ? handle.renderPixels : handle.render)(svg, width, height, { ...options, media: mediaDirectory, job }), signal);
+    const method = { png: "render", pixels: "renderPixels", batch: "renderBatch" }[kind];
+    const once = () => untilAborted(handle[method](svg, width, height, { ...options, media: mediaDirectory, job }), signal);
     const used = entry;
     try { return await once(); }
     catch (error) {
@@ -144,8 +146,9 @@ export async function stillRasterizer({ mediaDirectory, signal, graphics: settin
     }
   };
   return {
-    render: draw(false),
-    renderPixels: draw(true),
+    render: draw("png"),
+    renderPixels: draw("pixels"),
+    renderBatch: draw("batch"),
     mediaUrl: (file) => mediaLink(mediaDirectory, file),
     memory: () => ({ ...handle.memory(), workers: 1 }),
     renderers: () => [handle.drawing()],
