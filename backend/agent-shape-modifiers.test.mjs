@@ -144,3 +144,33 @@ test("a doodle circle goes around a text layer added in the same edit, draws on 
   const wrong = await agent("edit", { project: "ring", ops: [{ op: "update_layer", layer: "title", properties: { doodle: "underline" } }] });
   assert.match(wrong.text, /doodle draws a path layer/);
 });
+
+test("a hatch fill reaches the agent: edit sets fillStyle, look draws fill-colored strokes inside the shape and none outside it, and export draws the same pixels", async () => {
+  const document = parseDocument(createDocument({ id: "hatch", name: "hatch", scenes: [createScene({ id: "main", name: "Main", width: 320, height: 200, duration: 2, background: "#000000" })] }));
+  assert.equal((await server.api("/api/projects", { method: "POST", body: { document } })).status, 201);
+  const made = await agent("edit", { project: "hatch", ops: [{ op: "add_layer", layerType: "ellipse", name: "disc", properties: { x: 60, y: 20, width: 200, height: 160,
+    fill: "#ff0000", fillStyle: "crosshatch", hatchGap: 12, hatchAngle: -30, penSeed: 2 } }] });
+  assert.equal(made.isError, undefined, made.text);
+  const saved = parseDocument((await (await server.api("/api/projects/hatch")).json()).document);
+  const disc = saved.scenes[0].layers.find((layer) => layer.name === "disc");
+  assert.deepEqual([disc.fillStyle, disc.hatchGap, disc.hatchAngle], ["crosshatch", 12, -30]);
+  assert.match((await agent("library", { topic: "rules", name: "hatch" })).text, /hatchGap/);
+  const refused = await agent("edit", { project: "hatch", ops: [{ op: "update_layer", layer: "disc", properties: { fillStyle: "stripes" } }] });
+  assert.match(refused.text, /fillStyle: must be[^]*crosshatch/);
+  const frame = await agent("look", { project: "hatch", scene: "main", mode: "frame", t: 0, width: 320 });
+  assert.equal(frame.isError, undefined, frame.text);
+  const image = await readImage(Buffer.from(frame.images[0].data, "base64"));
+  const count = (test) => {
+    let n = 0;
+    for (let y = 0; y < image.height; y += 1) for (let x = 0; x < image.width; x += 1) if (image.pixel(x, y)[0] > 100 && test(x, y)) n += 1;
+    return n;
+  };
+  // The disc is centered at (160, 100) with radii 100 and 80; the pen reaches under 4 px past its edge.
+  const outside = (x, y) => ((x - 160) / 104) ** 2 + ((y - 100) / 84) ** 2 > 1;
+  assert.equal(count(outside), 0, "no hatch outside the shape");
+  const inside = count((x, y) => !outside(x, y)), area = Math.round(Math.PI * 100 * 80);
+  assert.ok(inside > area * 0.08 && inside < area * 0.6, `lines fill part of the disc (${inside} of ${area} px)`);
+  const exported = await readImage((await exportScene(saved.scenes[0], { format: "png", time: 0, width: 320 })).buffer);
+  const same = Array.from({ length: image.height }, (_, y) => Array.from({ length: image.width }, (_, x) => image.pixel(x, y).join() === exported.pixel(x, y).join()).every(Boolean)).every(Boolean);
+  assert.ok(same, "look and export draw the same pixels");
+});

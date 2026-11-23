@@ -134,11 +134,14 @@ const SEEN_AS = {
   "torn paper edge": ["shape-modifiers"], roughen: ["shape-modifiers"], roughened: ["shape-modifiers"],
   // Pen strokes on a path (engine/pen.js): drawn lines that swell, taper and boil.
   "hand-drawn": ["pen", "doodle"], "hand drawn": ["pen", "doodle"], doodle: ["doodle", "pen"], doodles: ["doodle", "pen"], "pen stroke": ["pen"], "drawn line": ["pen"], "marker line": ["pen"],
-  "ink line": ["pen"], "line boil": ["pen"], "boiling line": ["pen"], "tapered line": ["pen"], scribble: ["doodle", "pen"], "sketchy line": ["pen"],
+  "ink line": ["pen"], "line boil": ["pen"], "boiling line": ["pen"], "tapered line": ["pen"], scribble: ["doodle", "pen", "hatch"], "sketchy line": ["pen"],
   // Doodle marks (engine/doodle.js): one hand-drawn mark around, under or beside a layer.
   // (A search reads a hyphen as a space: "hand-drawn circle" is found as "hand drawn circle".)
   "hand drawn circle": ["doodle"], "drawn circle": ["doodle"], "circle it": ["doodle"], "hand drawn arrow": ["doodle"], "drawn arrow": ["doodle"], "hand drawn underline": ["doodle"],
   "scribble out": ["doodle"], "cross out": ["doodle"], "check mark": ["doodle"], "doodle star": ["doodle"], "doodle sparkle": ["doodle"], "hand drawn frame": ["doodle"],
+  // Hatch fills (engine/hatch.js): shading drawn as pen strokes.
+  hatch: ["hatch"], hatching: ["hatch"], hatched: ["hatch"], crosshatch: ["hatch"], crosshatching: ["hatch"], "cross hatch": ["hatch"], "cross-hatch": ["hatch"],
+  "pen shading": ["hatch"], "sketch shading": ["hatch"], "hatch fill": ["hatch"], "scribble fill": ["hatch"], "sketch fill": ["hatch"], "pencil shading": ["hatch"], "drawn fill": ["hatch"],
   "film burn": ["film-burn"], burn: ["film-burn"], "light burn": ["film-burn"], "film damage": ["film-burn", "grain"], "old film": ["film-burn", "grain", "vignette"],
   // Findability round (recreate test, GAPS "Findability"): kino had each of these and the director's words missed it.
   // Halftone and dots: dot-grid draws the picture as dots (dithering is the retro dot-pattern posterize).
@@ -213,6 +216,7 @@ const TOPICS = { "clip-speed": "layer properties mediaSpeed and speed animations
   splatter: 'add_layer {layerType:"path", properties:{splatter:{style:"splat"|"splash"|"drip"|"spray", seed}, width, height, fill}}',
   pen: 'layer properties penSize (px), penTaperEnd, penJitter and penBoil on a path: each subpath drawn as a hand-made stroke in the stroke color',
   doodle: 'add_layer {layerType:"path", properties:{doodle:{kind:"circle"|"underline"|"arrow"|"cross"|"check"|"star"|"sparkle"|"frame"|"scribble"|…, around:"<layer>", pad, seed}}}: one hand-drawn mark with the pen',
+  hatch: 'layer properties fillStyle "hatch", "crosshatch" or "scribble" with hatchGap and hatchAngle on a shape or path: the fill drawn as hand-made pen strokes',
   "layer-style": 'layer properties fill (a color, or a gradient {type, angle, stops} for a light plate or wash), strokes (dash:[10,8] dashed, dash:[1,12] with cap:"round" dotted), shadows and outlineGlow (hollow letters with a glowing outline)',
   // Layer fields that live in a guide topic of their own: the name is a plain handle, TOPIC_ID the topic that reads it.
   "layer-frame-rate": 'layer property frameRate (1 to 120; null removes it) steps a layer\'s motion: "on twos" is 12 at 24 fps, "on threes" 8; mediaFrameRate steps a clip\'s picture',

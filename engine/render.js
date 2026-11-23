@@ -28,8 +28,9 @@ import { textAnimationMode, textAnimationPlan, textAnimationUnitState } from "./
 import { resolvedCornerRadii, shapePath } from "./shapes.js";
 import { contourLengths, hasStrokePattern, trimDash } from "./strokeTrim.js";
 import { repeatBounds, repeatMarkup, repeaterOf } from "./repeater.js";
-import { modifierReach, modifiersOf, modifyContours, penOf } from "./shapeModifiers.js";
+import { hatchOf, modifierReach, modifiersOf, modifyContours, penOf } from "./shapeModifiers.js";
 import { penPath } from "./pen.js";
+import { hatchPath } from "./hatch.js";
 import { gradientCoordinates, isFillEnabled, pathGradientBounds } from "./paints.js";
 import { pathBounds, parsePath, serializePath } from "./vectorPath.js";
 import { backgroundPaintAt } from "./sceneBackground.js";
@@ -653,7 +654,7 @@ function geometry(layer, state, context, overrides = {}) {
   const width = Math.max(0, finite(state.width));
   const height = Math.max(0, finite(state.height));
   // A pen draws each subpath as a filled stroke outline over the shape's fill (pen.js).
-  if (penOf({ ...state, type: layer.type })) return penGeometry(layer, state, context, overrides, width, height);
+  if (penOf({ ...state, type: layer.type }) || hatchOf({ ...state, type: layer.type })) return penGeometry(layer, state, context, overrides, width, height);
   // A trimmed or dashed stroke follows the shape's path data, so it starts where Lottie's does.
   const patterned = finite(state.strokeWidth) > 0 && hasStrokePattern(state);
   const paint = (element, bounds = { x: 0, y: 0, width, height }, d = null, strokeBounds = bounds) => {
@@ -736,20 +737,27 @@ function modifiedGeometry(layer, state, context, paint, width, height) {
     { x: -reach, y: -reach, width: width + reach * 2, height: height + reach * 2 });
 }
 
-// A pen layer: its fill (no plain stroke), then each subpath's pen outline filled with the
-// stroke paint, nonzero so a stroke that crosses itself stays filled.
+// A pen or hatch layer: its fill (flat, or none when it is hatched; no plain stroke when it has a
+// pen), then the hatch strokes filled with the fill paint, then each subpath's pen outline filled
+// with the stroke paint, nonzero so a stroke that crosses itself stays filled.
 function penGeometry(layer, state, context, overrides, width, height) {
-  const fill = geometry(layer, { ...state, penSize: 0, strokeWidth: 0 }, context, overrides);
-  let source, paintBounds = { x: 0, y: 0, width, height };
+  const typed = { ...state, type: layer.type };
+  const pen = penOf(typed), hatch = overrides.fill === undefined && isFillEnabled(state) ? hatchOf(typed, context.time) : null;
+  let source = null, paintBounds = { x: 0, y: 0, width, height };
   if (layer.type === "path") {
     const path = String(state.path ?? "");
-    if (!path.trim()) return fill;
-    source = scaledPathData(layer, state, path, width, height);
-    if (!layer.convertedFrom) paintBounds = pathGradientBounds(pathBounds(source), paintBounds);
+    if (path.trim()) {
+      source = scaledPathData(layer, state, path, width, height);
+      if (!layer.convertedFrom) paintBounds = pathGradientBounds(pathBounds(source), paintBounds);
+    }
   } else source = shapePath(layer.type, state);
-  const d = penPath(source, { ...state, type: layer.type }, context.time);
-  const paint = d ? paintFor({ ...state, fill: state.stroke }, context, paintBounds) : "none";
-  return paint === "none" ? fill : `${fill}<path d="${escapeXml(d)}" fill="${escapeXml(paint)}" fill-rule="nonzero"/>`;
+  const hatchPaint = hatch && source ? paintFor(state, context, paintBounds) : "none";
+  const fill = geometry(layer, { ...state, penSize: 0, fillStyle: "solid", ...(pen ? { strokeWidth: 0 } : {}), ...(hatchPaint !== "none" ? { fillEnabled: false } : {}) }, context, overrides);
+  if (!source) return fill;
+  const hatched = hatchPaint !== "none" ? hatchPath(source, typed, context.time) : "";
+  const d = pen ? penPath(source, typed, context.time) : "";
+  const stroke = d ? paintFor({ ...state, fill: state.stroke }, context, paintBounds) : "none";
+  return `${fill}${hatched ? `<path d="${escapeXml(hatched)}" fill="${escapeXml(hatchPaint)}" fill-rule="nonzero"/>` : ""}${stroke === "none" ? "" : `<path d="${escapeXml(d)}" fill="${escapeXml(stroke)}" fill-rule="nonzero"/>`}`;
 }
 
 // The first animation by letters, words or lines that is used in playback sets the units.
