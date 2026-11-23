@@ -10,7 +10,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { frameKeys, frameUrl, mediaPeaks, sceneLanes } from "./api.js";
 import { serverNow } from "./presence.js";
 import { nowBlock, renderAgent, runningRender } from "./topbar.js";
-import { agentLanes, beatLines, captionBlocks, knownAgents, mediaId, mixBars, shotTiles, soundRows, spaced } from "./lanes.js";
+import { agentLanes, beatLines, captionBlocks, knownAgents, mediaId, mixBars, shotTiles, soundRows, spaced, tileFootage } from "./lanes.js";
 import { spanText } from "./timeline.js";
 import { HoverCard } from "./timeline.jsx";
 import { thumbnails } from "./thumbnails.js";
@@ -22,13 +22,18 @@ export const LANE_PX = { shots: 44, voice: 16, audio: 16, agent: 22, you: 22 };
 // room of its own, a bar under the shots an agent works on; the other lanes take no room.
 export const STRIP_PX = { shots: 58, voice: 0, audio: 0, music: 20, agent: 0, you: 0 };
 
-/** The server's shots and spoken sentences of a scene, read again for each new revision. */
+/**
+ * The server's shots and spoken sentences of a scene, read again for each new revision. `forRev`
+ * is the revision they were read for (on a failed read, the old shots stand for it), so the
+ * thumbnails wait for the new revision's shots instead of asking for frames of the old tiles.
+ */
 export function useSceneLanes(projectId, sceneId, rev) {
   const [value, setValue] = useState(null);
   useEffect(() => {
     if (!projectId || !sceneId) { setValue(null); return undefined; }
     let active = true;
-    sceneLanes(projectId, sceneId).then((lanes) => { if (active) setValue(lanes); }).catch(() => { if (active) setValue((old) => (old?.sceneId === sceneId ? old : null)); });
+    sceneLanes(projectId, sceneId).then((lanes) => { if (active) setValue({ ...lanes, forRev: rev }); })
+      .catch(() => { if (active) setValue((old) => ({ ...(old?.sceneId === sceneId ? old : { sceneId, shots: null, voice: [] }), forRev: rev })); });
     return () => { active = false; };
   }, [projectId, sceneId, rev]);
   return value?.sceneId === sceneId ? value : null;
@@ -74,19 +79,21 @@ export function useLanes({ data, scene, duration, entries, spanOf, strip = false
     ...(notes.length ? [{ kind: "you", id: "you", height: px.you }] : []),
     ...agents.map((lane) => ({ kind: "agent", id: lane.agent.id, height: px.agent })),
   ];
-  return { rows, strip, shots: lanes?.shots ?? null, voice, voiceNames: groups.voice?.names ?? [], sounds, musicId: groups.music?.id ?? null, agents, notes, duration };
+  return { rows, strip, shots: lanes?.shots ?? null, shotsCurrent: lanes?.forRev === data.record?.revision, voice, voiceNames: groups.voice?.names ?? [], sounds, musicId: groups.music?.id ?? null, agents, notes, duration };
 }
 
 /**
  * One thumbnail of the shots lane: the frame at the tile's middle, as the export renders it. It
  * shows once the thumbnail queue (thumbnails.js) has loaded it: after the stage's own picture.
+ * `src` is that thumbnail, or until it loads a loaded one of the same footage (thumbnails.near),
+ * or null.
  */
-function ShotTile({ tile, src, ready, percent, onSeek, duration }) {
-  const [failed, setFailed] = useState(false);
+function ShotTile({ tile, src, percent, onSeek, duration }) {
+  const [failed, setFailed] = useState(null);
   return (
     <span className="shot-tile" role="listitem" style={{ left: percent(tile.start), width: `calc(${percent(tile.end)} - ${percent(tile.start)})` }}
       title={`Shot ${tile.shot}, ${spanText([tile.start, tile.end], duration)}`} onClick={(event) => { event.stopPropagation(); onSeek(tile.time); }}>
-      {failed || !ready ? null : <img src={src} alt="" draggable={false} onError={() => setFailed(true)} />}
+      {!src || failed === src ? null : <img src={src} alt="" draggable={false} onError={() => setFailed(src)} />}
     </span>
   );
 }
@@ -94,30 +101,37 @@ function ShotTile({ tile, src, ready, percent, onSeek, duration }) {
 /**
  * The still keys of the frames at `times`, `width` px wide (GET frame-keys), asked again for each
  * revision: key(time) answers one, or null before the first answer. The last answer's keys stay
- * until the next one comes, so the thumbnails do not blink while it is on its way.
+ * until the next one comes, so the thumbnails do not blink while it is on its way. Nothing is
+ * asked while `current` is false (the shots of the new revision are still on their way).
  */
-function useFrameKeys(projectId, sceneId, rev, times, width) {
+function useFrameKeys(projectId, sceneId, rev, times, width, current) {
   const [answer, setAnswer] = useState(null);
   const asked = times.join(",");
   useEffect(() => {
-    if (!projectId || !sceneId || !times.length) return undefined;
+    if (!projectId || !sceneId || !times.length || !current) return undefined;
     let active = true;
     frameKeys({ projectId, sceneId, times, width })
       .then(({ keys }) => { if (active) setAnswer({ sceneId, width, keys: new Map(times.map((time, index) => [time, keys[index]])) }); })
       .catch(() => {});
     return () => { active = false; };
-  }, [projectId, sceneId, rev, width, asked]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [projectId, sceneId, rev, width, asked, current]); // eslint-disable-line react-hooks/exhaustive-deps
   return (time) => (answer?.sceneId === sceneId && answer.width === width ? answer.keys.get(time) ?? null : null);
 }
 
-/** The thumbnails of `urls` that have loaded, asked for in this order (thumbnails.js). */
-function useThumbnails(urls) {
+/**
+ * The picture each tile shows: its own thumbnail of `urls` once loaded (asked for in this order,
+ * thumbnails.js), else a loaded one of the same footage (`footage`, lanes.js tileFootage), else null.
+ */
+function useThumbnails(urls, footage) {
   const [, setCount] = useState(0);
   const key = urls.join("\n");
   useEffect(() => thumbnails.subscribe(() => setCount((count) => count + 1)), []);
-  useEffect(() => { thumbnails.want(urls); }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const asked = urls.flatMap((url, index) => (url ? [index] : []));
+    thumbnails.want(asked.map((index) => urls[index]), asked.map((index) => footage[index]));
+  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => thumbnails.want([]), []);
-  return (url) => thumbnails.has(url);
+  return (index) => (urls[index] && thumbnails.has(urls[index]) ? urls[index] : thumbnails.near(footage[index]));
 }
 
 /** A sound lane's waveform: thin bars where the layer plays. */
@@ -135,7 +149,7 @@ function Wave({ bars }) {
  * TimelinePane; `last` the timeline's who-changed-it-last ({layerId: {who, at, turn}}).
  */
 export function TimelineLanes({ model, data, scene, percent, trackWidth, onSeek, onTurn, viewTurn, last, still, now, pinTop = 0 }) {
-  const { rows, strip = false, shots, voice, voiceNames = [], sounds, musicId = null, agents, notes = [], duration } = model;
+  const { rows, strip = false, shots, shotsCurrent = true, voice, voiceNames = [], sounds, musicId = null, agents, notes = [], duration } = model;
   // The song's beats on its lane: a thin line each, a stronger one on each bar line.
   const beats = useMemo(() => (musicId ? beatLines(data.record?.document?.cues, { duration, width: trackWidth || 800 }) : []), [musicId, data.record?.document?.cues, duration, trackWidth]);
   const shotsHeight = rows.find((row) => row.kind === "shots")?.height ?? LANE_PX.shots;
@@ -167,12 +181,17 @@ export function TimelineLanes({ model, data, scene, percent, trackWidth, onSeek,
   // Each thumbnail's address (low: the server draws it after the stage's frames), loaded in order.
   // It names what the frame shows (its still key), not the revision, so an edit refetches only
   // the thumbnails it changed; one whose key has not come yet waits for it.
-  const keyOf = useFrameKeys(data.projectId, scene?.id, rev, tiles.map((tile) => tile.time), frameWidth);
+  const keyOf = useFrameKeys(data.projectId, scene?.id, rev, tiles.map((tile) => tile.time), frameWidth, shotsCurrent);
   const tileUrls = scene && data.projectId ? tiles.map((tile) => {
     const key = keyOf(tile.time);
     return key ? frameUrl({ projectId: data.projectId, sceneId: scene.id, time: tile.time, width: frameWidth, key, low: true }) : null;
   }) : [];
-  const loadedTile = useThumbnails(tileUrls.filter(Boolean));
+  // What footage each tile shows (file and file time), so one still loading can show a loaded
+  // thumbnail of the same footage: after a split the lane keeps its pictures.
+  const layers = scene?.layers;
+  const tileTimes = tiles.map((tile) => `${tile.start}-${tile.end}`).join(",");
+  const footage = useMemo(() => tiles.map((tile) => tileFootage(layers, tile)), [layers, tileTimes]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pictureOf = useThumbnails(tileUrls, footage);
   const seek = (event) => {
     const rect = event.currentTarget.getBoundingClientRect();
     onSeek(Math.max(0, Math.min(duration, ((event.clientX - rect.left) / rect.width) * duration)));
@@ -204,8 +223,7 @@ export function TimelineLanes({ model, data, scene, percent, trackWidth, onSeek,
             <span className="tl-label lane-label" style={{ height: row.height }}>shots</span>
             <div className="track lane-shots" style={{ height: row.height }} role="list" aria-label={`Shots: ${shots ? shots.length : "…"}`} onClick={seek}>
               {tileUrls.length ? tiles.map((tile, index) => (
-                <ShotTile key={`${index}/${tile.time}`} tile={tile} percent={percent} onSeek={onSeek} duration={duration}
-                  src={tileUrls[index]} ready={loadedTile(tileUrls[index])} />
+                <ShotTile key={`${index}/${tile.time}`} tile={tile} percent={percent} onSeek={onSeek} duration={duration} src={pictureOf(index)} />
               )) : null}
               {cuts.map((start) => <span key={`cut${start}`} className="shot-cut" style={{ left: percent(start) }} aria-hidden="true" />)}
             </div>

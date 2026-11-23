@@ -6,7 +6,8 @@
 //   sounds  a lane per other sound layer while there are few (MOST_SOUND_ROWS), else one "audio"
 //           lane for all of them, then one "music" lane; each with its waveform where it plays
 //   agents  a lane per agent, with a mark where each of its turns changed the scene
-import { mediaPlaybackRange } from "../../engine/playback.js";
+import { mediaFrameState, mediaPlaybackRange, resolvePlayback } from "../../engine/playback.js";
+import { visibleByOperations } from "../../engine/visibilityOps.js";
 import { onScreenRanges, spanText } from "./timeline.js";
 import { callAgent } from "./state.js";
 import { round } from "../../engine/numbers.js";
@@ -38,6 +39,25 @@ export function shotTiles(shots, { duration, width, height, aspect }) {
   // Too many for the lane (a long scene zoomed in): every other tile goes, until they fit.
   while (tiles.length > MOST_TILES) tiles = tiles.filter((_, index) => index % 2 === 0).map((tile, index, kept) => ({ ...tile, end: kept[index + 1]?.start ?? list.at(-1).end }));
   return tiles;
+}
+
+/**
+ * The footage a shots-lane tile shows: {src, at, reach} for the top video layer that shows at the
+ * tile's time (`src` its file, `at` the file time in seconds), else null. `reach` is half the
+ * tile's length: the stretch it stands for. While a tile's own thumbnail loads, the lane shows a
+ * loaded one of the same file within reach (thumbnails.js near), so a split or trim does not
+ * leave gray boxes. `layers` are the scene's layers, drawn in order (the last one on top).
+ */
+export function tileFootage(layers, tile) {
+  for (let index = (layers?.length ?? 0) - 1; index >= 0; index -= 1) {
+    const layer = layers[index];
+    if (layer.type !== "video" || !layer.src || layer.visible === false) continue;
+    const clock = resolvePlayback(layer, tile.time);
+    if (!clock.visible || !visibleByOperations(layer.animations ?? [], clock.time)) continue;
+    const state = mediaFrameState(layer, clock.time);
+    if (state.visible) return { src: layer.src, at: round(state.sourceTime), reach: round((tile.end - tile.start) / 2) };
+  }
+  return null;
 }
 
 /**

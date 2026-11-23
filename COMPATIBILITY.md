@@ -2317,6 +2317,10 @@ edit by hand. Dark and light, no purple. Main tests: `backend/dashboard.test.mjs
   A still frame's key holds only the layers that may show at its time, so a one-layer edit redrew 1
   timeline thumbnail of 42, not all; none load while the window is hidden. Tests:
   `backend/render-look-cache.test.mjs`, `frontend/dashboardLanes.test.js`.
+- **No gray thumbnails after a split**: Verified in a hidden desktop window on a 24 s 1080p clip. While a
+  moved tile's thumbnail loads, it shows a loaded one of the same file within half a tile of its file
+  time, so after `split_layer` every tile had a picture when the tiles moved (0.1 s, was 0.7 to 1.9 s of
+  gray), with the same server frames drawn. Test: `frontend/dashboardLanes.test.js`.
 - **Still frames share one raster worker**: Verified in a hidden desktop window on a 40 s trailer.
   Thumbnails, stage, look and check frames draw on a long-lived Chromium worker (one normal, one low
   priority; restarts after 200 calls or 1 GB, quits after 10 s idle) instead of starting Electron
