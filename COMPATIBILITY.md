@@ -828,6 +828,11 @@ How to read it:
   `backend/quality-pixels.test.mjs`, golden `move-tile-ring`.
 - **Edge fill, mirror, kaleidoscope**: Verified. Evidence: `engine/effects/edges.test.js`, golden
   `edge-effects`. Gap: a hairline can show at a joint on a rotated layer.
+- **Edge fill in resvg**: Verified. A full-frame layer with a stroke and Extend over 1 aborted resvg
+  (fit_to_rect panic); raster drawings now skip cells that miss the picture and leave the cell clips
+  off a layer turned by other than a quarter turn (a stroke overlaps the next cell by half its
+  width), and a resvg crash error names the frame and the scene's effects. Evidence:
+  `backend/effects-export.test.mjs`.
 - **Cost**: 34 to 332 ms per 1080p frame; focus-band adds about 0.3 to 0.4 s on a tilted
   phone-size plane.
 - **Recipes**: Verified. Seven blur recipes and `skills/kino/references/blur.md`. Evidence:

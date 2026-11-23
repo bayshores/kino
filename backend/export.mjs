@@ -2026,6 +2026,25 @@ function frameSvg(scene, time, media, fonts, dimensions, { design = false, raste
   return rasterizer ? linkEmbeddedPictures(svg, rasterizer, media.directory) : svg;
 }
 
+// Resvg runs in its own process, so a panic in it (it aborts) only ends that worker and comes back as
+// "Resvg worker exited unexpectedly". That says nothing about the picture, so the error is
+// rewritten to name the frame and every effect the scene draws (layer name, effect), which is where
+// resvg's panics have come from (a clipped cell of Edge fill, a spin blur). The pool's own code
+// stays, and the effect list is only added, never used to decide anything.
+export function resvgCrashError(error, scene, time) {
+  if (error?.code !== "RENDER_WORKER_CRASH") return error;
+  const effects = [];
+  for (const layer of scene?.layers ?? [])
+    for (const operation of enabledAnimations(layer.animations))
+      if (operation.kind === "effect") effects.push(`${operation.name ?? operation.effect} (${operation.effect}) on layer "${layer.name ?? layer.id}"`);
+  const named = effects.length
+    ? `Effects in this scene: ${effects.slice(0, 5).join(", ")}${effects.length > 5 ? `, and ${effects.length - 5} more` : ""}. Turn the one that matches off, or shrink its reach, to find the cause.`
+    : "The scene has no effect animations; check large layers, clips and masks.";
+  const wrapped = new Error(`Resvg stopped while drawing the frame at ${Number(time).toFixed(3)} s (${error.message.replace(/\.$/, "")}). ${named}`, { cause: error });
+  wrapped.code = error.code;
+  return wrapped;
+}
+
 // `label` names the frame in a Chromium time-limit error ("frame 151 at 5.033 s").
 // `draft` (check and look frames): tilted layers get a coarser grid with only on-screen triangles
 // (render.js triangleTiltTag) and, in Chromium, a smaller shared bitmap.
@@ -2052,7 +2071,10 @@ async function renderPng(scene, time, media, fonts, dimensions, { design = false
     const request = { label: label ?? `the frame at ${Number(time).toFixed(3)} s`, draft };
     result = raw ? await rasterizer.renderPixels(svg, dimensions.width, dimensions.height, request)
       : await rasterizer.render(svg, dimensions.width, dimensions.height, request);
-  } else result = await defaultRenderPool.render(resvgSvg(svg), rendererOptions, { signal, raw, draft });
+  } else {
+    result = await defaultRenderPool.render(resvgSvg(svg), rendererOptions, { signal, raw, draft })
+      .catch((error) => { throw resvgCrashError(error, scene, time); });
+  }
   aborted(signal);
   renderFrameCache.set(key, result);
   return result;
@@ -2150,7 +2172,7 @@ async function renderQualityFrame(scene, time, media, fonts, dimensions, options
     if (svgs.reduce((bytes, svg) => bytes + Buffer.byteLength(svg, "utf8"), 0) <= MAX_SVG_BYTES) {
       result = await defaultRenderPool.render(resvgSvg(svgs[0]), rendererOptions, {
         samples: svgs.slice(1).map(resvgSvg), dither: options.dither, signal: context.signal, draft: Boolean(context.draft), pixels: Boolean(context.pixels),
-      });
+      }).catch((error) => { throw resvgCrashError(error, scene, time); });
     } else {
       // Too much SVG text for one worker request (large footage pictures in many samples).
       const blend = createSampleBlend(dimensions.width, dimensions.height);

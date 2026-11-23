@@ -4,11 +4,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
-import { createLayer, createScene } from "../engine/model.js";
+import { createDocument, createLayer, createScene, parseDocument } from "../engine/model.js";
+import { renderSceneSvg } from "../engine/render.js";
+import { effect, CURVES } from "../engine/blocks/moves/kit.js";
+import { defaultRenderPool } from "./render-pool.mjs";
 import { EFFECTS, effectDefaults } from "../engine/effects/catalog.js";
 import { cubeText } from "../engine/effects/colorMath.js";
 import { EFFECT_PRESET_DEFINITIONS } from "../engine/effects/presetCatalog.js";
-import { exportScene, glowReadsLayer, layerBrightness, layerEdges, lumaLevels, normalizesLevels, readsBrightness } from "./export.mjs";
+import { exportScene, resvgCrashError, glowReadsLayer, layerBrightness, layerEdges, lumaLevels, normalizesLevels, readsBrightness } from "./export.mjs";
 import { lumaSplit } from "./agent/shot-color.mjs";
 
 test("normalize levels: the 2nd and 98th luma percentile of opaque pixels, for grades that ask", () => {
@@ -311,4 +314,27 @@ test("disabled effects preserve legacy Lottie structure and equal-color Duotone 
   assert.ok(Math.abs(color[0] - 0x33 / 255) < 1e-8);
   assert.ok(Math.abs(color[1] - 0x77 / 255) < 1e-8);
   assert.ok(Math.abs(color[2] - 0x55 / 255) < 1e-8);
+});
+
+test("edge fill on a full-frame layer with a stroke reaches resvg without a panic, and a resvg crash names the layer and effect", async () => {
+  // resvg 2.6.2 aborted (fit_to_rect) on far or turned clipped cells; the pool then said only
+  // "Resvg worker exited unexpectedly". Cells that miss the picture are left out, turned layers draw unclipped.
+  const sceneOf = (rotation) => {
+    const layer = createLayer("rectangle", { id: "back", name: "Backdrop", x: 0, y: 0, width: 320, height: 180, rotation, fill: "#3366CC", radius: 0, strokeWidth: 6, stroke: "#FF0000" });
+    layer.animations = [{ id: "a0", ...effect({ name: "Edge fill", effect: "edge-fill", start: 0, duration: 3, easing: CURVES.drift, to: { mode: "mirror", extend: 2 }, keepStill: "end" }) }];
+    return parseDocument(createDocument({ id: "d", name: "D", scenes: [createScene({ id: "main", name: "Main", width: 320, height: 180, duration: 3, background: "#000000", layers: [layer] })] })).scenes[0];
+  };
+  for (const rotation of [0, 45]) {
+    const svg = renderSceneSvg(sceneOf(rotation), 1, { raster: true });
+    if (rotation === 0) assert.ok((svg.match(/<g transform="matrix/g) ?? []).length < 24, "the far cells are left out");
+    else assert.ok(!svg.includes('clip-path="url(#effect-edge-cell'), "a turned layer's cells are not clipped");
+    const drawn = await defaultRenderPool.render(svg, { font: { loadSystemFonts: false } }, { signal: AbortSignal.timeout(15000) });
+    assert.ok(drawn, `rotation ${rotation} draws`);
+  }
+  await defaultRenderPool.close();
+  const crash = Object.assign(new Error("Resvg worker exited unexpectedly (SIGABRT)."), { code: "RENDER_WORKER_CRASH" });
+  const named = resvgCrashError(crash, sceneOf(0), 1);
+  assert.equal(named.code, "RENDER_WORKER_CRASH");
+  assert.match(named.message, /frame at 1\.000 s.*SIGABRT.*Edge fill \(edge-fill\) on layer "Backdrop"/);
+  assert.equal(resvgCrashError(new Error("other"), sceneOf(0), 1).message, "other");
 });

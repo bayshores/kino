@@ -74,6 +74,45 @@ function clippedCopy(frame, clipId, source, placement = IDENTITY) {
   return `<g clip-path="url(#${clipId})">${frame.helpers.clipSentinel?.(placement) ?? ""}${source}</g>`;
 }
 
+// resvg 2.6.2 stops the whole process (a Rust panic in fit_to_rect) when clipped groups lie far
+// past its working area, as the outer cells of a full-frame layer with a stroke do once `extend`
+// passes 1 (a cell 640 px past a 640 px picture, or more). In raster drawings a clipped cell
+// that does not touch the picture (4 px of room) is left out: it paints only inside its own box,
+// so nothing visible is lost unless a later effect pulls it in (a blur then misses that edge).
+// A layer with a 3D tilt, or one drawn without its scene (no helpers.scene), keeps every cell.
+const PICTURE_ROOM = 4;
+
+function cellFarOffPicture(frame, cell) {
+  const scene = frame.helpers.scene;
+  if (!frame.helpers.raster || !scene?.matrix || scene.tilted) return false;
+  const [a, b, c, d, e, f] = scene.matrix;
+  const corners = [[cell.x, cell.y], [cell.x + cell.width, cell.y], [cell.x + cell.width, cell.y + cell.height], [cell.x, cell.y + cell.height]]
+    .map(([px, py]) => [a * px + c * py + e, b * px + d * py + f]);
+  const margin = PICTURE_ROOM;
+  const picture = [[-margin, -margin], [scene.width + margin, -margin], [scene.width + margin, scene.height + margin], [-margin, scene.height + margin]];
+  // Separating axis test between the cell's (possibly turned) box and the picture: a gap on the
+  // normal of any edge of either shape means they do not touch.
+  for (const shape of [corners, picture]) {
+    for (let i = 0; i < 4; i += 1) {
+      const [x1, y1] = shape[i], [x2, y2] = shape[(i + 1) % 4];
+      const nx = y2 - y1, ny = x1 - x2;
+      const project = (points) => points.map(([px, py]) => px * nx + py * ny);
+      const cellRange = project(corners), pictureRange = project(picture);
+      if (Math.max(...cellRange) < Math.min(...pictureRange) || Math.min(...cellRange) > Math.max(...pictureRange)) return true;
+    }
+  }
+  return false;
+}
+
+// True in a raster drawing of a layer turned or skewed by other than a quarter turn.
+function turnedForResvg(frame) {
+  const matrix = frame.helpers.scene?.matrix;
+  if (!frame.helpers.raster || !matrix) return false;
+  const [a, b, c, d] = matrix, tiny = 1e-6 * Math.max(Math.abs(a), Math.abs(b), Math.abs(c), Math.abs(d), 1);
+  const upright = Math.abs(b) < tiny && Math.abs(c) < tiny, quarter = Math.abs(a) < tiny && Math.abs(d) < tiny;
+  return !(upright || quarter);
+}
+
 function paintOf(frame) {
   const box = frame.paintBounds ?? frame.bounds;
   return { ...box, width: Math.max(0.001, box.width), height: Math.max(0.001, box.height) };
@@ -103,9 +142,13 @@ export function renderEdgeFill(frame) {
   const reach = Math.ceil(extend);
   const paint = paintOf(frame);
   const spills = paint.x < x - 1e-6 || paint.y < y - 1e-6 || paint.x + paint.width > x + w + 1e-6 || paint.y + paint.height > y + h + 1e-6;
+  // resvg also stops on clipped cells of a layer turned by other than a quarter turn, so a raster
+  // drawing of one leaves the cell clips out (a stroke then overlaps the next cell by half its
+  // width at each seam). Exports draw every effect with Chromium, which keeps the clips.
+  const clipped = spills && !turnedForResvg(frame);
   const source = copySource(frame);
-  const cellClip = spills ? clipPathFor(frame, "edge-cell", rectPath(frame.bounds)) : null;
-  const piece = (placement) => spills ? clippedCopy(frame, cellClip, source, placement) : source;
+  const cellClip = clipped ? clipPathFor(frame, "edge-cell", rectPath(frame.bounds)) : null;
+  const piece = (placement) => clipped ? clippedCopy(frame, cellClip, source, placement) : source;
   const bleed = BLEED_PIXELS / layerPixelScale(frame);
   // Along one axis: the piece is grown about the layer's middle, then moved into cell i (which
   // starts at origin + i·size); odd cells are flipped in mirror mode.
@@ -118,6 +161,7 @@ export function renderEdgeFill(frame) {
   for (let row = -reach; row <= reach; row += 1) {
     for (let column = -reach; column <= reach; column += 1) {
       if (row === 0 && column === 0) continue;
+      if (clipped && cellFarOffPicture(frame, { x: x + column * w, y: y + row * h, width: w, height: h })) continue;
       const [sx, tx] = axis(column, x, w), [sy, ty] = axis(row, y, h);
       const placement = [sx, 0, 0, sy, tx, ty];
       pieces.push(`<g transform="${matrix(placement)}">${piece(placement)}</g>`);
