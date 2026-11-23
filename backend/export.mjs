@@ -66,7 +66,7 @@ import { audibleRanges } from "../engine/videoSound.js";
 import { animatesVolume } from "../engine/animation.js";
 import { trackVolumeAt, volumeTrackInput, writeVolumeTrack } from "./volume-track.mjs";
 import { cleansVoice, voiceChainFilters } from "./voice-chain.mjs";
-import { lowpassFilters, lowpassPlan, writeLowpassPlan } from "./lowpass-track.mjs";
+import { highpassPlan, lowpassFilters, lowpassPlan, writeLowpassPlan } from "./lowpass-track.mjs";
 import { createLoudnessCurves, readMomentary, savedWordsOf } from "./loudness-curve.mjs";
 import { leveledVoice, liftCap, loudnessOver, voiceLeveling, withOwnLevel } from "../engine/mixLevels.js";
 import { keptRanges } from "../engine/keepLine.js";
@@ -862,6 +862,7 @@ function soundClipMaker(directory, sceneDuration, signal, { lead = true } = {}) 
   let volumeTracks = 0;
   let speedClips = 0;
   let lowpasses = 0;
+  let highpasses = 0;
   return async (layer, clip) => {
     const volume = clamp(layer.volume ?? 1, 0, MAX_VOLUME);
     // A clip with a speed or played backwards is first made into a WAV on the scene's clock.
@@ -873,6 +874,9 @@ function soundClipMaker(directory, sceneDuration, signal, { lead = true } = {}) 
     // A lowpass cutoff (engine/lowpass.js): a filter, moved by commands when it is animated.
     const lowpass = await writeLowpassPlan(join(directory, `lowpass-${lowpasses}.txt`), lowpassPlan(layer, clip.start, length, `lp${lowpasses++}`));
     if (lowpass) clip = { ...clip, lowpass };
+    // A highpass cutoff (engine/highpass.js) the same way, with its own command file.
+    const highpass = await writeLowpassPlan(join(directory, `highpass-${highpasses}.txt`), highpassPlan(layer, clip.start, length, `hp${highpasses++}`));
+    if (highpass) clip = { ...clip, highpass };
     // A spoken line is leveled (voiceLevelDb); a remapped clip (a made WAV) and a bed turned down
     // under BED_VOLUME (street sound, chatter on footage) keep their level.
     const spoken = !clip.remapped && !clip.source && leveledVoice(layer);
@@ -3189,7 +3193,7 @@ function audioMixGraph(clips, duration, format, firstInput, start = 0) {
     // out one sample early, and the master limiter turned that into a 5 ms gap that AAC filled
     // with silence (all the sound after it 5 ms late).
     const source = `[${index + firstInput}:a:0]${channels}atrim=start=${audio.offset ?? 0}:duration=${clipDuration},asetpts=PTS-STARTPTS` +
-      (audio.voiceChain ? `,${audio.voiceChain}` : "") + levelFilters(audio) + lowpassFilters(audio.lowpass);
+      (audio.voiceChain ? `,${audio.voiceChain}` : "") + levelFilters(audio) + lowpassFilters(audio.lowpass) + lowpassFilters(audio.highpass);
     const placed = `adelay=${delay}:all=1,${SAMPLE_TIMES}[a${index}]`;
     if (!audio.volumeTrack) return `${source},volume=${audio.volume},${placed}`;
     // A Volume animation: the volume track is resampled to the clip's sample rate (a smooth

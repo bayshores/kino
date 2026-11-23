@@ -687,8 +687,8 @@ export function pasteAnimations(document, sceneId, layerIds, envelope, time) {
         const lineHeight = (isRecord(copy.from) && Object.hasOwn(copy.from, "lineHeight")) || (isRecord(copy.to) && Object.hasOwn(copy.to, "lineHeight"));
         if (lineHeight && target.type !== "text") throw new Error("Paste a Line height animation onto a text layer.");
         const sound = (key) => (isRecord(copy.from) && Object.hasOwn(copy.from, key)) || (isRecord(copy.to) && Object.hasOwn(copy.to, key));
-        const volume = sound("volume") || sound("lowpass");
-        if (volume && target.type !== "video" && target.type !== "audio") throw new Error("Paste a Volume or Lowpass animation onto a video or audio layer.");
+        const volume = sound("volume") || sound("lowpass") || sound("highpass");
+        if (volume && target.type !== "video" && target.type !== "audio") throw new Error("Paste a Volume, Lowpass or Highpass animation onto a video or audio layer.");
         const resize = resizeProblem(target, copy);
         if (resize) throw new Error(resize);
         // A Change text swaps a text layer's string (textChange.js), so only text takes one.

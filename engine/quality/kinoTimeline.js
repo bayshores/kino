@@ -520,7 +520,7 @@ export function kinoTimeline(document, sceneId, { fonts, fps, reuse = true } = {
       // effect (engine/effects/motionBlurs.js, edges.js) changes how the layer is drawn, not where it
       // is: the half of a whip's blur that falls back to 0 is not a 0.2 s move.
       // A Lowpass animation (a muffle opening up) is sound too.
-      if (keys.every((key) => key === "volume" || key === "speed" || key === "lowpass")) return;
+      if (keys.every((key) => key === "volume" || key === "speed" || key === "lowpass" || key === "highpass")) return;
       if (animation.kind === "effect" && DRAWN_ONLY_EFFECTS.has(animation.effect)) return;
       // Nor is an effect that holds the same values all through, such as a steady glow.
       if (steadyEffect(animation)) return;

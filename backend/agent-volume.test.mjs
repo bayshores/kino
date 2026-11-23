@@ -78,6 +78,18 @@ test("the sound examples in the kino skill run as written", { skip: skipWithoutM
   // Muffled until the drop: a Lowpass animation from 400 to 20000 Hz.
   const lowpass = layer.animations.filter((animation) => "lowpass" in animation.to);
   assert.deepEqual(lowpass.map((animation) => [animation.kind, animation.start, animation.easing, animation.from.lowpass, animation.to.lowpass]), [["in", 1, "ease-in", 400, 20000]]);
+  // The song's bass cut away for half a second, then back (operations.md, topic sound): two Highpass animations (20 is open).
+  const bass = (start, from, to) => ({ op: "add_animation", layer: "music", animation: { kind: "custom", start, duration: 0.05, from: { highpass: from }, to: { highpass: to } } });
+  const cut = await client.call("edit", { project: "sound", ops: [bass(2.5, 20, 500), bass(3, 500, 20)] });
+  assert.equal(cut.isError, undefined, cut.text);
+  const highpass = (await musicLayer("sound")).animations.filter((animation) => "highpass" in animation.to);
+  assert.deepEqual(highpass.map((animation) => [animation.kind, animation.start, animation.from.highpass, animation.to.highpass]), [["custom", 2.5, 20, 500], ["custom", 3, 500, 20]]);
+  // A layer without sound refuses one, and update_layer takes a steady highpass on the music.
+  const refused = await client.call("edit", { project: "sound", ops: [{ op: "add_layer", layerType: "rectangle", name: "box" }, { op: "add_animation", layer: "box", animation: { kind: "custom", start: 0, duration: 1, from: { highpass: 20 }, to: { highpass: 500 } } }] });
+  assert.match(refused.text, /Highpass animation needs a video or audio layer/);
+  const steady = await client.call("edit", { project: "sound", ops: [{ op: "update_layer", layer: "music", properties: { highpass: 120 } }] });
+  assert.equal(steady.isError, undefined, steady.text);
+  assert.equal((await musicLayer("sound")).highpass, 120);
 });
 
 test("the skill's fit_music example runs as written: one stretch of the song, its drop on the payoff", { skip: skipWithoutMediaTools }, async () => {

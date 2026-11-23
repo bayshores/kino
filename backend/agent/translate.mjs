@@ -231,7 +231,7 @@ function liftLayerFields(operation, fixes) {
 // A property outside this list is refused, so a misspelled one is never saved without effect.
 export const LAYER_PROPERTY_NAMES = [...new Set([
   ...[...LAYER_TYPES].flatMap((type) => Object.keys(createLayer(type))),
-  ...Object.keys(MEDIA_TIMING_TYPES), "lowpass", "voiceCleanup", "morphIn", "log", "uiZoom",
+  ...Object.keys(MEDIA_TIMING_TYPES), "lowpass", "highpass", "voiceCleanup", "morphIn", "log", "uiZoom",
   ...BACKDROP_STYLE_KEYS, "reveal", "effectPreset", "fillRule", "textStyleRanges", "inactiveBoxStyles", "convertedFrom",
   "componentSceneId", "componentStart", "componentVisibility", "componentBackgroundEnabled", "componentOverrides",
   "role", "perpetual", "allowOverlap", "recipe", "tabularNumbers", "textLoop", "jitter", "axes", "rotateX", "rotateY", "perspective", "skewY", "anchor", "shadows", "strokes", "material", ...TRIM_KEYS, ...REPEAT_KEYS, ...MODIFIER_KEYS, ...MODIFIER_CHOICE_KEYS, "maskInvert", "maskMode", "frameRate", "aboveLetterbox",

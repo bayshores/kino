@@ -6,6 +6,7 @@ import {
   easingAt,
   evaluateLayer,
   evaluateScene,
+  highpassSampler,
   presetAnimation,
 } from "./animation.js";
 import { createDocument, createLayer, createScene, parseDocument } from "./model.js";
@@ -510,4 +511,9 @@ test("wiggle behavior drifts in place, repeats for a seed and settles at the pas
 test("loop and wiggle are refused on a clip's speed, volume and lowpass", () => {
   const clip = createLayer("video", { id: "clip", src: "clip.mp4", mediaSourceDuration: 10, animations: [operation({ from: { volume: 1 }, to: { volume: 0 }, behavior: { loop: "cycle" } })] });
   assert.throws(() => parseDocument(createDocument({ scenes: [createScene({ duration: 6, layers: [clip] })] })), /can't loop or wiggle volume/);
+  const high = createLayer("audio", { id: "song", src: "song.m4a", mediaSourceDuration: 10, animations: [operation({ from: { highpass: 20 }, to: { highpass: 500 }, behavior: { loop: "cycle" } })] });
+  assert.throws(() => parseDocument(createDocument({ scenes: [createScene({ duration: 6, layers: [high] })] })), /can't loop or wiggle highpass/);
+  // A highpass sampler runs in octaves like the lowpass one, and is 0 (open) at 20 Hz and with no highpass.
+  const steady = createLayer("audio", { id: "steady", src: "song.m4a", highpass: 500 });
+  assert.deepEqual([highpassSampler(steady)(1), highpassSampler(createLayer("audio", { src: "a.m4a" }))(1), highpassSampler({ ...steady, highpass: 20 })(1)], [500, 0, 0]);
 });
