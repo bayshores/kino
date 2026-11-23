@@ -2183,6 +2183,8 @@ test("burnedTextFacts: words in one place on most frames are a mark, low middle 
   assert.equal(facts.read, 6);
   assert.deepEqual(facts.marks, [{ where: "top-left", box: [0.009, 0.01, 0.078, 0.032], words: "sitename", frames: 6 }]);
   assert.deepEqual(facts.subtitles.map((sub) => [sub.from, sub.to, sub.words]), [[1, 1, "Run."], [1.14, 1.14, "but I'll stay."]]);
+  // word_load's lines: each frame's lines kept as [middle across, middle down, height, words, key], the tallest first.
+  assert.deepEqual(facts.words.at(-1).lines.map((line) => line.slice(0, 4)), [[0.5, 0.91, 0.054, 3], [0.05, 0.03, 0.032, 1]]);
   // A line read once is no mark; nothing read is no frame.
   assert.deepEqual(burnedTextFacts([{ t: 0, lines: [site] }, { t: 1, lines: [] }, { t: 2, lines: [] }]).marks, []);
   // A sign held mid-picture on every frame (a shop name in a still shot) is not a mark; nor a wide title along the top.
@@ -2221,6 +2223,43 @@ test("burned_text: a kino text beside a subtitle burned into the clip, and a mar
   const tallFound = (await check("burned_text", tall, { scene: tall.scenes[0], mediaSizes: keeperSizes, burnedText: burned })).findings;
   assert.deepEqual(tallFound.map((finding) => finding.itemId), ["line"]);
   assert.match(tallFound[0].fix.text, /"properties":\{"x":-1400,"y":0,"width":3879,"height":2182\}\}\]\} crops the subtitle out \(1\.14x against the frame-filling size/);
+});
+
+test("word_load: a frame of 14 words and 4 new words a second warn in a promo (taste, not blocking); one short line every 2.5 s is calm", async () => {
+  // Lines of `words` words, line n shown from n * every seconds for `hold` seconds, one under the other.
+  const lines = (count, every, hold, words, fields = {}) => scene({ duration: 12, videoType: "promo", ...fields, layers: Array.from({ length: count }, (_, n) => text(`l${n}`, Array.from({ length: words }, (_, w) => `w${n}x${w}`).join(" "),
+    { fontSize: 48, y: 80 + (n % 6) * 150, animations: [show(n * every), ...(n * every + hold < 12 ? [hide(n * every + hold)] : [])] })) });
+  // Three lines of 5, 5 and 4 words, 5.5 s apart and kept on: 14 at once from 11 s, never over 2 new a second.
+  const busy = scene({ duration: 12, videoType: "promo", layers: [5, 5, 4].map((words, n) => text(`l${n}`, Array.from({ length: words }, (_, w) => `w${w}`).join(" "), { fontSize: 48, y: 80 + n * 150, animations: [show(n * 5.5)] })) });
+  const [frame] = await fires("word_load", busy);
+  assert.match(frame.message, /^14 words to read at once at 11 s \(budget 12\): "l0" 5, "l1" 5, "l2" 4\.$/);
+  assert.equal(blocksFinal(frame, true), false);
+  assert.equal(tasteNotes([frame]), "word_load");
+  // A new 4-word line each second, each gone before the next: the rate warns, the frame count does not.
+  const [rate] = await fires("word_load", lines(12, 1, 0.9, 4));
+  assert.match(rate.message, /^Too much to read from 0 s: 20 new words in 5 s \(4 a second, budget 2\)\. Most from: "l0" 4, "l1" 4, "l2" 4 and 2 more\.$/);
+  // A clip is told as advice; an explainer reads 3 new words a second within its budget of 3.5.
+  assert.equal((await check("word_load", lines(12, 1, 0.9, 4, { videoType: "clip" }))).findings[0].severity, "info");
+  await silent("word_load", lines(12, 1, 0.9, 3, { videoType: "explainer" }));
+  await silent("word_load", lines(4, 2.5, 2.4, 4));
+});
+
+test("word_load: footage words come from the reader's saved lines on screen; a crop that leaves them out is calm, an unread clip makes the count partial", async () => {
+  const full = { ...TALL_CROP, x: 0, y: 0, width: 1920, height: 1080 };
+  // A UI panel recording: 20 lines of 2 words in the top half of the file, read every 0.25 s.
+  const panel = Array.from({ length: 20 }, (_, n) => [0.1 + (n % 4) * 0.2, 0.05 + Math.floor(n / 4) * 0.08, 0.03, 2, `k${n}`]);
+  const read = { [TALL_CROP.src]: { read: 9, step: 0.25, marks: [], subtitles: [], words: Array.from({ length: 9 }, (_, n) => ({ t: n * 0.25, lines: panel })) } };
+  const run = (layer, burnedText = read) => { const document = scene({ duration: 2, layers: [layer] }); return check("word_load", document, { scene: document.scenes[0], mediaSizes: keeperSizes, burnedText }); };
+  const { findings } = await run(full);
+  const frame = findings.find((finding) => /at once/.test(finding.message));
+  assert.match(frame.message, /^40 words to read at once at 0 s \(budget 12\): "keeper" \(file 0 s\) 40\.$/);
+  assert.equal(frame.severity, "info");
+  // Cropped to the file's lower half: the panel is off the frame.
+  assert.deepEqual((await run({ ...full, y: -1080, height: 2160, x: -960, width: 3840 })).findings, []);
+  // Not read yet: nothing counted, and the note says the count is partial.
+  const unread = await run(full, {});
+  assert.deepEqual(unread.findings, []);
+  assert.match(unread.notes.join("\n"), /word_load: the words in "keeper" are not read yet, so the count is partial/);
 });
 
 test("subtitleRanges widens each read stretch by half a step and joins touching ones; cleanShift finds the nearest clean in-point inside the shot", () => {

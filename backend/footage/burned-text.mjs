@@ -17,7 +17,9 @@ import { OVERLAY_WIDTH, overlaySize, staticOverlays } from "./static-overlay.mjs
 // Version 2 adds overlays: static marks found without reading letters (static-overlay.mjs), on any system.
 // Version 3 reads up to READ_MOST = 160 frames (was 48): a 69 s clip was read every 1.4 s and missed
 // subtitles shown for a second (measured 2026-11-22: 4 found, then 9 at 0.43 s, same 3.5 s run).
-export const BURNED_TEXT_VERSION = 3;
+// Version 4 keeps each frame's readable-sized lines (burnedTextFacts words): word_load counts the
+// words a clip shows on screen, a screen recording's own UI text included.
+export const BURNED_TEXT_VERSION = 4;
 /** The width frames are read at (pixels): see the note above. */
 export const READ_WIDTH = 960;
 /** Seconds between frames read (a guess: a subtitle shown for 0.3 s is still read), ... */
@@ -104,7 +106,7 @@ async function grayFrames(file, { width, height, step, signal }) {
 const overlapsBox = ([ax, ay, aw, ah], [bx, by, bw, bh]) => ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah;
 
 /**
- * The burned-in text of a video file: {version, read, step, marks, subtitles} (burnedTextFacts),
+ * The burned-in text of a video file: {version, read, step, marks, subtitles, words} (burnedTextFacts),
  * or {version, unread} on a computer with no text reader; on any system also overlays: static marks
  * found without reading letters (static-overlay.mjs), [{box, frames, of}], left out where a read mark
  * already covers them. info: {width, height, duration} from the media record. readFrames(file,
@@ -128,6 +130,13 @@ export async function readBurnedText(file, { width, height, duration, signal } =
 /** True when a media record's burned-in text was read by this version (older records are read again). */
 export function burnedTextCurrent(record) {
   return Boolean(record?.burnedText) && record.burnedText.version >= BURNED_TEXT_VERSION;
+}
+
+/** The version whose marks and subtitles this reader still finds (version 4 added only words): such a read is used while it is read again. */
+export const SUBTITLES_VERSION = 3;
+/** True when a record's marks and subtitles are this reader's (only its words may be missing). */
+export function burnedSubtitlesCurrent(record) {
+  return Boolean(record?.burnedText) && record.burnedText.version >= SUBTITLES_VERSION;
 }
 
 const percent = (value) => Math.round(value * 100);

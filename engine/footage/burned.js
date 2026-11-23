@@ -149,6 +149,35 @@ export function cornerName(box) {
   return [["top", "", "bottom"][third(cy)], ["left", "", "right"][third(cx)]].filter(Boolean).join("-") || "middle";
 }
 
+/** How many words a line says: the runs between spaces with a letter or digit in them ("I'll" is one, a lone "|" none). */
+export const wordCount = (text) => String(text ?? "").split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length;
+
+/** A short key for a line's words (case and marks ignored): the same line read on two frames has one key. */
+export function wordsKey(text) {
+  let hash = 2166136261;
+  for (const char of plainWords(text)) hash = Math.imul(hash ^ char.codePointAt(0), 16777619) >>> 0;
+  return hash.toString(36).slice(0, 5);
+}
+
+// The lines word_load counts (rules/wordLoad.js), kept per frame read: a line under this share of the
+// picture's height is too small to read on screen unless the clip is zoomed over 2x (a 1440p screen
+// recording's 14 px menu text), and a frame keeps at most WORD_LINES_MOST lines, the tallest first
+// (a full UI panel read 72 words in about 30 lines). Kept small: about 25 bytes a line.
+export const WORD_LINE_LEAST = 0.012;
+export const WORD_LINES_MOST = 48;
+const round2 = (value) => Math.round(value * 100) / 100;
+
+/** Each frame's readable-sized lines as [{t, lines: [[across, down, height, words, key]]}] (the line's middle and height, fractions of the picture). */
+export function wordLines(read) {
+  return read.map((frame) => ({
+    t: frame.t,
+    lines: frame.lines
+      .filter((line) => Array.isArray(line?.box) && line.box.length === 4 && line.box[3] >= WORD_LINE_LEAST && wordCount(line.s))
+      .sort((a, b) => b.box[3] - a.box[3]).slice(0, WORD_LINES_MOST)
+      .map((line) => { const [cx, cy] = middleOf(line.box); return [round2(cx), round2(cy), round3(line.box[3]), wordCount(line.s), wordsKey(line.s)]; }),
+  }));
+}
+
 /**
  * Sorts the lines read on a clip's frames. frames: [{t (file seconds), lines: [{box, s}] (box:
  * fractions from the top left)}]. A mark is the same words (case and marks ignored) in one place on
@@ -156,8 +185,8 @@ export function cornerName(box) {
  * (markPlaced): a site name or a logo's letters, not a sign or a title held mid-picture.
  * A subtitle is a subtitle-low line; neighbor frames with the same words join into one stretch, so
  * a subtitle that changes with the speech gives one stretch per line said. Answers {read (frames),
- * marks: [{where, box, words, frames}], subtitles: [{from, to, box, words}]} (from and to: the first
- * and last frame read showing it, file seconds; boxes rounded to 0.001).
+ * marks: [{where, box, words, frames}], subtitles: [{from, to, box, words}], words (wordLines)}
+ * (from and to: the first and last frame read showing it, file seconds; boxes rounded to 0.001).
  */
 export function burnedTextFacts(frames = []) {
   const read = frames.filter((frame) => Array.isArray(frame?.lines));
@@ -185,7 +214,7 @@ export function burnedTextFacts(frames = []) {
   const need = Math.max(2, MARK_FRAMES * read.length);
   const marks = places.filter((place) => place.frames >= need && markPlaced(place.box)).sort((a, b) => b.frames - a.frames)
     .map((place) => ({ where: cornerName(place.box), box: place.box.map(round3), words: place.said, frames: place.frames }));
-  return { read: read.length, marks, subtitles: subtitles.map(({ from, to, box, words }) => ({ from: round3(from), to: round3(to), box: box.map(round3), words })) };
+  return { read: read.length, marks, subtitles: subtitles.map(({ from, to, box, words }) => ({ from: round3(from), to: round3(to), box: box.map(round3), words })), words: wordLines(read) };
 }
 
 // ---------------------------------------------------------------- subtitle ranges of a clip

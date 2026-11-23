@@ -79,7 +79,7 @@ import { applyBrief, aspectLabel, asksOf, plainWordsProblem, storedQuoteProblem,
 import { createFootageFacts, MAX_FOOTAGE } from "./footage.mjs";
 import { createFootageCache, measureFootage } from "../footage/analyze.mjs";
 import { createHeroCache, fileMoments, heroLine, heroPlaces, heroPlacesLine, heroPrompts, HEROES_NOT_PICKED, HEROES_PLACED, highlightScore, rankHeroes, songPlaces } from "../footage/heroes.mjs";
-import { burnedTextCurrent, burnedTextLine } from "../footage/burned-text.mjs";
+import { burnedSubtitlesCurrent, burnedTextCurrent, burnedTextLine } from "../footage/burned-text.mjs";
 import { subtitleRanges } from "../../engine/footage/burned.js";
 import { createPeopleCache } from "../footage/people.mjs";
 import { createSoundsCache } from "../footage/sounds.mjs";
@@ -7624,8 +7624,8 @@ export function createAgentService(deps) {
     };
     for (const listed of media) {
       // Measuring also reads the clip's burned-in text once (kept on its record) so a moment inside a
-      // subtitle ranks below a clean one; a clip already read, or ranked with measure off, reads nothing.
-      const read = measure && !burnedTextCurrent(listed) && deps.videoFacts ? (await Promise.resolve(deps.videoFacts(listed.id, listed)).catch(() => null))?.burnedText : null;
+      // subtitle ranks below a clean one; a clip already read (its subtitles: a read missing only words will do), or ranked with measure off, reads nothing.
+      const read = measure && !burnedSubtitlesCurrent(listed) && deps.videoFacts ? (await Promise.resolve(deps.videoFacts(listed.id, listed)).catch(() => null))?.burnedText : null;
       const item = read ? { ...listed, burnedText: read } : listed;
       const file = path.join(deps.mediaRoot, item.id);
       const make = measure ? async () => {
