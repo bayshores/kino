@@ -42,7 +42,7 @@ import { aloneFrames, lookDifference, SAME_FRAMING, SAME_LIGHT } from "./sourceP
 import { breakAfter, heardEdges, heardWords } from "./speech.js";
 import { peopleNear } from "./people.js";
 import { markHoldsSalient, sampleBoxes, SUBJECT_KEPT } from "../../footage/layout.js";
-import { cleanShift, cropPast, markSpan, markWays, subjectLost, subtitleRanges, subtitlesIn, MARK_SECONDS, SHIFT_MOST, MARK_SEEN, MARK_ZOOM_MOST } from "../../footage/burned.js";
+import { cleanShift, cropPast, markSpan, markWays, subjectLost, subtitleRanges, subtitlesIn, wordSubtitles, MARK_SECONDS, SHIFT_MOST, MARK_SEEN, MARK_ZOOM_MOST } from "../../footage/burned.js";
 import { farthestCut, layerSpanChanges, layerSpanCuts } from "../../spanCuts.js";
 
 // The most file pixels one output pixel may stretch over before the picture looks soft.
@@ -680,7 +680,8 @@ export function burnedText(model, ctx) {
     // A screen recording's own lettering (menus, its words) is its content, not a burned-in mark.
     if (!burned || !layer || !size || screenLettering(layer, size)) continue;
     const name = ctx.name(item);
-    const subs = burned.subtitles ?? [];
+    // Only subtitles that read as words: road dashes read as "11111" low in a night aerial are no subtitle.
+    const subs = wordSubtitles(burned);
     const marks = ctx.burnedMarks?.[item.src]?.length ? [] : burned.marks ?? [];
     const near = new Map();
     const seen = new Map();
@@ -824,7 +825,8 @@ function swapsFor(ctx, scene, layer, shot, claimed = []) {
 /**
  * burned_subtitles (warning): shots that show a subtitle burned into their footage, the lettering a
  * source episode carries for its own dialogue (backend/footage/burned-text.mjs reads each clip once;
- * ctx.burnedText {src: {step, subtitles}}), in the lower middle of the frame. A hired editor does
+ * ctx.burnedText {src: {step, subtitles}}), in the lower middle of the frame, a line that reads as
+ * words (wordSubtitles: footage texture read as "Iill" is none). A hired editor does
  * not leave it in. Names every such shot with the words, and one fix that takes each out: a crop
  * that cuts the band off when a known subject allows (the least zoom, the window kept where it is), else
  * the in-point moved to the nearest clean moment of the same shot of the file (up to SHIFT_MOST
@@ -842,7 +844,9 @@ export function burnedSubtitles(model, ctx) {
     const layer = scene.layers.find((entry) => entry.id === item.source?.layerId);
     const size = sizeOf(ctx, item);
     if (!burned?.subtitles?.length || !layer || !size || screenLettering(layer, size)) continue;
+    // Camera footage: only the lines that read as words (subtitleRanges keeps wordSubtitles), as word_load counts them.
     const ranges = subtitleRanges(burned);
+    if (!ranges.length) continue;
     const seen = new Map();
     let shownFrom = Infinity, shownTo = -Infinity, count = 0, first = null;
     const times = [];

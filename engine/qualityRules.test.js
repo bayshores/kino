@@ -2223,6 +2223,10 @@ test("burned_text: a kino text beside a subtitle burned into the clip, and a mar
   assert.deepEqual((await check("burned_text", document, { scene: document.scenes[0], mediaSizes: keeperSizes, burnedText: burned, burnedMarks: { [TALL_CROP.src]: [{ where: "top-left", box: [0.01, 0.01, 0.08, 0.03] }] } })).findings, []);
   // A screen recording's own lettering is its content: no fact.
   assert.deepEqual((await check("burned_text", document, { scene: document.scenes[0], mediaSizes: { [TALL_CROP.src]: { width: 1920, height: 1080, screen: true } }, burnedText: burned })).findings, []);
+  // Road dashes read as "11111" under the line are footage texture, no subtitle beside it.
+  const texture = { [TALL_CROP.src]: { ...burned[TALL_CROP.src], marks: [], subtitles: [{ ...burned[TALL_CROP.src].subtitles[0], words: "11111" }] } };
+  const plain = scene({ duration: 2, layers: [full, line] });
+  assert.deepEqual((await check("burned_text", plain, { scene: plain.scenes[0], mediaSizes: keeperSizes, burnedText: texture })).findings, []);
   // 9:16: the tall window already leaves the top-left mark out; the subtitle under a caption is cropped past at the bottom, the window kept centered.
   const tall = scene({ duration: 2, width: 1080, height: 1920, layers: [TALL_CROP, { ...line, x: 180, y: 1540, width: 720 }] });
   const tallFound = (await check("burned_text", tall, { scene: tall.scenes[0], mediaSizes: keeperSizes, burnedText: burned })).findings;
@@ -2274,10 +2278,12 @@ test("word_load: footage words come from the reader's saved lines on screen; a c
 });
 
 test("subtitleRanges widens each read stretch by half a step and joins touching ones; cleanShift finds the nearest clean in-point inside the shot", () => {
-  const burned = { step: 0.5, subtitles: [{ from: 2, to: 2, box: [0.4, 0.9, 0.2, 0.04], words: "a" }, { from: 2.5, to: 3, box: [0.3, 0.9, 0.3, 0.04], words: "b" }, { from: 8, to: 8, box: [0.4, 0.9, 0.2, 0.04], words: "c" }] };
+  const burned = { step: 0.5, subtitles: [{ from: 2, to: 2, box: [0.4, 0.9, 0.2, 0.04], words: "Run." }, { from: 2.5, to: 3, box: [0.3, 0.9, 0.3, 0.04], words: "but stay" }, { from: 8, to: 8, box: [0.4, 0.9, 0.2, 0.04], words: "Yeow!" }] };
   const ranges = subtitleRanges(burned);
   // Each edge sits halfway to the frame read without the subtitle, never on that clean frame.
-  assert.deepEqual(ranges.map((range) => [range.from, range.to, range.words]), [[1.75, 3.25, "a"], [7.75, 8.25, "c"]]);
+  assert.deepEqual(ranges.map((range) => [range.from, range.to, range.words]), [[1.75, 3.25, "Run."], [7.75, 8.25, "Yeow!"]]);
+  // A low middle line that does not read as words (a night aerial's road dashes read as "11111") is no subtitle range.
+  assert.deepEqual(subtitleRanges({ step: 0.5, subtitles: [{ from: 5, to: 6, box: [0.55, 0.89, 0.07, 0.11], words: "11111" }, { from: 6.25, to: 6.5, box: [0.55, 0.89, 0.07, 0.11], words: "Iill" }] }), []);
   assert.deepEqual(ranges[0].box, [0.3, 0.9, 0.3, 0.04]);
   assert.equal(subtitlesIn(ranges, 3.2, 4).length, 1);
   assert.equal(subtitlesIn(ranges, 3.25, 4).length, 0);
@@ -2337,6 +2343,8 @@ test("burned_subtitles: shots that show a subtitle burned into the footage warn 
   assert.deepEqual(await quiet([{ ...full, y: -200, height: 1480, width: 2631, x: -355 }]), []);
   assert.deepEqual(await quiet([{ ...full, mediaOffset: 6 }]), []);
   assert.deepEqual(await quiet([full], { burnedText: { [TALL_CROP.src]: { read: 8, step: 0.25, marks: [], subtitles: [] } } }), []);
+  // Footage texture the reader took for letters low in the middle (lit windows, road dashes): not words, so no subtitle (word_load's test).
+  assert.deepEqual(await quiet([full], { burnedText: { [TALL_CROP.src]: { read: 8, step: 0.25, marks: [], subtitles: [{ from: 3, to: 3.25, box: [0.4, 0.894, 0.2, 0.05], words: "111 | Iill" }] } } }), []);
   assert.deepEqual(await quiet([full], { mediaSizes: { [TALL_CROP.src]: { width: 1920, height: 1080, screen: true } } }), []);
   // A screen recording kino did not make, read as UI from its frames: an app's own text low in the frame is no subtitle.
   assert.deepEqual(await quiet([full], { mediaSizes: { [TALL_CROP.src]: { width: 1920, height: 1080, edges: 0.12, flat: 0.6, busy: [0, 60, 40, 40] } } }), []);
