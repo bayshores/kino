@@ -16,7 +16,10 @@
 // 4 answers in words, each with a line of detail, one maybe recommended. The person picks a
 // letter, writes their own answer (other) or leaves it to the agent (yours). It waits at once;
 // the agent waits for the answer with notes {action:"ask", id} (wait), which returns as soon as it
-// is given. A call may ask up to 4 at once: they show one after another as steps.
+// is given. A call may ask up to 4 at once: they show one after another as steps. A question asked
+// while others wait is queued behind them (at most QUESTIONS_WAITING_MOST wait at once, kept with
+// the rounds); the app shows the first one waiting. The agent takes one back with notes
+// {action:"withdraw", id}, which also ends a wait on it.
 //
 // A question's option may carry a clip, so the person picks a picture or a sound, not words: a
 // stretch of this video ({from, to, scene?}, 0.5 to 10 s, rendered with its sound and measured as
@@ -50,6 +53,8 @@ export const QUESTION_ANSWERS = ["other", "yours"];
 // The states of an answered question: the person may go back and answer it again.
 const QUESTION_DONE = ["picked", "answered", "yours"];
 const QUESTIONS_MOST = 4;
+// Questions waiting for the person at once in a project: a sixth is refused.
+export const QUESTIONS_WAITING_MOST = 5;
 const DETAIL_MOST = 160;
 const CONTEXT_MOST = 240;
 // A question option's stretch of the video: its shortest and longest, in seconds.
@@ -133,6 +138,36 @@ export function questionAnswer(round) {
 
 /** The clip file of option `letter` of round `id`: "T1-B.mp4". */
 export const clipName = (id, letter, ext = "mp4") => `${id}-${letter}.${ext}`;
+
+const isWaitingQuestion = (entry) => entry?.kind === "question" && entry.status === "waiting";
+
+/** The questions waiting for the person, in the order the app shows them (the first is on screen). */
+export const waitingQuestions = (state) => (state?.tries ?? []).filter(isWaitingQuestion);
+
+// The newest ROUNDS_KEPT rounds, never dropping a question that still waits: the oldest others go first.
+function keepRounds(list) {
+  const extra = list.length - ROUNDS_KEPT;
+  if (extra <= 0) return list;
+  const drop = new Set(list.filter((entry) => !isWaitingQuestion(entry)).slice(0, extra));
+  return list.filter((entry) => !drop.has(entry));
+}
+
+/** status's line for the questions waiting in the app: the first and how many are queued behind it; "" with none. */
+export function askQueueLine(state) {
+  const waiting = waitingQuestions(state);
+  if (!waiting.length) return "";
+  const [first, ...rest] = waiting;
+  const behind = rest.length ? `, ${rest.length} queued behind it (${rest.map((round) => round.id).join(", ")})` : "";
+  return `asks: ${first.id} "${first.question}" is open in the app${behind}; notes {action:"ask", id:"${first.id}"} waits for its answer.`;
+}
+
+// The refusal of an ask that would put more than QUESTIONS_WAITING_MOST questions in the queue.
+function queueFullText(ahead, adding) {
+  const ids = ahead.map((round) => round.id);
+  const room = QUESTIONS_WAITING_MOST - ids.length;
+  const count = `${ids.length} question${ids.length === 1 ? "" : "s"} already wait${ids.length === 1 ? "s" : ""} for the person (${ids.join(", ")})`;
+  return `${count} and at most ${QUESTIONS_WAITING_MOST} wait at once${room > 0 ? `: this ask adds ${adding}, room for ${room}` : ""}. Wait for an answer (notes {action:"ask", id:"${ids[0]}"}) or take one back (notes {action:"withdraw", id:"${ids.at(-1)}"}), then ask again.`;
+}
 
 /**
  * Reads notes {action:"try"} (throws its words when a field is wrong): {question, topic, sceneId,
@@ -307,7 +342,7 @@ export function createTries(deps) {
       const made = { id: `T${number}`, number, rev: record.revision, by, question: read.question, topic: read.topic, sceneId: read.sceneId, at: read.at, from: read.from, to: read.to,
         status: "rendering", createdAt: new Date(now()).toISOString(), options: read.options.map((option) => ({ ...option, ready: false })), pick: null, words: null,
         ...(read.sketch ? { sketch: true } : {}), ...(read.built ? { built: true } : {}) };
-      state.tries = [...kept, made].slice(-ROUNDS_KEPT);
+      state.tries = keepRounds([...kept, made]);
       if (read.later) state.tryLater = read.later;
       return structuredClone(made);
     });
@@ -321,7 +356,8 @@ export function createTries(deps) {
 
   /**
    * Asks 1 to 4 questions (readQuestions): each a round that waits at once, shown one after
-   * another. Questions still waiting from an earlier ask are replaced (answers `replaced`, their ids).
+   * another. Questions still waiting from an earlier ask stay first: these are queued behind them
+   * (answers `ahead`, their ids). More than QUESTIONS_WAITING_MOST waiting is refused, nothing saved.
    */
   async function ask(record, input, { by = "agent", radio = null } = {}) {
     const projectId = record.document.id;
@@ -354,16 +390,18 @@ export function createTries(deps) {
     }
     const made = await agentState.update(projectId, (state) => {
       const all = state.tries ?? [];
-      const replaced = all.filter((entry) => entry.kind === "question" && entry.status === "waiting").map((entry) => entry.id);
+      const ahead = waitingQuestions(state);
+      if (ahead.length + read.length > QUESTIONS_WAITING_MOST) return { full: structuredClone(ahead) };
       let number = Math.max(0, ...all.map((entry) => entry.number ?? 0));
       const createdAt = new Date(now()).toISOString();
       const rounds = read.map((entry, index) => {
         number += 1;
         return { id: `T${number}`, number, rev: record.revision, by, kind: "question", step: index + 1, of: read.length, ...entry, status: "waiting", createdAt, pick: null, words: null };
       });
-      state.tries = [...all.filter((entry) => !replaced.includes(entry.id)), ...rounds].slice(-ROUNDS_KEPT);
-      return structuredClone({ rounds, replaced });
+      state.tries = keepRounds([...all, ...rounds]);
+      return structuredClone({ rounds, ahead: ahead.map((round) => round.id) });
     });
+    if (made.full) throw Object.assign(new Error(queueFullText(made.full, read.length)), { code: "queue_full" });
     await publish(projectId);
     if (made.rounds.some((round) => round.options.some((option) => option.clip?.kind === "stretch")))
       made.rendered = renderStretches(record, made.rounds).catch(() => {});
@@ -419,15 +457,18 @@ export function createTries(deps) {
   }
 
   /**
-   * Waits up to `ms` for the person to answer question round `id` and the others asked with it.
-   * Answers {rounds} as they are then (each with status, pick and words). Reads the state at most
-   * once per answer given meanwhile, never polls.
+   * Waits up to `ms` for the person to answer question round `id` and the others asked with it
+   * (a withdrawn one ends the wait too). Answers {rounds, ahead} as they are then: each round with
+   * status, pick and words; ahead, the ids of questions still waiting before them in the app's
+   * queue. Reads the state at most once per answer given meanwhile, never polls.
    */
   async function wait(projectId, id, ms) {
+    let ahead = [];
     const groupOf = (state) => {
       const found = (state.tries ?? []).find((entry) => entry.id === id);
       if (!found || found.kind !== "question") return null;
       const first = found.number - (found.step ?? 1) + 1;
+      ahead = waitingQuestions(state).filter((entry) => entry.number < first).map((entry) => entry.id);
       return state.tries.filter((entry) => entry.kind === "question" && entry.number >= first && entry.number < first + (found.of ?? 1));
     };
     let rounds = groupOf(await agentState.read(projectId));
@@ -456,7 +497,7 @@ export function createTries(deps) {
       const later = setTimeout(() => { if (!listeningIn(projectId).size) publish(projectId).catch(() => {}); }, deps.quietMs ?? 4000);
       later.unref?.();
     }
-    return { rounds: structuredClone(rounds) };
+    return { rounds: structuredClone(rounds), ahead };
   }
 
   // A kino-built round: each sketch made on a fresh copy one after another (its song fetched,
@@ -626,10 +667,31 @@ export function createTries(deps) {
     return round;
   }
 
+  /**
+   * Takes back question `id` while it waits: the app stops showing it (the next one waiting comes
+   * forward) and a wait on it returns at once. Answers {round, next}: next is the id now first in
+   * the app, or null. Throws its words for another round or one already answered.
+   */
+  async function withdraw(projectId, id) {
+    let refusal = null;
+    let next = null;
+    const round = await change(projectId, id, (found, state) => {
+      if (found.kind !== "question") { refusal = `${id} is a round of versions, not a question: only questions asked with notes {action:"ask"} are withdrawn.`; return; }
+      if (found.status !== "waiting") { refusal = `question ${id} is ${found.status === "withdrawn" ? "already withdrawn" : `answered (${questionAnswer(found)})`}, not waiting.`; return; }
+      found.status = "withdrawn";
+      found.withdrawnAt = new Date(now()).toISOString();
+      next = waitingQuestions(state)[0]?.id ?? null;
+    });
+    if (!round) throw new Error(`No question ${id} (asked with notes {action:"ask"}).`);
+    if (refusal) throw new Error(refusal);
+    for (const wake of waiters.get(`${projectId}\n${round.id}`) ?? []) wake();
+    return { round, next };
+  }
+
   /** The file of one option's clip, or null. */
   function file(projectId, name) {
     return /^T\d+-[A-D]\.(mp4|m4a)$/.test(name) ? path.join(folderOf(projectId), name) : null;
   }
 
-  return { start, ask, openRadio, wait, answer, file, sketchReceipt, listening: listeningIn };
+  return { start, ask, openRadio, wait, answer, withdraw, file, sketchReceipt, listening: listeningIn };
 }

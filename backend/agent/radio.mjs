@@ -192,9 +192,10 @@ export const RADIO_CALL = Object.freeze({ tool: "notes", input: { action: "radio
  * Where the radio step stands, from the saved rounds: {phase: "ask"} (none asked yet), {phase:
  * "wait", id} (their pick waits in the app), {phase: "apply", id} (picked, or left to the agent:
  * "your call" takes the recommendation) or null (applied, or they answered in their own words).
+ * A round the agent withdrew does not count: the step is to ask again.
  */
 export function radioPhase(state) {
-  const round = (state?.tries ?? []).findLast((entry) => entry?.radio);
+  const round = (state?.tries ?? []).findLast((entry) => entry?.radio && entry.status !== "withdrawn");
   if (!round) return { phase: "ask" };
   if (round.status === "waiting") return { phase: "wait", id: round.id };
   if (round.applied) return null;

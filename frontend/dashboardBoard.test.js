@@ -344,6 +344,13 @@ test("try options: the round shown, the rounds and planned topics on the left, t
   assert.equal(shownRound(asked).id, "T4");
   assert.deepEqual(questionGroup(asked, asked.rounds[2]).map((entry) => [entry.id, entry.status, entry.current]), [["T3", "answered", false], ["T4", "waiting", true]]);
   assert.deepEqual([answerWords(asked.rounds[1]), answerWords({ ...asked.rounds[2], pick: "yours" }), roundList(asked, null)[1].mark], ['"46 s"', "your call", "✓"]);
+  // Asks queued behind it (later calls): the first one waiting shows, the others are one count; answered, the next shows.
+  const { queuedCount } = await import("./dashboard/tryRows.js");
+  const single = (number, status) => ({ ...question(number, 1, status), of: 1 });
+  const queue = { rounds: [...asked.rounds, single(5, "waiting"), single(6, "waiting")], later: [] };
+  assert.deepEqual([shownRound(queue).id, queuedCount(queue, shownRound(queue))], ["T4", 2], "its own step is not counted");
+  queue.rounds[2] = { ...queue.rounds[2], status: "picked", pick: "A" };
+  assert.deepEqual([shownRound(queue).id, queuedCount(queue, shownRound(queue))], ["T5", 1]);
   const rows = needsYouRows({ projectId: "p1", agent: { tries }, approvals: [] });
   assert.deepEqual(rows.map((row) => [row.type, needKey(row)]), [["try", "try/p1/T2"]]);
   // A waiting round opens the sketch screen from the stage while follow is on, once; the stage comes back when it is answered.

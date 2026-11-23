@@ -28,11 +28,22 @@ export function roundList(tries, current) {
   return [...rounds, ...(tries?.later ?? []).map((topic, index) => ({ key: `later-${index}`, current: false, text: topic, mark: "○" }))];
 }
 
+const number = (id) => Number(String(id).slice(1));
+// Whether `entry` was asked in the same call as `round` (its steps).
+const sameAsk = (round, entry) => {
+  const first = number(round.id) - (round.step ?? 1) + 1;
+  return number(entry.id) >= first && number(entry.id) < first + (round.of ?? 1);
+};
+
 /** The questions asked together with `round` (its step of), in order: [{id, topic, status, current}]. */
 export function questionGroup(tries, round) {
   if (round?.kind !== "question") return [];
-  const number = (id) => Number(String(id).slice(1));
-  const first = number(round.id) - (round.step ?? 1) + 1;
-  return (tries?.rounds ?? []).filter((entry) => entry.kind === "question" && number(entry.id) >= first && number(entry.id) < first + (round.of ?? 1))
+  return (tries?.rounds ?? []).filter((entry) => entry.kind === "question" && sameAsk(round, entry))
     .map((entry) => ({ id: entry.id, topic: entry.topic, status: entry.status, current: entry.id === round.id }));
+}
+
+/** How many questions from other asks wait besides `round`'s own (queued behind it, backend tries.mjs): the count chip. */
+export function queuedCount(tries, round) {
+  if (round?.kind !== "question") return 0;
+  return (tries?.rounds ?? []).filter((entry) => entry.kind === "question" && entry.status === "waiting" && !sameAsk(round, entry)).length;
 }
