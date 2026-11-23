@@ -11,8 +11,7 @@
 // coming on, a drawn mark starting, a flash. Events less than 0.15 s apart are one event (a cut with
 // the move that starts on it).
 import { sec, isHelperLayer, isPerpetual, motions } from "../analysis.js";
-import { techniquesUsed, textEntrances } from "../techniques.js";
-import { shotBounds } from "./style.js";
+import { allPlateChanges, techniquesUsed, textEntrances } from "../techniques.js";
 
 const BEATS_PER_PHRASE = 8;
 const MIN_RUN = 3;
@@ -24,16 +23,19 @@ const HOLD_MAX = 1;
 // A stop: a stretch of this many beats with nothing happening, and 1.5x the phrase's usual gap.
 const STOP_BEATS = 4;
 const STOP_RATIO = 1.5;
-// Events this close are one event.
+// Events this close are one event (a cut with the move that starts on it). Cuts are never merged
+// with each other: eighth-note cuts at 125 bpm (0.24 s) are two events.
 const MERGE_SECONDS = 0.15;
 // A move longer than this is a camera push or a drift, not an event.
 const MOVE_MAX_SECONDS = 1.2;
 const MOVE_KEYS = new Set(["x", "y", "scaleX", "scaleY", "rotation", "width", "height"]);
 const TRIM_KEYS = new Set(["strokeStart", "strokeEnd"]);
 
-/** The seconds of every visual event the model shows, merged and sorted. */
+/** The seconds of every visual event the model shows, sorted; cuts all counted, other events merged near each other. */
 export function visualEvents(model) {
-  const times = shotBounds(model).slice(1, -1);
+  // Shot changes unmerged (shotBounds merges cuts under 0.3 s, which other rules rely on), and content cuts.
+  const cutTimes = [...allPlateChanges(model).map((change) => change.at), ...(techniquesUsed(model).cut ?? []).map((entry) => entry.at)];
+  const times = [];
   for (const entry of textEntrances(model)) times.push(entry.at);
   for (const flash of techniquesUsed(model).flash ?? []) times.push(flash.at);
   const byId = new Map(model.items.map((item) => [item.id, item]));
@@ -44,9 +46,18 @@ export function visualEvents(model) {
     if ([...keys].some((key) => TRIM_KEYS.has(key)) || (item.drawn && motion.kind === "in")) times.push(motion.start);
     else if ([...keys].some((key) => MOVE_KEYS.has(key)) && motion.duration <= MOVE_MAX_SECONDS) times.push(motion.start, motion.end);
   }
+  // A cut is its own event unless it is the same cut seen twice (within half a frame); a move or text near a cut joins the cut.
+  const half = 0.5 / (model.fps || 30);
+  const all = [...cutTimes.filter((time) => time > 0 && Number.isFinite(time)).map((at) => ({ at, cut: true })), ...times.filter(Number.isFinite).map((at) => ({ at, cut: false }))].sort((a, b) => a.at - b.at || b.cut - a.cut);
   const merged = [];
-  for (const time of times.filter(Number.isFinite).sort((a, b) => a - b)) if (!merged.length || time - merged.at(-1) >= MERGE_SECONDS) merged.push(time);
-  return merged;
+  for (const entry of all) {
+    const last = merged.at(-1);
+    if (!last) merged.push(entry);
+    else if (entry.cut && last.cut) { if (entry.at - last.at >= half) merged.push(entry); }
+    else if (entry.at - last.at < MERGE_SECONDS) { if (entry.cut) merged[merged.length - 1] = entry; }
+    else merged.push(entry);
+  }
+  return merged.map((entry) => entry.at);
 }
 
 const median = (values) => {
@@ -55,11 +66,11 @@ const median = (values) => {
 };
 
 /** True when a phrase has a stretch of stillness: no event for 4 beats (half the phrase) and 1.5x the phrase's usual gap. */
-function hasStop(events, start, end, beat) {
-  const marks = [start, ...events, end];
+function hasStop(events, start, end, beat, frame) {
+  const marks = [start, ...events.map((time) => Math.max(start, time)), end];
   const gaps = marks.slice(1).map((time, index) => time - marks[index]);
   const longest = Math.max(...gaps);
-  return longest >= STOP_BEATS * beat - 1e-6 && longest >= STOP_RATIO * median(gaps);
+  return longest >= STOP_BEATS * beat - frame && longest >= STOP_RATIO * median(gaps);
 }
 
 /**
@@ -72,10 +83,12 @@ export function phrasesOf(model) {
   const beat = 60 / bpm;
   const length = BEATS_PER_PHRASE * beat;
   const events = visualEvents(model);
+  // Cut times are read on frames: a time within one frame of a phrase line belongs to the phrase that starts there, and a stop of 4 beats may measure one frame short.
+  const frame = 1 / (model.fps || 30);
   const phrases = [];
   for (let start = offset + Math.ceil((0 - offset) / length - 1e-6) * length; start + length <= model.duration + 1e-3; start += length) {
-    const inside = events.filter((time) => time >= start - 1e-6 && time < start + length - 1e-6);
-    phrases.push({ start, end: start + length, count: inside.length, hold: inside.length <= HOLD_MAX, stop: hasStop(inside, start, start + length, beat) });
+    const inside = events.filter((time) => time >= start - frame && time < start + length - frame);
+    phrases.push({ start, end: start + length, count: inside.length, hold: inside.length <= HOLD_MAX, stop: hasStop(inside, start, start + length, beat, frame) });
   }
   return phrases;
 }

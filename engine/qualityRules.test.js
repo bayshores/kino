@@ -18,6 +18,7 @@ import { burnedTextFacts, cleanShift, cropPast, readsAsWords, subjectLost, subti
 import { askLine } from "./quality/rules/ask.js";
 import { CLASS_OFFERS } from "./quality/typeClasses.js";
 import { judderBlurId } from "./quality/techniques.js";
+import { phrasesOf } from "./quality/rules/rhythmArc.js";
 import { aliveDuring } from "./quality/motionPixels.js";
 import { onscreenKinds } from "./quality/rules/referenceKinds.js";
 import { madeLine, madeShare, madeTime, referenceMade } from "./quality/madeShare.js";
@@ -2836,6 +2837,15 @@ test("rhythm_arc: 3 or more 2-bar phrases about as busy fire; a hold, a doubling
   await silent("rhythm_arc", cutsAt([0.5, 1.5, 2.5, 3.5, 6, 8.4, 9, 9.6, 10.2, 10.8, 11.4], 16));
   // Three alike phrases after a hold still count: 1, 3, 3, 3 fires from the second phrase.
   assert.match((await fires("rhythm_arc", cutsAt([2, 4.5, 5.5, 6.5, 8.5, 9.5, 10.5, 12.5, 13.5, 14.5], 16)))[0].measured, /3 phrases of 2 bars \(4s to 16s\) with 3, 3, 3 events/);
+  // 125 bpm: a phrase is 3.84 s, a beat 0.48 s. Cut times are read on 30 fps frames, so each fix below is measured within a frame.
+  const at125 = { bpm: 125, offset: 0 };
+  // A 4-beat hold (1.92 s) is a stop even when the frames read it as 1.90 s.
+  assert.equal(phrasesOf(modelOf(cutsAt([3.84, 5.76, 6.24, 6.72, 7.2], 11.52, at125)))[1].stop, true);
+  // 124.99 bpm puts the 5th phrase line at 19.2015 s: a cut on frame 576 (19.2 s) starts that phrase, not the one before.
+  const grid = phrasesOf(modelOf(cutsAt([19.2, 20.2, 21.2, 22.2], 24, { bpm: 124.99, offset: 0 })));
+  assert.deepEqual([grid[4].count, grid[5].count], [0, 4]);
+  // Eighth-note cuts (0.24 s apart) each count: 8 cuts in a phrase are 8 events, not the 3 a 0.3 s merge leaves.
+  assert.equal(phrasesOf(modelOf(cutsAt(Array.from({ length: 8 }, (_, index) => 3.84 + 0.24 * index), 7.68, at125)))[1].count, 8);
   // No song, no bar grid: it does not run, and a scene with sound says so.
   await silent("rhythm_arc", cutsAt(Array.from({ length: 15 }, (_, index) => index + 1), 16, null));
   const notes = await silent("rhythm_arc", cutsAt(Array.from({ length: 15 }, (_, index) => index + 1), 16, null, [{ type: "audio", id: "music", name: "music", src: "" }]));
