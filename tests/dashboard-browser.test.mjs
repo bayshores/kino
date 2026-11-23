@@ -2696,6 +2696,65 @@ function edgeAt(data, index, channel, side) {
 }
 
 /**
+ * How many pixels an edge takes to go from 10% to 90% of its brightness, in one row of RGBA
+ * (`data`; `index` and `side` as in `edgeAt`): smaller for a picture drawn at the window's
+ * resolution (the sharp, full one), larger for one drawn smaller and enlarged. Diagnostics only:
+ * it says which of the two a frame shows. Answers null when the row has no such edge.
+ */
+function edgeRamp(data, index, channel, side) {
+  const value = (x) => data[x * 4 + channel];
+  const [outside, inside] = [value(index - 4 * side), value(index + 4 * side)];
+  const span = inside - outside;
+  if (!(span > 40)) return null;
+  const at = (fraction) => {
+    const level = outside + fraction * span;
+    for (let x = index - 4 * side; x !== index + 4 * side; x += side) {
+      const [from, to] = [value(x), value(x + side)];
+      if (from < level && to >= level) return x + (side * (level - from)) / (to - from);
+    }
+    return null;
+  };
+  const [low, high] = [at(0.1), at(0.9)];
+  return low === null || high === null ? null : Math.abs(high - low);
+}
+
+/**
+ * The mean ramp over the panel's two edges and the marker's two edges, on the rows at scene y 620
+ * to 860 around the measured one (`y`, in the picture's pixels; `index`es are the runs' ends). The
+ * edges are vertical, so each row has them at the same x. Answers null when none could be read.
+ */
+function pictureRamp(context, image, y, perScene, [panel, marker]) {
+  const ramps = [];
+  for (let step = -3; step <= 3; step++) {
+    const row = Math.round(y + step * 40 * perScene);
+    if (row < 0 || row >= image.height) continue;
+    const data = context.getImageData(0, row, image.width, 1).data;
+    for (const [index, channel, side] of [[panel[0], 0, 1], [panel[1], 0, -1], [marker[0], 1, 1], [marker[1], 1, -1]]) {
+      const ramp = edgeRamp(data, index, channel, side);
+      if (ramp !== null) ramps.push(ramp);
+    }
+  }
+  return ramps.length ? Math.round((ramps.reduce((sum, ramp) => sum + ramp, 0) / ramps.length) * 100) / 100 : null;
+}
+
+/**
+ * How bright the picture is in a ring just outside the white sun (scene x 1660, y 180, 100 scene
+ * pixels wide), where the light rays glow. Black without the rays (the full picture of the scene
+ * with the rays off), lit with them: diagnostics only, it says whether a frame shows the rays.
+ */
+function sunGlow(context, image, stage, perCssPixel) {
+  let total = 0;
+  for (let angle = 0; angle < 8; angle++) {
+    const sceneX = 1660 + 150 * Math.cos((angle * Math.PI) / 4), sceneY = 180 + 150 * Math.sin((angle * Math.PI) / 4);
+    const x = Math.round((stage.left + (sceneX * stage.width) / 1920) * perCssPixel), y = Math.round((stage.top + (sceneY * stage.height) / 1080) * perCssPixel);
+    if (x < 1 || y < 1 || x >= image.width - 1 || y >= image.height - 1) continue;
+    const pixels = context.getImageData(x - 1, y - 1, 3, 3).data;
+    for (let index = 0; index < 9; index++) total += Math.max(pixels[index * 4], pixels[index * 4 + 1], pixels[index * 4 + 2]) / 9;
+  }
+  return Math.round(total / 8);
+}
+
+/**
  * What one painted frame of the window (`bytes`, a PNG or JPEG) shows on the stage, read on the row
  * at scene y 740 through the panel and the marker: `filled` when the scene fills the stage there
  * (the panel 200 scene pixels wide at x 60, and the marker), and then `markerX`, the marker's scene
@@ -2744,7 +2803,7 @@ async function raysFrame(bytes, stages) {
       // The picture's size: while the window resizes, the protocol sends some frames scaled (1152×720
       // for a 1440×900 window) or cut to the new height, which read less exactly (the check says).
       // `cssPixel`: one CSS pixel of the window in scene pixels at this frame's stage scale.
-      return { filled: true, markerX: Math.round(markerX * 100) / 100, size: `${image.width}×${image.height}`, cssPixel: Math.round((perCssPixel / perScene) * 100) / 100 };
+      return { filled: true, markerX: Math.round(markerX * 100) / 100, size: `${image.width}×${image.height}`, cssPixel: Math.round((perCssPixel / perScene) * 100) / 100, ramp: pictureRamp(context, image, y, perScene, [panel, marker]), glow: sunGlow(context, image, stage, perCssPixel) };
     }
     missed ??= { filled: false, panelX: panelX && Math.round(panelX), marker: Boolean(marker) };
   }
@@ -2810,6 +2869,11 @@ test("light rays play at a lower resolution on a large 2× stage; no older or un
     browser.send("Page.screencastFrameAck", { sessionId: message.params.sessionId }).catch(() => {});
   };
   browser.listeners.add(keepFrame);
+  // The test's own steps, by the number of frames painted when each began: the failure message
+  // says which step each frame in the failing stretch came from.
+  const steps = [];
+  const mark = (name) => steps.push({ name, from: painted.length });
+  const stepAt = (index) => steps.findLast((step) => step.from <= index)?.name ?? "before play";
   const size = (height) => browser.send("Emulation.setDeviceMetricsOverride", { width: 1440, height, deviceScaleFactor: 2, mobile: false });
 
   // This test is about the pictures the stage draws live, so it plays without the preview cache.
@@ -2912,6 +2976,7 @@ test("light rays play at a lower resolution on a large 2× stage; no older or un
     })()`);
     // Playing with rays: its own layer, drawn at 1280×720 and enlarged to fill the stage.
     const playedAt = Date.now();
+    mark("play");
     await browser.key(" ");
     const reduced = await browser.waitFor(reducedNow, { what: "the live picture drawn smaller and enlarged" });
     // The page's own record is made once a display frame, so this check can see the enlarged
@@ -2945,24 +3010,31 @@ test("light rays play at a lower resolution on a large 2× stage; no older or un
     // times.
     let sharp;
     for (let round = 0; round < 2; round++) {
+      mark(`rays off ${round + 1}, edit`);
       await turnRays(false);
+      mark(`rays off ${round + 1}, waiting for the full picture`);
       await browser.waitFor(fullNow, { what: "the full-resolution live picture without rays" });
       await sleep(150);
       if (round === 0) {
         sharp = await edgeUntil((edge) => edge.mean <= 1.2);
         await browser.shot("light-rays-off-playing-sharp");
       }
+      mark(`rays on ${round + 1}, edit`);
       await turnRays(true);
+      mark(`rays on ${round + 1}, waiting for the smaller picture`);
       await browser.waitFor(reducedNow, { what: "the live picture drawn smaller again" });
       await sleep(150);
     }
+    mark("rays on, measuring the edge");
     const softAgain = await edgeUntil((edge) => edge.mean >= 2);
     // The window frames that arrive from the first resize until the stage is back at its size.
     const resizing = { from: painted.length, to: Infinity };
     for (let step = 0; step < 6; step++) {
+      mark(`resize ${step + 1}`);
       await size(step % 2 ? 900 : 720);
       await sleep(120);
     }
+    mark("resize, back to full size");
     await size(900);
     await browser.waitFor(`(() => { const box = ${stageBox}; return box.viewportHeight === 900 && Math.abs(box.height - ${stage.height}) < 1; })()`, { what: "the stage back at its size in the 900-high window" });
     await browser.waitFor(reducedNow, { what: "the live picture drawn smaller after the resizes" });
@@ -2976,6 +3048,7 @@ test("light rays play at a lower resolution on a large 2× stage; no older or un
       `still playing the first time through: ${sincePlay.toFixed(1)} s after Play, at ${ended} s in the scene`);
 
     // A pause shows the exact frame from the server at the full 1920 width, as before.
+    mark("pause");
     await browser.key(" ");
     await browser.waitFor(`${isPaused}`, { what: "paused" });
     const frame = await browser.waitFor(exactFrame, { what: "the exact frame" });
@@ -3007,6 +3080,20 @@ test("light rays play at a lower resolution on a large 2× stage; no older or un
     let agreed = 0;
     for (let later = 1; later < frames.length; later += 1) for (let earlier = 0; earlier < later; earlier += 1) if (drawnBefore(earlier, later)) agreed += 1;
     t.diagnostic(`${frames.length} painted frames from the play to the pause, ${agreed} of ${pairs} pairs in the same order by arrival and by drawn time; marker at x ${markers.join(" ")}`);
+    // Which picture a frame shows, for the failure message and one line here. The smaller picture
+    // draws the rays and the full one never does (checked above), so a frame whose ring around the
+    // sun is lit shows the smaller one, and one that is black shows the full one (with the rays
+    // off, either would be black: the soft-edge width `ramp` is then the only hint, and it is only
+    // a hint: about 1.7 pixels in both pictures on the Mac, whose frames are scaled to 1440 wide).
+    const whichPicture = (item) => (item.glow === undefined ? "none" : item.glow >= 8 ? "small" : "full");
+    const byStep = new Map();
+    frames.forEach((item, index) => {
+      const name = stepAt(index).replace(/^resize \d$/, "resize");
+      const counts = byStep.get(name) ?? { small: 0, full: 0, none: 0 };
+      counts[whichPicture(item)] += 1;
+      byStep.set(name, counts);
+    });
+    t.diagnostic(`frames per test step (small picture/full picture): ${[...byStep].map(([name, counts]) => `${name} ${counts.small}/${counts.full}${counts.none ? `/${counts.none} unread` : ""}`).join(", ")}`);
     if (frames.length) {
       assert.ok(frames.length >= 30, `the screencast saw ${frames.length} frames`);
       // Without drawn times, or with times that disagree with the arrival order for many frames,
@@ -3030,7 +3117,23 @@ test("light rays play at a lower resolution on a large 2× stage; no older or un
         !item.filled || frames.slice(0, index).some((earlier, before) => drawnBefore(before, index) && earlier.markerX > item.markerX + allowed(before, index)));
       // For each such frame, what the page drew in the second before the protocol says it was drawn.
       const drewThen = wrong.map((item) => ({ index: item.index, drawn: drawnMarkers.filter((mark) => mark.at <= painted[item.index].drawnAt * 1000 && mark.at > painted[item.index].drawnAt * 1000 - 1000).map((mark) => mark.x).join(" ") }));
-      assert.deepEqual(wrong, [], `every frame fills the stage and is no older than the ones before it: ${JSON.stringify(frames)}; frames ${resizing.from} to ${resizing.to - 1} were painted while the window resized; the page drew, in the second before each: ${JSON.stringify(drewThen)}`);
+      // Only when the check fails: the failing stretch, run by run (frames of the same test step,
+      // picture and marker reading together). It tells the two causes apart: if the older frames
+      // are `full` while the rays are on, the app showed its held full picture again; if they are
+      // `small` like the newer ones, the same kind of picture was read differently.
+      const stretchNote = () => {
+        const culprits = wrong.map((item) => Math.max(0, frames.slice(0, item.index).findIndex((earlier, before) => drawnBefore(before, item.index) && earlier.markerX > item.markerX + allowed(before, item.index))));
+        const start = Math.max(Math.min(...culprits), wrong[0].index - 8), end = Math.min(wrong.at(-1).index + 1, start + 60);
+        const runs = [];
+        for (let index = start; index <= end && index < frames.length; index++) {
+          const item = frames[index], step = stepAt(index), picture = whichPicture(item), last = runs.at(-1);
+          if (last && last.step === step && last.picture === picture && last.markerX === item.markerX) last.to = index;
+          else runs.push({ from: index, to: index, step, picture, markerX: item.markerX, ramp: item.ramp, glow: item.glow });
+        }
+        const older = wrong.map((item) => whichPicture(item));
+        return `the failing stretch, frames ${start} to ${end}, by test step and picture (small: rays drawn, enlarged soft edge; full: no rays, sharp; ramp: pixels from 10% to 90% across the edges; glow: brightness beside the sun, 0 to 255): ${runs.map((run) => `#${run.from}${run.to > run.from ? `-${run.to}` : ""} [${run.step}] ${run.picture} x ${run.markerX} ramp ${run.ramp} glow ${run.glow}`).join("; ")}; the ${wrong.length} frames that read older: ${older.filter((picture) => picture === "small").length} small, ${older.filter((picture) => picture === "full").length} full, ${older.filter((picture) => picture === "none").length} unread`;
+      };
+      assert.deepEqual(wrong, [], `${wrong.length ? `${stretchNote()}; ` : ""}every frame fills the stage and is no older than the ones before it: ${JSON.stringify(frames)}; frames ${resizing.from} to ${resizing.to - 1} were painted while the window resized; the page drew, in the second before each: ${JSON.stringify(drewThen)}`);
       assert.ok(Math.max(...markers) > markerAt(1.5), `the frames show the scene playing: ${markers.join(" ")}`);
     } else {
       t.diagnostic("the screencast painted no frames in this window, so the frame check says nothing here");
