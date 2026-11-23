@@ -2741,7 +2741,9 @@ async function raysFrame(bytes, stages) {
       const perScene = left !== null && right !== null && markerLeft !== null && right > left ? (right - left) / 200 : perScenePixel;
       // To a hundredth of a scene pixel: the check below catches a step back of 1 (0.04 s).
       const markerX = 60 + (left === null || markerLeft === null ? marker[0] - panel[0] : markerLeft - left) / perScene;
-      return { filled: true, markerX: Math.round(markerX * 100) / 100 };
+      // The picture's size: while the window resizes, the protocol sends some frames scaled (1152×720
+      // for a 1440×900 window) or cut to the new height, which read less exactly (the check says).
+      return { filled: true, markerX: Math.round(markerX * 100) / 100, size: `${image.width}×${image.height}` };
     }
     missed ??= { filled: false, panelX: panelX && Math.round(panelX), marker: Boolean(marker) };
   }
@@ -2863,6 +2865,28 @@ test("light rays play at a lower resolution on a large 2× stage; no older or un
     // Every frame the window paints from here until after the pause is kept (the protocol's
     // screencast), for the check further down.
     await browser.send("Page.startScreencast", { format: "jpeg", quality: 80, maxWidth: 1440, maxHeight: 900, everyNthFrame: 1 });
+    // And the moment the page drew in each rendering frame (after layout, before paint: a
+    // ResizeObserver on an invisible box that changes size every animation frame): the marker's x
+    // in the live picture on the stage, the smaller one when it shows. This says whether the stage
+    // itself ever draws an older moment, which the pictures of the window cannot tell apart from a
+    // misread picture.
+    const markerId = saved.scenes[0].layers.find((layer) => layer.name === "marker").id;
+    await browser.evaluate(`(() => {
+      window.drawnMarkers = []; window.drawnStop = false;
+      const box = document.createElement("div");
+      box.style.cssText = "position:fixed;left:0;top:0;width:1px;height:1px;pointer-events:none;opacity:0";
+      document.body.append(box);
+      new ResizeObserver(() => {
+        if (document.querySelector(".stage img.holding")) return;
+        const pictures = [...document.querySelectorAll(".stage-live .live-picture")];
+        const shown = pictures.find((item) => item.style.transform.startsWith("scale(")) ?? pictures.find((item) => !item.classList.contains("live-layer") && !item.classList.contains("getting-ready"));
+        const x = Number(shown?.querySelector('.scene-svg [data-layer-id="${markerId}"]')?.getAttribute("transform")?.match(/translate\\(\\s*(-?[\\d.]+)/)?.[1]);
+        if (Number.isFinite(x)) window.drawnMarkers.push({ at: Date.now(), x: Math.round(x * 100) / 100 });
+      }).observe(box);
+      let flip = 0;
+      const tick = () => { flip = 1 - flip; box.style.width = (1 + flip) + "px"; if (!window.drawnStop) requestAnimationFrame(tick); };
+      requestAnimationFrame(tick);
+    })()`);
 
     // Right after Play the stage keeps the exact frame until the smaller picture is ready: in no
     // display frame is the full-resolution live picture drawn (at this size it took about half a
@@ -2932,6 +2956,8 @@ test("light rays play at a lower resolution on a large 2× stage; no older or un
       await sleep(150);
     }
     const softAgain = await edgeUntil((edge) => edge.mean >= 2);
+    // The window frames that arrive from the first resize until the stage is back at its size.
+    const resizing = { from: painted.length, to: Infinity };
     for (let step = 0; step < 6; step++) {
       await size(step % 2 ? 900 : 720);
       await sleep(120);
@@ -2940,6 +2966,7 @@ test("light rays play at a lower resolution on a large 2× stage; no older or un
     await browser.waitFor(`(() => { const box = ${stageBox}; return box.viewportHeight === 900 && Math.abs(box.height - ${stage.height}) < 1; })()`, { what: "the stage back at its size in the 900-high window" });
     await browser.waitFor(reducedNow, { what: "the live picture drawn smaller after the resizes" });
     await sleep(200);
+    resizing.to = painted.length;
     // The scene time follows the computer's clock (the scene has no sound), so a scene that ran past
     // its end shows a small time again; the time since Play tells.
     const ended = await sceneTime();
@@ -2960,6 +2987,11 @@ test("light rays play at a lower resolution on a large 2× stage; no older or un
     assert.deepEqual(await browser.evaluate("(() => { window.fullRaysStop = true; return window.fullRays; })()"), [], "the full-resolution picture never draws the rays");
     await sleep(200);
     await browser.send("Page.stopScreencast");
+    // The stage never draws an older moment than one it drew before, from the play to the pause.
+    const drawnMarkers = await browser.evaluate("(() => { window.drawnStop = true; return window.drawnMarkers; })()");
+    const drawnBack = drawnMarkers.filter((item, index) => drawnMarkers.slice(0, index).some((earlier) => earlier.x > item.x));
+    assert.ok(drawnMarkers.length >= 30, `the page recorded ${drawnMarkers.length} rendering frames`);
+    assert.deepEqual(drawnBack, [], `the stage draws no older moment: ${drawnMarkers.map((item) => item.x).join(" ")}`);
 
     // Every painted frame shows the scene filling the stage (never the small drawing before it is
     // enlarged), and the marker never moves back: the stage never went back to the exact frame
@@ -2982,9 +3014,18 @@ test("light rays play at a lower resolution on a large 2× stage; no older or un
       assert.ok(agreed >= 0.8 * pairs, `the arrival order and the drawn times agree for ${agreed} of ${pairs} pairs of frames`);
       // Read to a fraction of a pixel, the same picture gives the marker within 0.5 scene pixels
       // (10 runs on a Mac): a step back of 1 (0.04 s, a frame and a bit) is an older picture.
+      // A frame painted while the window resizes can come scaled (1152×720) or cut to the new
+      // height, and reads up to 2.25 scene pixels below the moment the page drew then (12 runs on a
+      // Mac, drawing on the CPU at 4× and 6× slowdown, each frame against the page's own record):
+      // one in a 1-pixel step back failed a run where the stage drew 498 throughout. Such frames
+      // are held to a step back of 3 (0.13 s), which still catches the stage going back to an
+      // older picture.
+      const during = (index) => index >= resizing.from && index < resizing.to;
       const wrong = frames.map((item, index) => ({ index, ...item })).filter((item, index) =>
-        !item.filled || frames.slice(0, index).some((earlier, before) => drawnBefore(before, index) && earlier.markerX > item.markerX + 1));
-      assert.deepEqual(wrong, [], `every frame fills the stage and is no older than the ones before it: ${JSON.stringify(frames)}`);
+        !item.filled || frames.slice(0, index).some((earlier, before) => drawnBefore(before, index) && earlier.markerX > item.markerX + (during(index) || during(before) ? 3 : 1)));
+      // For each such frame, what the page drew in the second before the protocol says it was drawn.
+      const drewThen = wrong.map((item) => ({ index: item.index, drawn: drawnMarkers.filter((mark) => mark.at <= painted[item.index].drawnAt * 1000 && mark.at > painted[item.index].drawnAt * 1000 - 1000).map((mark) => mark.x).join(" ") }));
+      assert.deepEqual(wrong, [], `every frame fills the stage and is no older than the ones before it: ${JSON.stringify(frames)}; frames ${resizing.from} to ${resizing.to - 1} were painted while the window resized; the page drew, in the second before each: ${JSON.stringify(drewThen)}`);
       assert.ok(Math.max(...markers) > markerAt(1.5), `the frames show the scene playing: ${markers.join(" ")}`);
     } else {
       t.diagnostic("the screencast painted no frames in this window, so the frame check says nothing here");
