@@ -127,28 +127,50 @@ function isInside(folder, file) {
 // pictures have arrived draws it without them every time (backend/chromium-media-links.test.mjs).
 const PICTURE_DELAY = Math.min(5000, Math.max(0, Number(process.env.KINO_RASTER_TEST_PICTURE_DELAY_MS) || 0));
 
+// The picture file a kino-frame://media/ link names, with its type and size, or null when the link
+// names no picture file inside `mediaRoot`.
+async function mediaFile(link, mediaRoot) {
+  if (!mediaRoot) return null;
+  try {
+    const url = new URL(link);
+    // The page adds ?paint=<request number> to each link (desktop/raster-page.cjs).
+    if (url.protocol !== `${MEDIA_SCHEME}:` || url.host !== "media" || (url.search && !/^\?paint=\d{1,16}$/.test(url.search)) || url.hash) return null;
+    const file = await fs.promises.realpath(fileURLToPath(`file://${url.pathname}`));
+    const type = PICTURE_TYPES[path.extname(file).toLowerCase()];
+    if (!type || !isInside(mediaRoot, file)) return null;
+    const info = await fs.promises.stat(file);
+    return info.isFile() && info.size <= MAX_PICTURE_BYTES ? { file, type, info } : null;
+  } catch {
+    return null;
+  }
+}
+
 async function mediaResponse(request, mediaRoot) {
   const missing = () => new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
   if (PICTURE_DELAY) await delay(PICTURE_DELAY);
-  if (!mediaRoot || request.method !== "GET") return missing();
-  let file;
+  const found = request.method === "GET" ? await mediaFile(request.url, mediaRoot) : null;
+  if (!found) return missing();
   try {
-    const url = new URL(request.url);
-    // The page adds ?paint=<request number> to each link (desktop/raster-page.cjs).
-    if (url.host !== "media" || (url.search && !/^\?paint=\d{1,16}$/.test(url.search)) || url.hash) return missing();
-    file = await fs.promises.realpath(fileURLToPath(`file://${url.pathname}`));
+    const bytes = await fs.promises.readFile(found.file);
+    return new Response(bytes, { headers: { "content-type": found.type, "cache-control": "no-store" } });
   } catch {
     return missing();
   }
-  const type = PICTURE_TYPES[path.extname(file).toLowerCase()];
-  if (!type || !isInside(mediaRoot, file)) return missing();
+}
+
+// A tilted layer that links pictures is drawn flat from an SVG file (raster-page.cjs flattenTilts),
+// and a picture drawn from an SVG file loads no links: the page asks here for each such picture.
+// Answers { stamp } (the file's size and modified time, by which the page keeps its flat bitmaps),
+// with data (the picture as a data: URL) when asked for it; null for a link to no picture file.
+async function linkedPicture(ask, mediaRoot) {
+  const found = typeof ask?.link === "string" ? await mediaFile(ask.link, mediaRoot) : null;
+  if (!found) return null;
+  const stamp = `${found.info.size}:${found.info.mtimeMs}`;
+  if (ask.data !== true) return { stamp };
   try {
-    const info = await fs.promises.stat(file);
-    if (!info.isFile() || info.size > MAX_PICTURE_BYTES) return missing();
-    const bytes = await fs.promises.readFile(file);
-    return new Response(bytes, { headers: { "content-type": type, "cache-control": "no-store" } });
+    return { stamp, data: `data:${found.type};base64,${(await fs.promises.readFile(found.file)).toString("base64")}` };
   } catch {
-    return missing();
+    return null;
   }
 }
 
@@ -440,6 +462,7 @@ async function runRasterWorker() {
       sandbox: true, offscreen: true, backgroundThrottling: false, webSecurity: true,
       preload: path.join(__dirname, "raster-page.cjs") },
   });
+  window.webContents.ipc.handle("kino:picture", (_event, ask) => linkedPicture(ask, mediaRoot));
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", event => event.preventDefault());
   // The reason (for example "crashed", "oom" or "killed") reaches the export's error through
