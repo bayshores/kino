@@ -14,7 +14,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import "./inspire.css";
 import { act, referenceClipUrl } from "./api.js";
 import { Bot } from "./bot.jsx";
-import { theAgent } from "./agentLabels.js";
+import { agentBy, theAgent } from "./agentLabels.js";
 import { ResolveImage } from "./resolve.jsx";
 import { asciiCells } from "./resolveCells.js";
 import {
@@ -78,11 +78,7 @@ export function InspireScreen({ data, projectId, now, onBack, say, keysRef, stil
 }
 
 /** The agent behind a search or an idea: {name, color, row} (row: its connected agent, if any). */
-function agentOf(data, by) {
-  if (!by || by === "you") return { name: "you", color: null, row: null };
-  const row = data?.agents?.find((agent) => agent.id === by.id) ?? null;
-  return { name: theAgent(by.name ?? row?.name), color: row?.color ?? by.color ?? null, row };
-}
+const agentOf = agentBy;
 
 /** One frame of a strip (6 frames side by side in one JPEG), as a picture cropped to it. */
 // `height` (px): the frame fills that height and starts at the cell's left edge, so a wider cell
@@ -204,7 +200,7 @@ function WatchView({ data, ref_: ref, live, onBack, onFull, still }) {
   return (
     <section ref={sectionRef} className="screen inspire iv" tabIndex={-1} aria-labelledby="iv-watch-title" onKeyDown={onKeyDown}>
       <div className="iv-body">
-        <Head agent={agent} still={still} mood="look" title={<span id="iv-watch-title">{agent.name} is watching "{ref.title}"</span>} sub="to learn how it is edited, so your video can borrow the style" />
+        <Head agent={agent} still={still} mood="look" title={<span id="iv-watch-title">{agent.label ?? agent.name} is watching "{ref.title}"</span>} sub="to learn how it is edited, so your video can borrow the style" />
         <ol className="iv-steps" aria-label="steps">
           {steps.map((step, index) => (
             <li key={step.name} className={`iv-step ${step.state}`} aria-current={step.state === "now" ? "step" : undefined}>
