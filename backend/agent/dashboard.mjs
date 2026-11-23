@@ -336,20 +336,25 @@ export async function createDashboard({ agentDirectory, agentState, now = Date.n
   const events = [];
   const listeners = new Set();
   let seq = 0;
-  function publish(event) {
+  // The newest seq dropped from `events`: a window behind it must read everything again.
+  let droppedThrough = 0;
+  // `keep: false` sends an event to open streams only: one the next event replaces (a render's
+  // frame count, backend/render-watch.mjs) need not be replayed to a window that reconnects.
+  function publish(event, { keep = true } = {}) {
     const entry = { seq: ++seq, at: new Date(now()).toISOString(), ...event };
-    events.push(entry);
-    if (events.length > EVENTS_KEPT) events.shift();
+    if (keep) {
+      events.push(entry);
+      if (events.length > EVENTS_KEPT) droppedThrough = events.shift().seq;
+    }
     for (const listener of listeners) {
       try { listener(entry); } catch { /* one broken stream must not stop the others */ }
     }
     return entry;
   }
-  // The events after `since`, or null when they are no longer all kept (or the server restarted).
+  // The kept events after `since`, or null when some are no longer kept (or the server restarted).
   function replay(since, bootId) {
     if (bootId !== boot || !Number.isSafeInteger(since) || since < 0 || since > seq) return null;
-    const oldest = events[0]?.seq ?? seq + 1;
-    if (since < oldest - 1) return null;
+    if (since < droppedThrough) return null;
     return events.filter((entry) => entry.seq > since);
   }
   function onEvent(listener) {

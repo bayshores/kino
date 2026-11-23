@@ -190,7 +190,7 @@ test("live panels: the render dock while a render runs", () => {
   // Its bar fills at the render's speed toward the newest report, never past it or back (renderFill.js).
   let fill = nextFill(null, { id: "R3", progress: 0 }, 0);
   fill = nextFill(fill, { id: "R3", progress: 0.38 }, 1000);
-  assert.deepEqual([fill.to, fill.ms, Math.round(fillAt(fill, 1500) * 100)], [0.38, FILL_MS, 19], "no speed measured yet: there in one report interval");
+  assert.deepEqual([fill.to, fill.ms, Math.round(fillAt(fill, 1000 + FILL_MS / 2) * 100)], [0.38, FILL_MS, 19], "no speed measured yet: there in one report interval");
   fill = nextFill(fill, { id: "R3", progress: 0.91 }, 2000);
   assert.deepEqual([fill.from, fill.to, fill.ms, fillAt(fill, 9000)], [0.38, 0.91, 1000, 0.91], "53 points in the last second: the next 53 take a second, and it stops at the report");
   assert.equal(nextFill(fill, { id: "R3", progress: null }, 2500), fill, "encoding reports no progress: it holds");

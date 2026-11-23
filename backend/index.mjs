@@ -19,6 +19,7 @@ import { parseExportDocument } from "./export-document.mjs";
 import { getMp4Encoders } from "./mp4-encoders.mjs";
 import { createExportBatches, exportFileName, withVideoDefaults } from "./export-batches.mjs";
 import { createExportProgressRegistry } from "./export-progress.mjs";
+import { RENDER_WATCH_MS, renderReports } from "./render-watch.mjs";
 import { loadBundledFonts, loadProjectFonts } from "./fonts.mjs";
 import { createFontCatalog, withoutMachineOnly } from "./font-catalog.mjs";
 import { ensureDocumentFonts } from "./font-selection.mjs";
@@ -494,24 +495,19 @@ const dashboardRoutes = createDashboardRoutes({
   previewCache: createPreviewCache({ dataDirectory: dataRoot, maxBytes: dashboard.settings().compute.previewCacheMegabytes * 1024 * 1024 }),
   previewEnabled: () => previewCacheOn() && dashboard.settings().compute.previewCache !== false, renderSettings: machineSettings,
 });
-// The render queue: tell open dashboards when a render job moves on.
+// The render queue: tell open dashboards when a render job moves on, 4 times a second while one
+// runs and once a second otherwise (render-watch.mjs).
 const renderStates = new Map();
-setInterval(async () => {
+async function watchRenders() {
+  let running = false;
   try {
-    const jobs = await agentService.renderJobs();
-    for (const job of jobs) {
-      const state = JSON.stringify([job.status, job.progress == null ? null : Math.round(job.progress * 100), job.path]);
-      if (renderStates.get(job.id) === state) continue;
-      renderStates.set(job.id, state);
-      dashboard.publish({ type: "render", projectId: job.projectId, job });
-    }
-    // Jobs the agent service no longer keeps are forgotten here too.
-    if (renderStates.size > jobs.length) {
-      const kept = new Set(jobs.map((job) => job.id));
-      for (const id of renderStates.keys()) if (!kept.has(id)) renderStates.delete(id);
-    }
+    const check = renderReports(renderStates, await agentService.renderJobs());
+    running = check.running;
+    for (const { job, keep } of check.reports) dashboard.publish({ type: "render", projectId: job.projectId, job }, { keep });
   } catch (error) { console.warn(`[kino] The render queue could not be read: ${error.message}`); }
-}, 1000).unref();
+  setTimeout(watchRenders, running ? RENDER_WATCH_MS.running : RENDER_WATCH_MS.idle).unref();
+}
+setTimeout(watchRenders, RENDER_WATCH_MS.idle).unref();
 const safeId = /^[a-zA-Z0-9_.:-]{1,128}$/;
 // A comment's JSON is small: 2,000 characters of text and at most 20 mentions.
 const COMMENT_BODY_LIMIT = 64 * 1024;

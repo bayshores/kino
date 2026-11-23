@@ -85,6 +85,7 @@ Which file does what, for a first code change.
 | `backend/lottie-images.mjs`         | Real bitmap decoding, density selection, and resizing |
 | `backend/lottie-png.mjs`            | Lossless RGBA PNG encoding for embedded Lottie assets |
 | `backend/export-batches.mjs`         | Immutable scene snapshots, cancellable queues and result files |
+| `backend/render-watch.mjs` and `frontend/dashboard/renderFill.js` | The render queue's reports to open dashboards (each new frame 4 times a second while a render runs, once a second otherwise) and the bars that fill from them at the render's speed |
 | `backend/zip.mjs` and `backend/png-sequence.mjs` | Disk-streamed ZIP archives and lossless frame sequences |
 | `backend/pieces.mjs`                  | Pieces saved in the workspace (`<data>/pieces`): save, list, rename, delete, export, import; they keep their media alive |
 | `backend/piece-file.mjs`              | The `.kinopiece` file: writes with `zip.mjs`, reads with strict limits (no links, no unsafe paths, stored entries only) |
