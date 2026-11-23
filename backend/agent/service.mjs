@@ -9,7 +9,7 @@
 // Problems are answers too (isError: true), never HTTP errors, so the agent always gets a
 // readable reason, the operation number and a "did you mean".
 import { AsyncLocalStorage } from "node:async_hooks";
-import { readFile, writeFile, mkdir, rename, copyFile, readdir, stat } from "node:fs/promises";
+import { readFile, writeFile, mkdir, rename, copyFile, readdir, stat, rm } from "node:fs/promises";
 import { callStarted } from "../render-activity.mjs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -9148,7 +9148,7 @@ export function createAgentService(deps) {
             await writeFile(file, JSON.stringify({ ...creditsJson, size: item.size }), { mode: 0o600 });
             saved.creditsJson = { path: file, count: creditsJson.credits.length };
           } catch (error) { saved.warnings = [...saved.warnings, `credits.json not written: ${error.message}`]; }
-        }
+        } else await rm(`${target.replace(/\.[a-z0-9]+$/i, "")}.credits.json`, { force: true }).catch(() => {}); // a render with no credits leaves none from an older file of the same name
         // After a final render with sound: are the picture and the sound in step (ITU-R BT.1359)?
         if (job.quality === "final" && ["mp4", "webm", "mov"].includes(job.format)) {
           try { const finding = await avOffsetFinding(target); if (finding) saved.avOffset = finding; }
