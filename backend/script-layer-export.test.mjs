@@ -58,6 +58,20 @@ test("a frame drawn once is not drawn again; another value, time or pixel ratio 
   assert.equal(scriptFrameCacheSize(), 5);
 });
 
+test("a batch of times draws each script layer in one request (one mount) and keeps each time's own failures", async () => {
+  clearScriptFrameCache();
+  const requests = [];
+  const renderer = { render: async ({ name, frames }) => {
+    requests.push(`${name}:${frames.map((frame) => frame.time).join(",")}`);
+    return frames.map((frame) => (name === "b" && frame.time === 0.5 ? { error: { message: "boom", phase: "draw", time: 0.5 } } : { png: Buffer.from(`${name}${frame.time}`), empty: false }));
+  } };
+  const layer = (id, name) => ({ id, type: "script", name, x: 0, y: 0, width: 100, height: 50, script: BAR, inputs: [{ key: "reveal", type: "number" }], values: { reveal: 1 }, animations: [] });
+  const scene = { width: 200, height: 100, duration: 1, layers: [layer("L1", "a"), layer("L2", "b")] };
+  const at = await sceneScriptFrames(scene, { dimensions: { width: 200, height: 100 }, renderer }).prepareEach([0, 0.25, 0.5]);
+  assert.deepEqual(requests, ["a:0,0.25,0.5", "b:0,0.25,0.5"], "two requests for three times, not six");
+  assert.deepEqual([at.get(0), at.get(0.5)], [undefined, ['script layer "b": boom at 0.50 s (draw)']]);
+});
+
 test("a Lottie export refuses a script layer, names it and says what to use instead", async () => {
   const layer = createLayer("script", { id: "L1", name: "bars", width: 100, height: 50, script: BAR, inputs: [{ key: "reveal", type: "number" }], values: { reveal: 1 } });
   const scene = createScene({ id: "s1", width: 200, height: 100, duration: 1, layers: [layer] });
