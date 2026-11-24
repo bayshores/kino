@@ -10,7 +10,7 @@
 // row of thumbnails or shelves, music, sounds with a player). Every action is a button; Esc
 // closes the detail. Its data comes from inspireView.js; every action is an agent verb run as
 // you (api.act), like the rest of the dashboard.
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "./inspire.css";
 import { act, referenceClipUrl } from "./api.js";
 import { Bot } from "./bot.jsx";
@@ -19,7 +19,7 @@ import { ResolveImage } from "./resolve.jsx";
 import { asciiCells } from "./resolveCells.js";
 import {
   BOARD_LIMIT, SHOW_OPTIONS, SORT_OPTIONS, SOUND_CATEGORIES, arrange, boardRows, boardTiles, clockWords, factRows, filmCells, filterBoards, ideaFrames, ideasSummary,
-  ideaTimeWords, kindCounts, searcher, shelves, soFarWords, soundDetail, soundNote, soundRow, soundtrackRows, musicOrder, seekTime, songPlayhead, songSeek, stepStates, ticks, tileChips, tileLabel, tileWords, tiles, viewWords, watchSentence,
+  ideaTimeWords, kindCounts, readingSounds, searcher, shelves, soFarWords, soundDetail, soundNote, soundRow, soundtrackRows, musicOrder, seekTime, songPlayhead, songSeek, stepStates, ticks, tileChips, tileLabel, tileWords, tiles, viewWords, watchSentence,
 } from "./inspireView.js";
 
 // The tall thumbnail of a Short gets its own address: the route is cached for good, so the same
@@ -164,13 +164,64 @@ function ReadLine({ ref_: ref, live }) {
 }
 
 /**
- * The reference being read, as the stage's frame (Dashboard.jsx, while the screen follows the
- * agent): the frame kino measures now, its cuts so far under it, then its name, its length and
- * "All found" for the Inspire page.
+ * Puts the height of the stage grid's frame row on the grid as --row-h (stage.css sizes the two
+ * frames from it, so they fill the row and everything under them keeps their two edges).
  */
-export function ReferenceFrame({ reference: ref, live, onAll }) {
+function useRowHeight(ref) {
+  useLayoutEffect(() => {
+    const element = ref.current;
+    const grid = element?.parentElement;
+    if (!element || !grid) return undefined;
+    const measure = () => {
+      const height = `${element.clientHeight}px`;
+      if (grid.style.getPropertyValue("--row-h") !== height) grid.style.setProperty("--row-h", height);
+    };
+    measure();
+    // The next frame: setting it at once inside the observer's callback can resize the row again.
+    let frame = 0;
+    const observer = new ResizeObserver(() => { cancelAnimationFrame(frame); frame = requestAnimationFrame(measure); });
+    observer.observe(element);
+    return () => { cancelAnimationFrame(frame); observer.disconnect(); grid.style.removeProperty("--row-h"); };
+  }, [ref]);
+}
+
+/**
+ * The reference being read, beside your video on the stage (Dashboard.jsx, while the screen
+ * follows the agent): the frame kino measures now, its cuts so far under it, then its name, its
+ * length and "All found" for the Inspire page. A sound is no picture: its search's sounds as
+ * waveforms, the one being read marked, and the search's words.
+ */
+export function ReferenceFrame({ reference: ref, live, inspire, onAll }) {
+  const sectionRef = useRef(null);
+  useRowHeight(sectionRef);
+  if (ref.kind === "sound") {
+    const { words, count, rows } = readingSounds(inspire, ref.id);
+    return (
+      <section ref={sectionRef} className="ref-frame ref-sound" aria-label={`The sound being read: ${ref.title}`}>
+        <div className="ref-fit">
+          <ol className="ref-sounds" aria-label="Sounds found">
+            {rows.map((row) => (
+              <li key={row.id} className={`ref-sound-row${row.now ? " now" : ""}`} aria-current={row.now ? "true" : undefined}>
+                <span className="ref-sound-words">
+                  <span className="ref-sound-title" title={row.title}>{row.title}</span>
+                  <span className="ref-length">{row.length}</span>
+                  {row.now ? <span className="ref-sound-chip">Reading</span> : null}
+                </span>
+                {row.peaks.length ? <Wave peaks={row.peaks} label={`${row.title}: waveform`} /> : <span className="ref-sound-flat" aria-hidden="true" />}
+              </li>
+            ))}
+          </ol>
+          <p className="ref-caption">
+            <span className="ref-title" title={words}>{words}</span>
+            <span className="ref-length">{count}</span>
+            <button type="button" className="insp-btn" onClick={onAll}>All found</button>
+          </p>
+        </div>
+      </section>
+    );
+  }
   return (
-    <section className="ref-frame" aria-label={`The reference being studied: ${ref.title}`}>
+    <section ref={sectionRef} className="ref-frame" aria-label={`The reference being studied: ${ref.title}`}>
       <div className="ref-fit">
         <ReadPicture ref_={ref} live={live} />
         <ReadLine ref_={ref} live={live} />

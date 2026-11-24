@@ -688,6 +688,7 @@
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--fg-mid);
 }
 .tl-label.agent { color: var(--agent); }
+.tl-label > .tl-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tl-content .track { position: relative; cursor: pointer; background: var(--lane); border-bottom: 1px solid var(--bg0); }
 .tl-content .row-button { width: auto; border-radius: 0; padding: 0 1ch 0 var(--tl-pad); }
 .tl-content .row-button:hover { background: var(--bg2); }

@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  SEARCHING_TILES, arrange, boardRows, boardTiles, briefLine, detailRows, factRows, viewWords, filmCells, filterBoards, foundCount, ideaFrames, kindCounts, shelves, soundDetail, soundNote, soundRow, ideasSummary, ideaTimeWords, lengthWords, motionWords, searcher, soFarWords, soundtrackRows, musicOrder, seekTime, songPlayhead, songSeek, sourceWords, stepStates, ticks, tileChips, tileLabel, tileWords, tiles,
+  SEARCHING_TILES, arrange, boardRows, boardTiles, briefLine, detailRows, factRows, viewWords, filmCells, filterBoards, foundCount, ideaFrames, kindCounts, shelves, soundDetail, soundNote, soundRow, readingSounds, ideasSummary, ideaTimeWords, lengthWords, motionWords, searcher, soFarWords, soundtrackRows, musicOrder, seekTime, songPlayhead, songSeek, sourceWords, stepStates, ticks, tileChips, tileLabel, tileWords, tiles,
   watchSentence, withInspireEvent,
 } from "./dashboard/inspireView.js";
 import { applyEvent, fromSnapshot, needKey, needsYouRows, optionLabel } from "./dashboard/state.js";
@@ -120,6 +120,12 @@ test("boards: All found and Saved pinned, one board per search newest first, a f
   assert.deepEqual([row.title, row.length, row.saved, Math.round(row.peak * 100), row.peaks.length], ["Soft whoosh", "0:02", true, 52, 3]);
   assert.deepEqual(soundDetail(sound), [["length", "2.1 s"], ["peak", "1.1 s in"], ["loudness", "-18 LUFS"], ["source", "YouTube"]]);
   assert.equal(soundNote({ id: sound.id, title: 'Soft "air" whoosh' }), `use sound yt:SSSSSSSSSSS "Soft 'air' whoosh"`);
+  // Beside the stage while one is read: its search's words and sounds, the one being read in sight.
+  const ids = ["a", "b", "c", "d", "e"].map((letter) => `yt:${letter.repeat(11)}`);
+  const reading = { searches: [{ n: 5, query: "riser", kind: "sounds", ids }], refs: Object.fromEntries(ids.map((id, index) => [id, { id, kind: "sound", title: `Riser ${index + 1}`, duration: 4, state: index === 3 ? "measuring" : "measured" }])) };
+  const beside = readingSounds(reading, ids[3], 3);
+  assert.deepEqual([beside.words, beside.count, beside.rows.map((each) => [each.title, each.now])], ["riser", 5, [["Riser 2", false], ["Riser 3", false], ["Riser 4", true]]]);
+  assert.deepEqual(readingSounds({ searches: [], refs: { [sound.id]: sound } }, sound.id).rows.map((each) => each.title), ["Soft whoosh"], "a sound read outside a search");
 });
 
 test("dashboard events: a project's inspire replaces it, a reference's update changes only that one", () => {

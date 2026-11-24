@@ -1916,11 +1916,11 @@ export function Dashboard() {
     );
   } else if (screen.name === "main") {
     body = (
-      <main className={`panes screening${refFront ? " ref-front" : listOpen && !(zoomed && pane !== 2) ? (wide ? " side" : " list-open") : ""}${stripOpen ? " strip-open" : ""}${zoomed ? " zoomed" : ""}${listOpen && agentView === "seen" && enlarged && seenFiles.includes(enlarged) ? " seen-open" : ""}`} aria-label="Dashboard" inert={waiting}
+      <main className={`panes screening${refFront ? ` ref-front${reading.kind === "sound" ? " ref-sound" : ""}` : listOpen && !(zoomed && pane !== 2) ? (wide ? " side" : " list-open") : ""}${stripOpen ? " strip-open" : ""}${zoomed ? " zoomed" : ""}${listOpen && agentView === "seen" && enlarged && seenFiles.includes(enlarged) ? " seen-open" : ""}`} aria-label="Dashboard" inert={waiting}
         style={{ "--stage-aspect": scene?.width && scene?.height ? scene.width / scene.height : 16 / 9 }}>
         {stage}
-        {/* A reference being read has the frame; the video is the small frame beside it, and a click on it brings it back. */}
-        {refFront ? <ReferenceFrame reference={reading} live={data.inspire.live?.id === reading.id ? data.inspire.live : null} onAll={() => setScreen({ name: "inspire" })} /> : null}
+        {/* A reference being read stands beside the video, the two filling the frame's row; a click on the video brings it back alone. */}
+        {refFront ? <ReferenceFrame reference={reading} live={data.inspire.live?.id === reading.id ? data.inspire.live : null} inspire={data.inspire} onAll={() => setScreen({ name: "inspire" })} /> : null}
         {refFront ? <button type="button" className="ref-back" onClick={() => swapFront("main")} aria-label="Your video: bring it back to the front"><span>Your video</span></button> : null}
         {/* The earlier lines, checks, looks and notes: right of the frame on a wide window, under
             the frame (once it has stepped back) on a narrower one. Another pane filling the window
