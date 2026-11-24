@@ -3,7 +3,7 @@
 // and its answers sit beside it; on hold it is "On hold" and Release; while a render runs it is
 // the frame count and Cancel. The words are plain functions in agentView.js (voiceLine).
 import React, { useState } from "react";
-import { continuing, voiceLine } from "./agentView.js";
+import { continuing, undoableTurn, voiceLine } from "./agentView.js";
 import { continueAgent, frameUrl, renderFileUrl, stopContinued } from "./api.js";
 import { continuePrompt } from "../../engine/continuePrompt.js";
 import { clock } from "./format.js";
@@ -143,7 +143,7 @@ export function Voice({ data, agent, now, scene, time, still, ask = null, onRun,
           </span>
         ) : null}
         <span className="voice-tools">
-          {line.before?.rev != null && line.state !== "need" && line.state !== "ask" ? (
+          {undoableTurn(data) && line.state !== "need" && line.state !== "ask" ? (
             <button type="button" className="voice-icon" onClick={() => onRun("undo")} aria-label="Undo the last turn" title="Undo the last turn (u)" aria-keyshortcuts="u"><ToolIcon name="undo" />Undo</button>
           ) : null}
         </span>

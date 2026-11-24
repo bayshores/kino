@@ -44,7 +44,7 @@ import { agentChips, idleLine, renderAgent, runningRender } from "./topbar.js";
 import { useRenderFill } from "./renderFill.js";
 import { usePreviewList } from "./previewCache.jsx";
 import { AgentPane } from "./agentPane.jsx";
-import { agentOfCalls, canWake, needWords, shownAgent, wakeFor } from "./agentView.js";
+import { agentOfCalls, canWake, needWords, shownAgent, undoableTurn, wakeFor } from "./agentView.js";
 import { theAgent, withAgentLabels } from "./agentLabels.js";
 import { noteCursorRows, noteGroups, noteReader, readerLine } from "./noteSpot.js";
 import { Bot } from "./bot.jsx";
@@ -1111,7 +1111,7 @@ export function Dashboard() {
     if (screen.name === "turn") return screen.turn;
     if (list === 4 && logTab === "log" && turns[cursors[4]]) return turns[cursors[4]].id;
     if (checkpoint) return checkpoint.turn;
-    return [...(data?.agent?.turns ?? [])].reverse().find((entry) => entry.edits.length && !entry.reverted)?.id ?? null;
+    return undoableTurn(data);
   };
 
   const toggleHold = useCallback(async (on = !data?.hold?.on, note = "") => {
