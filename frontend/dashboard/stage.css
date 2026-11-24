@@ -9,11 +9,13 @@
      two edges (the agent's line, then play, the time and your marks, then the strip). */
   --gutter: clamp(64px, 12.7vw, 183px);
   /* The middle column is as wide as the frame at the frame row's height (--well-h, measured by
-     panes.jsx StagePane), so on a short window it narrows to the frame and the two sides share
-     the rest; never under 760 px (a tall video keeps a readable timeline). */
-  --center: minmax(min(760px, 100% - 2 * var(--gutter)), calc(var(--well-h, 100vh) * var(--stage-aspect, 1.7778)));
+     panes.jsx StagePane), so on a short window it narrows to the frame and the two sides (--edge)
+     share the rest. One length, never wider than the room between the gutters and never under
+     760 px (a tall video keeps a readable timeline), so the frame itself never gets smaller. */
+  --edge: minmax(var(--gutter), 1fr);
+  --center: clamp(min(760px, 100% - 2 * var(--gutter)), var(--well-h, 100vh) * var(--stage-aspect, 1.7778), 100% - 2 * var(--gutter));
   display: grid; gap: 0; padding: 4px 0 12px; min-height: 0;
-  grid-template-columns: [full-start] minmax(var(--gutter), 1fr) [center-start] var(--center) [center-end] minmax(var(--gutter), 1fr) [full-end];
+  grid-template-columns: [full-start] var(--edge) [center-start] var(--center) [center-end] var(--edge) [full-end];
   grid-template-rows: [frame-start] minmax(0, 1fr) [frame-end list-start list-end voice-start] auto [voice-end controls-start] 40px [controls-end strip-start] auto [strip-end];
   grid-template-areas: none;
 }
@@ -31,13 +33,15 @@
   --side-gap: 32px;
   --chrome: 260px;
   --side: clamp(420px, calc(100vw - 2 * var(--gutter) - var(--side-gap) - (100vh - var(--chrome)) * var(--stage-aspect, 1.7778)), 520px);
-  --center: minmax(min(760px, 100% - 2 * var(--gutter) - var(--side-gap) - var(--side)), calc(var(--well-h, 100vh) * var(--stage-aspect, 1.7778)));
-  grid-template-columns: [full-start] minmax(var(--gutter), 1fr) [center-start] var(--center) [center-end] var(--side-gap) [side-start] var(--side) [side-end] minmax(var(--gutter), 1fr) [full-end];
+  --center-room: calc(100% - 2 * var(--gutter) - var(--side-gap) - var(--side));
+  --center: clamp(min(760px, var(--center-room)), var(--well-h, 100vh) * var(--stage-aspect, 1.7778), var(--center-room));
+  grid-template-columns: [full-start] var(--edge) [center-start] var(--center) [center-end] var(--side-gap) [side-start] var(--side) [side-end] var(--edge) [full-end];
   grid-template-rows: [frame-start] minmax(0, calc((100vw - 2 * var(--gutter) - var(--side-gap) - var(--side)) / var(--stage-aspect, 1.7778))) [frame-end list-start list-end voice-start] auto [voice-end controls-start] 40px [controls-end strip-start] auto [strip-end] minmax(0, 1fr) [page-end];
 }
 .panes.screening.side.strip-open { --chrome: calc(208px + clamp(170px, 25vh, 320px)); }
-/* A pane filling the window (+) takes the whole middle. */
-.panes.screening.zoomed { --center: minmax(0, 1fr); }
+/* A pane filling the window (+) takes the whole middle: fixed gutters, so the middle is the only
+   flexible column (with flexible sides too, the three shared the width and the frame got smaller). */
+.panes.screening.zoomed { --edge: var(--gutter); --center: minmax(0, 1fr); }
 .panes.screening > .pane { border: 0; }
 /* A pane's title and facts are for screen readers here: the page shows no pane boxes. */
 .panes.screening > .pane > h2 {
