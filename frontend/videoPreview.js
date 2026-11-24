@@ -116,6 +116,28 @@ export const CAPTURE_MARGIN = 0.1;
 // Capture starts this much (seconds) before a window, so its first picture is ready at the switch.
 export const CAPTURE_LEAD = 0.3;
 
+// A captured video's hidden decoder <video> (ScenePreview) holds its file loaded only while the
+// playhead is this near the video's shown time (scene seconds): DECODER_AHEAD before it shows, so
+// it has a picture by then, and DECODER_BEHIND after. Before, every captured video of the scene
+// kept a loaded decoder: an agent's edit that put a glow on ten 1080p shots of a 46 s scene made
+// ten at once (twice while the new picture got ready under the old), and once playing had passed
+// each shot, their buffered files held about 600 MB more in the window's renderer.
+export const DECODER_AHEAD = 2;
+export const DECODER_BEHIND = 0.5;
+
+/**
+ * True when the decoder of video layer `layer` should hold its file at scene time `time`: the
+ * layer's shown span (videoShownSpan) meets [time - DECODER_BEHIND, time + DECODER_AHEAD]. The
+ * stage loops, so near the end of a `duration`-second scene its start counts as ahead too.
+ */
+export function decoderNear(layer, time, duration = 0) {
+  const [from, to] = videoShownSpan(layer);
+  const meets = (start, end) => from <= end && to >= start;
+  if (meets(time - DECODER_BEHIND, time + DECODER_AHEAD)) return true;
+  const wrapped = time + DECODER_AHEAD - duration;
+  return duration > 0 && wrapped > 0 && meets(0, wrapped);
+}
+
 // A layer turned in 3D (drawn through SVG <use> triangles, render.js triangleTiltTag) or a mask:
 // a canvas inside a <use>, a pattern or a mask draws nothing, so a video under one keeps a
 // captured picture for its whole shown time.
