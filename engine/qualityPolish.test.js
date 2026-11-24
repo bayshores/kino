@@ -1073,7 +1073,7 @@ test("silent_edit: a song over a cut-led edit with no sound effect is advice, wi
   assert.match(finding.message, /^5 visible actions \(5 cuts, 0 designed moves\) play under the song with no sound effect\.$/);
   // place_sounds {at:"all"} offers nothing here (no designed move, no measured clip), so the hint gives the cuts' times, the ones on a song hit first.
   assert.doesNotMatch(finding.fix.text, /sounds the designed moves/);
-  assert.match(finding.fix.text, /place_sounds", at:\[\{at:4, what:"whoosh"\}, \{at:8, what:"whoosh"\}\]/);
+  assert.match(finding.fix.text, /place_sounds", at:\[\{at:4, what:"<the sound of what happens on screen>"\}, \{at:8, what:"<the sound of what happens on screen>"\}\]/);
   assert.match(finding.fix.text, /library \{topic:"inspire", search:"<the action in words>", kind:"sounds"\}/);
   const model = kinoTimeline(scene({ duration: 12, layers: [...shots, song] }), "scene", { fonts: defaultFonts });
   assert.deepEqual(visibleActions(techniquesUsed(model)).all, []);

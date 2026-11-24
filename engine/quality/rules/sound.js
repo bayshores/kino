@@ -841,7 +841,7 @@ export function silentEdit(model, ctx) {
   const hits = (ctx.cues ?? []).filter((cue) => (cue?.kind === "onset" || cue?.kind === "accent") && Number.isFinite(cue.time)).map((cue) => cue.time);
   const onHit = plain.filter((time) => hits.some((hit) => Math.abs(hit - time) <= reach));
   const picks = (onHit.length ? onHit : plain).slice(0, 4);
-  const timed = picks.length ? `edit {ops:[{op:"place_sounds", at:[${picks.map((time) => `{at:${time}, what:"whoosh"}`).join(", ")}]}]}` : "";
+  const timed = picks.length ? `edit {ops:[{op:"place_sounds", at:[${picks.map((time) => `{at:${time}, what:"<the sound of what happens on screen>"}`).join(", ")}]}]}` : "";
   const how = [
     moves.length ? 'place_sounds {at:"all"} sounds the designed moves on the song\'s hits' : "",
     timed ? `place_sounds does not offer plain cuts under at:"all": give their times (${onHit.length ? "cuts on a song hit" : "cuts"}): ${timed}` : "",
