@@ -4460,6 +4460,7 @@ test("storyboard screen: the rough cut, the filmstrip and the shot panel show ev
   assert.deepEqual(card.cut, { play: "Play the rough cut (no sound)", clock: "0:00.0 / 0:08.8", covered: ["", "App (unverified)"] }, "the rough cut, with the app's covered areas on it");
   assert.deepEqual(card.videos, [[true, true, data.shots[0].media.src]], "one file, muted, still until play");
   assert.deepEqual(card.clips, ["S1", "S2", "S3", "S4", "S5"]);
+  assert.equal(await browser.evaluate(textOf('.board-clip[data-shot="S4"] .clip-words')), "The dragon is back", "a title card's clip is its words, not a still");
   assert.deepEqual(card.roles, data.shots.map((shot, index) => (shot.role ? `${index + 1} ${shot.role[0].toUpperCase()}${shot.role.slice(1)}` : null)).filter(Boolean), "the story roles kino picks moves for, in the number chip");
   assert.deepEqual(card.answers, ["Approve", "Change"], "no changes yet: approve, and Change (which presses redo)");
   assert.deepEqual([card.stills, card.watch], [0, false], "no stills of the stage and no watch line: nothing is built yet");

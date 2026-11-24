@@ -33,7 +33,8 @@
 .board-stage { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 
 /* The player: the video's own shape on a quiet stage. A press anywhere on the picture plays. */
-.board-cut { display: grid; place-items: center; min-width: 0; background: var(--bg1); }
+/* The stage is black to the column's edges, like any player: the picture sits in its middle. */
+.board-cut { display: grid; place-items: center; min-width: 0; background: #000; }
 .cut-monitor { position: relative; container-type: size; overflow: hidden; width: min(100%, calc(var(--cut-h) * var(--cut-ratio, 1.7778))); aspect-ratio: var(--cut-ratio, 1.7778); }
 .cut-footage { position: absolute; display: block; max-width: none; object-fit: fill; }
 .cut-footage[hidden] { display: none; }
@@ -65,7 +66,7 @@
 @keyframes strip-in { from { opacity: 0; transform: translateY(4px); } }
 .board-clip { all: unset; box-sizing: border-box; position: relative; display: block; width: 100%; height: 100%; overflow: hidden; background: #000; cursor: pointer; }
 /* The shot's still, side by side as on a strip of film. The shots not picked are dimmed. */
-.clip-film { position: absolute; inset: 0; background-repeat: repeat-x; background-size: auto 100%; opacity: 0.55; transition: opacity var(--quick) var(--ease-in); }
+.clip-film { position: absolute; inset: 0; display: grid; place-items: center; background-repeat: no-repeat; background-size: cover; background-position: 50% 40%; opacity: 0.55; transition: opacity var(--quick) var(--ease-in); }
 .board-clip:hover .clip-film { opacity: 0.8; }
 .board-clip.on .clip-film { opacity: 1; }
 /* The picked shot's ring: two tones, so it shows on a light and on a dark picture. */
@@ -84,7 +85,8 @@
 .seg-marks i { box-sizing: border-box; width: 8px; height: 8px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.7); }
 .seg-marks .mark-look { background: var(--yellow); }
 .seg-marks .mark-change { background: rgb(0 0 0 / 0.72); border: 2px solid #fff; }
-.clip-role-word { margin-left: 0.5ch; }
+.clip-role-word { margin-left: 0.5ch; font-family: var(--sans); font-weight: 600; }
+.clip-words { box-sizing: border-box; max-width: 100%; padding: 0 8px; overflow: hidden; font-family: var(--sans); font-size: 13px; font-weight: 600; line-height: 1.2; white-space: nowrap; text-overflow: ellipsis; }
 @container (max-width: 96px) { .clip-role-word { display: none; } }
 @container (max-width: 64px) { .clip-len { display: none; } .seg-marks { top: auto; bottom: 6px; left: 5px; right: auto; } }
 /* The song's beats, the pointer's line and the playhead. */
