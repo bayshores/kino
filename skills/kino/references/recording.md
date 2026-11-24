@@ -59,6 +59,9 @@ Contents: Recording · Steps and marks · Editing a recording · Privacy and per
   the clip ends sooner), `hold` (seconds a zoom stays, default 2.5).
 - Fill the frame with the clip for zooms: the zoom scales the clip itself, so a clip in a corner
   would grow past its box. Cut dead time first (`split_layer {from, to}`), then the move.
+- A trimmed or sped-up clip (mediaOffset, mediaDuration, mediaSpeed, Speed animations) gets each
+  zoom where it shows that click; clicks it does not show get none, and a zoom that runs past its
+  end is cut there. Change the clip's timing first, or send the move again after.
 - A page zoomed in the take (CSS `scale(2.4)`, a browser at 200%) draws its UI larger than
   kino assumes: `update_layer {layer:"screen", properties:{uiZoom:2.4}}` (1 to 4, default 1) so
   screen_unreadable counts points at that zoom instead of calling a full-width take unreadable.

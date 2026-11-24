@@ -258,16 +258,20 @@ export function clampFocus(center, view, frame) {
 /**
  * Zoom ranges made from the clicks (and from marks with no click within 1 s): each click zooms
  * from `lead` s before it to `hold` s after it, ranges closer than `mergeGap` s join, clicks in the
- * last `edge` s are left out and every range ends `endGap` s before the end. Each range:
- * {start, end, level, focus: [{t, x, y}]}, the camera's center from each time on.
+ * last `edge` s are left out and every range ends `endGap` s before the end. `from` and `to` (file
+ * seconds, default the whole recording) are the stretch a clip shows: clicks outside it are left
+ * out and ranges are cut to it. Each range: {start, end, level, focus: [{t, x, y}]}, the camera's
+ * center from each time on.
  */
-export function autoZooms(rec, { level = 2, lead = 0.3, hold = 2.5, mergeGap = 2.5, edge = 1, endGap = 0.8, marks = true } = {}) {
+export function autoZooms(rec, { level = 2, lead = 0.3, hold = 2.5, mergeGap = 2.5, edge = 1, endGap = 0.8, marks = true, from = 0, to = rec.duration } = {}) {
   // Clicks outside a window or area recording are not in the picture: no zoom.
   const anchors = rec.clicks.filter(([, x, y]) => inPicture(rec, x, y)).map(([t]) => t);
   if (marks) for (const [t] of rec.marks) if (!rec.clicks.some(([at]) => Math.abs(at - t) <= 1)) anchors.push(t);
+  const first = Math.max(0, from);
+  const last = Math.min(rec.duration, to);
   const ranges = anchors
-    .filter((t) => t < rec.duration - edge)
-    .map((t) => ({ start: Math.max(0, t - lead), anchor: t, end: Math.min(t + hold, rec.duration - endGap) }))
+    .filter((t) => t >= first && t < last - edge)
+    .map((t) => ({ start: Math.max(first, t - lead), anchor: t, end: Math.min(t + hold, last - endGap) }))
     .filter((range) => range.end > range.start)
     .sort((a, b) => a.start - b.start);
   const merged = [];
