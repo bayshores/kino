@@ -359,7 +359,7 @@ export async function fitLimiterCeiling(inputs, graph, { codecArgs, format, dire
  */
 export function describeLevels({ integratedLufs, loudnessRangeLu = null, truePeakDbtp }, loudness = null) {
   if (truePeakDbtp === null) return "silent";
-  const held = !loudness?.held ? "" : loudness.heldBy ? `, held under: ${loudness.heldBy}${loudness.loudestAt == null ? "" : ": lower those sounds to reach it"}`
+  const held = !loudness?.held ? "" : loudness.heldBy ? `, held under: ${loudness.heldBy}${loudness.loudestAt == null ? "" : ": lower the effects there to reach it; if those are the song's own hits, this is as loud as it gets without squashing it"}`
     : loudness.loudestAt == null ? ", held under by its loudest peak: lower it to reach it" : `, held under by the peak at ${loudness.loudestAt} s: lower that sound to reach it`;
   const why = loudness?.why ? `: ${loudness.why}` : "";
   // Brief peaks limited past 6 dB to reach the target: how much, where, and the most taken elsewhere.
