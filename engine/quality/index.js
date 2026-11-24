@@ -20,7 +20,7 @@ import { driftOnEveryShot, evenShotLengths, fadeOnlyEntrances, pageChrome, split
 import { cutOffAtRest, fontFallback, heldStatic, offBrandFont, renderArtifact, smallOnEmpty, textCollision, textGhost, textOnBusy, textWrap } from "./rules/polish.js";
 import { frozenScreen, screenUnreadable } from "./rules/screens.js";
 import { speechCaptions, speechCut, speechQuotes, speechUnplayed } from "./rules/speech.js";
-import { bedJump, endOnFade, muteWord, musicHardStop, musicStall, musicTurn, noMusic, sfxRestraint, speechFragment, voiceLevelSpread, voiceUnderBed, volumeChurn } from "./rules/sound.js";
+import { bedJump, endOnFade, muteWord, musicHardStop, musicStall, musicTurn, noMusic, sfxRestraint, silentEdit, speechFragment, voiceLevelSpread, voiceUnderBed, volumeChurn } from "./rules/sound.js";
 import { textLoad } from "./rules/load.js";
 import { wordLoad } from "./rules/wordLoad.js";
 import { cutMidMove, edgeLinger, loneZoom, transitionDip } from "./rules/camera.js";
@@ -127,7 +127,8 @@ export const RULES = [
   rule("voice_level_spread", "warn", voiceLevelSpread, "spoken lines are heard within 3 dB of each other (measured like voice_under_bed)"),
   rule("end_on_fade", "warn", endOnFade, "the video does not end on a fade while its song is still loud mid-phrase (over 1 s before the file's own ending); an end on a section cue or within a beat of a 4-bar phrase line is fine"),
   rule("no_music", "warn", noMusic, "a video of 10 s or more has music: an audio layer kino hears a beat in, or one playing 30% of the video that is not a transcribed voice; the fix is a soundtrack search when sound search is on, else asking the person at the sound stop"),
-  rule("sfx_restraint", "warn", sfxRestraint, "sound effects (sound layers under 3 s that are not music or a voice) play at most 4 in any 16 s (about one every 4 s), and one sound file plays fewer than 3 times; silence is the default and repeated motions play silent after the first; a sound on a visible action, or one file on each return of one element, is not counted"),
+  rule("sfx_restraint", "warn", sfxRestraint, "sound effects (sound layers under 3 s that are not music or a voice) play at most 4 in any 16 s (about one every 4 s), and one sound file plays fewer than 3 times; sounds sit on visible actions that land on the song's hits and decorative repeats go; a sound on a visible action, or one file on each return of one element, is not counted"),
+  rule("silent_edit", "info", silentEdit, "advice: a video of 8 s or more with music and 4 or more visible actions (shot cuts and designed moves) has at least one sound effect; the fix names place_sounds (at:\"all\" for the designed moves, their times for plain cuts) and library topic:\"inspire\" kind:\"sounds\""),
   rule("text_load", "warn", textLoad, "texts on screen together ask for at most 24 characters a second (each one's characters ÷ its readable time), and at most 2 separate texts over playing footage for over 1.5 s; a logo, a label shown half the video and the end card do not count"),
   // A warning in a promo or ad, advice elsewhere (rules/wordLoad.js); a taste warning (TASTE_RULES).
   rule("word_load", "warn", wordLoad, "at most 2 new words a second in 5 s, 12 at once, clips too (explainer, captions 3.5, 24)"),

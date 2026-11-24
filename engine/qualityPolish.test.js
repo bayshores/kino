@@ -9,6 +9,8 @@ import { createDocument, createLayer, createScene, parseDocument } from "./model
 import { applyOperations } from "./operations.js";
 import { ruleOf, runQuality } from "./quality/index.js";
 import { kinoTimeline } from "./quality/kinoTimeline.js";
+import { techniquesUsed } from "./quality/techniques.js";
+import { visibleActions } from "./soundActions.js";
 import { markScriptMotion, scriptMotionTimes } from "./quality/scriptMotion.js";
 import { soundAsWords, spokenWords } from "./quality/rules/speech.js";
 
@@ -1055,6 +1057,36 @@ test("sfx_restraint: more than one sound effect every 4 s, or one sound on every
   // A whoosh that place_sounds starts 0.6 s before its flash (its transient lands on the cut) is on that action.
   const flashes = [2, 5, 8, 11, 14].map((at, i) => ({ id: `flash${i}`, name: "flash", settings: { frames: 1 }, tags: ["flash"], start: at, end: at + 0.033 }));
   assert.deepEqual((await run([2, 5, 8, 11, 14].map((at, i) => voice(`sfx-flash-${i}`, { src: "/api/media/zap.wav", mediaStart: at - 0.6, mediaDuration: 1 })), { moves: flashes })).findings, []);
+});
+
+test("silent_edit: a song over a cut-led edit with no sound effect is advice, with the times place_sounds needs", async () => {
+  assert.equal(ruleOf("silent_edit").level, "info");
+  // 6 clips of 2 s cut back to back over a 12 s song, each with its own scale move (no library move).
+  const shot = (id, at) => ({ type: "video", id, name: id, src: `/api/media/${id}.mp4`, mediaSourceDuration: 60, mediaStart: at, mediaOffset: 0, mediaDuration: 2, x: 0, y: 0, width: 1920, height: 1080,
+    animations: [move(at, 1.5, { scaleX: 1, scaleY: 1 }, { scaleX: 1.2, scaleY: 1.2 })] });
+  const shots = [0, 2, 4, 6, 8, 10].map((at, i) => shot(`shot${i}`, at));
+  const song = voice("song", { src: "/api/media/song.wav", mediaDuration: 12 });
+  const sfx = voice("sfx-whoosh-1", { src: "/api/media/whoosh.wav", mediaStart: 3.95, mediaDuration: 0.5 });
+  const run = (layers, context = {}, duration = 12) => { const document = scene({ duration, layers }); return check("silent_edit", document, { speechScene: document.scenes[0], ...context }); };
+  const [finding] = (await run([...shots, song], { cues: [{ name: "hit", kind: "onset", time: 4 }, { name: "hit2", kind: "onset", time: 8 }] })).findings;
+  assert.equal(finding.severity, "info");
+  assert.match(finding.message, /^5 visible actions \(5 cuts, 0 designed moves\) play under the song with no sound effect\.$/);
+  // place_sounds {at:"all"} offers nothing here (no designed move, no measured clip), so the hint gives the cuts' times, the ones on a song hit first.
+  assert.doesNotMatch(finding.fix.text, /sounds the designed moves/);
+  assert.match(finding.fix.text, /place_sounds", at:\[\{at:4, what:"whoosh"\}, \{at:8, what:"whoosh"\}\]/);
+  assert.match(finding.fix.text, /library \{topic:"inspire", search:"<the action in words>", kind:"sounds"\}/);
+  const model = kinoTimeline(scene({ duration: 12, layers: [...shots, song] }), "scene", { fonts: defaultFonts });
+  assert.deepEqual(visibleActions(techniquesUsed(model)).all, []);
+  // Designed moves (4 flashes) are what place_sounds {at:"all"} sounds.
+  const flashes = [2, 5, 8, 11].map((at, i) => ({ id: `flash${i}`, name: "flash", settings: { frames: 1 }, tags: ["flash"], start: at, end: at + 0.033 }));
+  const flashed = scene({ duration: 12, layers: [song], moves: flashes });
+  const [moved] = (await check("silent_edit", flashed, { speechScene: flashed.scenes[0] })).findings;
+  assert.match(moved.message, /^4 visible actions \(0 cuts, 4 designed moves\)/);
+  assert.match(moved.fix.text, /^place_sounds \{at:"all"\} sounds the designed moves on the song's hits\./);
+  // One sound effect on an action, no music, or a video under 8 s: nothing to say.
+  assert.deepEqual((await run([...shots, song, sfx])).findings, []);
+  assert.deepEqual((await run(shots)).findings, []);
+  assert.deepEqual((await run([...shots.slice(0, 3), song], {}, 6)).findings, []);
 });
 
 test("speech_quotes: spoken captions that look like a line nobody says", async () => {
