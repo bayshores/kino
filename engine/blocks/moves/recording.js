@@ -110,6 +110,15 @@ export const screenRecording = {
     // The scene time a recording time (file seconds) shows at, or null when the clip does not show it.
     const sceneAt = (t) => mediaSceneTime(timed, t);
 
+    const clipStart = clip.mediaStart ?? 0;
+    const playing = effectiveMediaDuration(timed);
+    const clipEnd = clipStart + (Number.isFinite(playing) && playing > 0 ? playing : rec.duration);
+    // When the clip itself is on screen: its Play without the stretches its own Hide and Show take
+    // it off (two takes cut together). kino's pointer, rings and cues keep to these spans, and a
+    // zoom that reaches the end of a span stays zoomed in through the cut.
+    const spans = shownSpans(clip.animations ?? [], clipStart, Math.min(clipEnd, ctx.sceneDuration), ctx.sceneDuration);
+    const onScreen = (time) => spans.some((span) => time >= span.start - 1e-3 && time < span.end);
+
     // ---- zooms: the clip's scale and place, about its own center ----
     const box = { width: clip.width, height: clip.height };
     const center = { x: clip.width / 2, y: clip.height / 2 };
@@ -139,8 +148,17 @@ export const screenRecording = {
     let lastEnd = clip.mediaStart ?? 0;
     zooms.forEach((zoom, index) => {
       const clickAt = sceneAt(zoom.anchor);
-      const end = sceneAt(zoom.end);
-      if (clickAt === null || end === null) return;
+      if (clickAt === null) return;
+      // A zoom that reaches the end of the stretch the clip is shown in (its Play end or its own
+      // Hide) is held: the camera stays in to the cut, with no zoom-out. A zoom that ends well
+      // before the edge keeps its zoom-out.
+      const span = spans.find((entry) => clickAt >= entry.start - 1e-3 && clickAt < entry.end);
+      let end = sceneAt(zoom.end);
+      const held = Boolean(span) && (zoom.held || (end !== null && end >= span.end - 0.02));
+      if (held) end = span.end;
+      if (end === null) return;
+      // Before a later stretch of the same clip (its Hide cuts it), the camera resets while hidden.
+      const resets = held && spans.some((entry) => entry.start >= span.end - 1e-3 && entry !== span);
       const n = index + 1;
       const s = level;
       const at = zoom.focus.map((focus, step) => ({
@@ -152,14 +170,16 @@ export const screenRecording = {
       // and zoom-out would not both fit after the last zoom, when the next click comes sooner than
       // a spring, or when the hold after the last click is short (a sped-up clip); never under
       // MIN_SPRING. A zoom that cannot fit even then is left out.
-      const room = Math.min((end - lastEnd) / 2, (end - clickAt) / (2 - leadShare));
+      // A held zoom has no zoom-out to fit before its edge, only the zoom-in.
+      const moves = held ? 1 : 2;
+      const room = Math.min((end - lastEnd) / moves, (end - clickAt) / (moves - leadShare));
       if (room < MIN_SPRING) return;
       const readies = at.map((entry) => entry.ready).filter((ready) => ready !== null);
-      let spring = Math.min(springTime, room, (end - readies.at(-1)) / (2 - leadShare));
+      let spring = Math.min(springTime, room, (end - readies.at(-1)) / (moves - leadShare));
       for (let step = 1; step < readies.length; step += 1) spring = Math.min(spring, readies[step] - readies[step - 1]);
       spring = Math.max(MIN_SPRING, spring);
       const start = Math.max(lastEnd, clickAt - leadShare * spring);
-      lastEnd = end;
+      lastEnd = resets ? end + spring : end;
       const first = at[0].shift;
       const scaleTo = { scaleX: round(base.scaleX * s, 4), scaleY: round(base.scaleY * s, 4) };
       ctx.animate(clip.id, `zoom${n}-in`, motion({ name: "Zoom in", start, duration: spring, easing: ease, from: { scaleX: base.scaleX, scaleY: base.scaleY }, to: scaleTo }), "clip");
@@ -170,7 +190,7 @@ export const screenRecording = {
       // there at the click, whichever is first; a move with no click starts when the pointer gets there.
       let from = first;
       let free = start + spring;
-      const outAt = end - spring;
+      const outAt = held ? end : end - spring;
       at.slice(1).forEach((entry, step) => {
         const wanted = entry.ready === null ? entry.time : Math.min(entry.time, entry.ready - leadShare * spring);
         const begins = Math.max(wanted, free);
@@ -181,9 +201,11 @@ export const screenRecording = {
         from = entry.shift;
         free = begins + length;
       });
-      ctx.animate(clip.id, `zoom${n}-out`, motion({ name: "Zoom out", start: outAt, duration: spring, easing: ease, from: scaleTo, to: { scaleX: base.scaleX, scaleY: base.scaleY } }), "clip");
-      ctx.animate(clip.id, `zoom${n}-out-x`, motion({ name: "Zoom out", start: outAt, duration: spring, easing: ease, from: { x: round(base.x + from.x, 1) }, to: { x: base.x } }), "clip");
-      ctx.animate(clip.id, `zoom${n}-out-y`, motion({ name: "Zoom out", start: outAt, duration: spring, easing: ease, from: { y: round(base.y + from.y, 1) }, to: { y: base.y } }), "clip");
+      if (!held || resets) {
+        ctx.animate(clip.id, `zoom${n}-out`, motion({ name: "Zoom out", start: outAt, duration: spring, easing: ease, from: scaleTo, to: { scaleX: base.scaleX, scaleY: base.scaleY } }), "clip");
+        ctx.animate(clip.id, `zoom${n}-out-x`, motion({ name: "Zoom out", start: outAt, duration: spring, easing: ease, from: { x: round(base.x + from.x, 1) }, to: { x: base.x } }), "clip");
+        ctx.animate(clip.id, `zoom${n}-out-y`, motion({ name: "Zoom out", start: outAt, duration: spring, easing: ease, from: { y: round(base.y + from.y, 1) }, to: { y: base.y } }), "clip");
+      }
       placed += 1;
     });
     if (placed) notes.push(`${placed} zoom${placed === 1 ? "" : "s"} at ${level}x`);
@@ -198,13 +220,6 @@ export const screenRecording = {
     };
 
     const cues = [];
-    const clipStart = clip.mediaStart ?? 0;
-    const playing = effectiveMediaDuration(timed);
-    const clipEnd = clipStart + (Number.isFinite(playing) && playing > 0 ? playing : rec.duration);
-    // When the clip itself is on screen: its Play without the stretches its own Hide and Show take
-    // it off (two takes cut together). kino's pointer, rings and cues keep to these spans.
-    const spans = shownSpans(clip.animations ?? [], clipStart, Math.min(clipEnd, ctx.sceneDuration), ctx.sceneDuration);
-    const onScreen = (time) => spans.some((span) => time >= span.start - 1e-3 && time < span.end);
     const withClip = (layer) => {
       if (!spans.length) return ctx.animate(layer, "before-clip", hide(0));
       if (spans[0].start > 0.01) ctx.animate(layer, "before-clip", hide(0)), ctx.animate(layer, "with-clip", show(spans[0].start));

@@ -220,6 +220,11 @@ test("the screen-recording move counts a clip's mediaOffset once and skips click
   made.cues.forEach((cue, index) => assert.ok(Math.abs(mediaFrameState(clip, cue.time).sourceTime - [3, 9][index]) < 0.01, `${cue.name} at ${cue.time} s`));
   // Each zoom starts 0.3 s before its click; the last one is cut to the clip's end, not dropped.
   assert.deepEqual(zoomIns, [1.38, 7.38]);
+  // The first zoom ends well before the clip's end and zooms out; the last one reaches the cut
+  // (file second 11.32 is scene second 10), so it holds there: no zoom-out, zoomed on its last frame.
+  const animations = made.animations.filter((entry) => entry.layerId === "screen").map((entry) => entry.animation);
+  assert.deepEqual(animations.filter((animation) => /zoom\d+-out$/.test(animation.id)).map((animation) => animation.id.replace(/^.*zoom/, "zoom")), ["zoom1-out"]);
+  assert.ok(evaluateLayer({ ...clip, animations }, 9.99).scaleX > 1.99, "still zoomed in on the clip's last shown frame");
 });
 
 test("the screen-recording move keeps a zoom the clip's Speed animation reaches and places it where the clip shows it", () => {
@@ -236,7 +241,10 @@ test("the screen-recording move keeps a zoom the clip's Speed animation reaches 
 test("the screen-recording move's pointer and rings show only while the clip itself does", () => {
   // The clip plays all 12 s but its own Show and Hide keep it on screen from 4 to 7 s only.
   const own = [{ id: "in", name: "Show", kind: "show", start: 4 }, { id: "out", name: "Hide", kind: "hide", start: 7 }];
-  const { made } = recordingMove([...slide([100, 100], [100, 100], 0, 0.1), ...click(2, 400, 300), ...click(5, 800, 500), ...click(9, 300, 700)], { mediaDuration: 12, animations: own });
+  const { clip, made } = recordingMove([...slide([100, 100], [100, 100], 0, 0.1), ...click(2, 400, 300), ...click(5, 800, 500), ...click(9, 300, 700)], { mediaDuration: 12, animations: own });
+  // The zoom for the click at 5 s would run to 7.5 s: it holds to the Hide at 7 s, not zooming out before it.
+  const zooms = made.animations.filter((entry) => entry.layerId === "screen").map((entry) => entry.animation);
+  assert.ok(evaluateLayer({ ...clip, animations: [...clip.animations, ...zooms] }, 6.99).scaleX > 1.99);
   for (const part of ["rec-pointer", "rec-click-ring"]) {
     const { animations } = made.added.find((entry) => entry.layer.id === part).layer;
     assert.deepEqual([3.9, 4.1, 6.9, 7.1, 9].map((time) => visibleByOperations(animations, time)), [false, true, true, false, false], part);
