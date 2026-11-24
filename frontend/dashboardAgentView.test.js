@@ -5,7 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { agentLabels, agentBy, withAgentLabels } from "./dashboard/agentLabels.js";
 import { FILL_MS, fillAt, nextFill } from "./dashboard/renderFill.js";
-import { agentGoal, canWake, wakeFor, agentLog, asAsk, asSentence, agentOfCalls, agentSaid, agentTask, CREW_MS, crewAgents, crewFeed, currentCall, DETAIL_CHARS, leftWords, paneIdle, railAgents, renderDock, renderDoneFacts, minutes, needWords, planStep, shownAgent, specWords, stepWords, turnWords, usefulDetails, verbKind, voiceLine } from "./dashboard/agentView.js";
+import { agentGoal, canWake, wakeFor, agentLog, asAsk, asSentence, agentOfCalls, agentSaid, agentTask, CREW_MS, crewAgents, crewFeed, currentCall, DETAIL_CHARS, leftWords, paneIdle, railAgents, renderDock, renderDoneFacts, minutes, needWords, planStep, shownAgent, specWords, stepWords, turnWords, undoableTurn, usefulDetails, verbKind, voiceLine } from "./dashboard/agentView.js";
 
 const NOW = Date.parse("2026-10-26T10:00:30Z");
 const nova = { id: "a1", name: "Nova", kind: "claude-code", color: "#42c0b6", lastAt: "2026-10-26T10:00:20Z" };
@@ -238,6 +238,8 @@ test("the line under the frame: the call as a sentence, the line before it, and 
   assert.equal(idle.verb, "check");
   assert.equal(idle.text, "Checked the video. It failed.");
   assert.equal(idle.before.text, "Looked at sheet 0:00–1:00.");
+  // Undo shows while a turn with edits is not undone, whatever the newest call was (an edit right after a read too).
+  assert.deepEqual([undoableTurn(data()), undoableTurn(data({ agent: { turns: [{ id: "T19", edits: [{}], reverted: true }, { id: "T20", edits: [] }] } }))], ["T19", null]);
   // The dashboard draws its data with agent labels (agentLabels.js): one agent is "the agent".
   const alone = withAgentLabels(data({ agents: [nova], calls: data().calls.filter((call) => call.agent.id === "a1") }));
   assert.equal(voiceLine({ ...alone, hold: { on: true } }, alone.agents[0], NOW).text, "On hold. The agent waits for you.");

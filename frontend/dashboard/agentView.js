@@ -462,6 +462,16 @@ function lastWords(reply) {
 }
 
 /**
+ * The id of the newest agent turn that changed the project and is not undone yet, or null: what
+ * Undo takes back. The Undo button shows whenever there is one, whatever the agent's newest call
+ * was (it used to need the call before the newest to be the edit, so an edit made right after a
+ * read had no Undo until the agent called again).
+ */
+export function undoableTurn(data) {
+  return [...(data?.agent?.turns ?? [])].reverse().find((turn) => turn.edits?.length && !turn.reverted)?.id ?? null;
+}
+
+/**
  * The line under the frame: what the shown agent does now, as one sentence, and the line before it.
  *   {state, verb, text, facts: [words], before: {verb, text, rev} | null}
  * `state` is "need" (something waits for you; `need` holds its words and row), "hold" (your hold
