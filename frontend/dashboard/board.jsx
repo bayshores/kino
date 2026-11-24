@@ -32,7 +32,7 @@ const NOTE_LIMIT = 500;
 const OPTION_PARTS = ["still", "alt1", "alt2"];
 // The narrowest a shot is drawn on the filmstrip, and how far the pointer moves before a press is a drag.
 const MIN_SHOT_PX = 28;
-// The strip's stills are 72 px tall: the smallest picture the server makes is enough.
+// The strip's stills are 72 px tall: the smallest picture the server makes is enough (one per shot, cropped to fill it).
 const STRIP_STILL = 240;
 const DRAG_PX = 4;
 // One empty value for "none", so a board with no notes is not read as changed on every draw.
@@ -396,12 +396,15 @@ const StripShots = memo(function StripShots({ shots, parts, data, projectId, cur
         const on = shot.id === current;
         const label = [`Shot ${shot.n}`, shot.removed ? "removed" : `${seconds(shot.dur)} s`, shot.role ?? "", shot.picked ? `option ${OPTION_LETTERS[shot.picked]}` : "",
           flags.length ? "look at it" : "", changed ? "changed" : "", note ? "has your note" : ""].filter(Boolean).join(", ");
-        const url = shotUrl({ projectId, rev: data.rev, shot: shot.id, part: OPTION_PARTS[shot.picked], width: STRIP_STILL });
+        // A title card (no footage) is drawn as its words on the video's background: its still at this size is not readable.
+        const words = shot.media === "none" && shot.text && shot.text !== "none" ? String(shot.text.text ?? "").trim() : "";
+        const film = words ? { background: data.header?.background ?? "#000000", color: shot.text.fill ?? "#ffffff" }
+          : { backgroundImage: `url("${shotUrl({ projectId, rev: data.rev, shot: shot.id, part: OPTION_PARTS[shot.picked], width: STRIP_STILL })}")` };
         return (
           <li key={shot.id} style={{ width: `${parts[index].width}%`, "--at": Math.min(index, 12) }}>
             <button type="button" data-shot={shot.id} className={`board-clip${on ? " on" : ""}${on && playing ? " playing" : ""}${shot.removed ? " removed" : ""}`}
               aria-label={label} aria-current={on ? "true" : undefined} onClick={() => onPick(index, { focus: true })}>
-              <span className="clip-film" style={{ backgroundImage: `url("${url}")` }} />
+              <span className="clip-film" style={film}>{words ? <span className="clip-words">{words}</span> : null}</span>
               <span className={`clip-n${shot.role ? " clip-role" : ""}`} aria-hidden="true">{shot.n}{shot.role ? <span className="clip-role-word"> {capital(shot.role)}</span> : null}</span>
               {shot.removed ? null : <span className="clip-len" aria-hidden="true">{seconds(shot.dur)} s</span>}
               {flags.length || yours || changed ? (
