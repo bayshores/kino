@@ -1594,6 +1594,14 @@ How to read it:
   Dense pink noise (-10.1) asked -6 holds at -10.3 with `held under:` naming 10% of the sound; a miss always says why,
   whichever trial lands closest (CI's Linux encoder picked an unheld one). Evidence:
   `backend/audio-levels.test.mjs`. Gap: not heard; the 0.3 s, 5% and 20 dB limits are guesses.
+- **Held loudness never passes silently**: Verified on a generated song (-14.2 LUFS, -1.6 dBTP) with six SFX asked
+  -9.5. A lone hit (1 s from any other run) no longer counts toward the 5%, so SFX volumes moved the gain +6.3 to
+  +7.0 dB (was +5.9 to +7.3); the song's own drum hits hold it at -10.0 to -10.1 LUFS, -1.1 to -1.3 dBTP (the
+  limiter already takes 2.7 dB median off its momentary loudness there, so the 6 dB cap stays). The receipt
+  leads with the miss (`-10.3 LUFS, 0.8 LU under (target ...`), and `audioLoudness` warns past 0.5 LU (was 2:
+  a test mix held 1.9 LU under passed) with why the gain held. `loudness` beside quality is options.loudness
+  (was ignored). Evidence: `backend/audio-levels.test.mjs`, `backend/agent-service.test.mjs`. Gap: not heard;
+  measured on generated audio, not the owner's song.
 - **Loudness from references and by number**: Verified on generated tones with stubbed reference
   measures. `loudness` takes a number of LUFS (-30 to -6, target "asked"); auto follows the median of
   the saved references' measured LUFS (`heard.lufs`, read where a reference's sound is measured) and
@@ -1681,6 +1689,9 @@ How to read it:
   and the fix names the nearest pauses; a transcript word over silence (under -40 dB, Whisper's "um" on a
   TTS track) is not counted. Verified on synthetic peaks and a tone, not yet on a real
   trailer. Evidence: `engine/qualityPolish.test.js`, `backend/quality-cache.test.mjs`.
+- **Sound effects before transcription**: an audio file under 3 s with no transcript yet (a quick check
+  after importing it) gets no speech_cut note or loud-cut guess; a check with pixels still transcribes and
+  judges it. Verified on synthetic peaks. Evidence: `backend/quality-cache.test.mjs`.
 - **speech_fragment** (warning): a sound layer starting on the tail of an earlier sentence; the fix
   starts after the tail on the same clock, and `speech_cut`'s start fix walks back past a tail, so
   neither fix makes the other's finding. Verified on a real trailer project. Evidence: `engine/qualityPolish.test.js`.

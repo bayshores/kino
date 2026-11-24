@@ -276,11 +276,25 @@ const bringsBack = (voice, from, to) => (voice.removed ?? []).some(([start, end]
 // The heard layers with a transcript of two spoken words or more.
 const voices = (ctx) => heardEdges(ctx).filter((edge) => edge.words?.length >= 2);
 
+// A sound effect: an audio file shorter than this (s), not music (sound.js soundEffectsOf counts the same).
+export const SFX_SECONDS = 3;
+
+// A sound effect not transcribed yet (a quick check after an import): an audio layer whose whole file is
+// under SFX_SECONDS. Its loud start or end is the effect itself, and a check with pixels finds no words
+// in it, so speech_cut neither guesses it is a voice nor notes that it could not read it.
+function untranscribedEffect(entry) {
+  if (entry.transcript || entry.music || entry.layer?.type !== "audio") return false;
+  // mediaSourceDuration 0 is a length not known.
+  const seconds = soundLevels(entry.loudness)?.duration ?? entry.layer.mediaSourceDuration;
+  return seconds > 0 && seconds < SFX_SECONDS;
+}
+
 /** Says in check's notes which heard sound the speech rules could not read. */
 function noteMissing(ctx, code) {
   const scene = ctx.speechScene;
   for (const entry of ctx.speech ?? []) {
     // A file with no sound, or a layer never heard (volume 0 or muted), has nothing to read: no note.
+    if (untranscribedEffect(entry)) continue;
     if (!entry.transcript && entry.missing && !/has no sound/i.test(entry.missing) && !(scene && (!isHeard(entry.layer) || !heardRange(entry.layer, scene.duration))))
       ctx.note(`${code} ${entry.loudness?.available ? "heard only the loudness of" : "did not run on"} "${entry.layer.name ?? entry.layer.id}": ${entry.missing}`);
   }
@@ -530,7 +544,9 @@ function loudInFinding(edge) {
 export function speechCut(model, ctx) {
   noteMissing(ctx, "speech_cut");
   const findings = [];
+  const effects = new Set((ctx.speech ?? []).filter(untranscribedEffect).map((entry) => entry.layer));
   for (const edge of heardEdges(ctx)) {
+    if (effects.has(edge.layer)) continue;
     const voice = edge.words?.length >= 2 ? edge : null;
     // A file that ends mid-sentence comes first: no move of the end inside the file fixes it.
     const fileEnds = edge.sound && edge.range.outSource >= edge.sound.duration - 0.05;

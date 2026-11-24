@@ -49,9 +49,16 @@ const MAX_LIMITING_DB = 6;
 const BRIEF_PEAK_SECONDS = 0.3;
 const BRIEF_SHARE = 0.05;
 const MAX_PEAK_LIMITING_DB = 20;
+// A lone hit (a brief run with no other run this close, s) cannot pump the mix: the limiter has let go
+// before anything else needs it. It does not count toward BRIEF_SHARE, so a few sound effects over a
+// song do not use up the share the song's own drum hits need. Before, six hits over a -14.2 LUFS song
+// asked -9.5 moved the gain from +5.9 to +7.3 dB with their volumes alone (the song alone: +7.3).
+const LONE_SECONDS = 1;
 // A trial encode further than this from the target corrects the gain, at most LOUDNESS_TRIALS trials in all.
 const TARGET_TOLERANCE_LU = 0.3;
 const LOUDNESS_TRIALS = 5;
+// A file further than this from its target is a miss the receipt and the file check name (render-validation.mjs).
+const MISS_LU = 0.5;
 // A mix whose true peak goes more than this over full scale would have clipped audibly, so the
 // limiter works hard there and the export warns.
 export const LOUD_MIX_DBTP = 0.5;
@@ -127,8 +134,9 @@ export async function measureMixWindows(inputs, graph, signal) {
  * What the limiter takes off a mix raised by `gainDb`, from its 0.1 s peaks (`windows`: [{t, peak}],
  * dBFS, PEAK_WINDOWS), in dB over the -1 dBTP target: { mostDb, at, restDb, briefSeconds, share,
  * runs: [{from, to, mostDb, at}], fits }. `runs` are the stretches limited more than MAX_LIMITING_DB,
- * `restDb` the most taken anywhere else, `share` the runs' part of the sounding windows; `fits` says
- * whether they stay brief peaks (BRIEF_PEAK_SECONDS each, BRIEF_SHARE in all, MAX_PEAK_LIMITING_DB).
+ * `restDb` the most taken anywhere else, `share` the runs' part of the sounding windows (lone hits
+ * left out, LONE_SECONDS); `fits` says whether they stay brief peaks (BRIEF_PEAK_SECONDS each,
+ * BRIEF_SHARE in all, MAX_PEAK_LIMITING_DB).
  */
 export function limitingAt(windows, gainDb) {
   const runs = [];
@@ -142,8 +150,11 @@ export function limitingAt(windows, gainDb) {
     if (last && window.t - last.last <= PEAK_WINDOW + 0.011) Object.assign(last, { last: window.t, to: window.t + PEAK_WINDOW }, db > last.mostDb ? { mostDb: db, at: window.t } : {});
     else runs.push({ from: window.t, to: window.t + PEAK_WINDOW, last: window.t, mostDb: db, at: window.t });
   }
-  const share = windows.length ? hard / windows.length : 0;
-  const fits = share <= BRIEF_SHARE && most <= MAX_PEAK_LIMITING_DB && runs.every((run) => run.to - run.from <= BRIEF_PEAK_SECONDS + 1e-6);
+  const brief = (run) => run.to - run.from <= BRIEF_PEAK_SECONDS + 1e-6;
+  const lone = runs.filter((run, index) => brief(run) && !(runs[index - 1]?.to > run.from - LONE_SECONDS) && !(runs[index + 1]?.from < run.to + LONE_SECONDS));
+  const loneWindows = lone.reduce((sum, run) => sum + Math.round((run.to - run.from) / PEAK_WINDOW), 0);
+  const share = windows.length ? (hard - loneWindows) / windows.length : 0;
+  const fits = share <= BRIEF_SHARE && most <= MAX_PEAK_LIMITING_DB && runs.every(brief);
   return { mostDb: round1(Math.max(0, most)), at, restDb: round1(rest), briefSeconds: round1(hard * PEAK_WINDOW), share, fits,
     runs: runs.map((run) => ({ from: round1(run.from), to: round1(run.to), mostDb: round1(run.mostDb), at: round1(run.at) })) };
 }
@@ -356,7 +367,10 @@ export function describeLevels({ integratedLufs, loudnessRangeLu = null, truePea
   const brief = limiting?.peaks ? `; the limiter takes up to ${limiting.mostDb} dB off ${limiting.peaks} brief ${limiting.peaks === 1 ? "peak" : "peaks"} (${limiting.briefSeconds} s: ` +
     `${limiting.runs.map((run) => `${run.at} s ${run.mostDb} dB`).join(", ")}${limiting.peaks > limiting.runs.length ? ", ..." : ""}), ${limiting.restDb > 0 ? `at most ${limiting.restDb} dB elsewhere` : "nothing elsewhere"}` : "";
   const target = loudness ? ` (target ${loudness.targetLufs} ${loudness.target}${why}${held}${brief})` : "";
-  const measured = integratedLufs === null ? "too short to measure LUFS" : `${integratedLufs} LUFS${target}`;
+  // A file more than 0.5 LU off its target says by how much first, so a miss is never only a number to compare.
+  const off = loudness && integratedLufs !== null ? round1(integratedLufs - loudness.targetLufs) : 0;
+  const miss = Math.abs(off) > MISS_LU ? `, ${Math.abs(off)} LU ${off < 0 ? "under" : "over"}` : "";
+  const measured = integratedLufs === null ? "too short to measure LUFS" : `${integratedLufs} LUFS${miss}${target}`;
   const range = loudnessRangeLu === null ? "" : `, range ${loudnessRangeLu} LU`;
   return `${measured}${range}, true peak ${signed(truePeakDbtp)} dBTP${truePeakDbtp > 0 ? " (clips)" : ""}`;
 }

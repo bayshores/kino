@@ -454,6 +454,10 @@ test("render draft makes a video file", { skip: skipWithoutMediaTools }, async (
   assert.equal(full.data.files[0].width, 640);
   assert.equal(full.data.files[0].height, 360);
   assert.match(full.data.files[0].path, /-draft-R\d+\.mp4$/);
+  // loudness beside quality is read as options.loudness (it was ignored): one out of range is refused.
+  const loud = await agent("render", { project: "alpha", action: "start", quality: "draft", loudness: -40 });
+  assert.equal(loud.isError, true, loud.text);
+  assert.match(loud.text, /Loudness is a number of LUFS from -30 to -6/);
 });
 
 test("the agent route is for the owner only: a sharing link or no key gets 403", async () => {

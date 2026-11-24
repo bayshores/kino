@@ -66,6 +66,7 @@ function requireExpected(path, expected) {
   if (expected.hasAudio != null && typeof expected.hasAudio !== "boolean") throw new TypeError("Expected render hasAudio must be true or false.");
   if (expected.targetLufs != null && !Number.isFinite(expected.targetLufs)) throw new TypeError("Expected render targetLufs must be a number.");
   if (expected.heldAt != null && !Number.isFinite(expected.heldAt)) throw new TypeError("Expected render heldAt must be a number.");
+  if (expected.heldBy != null && typeof expected.heldBy !== "string") throw new TypeError("Expected render heldBy must be text.");
   if (expected.expectedVideoCodec != null && (typeof expected.expectedVideoCodec !== "string" || !expected.expectedVideoCodec.trim()))
     throw new TypeError("Expected video codec must be a non-empty string.");
   if (expected.decodedFrames != null && (format !== "mp4" || !Number.isSafeInteger(expected.decodedFrames) || expected.decodedFrames < 0))
@@ -131,13 +132,15 @@ function checkAudio(streams, expected, warnings) {
 }
 
 // A master this far from its loudness target (LU) gets a warning; the leveling aims within 0.3 LU.
-const LOUDNESS_MISS_LU = 2;
+// It was 2 LU: a -9.5 render held at -11.4 passed, so the miss showed only in the sound line.
+const LOUDNESS_MISS_LU = 0.5;
 
 // The sound's loudness (LUFS) and true peak (dBTP): { audioPeak, audioLoudness? }. A true peak over
 // -1 dBTP (the web's ceiling, which the master limiter holds) or, with a `targetLufs`, loudness
-// more than 2 LU off it is a warning, not a failure, because the file is complete; the render
-// reply shows the levels either way. `heldAt` is the peak that held the loudness gain, if one did.
-async function checkAudioLevels(file, facts, signal, targetLufs, heldAt) {
+// more than 0.5 LU off it is a warning, not a failure, because the file is complete; the render
+// reply shows the levels either way. `heldAt` is the peak that held the loudness gain, if one did,
+// and `heldBy` why it held, in words (audio-levels.mjs loudnessGain).
+async function checkAudioLevels(file, facts, signal, targetLufs, heldAt, heldBy) {
   let levels;
   try { levels = await measureFileLevels(file, signal); }
   catch (error) {
@@ -154,7 +157,8 @@ async function checkAudioLevels(file, facts, signal, targetLufs, heldAt) {
     const missed = Math.abs(off) > LOUDNESS_MISS_LU;
     checks.audioLoudness = check(missed ? "warn" : "pass", `${targetLufs} LUFS within ${LOUDNESS_MISS_LU} LU`, levels.integratedLufs,
       missed ? `The sound is ${levels.integratedLufs} LUFS, ${Math.abs(off)} LU ${off > 0 ? "louder" : "quieter"} than the ${targetLufs} LUFS target.` +
-        (Number.isFinite(heldAt) ? ` The peak at ${heldAt} s held the gain so the mix keeps its balance: lower that sound to reach the target.` : "") : undefined);
+        (typeof heldBy === "string" && heldBy ? ` The gain held so the limiter takes at most 6 dB off the mix outside brief peaks (it would pump past that): ${heldBy}.`
+          : Number.isFinite(heldAt) ? ` The peak at ${heldAt} s held the gain so the mix keeps its balance: lower that sound to reach the target.` : "") : undefined);
   }
   return checks;
 }
@@ -314,7 +318,7 @@ async function validateProbedFile(file, expected, { signal, size }) {
     checks.duration = expected.duration == null ? unsupported("No expected duration was supplied.") : check("fail", expected.duration, null, "No decoded video stream is available.");
   }
   Object.assign(checks, checkAudio(streams, expected, warnings));
-  if (audio) Object.assign(checks, await checkAudioLevels(file, facts, signal, expected.targetLufs, expected.heldAt));
+  if (audio) Object.assign(checks, await checkAudioLevels(file, facts, signal, expected.targetLufs, expected.heldAt, expected.heldBy));
   if (isStillFormat(expected.format)) {
     checks.frameRate = unsupported("A still image has no frame rate.");
     checks.duration = expected.duration == null ? unsupported("A still image does not encode a timeline duration.") : unsupported("A still image does not encode a timeline duration.");

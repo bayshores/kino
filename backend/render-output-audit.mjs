@@ -559,7 +559,7 @@ function inspectAudioLog(log) {
   };
 }
 
-async function inspectAudio(file, format, expectedHasAudio, fps, frameCount, signal, targetLufs, heldAt) {
+async function inspectAudio(file, format, expectedHasAudio, fps, frameCount, signal, targetLufs, heldAt, heldBy) {
   if (expectedHasAudio !== true) {
     const detail = expectedHasAudio === false ? "No audio was expected; loudness and clipping do not apply." : "Audio presence was not supplied.";
     return {
@@ -610,10 +610,12 @@ async function inspectAudio(file, format, expectedHasAudio, fps, frameCount, sig
       missingPeak ?? (atOrAboveFullScale ? "The measured peak reaches full scale; this alone does not prove clipped samples." : undefined)),
   };
   // A render brought to a loudness target (render option loudness) is compared with it.
-  const offTarget = Number.isFinite(targetLufs) && Number.isFinite(audio.integratedLufs) && Math.abs(audio.integratedLufs - targetLufs) > 1;
+  // More than 0.5 LU off (the render's own aim is 0.3), with why a held gain held (heldBy, in words).
+  const offTarget = Number.isFinite(targetLufs) && Number.isFinite(audio.integratedLufs) && Math.abs(audio.integratedLufs - targetLufs) > 0.5;
   const warnings = !Number.isFinite(targetLufs) ? ["Integrated loudness is informational; no target LUFS was supplied."]
-    : offTarget ? [`Integrated loudness ${audio.integratedLufs} LUFS is more than 1 LU from the ${targetLufs} LUFS target.` +
-      (Number.isFinite(heldAt) ? ` The peak at ${heldAt} s held the gain so the mix keeps its balance: lower that sound to reach the target.` : "")] : [];
+    : offTarget ? [`Integrated loudness ${audio.integratedLufs} LUFS is more than 0.5 LU from the ${targetLufs} LUFS target.` +
+      (typeof heldBy === "string" && heldBy ? ` The gain held so the limiter takes at most 6 dB off the mix outside brief peaks (it would pump past that): ${heldBy}.`
+        : Number.isFinite(heldAt) ? ` The peak at ${heldAt} s held the gain so the mix keeps its balance: lower that sound to reach the target.` : "")] : [];
   if (audio.silent) warnings.push("The audio stream is silent; loudness is reported at the encoder measurement floor.");
   if (missingLoudness) warnings.push(missingLoudness);
   if (missingPeak) warnings.push(missingPeak);
@@ -648,7 +650,7 @@ export async function inspectRenderedOutput(file, expectedInput, { signal } = {}
   const references = normalizeReferences(expectedInput.references);
   if (!references) {
     const warnings = ["No renderer frame references were supplied; dropped, frozen, black, and hold-flicker frames were not checked."];
-    const audio = await inspectAudio(file, format, expectedInput.hasAudio, expectedInput.fps, 0, signal, expectedInput.targetLufs, expectedInput.heldAt);
+    const audio = await inspectAudio(file, format, expectedInput.hasAudio, expectedInput.fps, 0, signal, expectedInput.targetLufs, expectedInput.heldAt, expectedInput.heldBy);
     return report({ nonEmpty: check("pass", "non-empty rendered file", fileInfo.size),
       contentAudit: check("unsupported", undefined, undefined, "No per-frame references were supplied."), ...audio.checks },
     { sizeBytes: fileInfo.size, method: expectedInput.hasAudio === true ? "FFmpeg EBU R128/astats audio inspection; frame comparison unavailable without renderer references." : "FFmpeg audio inspection; frame comparison unavailable without renderer references.", ...audio.facts }, [...warnings, ...audio.warnings]);
@@ -674,7 +676,7 @@ export async function inspectRenderedOutput(file, expectedInput, { signal } = {}
     decodeError = error?.code === "ENOENT"
       ? `${basename(command)} was not found; configure KINO_FFMPEG or OPEN_MOTION_FFMPEG.`
       : error?.message ?? "FFmpeg could not decode the rendered video.";
-    const audio = await inspectAudio(file, format, expectedInput.hasAudio, fps, references.length, signal, expectedInput.targetLufs, expectedInput.heldAt);
+    const audio = await inspectAudio(file, format, expectedInput.hasAudio, fps, references.length, signal, expectedInput.targetLufs, expectedInput.heldAt, expectedInput.heldBy);
     return report({
       decodedFrames: check("fail", references.length, null, decodeError),
       contentAudit: check("fail", "decoded frames matching references", null, decodeError),
@@ -684,7 +686,7 @@ export async function inspectRenderedOutput(file, expectedInput, { signal } = {}
 
   const decoded = strips.result();
   const compared = compareVideoFrames(decoded, references, fps, format, expectedInput.videoEncoder);
-  const audio = await inspectAudio(file, format, expectedInput.hasAudio, fps, references.length, signal, expectedInput.targetLufs, expectedInput.heldAt);
+  const audio = await inspectAudio(file, format, expectedInput.hasAudio, fps, references.length, signal, expectedInput.targetLufs, expectedInput.heldAt, expectedInput.heldBy);
   const motion = motionFacts(decoded.thumbnails, decoded.frames, fps, expectedInput.planned ?? null);
   return { motion, ...report({
     nonEmpty: check("pass", "non-empty rendered file", fileInfo.size),

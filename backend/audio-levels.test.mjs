@@ -15,7 +15,7 @@ import { energyMean } from "../engine/mixLevels.js";
 import { cueRise, songEnding } from "../engine/mixReadout.js";
 import { applyLinePeak, capLinePeak } from "./line-peak.mjs";
 import { createAgentClient } from "./agent/client.mjs";
-import { askedLead, describeLevels, describeMixFix, describeMixPeaks, fitGain, limiterPlaces, restCallFor, loudMixWarning, loudnessGain, loudnessOption, measureFileLevels, mixLead, readLevels, readPeakWindows, referenceLead } from "./audio-levels.mjs";
+import { askedLead, describeLevels, describeMixFix, describeMixPeaks, fitGain, limiterPlaces, limitingAt, restCallFor, loudMixWarning, loudnessGain, loudnessOption, measureFileLevels, mixLead, readLevels, readPeakWindows, referenceLead } from "./audio-levels.mjs";
 import { createLoudnessCurves, measureLoudnessCurve, readMomentary, savedWordsOf } from "./loudness-curve.mjs";
 import { exportScene, measureMixPeaks, sceneSoundClips, soundCurve, soundMixArgs } from "./export.mjs";
 import { createMixMeasureStore, mixSoundKey, placedMix, portableMix, soundLayersOf } from "./mix-measure-cache.mjs";
@@ -217,7 +217,7 @@ test("the meter reads loudness, true peak and the loudest moment from FFmpeg's p
   assert.equal(describeLevels({ integratedLufs: -14.1, loudnessRangeLu: 4.2, truePeakDbtp: -1.1 }, { target: "web", targetLufs: -14, held: false }),
     "-14.1 LUFS (target -14 web), range 4.2 LU, true peak -1.1 dBTP");
   assert.equal(describeLevels({ integratedLufs: -17, truePeakDbtp: -1 }, { target: "web", targetLufs: -14, held: true, loudestAt: 2.4 }),
-    "-17 LUFS (target -14 web, held under by the peak at 2.4 s: lower that sound to reach it), true peak -1 dBTP");
+    "-17 LUFS, 3 LU under (target -14 web, held under by the peak at 2.4 s: lower that sound to reach it), true peak -1 dBTP");
   // "auto": a song-led mix keeps the song's own level (run 8's shape: a 15 s song at -11.7 and 1.85 s of voice),
   // a voice-led one or a song under -14 gets the web's; with no song the answer carries no reason.
   const song = { seconds: 15, volume: 1, lufs: -11.7 };
@@ -255,7 +255,13 @@ test("a render that misses its target says why, whichever trial lands closest (f
   const landed = [-10.3, -10.4];
   const fitted = await fitGain(levels, "asked", askedLead(-6), async () => ({ integratedLufs: landed.shift() }));
   assert.deepEqual([fitted.trials, fitted.off, fitted.loudness.gainDb, fitted.loudness.held], [2, 4.3, 4.1, true]);
-  assert.match(describeLevels({ integratedLufs: -10.3, truePeakDbtp: -1 }, fitted.loudness), /\(target -6 asked: the number in render options, held under: over 6 dB of limiting would cover 1 s \(25% of the sound/);
+  assert.match(describeLevels({ integratedLufs: -10.3, truePeakDbtp: -1 }, fitted.loudness), /^-10\.3 LUFS, 4\.3 LU under \(target -6 asked: the number in render options, held under: over 6 dB of limiting would cover 1 s \(25% of the sound/);
+  // Seven lone hits (sound effects 1.5 s apart) over a song do not use up the share its own drum
+  // hits may take (they made 7%, past 5%); once every drum hit is limited past 6 dB too, they count.
+  const song = Array.from({ length: 100 }, (_, index) => ({ t: index / 10, peak: [2, 17, 32, 47, 62, 77, 92].includes(index) ? 0 : index % 5 ? -12 : -6 }));
+  const hits = limitingAt(song, 6);
+  assert.deepEqual([hits.share, hits.fits, hits.runs.length], [0, true, 7]);
+  assert.deepEqual([limitingAt(song, 12).share, limitingAt(song, 12).fits], [0.27, false]);
   // A quiet mix at the gain's +20 dB cap says so too.
   const capped = await fitGain({ integratedLufs: -50, truePeakDbtp: -40, loudestAt: 1 }, "web", {}, async () => ({ integratedLufs: -30 }));
   assert.match(describeLevels({ integratedLufs: -30, truePeakDbtp: -20 }, capped.loudness), /held under: the gain stops at \+20 dB/);
@@ -625,22 +631,26 @@ test("file checks warn, but still pass, when a file's sound clips", { skip: skip
     "-f", "lavfi", "-i", "color=c=black:s=32x32:r=10:d=1", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
     "-af", "volume=16", "-c:v", "prores_ks", "-c:a", "pcm_f32le", "-shortest", file]);
   const expected = { format: "mov", width: 32, height: 32, fps: 10, frameCount: 10, duration: 1, hasAudio: true };
-  const validation = await validateRenderFile(file, { ...expected, targetLufs: -14 });
+  const validation = await validateRenderFile(file, { ...expected, targetLufs: -14, heldBy: "the song's hits would need over 6 dB" });
   assert.equal(validation.ok, true, JSON.stringify(validation.checks));
   assert.equal(validation.checks.audioPeak.status, "warn");
   assert.ok(validation.facts.audioLevels.truePeakDbtp > 5, JSON.stringify(validation.facts.audioLevels));
   assert.match(validation.checks.audioPeak.detail, /clips/);
-  // Far louder than the -14 LUFS target it was rendered for: audioLoudness warns too.
+  // Far louder than the -14 LUFS target it was rendered for: audioLoudness warns too, with why the gain held.
   assert.equal(validation.checks.audioLoudness.status, "warn");
-  assert.match(validation.checks.audioLoudness.detail, /LU louder than the -14 LUFS target/);
+  assert.match(validation.checks.audioLoudness.detail, /LU louder than the -14 LUFS target\. The gain held .*: the song's hits would need over 6 dB\.$/);
+  // 0.8 LU off warns (it took 2 LU, so a -9.5 render held at -11.4 passed); 0.3 LU passes.
+  const lufs = validation.facts.audioLevels.integratedLufs;
+  const [off, near] = [await validateRenderFile(file, { ...expected, targetLufs: lufs + 0.8 }), await validateRenderFile(file, { ...expected, targetLufs: lufs + 0.3 })];
+  assert.deepEqual([off.checks.audioLoudness.status, near.checks.audioLoudness.status], ["warn", "pass"]);
   // A -0.5 dBTP peak does not clip but is over the web's -1 dBTP; without a target there is no loudness check.
   await run(ffmpeg, ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=32x32:r=10:d=1",
     "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1", "-af", "volume=0.94*8",
     "-c:v", "prores_ks", "-c:a", "pcm_f32le", "-shortest", file]);
-  const near = await validateRenderFile(file, expected);
-  assert.equal(near.checks.audioPeak.status, "warn", JSON.stringify(near.facts.audioLevels));
-  assert.match(near.checks.audioPeak.detail, /over the web's -1 dBTP/);
-  assert.equal(near.checks.audioLoudness, undefined);
+  const close = await validateRenderFile(file, expected);
+  assert.equal(close.checks.audioPeak.status, "warn", JSON.stringify(close.facts.audioLevels));
+  assert.match(close.checks.audioPeak.detail, /over the web's -1 dBTP/);
+  assert.equal(close.checks.audioLoudness, undefined);
 });
 
 test("the render reply gives the sound's loudness and true peak and warns about the loud moment", {
@@ -762,7 +772,8 @@ test("a final render brings a quiet mix to the web's -14 LUFS, and holds a peaky
     // kino's own gain set the peaks, so the reply does not ask for lower clip volumes.
     assert.doesNotMatch(done.text, /no target LUFS|The sound mix peaked/);
     const after = await summary(done.data.files[0].path);
-    if (held) assert.match(done.text, /The peak at [\d.]+ s held the gain so the mix keeps its balance/);
+    // A held miss is flagged by the file checks too (it took 2 LU; this one lands about 1.9 LU under), with why.
+    if (held) assert.match(done.text, /file checks passed with warnings \(audioLoudness\).*The gain held so the limiter takes at most 6 dB off the mix outside brief peaks \(it would pump past that\): over 6 dB/);
     else {
       assert.doesNotMatch(done.text, /from the -14 LUFS target/);
       assert.ok(Math.abs(after.lufs + 14) <= 0.5, `${project} lands at ${after.lufs} LUFS, within 0.5 LU of -14`);
@@ -785,7 +796,7 @@ test("a final render brings a quiet mix to the web's -14 LUFS, and holds a peaky
     "aevalsrc=0.05*sin(2*PI*220*t)+if(lt(mod(t\\,1)\\,0.02)\\,0.6*sin(2*PI*440*t)\\,0):s=48000:d=6", "-ac", "2", peaky]);
   // Its clicks are a steady beat: the render finds that song itself (no beat op, no saved .beats
   // needed) and says why the web's target stands.
-  await finalRender("peaky", peaky, 6, "mp4", /sound: -\d+(\.\d)? LUFS \(target -14 web: the song \(-\d+(\.\d)?\) is under -14; no saved reference with measured loudness, held under(: over 6 dB of limiting would cover [\d.]+ s| by the peak at [\d.]+ s)/, true);
+  await finalRender("peaky", peaky, 6, "mp4", /sound: -\d+(\.\d)? LUFS(, [\d.]+ LU under)? \(target -14 web: the song \(-\d+(\.\d)?\) is under -14; no saved reference with measured loudness, held under(: over 6 dB of limiting would cover [\d.]+ s| by the peak at [\d.]+ s)/, true);
 });
 
 // keep_line evens a kept line's own words and keeps its lift under the limiter (engine/keepLine.js
