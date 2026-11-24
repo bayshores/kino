@@ -971,10 +971,19 @@ export async function textOnBusy(model, ctx) {
       if (!best || share / limit > best.share / best.limit) worst.set(item.id, { item, index, run, share, limit, inset });
     }
   });
+  // The frames every calm place search reads, drawn in one call: one call a text took 2.3 s
+  // (its footage read and its script layers drawn again each time), 43 s for 19 texts.
+  const busy = [...worst.values()].filter(({ share, limit }) => share >= limit);
+  const searched = busy.filter(({ item }) => !(item.role === "caption" && !item.move));
+  const calmTimes = [...new Set(searched.flatMap(({ item }) => (calmChecks(model, item, texts) ?? []).map(({ index }) => model.times[index])))];
+  const calmFrames = new Map();
+  if (calmTimes.length) {
+    const drawn = await ctx.renderFrames(calmTimes, { width: Math.min(BUSY_WIDTH, model.width), hide });
+    calmTimes.forEach((time, position) => calmFrames.set(time, drawn[position]));
+  }
   const findings = [];
-  for (const { item, index, run, share, limit, inset } of worst.values()) {
-    if (share < limit) continue;
-    const hint = { kind: "hint", text: `Move ${ctx.name(item)} to a calm part of the frame${inset ? ` beside ${ctx.name(inset)}, not across it` : ""}, blur or dim what is behind it, or give it a solid plate. A shadow does not fix it.` };
+  for (const { item, index, run, share, limit, inset } of busy) {
+    const hint ={ kind: "hint", text: `Move ${ctx.name(item)} to a calm part of the frame${inset ? ` beside ${ctx.name(inset)}, not across it` : ""}, blur or dim what is behind it, or give it a solid plate. A shadow does not fix it.` };
     findings.push({
       rule: "text_on_busy", severity: "warn", itemId: item.id, otherId: inset?.id, ...spanOf(model, run), bbox: roundBox(boxAt(item, index)),
       measured: `${percent(share)} edge pixels behind it${inset ? ` where it crosses ${ctx.name(inset)}` : ""}`, required: `under ${percent(limit)}`,
@@ -982,7 +991,7 @@ export async function textOnBusy(model, ctx) {
       // A caption word moved alone leaves its phrase: the captions take a plate as a whole.
       fix: item.role === "caption" && !item.move
         ? { kind: "hint", text: "Run add_captions again with box:\"#000000B8\" (a plate behind every caption), or position:\"top\" if the top is calm." }
-        : (await calmFix(model, item, texts, { hide, ctx })) ?? hint,
+        : calmFix(model, item, texts, { frameAt: (index) => calmFrames.get(model.times[index]) }) ?? hint,
     });
   }
   return findings;
@@ -1009,18 +1018,25 @@ function busyAt(model, frame, item, index, box) {
  * middle and end of each readable stretch, clear of the other texts; else a plate sized to the
  * text, dark under light letters and light under dark ones. Null when neither is safe.
  */
-async function calmFix(model, item, texts, { hide, ctx }) {
-  const parts = partsOf(texts, item);
-  const others = texts.filter((text) => !parts.includes(text));
-  // Frames at the start, middle and end of each part's longest readable stretch.
+// The frames a calm place search reads: the start, middle and end of each part's longest readable
+// stretch ([{part, index}]), or null when there are none or too many.
+function calmChecks(model, item, texts) {
   const checks = [];
-  for (const part of parts) {
+  for (const part of partsOf(texts, item)) {
     const run = longestRun(readableRuns(model, part));
     if (!run) continue;
     for (const share of [0.15, 0.5, 0.85]) checks.push({ part, index: Math.round(run.from + share * (run.to - run.from)) });
   }
-  if (!checks.length || checks.length > 60) return null;
-  const frames = await ctx.renderFrames(checks.map(({ index }) => model.times[index]), { width: Math.min(BUSY_WIDTH, model.width), hide });
+  return !checks.length || checks.length > 60 ? null : checks;
+}
+
+// `frameAt(index)`: the frame drawn without the texts at a model index (textOnBusy draws them all in one call).
+function calmFix(model, item, texts, { frameAt }) {
+  const parts = partsOf(texts, item);
+  const others = texts.filter((text) => !parts.includes(text));
+  const checks = calmChecks(model, item, texts);
+  if (!checks) return null;
+  const frames = checks.map(({ index }) => frameAt(index));
   const calm = (dx, dy) => checks.every(({ part, index }, position) => !frames[position] || busyAt(model, frames[position], part, index, shifted(boxAt(part, index), dx, dy)) < 0.8);
   const gap = Math.max(4, Math.round(0.25 * drawnSize(model, item)));
   // Clear of the other texts, and beside a picture set in the frame (a phone, a card), not across its edge.

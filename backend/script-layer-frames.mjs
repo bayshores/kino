@@ -179,12 +179,14 @@ export function sceneScriptFrames(scene, { dimensions, readImage, warnings = [],
   // The plans are settled once prepare has run; the SVG side reads them without waiting.
   const ready = new Map();
   // The frames the latest prepare calls asked for, so the shared cache dropping one (a big export
-  // filling it) never loses a frame between prepare and its SVG.
+  // filling it) never loses a frame between prepare and its SVG. At least the frames of the two
+  // latest calls: a check prepares a batch of times at once, and draws the next batch ahead.
   const held = new Map();
+  let holdLimit = 64;
   const hold = (key, entry) => {
     held.delete(key);
     held.set(key, entry);
-    if (held.size > 64) held.delete(held.keys().next().value);
+    if (held.size > holdLimit) held.delete(held.keys().next().value);
   };
 
   function record(layer, error) {
@@ -197,8 +199,19 @@ export function sceneScriptFrames(scene, { dimensions, readImage, warnings = [],
     return sentence;
   }
 
-  async function prepare(times, signal) {
+  // Draws what `times` need that is not cached: each layer's missing frames go to the renderer in
+  // one request, so a layer mounts once for all of them (the renderer holds one module at a time,
+  // and a scene with three script layers drawn one time at a time mounted all three every frame:
+  // 0.6 s a check frame, 74 of a 150 s check, measured 2026-11-23).
+  // Gives {problems: [sentences], at: Map<scene time, [sentences]>}: each time's own failures.
+  async function prepareTimes(times, signal) {
     const problems = [];
+    const at = new Map();
+    const fail = (sceneTime, sentence) => {
+      if (!at.has(sceneTime)) at.set(sceneTime, []);
+      at.get(sceneTime).push(sentence);
+    };
+    holdLimit = Math.max(holdLimit, 2 * times.length * layers.length);
     users += 1;
     keepAlive();
     try {
@@ -209,8 +222,9 @@ export function sceneScriptFrames(scene, { dimensions, readImage, warnings = [],
         } catch (error) {
           if (error?.name === "AbortError") throw error;
           const failure = { message: error?.message ?? String(error), phase: "load", time: times[0] ?? 0 };
-          problems.push(record(layer, failure));
-          for (const time of times) note(layer, time, { kind: "error", error: failure });
+          const sentence = record(layer, failure);
+          problems.push(sentence);
+          for (const time of times) { note(layer, time, { kind: "error", error: failure }); fail(time, sentence); }
           continue;
         }
         ready.set(layer.id, plan);
@@ -242,14 +256,15 @@ export function sceneScriptFrames(scene, { dimensions, readImage, warnings = [],
           const results = await (renderer ?? scriptRenderer()).render({ script: layer.script, width, height, pixelRatio: plan.pixelRatio,
             frames: entries.map((entry) => entry.frame), images: plan.images, models: plan.models, signal, name: layer.name ?? "" });
           results.forEach((result, index) => {
-            const { at } = entries[index];
+            const shown = entries[index].at;
             if (result.error) {
-              problems.push(record(layer, result.error));
-              for (const { sceneTime } of at) note(layer, sceneTime, { kind: "error", error: result.error });
+              const sentence = record(layer, result.error);
+              problems.push(sentence);
+              for (const { sceneTime } of shown) { note(layer, sceneTime, { kind: "error", error: result.error }); fail(sceneTime, sentence); }
             } else {
               remember(keys[index], result);
               hold(keys[index], result);
-              if (result.empty) for (const { sceneTime, seen } of at) if (seen) note(layer, sceneTime, { kind: "empty" });
+              if (result.empty) for (const { sceneTime, seen } of shown) if (seen) note(layer, sceneTime, { kind: "empty" });
             }
           });
         }
@@ -258,8 +273,12 @@ export function sceneScriptFrames(scene, { dimensions, readImage, warnings = [],
       users -= 1;
       closeWhenQuiet();
     }
-    return problems;
+    return { problems, at };
   }
+
+  const prepare = async (times, signal) => (await prepareTimes(times, signal)).problems;
+  // The same for a batch of times, with each time's own sentences: Map<scene time, [sentences]>.
+  const prepareEach = async (times, signal) => (await prepareTimes(times, signal)).at;
 
   // renderSceneSvg's scriptFrames: the cached PNG of the layer's frame at the drawing's time, or
   // nothing (a failed or empty frame).
@@ -292,7 +311,7 @@ export function sceneScriptFrames(scene, { dimensions, readImage, warnings = [],
     return held.get(key) ?? recall(key);
   };
 
-  return { frames, prepare, failed, outcomes, issuesAt, pictureAt };
+  return { frames, prepare, prepareEach, failed, outcomes, issuesAt, pictureAt };
 }
 
 // ------------------------------------------------------------- whether a script layer's picture changes
