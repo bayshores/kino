@@ -12,6 +12,7 @@
 //                  {kino:"script", id, type:"loaded"}                  the module loaded; setup runs
 //                  {kino:"script", id, type:"drew"}                    the draw function returned
 //                  {kino:"script", id, type:"done", ok:true, context, png?|bitmap?, empty?}
+//                  (`empty`, every pixel see-through, comes with a png only)
 //                  {kino:"script", id, type:"done", ok:false, message, phase, time, line?, column?}
 //
 // `images` maps an image input's key to the bytes of a picture (an ArrayBuffer); each one becomes
@@ -357,11 +358,15 @@ function scriptRuntime(inWorker) {
       return post(failure(id, error, "draw", time, {}));
     }
     try {
-      const empty = isEmpty(state, picture);
+      // The live preview (output "bitmap") never asks whether a frame is empty: reading the whole
+      // picture back for it made a new array of every pixel (about 10 MB at pixel ratio 2) per
+      // frame of every script layer: the script frames' process held about 500 MB of them, waiting
+      // for garbage collection, after 60 s of playing a scene with three 3D script layers.
       if (message.output === "bitmap") {
         const bitmap = await createImageBitmap(picture.canvas);
-        return post({ id, type: "done", ok: true, context: state.kind, bitmap, empty }, [bitmap]);
+        return post({ id, type: "done", ok: true, context: state.kind, bitmap }, [bitmap]);
       }
+      const empty = isEmpty(state, picture);
       const blob = await picture.canvas.convertToBlob({ type: "image/png" });
       const png = await blob.arrayBuffer();
       post({ id, type: "done", ok: true, context: state.kind, png, empty }, [png]);

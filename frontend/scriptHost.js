@@ -49,7 +49,8 @@ export function createScriptHost({ src, limits = SCRIPT_LIMITS, parent = globalT
     if (data.ok === true) {
       const bitmap = typeof ImageBitmap === "function" && data.bitmap instanceof ImageBitmap ? data.bitmap : null;
       const png = data.png instanceof ArrayBuffer ? data.png : null;
-      entry.resolve({ ok: true, bitmap, png, empty: data.empty === true });
+      // `empty` comes only with a png: the preview's bitmaps are not read back to check it.
+      entry.resolve({ ok: true, bitmap, png, ...(png ? { empty: data.empty === true } : {}) });
     } else entry.resolve({ ok: false, message: String(data.message ?? "The script failed.").slice(0, 500), phase: String(data.phase ?? "draw"), tooLong: data.tooLong === true, stopped: data.stopped === true });
   }
   globalThis.addEventListener("message", onMessage);
