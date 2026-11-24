@@ -140,6 +140,23 @@ export const shake = (ms) => (ms < 0 || ms >= 360 ? 0 : Math.sin((ms / 120) * Ma
 /** Eases `current` toward `target`: after `ms` milliseconds about 63% of the way there. */
 export const easeToward = (current, target, dt, ms) => current + (target - current) * (1 - Math.exp(-dt / Math.max(1, ms)));
 
+/**
+ * How often a working bot's scan and breath are drawn: 12 steps a second, not every display
+ * frame. Each step the page paints, lays out its layers and composites again; on a 120 Hz screen
+ * a working bot made that 120 times a second for as long as an agent kept calling (measured
+ * 2026-11-24 in a hidden 1440×900 window: 120 paints a second, 13% of a core in the page and 11%
+ * in the GPU process, 0% once the agent went quiet; the owner's window drew like that for 32
+ * minutes until its GPU process ran out of memory).
+ */
+export const AMBIENT_STEP_MS = 1000 / 12;
+
+/**
+ * When a bot that is still moving needs its next step, `now` in ms: the next display frame while
+ * something quick happens (a squash, hop or shake, eyes easing to a new place), else
+ * AMBIENT_STEP_MS later for the slow working scan and breath alone.
+ */
+export const movingStepAt = (now, quick) => (quick ? now : now + AMBIENT_STEP_MS);
+
 /** How long a blink keeps the eyes shut, in ms; a double blink shuts them again 190 ms in. */
 export const BLINK_MS = 120;
 export const DOUBLE_AT = 190;

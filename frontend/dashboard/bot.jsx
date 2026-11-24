@@ -4,9 +4,10 @@
 // works, hops while it waits for you, shakes on an error and dozes ("z") when asleep.
 //
 // Light to draw: every bot on the page shares ONE loop (the `bots` set below), and that loop only
-// runs frame by frame (requestAnimationFrame) while some bot really moves: a mood change's
-// squash, a hop or shake, eyes easing toward the pointer, or a working bot scanning and
-// breathing. A bot at rest (idle, done, held, asleep) needs no frames: its blinks, glances and
+// runs frame by frame (requestAnimationFrame) while some bot makes a quick move: a mood change's
+// squash, a hop or shake, eyes easing toward the pointer. A working bot's slow scan and breath
+// step 12 times a second from a timer (bot.js AMBIENT_STEP_MS), not on every display frame.
+// A bot at rest (idle, done, held, asleep) needs no frames: its blinks, glances and
 // its sleeping "z" are steps that one timer (for all bots) wakes the loop for. While the stage
 // plays (useQuietBots) the bots are quiet: no blinks, glances, breathing, "z" or pointer
 // following, so they add nothing to the frames playback draws. Each step only sets SVG
@@ -19,7 +20,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import "./bot.css";
 import {
-  EYE_COLOR, EYE_X, GLYPHS, NO_BLINK, Z_STEP_MS, blinkEdges, blinkShut, easeToward, eyeShape, glyphStroke, hop, nextBlinkIn, shake, wobble, zStep,
+  AMBIENT_STEP_MS, EYE_COLOR, EYE_X, GLYPHS, NO_BLINK, Z_STEP_MS, blinkEdges, blinkShut, easeToward, eyeShape, glyphStroke, hop, movingStepAt, nextBlinkIn, shake, wobble, zStep,
 } from "./bot.js";
 import { DEFAULT_COLOR } from "./presence.js";
 
@@ -111,8 +112,9 @@ export function useQuietBots(on) {
 // for the soonest blink, glance, hop or "z" step, else nothing until a bot or the pointer changes.
 function frame(now) {
   frameId = 0;
-  // A long pause (a hidden tab, a busy page, a bot at rest) does not make the bots jump.
-  const dt = Math.min(64, Math.max(0, now - lastFrame));
+  // A long pause (a hidden tab, a busy page, a bot at rest) does not make the bots jump; a
+  // working bot's steps, AMBIENT_STEP_MS apart, still ease their whole way.
+  const dt = Math.min(AMBIENT_STEP_MS + 16, Math.max(0, now - lastFrame));
   lastFrame = now;
   const quiet = quietAsks > 0;
   const still = systemStill();
@@ -271,11 +273,14 @@ function step(bot, now, dt, still, quiet) {
   const zScale = Math.max(1, ((bot.size >= 24 ? 7 : 4) * 24) / Math.max(1, bot.size) / 3.6);
   setAttr(bot.z, "transform", `translate(19 ${z.y.toFixed(2)}) scale(${zScale.toFixed(2)})`);
 
-  // When this bot needs its next step.
+  // When this bot needs its next step: the next display frame for a quick move, a few times a
+  // second for the working scan and breath alone (movingStepAt).
   const hopMs = now - bot.hopAt;
   const shakeMs = now - bot.shakeAt;
-  const moving = !settled || scanning || squashing || (!still && ((hopMs >= 0 && hopMs < 260) || (shakeMs >= 0 && shakeMs < 360)));
-  if (moving) return now;
+  // The scan's target moves all the time, so a scanning bot is never settled: only easing that
+  // is not the scan counts as quick.
+  const quick = (!settled && !scanning) || squashing || (!still && ((hopMs >= 0 && hopMs < 260) || (shakeMs >= 0 && shakeMs < 360)));
+  if (quick || scanning) return movingStepAt(now, quick);
   if (quiet) return Infinity;
   let next = Infinity;
   const soonest = (time) => { if (time > now && time < next) next = time; };
