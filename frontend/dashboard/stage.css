@@ -8,8 +8,12 @@
   /* The room left and right of the frame stays empty: everything under the frame keeps the frame's
      two edges (the agent's line, then play, the time and your marks, then the strip). */
   --gutter: clamp(64px, 12.7vw, 183px);
+  /* The middle column is as wide as the frame at the frame row's height (--well-h, measured by
+     panes.jsx StagePane), so on a short window it narrows to the frame and the two sides share
+     the rest; never under 760 px (a tall video keeps a readable timeline). */
+  --center: minmax(min(760px, 100% - 2 * var(--gutter)), calc(var(--well-h, 100vh) * var(--stage-aspect, 1.7778)));
   display: grid; gap: 0; padding: 4px 0 12px; min-height: 0;
-  grid-template-columns: [full-start] var(--gutter) [center-start] minmax(0, 1fr) [center-end] var(--gutter) [full-end];
+  grid-template-columns: [full-start] minmax(var(--gutter), 1fr) [center-start] var(--center) [center-end] minmax(var(--gutter), 1fr) [full-end];
   grid-template-rows: [frame-start] minmax(0, 1fr) [frame-end list-start list-end voice-start] auto [voice-end controls-start] 40px [controls-end strip-start] auto [strip-end];
   grid-template-areas: none;
 }
@@ -27,10 +31,13 @@
   --side-gap: 32px;
   --chrome: 260px;
   --side: clamp(420px, calc(100vw - 2 * var(--gutter) - var(--side-gap) - (100vh - var(--chrome)) * var(--stage-aspect, 1.7778)), 520px);
-  grid-template-columns: [full-start] var(--gutter) [center-start] minmax(0, 1fr) [center-end] var(--side-gap) [side-start] var(--side) [side-end] var(--gutter) [full-end];
+  --center: minmax(min(760px, 100% - 2 * var(--gutter) - var(--side-gap) - var(--side)), calc(var(--well-h, 100vh) * var(--stage-aspect, 1.7778)));
+  grid-template-columns: [full-start] minmax(var(--gutter), 1fr) [center-start] var(--center) [center-end] var(--side-gap) [side-start] var(--side) [side-end] minmax(var(--gutter), 1fr) [full-end];
   grid-template-rows: [frame-start] minmax(0, calc((100vw - 2 * var(--gutter) - var(--side-gap) - var(--side)) / var(--stage-aspect, 1.7778))) [frame-end list-start list-end voice-start] auto [voice-end controls-start] 40px [controls-end strip-start] auto [strip-end] minmax(0, 1fr) [page-end];
 }
 .panes.screening.side.strip-open { --chrome: calc(208px + clamp(170px, 25vh, 320px)); }
+/* A pane filling the window (+) takes the whole middle. */
+.panes.screening.zoomed { --center: minmax(0, 1fr); }
 .panes.screening > .pane { border: 0; }
 /* A pane's title and facts are for screen readers here: the page shows no pane boxes. */
 .panes.screening > .pane > h2 {
@@ -228,8 +235,10 @@
    tracks end, the pane's inset before the right edge). The room kept for more
    layers then reads as empty tracks inside the timeline, not as empty page under it. */
 .screening.strip-open > .p-timeline { border: 1px solid var(--line); box-sizing: border-box; }
+/* The names column grows with the window (a wide timeline has room for whole layer names). */
+.screening.strip-open > .p-timeline .tl-scroll { --tl-label: clamp(14.5ch, 12vw, 24ch); }
 .screening.strip-open > .p-timeline > .pane-body {
-  --tl-names: 14.5ch; position: relative;
+  --tl-names: clamp(14.5ch, 12vw, 24ch); position: relative;
   background: linear-gradient(var(--lane), var(--lane)) no-repeat var(--tl-names) 36px / calc(100% - var(--tl-names) - var(--inset)) calc(100% - 36px);
 }
 .screening.strip-open > .p-timeline > .pane-body::after {
@@ -507,30 +516,53 @@
 .dash .screening.seen-open .seen-strip { display: flex; flex: 1 1 auto; min-width: 0; gap: 8px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .screening.seen-open .seen-strip > li { flex: none; width: 112px; animation: none; }
 
-/* ---- a reference in front (Dashboard.jsx, follow.js): the reference the agent reads has the
-   frame; the video is a small frame left of it, standing on the same line, and a click on it
-   brings it back. The same room is kept free right of the reference, so it stays in the middle.
-   The middle column is as wide as the reference's picture (--ref-w: the width left, or the
-   height left times 16:9), so the agent's line, the controls and the strip keep its two edges.
-   --ref-foot: the cut line and the caption under the picture. --chrome: everything above and
-   under the picture (the top line, the caption, the agent's line, the controls, the strip). ---- */
+/* ---- a reference in front (Dashboard.jsx, follow.js): the reference the agent reads stands
+   right of the video, both pictures as tall as the frame's row allows (--pic-h), so the two fill
+   the row together and the agent's line, the controls and the strip under them keep their two
+   outer edges. A click on the video brings it back alone. Width the two pictures cannot use (a
+   short window) is shared by the two sides. --row-h: the frame row's height, measured
+   (inspire.jsx useRowHeight); until then 100vh less --chrome (the top line, the agent's line,
+   the controls, the strip). --ref-foot: the cut line and the caption under each picture. ---- */
 .panes.screening.ref-front {
-  --back: clamp(150px, 12vw, 248px); --ref-foot: 70px; --chrome: 350px;
-  --ref-w: max(320px, min(100vw - 2 * var(--back) - 80px, (100vh - var(--chrome)) * 16 / 9));
-  grid-template-columns: [full-start] minmax(24px, 1fr) [back-start] var(--back) [back-end] 16px [center-start] var(--ref-w) [center-end] 16px var(--back) minmax(24px, 1fr) [full-end];
+  --gutter: clamp(24px, 3vw, 48px); --ref-gap: 24px; --ref-foot: 70px; --chrome: 280px;
+  --pic-h: max(90px, min(var(--row-h, calc(100vh - var(--chrome))) - var(--ref-foot), (100vw - 2 * var(--gutter) - var(--ref-gap)) / (var(--stage-aspect, 1.7778) + 1.7778)));
+  grid-template-columns: [full-start] minmax(0, 1fr) [center-start back-start] calc(var(--pic-h) * var(--stage-aspect, 1.7778)) [back-end] var(--ref-gap)
+    [ref-start] calc(var(--pic-h) * 16 / 9) [ref-end center-end] minmax(0, 1fr) [full-end];
 }
-.panes.screening.ref-front.strip-open { --chrome: calc(256px + clamp(170px, 25vh, 320px)); }
-.ref-frame { grid-row: frame-start / frame-end; grid-column: center; min-width: 0; min-height: 0; container-type: size; display: flex; justify-content: center; align-items: flex-end; }
+.panes.screening.ref-front.strip-open { --chrome: calc(190px + clamp(220px, 25vh, 320px)); }
+/* A sound being read is no picture: its search's waveforms take all the width right of the
+   video, which keeps at least two fifths of the row. */
+.panes.screening.ref-front.ref-sound {
+  --pic-h: max(90px, min(var(--row-h, calc(100vh - var(--chrome))) - var(--ref-foot), 0.6 * (100vw - 2 * var(--gutter) - var(--ref-gap)) / var(--stage-aspect, 1.7778)));
+  grid-template-columns: [full-start] var(--gutter) [center-start back-start] calc(var(--pic-h) * var(--stage-aspect, 1.7778)) [back-end] var(--ref-gap)
+    [ref-start] minmax(0, 1fr) [ref-end center-end] var(--gutter) [full-end];
+}
+.ref-frame { grid-row: frame-start / frame-end; grid-column: ref; min-width: 0; min-height: 0; container-type: size; display: flex; justify-content: center; align-items: flex-end; }
 .ref-fit { width: min(100cqw, (100cqh - var(--ref-foot)) * 16 / 9); animation: fade-in var(--panel) var(--ease-in) both; }
 .ref-caption { display: flex; align-items: center; gap: 14px; height: 52px; margin: 0; min-width: 0; }
 .ref-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 18px; font-weight: 700; letter-spacing: -0.01em; color: var(--fg0); }
 .ref-length { flex: none; font-family: var(--mono-ui); font-size: 12px; color: var(--fg1); font-variant-numeric: tabular-nums; }
 .ref-caption .insp-btn { flex: none; margin-left: auto; }
-.ref-front .stage-well { grid-column: back; align-self: end; height: calc(var(--back) / var(--stage-aspect, 1.7778)); margin-bottom: var(--ref-foot); }
+/* The sounds: one row each, sharing the picture's height; the one being read has kino's yellow edge. */
+.ref-sound .ref-fit { width: 100%; height: calc(var(--pic-h) + var(--ref-foot)); display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+.ref-sounds { list-style: none; margin: 0; padding: 0; min-height: 0; overflow: hidden; display: grid; grid-auto-rows: minmax(56px, 1fr); }
+.ref-sound-row { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 6px; min-height: 0; padding: 8px 0 8px 14px; }
+.ref-sound-row + .ref-sound-row { box-shadow: inset 0 1px 0 var(--line-soft); }
+.ref-sound-row.now { box-shadow: inset 3px 0 0 var(--yellow); }
+.ref-sound-words { display: flex; align-items: center; gap: 12px; min-width: 0; height: 20px; }
+.ref-sound-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 600; color: var(--fg0); }
+.ref-sound-row:not(.now) .ref-sound-title { color: var(--fg1); font-weight: 500; }
+.ref-sound-chip { flex: none; height: 18px; padding: 0 6px; display: inline-grid; place-items: center; background: var(--yellow); color: var(--on-yellow); font-family: var(--mono-ui); font-size: 11px; }
+.ref-sound-row .insp-wave { height: 100%; }
+.ref-sound-row .insp-wave rect { fill: var(--fg1); }
+.ref-sound-flat { display: block; height: 100%; background: repeating-linear-gradient(90deg, var(--line) 0 2px, transparent 2px 4px) center / 100% 1px no-repeat; }
+.ref-front .stage-well { grid-column: back; align-self: end; height: var(--pic-h); margin-bottom: var(--ref-foot); }
 .ref-front .stage-toolbar, .ref-front .rendering { display: none; }
+/* Safe area, grid and boxes stay on the video's own corner. */
+.ref-front .transport-view { grid-column: back; margin-bottom: calc(10px + var(--ref-foot)); }
 .ref-back {
   all: unset; box-sizing: border-box; grid-row: frame-start / frame-end; grid-column: back; align-self: end; z-index: 2;
-  display: flex; align-items: flex-end; height: calc(var(--back) / var(--stage-aspect, 1.7778) + var(--ref-foot)); cursor: pointer;
+  display: flex; align-items: flex-end; height: calc(var(--pic-h) + var(--ref-foot)); cursor: pointer;
 }
 .ref-back span { height: 52px; line-height: 52px; font-size: 14px; color: var(--fg0); }
 .ref-back:hover span { text-decoration: underline; text-underline-offset: 4px; }

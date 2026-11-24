@@ -522,6 +522,21 @@ export function soundRow(tile, saved = []) {
   };
 }
 
+/**
+ * The sounds beside the stage while one is read (Dashboard.jsx, follow agent): the newest search
+ * that holds the sound being read, its words and count, and up to `max` of its sounds as rows
+ * (soundRow, plus `now` on the one being read), starting at most two before it so it stays in
+ * sight. A sound read outside any search is a row of its own, its title the words.
+ */
+export function readingSounds(inspire, id, max = 6) {
+  const ref = inspire?.refs?.[id] ?? null;
+  const search = (inspire?.searches ?? []).findLast((entry) => entry.ids?.includes(id)) ?? null;
+  const ids = search ? search.ids.filter((each) => inspire.refs?.[each]) : ref ? [id] : [];
+  const from = Math.max(0, Math.min(ids.indexOf(id) - 2, ids.length - max));
+  const rows = ids.slice(from, from + max).map((each) => ({ ...soundRow({ id: each, ref: inspire.refs[each], state: inspire.refs[each].state }), now: each === id }));
+  return { words: search?.query ?? ref?.title ?? "", count: ids.length, rows };
+}
+
 /** The sound detail's rows: [[label, value]]. */
 export function soundDetail(ref) {
   const sound = ref?.sound;

@@ -745,6 +745,17 @@ export function StagePane({ data, scene, time, rev, checkpoint, full, playing, f
     return () => observer.disconnect();
   }, []);
 
+  // The frame row's height on the stage grid (--well-h), while the frame fits: on a window too
+  // short for the frame to fill the column's width, stage.css narrows the column to the frame's
+  // width, so the agent's line, the controls and the timeline keep the frame's two edges.
+  const fits = Boolean(scene) && zoom === "fit" && box.height > 0;
+  useLayoutEffect(() => {
+    const grid = wrapRef.current?.closest(".panes.screening");
+    if (!grid || !fits) return undefined;
+    grid.style.setProperty("--well-h", `${box.height}px`);
+    return () => grid.style.removeProperty("--well-h");
+  }, [fits, box.height]);
+
   // The stage keeps the scene's true shape inside the pane (Fit), or is drawn at a zoom and scrolls.
   const aspect = scene ? scene.width / scene.height : 16 / 9;
   const displayWidth = Math.max(0, zoom === "fit" ? Math.min(box.width, box.height * aspect) : (scene?.width ?? 0) * zoom);
@@ -2095,7 +2106,8 @@ export function TimelinePane({ data, scene, time, cursor, selectedLayer, onSeek,
                   aria-pressed={selectedLayer === row.id} onClick={() => onSelectLayer(selectedLayer === row.id ? null : row.id)}
                   onFocus={focusRow(row.id)} onBlur={() => setHover(null)}
                   aria-describedby={[selectedLayer === row.id && line ? "pointing-line" : null, building.has(row.id) ? "building-note" : null, hover?.id === row.id ? "tl-card" : null].filter(Boolean).join(" ") || undefined}>
-                  <span className={row.visible ? "" : "faint"}>{cut(row.name, 12 - row.depth)}</span>
+                  {/* The whole name, cut with … at the names column's width (stage.css widens it with the window). */}
+                  <span className={`tl-name${row.visible ? "" : " faint"}`}>{row.name}</span>
                 </button>
                 <div className={`track${building.has(row.id) ? " is-building" : ""}${changes.newIds.has(row.id) ? " is-new" : ""}`} onClick={seek} aria-hidden="true" {...hoverTrack(row.id)}>
                   {/* When the layer is on screen (a quiet bar), then its animations over it. */}
