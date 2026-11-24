@@ -153,9 +153,17 @@ export function cornerName(box) {
 export const wordCount = (text) => String(text ?? "").split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length;
 
 /** A short key for a line's words (case and marks ignored): the same line read on two frames has one key. */
-export function wordsKey(text) {
+export const wordsKey = (text) => hashKey(plainWords(text));
+
+/**
+ * The same key with each run of digits as one "0": a line whose number ticks ("Rendering frame 8 of
+ * 432", "frame 10 of 432": a counter, a timer, a percent) has one tick key, the line a viewer reads once.
+ */
+export const tickKey = (text) => hashKey(plainWords(text).replace(/\p{N}+/gu, "0"));
+
+function hashKey(plain) {
   let hash = 2166136261;
-  for (const char of plainWords(text)) hash = Math.imul(hash ^ char.codePointAt(0), 16777619) >>> 0;
+  for (const char of plain) hash = Math.imul(hash ^ char.codePointAt(0), 16777619) >>> 0;
   return hash.toString(36).slice(0, 5);
 }
 
@@ -203,7 +211,7 @@ export const readsAsWords = (text) => String(text ?? "").split(/\s+/).some(wordS
 /**
  * Each frame's readable-sized lines as [{t, lines: [[across, down, height, words, key, shaped]]}]
  * (the line's middle and height, fractions of the picture; shaped: 1 when the line reads as words,
- * readsAsWords, else 0).
+ * readsAsWords, else 0; a seventh, the tick key, only on a line with a digit in it).
  */
 export function wordLines(read) {
   return read.map((frame) => ({
@@ -211,7 +219,7 @@ export function wordLines(read) {
     lines: frame.lines
       .filter((line) => Array.isArray(line?.box) && line.box.length === 4 && line.box[3] >= WORD_LINE_LEAST && wordCount(line.s))
       .sort((a, b) => b.box[3] - a.box[3]).slice(0, WORD_LINES_MOST)
-      .map((line) => { const [cx, cy] = middleOf(line.box); return [round2(cx), round2(cy), round3(line.box[3]), wordCount(line.s), wordsKey(line.s), readsAsWords(line.s) ? 1 : 0]; }),
+      .map((line) => { const [cx, cy] = middleOf(line.box); return [round2(cx), round2(cy), round3(line.box[3]), wordCount(line.s), wordsKey(line.s), readsAsWords(line.s) ? 1 : 0, ...(/\p{N}/u.test(line.s) ? [tickKey(line.s)] : [])]; }),
   }));
 }
 
