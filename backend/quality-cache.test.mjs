@@ -54,6 +54,20 @@ test("a check of an unchanged scene is kept, and past the byte budget the oldest
   assert.equal(tight.counter.renders, rendered * 3, "the first scene was checked again");
 });
 
+test("a check asked while the same check runs (the dashboard's and the agent's) waits for it instead of drawing again", async () => {
+  const document = project("one", "First words");
+  const alone = countingChecker(64 * 1024 * 1024);
+  await checkOf(alone.checker, document);
+  const { checker, counter } = countingChecker(64 * 1024 * 1024);
+  const [agent, dashboard] = await Promise.all([checkOf(checker, document), checker.check(document, { fonts: defaultFonts, pixels: true, listen: false })]);
+  assert.equal(counter.renders, alone.counter.renders, "the renders of one check");
+  assert.deepEqual(dashboard.findings, agent.findings);
+  // The other way round, the listening check stops the dashboard's and both get its answer, whole.
+  const other = countingChecker(64 * 1024 * 1024);
+  const [first, second] = await Promise.all([other.checker.check(document, { fonts: defaultFonts, pixels: true, listen: false }), checkOf(other.checker, document)]);
+  assert.deepEqual([first.findings, second.findings], [agent.findings, agent.findings]);
+});
+
 test("a scene keeps only its newest checks, so each edit does not keep another model", async () => {
   const other = project("two", "Other words");
   const versions = Array.from({ length: SCENE_CHECKS + 1 }, (_, index) => Object.assign(project("one", `Version ${index}`), { id: "film" }));

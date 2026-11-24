@@ -621,6 +621,17 @@ async function peopleIn(scene, peopleOf, make) {
   return { people, stamp, why };
 }
 
+// `promise`, or an AbortError as soon as `signal` (optional) is aborted.
+function untilAborted(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    signal.addEventListener("abort", stop, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+  });
+}
+
 /**
  * The quality checker for one agent service. `renderFrames(scene, times, {width})` renders an
  * expanded scene (backend/export.mjs renderSceneFrames); without it the pixel rules are skipped.
@@ -790,7 +801,34 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
     return hit;
   }
 
-  async function sceneFindings(document, scene, { fonts, codes, pixels, outputFps, signal, refs = [], seenRefs = refs, closeRefs = [], houseMoments = [], styleSpec = null, deck = null, briefFonts = [], length = null, asks = null, speech = [], musicBands = null, sceneLines = [], savedLines = [], people = null, soundSearch = false, media = { sizes: {}, names: {} }, isVideo = false, heroMoments = null, origin = null, playsOn = null, sourceLooks = null, base = sceneBase(document, scene, { fonts, codes, styleSpec, deck, briefFonts, length, asks }) }) {
+  // The checks running now, by key: {job, listen, stop}. The same scene asked again while its check
+  // runs (the dashboard's own check after a revision and the agent's, seconds apart: both drew every
+  // frame at once, measured 2026-11-23) waits for that one, unless it listens and the running one
+  // does not (listen:false, the dashboard's): a check that does not listen notes clips it did not
+  // hear that a listening one finds silent, so a listening check stops it and runs, and the stopped
+  // one waits for it. The frames drawn before the stop are kept (renderFrameCache, check-pictures).
+  // Only while a check runs; finished checks are in `cache`. A waiter whose running check fails
+  // runs its own.
+  const running = new Map();
+  async function sceneFindings(document, scene, options) {
+    const key = keyOf(options.base, { pixels: options.pixels, outputFps: options.outputFps });
+    const listen = options.listen !== false;
+    const other = running.get(key);
+    if (other && (other.listen || !listen)) {
+      try { return await untilAborted(other.job, options.signal); } catch (error) { if (options.signal?.aborted) throw error; }
+    } else other?.stop();
+    const stop = new AbortController();
+    const entry = { listen, stopped: false, stop: () => { entry.stopped = true; stop.abort(); } };
+    entry.job = judgeScene(document, scene, { ...options, signal: options.signal ? AbortSignal.any([options.signal, stop.signal]) : stop.signal });
+    running.set(key, entry);
+    try { return await entry.job; } catch (error) {
+      // Stopped for a listening check of the same scene: its answer.
+      if (entry.stopped && !options.signal?.aborted) return sceneFindings(document, scene, options);
+      throw error;
+    } finally { if (running.get(key) === entry) running.delete(key); }
+  }
+
+  async function judgeScene(document, scene, { fonts, codes, pixels, outputFps, signal, refs = [], seenRefs = refs, closeRefs = [], houseMoments = [], styleSpec = null, deck = null, briefFonts = [], length = null, asks = null, speech = [], musicBands = null, sceneLines = [], savedLines = [], people = null, soundSearch = false, media = { sizes: {}, names: {} }, isVideo = false, heroMoments = null, origin = null, playsOn = null, sourceLooks = null, base = sceneBase(document, scene, { fonts, codes, styleSpec, deck, briefFonts, length, asks }) }) {
     const key = keyOf(base, { pixels, outputFps });
     if (pixels && renderFrames) {
       const at = baseKey(base);
@@ -922,6 +960,9 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
       ...(pixels && renderFrames ? { renderFrames: renderWith(signal) } : {}),
     };
     const result = await runQuality(model, { pixels: pixels && Boolean(renderFrames), context });
+    // A rule whose renders were stopped reads as "could not run": a stopped check is neither kept
+    // nor handed to a check waiting on it (sceneFindings), which then runs its own.
+    if (signal?.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
     // Where each technique is used ({tag: [{at, itemId}]}): the counts, and the visible actions the
     // edit receipt and status count (engine/soundActions.js visibleActions) without a second pass.
     const uses = techniquesUsed(model);
@@ -1046,7 +1087,7 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
       if (!pixels && !full && renderFrames) unchecked.push(scene.id);
       // A rule without its input (a transcript, the people found) finds nothing: no waiver is judged stale then.
       if (speech.some((entry) => entry.missing) || peopleWhy) measuredAll = false;
-      const { model, findings: found, notes: sceneNotes, techniques: used = {}, uses: sceneUses, pending } = full ?? await sceneFindings(document, scene, { fonts, codes, pixels, outputFps, signal, refs, seenRefs: listed, closeRefs, houseMoments, styleSpec: sceneStyle, deck: sceneDeck, briefFonts, length: sceneLength, asks: sceneAsks, speech, musicBands, sceneLines, savedLines, people, soundSearch, media, isVideo, heroMoments: swaps, origin, playsOn, sourceLooks, base });
+      const { model, findings: found, notes: sceneNotes, techniques: used = {}, uses: sceneUses, pending } = full ?? await sceneFindings(document, scene, { fonts, codes, pixels, listen, outputFps, signal, refs, seenRefs: listed, closeRefs, houseMoments, styleSpec: sceneStyle, deck: sceneDeck, briefFonts, length: sceneLength, asks: sceneAsks, speech, musicBands, sceneLines, savedLines, people, soundSearch, media, isVideo, heroMoments: swaps, origin, playsOn, sourceLooks, base });
       if (pending) measuredAll = false;
       // How much of the video scene (or the one scene asked for) is designed: a fact, with the references' own.
       // The deck part counts the cards deck_unused counts, from this scene's own techniques and made cards.

@@ -2140,7 +2140,9 @@ async function batchedCheckFrames(scene, times, media, fonts, dimensions, { rast
   for await (const { drawn } of orderedFrames(chunks, async (chunk) => {
     const drawn = [];
     // The batch's script frames in one prepare: each script layer mounts once a batch, not once a
-    // frame (script-layer-frames.mjs prepareTimes).
+    // frame (script-layer-frames.mjs prepareTimes). Not more at once: the next batch's script frames
+    // are drawn while Chromium draws this one, and a prepare of four batches (64 times) left Chromium
+    // waiting first (a check 31 s to 34 s, measured 2026-11-23).
     const scriptsAt = media.scripts ? await media.scripts.prepareEach(chunk, signal) : null;
     for (const time of chunk) {
       aborted(signal);
@@ -2258,6 +2260,40 @@ function frameMotionSamples(scene, time, options, dimensions, fonts) {
     scale: dimensions.width / finite(scene.width, dimensions.width), duration: options.duration ?? scene.duration, fonts, max: options.maxMotionSamples ?? MAX_MOTION_SAMPLES });
 }
 
+// The scene times one output frame draws (renderQualityFrame): its shutter samples with motion
+// blur or dither, else its own time.
+function frameSampleTimes(scene, time, options, dimensions, fonts, design = false) {
+  if ((!options.motionBlur && !options.dither) || design) return [time];
+  return motionSampleTimes(time, options.duration ?? scene.duration, options.fps ?? 30, options.motionBlur, frameMotionSamples(scene, time, options, dimensions, fonts));
+}
+
+// Script layers drawn a batch of output frames at a time, before those frames: each script layer
+// mounts once a batch, not once a frame. The script renderer holds one module at a time, so a scene
+// with two or more script layers drawn one frame at a time mounted each of them every frame (a draft
+// export with three of them drew 1.3 frames a second, 3.2 in batches; measured 2026-11-23). Each
+// frame's own prepare then finds its pictures drawn (script-layer-frames.mjs). `timesOf(index)`: the
+// scene times frame `index` draws. Gives ready(index, signal), a promise of that frame's batch's
+// failures by scene time (prepareEach). SCRIPT_BATCH frames: with three layers, two batches held
+// are 48 pictures, under the 64 a scene holds anyway. Exported for tests.
+const SCRIPT_BATCH = 8;
+export function scriptBatches(scripts, count, timesOf, size = SCRIPT_BATCH) {
+  if (!scripts) return null;
+  const started = new Map();
+  return (index, signal) => {
+    const batch = Math.floor(index / size);
+    if (!started.has(batch)) {
+      const times = [];
+      for (let at = batch * size; at < Math.min(count, (batch + 1) * size); at += 1) times.push(...timesOf(at));
+      const job = scripts.prepareEach([...new Set(times)], signal);
+      job.catch(() => {});
+      started.set(batch, job);
+      // Frames are drawn a few at a time in order: a batch two back is done.
+      started.delete(batch - 2);
+    }
+    return started.get(batch);
+  };
+}
+
 // One output frame with motion blur (options.motionSamples moments of the open shutter, averaged)
 // and dither. The blur comes from the layers' movement: every sample shows the footage picture of
 // the frame's own time (mediaTime), so a clip never mixes two of its pictures.
@@ -2271,7 +2307,7 @@ async function renderQualityFrame(scene, time, media, fonts, dimensions, options
     const frame = await renderPng(scene, time, media, fonts, dimensions, { ...context, raw: true });
     return { ...frame, pixels: straightAlpha(frame.pixels) };
   }
-  const times = motionSampleTimes(time, options.duration ?? scene.duration, options.fps ?? 30, options.motionBlur, frameMotionSamples(scene, time, options, dimensions, fonts));
+  const times = frameSampleTimes(scene, time, options, dimensions, fonts);
   // Script layers are drawn at every shutter sample before the samples' SVGs are made.
   if (media.scripts) {
     const failed = await media.scripts.prepare(times, context.signal);
@@ -3718,9 +3754,13 @@ async function renderStillsNow(given, times, { width, height, mediaRoot, fonts: 
     });
     rasterizer = await starting;
     const stills = [];
+    // Each script layer mounts once a batch of stills (scriptBatches); a still's own prepare still
+    // gives its own failures.
+    const scriptsReady = scriptBatches(media.scripts, times.length, (index) => frameSampleTimes(scene, times[index], options, dimensions, fonts));
     // A still whose script layer failed carries the sentences in `warnings` (look leaves it out of
     // its cache and tells the agent).
-    for await (const { index, buffer, scriptProblems } of orderedFrames(times, async (time) => {
+    for await (const { index, buffer, scriptProblems } of orderedFrames(times, async (time, index) => {
+      await scriptsReady?.(index, signal);
       const scriptProblems = [];
       const result = await renderQualityFrame(scene, time, media, fonts, dimensions, options, { design: false, rasterizer, signal, draft: true, previewBlur, scriptProblems });
       return { ...result, scriptProblems };
@@ -4263,11 +4303,13 @@ async function exportSceneNow(
     // opaque, so its pixels are the ones its PNG held (see straightAlpha for the others).
     const rawFrames = !useFiles && (Boolean(rasterizer) || backgroundIsOpaque(scene));
     let renderedBytes = 0;
+    const scriptsReady = scriptBatches(media.scripts, frameCount, (index) => frameSampleTimes(scene, frameTimes[index], { ...options, fps, duration }, dimensions, fonts, design));
     const frames = producerSignal => orderedFrames(frameTimes, async (time, index) => {
       // A windowed export draws each frame with its window's video pictures, and says when it is
       // drawn so the window can be deleted.
       const frameMedia = pictureWindows ? await pictureWindows.picturesFor(index) : media;
       try {
+        await scriptsReady?.(index, producerSignal);
         return await renderQualityFrame(scene, time, frameMedia, fonts, dimensions, { ...options, fps, duration },
           { rasterizer, signal: producerSignal, pixels: rawFrames, label: `frame ${index + 1} of ${frameCount} at ${time.toFixed(3)} s`, previewBlur, draft });
       } finally { pictureWindows?.done(index); }

@@ -9,7 +9,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { after, test } from "node:test";
 import { createLayer, createScene } from "../engine/model.js";
-import { exportScene } from "./export.mjs";
+import { exportScene, scriptBatches } from "./export.mjs";
 import { hasMediaTools, readImage, readVideoFrames, startTestServer } from "./media.test.support.mjs";
 import { clearScriptFrameCache, closeScriptRenderer, sceneScriptFrames, scriptFrameCacheSize, scriptPictureChanges, scriptRenderer } from "./script-layer-frames.mjs";
 import { riveLayerOp } from "../engine/rivePlayer.js";
@@ -70,6 +70,13 @@ test("a batch of times draws each script layer in one request (one mount) and ke
   const at = await sceneScriptFrames(scene, { dimensions: { width: 200, height: 100 }, renderer }).prepareEach([0, 0.25, 0.5]);
   assert.deepEqual(requests, ["a:0,0.25,0.5", "b:0,0.25,0.5"], "two requests for three times, not six");
   assert.deepEqual([at.get(0), at.get(0.5)], [undefined, ['script layer "b": boom at 0.50 s (draw)']]);
+});
+
+test("an export or a look prepares its script frames a batch of output frames at a time, once a batch", async () => {
+  const asked = [];
+  const ready = scriptBatches({ prepareEach: async (times) => { asked.push(times); return new Map(); } }, 10, (index) => [index / 10], 4);
+  for (let index = 0; index < 10; index += 1) await Promise.all([ready(index), ready(index)]);
+  assert.deepEqual(asked, [[0, 0.1, 0.2, 0.3], [0.4, 0.5, 0.6, 0.7], [0.8, 0.9]]);
 });
 
 test("a Lottie export refuses a script layer, names it and says what to use instead", async () => {
