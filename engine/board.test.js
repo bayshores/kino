@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createDocument, createLayer, createScene, parseDocument } from "./model.js";
 import { boardPicks, pickWords, picksFor, SHOT_PICKS, CUT } from "./movePicks.js";
-import { boardCoverage, boardSpan, holdEnd, isPlainShot, keepShotIds, mainScene, MOVE_REF, moveProblems, movesNeeded, moveWords, normalizeBoard, ONE_FRAME, pinnedDrop, reframeBoard, SHOT_LAYERS } from "./board.js";
+import { boardCoverage, boardSpan, holdEnd, isPlainShot, shotTexts, keepShotIds, mainScene, MOVE_REF, moveProblems, movesNeeded, moveWords, normalizeBoard, ONE_FRAME, pinnedDrop, reframeBoard, SHOT_LAYERS } from "./board.js";
 import { boardKeepOps, keptDuck, keptSceneSpan, keptSeconds, silentBoardLine } from "./boardSound.js";
 import { applyKeepLine } from "./keepLine.js";
 
@@ -52,6 +52,18 @@ test("normalizeBoard names the field that is wrong", () => {
   const pinned = shaped([motion(0, 1), motion(1, 1, { drop: true })])().board;
   assert.deepEqual([pinned.shots[0].drop, pinned.shots[1].drop, pinnedDrop(pinned)?.number, pinnedDrop(pinned)?.shot.cue], [undefined, true, 2, 1]);
   assert.throws(shaped([motion(0, 1, { drop: "yes" })]), /shots\[0\]\.drop must be true/);
+});
+
+test("a shot's other texts (text.more): each keeps its own words, size and place; shotTexts lists them in order", () => {
+  const name = { text: "kino", family: "Inter", weight: 800, size: 260, y: 30, fill: "#f2f2f2" };
+  const line = { text: "your agent edits video", family: "Inter", weight: 800, size: 64.04, y: 62, fill: "#f2f2f2" };
+  const board = (text) => normalizeBoard({ board: { rev: 1, music: "none", shots: [motion(0, 1, { text })] } }).board;
+  const [kept] = board({ ...name, more: [line] }).shots;
+  assert.deepEqual(kept.text.more, [{ ...line, size: 64 }]);
+  assert.deepEqual(shotTexts(kept).map((text) => [text.text, text.size, text.y]), [["kino", 260, 30], ["your agent edits video", 64, 62]]);
+  assert.deepEqual([shotTexts(motion(0, 1)), shotTexts(board(name).shots[0]).length], [[], 1]);
+  assert.throws(() => board({ ...name, more: [line, line, line] }), /shots\[0\]\.text\.more must be a list of 1 to 2 texts/);
+  assert.throws(() => board({ ...name, more: [{ ...line, size: 0 }] }), /shots\[0\]\.text\.more\[0\]\.size must be pixels above 0/);
 });
 
 test("words held past their shot: text.until is a shot id or a second; holdEnd gives where they stop, or null", () => {

@@ -8,7 +8,7 @@
 // printed; a chosen plain cut (move {none}) is not flagged, a shot naming no move is ("plain"). The shot's text and sound
 // (what the agent sent) are quoted as far as the page's token budget allows. boardShotImage
 // draws one shot's source frame or still alone, for the dashboard's board screen (B4b).
-import { mainScene, boardSpan, isPlainShot, isUnplannedShot, moveWords } from "../../engine/board.js";
+import { mainScene, boardSpan, isPlainShot, isUnplannedShot, moveWords, shotTexts } from "../../engine/board.js";
 import { shotMeasures, isPortrait } from "../../engine/boardMeasure.js";
 import { createDocument, createLayer, createScene, parseDocument } from "../../engine/model.js";
 import { SAFE_ZONES } from "../../engine/quality/rules/layout.js";
@@ -41,6 +41,8 @@ const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 const clip = (text, most) => (text.length > most ? `${text.slice(0, most - 1).trimEnd()}…` : text);
 const span = (from, to) => `${sec(from)}–${sec(to)} s`;
 const isNone = (value) => value === "none" || value == null;
+// A shot's other texts (text.more), after its first: ' + "your agent edits video" 64 px'.
+const moreWords = (text, most) => (text.more ?? []).map((line) => ` + "${clip(line.text, most)}" ${line.size} px`).join("");
 
 /**
  * The look: { image: {png, frames}, text, extra }. `input.page` (1 by default) picks the page;
@@ -244,7 +246,7 @@ function rowLines(shot, measures, { record, missing }) {
     }
   }
   const text = shot.text;
-  lines.push({ text: isNone(text) ? "text: none" : `text: "${clip(text.text, QUOTE)}" ${text.family} ${text.weight}, ${text.size} px`, most: 2 });
+  lines.push({ text: isNone(text) ? "text: none" : `text: "${clip(text.text, QUOTE)}" ${text.family} ${text.weight}, ${text.size} px${moreWords(text, QUOTE)}`, most: 2 });
   lines.push({ text: soundWords(shot.sound, 80).replace(/^sound /, "sound: ") });
   if (isNone(shot.media)) lines.push({ text: "media: none" });
   else {
@@ -302,7 +304,7 @@ function shotLine({ shot, n, measures, missing, most }) {
   }
   const parts = [picture.join(", ")];
   if (!isPlainShot(shot) && most.move > 0) parts.push(`move ${shot.move.name}`);
-  if (most.quote > 0) parts.push(isNone(shot.text) ? "text none" : `text "${clip(shot.text.text, most.quote)}"`);
+  if (most.quote > 0) parts.push(isNone(shot.text) ? "text none" : `text "${clip(shot.text.text, most.quote)}"${shot.text.more?.length ? ` + ${shot.text.more.length} more` : ""}`);
   if (most.sound > 0) parts.push(soundWords(shot.sound, most.sound));
   const said = [parts.filter(Boolean).join("; "), flags.length ? `look: ${flags.map((flag) => flag.words).join(", ")}` : ""].filter(Boolean).join(" · ");
   return `${n} (${shot.id}) ${span(shot.cue, shot.cue + shot.dur)}: ${said}`;
@@ -362,13 +364,14 @@ export function stillScene(shot, record, main) {
       layers.push(mediaLayer(`still-${shot.id}-media`, record, shot.media, fileTime, { x: (width - w) / 2, y: (height - h) / 2, width: w, height: h }));
     }
   }
-  if (!isNone(shot.text)) {
-    const size = shot.text.size ?? Math.round(height * 0.05);
+  // Each of the shot's texts in its own place (text, then text.more).
+  for (const [index, text] of shotTexts(shot).entries()) {
+    const size = text.size ?? Math.round(height * 0.05);
     const boxHeight = Math.round(size * 1.2 * 3);
-    const middle = ((shot.text.y ?? 20) / 100) * height;
+    const middle = ((text.y ?? 20) / 100) * height;
     layers.push(createLayer("text", {
-      id: `still-${shot.id}-text`, name: "text", text: shot.text.text, fontFamily: shot.text.family, fontWeight: shot.text.weight ?? 700, fontSize: size,
-      fill: shot.text.fill ?? "#ffffff", textAlign: "center", verticalAlign: "middle",
+      id: `still-${shot.id}-text${index ? `-${index + 1}` : ""}`, name: "text", text: text.text, fontFamily: text.family, fontWeight: text.weight ?? 700, fontSize: size,
+      fill: text.fill ?? "#ffffff", textAlign: "center", verticalAlign: "middle",
       x: Math.round((width * (1 - TEXT_WIDTH)) / 2), y: Math.round(middle - boxHeight / 2), width: Math.round(width * TEXT_WIDTH), height: boxHeight,
     }));
   }

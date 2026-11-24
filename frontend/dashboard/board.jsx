@@ -497,13 +497,16 @@ function RoughCut({ shots, data, total, time, playing, onTime, onPlaying, projec
 
 // A shot's words on the rough cut: centered, 86% of the frame wide, the middle at text.y %, in
 // its font and size (a share of the frame's height, so it scales with the monitor).
+// Each of the shot's texts in its own place: its text, then each text in text.more.
 function ShotText({ text, header }) {
   const height = Number(header.height) || 1920;
-  const size = text.size ?? Math.round(height * 0.05);
-  return (
-    <p className="cut-text" aria-hidden="true" style={{ top: `${text.y ?? 20}%`, fontFamily: `"${text.family}", sans-serif`, fontWeight: text.weight ?? 700,
-      fontSize: `${(size / height) * 100}cqh`, color: text.fill ?? "#ffffff" }}>{text.text}</p>
-  );
+  return [text, ...(text.more ?? [])].map((line, index) => {
+    const size = line.size ?? Math.round(height * 0.05);
+    return (
+      <p key={index} className="cut-text" aria-hidden="true" style={{ top: `${line.y ?? 20}%`, fontFamily: `"${line.family}", sans-serif`, fontWeight: line.weight ?? 700,
+        fontSize: `${(size / height) * 100}cqh`, color: line.fill ?? "#ffffff" }}>{line.text}</p>
+    );
+  });
 }
 
 const NO_PICTURES = Object.freeze({ failed: Object.freeze({}), tries: 0 });

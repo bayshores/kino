@@ -264,7 +264,7 @@ const OPERATIONS = {
   },
   board: {
     fields: ["music", "shots", "calls", "open", "snap", "end"],
-    rules: 'board {music, shots:[{cue, dur, pacing, media, in, crop, subject, follow, text, sound, move, why, speed?, lift?, drop?, alts?, id?}], calls?, open?}: the storyboard (undo and rev as any edit); each call replaces it. Shots in time order, no gaps: over the music layer, or the whole video when music is "none"; music may be an imported sound\'s src or id (kino adds its audio layer). While the board stop waits, a board edit saves and refreshes its ask. Every layer given, "none" when empty: media (an imported video or picture, or a video layer), in (file seconds), speed (the clip\'s playback speed, default 1: a shot uses dur × speed seconds of the file), lift (true or a mean luma 1 to 255: compose from board runs lift_dark on the shot), drop:true (the song\'s drop lands on this shot\'s cut: fit_music with no payoff takes its cue), crop [x, y, w, h] (% of the source, the video\'s shape) or "whole" (shown whole, such as a phone screen beside other things), subject {what, box, eyes?} (% of the source; eyes: the eye line\'s y), follow steady|track|sweep, text {text, family?, weight?, size?, y?, fill?} (y: center, % from the top; with family, weight, size or fill left out, the left-out fields take the words\' job, a payoff on the spine\'s timed payoff beat (no spine: a short last line) else a subtitle line, printed on the answer), sound {media, what} (a sound to add) and/or {keep:"all" | [from, to]} (the clip\'s own sound, file seconds: the layer you place for the shot keeps it, keep_line). move: the designed move {kind type|transition|camera|ui, name (a move, transition, recipe or preset; planned:true for a craft-plan move not built yet), ref "<reference key>@<seconds>"} (slow-push, push-in and zoom-in are read as push), or {none:"<reason>"}; without one the shot is plain (footage plus words). pacing beat_cut|phrase_flow|free; why: one line; calls: your own calls and your decisions on open items left to you (≤ 6); open: questions for the person (≤ 3). A shot sent without id keeps the id of the shot it continues (same clip and nearest in, or same text). look {mode:"board"} shows it; notes checkpoint {id:"board"} asks the person. board {snap:"beats"} moves the saved board\'s cuts after the song\'s turn onto its measured beats (the times look board lists); sent with shots, it saves them first. board {end: seconds} moves only the last shot\'s end (a gap at the end of the music or video).',
+    rules: 'board {music, shots:[{cue, dur, pacing, media, in, crop, subject, follow, text, sound, move, why, speed?, lift?, drop?, alts?, id?}], calls?, open?}: the storyboard (undo and rev as any edit); each call replaces it. Shots in time order, no gaps: over the music layer, or the whole video when music is "none"; music may be an imported sound\'s src or id (kino adds its audio layer). While the board stop waits, a board edit saves and refreshes its ask. Every layer given, "none" when empty: media (an imported video or picture, or a video layer), in (file seconds), speed (the clip\'s playback speed, default 1: a shot uses dur × speed seconds of the file), lift (true or a mean luma 1 to 255: compose from board runs lift_dark on the shot), drop:true (the song\'s drop lands on this shot\'s cut: fit_music with no payoff takes its cue), crop [x, y, w, h] (% of the source, the video\'s shape) or "whole" (shown whole, such as a phone screen beside other things), subject {what, box, eyes?} (% of the source; eyes: the eye line\'s y), follow steady|track|sweep, text {text, family?, weight?, size?, y?, fill?} (y: center, % from the top; with family, weight, size or fill left out, the left-out fields take the words\' job, a payoff on the spine\'s timed payoff beat (no spine: a short last line) else a subtitle line, printed on the answer; more:[{text, size, y, family?, weight?, fill?}]: up to 2 more texts, each in its own place, such as a small line under a big name), sound {media, what} (a sound to add) and/or {keep:"all" | [from, to]} (the clip\'s own sound, file seconds: the layer you place for the shot keeps it, keep_line). move: the designed move {kind type|transition|camera|ui, name (a move, transition, recipe or preset; planned:true for a craft-plan move not built yet), ref "<reference key>@<seconds>"} (slow-push, push-in and zoom-in are read as push), or {none:"<reason>"}; without one the shot is plain (footage plus words). pacing beat_cut|phrase_flow|free; why: one line; calls: your own calls and your decisions on open items left to you (≤ 6); open: questions for the person (≤ 3). A shot sent without id keeps the id of the shot it continues (same clip and nearest in, or same text). look {mode:"board"} shows it; notes checkpoint {id:"board"} asks the person. board {snap:"beats"} moves the saved board\'s cuts after the song\'s turn onto its measured beats (the times look board lists); sent with shots, it saves them first. board {end: seconds} moves only the last shot\'s end (a gap at the end of the music or video).',
   },
 };
 const FIELD_ALIASES = [["scene", "sceneId"], ["layer", "layerId"], ["layers", "layerIds"]];
@@ -3093,13 +3093,13 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
   // text: "none", or {text, family, weight, size, y, fill} with kino's defaults, in a font kino has.
   async function boardText(document, scene, value, where, { add, work, type = null, footage = null }) {
     if (value === NONE) return NONE;
-    const keys = ["text", "family", "weight", "size", "y", "fill", "until"];
+    const keys = ["text", "family", "weight", "size", "y", "fill", "until", "more"];
     // Too long is one problem among the rest: the other checks still run, so one refusal names all.
     const long = isRecord(value) && typeof value.text === "string" && value.text.trim().length > BOARD_LIMITS.text;
     if (long) add("bad_shot", `${where} text.text is ${value.text.trim().length} characters, limit ${BOARD_LIMITS.text}.`);
     if (!isRecord(value) || Object.keys(value).some((key) => !keys.includes(key)) || typeof value.text !== "string" || !value.text.trim()
       || (value.family !== undefined && (typeof value.family !== "string" || !value.family.trim()))) {
-      add("bad_shot", `${where} text is "none" or {text (up to ${BOARD_LIMITS.text} characters), family?, weight?, size?, y?, fill?, until?}.`);
+      add("bad_shot", `${where} text is "none" or {text (up to ${BOARD_LIMITS.text} characters), family?, weight?, size?, y?, fill?, until?, more?}.`);
       return NONE;
     }
     // Fields left out take the job's treatment (subtitle or payoff, engine/typeRoles.js), printed on the answer.
@@ -3164,7 +3164,35 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
       else if (second) text.until = Number(value.until.toFixed(3));
       else add("bad_shot", `${where} text until is the id of the shot the words stay until, or the second of the video they stay until.`);
     }
+    if (value.more !== undefined) text.more = await boardMore(document, value.more, text, where, { add, work });
+    // Two texts written as one ("kino / your agent edits video") are drawn as one line: say where the second goes.
+    else if (/\s[/|]\s/.test(text.text)) work.notes.push(`board ${where} text ${JSON.stringify(text.text.slice(0, 40))} is one text, drawn as one line: words in a second place go in text.more:[{text, size, y}]`);
     return long ? NONE : text;
+  }
+
+  // text.more: the shot's other texts, each {text, size, y} in its own place; family, weight and fill left out are the first text's.
+  async function boardMore(document, value, first, where, { add, work }) {
+    const keys = ["text", "family", "weight", "size", "y", "fill"];
+    const ok = (line) => isRecord(line) && Object.keys(line).every((key) => keys.includes(key)) && typeof line.text === "string" && line.text.trim() && line.text.trim().length <= BOARD_LIMITS.text
+      && typeof line.size === "number" && line.size > 0 && line.size <= 2000 && typeof line.y === "number" && line.y >= 0 && line.y <= 100
+      && (line.weight === undefined || (Number.isInteger(line.weight) && line.weight >= 100 && line.weight <= 900))
+      && (line.fill === undefined || (typeof line.fill === "string" && /^#(?:[\da-fA-F]{6}|[\da-fA-F]{8})$/.test(line.fill)))
+      && (line.family === undefined || (typeof line.family === "string" && line.family.trim()));
+    if (!Array.isArray(value) || !value.length || value.length > BOARD_LIMITS.more || !value.every(ok)) {
+      add("bad_shot", `${where} text.more is 1 to ${BOARD_LIMITS.more} more texts, each {text (up to ${BOARD_LIMITS.text} characters), size (pixels), y (center, % from the top), family?, weight?, fill?}: what is left out is the first text's.`);
+      return undefined;
+    }
+    const lines = [];
+    for (const line of value) {
+      let family = first.family;
+      if (line.family !== undefined && line.family.trim() !== first.family) {
+        const found = await boardFamily(document, line.family, work);
+        if (found.found) family = found.found;
+        else add("bad_shot", `${where} text.more family ${JSON.stringify(line.family)} is not a font kino has (library {topic:"fonts", search:${JSON.stringify(line.family)}}).`, found.suggestions);
+      }
+      lines.push({ text: line.text.trim(), family, weight: line.weight ?? first.weight, size: Number(line.size.toFixed(1)), y: Number(line.y.toFixed(1)), fill: line.fill ?? first.fill });
+    }
+    return lines;
   }
 
   // A family kino has: installed, or in the font catalog (set_font downloads catalog fonts).
