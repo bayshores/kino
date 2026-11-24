@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  DONE_MS, MOODS, SHAPE, SLEEP_MS, Z_STEP_MS, blinkEdges, blinkShut, botMood, moodTimes, zStep, eyeShape, glyphStroke, hop, moodOfRow, nextBlinkIn, shake, verbMood, wobble,
+  AMBIENT_STEP_MS, DONE_MS, MOODS, SHAPE, SLEEP_MS, Z_STEP_MS, blinkEdges, blinkShut, botMood, moodTimes, movingStepAt, zStep, eyeShape, glyphStroke, hop, moodOfRow, nextBlinkIn, shake, verbMood, wobble,
 } from "./dashboard/bot.js";
 import { WORKING_MS } from "./dashboard/state.js";
 
@@ -113,7 +113,7 @@ test("motion: the squash settles, a hop goes up and down, the shake fades, a bli
   for (const random of [0, 0.5, 1]) assert.ok(nextBlinkIn(false, random) >= 3000 && nextBlinkIn(false, random) <= 6000);
 });
 
-test("a resting bot needs no frames: its blink and its sleeping z are steps a timer can wake for", () => {
+test("a resting bot needs no frames (its blink and sleeping z are timer steps); a working bot steps 12 times a second", () => {
   assert.deepEqual(blinkEdges(false), [120]);
   assert.deepEqual(blinkEdges(true), [120, 190, 310]);
   // The "z" rises in 4 steps of 650 ms and is gone at the last one.
@@ -124,4 +124,8 @@ test("a resting bot needs no frames: its blink and its sleeping z are steps a ti
   assert.deepEqual(zStep(4), steps[0], "and starts again");
   // The stage redraws its bots when their mood changes by itself: work or look ends, done ends, asleep.
   assert.deepEqual(moodTimes(T0), [T0 + WORKING_MS, T0 + WORKING_MS + DONE_MS, T0 + SLEEP_MS + 1]);
+  // A working bot's scan and breath alone step at most 12 times a second; a quick move takes the next display frame.
+  assert.equal(movingStepAt(1000, true), 1000);
+  assert.equal(movingStepAt(1000, false), 1000 + AMBIENT_STEP_MS);
+  assert.ok(AMBIENT_STEP_MS >= 1000 / 12 - 1e-9);
 });
