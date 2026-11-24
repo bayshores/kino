@@ -37,7 +37,7 @@ test("board-data for a 9:16 board: header, the app's covered areas, each shot's 
   assert.deepEqual(rest, {
     project: "dragon", rev: 7, stop: "C2", status: "waiting", answer: null, fresh: "skipped",
     header: { board: 3, shots: 3, seconds: 6, width: 1080, height: 1920, aspect: "9:16", background: "#000000", platform: "TikTok" },
-    purpose: "The dragon is back", styleFrame: null, music: null, audio: [], calls: ["End on the title"], open: [], lapsed: null, redone: round.redone,
+    purpose: "The dragon is back", styleFrame: null, music: null, audio: [], beats: [], calls: ["End on the title"], open: [], lapsed: null, redone: round.redone,
     covered: { right: 11.1, bottom: 36.8, verified: false }, soundSearch: false, soundFiles: true,
   });
   const frame = { width: 1080, height: 1920 };
@@ -62,6 +62,9 @@ test("board-data for a 9:16 board: header, the app's covered areas, each shot's 
 test("board-data for a 16:9 board has no covered areas; no round is not asked yet; no board is null", () => {
   const data = boardData(documentOf(1920, 1080), { rev: 2, project: "wide", records: RECORDS });
   assert.deepEqual([data.header.aspect, data.covered, data.stop, data.status, data.answer, data.fresh, data.redone], ["16:9", null, null, "not asked yet", null, null, null]);
+  // The song's beat marks go along, for the filmstrip's ticks; other cues do not.
+  const cues = [{ id: "beat-1", kind: "beat", time: 0.5 }, { id: "drop-1", kind: "drop", time: 1 }, { id: "beat-2", kind: "beat", time: 1 }];
+  assert.deepEqual(boardData({ ...documentOf(1920, 1080), cues }, { rev: 2, project: "wide", records: RECORDS }).beats, [0.5, 1]);
   const answered = boardData(documentOf(1920, 1080), { rev: 2, project: "wide", records: RECORDS,
     round: { id: "C1", status: "answered", changed: { why: ["shot 2 text changed"], ids: ["S2"], approved: "C1" },
       answer: { via: "dashboard", read_as: "redo", words: null, shots: [{ id: "S2", n: 2, words: "closer" }], at: "2026-10-25T08:00:00.000Z", client: "dashboard", afterSeconds: 9 } } });

@@ -4348,15 +4348,20 @@ async function pickShot(shot) {
   await browser.click(q(`.board-clip[data-shot="${shot}"]`));
   await browser.waitFor(`!!${boardRow(shot)}`, { what: `shot ${shot} in the panel` });
 }
-/** Opens the panel's "crop and numbers", where the source frame and its boxes are drawn. */
+/** Opens the panel's "More", where the shot's frames, its source frame and kino's numbers are drawn. */
 const openCropDetails = `(() => { const details = ${boardPanel}?.querySelector(".board-more"); if (details) details.open = true; return details ? 1 : 0; })()`;
 /** The panel's source frame is drawn (after openCropDetails). */
 const sourceDrawn = `!!${boardPanel}?.querySelector(".board-source")`;
-/** The panel's pictures (its frames and option stills) have loaded. */
+/** The panel's pictures (its frames, in "More", and its option stills) have loaded. */
 const boardPictures = `(() => {
   const images = [...(${boardPanel}?.querySelectorAll(".board-frame img, .option-picture img") ?? [])];
   return images.length > 0 && images.every((image) => image.complete && image.naturalWidth > 0);
 })()`;
+/** Opens the panel's "More" and waits for the panel's pictures. */
+async function panelPictures(what) {
+  await browser.evaluate(openCropDetails);
+  await browser.waitFor(boardPictures, { timeout: 60_000, what });
+}
 /** What the panel shows: its head, its frames, each layer line by name, the drawn boxes and labels. */
 const boardSeen = `(() => {
   const row = ${boardPanel};
@@ -4415,13 +4420,20 @@ async function openBoardStop(id, stop = "C1") {
   await browser.waitFor(`!!document.querySelector('article.stop-card[aria-labelledby="stop-${stop}"]') && ${boardClips}.length === 5`, { what: `${stop}'s card with its 5 shots` });
 }
 
-test("storyboard screen: the rough cut, the shot box and the shot stills show every layer; a approves it, and kino keeps the board it showed", { skip: skipWithoutMediaTools }, async () => {
+test("storyboard screen: the rough cut, the filmstrip and the shot panel show every layer; a approves it, and kino keeps the board it showed", { skip: skipWithoutMediaTools }, async () => {
   const id = "board-layers";
   const { asked } = await boardVideo(id);
   const data = await (await server.api(`/api/dashboard/board-data?project=${id}&stop=C1`)).json();
   await openBoardStop(id);
-  // The shot box (the rough cut and the shot) is closed until a still is clicked.
-  await pickShot("S1");
+  // The rough cut and shot 1's panel are there before any click.
+  assert.equal(await browser.evaluate(`${boardPanel}?.dataset.shot`), "S1");
+  // The pointer over shot 4 (paused) shows that moment in the player; the panel stays; away, the player goes back.
+  const over = await browser.evaluate(`(() => { const box = ${q('.board-clip[data-shot="S4"]')}.getBoundingClientRect(); return { x: box.left + box.width / 2, y: box.top + box.height / 2 }; })()`);
+  await browser.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: over.x, y: over.y });
+  await browser.waitFor(`/^0:05\\.[45] /.test(${textOf(".cut-clock")}) && !!${q(".strip-hover")}`, { what: "the player at the pointer's second" });
+  assert.equal(await browser.evaluate(`${boardPanel}.dataset.shot`), "S1");
+  await browser.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 5, y: 5 });
+  await browser.waitFor(`${textOf(".cut-clock")} === "0:00.0 / 0:08.8" && !${q(".strip-hover")}`, { what: "the player back at the playhead" });
   const card = await browser.evaluate(`(() => {
     const card = ${q("article.stop-card")};
     return {
@@ -4452,9 +4464,9 @@ test("storyboard screen: the rough cut, the shot box and the shot stills show ev
   assert.deepEqual(card.answers, ["Approve", "Change"], "no changes yet: approve, and Change (which presses redo)");
   assert.deepEqual([card.stills, card.watch], [0, false], "no stills of the stage and no watch line: nothing is built yet");
 
-  // Shot 1 in the box: its first and last frame, its length, its layers, kino's numbers.
-  await browser.waitFor(boardPictures, { timeout: 60_000, what: "shot 1's pictures" });
-  assert.equal(await browser.evaluate(openCropDetails), 1);
+  // Shot 1 in the panel: its length; in "More" its first and last frame, its layers, kino's numbers.
+  assert.equal(await browser.evaluate(`${boardPanel}.querySelector(".board-more").open`), false, "More is folded");
+  await panelPictures("shot 1's pictures");
   await browser.waitFor(sourceDrawn, { what: "shot 1's source frame" });
   const one = await browser.evaluate(boardSeen);
   assert.deepEqual([one.shot, one.notes, one.head, one.why, one.frames, one.tags, one.options, one.buttons],
@@ -4474,6 +4486,7 @@ test("storyboard screen: the rough cut, the shot box and the shot stills show ev
   assert.ok(two.lines["Look at"].includes("subject touches the crop edge"), JSON.stringify(two.lines));
   await pickShot("S4");
   assert.equal(await browser.evaluate(textOf(".cut-clock")), "0:04.4 / 0:08.8");
+  await browser.waitFor(`Math.abs(${q(".strip-playhead")}.getBoundingClientRect().left - ${q('.board-clip[data-shot="S4"]')}.getBoundingClientRect().left) <= 3`, { what: "the playhead at shot 4's left edge" });
   await browser.evaluate(openCropDetails);
   // A slow runner draws the title card's "no footage" line a moment after the panel.
   await browser.waitFor(`${boardPanel}?.dataset.shot === "S4" && !!${boardPanel}.querySelector(".board-missing")`, { what: "shot 4's no footage line" });
@@ -4509,7 +4522,7 @@ test("storyboard screen: the rough cut, the shot box and the shot stills show ev
     const phoneTall = await browser.evaluate(pageHeight);
     assert.ok(phoneTall.page <= phoneTall.window, `the page itself does not scroll at 390 px: ${JSON.stringify(phoneTall)}`);
     await inBoardScale("every word at the card's own sizes at 390 px");
-    await browser.waitFor(boardPictures, { timeout: 60_000, what: "the panel's pictures at 390 px" });
+    await panelPictures("the panel's pictures at 390 px");
     await browser.shot("board-phone-stop-screen");
   });
 
@@ -4557,7 +4570,7 @@ test("storyboard screen: c leaves a note on shot 2 and Enter sends it with the c
   await browser.key("Tab");
   await browser.waitFor(`document.activeElement?.id === "stop-note-C1"`, { what: "Esc, then Tab: the card's note" });
   assert.equal(await browser.evaluate(`document.activeElement.placeholder`), "Note for the agent");
-  await browser.waitFor(boardPictures, { timeout: 60_000, what: "shot 2's pictures" });
+  await panelPictures("shot 2's pictures");
   await browser.shot("board-note-desktop");
   await atPhone(async () => {
     await browser.waitFor(`!!${q("#board-note-S2")}`, { what: "the note at 390 px" });
@@ -4591,7 +4604,8 @@ test("storyboard screen: an option, a new length and remove shot are sent as cha
   const { src, asked } = await boardVideo(id, { shots: withOption });
   await openBoardStop(id);
   await pickShot("S2");
-  await browser.waitFor(`${boardPanel}.querySelectorAll(".board-option").length === 2`, { what: "shot 2's options" });
+  await browser.evaluate(openCropDetails);
+  await browser.waitFor(`${boardPanel}.querySelectorAll(".board-option").length === 2 && !!${boardPanel}.querySelector(".shot-frames figure")`, { what: "shot 2's options and frames" });
   await browser.click(`${boardPanel}.querySelectorAll(".board-option")[1]`);
   await browser.click(`${boardPanel}.querySelector('.stepper button[aria-label^="Longer"]')`);
   await browser.click(`${boardPanel}.querySelector('.stepper button[aria-label^="Longer"]')`);
@@ -4606,7 +4620,7 @@ test("storyboard screen: an option, a new length and remove shot are sent as cha
   const bar = await browser.evaluate(`({ chips: [...document.querySelectorAll(".answer-chips li")].map((chip) => chip.firstChild.textContent.trim()),
     buttons: [...document.querySelectorAll(".stop-answer .actions button")].map((button) => button.innerText.trim()) })`);
   assert.deepEqual(bar, { chips: ["Shot 2: wider, the roofs too", "Shot 2: 2.3 s", "Shot 3: remove"], buttons: ["Approve", "Send 3 changes"] });
-  await browser.waitFor(boardPictures, { timeout: 60_000, what: "shot 3's pictures" });
+  await panelPictures("shot 3's pictures");
   await browser.shot("board-directed-desktop");
   // × takes one back; d sends the rest as a redo.
   await browser.click(`${q(".answer-chips")}.querySelectorAll("button")[1]`);
@@ -4629,13 +4643,13 @@ test("storyboard screen: an option, a new length and remove shot are sent as cha
   await browser.waitFor(`!!document.querySelector('article.stop-card[aria-labelledby="stop-C2"]') && ${pageHas("C2", ".board-title")}`, { what: "C2's card" });
   const head = await browser.evaluate(`[...document.querySelectorAll(".board-head .board-change")].map((line) => line.innerText.trim())`);
   assert.deepEqual(head, ["Changed as you asked in C1: shot 2", "Changed without being asked: shot 1", "Named but not changed: shot 3"]);
-  // The shot box is closed (or on another shot) after the new ask: open shot 1's.
+  // The panel can be on another shot after the new ask: pick shot 1.
   if (!(await browser.evaluate(`${boardPanel}?.dataset.shot === "S1"`))) await pickShot("S1");
   await browser.evaluate(openCropDetails);
   assert.equal((await browser.evaluate(boardSeen)).lines.Change, "changed without being asked: text");
   assert.match(await browser.evaluate(`${q("#board-S1")}.textContent`), / Changed without being asked: text\.$/, "a screen reader hears it too");
   assert.equal(await browser.evaluate(`${boardClips}.filter((clip) => clip.querySelector(".mark-change")).length`), 3, "shots 1, 2 and 3 are marked on the timeline");
-  await browser.waitFor(boardPictures, { timeout: 60_000, what: "C2's first pictures" });
+  await panelPictures("C2's first pictures");
   await browser.shot("board-redo-desktop");
   await atPhone(async () => {
     await browser.waitFor(`${boardClips}.length === 5`, { what: "C2 at 390 px" });
@@ -4645,14 +4659,13 @@ test("storyboard screen: an option, a new length and remove shot are sent as cha
   await browser.key("Escape");
 });
 
-test("storyboard screen: on a phone the card stacks the shot stills, the shot box and the rough cut; approve is near and nothing scrolls sideways at 390 px", { skip: skipWithoutMediaTools }, async () => {
+test("storyboard screen: on a phone the card stacks the rough cut, the filmstrip and the shot panel; approve is near and nothing scrolls sideways at 390 px", { skip: skipWithoutMediaTools }, async () => {
   const id = await boardViewVideo();
   await openOn(id);
   await atPhone(async () => {
     await browser.waitFor(`${q(".phone-stack article.stop-card")} && ${boardClips}.length === 5`, { what: "the phone's card with the board" });
-    // The shot box is closed until a still is tapped.
     await pickShot("S1");
-    await browser.waitFor(boardPictures, { timeout: 60_000, what: "the panel's pictures" });
+    await panelPictures("the panel's pictures");
     // Review round 1 of B4b: the approve button was 3,507 px below the card's top (over 4 screens).
     const reach = await browser.evaluate(`(() => {
       const card = ${q(".phone-stack article.stop-card")}.getBoundingClientRect().top;
@@ -4666,7 +4679,7 @@ test("storyboard screen: on a phone the card stacks the shot stills, the shot bo
     assert.ok(tall.page <= tall.window, `the page itself does not scroll, only the stack: ${JSON.stringify(tall)}`);
     await inBoardScale("no word smaller than the card's");
     await browser.shot("board-phone-card");
-    await browser.evaluate(`${q(".phone-stack .board-grid")}.scrollIntoView({ block: "start" })`);
+    await browser.evaluate(`${q(".phone-stack .board-strip")}.scrollIntoView({ block: "start" })`);
     await browser.shot("board-phone-card-stills");
   });
 });
@@ -4747,7 +4760,7 @@ test("storyboard screen: a screen reader hears the shot as one sentence and not 
     }
     assert.equal(await browser.evaluate(`${boardPanel}.getAttribute("aria-labelledby")`), "board-S2");
     assert.equal(await browser.evaluate(`[...document.querySelectorAll(".shot-frames, .board-tags")].every((part) => part.getAttribute("aria-hidden") === "true")`), true);
-    await browser.waitFor(boardPictures, { timeout: 60_000, what: "the pictures" });
+    await panelPictures("the pictures");
     const still = await browser.evaluate(`({ animations: document.getAnimations().length, playing: [...document.querySelectorAll("video")].filter((video) => !video.paused).length,
       transitions: [...new Set([...document.querySelectorAll(".board, .board *")].map((element) => getComputedStyle(element).transitionDuration))] })`);
     assert.deepEqual(still, { animations: 0, playing: 0, transitions: ["0s"] });
@@ -4794,7 +4807,7 @@ test("storyboard screen: a board that could not be read says so and try again re
   await browser.evaluate("window.boardReadFails = false");
   await browser.click(button("Try again", ".board-error"));
   await browser.waitFor(`${boardClips}.length === 5 && document.activeElement === ${q(".board-title")}`, { what: "the board, with the focus on its first line" });
-  // A picture that fails shows its words in its place and a retry (the source frame is in "Crop and numbers").
+  // A picture that fails shows its words in its place and a retry (the source frame is in "More").
   await pickShot("S1");
   await browser.evaluate(openCropDetails);
   await browser.waitFor(`${sourceDrawn} && ${boardPictures}`, { timeout: 60_000, what: "shot 1's pictures" });
@@ -4837,7 +4850,7 @@ test("storyboard screen: :board shows the board not asked yet, read only; after 
   assert.deepEqual(before, { head: ["Not asked yet", "Not asked yet: the agent has not shown you this board"], directs: 0, answers: 0 });
   assert.equal(await browser.evaluate(`document.querySelectorAll(".call-no").length`), 0, "no no on a board not asked yet");
   await pickShot("S1");
-  await browser.waitFor(boardPictures, { timeout: 60_000, what: "shot 1's pictures" });
+  await panelPictures("shot 1's pictures");
   await browser.shot("board-not-asked-desktop");
   await browser.key("Escape");
 

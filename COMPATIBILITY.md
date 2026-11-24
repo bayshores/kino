@@ -2196,9 +2196,10 @@ How to read it:
 - **Stop controls**: Verified. `notes brief` saves `controls` per video (each stop and the questions
   wait or go, skip-under seconds); asking less needs the person's quote; status and the save name
   them. Evidence: `backend/agent-brief.test.mjs`, `backend/agent-stops.test.mjs`, `backend/kino-cli.test.mjs`.
-- **Board screen (v4)**: Verified. The dashboard plays a rough cut of the board from its files (crop, text, directed
-  lengths), shows one shot at a time (first and last frame, options A to C from `alts`) and a timeline with the
-  story roles; a picked option, a new length or remove shot goes to the agent as that shot's note. Evidence:
+- **Board screen (v6, player and filmstrip)**: Verified. The rough cut (crop, text, directed lengths) is always on
+  screen over a filmstrip: each shot as wide as it is long, a playhead, beat marks; a click picks a shot, a drag scrubs,
+  the pointer over it previews. The panel beside it has the picked shot's options A to C (`alts`), length, remove and
+  note (frames and numbers under "More"); each goes to the agent as that shot's note. Evidence:
   `frontend/dashboardBoard.test.js`, `backend/board-data.test.mjs`, `tests/dashboard-browser.test.mjs` (storyboard screen).
 - **Style frame**: Partly verified. A storyboard ask with footage and a picked type direction (`style.type`) carries one
   still of the type over the first footage shot, in the board's own font (the answer's image and `data.styleFrame`;

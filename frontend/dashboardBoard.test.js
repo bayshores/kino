@@ -13,7 +13,7 @@ import { answerStop, boardData, boardShotUrl } from "./dashboard/api.js";
 import {
   aspectWords, boardHeader, changeLines, changeWords, clockWords, freshLine, headChips, measureWords, overlayBoxes, seconds, shotIndexAt,
   shotLines, shotList, shotSentence, shotTags, statusWords,
-  directedShots, directionChips, directionWords, footageBox, steppedLength, styleFrameView, withoutDirection,
+  directedShots, directionChips, directionWords, footageBox, steppedLength, stripParts, stripPlace, styleFrameView, timeAtStrip, withoutDirection,
 } from "./dashboard/boardRows.js";
 import { KEY_HELP, keyAction, parseCommand } from "./dashboard/keys.js";
 import { fromSnapshot, stopAnswer, stopRows, withBuffered } from "./dashboard/state.js";
@@ -240,6 +240,28 @@ test("the playhead's shot and clock; the head's chips and each shot's tags say t
   ]);
   assert.deepEqual(shotTags({ ...three, move: { kind: "transition", name: "zoom-through", ref: "a@1" }, follow: "track" }, data).map((tag) => tag.text), ['"Look up"', "zoom through", "track"]);
   assert.deepEqual(shotTags({ ...three, text: "none", move: { none: "cut" } }, data), [], "a plain cut has no move tag");
+});
+
+test("the filmstrip: a shot is as wide as it is long and never under the floor; a place on it is a second of the cut", () => {
+  const round = (value) => Math.round(value * 100) / 100;
+  const shots = directedShots(board(), {});
+  const { track, parts } = stripParts(shots);
+  assert.equal(track, 100);
+  assert.deepEqual(parts.map((part) => round(part.width)), [14.77, 22.73, 25, 17.05, 20.45]);
+  assert.deepEqual([stripPlace(parts, shots, 0), round(stripPlace(parts, shots, 4.4)), round(stripPlace(parts, shots, 99))], [0, 50, 100]);
+  assert.deepEqual([timeAtStrip(parts, shots, -5), round(timeAtStrip(parts, shots, 50)), round(timeAtStrip(parts, shots, 400))], [0, 4.4, 8.8]);
+  // A very short shot keeps the floor's width; 20 shots at a floor of 10% make the row 4 strips wide.
+  const short = [{ start: 0, end: 0.1, dur: 0.1 }, { start: 0.1, end: 10, dur: 9.9 }];
+  const floored = stripParts(short, 10);
+  assert.deepEqual(floored.parts.map((part) => round(part.width)), [10, 90]);
+  assert.deepEqual([round(stripPlace(floored.parts, short, 0.05)), round(timeAtStrip(floored.parts, short, 55))], [5, 5.05]);
+  assert.equal(stripParts(Array.from({ length: 20 }, (_, n) => ({ start: n, end: n + 1, dur: 1 })), 10).track, 400);
+  assert.deepEqual(stripParts([]), { track: 100, parts: [] });
+  // A removed shot keeps a place on the strip: the playhead jumps over it, and a press on it is the next cut.
+  const cut = directedShots(board(), { S3: { n: 3, remove: true } });
+  const without = stripParts(cut, 10).parts;
+  assert.deepEqual(without.map((part) => round(part.width)), [17.73, 27.27, 10, 20.45, 24.55]);
+  assert.deepEqual([round(stripPlace(without, cut, 3.3)), round(timeAtStrip(without, cut, 50))], [55, 3.3]);
 });
 
 test("the style frame figure asks for the style picture of its shot and says the type; no style frame, no figure", () => {

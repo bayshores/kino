@@ -14,6 +14,8 @@ import { sec } from "./describe.mjs";
 
 // The shapes the header names; another one is written as its size.
 const ASPECTS = [["9:16", 9 / 16], ["16:9", 16 / 9], ["1:1", 1], ["4:5", 4 / 5]];
+// The most beat marks the screen gets (a 3 minute song at 130 beats a minute has 390).
+const BEAT_MARKS = 400;
 
 const isNone = (value) => value === NONE || value == null;
 const percent = (share) => Number((share * 100).toFixed(1));
@@ -78,6 +80,8 @@ export function boardData(document, { state = null, round = null, rev, project, 
     styleFrame: round?.styleFrame ? { shot: round.styleFrame.shot, type: round.styleFrame.type } : null,
     music: boardSpan(document, board).music,
     audio: facts.audio,
+    // The song's beats (seconds), for the filmstrip's ticks: at most BEAT_MARKS of them.
+    beats: facts.beats.slice(0, BEAT_MARKS),
     calls: board.calls ?? [],
     open: board.open ?? [],
     lapsed: round?.changed ? { why: round.changed.why ?? [], approved: round.changed.approved ?? null } : null,

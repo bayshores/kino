@@ -1,8 +1,9 @@
-/* The storyboard and the stop screens (board.jsx, stops.jsx), in the page look: the pictures as
-   wide as the page column (4 across), the agent's question as one line under them with its answers
-   beside it, the note under that, small facts as chips. No frames around panes, square corners.
-   A shot's box opens under the grid when its still is clicked. Colors come from .dash; black only
-   behind video, and white or black chips over video. */
+/* The storyboard and the stop screens (board.jsx, stops.jsx), in the page look. A storyboard is
+   the rough cut's player over a filmstrip (each shot as wide as it is long), with the picked
+   shot's panel beside them; a stop's stills are a grid as wide as the page column. Under them the
+   agent's question as one line with its answers beside it, the note under that, small facts as
+   chips. No frames around panes, square corners. Colors come from .dash; black only behind
+   video, and white, black or yellow marks over video. */
 
 /* ---- the screen: no visible title (the heading is for screen readers) ---- */
 .dash .screen-wrap > .screen.stop-screen { position: relative; overflow: visible; }
@@ -16,39 +17,24 @@
 .board p, .stop-card p { margin: 0; }
 .voice-line .ui-icon { width: 24px; height: 24px; stroke-width: 1.5; }
 
-/* ---- the grid of stills ---- */
-.board-grid, .stills-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
-.board.tall .board-grid { grid-template-columns: repeat(8, minmax(0, 1fr)); }
-.board-grid li, .stills-grid li { min-width: 0; }
-.board-clip {
-  all: unset; box-sizing: border-box; position: relative; display: block; width: 100%; overflow: hidden; background: #000; cursor: pointer;
-  transition: outline-color var(--quick) var(--ease-in);
-}
-.board-clip img { display: block; width: 100%; height: 100%; object-fit: cover; transition: opacity var(--quick) var(--ease-in); }
-.board-clip:hover img { opacity: 0.82; }
-.board-clip.on, .board-clip:focus-visible { outline: 2px solid var(--fg0); outline-offset: 2px; }
-.board-clip.removed img { opacity: 0.22; }
-.board-clip.removed .clip-n { text-decoration: line-through; }
-/* The number (and story role) on a still; marks in the other corner. */
-.clip-n, .option-letter {
-  position: absolute; top: 8px; left: 8px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 20px; padding: 0 6px;
-  font-family: var(--mono-ui); font-size: 12px; line-height: 1; color: #fff; background: rgb(0 0 0 / 0.72); white-space: nowrap;
-}
-.clip-n.clip-role { background: var(--yellow); color: var(--on-yellow); }
-.seg-marks { position: absolute; top: 8px; right: 8px; display: flex; gap: 4px; }
-.seg-marks i { display: inline-grid; place-items: center; width: 20px; height: 20px; font-style: normal; font-family: var(--mono-ui); font-size: 12px; font-weight: 700; color: #fff; background: rgb(0 0 0 / 0.72); }
-.seg-marks .ui-icon { width: 12px; height: 12px; }
-.seg-marks .mark-look { background: var(--yellow); color: var(--on-yellow); }
+/* ---- a stop's grid of stills ---- */
+.stills-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.stills-grid li { min-width: 0; }
 .stills-grid img { display: block; width: 100%; height: auto; background: #000; }
 
-/* ---- one shot's box: the rough cut beside the shot's details ---- */
-.board-box { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 28px; align-items: start; padding: 8px 0; animation: board-box-in var(--panel) var(--ease-out) both; }
-.board.tall .board-box { grid-template-columns: auto minmax(0, 1fr); }
-@keyframes board-box-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+/* ---- the storyboard: the player over the filmstrip, the shot's panel beside them ---- */
+.board {
+  /* The player's height: what the window leaves after the strip, the facts and the answers. */
+  --cut-h: clamp(180px, calc(100vh - 530px), 640px);
+  --strip-h: 72px;
+  --shot-panel: clamp(300px, 27%, 380px);
+}
+.board-main { display: grid; grid-template-columns: minmax(0, 1fr) var(--shot-panel); align-items: stretch; min-width: 0; }
+.board-stage { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 
-.board-cut { min-width: 0; }
-.cut-monitor { position: relative; container-type: size; overflow: hidden; width: 100%; }
-.board.tall .cut-monitor { width: auto; height: min(60vh, 520px); }
+/* The player: the video's own shape on a quiet stage. A press anywhere on the picture plays. */
+.board-cut { display: grid; place-items: center; min-width: 0; background: var(--bg1); }
+.cut-monitor { position: relative; container-type: size; overflow: hidden; width: min(100%, calc(var(--cut-h) * var(--cut-ratio, 1.7778))); aspect-ratio: var(--cut-ratio, 1.7778); }
 .cut-footage { position: absolute; display: block; max-width: none; object-fit: fill; }
 .cut-footage[hidden] { display: none; }
 .cut-whole { inset: 0; width: 100%; height: 100%; object-fit: cover; }
@@ -57,21 +43,67 @@
 .board-covered { position: absolute; right: 0; background: repeating-linear-gradient(135deg, rgb(0 0 0 / 0.7) 0 6px, rgb(255 255 255 / 0.22) 6px 9px); }
 .board-covered.right { top: 0; }
 .board-covered.bottom { left: 0; bottom: 0; display: flex; align-items: flex-start; padding: 2px 6px; color: #fff; font-size: 12px; }
-.cut-play {
-  all: unset; position: absolute; left: 50%; top: 50%; width: 48px; height: 48px; margin: -24px 0 0 -24px; display: grid; place-items: center; cursor: pointer;
-  color: #fff; background: rgb(0 0 0 / 0.55); transition: opacity var(--quick) var(--ease-in), transform var(--quick) var(--ease-in);
+.cut-play { all: unset; position: absolute; inset: 0; display: grid; place-items: center; cursor: pointer; }
+.cut-badge {
+  display: grid; place-items: center; width: 56px; height: 56px; color: #fff; background: rgb(0 0 0 / 0.55);
+  transition: opacity var(--quick) var(--ease-in), transform var(--quick) var(--ease-in), background-color var(--quick) var(--ease-in);
 }
-.cut-play:active { transform: scale(0.94); }
-.cut-play.playing { opacity: 0; }
-.cut-monitor:hover .cut-play.playing, .cut-play.playing:focus-visible { opacity: 1; }
-.cut-play:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
-.cut-clock { position: absolute; left: 8px; bottom: 8px; padding: 2px 6px; font-family: var(--mono-ui); font-size: 12px; color: #fff; background: rgb(0 0 0 / 0.72); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cut-play:hover .cut-badge { background: rgb(0 0 0 / 0.78); }
+.cut-play:active .cut-badge { transform: scale(0.94); }
+.cut-play.playing .cut-badge { opacity: 0; }
+.cut-play.playing:hover .cut-badge, .cut-play.playing:focus-visible .cut-badge { opacity: 1; }
+.cut-play:focus-visible { outline: 2px solid #fff; outline-offset: -4px; }
+.cut-clock { position: absolute; left: 8px; bottom: 8px; padding: 2px 6px; font-family: var(--mono-ui); font-size: 12px; color: #fff; background: rgb(0 0 0 / 0.72); font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
 .board-play-icon { width: 14px; height: 14px; flex: none; fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-.cut-play .board-play-icon { width: 18px; height: 18px; }
+.cut-badge .board-play-icon { width: 22px; height: 22px; }
 
-.board-shot { position: relative; display: grid; gap: 14px; align-content: start; min-width: 0; }
+/* The filmstrip: one row, the shots side by side at their lengths, the playhead over them. */
+.board-strip { min-width: 0; padding: 6px 0 2px; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
+.strip-track { position: relative; min-width: 100%; cursor: pointer; touch-action: pan-x pan-y; user-select: none; }
+.strip-shots { display: flex; height: var(--strip-h); margin: 0; padding: 0; list-style: none; }
+.strip-shots li { box-sizing: border-box; flex: none; min-width: 0; padding: 0 1px; container-type: inline-size; animation: strip-in var(--panel) var(--ease-out) backwards; animation-delay: calc(var(--at, 0) * 30ms); }
+@keyframes strip-in { from { opacity: 0; transform: translateY(4px); } }
+.board-clip { all: unset; box-sizing: border-box; position: relative; display: block; width: 100%; height: 100%; overflow: hidden; background: #000; cursor: pointer; }
+/* The shot's still, side by side as on a strip of film. The shots not picked are dimmed. */
+.clip-film { position: absolute; inset: 0; background-repeat: repeat-x; background-size: auto 100%; opacity: 0.55; transition: opacity var(--quick) var(--ease-in); }
+.board-clip:hover .clip-film { opacity: 0.8; }
+.board-clip.on .clip-film { opacity: 1; }
+/* The picked shot's ring: two tones, so it shows on a light and on a dark picture. */
+.board-clip.on::after { content: ""; position: absolute; inset: 0; box-shadow: inset 0 0 0 2px var(--fg0), inset 0 0 0 3px var(--bg0); pointer-events: none; }
+.board-clip:focus-visible { outline: 2px solid var(--fg0); outline-offset: 2px; }
+.board-clip.removed .clip-film { opacity: 0.18; }
+.board-clip.removed .clip-n { text-decoration: line-through; }
+/* On a shot: its number (and story role), its length, and its marks in the other corner. */
+.clip-n, .option-letter, .clip-len {
+  position: absolute; top: 5px; left: 4px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 5px;
+  font-family: var(--mono-ui); font-size: 12px; line-height: 1; color: #fff; background: rgb(0 0 0 / 0.72); white-space: nowrap;
+}
+.clip-n.clip-role { background: var(--yellow); color: var(--on-yellow); }
+.clip-len { top: auto; bottom: 5px; min-width: 0; color: rgb(255 255 255 / 0.86); font-variant-numeric: tabular-nums; }
+.seg-marks { position: absolute; top: 6px; right: 5px; display: flex; gap: 3px; }
+.seg-marks i { box-sizing: border-box; width: 8px; height: 8px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.7); }
+.seg-marks .mark-look { background: var(--yellow); }
+.seg-marks .mark-change { background: rgb(0 0 0 / 0.72); border: 2px solid #fff; }
+.clip-role-word { margin-left: 0.5ch; }
+@container (max-width: 96px) { .clip-role-word { display: none; } }
+@container (max-width: 64px) { .clip-len { display: none; } .seg-marks { top: auto; bottom: 6px; left: 5px; right: auto; } }
+/* The song's beats, the pointer's line and the playhead. */
+.strip-beats { display: block; width: 100%; height: 6px; margin-top: 3px; overflow: visible; }
+.strip-beats path { fill: none; stroke: var(--fg2); stroke-width: 1; }
+.strip-hover, .strip-playhead { position: absolute; top: -4px; bottom: -2px; width: 2px; margin-left: -1px; pointer-events: none; }
+.strip-hover { width: 1px; margin-left: 0; background: var(--fg0); opacity: 0.55; }
+.strip-playhead { background: var(--yellow); box-shadow: 0 0 0 1px rgb(0 0 0 / 0.35); transition: left var(--quick) var(--ease-out); }
+.strip-playhead::before { content: ""; position: absolute; top: 0; left: -3px; width: 8px; height: 6px; background: var(--yellow); }
+/* While it plays or is dragged the playhead is where the time is, with no glide. */
+.board.playing .strip-playhead, .strip-track:active .strip-playhead { transition: none; }
+
+/* ---- the picked shot's panel ---- */
+.board-shot {
+  box-sizing: border-box; position: relative; display: flex; flex-direction: column; gap: 14px; min-width: 0; margin-left: 24px; padding: 2px 4px 4px 24px;
+  border-left: 1px solid var(--line-soft); contain: size; overflow-y: auto; scrollbar-width: thin;
+}
 .board-shot:focus { outline: none; }
-.board-shot:focus-visible { outline: 1px solid var(--fg0); outline-offset: 6px; }
+.board-shot:focus-visible { outline: 1px solid var(--fg0); outline-offset: -1px; }
 .shot-head { display: flex; align-items: center; gap: 12px; }
 .board-row-head { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; }
 .board-row-head strong { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; color: var(--fg0); }
@@ -84,31 +116,18 @@
 .shot-step:focus-visible { outline: 1px solid var(--fg0); }
 .shot-step .ui-icon { width: 16px; height: 16px; }
 .shot-step .flip { transform: scaleX(-1); }
+/* The shot's own part comes in from the side when the shot changes (not while the cut plays). */
+.shot-content { display: flex; flex-direction: column; gap: 14px; min-width: 0; animation: shot-in var(--panel) var(--ease-out) backwards; }
+@keyframes shot-in { from { opacity: 0; transform: translateX(6px); } }
+.board.playing .shot-content { animation: none; }
 .board-why { font-size: 15px; line-height: 1.45; color: var(--fg0); }
 .board-shot.removed .board-why, .board-shot.removed .shot-frames, .board-shot.removed .shot-options { opacity: 0.45; }
-.shot-body { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 16px 24px; }
-.shot-frames { display: flex; gap: 8px; min-width: 0; }
-.board-still { width: 120px; margin: 0; min-width: 0; }
-.board.tall .board-still { width: 56px; }
-.board-still figcaption, .board-source figcaption { margin-top: 4px; font-family: var(--mono-ui); font-size: 12px; color: var(--fg2); }
-.board-frame { position: relative; width: 100%; overflow: hidden; background: #000; }
-.board-frame img { display: block; width: 100%; height: 100%; }
-.board .board-label-word { margin-bottom: 6px; font-size: 12px; color: var(--fg2); }
-.shot-length { display: grid; }
-.stepper { display: inline-flex; align-items: center; height: 32px; box-shadow: inset 0 0 0 1px var(--line); }
-.stepper button { all: unset; box-sizing: border-box; display: inline-grid; place-items: center; width: 32px; height: 32px; cursor: pointer; color: var(--fg0); transition: background-color var(--quick) var(--ease-in); }
-.stepper button:hover:not(:disabled) { background: var(--bg1); }
-.stepper button:disabled { color: var(--fg2); cursor: default; }
-.stepper button:focus-visible { outline: 1px solid var(--fg0); outline-offset: -1px; }
-.stepper output, .shot-length-value { min-width: 6ch; text-align: center; font-family: var(--mono-ui); font-size: 13px; color: var(--fg0); font-variant-numeric: tabular-nums; }
-.shot-length-value { text-align: left; }
-.shot-length .board-change { margin-top: 4px; font-size: 12px; color: var(--fg1); }
 .board-tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .board-tags .ui-chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--fg-mid); }
 .board-tags .board-look { background: var(--yellow); border-color: var(--yellow); color: var(--on-yellow); }
 .board-tags .board-change { border-color: var(--fg1); color: var(--fg0); }
 .shot-options { display: grid; }
-.option-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.option-cards { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; }
 .board-option { all: unset; box-sizing: border-box; display: grid; align-content: start; gap: 6px; min-width: 0; font-size: 13px; color: var(--fg-mid); }
 button.board-option { cursor: pointer; }
 button.board-option:focus-visible { outline: 1px solid var(--fg0); outline-offset: 3px; }
@@ -121,11 +140,33 @@ button.board-option:hover .option-picture img { opacity: 0.82; }
 .option-letter .ui-icon { width: 12px; height: 12px; }
 .board-option.on .option-letter { background: var(--yellow); color: var(--on-yellow); }
 .option-why { overflow-wrap: anywhere; }
-.shot-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-.board-more summary { cursor: pointer; padding: 6px 0; font-size: 13px; color: var(--fg1); transition: color var(--quick) var(--ease-in); }
+/* One row to direct the shot: its length, remove, note. */
+.shot-direct { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.shot-length { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.stepper { display: inline-flex; align-items: center; height: 32px; box-shadow: inset 0 0 0 1px var(--line); }
+.stepper button { all: unset; box-sizing: border-box; display: inline-grid; place-items: center; width: 32px; height: 32px; cursor: pointer; color: var(--fg0); transition: background-color var(--quick) var(--ease-in); }
+.stepper button:hover:not(:disabled) { background: var(--bg1); }
+.stepper button:disabled { color: var(--fg2); cursor: default; }
+.stepper button:focus-visible { outline: 1px solid var(--fg0); outline-offset: -1px; }
+.stepper output, .shot-length-value { min-width: 6ch; text-align: center; font-family: var(--mono-ui); font-size: 13px; color: var(--fg0); font-variant-numeric: tabular-nums; }
+.shot-length-value { min-width: 0; text-align: left; color: var(--fg-mid); }
+.shot-length .board-change { font-size: 12px; color: var(--fg1); }
+.shot-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.board-note { display: grid; gap: 6px; }
+.board-note label { font-size: 12px; color: var(--fg2); }
+.board-note input { box-sizing: border-box; width: 100%; height: 40px; padding: 0 12px; border: 0; border-radius: 0; background: none; box-shadow: inset 0 0 0 1px var(--line); font: 15px var(--sans); color: var(--fg0); }
+.board-note input:focus { outline: none; box-shadow: inset 0 0 0 1px var(--fg0); }
+.board-your-note { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--fg-mid); }
+/* "More": the frames, the other tags, the source frame with the crop, kino's numbers. */
+.board-more summary { cursor: pointer; padding: 4px 0; font-size: 13px; color: var(--fg1); transition: color var(--quick) var(--ease-in); }
 .board-more summary:hover { color: var(--fg0); }
-.board-more[open] { flex: 1 0 100%; }
 .board-more-body { display: grid; gap: 12px; margin-top: 8px; }
+.shot-frames { display: flex; gap: 8px; min-width: 0; }
+.board-still { width: 120px; margin: 0; min-width: 0; }
+.board.tall .board-still { width: 56px; }
+.board-still figcaption, .board-source figcaption { margin-top: 4px; font-family: var(--mono-ui); font-size: 12px; color: var(--fg2); }
+.board-frame { position: relative; width: 100%; overflow: hidden; background: #000; }
+.board-frame img { display: block; width: 100%; height: 100%; }
 .board-lines { margin: 0; min-width: 0; }
 .board-lines > div { display: grid; grid-template-columns: 10ch minmax(0, 1fr); column-gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--line-soft); font-size: 13px; }
 .board-lines dt { color: var(--fg2); }
@@ -142,13 +183,8 @@ button.board-option:hover .option-picture img { opacity: 0.82; }
 .board-label { position: absolute; padding: 0 4px; font-size: 12px; line-height: 1.4; white-space: nowrap; background: rgb(0 0 0 / 0.8); color: #fff; }
 .board-label.subject, .board-label.eyes { color: var(--yellow); }
 .board-missing { display: grid; place-items: center; padding: 8px; text-align: center; font-size: 12px; color: var(--fg1); background: var(--bg1); box-shadow: inset 0 0 0 1px var(--line); overflow-wrap: anywhere; }
-.board-note { display: grid; gap: 6px; }
-.board-note label { font-size: 12px; color: var(--fg2); }
-.board-note input { box-sizing: border-box; width: 100%; height: 40px; padding: 0 12px; border: 0; border-radius: 0; background: none; box-shadow: inset 0 0 0 1px var(--line); font: 15px var(--sans); color: var(--fg0); }
-.board-note input:focus { outline: none; box-shadow: inset 0 0 0 1px var(--fg0); }
-.board-your-note { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--fg-mid); }
 
-/* ---- under the grid: the purpose, the status, the answers, the facts ---- */
+/* ---- under the player: the facts, the purpose, the status, the answers ---- */
 .board-head { display: grid; justify-items: center; gap: 4px; text-align: center; }
 .board-purpose { max-width: 80ch; font-size: 13px; color: var(--fg2); }
 .board-change { font-size: 13px; color: var(--fg-mid); }
@@ -186,7 +222,7 @@ button.board-option:hover .option-picture img { opacity: 0.82; }
 .stop-stills { margin: 0; }
 .stop-watch, .stop-offer { display: flex; align-items: center; justify-content: center; gap: 8px; text-align: center; font-size: 12px; color: var(--fg2); }
 
-/* The facts: the board's name, play, chips, try options, the style frame, the agent's calls. */
+/* The facts: the board's name, chips, try options, the style frame, the agent's calls. */
 .board-facts { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 12px; color: var(--fg1); }
 .board-title { font-family: var(--mono-ui); font-size: 12px; color: var(--fg2); }
 .board-title:focus { outline: none; }
@@ -220,22 +256,24 @@ button.board-option:hover .option-picture img { opacity: 0.82; }
 .board-alert { font-size: 15px; color: var(--fg0); }
 .board-reading, .board-empty, .stop-missing { padding: 40px 0; text-align: center; font-size: 15px; color: var(--fg1); }
 
-/* A narrow window and the phone: 2 stills a row (4 for a tall video), the box in one column. */
-@media (max-width: 699px) {
-  .board-grid, .stills-grid:not(.tall) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .board.tall .board-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+/* A narrow window and the phone: 2 stills a row, and the storyboard in one column (the player,
+   the strip, then the shot's panel at its own height). */
+@media (max-width: 699px) { .stills-grid:not(.tall) { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 899px) {
+  .board { --cut-h: min(46vh, 420px); }
+  .board-main { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .board-shot { margin-left: 0; padding: 2px 0 4px; border-left: 0; contain: none; overflow: visible; }
 }
-@media (max-width: 899px) { .board-box, .board.tall .board-box { grid-template-columns: minmax(0, 1fr); } }
-.phone .board-grid, .phone .stills-grid:not(.tall) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.phone .board.tall .board-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.phone .board-box, .phone .board.tall .board-box { grid-template-columns: minmax(0, 1fr); }
-.phone .board.tall .cut-monitor { height: min(52vh, 420px); margin-inline: auto; }
+.phone .stills-grid:not(.tall) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.phone .board { --cut-h: min(46vh, 420px); }
+.phone .board-main { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.phone .board-shot { margin-left: 0; padding: 2px 0 4px; border-left: 0; contain: none; overflow: visible; }
 .phone .stop-answer { position: static; }
 .phone .board-lines > div { grid-template-columns: minmax(0, 1fr); }
 
 @media (prefers-reduced-motion: reduce) {
-  .board-box, .stop-card .voice-line { animation: none; }
-  .board-clip, .board-clip img, .cut-play, .shot-step, .stepper button, .option-picture img, .board-more summary, .stop-note, .board-calls-box summary, .call-no { transition: none; }
+  .strip-shots li, .shot-content, .stop-card .voice-line { animation: none; }
+  .clip-film, .cut-badge, .strip-playhead, .shot-step, .stepper button, .option-picture img, .board-more summary, .stop-note, .board-calls-box summary, .call-no { transition: none; }
 }
 /* The answers wrap when the row is narrow (a phone), and a phone's buttons are 44 px tall. */
 .stop-ask-row .voice-answers { flex: 0 1 auto; flex-wrap: wrap; justify-content: center; max-width: 100%; }

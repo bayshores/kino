@@ -305,6 +305,65 @@ export function shotIndexAt(data, time) {
   return found < 0 ? shots.length - 1 : found;
 }
 
+/**
+ * The filmstrip: how wide each shot is drawn, by its length. `floor` is the least a shot gets, in
+ * % of the strip the person sees (a removed shot, of no length, gets it too). Returns {track,
+ * parts}: track is the row's width in % of the strip (100, or more when the floors alone would
+ * take over half of it: the strip then scrolls sideways), parts each shot's {left, width} in % of
+ * the row. Shots above the floor keep their lengths' proportions.
+ */
+export function stripParts(shots = [], floor = 0) {
+  const count = shots.length;
+  if (!count) return { track: 100, parts: [] };
+  const least = Math.max(0, Number(floor) || 0);
+  const track = Math.max(100, 2 * count * least);
+  const lengths = shots.map((shot) => Math.max(0, Number(shot.dur) || 0));
+  // Shots at the floor take it; the rest share what is left by length. One more may fall under
+  // the floor each round, so at most `count` rounds.
+  const atFloor = new Set();
+  let scale = 0;
+  for (let round = 0; round <= count; round += 1) {
+    const free = lengths.reduce((sum, length, index) => (atFloor.has(index) ? sum : sum + length), 0);
+    scale = free > 0 ? (track - atFloor.size * least) / free : 0;
+    const under = lengths.findIndex((length, index) => !atFloor.has(index) && length * scale < least);
+    if (under < 0) break;
+    atFloor.add(under);
+  }
+  const even = atFloor.size === count ? track / count : least;
+  let left = 0;
+  const parts = lengths.map((length, index) => {
+    const width = ((atFloor.has(index) ? even : length * scale) / track) * 100;
+    const part = { left, width };
+    left += width;
+    return part;
+  });
+  return { track, parts };
+}
+
+/** Where `time` (seconds of the cut) is on the filmstrip, in % of its row: inside its shot's part. */
+export function stripPlace(parts, shots, time) {
+  const at = Math.max(0, Number(time) || 0);
+  let last = 0;
+  for (let index = 0; index < shots.length; index += 1) {
+    const shot = shots[index], part = parts[index];
+    if (!part || !(shot.dur > 0)) continue;
+    if (at < shot.end) return part.left + (Math.max(0, at - shot.start) / shot.dur) * part.width;
+    last = part.left + part.width;
+  }
+  return last;
+}
+
+/** The second of the cut under a place on the filmstrip (% of its row, kept inside it); a removed shot gives the next cut. */
+export function timeAtStrip(parts, shots, place) {
+  const at = Math.min(100, Math.max(0, Number(place) || 0));
+  for (let index = 0; index < shots.length; index += 1) {
+    const shot = shots[index], part = parts[index];
+    if (!part || at > part.left + part.width) continue;
+    return shot.dur > 0 ? shot.start + ((at - part.left) / part.width) * shot.dur : shot.start;
+  }
+  return Number(shots.at(-1)?.end) || 0;
+}
+
 /** The reel's clock: "0:04.4". */
 export function clockWords(value) {
   const whole = Math.max(0, Number(value) || 0);
