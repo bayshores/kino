@@ -2,7 +2,8 @@
 // data (layer.recording, engine/recording.js), all as ordinary layers and animations:
 //   - zooms: the clip pushes in (2x by default) from just before each click (or mark) and
 //     follows the pointer while zoomed, then pulls back; one spring (stiffness 125, damping 12,
-//     mass 1.5, no overshoot) turned into a bezier, so every move is the same feel;
+//     mass 1.5, no overshoot) turned into a bezier, so every move is the same feel; timed in
+//     scene seconds, shortened (not dropped) when a sped-up clip leaves less time;
 //   - the pointer: kino's own vector pointer (arrow, hand, I-beam) rides the spring-smoothed
 //     path (a pin), lands on every click on time, grows with the zoom, squishes while pressed
 //     and hides while the person or agent types;
@@ -10,16 +11,23 @@
 //   - typing: runs of typing can play faster (speed), the clip's other moments stay real time.
 // The recording plays without its own pointer (kino-recorder leaves it out), so this pointer is
 // the only one. Nothing here is guessed: every time and place comes from the recorded events.
+// The pointer and rings show only while the clip itself does (its Play and its own Hide/Show).
 import { createLayer } from "../../model.js";
 import { evaluateLayer } from "../../animation.js";
 import { effectiveMediaDuration, mediaSceneTime } from "../../playback.js";
 import { fileSecondsPlayed } from "../../mediaTime.js";
 import { MAX_PIN_SAMPLES } from "../../pin.js";
+import { hiddenRanges } from "../../visibilityOps.js";
 import { autoZooms, cursorHidden, inPicture, smoothCursor, springEase, springSeconds, typingRuns } from "../../recording.js";
 import { cursorPath, SHAPES, UNITS } from "./cursor.js";
 import { CURVES, hide, motion, round, show } from "./kit.js";
 
 const SPRING = Object.freeze({ stiffness: 125, damping: 12, mass: 1.5 });
+// Scene seconds a full-length camera move starts before its click (the spring is 88% there at
+// the click); a shortened spring starts the same share of itself before.
+const LEAD = 0.3;
+// The shortest spring a zoom is shortened to when its scene time is short (a sped-up clip).
+const MIN_SPRING = 0.2;
 // The standard macOS pointer is about this many points tall.
 const POINTER_POINTS = 23;
 // Recorded pointer shapes kino draws, and what the others draw as.
@@ -118,37 +126,64 @@ export const screenRecording = {
     // Zooms only on clicks the clip shows, cut to the shown stretch (not dropped when they run past it).
     const zooms = level > 1 ? autoZooms(rec, { level, hold: input.hold ?? 2.5, from: shownFrom, to: shownTo }) : [];
     const base = { x: clip.x, y: clip.y, scaleX: clip.scaleX ?? 1, scaleY: clip.scaleY ?? 1 };
+    // The scene time of the first click in the picture from file second `from` until `to`, or null.
+    const clickIn = (from, to) => {
+      const found = rec.clicks.find(([t, x, y]) => t >= from && t < to && inPicture(rec, x, y));
+      return found ? sceneAt(found[0]) : null;
+    };
+    // Timed in scene seconds, so a sped-up clip's zooms keep up with it: a camera move toward a
+    // click starts leadShare of its spring before the click (0.3 s at the full spring, when the
+    // spring is 88% there), and the zoom-out ends where the hold does.
+    const leadShare = LEAD / springTime;
     let placed = 0;
-    let lastEnd = -Infinity;
+    let lastEnd = clip.mediaStart ?? 0;
     zooms.forEach((zoom, index) => {
-      const start = sceneAt(zoom.start);
+      const clickAt = sceneAt(zoom.anchor);
       const end = sceneAt(zoom.end);
-      if (start === null || end === null || end - start < 2 * springTime || start < lastEnd) return;
-      lastEnd = end;
+      if (clickAt === null || end === null) return;
       const n = index + 1;
       const s = level;
-      const at = zoom.focus.map((focus) => ({ time: sceneAt(focus.t) ?? start, shift: shiftFor(focus.x, focus.y, s) }));
+      const at = zoom.focus.map((focus, step) => ({
+        time: sceneAt(focus.t) ?? clickAt,
+        ready: step === 0 ? clickAt : clickIn(focus.t, zoom.focus[step + 1]?.t ?? zoom.end),
+        shift: shiftFor(focus.x, focus.y, s),
+      }));
+      // One spring for the zoom's moves: the full one when there is room. Shorter when the zoom-in
+      // and zoom-out would not both fit after the last zoom, when the next click comes sooner than
+      // a spring, or when the hold after the last click is short (a sped-up clip); never under
+      // MIN_SPRING. A zoom that cannot fit even then is left out.
+      const room = Math.min((end - lastEnd) / 2, (end - clickAt) / (2 - leadShare));
+      if (room < MIN_SPRING) return;
+      const readies = at.map((entry) => entry.ready).filter((ready) => ready !== null);
+      let spring = Math.min(springTime, room, (end - readies.at(-1)) / (2 - leadShare));
+      for (let step = 1; step < readies.length; step += 1) spring = Math.min(spring, readies[step] - readies[step - 1]);
+      spring = Math.max(MIN_SPRING, spring);
+      const start = Math.max(lastEnd, clickAt - leadShare * spring);
+      lastEnd = end;
       const first = at[0].shift;
       const scaleTo = { scaleX: round(base.scaleX * s, 4), scaleY: round(base.scaleY * s, 4) };
-      ctx.animate(clip.id, `zoom${n}-in`, motion({ name: "Zoom in", start, duration: springTime, easing: ease, from: { scaleX: base.scaleX, scaleY: base.scaleY }, to: scaleTo }), "clip");
-      ctx.animate(clip.id, `zoom${n}-in-x`, motion({ name: "Zoom in", start, duration: springTime, easing: ease, from: { x: base.x }, to: { x: round(base.x + first.x, 1) } }), "clip");
-      ctx.animate(clip.id, `zoom${n}-in-y`, motion({ name: "Zoom in", start, duration: springTime, easing: ease, from: { y: base.y }, to: { y: round(base.y + first.y, 1) } }), "clip");
+      ctx.animate(clip.id, `zoom${n}-in`, motion({ name: "Zoom in", start, duration: spring, easing: ease, from: { scaleX: base.scaleX, scaleY: base.scaleY }, to: scaleTo }), "clip");
+      ctx.animate(clip.id, `zoom${n}-in-x`, motion({ name: "Zoom in", start, duration: spring, easing: ease, from: { x: base.x }, to: { x: round(base.x + first.x, 1) } }), "clip");
+      ctx.animate(clip.id, `zoom${n}-in-y`, motion({ name: "Zoom in", start, duration: spring, easing: ease, from: { y: base.y }, to: { y: round(base.y + first.y, 1) } }), "clip");
       // Following the pointer while zoomed: each new center, one spring each, never overlapping.
+      // A move toward a click starts when the pointer gets there or early enough to be nearly
+      // there at the click, whichever is first; a move with no click starts when the pointer gets there.
       let from = first;
-      let free = start + springTime;
-      const outAt = end - springTime;
+      let free = start + spring;
+      const outAt = end - spring;
       at.slice(1).forEach((entry, step) => {
-        const begins = Math.max(entry.time, free);
-        const length = Math.min(springTime, outAt - begins);
+        const wanted = entry.ready === null ? entry.time : Math.min(entry.time, entry.ready - leadShare * spring);
+        const begins = Math.max(wanted, free);
+        const length = Math.min(spring, outAt - begins);
         if (length < 0.15 || (Math.abs(entry.shift.x - from.x) < 2 && Math.abs(entry.shift.y - from.y) < 2)) return;
         ctx.animate(clip.id, `zoom${n}-follow${step + 1}-x`, motion({ name: "Follow", start: begins, duration: length, easing: ease, from: { x: round(base.x + from.x, 1) }, to: { x: round(base.x + entry.shift.x, 1) } }), "clip");
         ctx.animate(clip.id, `zoom${n}-follow${step + 1}-y`, motion({ name: "Follow", start: begins, duration: length, easing: ease, from: { y: round(base.y + from.y, 1) }, to: { y: round(base.y + entry.shift.y, 1) } }), "clip");
         from = entry.shift;
         free = begins + length;
       });
-      ctx.animate(clip.id, `zoom${n}-out`, motion({ name: "Zoom out", start: outAt, duration: springTime, easing: ease, from: scaleTo, to: { scaleX: base.scaleX, scaleY: base.scaleY } }), "clip");
-      ctx.animate(clip.id, `zoom${n}-out-x`, motion({ name: "Zoom out", start: outAt, duration: springTime, easing: ease, from: { x: round(base.x + from.x, 1) }, to: { x: base.x } }), "clip");
-      ctx.animate(clip.id, `zoom${n}-out-y`, motion({ name: "Zoom out", start: outAt, duration: springTime, easing: ease, from: { y: round(base.y + from.y, 1) }, to: { y: base.y } }), "clip");
+      ctx.animate(clip.id, `zoom${n}-out`, motion({ name: "Zoom out", start: outAt, duration: spring, easing: ease, from: scaleTo, to: { scaleX: base.scaleX, scaleY: base.scaleY } }), "clip");
+      ctx.animate(clip.id, `zoom${n}-out-x`, motion({ name: "Zoom out", start: outAt, duration: spring, easing: ease, from: { x: round(base.x + from.x, 1) }, to: { x: base.x } }), "clip");
+      ctx.animate(clip.id, `zoom${n}-out-y`, motion({ name: "Zoom out", start: outAt, duration: spring, easing: ease, from: { y: round(base.y + from.y, 1) }, to: { y: base.y } }), "clip");
       placed += 1;
     });
     if (placed) notes.push(`${placed} zoom${placed === 1 ? "" : "s"} at ${level}x`);
@@ -166,6 +201,23 @@ export const screenRecording = {
     const clipStart = clip.mediaStart ?? 0;
     const playing = effectiveMediaDuration(timed);
     const clipEnd = clipStart + (Number.isFinite(playing) && playing > 0 ? playing : rec.duration);
+    // When the clip itself is on screen: its Play without the stretches its own Hide and Show take
+    // it off (two takes cut together). kino's pointer, rings and cues keep to these spans.
+    const spans = shownSpans(clip.animations ?? [], clipStart, Math.min(clipEnd, ctx.sceneDuration), ctx.sceneDuration);
+    const onScreen = (time) => spans.some((span) => time >= span.start - 1e-3 && time < span.end);
+    const withClip = (layer) => {
+      if (!spans.length) return ctx.animate(layer, "before-clip", hide(0));
+      if (spans[0].start > 0.01) ctx.animate(layer, "before-clip", hide(0)), ctx.animate(layer, "with-clip", show(spans[0].start));
+      spans.slice(1).forEach((span, index) => {
+        ctx.animate(layer, `clip-hidden${index + 1}`, hide(spans[index].end));
+        ctx.animate(layer, `clip-shown${index + 1}`, show(span.start));
+      });
+      if (spans.at(-1).end < ctx.sceneDuration - 0.01) ctx.animate(layer, "after-clip", hide(spans.at(-1).end));
+    };
+    const playEnd = Math.min(clipEnd, ctx.sceneDuration);
+    if (!spans.length) notes.push(`${clip.id} is hidden all through its Play: the pointer and rings never show`);
+    else if (spans[0].start > clipStart + 0.01 || spans.at(-1).end < playEnd - 0.01 || spans.length > 1)
+      notes.push(`the pointer and rings show only while ${clip.id} does: ${spans.slice(0, 4).map((span) => `${round(span.start)} to ${round(span.end)} s`).join(", ")}${spans.length > 4 ? ", ..." : ""}`);
 
     // ---- the pointer ----
     if (input.pointer !== false && rec.moves.length) {
@@ -245,8 +297,7 @@ export const screenRecording = {
           if (showAt + fade > Math.min(clipEnd, ctx.sceneDuration) - 0.01) return;
           ctx.animate(group, `typing-show${index + 1}`, motion({ name: range.outside ? "Show inside" : "Show after typing", start: showAt, duration: fade, easing: CURVES.fade, from: { opacity: 0 }, to: { opacity: 1 } }));
         });
-        if (clipStart > 0.01) ctx.animate(group, "before-clip", hide(0)), ctx.animate(group, "with-clip", show(clipStart));
-        if (clipEnd < ctx.sceneDuration - 0.01) ctx.animate(group, "after-clip", hide(clipEnd));
+        withClip(group);
         notes.push(`the pointer follows ${unique.length} smoothed samples`);
       }
     }
@@ -258,7 +309,7 @@ export const screenRecording = {
       const clicks = [];
       for (const [t, x, y] of rec.clicks) {
         const time = sceneAt(t);
-        if (time === null || !inPicture(rec, x, y)) continue;
+        if (time === null || !inPicture(rec, x, y) || !onScreen(time)) continue;
         const at = onScene(x, y, time);
         // The ring waits where the last click was until the next one (no sliding between).
         if (path.length) path.push([round(time - 0.001, 3), path.at(-1)[1], path.at(-1)[2], 1, 1, 1]);
@@ -270,6 +321,7 @@ export const screenRecording = {
           fill: "#FFFFFF00", stroke: "#FFFFFF", strokeWidth: round(Math.max(1.5, ringSize * 0.06), 1), opacity: 0, role: "ui", allowOverlap: true,
           shadow: { color: "#00000040", x: 0, y: 0, blur: round(ringSize * 0.12, 1) },
           pin: { track: `${clip.id}-clicks`, offset: [0, 0], scale: false, path: path.slice(0, MAX_PIN_SAMPLES) } }), "top");
+        withClip(ring);
         let last = -Infinity;
         clicks.forEach(({ time, s }, index) => {
           if (time < last + RING.seconds) return;
@@ -282,16 +334,32 @@ export const screenRecording = {
       }
     }
 
-    // Marks become cues (sound, captions and look can use them).
+    // Marks the clip shows become cues (sound, captions and look can use them).
     rec.marks.forEach(([t, label], index) => {
       const time = sceneAt(t);
-      if (time !== null) cues.push({ name: `${ctx.id}.mark${index + 1}`, time: round(time) });
-      if (time !== null && index < 12) notes.push(`mark "${label}" at ${round(time)} s`);
+      if (time === null || !onScreen(time)) return;
+      cues.push({ name: `${ctx.id}.mark${index + 1}`, time: round(time) });
+      if (index < 12) notes.push(`mark "${label}" at ${round(time)} s`);
     });
     for (const text of notes) ctx.note(text);
-    return { start: round(clipStart), end: round(Math.min(ctx.sceneDuration, clipEnd)), cues };
+    return { start: round(spans[0]?.start ?? clipStart), end: round(spans.at(-1)?.end ?? playEnd), cues };
   },
 };
+
+// The stretches of [from, to] (scene seconds) in which a layer's own Hide and Show operations
+// leave it shown, as [{start, end}].
+function shownSpans(animations, from, to, duration) {
+  const spans = [];
+  let at = from;
+  for (const hidden of hiddenRanges(animations, duration)) {
+    if (hidden.start >= to) break;
+    if (hidden.end <= at) continue;
+    if (hidden.start > at) spans.push({ start: at, end: hidden.start });
+    at = Math.max(at, hidden.end);
+  }
+  if (to > at) spans.push({ start: at, end: to });
+  return spans;
+}
 
 // The recorded pointer's shape over time: [{t, shape}] with kino's shape names.
 function shapeTimeline(rec) {
