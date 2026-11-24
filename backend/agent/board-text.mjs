@@ -56,7 +56,7 @@ function writeSentence({ shot, n, measures }, { what, quote, sound }, withMove =
     if (measures.edge != null && measures.edge < 5) picture += measures.edge === 0 ? ", touching its edge" : `, ${measures.edge}% from edge`;
     if (measures.eyes != null) picture += measures.eyes < 0 || measures.eyes > 100 ? ", eyes outside it" : `, eyes ${measures.eyes}% from top${under(EYES_UNDER_CAPTIONS)}`;
   }
-  const text = shot.text === "none" || !shot.text ? "no text" : `"${clip(shot.text.text, quote)}" in ${shot.text.family} ${shot.text.weight ?? 700}${under(TEXT_UNDER_CAPTIONS)}`;
+  const text = shot.text === "none" || !shot.text ? "no text" : `"${clip(shot.text.text, quote)}"${(shot.text.more ?? []).map((line) => ` + "${clip(line.text, quote)}"`).join("")} in ${shot.text.family} ${shot.text.weight ?? 700}${under(TEXT_UNDER_CAPTIONS)}`;
   // sound {keep} (engine/boardSound.js): the clip's own sound is heard there.
   const own = shot.sound?.keep === "all" ? "the clip's own sound" : Array.isArray(shot.sound?.keep) ? `the clip's own sound ${shot.sound.keep[0]}-${shot.sound.keep[1]} s` : "";
   const heard = shot.sound === "none" || !shot.sound ? "" : `; sound: ${[shot.sound.what ? clip(shot.sound.what, sound) : "", own].filter(Boolean).join(" + ") || "a sound"}`;

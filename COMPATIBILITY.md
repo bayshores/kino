@@ -256,6 +256,9 @@ How to read it:
   revision of an approved board, not a lapse); a text given a longer span under footage is named in the
   receipt with its one reorder call. Evidence: `backend/agent-board.test.mjs`,
   `backend/agent-edit-repair.test.mjs`, `backend/board-rules.test.mjs`, `engine/board.test.js`.
+- **A shot's other texts**: Verified (tests). A board shot's `text.more` (up to 2 texts, each `{text, size, y}`)
+  is drawn in its own place on the board's still and the dashboard's rough cut, and built as its own layer;
+  one text holding " / " is told about `more` (`backend/agent-board.test.mjs`, `backend/look-board.test.mjs`).
 - **Dimmed footage is a card**: Verified (tests). `text_slides` and `template_end` share one card
   definition: text over a still or flat picture, or over footage under a dark full-frame tint or
   blurred 8 px+ (unless the spec backs depth-blur), each with nothing sharp in front.

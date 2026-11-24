@@ -28,7 +28,7 @@ export const FOLLOW = Object.freeze(["steady", "track", "sweep"]);
 // The layers every shot names, "none" when empty.
 export const SHOT_LAYERS = Object.freeze(["media", "in", "crop", "subject", "follow", "text", "sound"]);
 // calls: the agent's own (3) and its decisions on the open items the person left to it (3).
-export const BOARD_LIMITS = Object.freeze({ shots: 60, what: 40, why: 100, calls: 6, call: 100, open: 3, item: 120, alts: 2, boxes: 4, id: 24, text: 200, family: 100 });
+export const BOARD_LIMITS = Object.freeze({ shots: 60, what: 40, why: 100, calls: 6, call: 100, open: 3, item: 120, alts: 2, boxes: 4, id: 24, text: 200, family: 100, more: 2 });
 // Shots meet within one frame at 30 fps.
 export const ONE_FRAME = 1 / 30;
 export const NONE = "none";
@@ -47,7 +47,8 @@ const ID = /^[A-Za-z0-9_-]{1,24}$/;
 const HEX = /^#(?:[\da-fA-F]{6}|[\da-fA-F]{8})$/;
 const SHOT_KEYS = ["id", "cue", "dur", "pacing", ...SHOT_LAYERS, "move", "why", "alts", "speed", "lift", "drop"];
 const ALT_KEYS = ["media", "in", "crop", "subject", "why"];
-const TEXT_KEYS = ["text", "family", "weight", "size", "y", "fill", "until"];
+const TEXT_KEYS = ["text", "family", "weight", "size", "y", "fill", "until", "more"];
+const MORE_KEYS = ["text", "family", "weight", "size", "y", "fill"];
 const MAX_SECONDS = 600;
 
 const isNumber = (value) => typeof value === "number" && Number.isFinite(value);
@@ -88,18 +89,43 @@ function normalizeSubject(value, path) {
   return { what, boxes, ...(value.eyes !== undefined ? { eyes: round(value.eyes, 1) } : {}) };
 }
 
-function normalizeText(value, path) {
-  if (value === NONE) return NONE;
-  if (!isRecord(value) || Object.keys(value).some((key) => !TEXT_KEYS.includes(key))) fail(path, 'must be "none" or {text, family, weight, size, y, fill, until?}');
+// One text in its place: its words, face, size, center (% from the top) and color.
+function normalizeLine(value, path) {
   const result = { text: text(value.text, `${path}.text`, BOARD_LIMITS.text), family: text(value.family, `${path}.family`, BOARD_LIMITS.family) };
   if (!Number.isInteger(value.weight) || value.weight < 100 || value.weight > 900) fail(`${path}.weight`, "must be a whole number from 100 to 900");
   if (!isNumber(value.size) || value.size <= 0 || value.size > 2000) fail(`${path}.size`, "must be pixels above 0");
   if (!isNumber(value.y) || value.y < 0 || value.y > 100) fail(`${path}.y`, "must be the text's center in % from the top (0 to 100)");
   if (typeof value.fill !== "string" || !HEX.test(value.fill)) fail(`${path}.fill`, "must be a hex color");
+  return { ...result, weight: value.weight, size: round(value.size, 1), y: round(value.y, 1), fill: value.fill };
+}
+
+/**
+ * Every text of a shot, in the order they are drawn: its text, then each text in text.more (the
+ * shot's other texts, each with its own words, size and place). [] when the shot has no text.
+ */
+export function shotTexts(shot) {
+  const first = shot?.text;
+  return isRecord(first) ? [first, ...(Array.isArray(first.more) ? first.more : [])] : [];
+}
+
+function normalizeText(value, path) {
+  if (value === NONE) return NONE;
+  if (!isRecord(value) || Object.keys(value).some((key) => !TEXT_KEYS.includes(key))) fail(path, 'must be "none" or {text, family, weight, size, y, fill, until?, more?}');
+  const result = normalizeLine(value, path);
+  // more: the shot's other texts, each in its own place (a small line under a big name).
+  const more = value.more === undefined ? {} : { more: normalizeMore(value.more, `${path}.more`) };
   // until: the words stay on screen past their shot, to the end of the shot with this id or to
   // this second of the video (backend/agent/board-build.mjs puts them above the footage).
   const hold = value.until === undefined ? {} : { until: holdUntil(value.until, `${path}.until`) };
-  return { ...result, weight: value.weight, size: round(value.size, 1), y: round(value.y, 1), fill: value.fill, ...hold };
+  return { ...result, ...hold, ...more };
+}
+
+function normalizeMore(value, path) {
+  if (!Array.isArray(value) || !value.length || value.length > BOARD_LIMITS.more) fail(path, `must be a list of 1 to ${BOARD_LIMITS.more} texts`);
+  return value.map((line, index) => {
+    if (!isRecord(line) || Object.keys(line).some((key) => !MORE_KEYS.includes(key))) fail(`${path}[${index}]`, "must be {text, family, weight, size, y, fill}");
+    return normalizeLine(line, `${path}[${index}]`);
+  });
 }
 
 // A text hold as saved: a shot id (kept) or seconds from the video's start (rounded).

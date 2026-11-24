@@ -109,6 +109,11 @@ test("a screen reader hears each shot as one sentence: a full shot, a none shot 
   assert.equal(shotSentence(one, data), "Shot 1 of 5, 0 to 1.3 seconds: park.mp4 from 0 s, cropped to 24 by 76 percent; subject the dragon, 100 percent in the crop, "
     + "17 percent from the edge, eyes 37 percent from the top, marked by the agent; no text; no sound effect; follow steady; why: the dragon over the village.");
   assert.equal(shotSentence(three, data), "Shot 3 of 5, 3.3 to 5.5 seconds: no footage; text \"Look up\" in Inter 800; no sound effect; why: the line on its own.");
+  // A shot's other texts (text.more) are said, tagged and listed with their own size and place.
+  const more = { ...three, text: { ...three.text, more: [{ text: "tonight", family: "Inter", weight: 800, size: 40, y: 70, fill: "#ffffff" }] } };
+  assert.match(shotSentence(more, data), /text "Look up" and "tonight" in Inter 800;/);
+  assert.equal(shotTags(more, data)[0].text, '"Look up" and "tonight"');
+  assert.match(lines(more, data).text, / \+ "tonight" · 40 px · y 70%$/);
   assert.equal(shotSentence(four, data), "Shot 4 of 5, 5.5 to 7 seconds: gone.mp4 is missing from the media library; no subject marked; no text; no sound effect; "
     + "follow steady; why: the dragon over the village. Look at: no subject marked.");
   assert.match(shotSentence(five, data), /^Shot 5 of 5, 7 to 8\.8 seconds: roofs\.png, a picture, shown whole; no subject marked; no text;/);

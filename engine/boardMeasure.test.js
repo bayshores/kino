@@ -50,6 +50,8 @@ test("a shot with no media has no numbers, only the text flag", () => {
   const card = { media: "none", in: "none", crop: "none", subject: "none", text: { text: "Ship faster", family: "Inter", weight: 700, size: 120, y: 50 } };
   assert.deepEqual(shotMeasures(card, landscape), { inside: [], edge: null, eyes: null, flags: [] });
   assert.deepEqual(shotMeasures({ ...card, text: { ...card.text, y: CAPTIONS_TOP } }, portrait).flags, ["text under the app's captions"]);
+  // One of the shot's other texts (text.more) under the captions flags it too.
+  assert.deepEqual(shotMeasures({ ...card, text: { ...card.text, more: [{ text: "small", size: 40, y: 80 }] } }, portrait).flags, ["text under the app's captions"]);
   // Text with no y is at the default 20% from the top.
   assert.deepEqual(shotMeasures({ ...card, text: { text: "a", family: "Inter" } }, portrait).flags, []);
 });

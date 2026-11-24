@@ -7,6 +7,7 @@
 // Crops, boxes and the eye line are in % of the source frame (x, y from its top-left), as the
 // board keeps them; the numbers here are whole % of the crop.
 import { insideShare } from "./sourceView.js";
+import { shotTexts } from "./board.js";
 import { SAFE_ZONES } from "./quality/rules/layout.js";
 
 // Below this share of a box inside the crop, the subject is cut (flag).
@@ -40,8 +41,7 @@ export function shotMeasures(shot, frame) {
   const flags = [];
   const portrait = isPortrait(frame);
   const textFlag = () => {
-    const text = shot?.text;
-    if (portrait && text && text !== "none" && (text.y ?? 20) >= CAPTIONS_TOP) flags.push(TEXT_UNDER_CAPTIONS);
+    if (portrait && shotTexts(shot).some((text) => (text.y ?? 20) >= CAPTIONS_TOP)) flags.push(TEXT_UNDER_CAPTIONS);
   };
   if (!hasMedia(shot)) {
     textFlag();

@@ -749,6 +749,27 @@ test("after the approval, next: is compose {from:\"board\"}: it builds the shots
   assert.notEqual(after.text.match(/^next: (.*)$/m)?.[1], BUILD, "built once, next: moves on");
 });
 
+test("a shot's other texts (text.more): saved with the first text's face and color, built as their own layers in their places; one text holding ' / ' is told about more", { skip, timeout: 60_000 }, async () => {
+  const id = "board-more";
+  await project(id, { duration: 2.2, layers: [videoLayer()] });
+  await agent("edit", { project: id, ops: ["reference", "treatments", "needs"].map((code) => ({ op: "waive_check", code, target: "*", reason: "a board build test" })) });
+  const name = { text: "kino", family: "Inter", weight: 700, size: 260, y: 30, fill: "#f2f2f2" };
+  const shots = (text) => [footage(0, 1.1, 0, 20, { id: "m1", move: { none: "plain cuts" }, text }), footage(1.1, 1.1, 1.1, 30, { id: "m2", move: { none: "plain cuts" } })];
+  const one = await editBoard(id, shots({ ...name, text: "kino / your agent edits video" }));
+  assert.match(one.text, /board shot 1 text .{2}kino \/ your agent edits video.{2} is one text, drawn as one line: words in a second place go in text\.more:\[\{text, size, y\}\]/);
+  const bad = await editBoard(id, shots({ ...name, more: [{ text: "no size", y: 60 }] }), {});
+  assert.match(bad.data.reason, /shot 1 text\.more is 1 to 2 more texts, each \{text/, bad.text);
+  const two = await editBoard(id, shots({ ...name, more: [{ text: "your agent edits video", size: 64, y: 62 }] }));
+  assert.equal(two.isError, undefined, two.text);
+  assert.ok(!two.text.includes("is one text"), two.text);
+  assert.deepEqual((await record(id)).document.board.shots[0].text.more, [{ text: "your agent edits video", family: "Inter", weight: 700, size: 64, y: 62, fill: "#f2f2f2" }]);
+  const built = await agent("edit", { project: id, ops: [{ op: "compose", from: "board" }] });
+  assert.equal(built.isError, undefined, built.text);
+  const words = (await record(id)).document.scenes[0].layers.filter((layer) => layer.type === "text");
+  assert.deepEqual(words.map((layer) => [layer.text, layer.fontSize, layer.y]), [["kino", 260, 407], ["your agent edits video", 64, 1148.8]]);
+  assert.ok(words.every((layer) => evaluateLayer(layer, 0.5).visible && !evaluateLayer(layer, 1.5).visible), "both texts show with their shot only");
+});
+
 test("words held to the last shot (text.until) are built above the footage they run across: all 4 show at the last shot, and check finds nothing covered", { skip, timeout: 60_000 }, async () => {
   const id = "board-hold";
   await project(id, { duration: 4.4, layers: [videoLayer()] });

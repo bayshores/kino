@@ -175,6 +175,12 @@ export function boardBuildOps(board, frame, fileOf, cues = []) {
       const lasts = stays === null ? shown : [show(shot.cue), ...(stays < frame.duration - ONE_FRAME ? [hide(stays)] : [])];
       (stays === null ? ops : onTop).push({ op: "add_layer", layerType: "text", name: text, properties: { text: t.text, fontFamily: t.family, fontWeight: t.weight, fontSize: t.size, fill: t.fill,
         textAlign: "center", x: r3(frame.width * 0.05), width: r3(frame.width * 0.9), height, y: r3((t.y / 100) * frame.height - height / 2) }, animations: lasts });
+      // The shot's other texts (text.more), each in its own place, shown and held with the first.
+      for (const [index, line] of (t.more ?? []).entries()) {
+        const tall = r3(line.size * 1.3);
+        (stays === null ? ops : onTop).push({ op: "add_layer", layerType: "text", name: `${text}-${index + 2}`, properties: { text: line.text, fontFamily: line.family, fontWeight: line.weight, fontSize: line.size, fill: line.fill,
+          textAlign: "center", x: r3(frame.width * 0.05), width: r3(frame.width * 0.9), height: tall, y: r3((line.y / 100) * frame.height - tall / 2) }, animations: lasts });
+      }
       if (stays !== null) held += 1;
       if (!layer) cards += 1;
     }

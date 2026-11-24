@@ -4301,12 +4301,12 @@ async function sintel() {
 const boardMove = { kind: "transition", name: "zoom-through", ref: "launch-film@7.27" };
 const boardFootage = (src, cue, dur, x, extra = {}) => ({ cue, dur, pacing: "free", media: src, in: cue, crop: [x, 12, 24, 76], subject: { what: "the dragon", box: [x + 4, 30, 14, 30] },
   follow: "steady", text: "none", sound: "none", why: "the dragon over the village", move: boardMove, ...extra });
-const boardTitle = (cue, dur, text) => ({ cue, dur, pacing: "free", media: "none", in: "none", crop: "none", subject: "none", follow: "none", text: { text, family: "Inter" }, sound: "none", why: "the line on its own", move: boardMove });
+const boardTitle = (cue, dur, text, more) => ({ cue, dur, pacing: "free", media: "none", in: "none", crop: "none", subject: "none", follow: "none", text: { text, family: "Inter", ...(more ? { more } : {}) }, sound: "none", why: "the line on its own", move: boardMove });
 const boardShots = (src) => [
   boardFootage(src, 0, 1.25, 20, { subject: { what: "the dragon", box: [24, 30, 14, 30], eyes: 40 } }),
   boardFootage(src, 1.25, 2.083, 38, { subject: { what: "the dragon", box: [38, 30, 14, 30] } }),
   boardFootage(src, 3.333, 1.084, 55),
-  boardTitle(4.417, 2.2, "The dragon is back"), boardTitle(6.617, 2.183, "Look up"),
+  boardTitle(4.417, 2.2, "The dragon is back", [{ text: "tonight", size: 40, y: 10 }]), boardTitle(6.617, 2.183, "Look up"),
 ];
 
 /** A video with that board, its brief settled ("just start"); `ask` asks its storyboard stop (C1). */
@@ -4493,9 +4493,12 @@ test("storyboard screen: the rough cut, the filmstrip and the shot panel show ev
   await browser.waitFor(`${boardPanel}?.dataset.shot === "S4" && !!${boardPanel}.querySelector(".board-missing")`, { what: "shot 4's no footage line" });
   const four = await browser.evaluate(boardSeen);
   assert.deepEqual([four.frames, four.tags, four.lines.Footage, four.lines.Subject, four.missing, four.crop],
-    [[["still", "Title card"]], ['"The dragon is back"', "Zoom through"], "none", "none", "No footage", null]);
-  assert.match(four.lines.Text, /^"The dragon is back", Inter \d00, \d+ px, y \d+%$/);
-  assert.equal(await browser.evaluate(textOf(".cut-text")), "The dragon is back", "the rough cut draws the title card's text");
+    [[["still", "Title card"]], ['"The dragon is back" and "tonight"', "Zoom through"], "none", "none", "No footage", null]);
+  assert.match(four.lines.Text, /^"The dragon is back", Inter \d00, \d+ px, y \d+% \+ "tonight", 40 px, y 10%$/);
+  // The card's two texts (text and text.more) are two lines in two places: the second at 10% from the top, above the first, and smaller.
+  const cutTexts = await browser.evaluate(`[...document.querySelectorAll(".cut-text")].map((line) => [line.textContent, Math.round(line.getBoundingClientRect().bottom), parseFloat(getComputedStyle(line).fontSize)])`);
+  assert.deepEqual(cutTexts.map((line) => line[0]), ["The dragon is back", "tonight"], "the rough cut draws each of the title card's texts");
+  assert.ok(cutTexts[1][1] < cutTexts[0][1] - 20 && cutTexts[1][2] < cutTexts[0][2], JSON.stringify(cutTexts));
   await inBoardScale("every word at the card's own sizes");
   const tall = await browser.evaluate(pageHeight);
   assert.ok(tall.page <= tall.window, `the page itself does not scroll: ${JSON.stringify(tall)}`);

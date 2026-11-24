@@ -117,8 +117,12 @@ const boxesOf = (subject) => (subject && subject !== NONE ? subject.boxes ?? [] 
 function textWords(text, header) {
   if (!text || text === NONE) return NONE;
   const size = text.size ?? Math.round((Number(header?.height) || 0) * 0.05);
-  return `"${text.text}" · ${text.family} ${text.weight ?? 700} · ${size} px · y ${share(text.y ?? 20)}%`;
+  const more = (text.more ?? []).map((line) => ` + "${line.text}" · ${line.size} px · y ${share(line.y)}%`).join("");
+  return `"${text.text}" · ${text.family} ${text.weight ?? 700} · ${size} px · y ${share(text.y ?? 20)}%${more}`;
 }
+
+// A shot's words as said or tagged: its text, then each of its other texts (text.more).
+const quoted = (text) => [text, ...(text.more ?? [])].map((line) => `"${line.text}"`).join(" and ");
 
 /** kino's numbers for a shot with footage: "100% in the crop · edge 6% · eyes 31% from the top", or null. */
 export function measureWords(shot) {
@@ -195,7 +199,7 @@ export function shotSentence(shot, data) {
     said.push(`marked by the ${shot.subject.by ?? "agent"}`);
     parts.push(said.join(", "));
   } else if (hasFootage(shot)) parts.push("no subject marked");
-  parts.push(shot.text && shot.text !== NONE ? `text "${shot.text.text}" in ${shot.text.family} ${shot.text.weight ?? 700}` : "no text");
+  parts.push(shot.text && shot.text !== NONE ? `text ${quoted(shot.text)} in ${shot.text.family} ${shot.text.weight ?? 700}` : "no text");
   parts.push(shot.sound && shot.sound !== NONE ? `sound ${soundText(shot.sound)}` : "no sound effect");
   if (shot.follow && shot.follow !== NONE) parts.push(`follow ${shot.follow}`);
   parts.push(`why: ${shot.why || "none"}`);
@@ -385,7 +389,7 @@ function moveWords(move) {
  */
 export function shotTags(shot, data) {
   const tags = [];
-  if (shot.text && shot.text !== NONE) tags.push({ kind: "text", text: `"${shot.text.text}"` });
+  if (shot.text && shot.text !== NONE) tags.push({ kind: "text", text: quoted(shot.text) });
   if (shot.sound && shot.sound !== NONE) tags.push({ kind: "sound", text: soundText(shot.sound) });
   const move = moveWords(shot.move);
   if (move) tags.push({ kind: "move", text: move });

@@ -437,6 +437,13 @@ test("look board's sound column: 'none' (the built-in library needs no switch); 
   const { rows } = await lookRows(board);
   const text = rows[0].still.scene.layers.find((layer) => layer.type === "text");
   assert.deepEqual([text.fontFamily, text.fontWeight, text.text], ["Montserrat", 700, "Orbit"]);
+  // A shot's other texts (text.more) are drawn in their own places, not as one line, and named in its row.
+  const two = { ...board, shots: [shot({ id: "S1", cue: 0, dur: 2, text: { ...title("kino", 30, 260), more: [title("your agent edits video", 62, 64)] } })] };
+  const drawn = (await lookRows(two)).rows[0];
+  const words = drawn.still.scene.layers.filter((layer) => layer.type === "text");
+  assert.deepEqual(words.map((layer) => [layer.text, layer.fontSize]), [["kino", 260], ["your agent edits video", 64]]);
+  assert.ok(words[1].y > words[0].y + words[0].height / 2, "the second text sits lower");
+  assert.ok(drawn.lines.some((line) => line.text.includes('"kino" Inter 700, 260 px + "your agent edits video" 64 px')), JSON.stringify(drawn.lines));
 });
 
 test("look board's text stays within 200 tokens with every shot flagged, and names each shot's id", async () => {
