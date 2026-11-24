@@ -13,6 +13,7 @@
 import { createLayer } from "../../model.js";
 import { evaluateLayer } from "../../animation.js";
 import { effectiveMediaDuration, mediaSceneTime } from "../../playback.js";
+import { fileSecondsPlayed } from "../../mediaTime.js";
 import { MAX_PIN_SAMPLES } from "../../pin.js";
 import { autoZooms, cursorHidden, inPicture, smoothCursor, springEase, springSeconds, typingRuns } from "../../recording.js";
 import { cursorPath, SHAPES, UNITS } from "./cursor.js";
@@ -61,6 +62,12 @@ export const screenRecording = {
     const notes = [];
     const ease = springEase(SPRING.stiffness, SPRING.damping, SPRING.mass);
     const springTime = springSeconds(SPRING.stiffness, SPRING.damping, SPRING.mass);
+    // Recording times are seconds of the recording's file (mediaSceneTime takes those). The
+    // stretch of the file the clip shows: from mediaOffset to where its Play ends, at the clip's
+    // speed with its Speed animations, as the renderer plays it.
+    const shownFrom = Math.max(0, clip.mediaOffset ?? 0);
+    const shownLength = effectiveMediaDuration(clip);
+    const shownTo = Math.min(rec.duration, shownFrom + (Number.isFinite(shownLength) ? fileSecondsPlayed(clip, shownLength) : Infinity));
 
     // ---- typing faster: speed ramps on the clip (scene times move, so this comes first) ----
     const speedUps = [];
@@ -82,13 +89,18 @@ export const screenRecording = {
         speedUps.push({ from: round(run.start), to: round(run.end) });
       });
       if (speedUps.length) {
-        // The clip now ends sooner on the scene: its Play is shortened to match.
-        const end = mediaSceneTime(timed, (clip.mediaOffset ?? 0) + rec.duration - 0.02);
-        if (end !== null) ctx.set(clip.id, { mediaDuration: round(end - (clip.mediaStart ?? 0) + 0.02) });
+        // The clip now ends sooner on the scene: its Play is shortened to show the same stretch.
+        const end = mediaSceneTime(timed, shownTo - 0.02);
+        if (end !== null) {
+          const mediaDuration = round(end - (clip.mediaStart ?? 0) + 0.02);
+          ctx.set(clip.id, { mediaDuration });
+          timed = { ...timed, mediaDuration };
+        }
         notes.push(`typing plays ${input.typing}x faster in ${speedUps.length} run${speedUps.length === 1 ? "" : "s"}`);
       }
     }
-    const sceneAt = (t) => mediaSceneTime(timed, (clip.mediaOffset ?? 0) + t);
+    // The scene time a recording time (file seconds) shows at, or null when the clip does not show it.
+    const sceneAt = (t) => mediaSceneTime(timed, t);
 
     // ---- zooms: the clip's scale and place, about its own center ----
     const box = { width: clip.width, height: clip.height };
@@ -103,7 +115,8 @@ export const screenRecording = {
         y: Math.max(-limit.y, Math.min(limit.y, -(local.y - center.y) * s)),
       };
     };
-    const zooms = level > 1 ? autoZooms(rec, { level, hold: input.hold ?? 2.5 }) : [];
+    // Zooms only on clicks the clip shows, cut to the shown stretch (not dropped when they run past it).
+    const zooms = level > 1 ? autoZooms(rec, { level, hold: input.hold ?? 2.5, from: shownFrom, to: shownTo }) : [];
     const base = { x: clip.x, y: clip.y, scaleX: clip.scaleX ?? 1, scaleY: clip.scaleY ?? 1 };
     let placed = 0;
     let lastEnd = -Infinity;
