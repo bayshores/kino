@@ -2272,6 +2272,13 @@ test("word_load: footage words come from the reader's saved lines on screen; a c
   const recorded = scene({ duration: 2, layers: [full] });
   const screen = await check("word_load", recorded, { scene: recorded.scenes[0], mediaSizes: { [TALL_CROP.src]: { width: 1920, height: 1080, screen: true } }, burnedText: texture });
   assert.ok(screen.findings.some((finding) => /^40 words to read at once/.test(finding.message)));
+  // A line whose number ticks on every read ("Rendering frame 7 of 432", played fast) is one line, not 5 new words a read, even as its
+  // middle drifts a few pixels with the digits; a line of really different words every read still counts.
+  const readOf = (said) => ({ [TALL_CROP.src]: { ...burnedTextFacts(Array.from({ length: 20 }, (_, n) => ({ t: n * 0.25, lines: [said(n)] }))), step: 0.25 } });
+  const long = (burnedText) => { const document = scene({ duration: 5, videoType: "promo", layers: [full] }); return check("word_load", document, { scene: document.scenes[0], mediaSizes: keeperSizes, burnedText }); };
+  assert.deepEqual((await long(readOf((n) => ({ box: [0.3, 0.5, 0.3 + (n % 3) * 0.03, 0.03], s: `Rendering frame ${n * 7 + 1} of 432` })))).findings, []);
+  const words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"];
+  assert.match((await long(readOf((n) => ({ box: [0.3, 0.2 + (n % 3) * 0.3, 0.3, 0.03], s: `Rendering frame ${words[n % 6]} of ${n} lines` })))).findings[0].message, /new words in 5 s/);
   // Not read yet: nothing counted, and the note says the count is partial.
   const unread = await run(full, {});
   assert.deepEqual(unread.findings, []);

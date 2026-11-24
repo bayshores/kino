@@ -19,6 +19,7 @@ Contents: Taste · Basics and style · Keep it small · Polish (what a viewer ca
 - Few words in all: `word_load` counts every readable word, a clip's own UI text too (at most 2 new a
   second over 5 s, 12 at once; explainer or captions 3.5 and 24). A taste warning in a promo or ad.
   Lit windows or road marks the reader takes for letters ("Iill", "11") are not words: keep the shot.
+  A line whose number ticks (a counter, a timer, "Rendering frame 8 of 432") counts once.
 - Use the brand's colors and fonts only. Keep text inside the 5% safe margin (9:16: clear of
   the app's top 14% and bottom 37%).
 - Set `role` on layers (headline, cta, logo, hero, decor, …) and the project's `videoType`;

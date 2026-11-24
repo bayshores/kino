@@ -20,14 +20,16 @@
 // backend/footage/burned-text.mjs; nothing is read here), drawn LINE_FLOOR of the frame's shorter
 // side tall or more with their middle on the frame, and outside a screen recording only the lines that
 // read as words (burned.js readsAsWords: lit windows and road dashes read as "Iill" or "11" are
-// footage texture, not words). A file not read yet is left out and a note says
+// footage texture, not words). A line whose numbers tick (a counter, a timer, a frame number: "Rendering frame 8 of 432")
+// is one line: its tick key (burned.js, digits as one 0) in the same place, or a text layer's own words with another
+// number, joins it, so its words are new once. A file not read yet is left out and a note says
 // the count is partial (the backend reads it in the background). Script layers draw their own text,
 // which kino cannot read: a note says so.
 import { drawnSize, readableFloor, readableRuns, readingTexts, sec } from "../analysis.js";
 import { boxAt } from "../model.js";
 import { coveredAt } from "../techniques.js";
 import { mediaFrameState } from "../../playback.js";
-import { wordCount, wordsKey } from "../../footage/burned.js";
+import { tickKey, wordCount, wordsKey } from "../../footage/burned.js";
 import { screenLettering } from "./footage.js";
 
 export const BUDGETS = Object.freeze({ plain: { rate: 2, frame: 12 }, relaxed: { rate: 3.5, frame: 24 } });
@@ -70,6 +72,15 @@ function pictureIn(box, size) {
   return { x: box.x0 + (width - size.width * scale) / 2, y: box.y0 + (height - size.height * scale) / 2, width: size.width * scale, height: size.height * scale };
 }
 
+// Keys for "a line of `what` in the same place of the file": the place on a grid (25 across,
+// 40 down) and on the same grid shifted half a cell, on each axis alone and both, so two reads of one
+// line whose middle moved a few pixels (a number gaining a digit) share a key even across a cell edge.
+function placeKeys(src, across, down, words) {
+  const keys = [];
+  for (const shiftX of [0, 0.5]) for (const shiftY of [0, 0.5]) keys.push(`p:${src}:${Math.floor(across * 25 + shiftX + 0.5)}:${Math.floor(down * 40 + shiftY + 0.5)}:${words}`);
+  return keys;
+}
+
 /**
  * Every STEP-th sample: the readable words on screen, as [{keys, words, from, label}] (keys: what
  * makes it the same words as before; label: what the message names), the clips not read yet, and
@@ -102,7 +113,8 @@ function wordsOnScreen(model, ctx, step) {
       if (!readable[index] || coveredAt(model, item, index)) continue;
       const said = textAt(item, index);
       const words = wordCount(said);
-      if (words) shown.push({ keys: [`t:${wordsKey(said)}`], words, from: item, label: ctx.name(item) });
+      // The same words on any layer, or the same layer's words with another number (a text that counts up is one line).
+      if (words) shown.push({ keys: [`t:${wordsKey(said)}`, `t:${item.id}:${tickKey(said)}`], words, from: item, label: ctx.name(item) });
     }
     for (const { item, layer, frames, step: readStep, size, screen } of videos) {
       if (item.samples.opacity[index] < SHOWN || item.samples.blur[index] > 2 || coveredAt(model, item, index)) continue;
@@ -110,14 +122,13 @@ function wordsOnScreen(model, ctx, step) {
       const frame = frameNear(frames, second, readStep);
       if (!frame?.lines?.length) continue;
       const picture = pictureIn(boxAt(item, index), size);
-      for (const [across, down, tall, words, key, shaped] of frame.lines) {
+      for (const [across, down, tall, words, key, shaped, tick] of frame.lines) {
         // Stroke texture read as letters (lit windows, road dashes) is no word, except in a screen recording, whose lettering is its content.
         if (shaped === 0 && !screen) continue;
         const x = picture.x + across * picture.width, y = picture.y + down * picture.height;
         if (x < 0 || y < 0 || x > model.width || y > model.height || tall * picture.height < lineFloor) continue;
-        // The same words, or a line of as many words in the same place of the file (the reader reads a letter differently on the next frame).
-        const place = `p:${item.src}:${Math.round(across * 25)}:${Math.round(down * 40)}:${words}`;
-        shown.push({ keys: [`f:${key}`, place], words, from: item, label: `${ctx.name(item)} (file ${sec(second)} s)` });
+        // The same words, a line of as many words in the same place of the file (the reader reads a letter differently on the next frame), or the same words in that place with other numbers (a counter is one line).
+        shown.push({ keys: [`f:${key}`, ...placeKeys(item.src, across, down, words), ...(tick ? placeKeys(item.src, across, down, `d${tick}`) : [])], words, from: item, label: `${ctx.name(item)} (file ${sec(second)} s)` });
       }
     }
     samples.push({ index, shown });
