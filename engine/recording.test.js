@@ -13,6 +13,7 @@ import { placeMove, readMoveInput, runMove } from "./blocks/move.js";
 import { MOVES } from "./blocks/moves/index.js";
 import { evaluateLayer } from "./animation.js";
 import { mediaFrameState } from "./playback.js";
+import { visibleByOperations } from "./visibilityOps.js";
 
 const META = { frame: { width: 1600, height: 1000 }, scale: 2, duration: 20, cursors: { c1: { shape: "arrow" }, c2: { shape: "text" } } };
 
@@ -225,8 +226,41 @@ test("the screen-recording move keeps a zoom the clip's Speed animation reaches 
   // 1x to 2x from 1 s: 6 s of Play show 10.75 s of the file (not 6), so the click at 7.5 s plays.
   const speedUp = { id: "faster", start: 1, duration: 0.5, easing: "linear", from: { speed: 1 }, to: { speed: 2 } };
   const { clip, made, zoomIns } = recordingMove(click(7.5, 300, 700), { mediaDuration: 6, animations: [speedUp] }, { hold: 4 });
-  // Its 4 s hold runs past the clip's end: the zoom is cut to it, starting where the clip shows 7.2 s.
+  // Its 4 s hold runs past the clip's end: the zoom is cut to it. It starts 0.3 s of the scene
+  // before its click, where the clip (at 2x by then) shows 6.9 s.
   assert.equal(zoomIns.length, 1);
-  assert.ok(Math.abs(mediaFrameState(clip, zoomIns[0]).sourceTime - 7.2) < 0.01, `the zoom starts at ${zoomIns[0]} s`);
+  assert.ok(Math.abs(mediaFrameState(clip, zoomIns[0]).sourceTime - 6.9) < 0.01, `the zoom starts at ${zoomIns[0]} s`);
   assert.ok(Math.abs(mediaFrameState(clip, made.cues[0].time).sourceTime - 7.5) < 0.01, `its click at ${made.cues[0].time} s`);
+});
+
+test("the screen-recording move's pointer and rings show only while the clip itself does", () => {
+  // The clip plays all 12 s but its own Show and Hide keep it on screen from 4 to 7 s only.
+  const own = [{ id: "in", name: "Show", kind: "show", start: 4 }, { id: "out", name: "Hide", kind: "hide", start: 7 }];
+  const { made } = recordingMove([...slide([100, 100], [100, 100], 0, 0.1), ...click(2, 400, 300), ...click(5, 800, 500), ...click(9, 300, 700)], { mediaDuration: 12, animations: own });
+  for (const part of ["rec-pointer", "rec-click-ring"]) {
+    const { animations } = made.added.find((entry) => entry.layer.id === part).layer;
+    assert.deepEqual([3.9, 4.1, 6.9, 7.1, 9].map((time) => visibleByOperations(animations, time)), [false, true, true, false, false], part);
+  }
+  // Only the click the clip shows opens a ring and is a cue.
+  assert.deepEqual(made.cues.map((cue) => cue.time), [5]);
+});
+
+test("the screen-recording move keeps a zoom per click in a 3x clip, each in place at its click", () => {
+  // Clicks 1 s apart in the file, far apart on screen: 0.33 s apart on the scene.
+  const clicks = [[3, 300, 200], [4, 1300, 800], [5, 300, 800]];
+  const { clip, made } = recordingMove([...slide([300, 200], [300, 200], 0, 0.1), ...clicks.flatMap(([t, x, y]) => click(t, x, y))], { mediaSpeed: 3, mediaDuration: 4 });
+  const video = { ...clip, animations: made.animations.filter((entry) => entry.layerId === "screen").map((entry) => entry.animation) };
+  const moves = video.animations.filter((animation) => /zoom1-(in|follow\d+)-x$/.test(animation.id));
+  assert.equal(moves.length, 3, "a camera move toward each click");
+  assert.ok(moves.every((animation) => animation.duration >= 0.2), "springs shortened to fit, not under 0.2 s");
+  for (const [t, x, y] of clicks) {
+    const time = t / 3;
+    const state = evaluateLayer(video, time);
+    // Zoomed in, and the click is drawn well inside the frame at its own scene time.
+    const drawn = { x: state.x + 960 + ((1920 - 1600 * 1.08) / 2 + x * 1.08 - 960) * state.scaleX, y: state.y + 540 + (y * 1.08 - 540) * state.scaleY };
+    assert.ok(state.scaleX > 1.85, `zoomed ${state.scaleX}x at ${time} s`);
+    assert.ok(drawn.x > 192 && drawn.x < 1728 && drawn.y > 108 && drawn.y < 972, `the click at ${t} s is drawn at ${drawn.x}, ${drawn.y}`);
+  }
+  // A lone click there (2.8 s of the file, under 1 s of the scene) is zoomed, not dropped.
+  assert.equal(recordingMove(click(3, 400, 300), { mediaSpeed: 3, mediaDuration: 4 }).zoomIns.length, 1);
 });
