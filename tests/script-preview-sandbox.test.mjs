@@ -116,10 +116,12 @@ test("one 1920x1080 picture, from request to painted in a page canvas", async ()
     document.body.append(canvas);
     const context = canvas.getContext("2d");
     const times = [];
+    let checkedEmpty = false;
     for (let index = 0; index < 30; index += 1) {
       const started = performance.now();
       const reply = await window.host.draw({ time: index / 30, duration: 1, progress: (index + 1) / 30, values: {}, width: 1920, height: 1080 });
       if (!reply.ok) return { error: reply.message };
+      checkedEmpty ||= "empty" in reply;
       canvas.width = reply.bitmap.width; canvas.height = reply.bitmap.height;
       context.drawImage(reply.bitmap, 0, 0);
       reply.bitmap.close();
@@ -128,9 +130,11 @@ test("one 1920x1080 picture, from request to painted in a page canvas", async ()
     const pixel = [...context.getImageData(10, 10, 1, 1).data];
     window.host.destroy();
     times.sort((a, b) => a - b);
-    return { mounted: mounted.ok, median: times[15], worst: times[29], pixel };
+    return { mounted: mounted.ok, median: times[15], worst: times[29], pixel, checkedEmpty };
   })()`, 30_000);
   assert.equal(result.mounted, true, JSON.stringify(result));
+  // A preview picture is not read back to see whether it is empty (a 10 MB array a frame).
+  assert.equal(result.checkedEmpty, false);
   const [red, green, blue] = result.pixel;
   assert.ok(Math.abs(red - 255) < 12 && Math.abs(green - 51) < 12 && Math.abs(blue - 102) < 12, `the left edge is the gradient's first color, got ${result.pixel}`);
   console.log(`# 1920x1080 picture, request to painted: median ${result.median.toFixed(1)} ms, worst ${result.worst.toFixed(1)} ms`);
