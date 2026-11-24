@@ -61,7 +61,7 @@ Contents: Recording · Steps and marks · Editing a recording · Privacy and per
   would grow past its box. Cut dead time first (`split_layer {from, to}`), then the move.
 - A trimmed or sped-up clip (mediaOffset, mediaDuration, mediaSpeed, Speed animations) gets each
   zoom where it shows that click; clicks it does not show get none, and a zoom that runs past its
-  end is cut there. Zooms are timed in scene seconds: the camera is nearly there at each click,
+  end (its Play end or its own Hide) holds zoomed in to that cut, with no zoom-out. Zooms are timed in scene seconds: the camera is nearly there at each click,
   and when a sped-up clip leaves less than a spring the spring gets shorter (down to 0.2 s).
 - The pointer and rings show only while the clip does: its Play and its own hide/show (two takes
   cut together), so clicks of a hidden stretch get no ring or cue. Change the clip's timing or

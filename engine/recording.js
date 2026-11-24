@@ -260,8 +260,10 @@ export function clampFocus(center, view, frame) {
  * from `lead` s before it to `hold` s after it, ranges closer than `mergeGap` s join, clicks in the
  * last `edge` s are left out and every range ends `endGap` s before the end. `from` and `to` (file
  * seconds, default the whole recording) are the stretch a clip shows: clicks outside it are left
- * out and ranges are cut to it. Each range: {start, end, anchor, level, focus: [{t, x, y}]}, with
- * anchor the click (or mark) it zooms for and focus the camera's center from each time on.
+ * out and ranges are cut to it (a range that reaches a `to` before the recording's end ends there,
+ * with held: true, so the caller keeps it zoomed to the cut). Each range: {start, end, anchor,
+ * level, focus: [{t, x, y}], held}, with anchor the click (or mark) it zooms for and focus the
+ * camera's center from each time on.
  */
 export function autoZooms(rec, { level = 2, lead = 0.3, hold = 2.5, mergeGap = 2.5, edge = 1, endGap = 0.8, marks = true, from = 0, to = rec.duration } = {}) {
   // Clicks outside a window or area recording are not in the picture: no zoom.
@@ -269,9 +271,12 @@ export function autoZooms(rec, { level = 2, lead = 0.3, hold = 2.5, mergeGap = 2
   if (marks) for (const [t] of rec.marks) if (!rec.clicks.some(([at]) => Math.abs(at - t) <= 1)) anchors.push(t);
   const first = Math.max(0, from);
   const last = Math.min(rec.duration, to);
+  // A clip cut short of the recording's end (`to` before it) shows its last moments zoomed: a zoom
+  // that reaches the cut stays in ("held", no zoom-out) instead of ending endGap s before it.
+  const cut = to < rec.duration - 1e-6;
   const ranges = anchors
     .filter((t) => t >= first && t < last - edge)
-    .map((t) => ({ start: Math.max(first, t - lead), anchor: t, end: Math.min(t + hold, last - endGap) }))
+    .map((t) => ({ start: Math.max(first, t - lead), anchor: t, end: Math.min(t + hold, cut ? last : last - endGap) }))
     .filter((range) => range.end > range.start)
     .sort((a, b) => a.start - b.start);
   const merged = [];
@@ -294,7 +299,7 @@ export function autoZooms(rec, { level = 2, lead = 0.3, hold = 2.5, mergeGap = 2
       if (previous && Math.hypot(previous.x - entry.x, previous.y - entry.y) < 1) return;
       focus.push(entry);
     });
-    return { start: round(range.start, 3), end: round(range.end, 3), anchor: round(range.anchor, 3), level, focus };
+    return { start: round(range.start, 3), end: round(range.end, 3), anchor: round(range.anchor, 3), level, focus, held: cut && range.end >= last - 1e-6 };
   });
 }
 
