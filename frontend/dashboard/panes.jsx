@@ -568,8 +568,11 @@ const HAVE_CURRENT_DATA = 2;
 const PREPARE_SECONDS = 0.5;
 const PREPARE_STEP = 0.1;
 
-/** True when every video in `videos` has a picture for its time (or could not load at all). */
-const videosHavePicture = (videos) => videos.every((video) => video.error || (video.readyState >= HAVE_CURRENT_DATA && !video.seeking));
+/**
+ * True when every video in `videos` has a picture for its time (or could not load at all). A
+ * video without a file is a decoder far from the playhead (ScenePreview): it is not waited for.
+ */
+const videosHavePicture = (videos) => videos.every((video) => !video.getAttribute("src") || video.error || (video.readyState >= HAVE_CURRENT_DATA && !video.seeking));
 
 // What the live label says about the sound.
 function soundWords(sound) {

@@ -12,7 +12,7 @@ import { mediaPosterPath } from "../mediaPoster.js";
 import { morphDissolveScene } from "../../engine/morphCut.js";
 import { speechPieces } from "../../engine/speech.js";
 import { useVideoFrames } from "../useVideoFrames.js";
-import { CAPTURE_LEAD, capturingAt, INITIAL_VIDEO_FRAME, videoCaptureWindows } from "../videoPreview.js";
+import { CAPTURE_LEAD, capturingAt, decoderNear, INITIAL_VIDEO_FRAME, videoCaptureWindows } from "../videoPreview.js";
 import { audibleRanges, heardAt, shownWithGroups } from "../../engine/videoSound.js";
 import { useSceneLuts } from "../useSceneLuts.js";
 import { useSceneLineArt } from "../useSceneLineArt.js";
@@ -129,6 +129,19 @@ export function ScenePreview({ document, scene: originalScene, time, design, pla
     .map((layer) => ({ ...layer, mediaSrc: authorizedMediaUrl(layer.src) })), [scene, videoLayerIds]);
   const videoCapture = useVideoFrames(videoLayers, { active: mediaActive, playing: Boolean(playing) && !design, displaySide, capture: wantsCapture });
   useEffect(() => { if (wantedKey) videoCapture.refresh(); }, [wantedKey, videoCapture.refresh]);
+  // Only the decoders near the playhead hold their file (videoPreview.js decoderNear); the others
+  // keep their element (and its capture session) without a src, so a long scene with many
+  // captured videos loads two or three at a time instead of all of them.
+  const nearKey = videoLayers.filter((layer) => decoderNear(layer, time, Number(scene.duration) || 0)).map((layer) => layer.id).join("\n");
+  const nearDecoders = useMemo(() => new Set(nearKey ? nearKey.split("\n") : []), [nearKey]);
+  // A decoder that moved away had its src removed in this commit: load() lets go of its buffered
+  // file and decoder now instead of when it is garbage collected.
+  useLayoutEffect(() => {
+    for (const layer of videoLayers) {
+      const video = nearDecoders.has(layer.id) ? null : videoCapture.elementFor(layer.id);
+      if (video && !video.hasAttribute("src") && video.networkState !== HTMLMediaElement.NETWORK_EMPTY) video.load();
+    }
+  }, [nearDecoders, videoLayers, videoCapture.elementFor]);
   const ownSound = audio !== "external";
   // While playing, zoom and spin blurs draw fewer copies (motionBlurs.js LIVE_BLUR_COPIES).
   const liveBlurCopies = playing && !design ? LIVE_BLUR_COPIES : undefined;
@@ -226,8 +239,8 @@ export function ScenePreview({ document, scene: originalScene, time, design, pla
         data-media-layer-id={layer.id}
         data-video-frame-decoder="true"
         data-scene-preview-id={idPrefix}
-        src={layer.mediaSrc}
-        preload="auto"
+        src={nearDecoders.has(layer.id) ? layer.mediaSrc : undefined}
+        preload={nearDecoders.has(layer.id) ? "auto" : "none"}
         muted
         playsInline
         tabIndex={-1}

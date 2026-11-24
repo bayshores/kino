@@ -4,6 +4,7 @@ import {
   CAPTURE_LEAD,
   capturingAt,
   createLatestFrameQueue,
+  decoderNear,
   videoCaptureWindows,
   isCurrentVideoCapture,
   MAX_VIDEO_FRAME_PIXELS,
@@ -75,6 +76,16 @@ test("a video is captured only when an effect works while it shows", () => {
   const [first] = two.get("two");
   assert.deepEqual([1.5, 1.7, 3, 4.05, 4.7].map((time) => capturingAt([first], time)), [false, false, true, false, false]);
   assert.deepEqual([1.5, 1.7].map((time) => capturingAt([first], time, CAPTURE_LEAD)), [false, true]);
+});
+
+test("a captured video's decoder holds its file only near the playhead, and near a loop's end its start counts", () => {
+  // Shots of 2.3 s in a 46 s scene: the one at 9.2 s loads from 2 s before it until 0.5 s after it.
+  const shot = video("shot", { mediaStart: 9.2, mediaDuration: 2.3, mediaFreeze: "none" });
+  assert.deepEqual([6, 7.3, 10, 12, 12.2].map((time) => decoderNear(shot, time, 46)), [false, true, true, true, false]);
+  const first = video("first", { mediaStart: 0, mediaDuration: 2.3, mediaFreeze: "none" });
+  assert.deepEqual([20, 44.5].map((time) => decoderNear(first, time, 46)), [false, true]);
+  // A frozen video can show at any time: its decoder always holds its file.
+  assert.equal(decoderNear(video("frozen", { mediaStart: 30, mediaDuration: 2 }), 0, 46), true);
 });
 
 test("a backdrop style anywhere captures every visible video, including expanded component children", () => {
