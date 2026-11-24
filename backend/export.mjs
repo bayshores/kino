@@ -2139,9 +2139,12 @@ async function batchedCheckFrames(scene, times, media, fonts, dimensions, { rast
   const frames = [];
   for await (const { drawn } of orderedFrames(chunks, async (chunk) => {
     const drawn = [];
+    // The batch's script frames in one prepare: each script layer mounts once a batch, not once a
+    // frame (script-layer-frames.mjs prepareTimes).
+    const scriptsAt = media.scripts ? await media.scripts.prepareEach(chunk, signal) : null;
     for (const time of chunk) {
       aborted(signal);
-      const scriptProblems = media.scripts ? await media.scripts.prepare([time], signal) : [];
+      const scriptProblems = scriptsAt?.get(time) ?? [];
       const svg = frameSvg(scene, time, media, fonts, dimensions, { rasterizer, draft: true });
       // Its own key: a frame drawn in a batch may differ a little from one drawn alone.
       const key = batchable(svg) ? `batch\n${frameCacheKey(svg, rendererOptions, { raw: true, rasterizer, draft: true, scene })}` : null;
