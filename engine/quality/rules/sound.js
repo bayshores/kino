@@ -715,8 +715,9 @@ export function noMusic(model, ctx) {
 
 // ---------------------------------------------------------------- sfx_restraint
 
-// Restraint (UI sound design rules applied to video): decorative sounds tire the ear when they come often or repeat, so silence stays the default and
-// a sound effect marks a visible action that matters. A sound effect here is a short sound layer
+// Restraint (UI sound design rules applied to video): decorative sounds tire the ear when they come often or repeat, so a sound
+// effect marks a visible action that lands on the song's hits, and decorative repeats go (not a ban either way:
+// a cut with none at all is silent_edit's advice). A sound effect here is a short sound layer
 // (under SFX_SECONDS, not music, not a transcribed voice).
 const SFX_SECONDS = 3;
 // More than SFX_IN_STRETCH starts in any SFX_STRETCH seconds is more than one every 4 s.
@@ -791,7 +792,7 @@ export function sfxRestraint(model, ctx) {
       measured: `${list.length} sound effects in ${SFX_STRETCH} s (${list.map((item) => `${item.layer.name ?? item.layer.id} ${sec(item.at)}s`).slice(0, 6).join(", ")})`,
       required: `at most ${SFX_IN_STRETCH} in any ${SFX_STRETCH} s (about one every 4 s), each on a visible action that matters`,
       message: `${list.length} sound effects play within ${SFX_STRETCH} s; frequent decorative sounds tire the ear and none of them lands.`,
-      fix: { kind: "hint", text: "Keep the sounds on the hook, the turn and the payoff; delete the ones on small or repeated motions (silence is the default)." },
+      fix: { kind: "hint", text: "Keep the sounds on visible actions that land on the song's hits (the hook, the turn, the payoff), heard but under the song; delete the decorative ones on small or repeated motions." },
     });
   }
   const bySource = new Map();
@@ -801,12 +802,57 @@ export function sfxRestraint(model, ctx) {
     findings.push({
       rule: "sfx_restraint", severity: "warn", at: sec(list[0].at),
       measured: `one sound ${list.length} times (${list.map((item) => `${sec(item.at)}s`).slice(0, 6).join(", ")})`,
-      required: `a sound under ${SFX_REPEATS} times; repeated motions play silent after the first`,
+      required: `a sound under ${SFX_REPEATS} times; a decorative repeat of a motion goes, the first or the one on the payoff stays`,
       message: `${list[0].layer.name ?? "A sound effect"} plays ${list.length} times; the same sound on each repeat of a motion reads as a loop, not a moment.`,
       fix: { kind: "hint", text: "Keep the first one (or the one on the payoff) and delete the repeats." },
     });
   }
   return findings;
+}
+
+// ---------------------------------------------------------------- silent_edit
+
+// A video this long with a song and this many visible actions (shot cuts and designed moves) and no
+// sound effect at all plays every one of them silent under the song (a guess: an owner scored a
+// 38-shot trailer with a song and 0 effects 30/100 for it, 2026-11-24). Advice, never a gate.
+const SILENT_FROM = 8;
+const SILENT_ACTIONS = 4;
+// Two actions this close are one moment (soundActions.js MERGE); a cut this close to a song hit is on it.
+const SAME_MOMENT = 0.15;
+const ON_HIT_FRAMES = 3;
+
+/** silent_edit: a video of 8 s or more with music, 4 or more visible actions (cuts and designed moves) and no sound effect. Advice. */
+export function silentEdit(model, ctx) {
+  const scene = ctx.speechScene ?? ctx.scene;
+  if (!scene || !(scene.duration >= SILENT_FROM) || !hasMusic(scene, ctx.speech ?? []) || soundEffectsOf(ctx).length) return [];
+  // The designed moves place_sounds offers (soundActions.js ACTION_KINDS) and the plain shot cuts it does not.
+  const found = techniquesUsed(model);
+  const moments = (tags) => {
+    const times = tags.flatMap((tag) => (found[tag] ?? []).map((use) => use.at)).filter(Number.isFinite).sort((a, b) => a - b);
+    return times.filter((time, index) => !index || time - times[index - 1] > SAME_MOMENT);
+  };
+  const moves = moments(Object.keys(ACTION_KINDS));
+  const plain = moments(["cut"]).filter((time) => !moves.some((move) => Math.abs(move - time) <= SAME_MOMENT));
+  const count = moves.length + plain.length;
+  if (count < SILENT_ACTIONS) return [];
+  // place_sounds {at:"all"} sounds only the moves (and clips' measured impacts and light); a cut-led
+  // edit's plain cuts and custom position or scale moves need their times (a cut on a song hit first).
+  const reach = ON_HIT_FRAMES / (model.fps > 0 ? model.fps : 30) + 1e-6;
+  const hits = (ctx.cues ?? []).filter((cue) => (cue?.kind === "onset" || cue?.kind === "accent") && Number.isFinite(cue.time)).map((cue) => cue.time);
+  const onHit = plain.filter((time) => hits.some((hit) => Math.abs(hit - time) <= reach));
+  const picks = (onHit.length ? onHit : plain).slice(0, 4);
+  const timed = picks.length ? `edit {ops:[{op:"place_sounds", at:[${picks.map((time) => `{at:${time}, what:"whoosh"}`).join(", ")}]}]}` : "";
+  const how = [
+    moves.length ? 'place_sounds {at:"all"} sounds the designed moves on the song\'s hits' : "",
+    timed ? `place_sounds does not offer plain cuts under at:"all": give their times (${onHit.length ? "cuts on a song hit" : "cuts"}): ${timed}` : "",
+  ].filter(Boolean).join("; ");
+  return [{
+    rule: "silent_edit", severity: "info", at: 0, until: sec(scene.duration),
+    message: `${count} visible actions (${plain.length} cuts, ${moves.length} designed moves) play under the song with no sound effect.`,
+    measured: `${count} actions, 0 sound effects in ${sec(scene.duration)} s with music`,
+    required: "sound effects on the actions that land on the song's hits, heard but under the song (or the person's call to keep it silent: waive_check)",
+    fix: { kind: "hint", text: `${how ? `${how}. ` : ""}Find more sounds with library {topic:"inspire", search:"<the action in words>", kind:"sounds"}; place them on the song's hits, 0 to 5 LU under the song by kind, not every cut.` },
+  }];
 }
 
 // ---------------------------------------------------------------- music_stall
