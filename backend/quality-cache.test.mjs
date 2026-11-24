@@ -161,6 +161,12 @@ test("speech_cut reads transcripts through transcriptOf, and a transcript made l
   const peaks = { version: 2, available: true, duration: 3, secondsPerPeak: 0.01, peaks: Array.from({ length: 300 }, (_, index) => (index >= 60 && index < 170 ? 0.5 : 0.01)) };
   const heard = await checker.check(document, { fonts: defaultFonts, transcriptOf: () => null, loudnessOf: async () => peaks });
   assert.deepEqual(heard.findings.filter((entry) => entry.rule === "speech_cut").map((entry) => entry.severity), ["warn"]);
+  // A 1.2 s sound effect just imported (not transcribed yet) that ends loud is no voice: no note, no warning.
+  const effect = project("fx", "Fx");
+  effect.scenes[0].layers.push(createLayer("audio", { id: "whoosh", name: "whoosh", src: "/api/media/whoosh.wav", mediaSourceDuration: 1.2 }));
+  const whoosh = { version: 2, available: true, duration: 1.2, secondsPerPeak: 0.01, peaks: Array.from({ length: 120 }, (_, index) => (index >= 20 ? 0.5 : 0.01)) };
+  const fx = await checker.check(effect, { fonts: defaultFonts, transcriptOf: () => null, loudnessOf: async () => whoosh });
+  assert.deepEqual([fx.findings.filter((entry) => entry.rule === "speech_cut").length, /speech_cut/.test(fx.notes.join("\n"))], [0, false]);
   saved = transcript;
   const [finding] = (await run()).findings.filter((entry) => entry.rule === "speech_cut");
   assert.deepEqual([finding.ref, finding.severity, finding.fix, finding.auto], ["voice", "error", { op: "update_layer", layerId: "voice", properties: { mediaDuration: 1.75 } }, true]);

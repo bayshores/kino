@@ -88,11 +88,11 @@ absolute folder (the `kino` command resolves a relative one or `~`).
   LUFS of the saved references measured with it, each named in the receipt; with none, a song-led
   mix keeps the song's own LUFS when over -14, else -14), a number from -30 to -6 LUFS
   (`loudness:-10`: 'target -10 asked'), web (-14), podcast (-16), broadcast (-23),
-  off; wait says why. Always -14: options:{loudness:"web"}. `audioLoudness` warns 2 LU off target.
-  A saved reference without measured loudness: the auto receipt names the call that listens again,
-  `library {topic:"inspire", name:"measure yt:..."}`.
-  `wait` shows `sound: -14 LUFS (target -14 web), true peak -1.1 dBTP`. Over 6 dB of
-  limiting only on brief peaks (0.3 s each, 5% in all), else the gain holds (`held under:` says why).
+  off (top-level `loudness` too); wait says why. `audioLoudness` warns 0.5 LU off target.
+  An unmeasured reference: the auto receipt names `library {topic:"inspire", name:"measure yt:..."}`.
+  Over 6 dB of limiting only on brief peaks (0.3 s each, 5% in all, lone hits not counted), else
+  the gain holds: `sound: -10.3 LUFS, 0.8 LU under (target -9.5 asked, held under: ...)`. A song's
+  own hits holding it need a louder-mastered song.
   Without a target, a mix that would clip gets a warning naming the moment and the sounds playing:
   lower them. Every clipping place: `check`'s `mix:` line (its xN clears a place with
   `loudness:"off"`; sound reference).

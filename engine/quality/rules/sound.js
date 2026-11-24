@@ -28,7 +28,7 @@ import { elementPlaces, SAME_PLACE } from "../returns.js";
 import { ACTION_KINDS, isPump } from "../../soundActions.js";
 import { blurred } from "./people.js";
 import { levelBetween, soundLevels } from "../loudness.js";
-import { FRAGMENT_WORDS, TALKING_BEFORE, breakAfter, continues, heardEdges, isFiller } from "./speech.js";
+import { FRAGMENT_WORDS, SFX_SECONDS, TALKING_BEFORE, breakAfter, continues, heardEdges, isFiller } from "./speech.js";
 import { bedLoudness, energyMean, leveledVoice, sectionCues, voiceLines, VOICE_OVER_BED, VOICE_OVER_MUSIC } from "../../mixLevels.js";
 import { round as round3 } from "../../numbers.js";
 import { HARD_STOP, volumeFall } from "../../mixReadout.js";
@@ -718,8 +718,7 @@ export function noMusic(model, ctx) {
 // Restraint (UI sound design rules applied to video): decorative sounds tire the ear when they come often or repeat, so a sound
 // effect marks a visible action that lands on the song's hits, and decorative repeats go (not a ban either way:
 // a cut with none at all is silent_edit's advice). A sound effect here is a short sound layer
-// (under SFX_SECONDS, not music, not a transcribed voice).
-const SFX_SECONDS = 3;
+// (under SFX_SECONDS, from speech.js, not music, not a transcribed voice).
 // More than SFX_IN_STRETCH starts in any SFX_STRETCH seconds is more than one every 4 s.
 const SFX_STRETCH = 16;
 const SFX_IN_STRETCH = 4;

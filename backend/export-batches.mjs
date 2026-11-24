@@ -266,6 +266,9 @@ function validationOptions(job, output) {
     // The target the export used (a song-led mix's is the song's own, not in LOUDNESS_TARGETS).
     ...(output.hasAudio && (output.loudness?.targetLufs ?? LOUDNESS_TARGETS[job.options.loudness]) !== undefined
       ? { targetLufs: output.loudness?.targetLufs ?? LOUDNESS_TARGETS[job.options.loudness] } : {}),
+    // A held gain names why in the miss warning, so a missed target is never only a number.
+    ...(output.hasAudio && output.loudness?.held ? { ...(Number.isFinite(output.loudness.loudestAt) ? { heldAt: output.loudness.loudestAt } : {}),
+      ...(typeof output.loudness.heldBy === "string" ? { heldBy: output.loudness.heldBy } : {}) } : {}),
   };
 }
 

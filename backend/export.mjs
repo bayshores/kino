@@ -4404,6 +4404,7 @@ async function exportSceneNow(
       const { motion, ...audit } = await inspectRenderedOutput(output, { format, fps, references, hasAudio: exportFacts.hasAudio, planned,
         ...(exportFacts.loudness ? { targetLufs: exportFacts.loudness.targetLufs } : {}),
         ...(exportFacts.loudness?.held && exportFacts.loudness.loudestAt !== null ? { heldAt: exportFacts.loudness.loudestAt } : {}),
+        ...(exportFacts.loudness?.held && exportFacts.loudness.heldBy ? { heldBy: exportFacts.loudness.heldBy } : {}),
         ...(format === "mp4" ? { videoEncoder: mp4VideoEncoderFacts(options) } : {}) }, { signal });
       exportFacts.outputAudit = audit;
       // Brightness and change of every frame of the file, with its stills and brightness jumps.
