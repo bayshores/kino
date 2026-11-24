@@ -12,7 +12,7 @@
 // or KINO_DASHBOARD_TIMEOUT_SHOTS=<folder> for the timed-out waits only (CI does that).
 // Set KINO_TEST_CPU_SLOWDOWN=8 to run the page 8 times slower, as on a busy CI machine.
 import assert from "node:assert/strict";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -2788,7 +2788,12 @@ async function raysFrame(bytes, stages) {
     const perScenePixel = (stage.width / 1920) * perCssPixel;
     const sized = (width) => ([start, end]) => Math.abs(end - start + 1 - width * perScenePixel) <= Math.max(3, 0.1 * width * perScenePixel);
     const panel = runs((r, g, b) => r > 100 && r < 160 && Math.abs(r - g) < 20 && Math.abs(r - b) < 20).find(sized(200));
-    const marker = runs((r, g, b) => g > 170 && g - r > 80 && g - b > 80).find(sized(100));
+    // The green marker is found by its green and blue, not its red. The frames are JPEGs, which
+    // keep colour at half the resolution, so beside an edge the marker's red rises (172 of 255, two
+    // pixels inside its left edge, in a frame on the Mac). With red in the test, that split the run
+    // there; its left edge was then looked for 4 pixels inside the marker, and the frame read 7.7
+    // scene pixels newer than it was (374.33 for 366.61), so the frames after it read older.
+    const marker = runs((r, g, b) => g > 170 && g - b > 50).find(sized(100));
     const panelX = panel ? (panel[0] / perCssPixel - stage.left) / (stage.width / 1920) : null;
     if (panel && marker && Math.abs(panelX - 60) <= 10) {
       // Where each edge is to a fraction of a pixel, and the scale from the panel's own width: a
@@ -3121,11 +3126,15 @@ test("light rays play at a lower resolution on a large 2× stage; no older or un
       // picture and marker reading together). It tells the two causes apart: if the older frames
       // are `full` while the rays are on, the app showed its held full picture again; if they are
       // `small` like the newer ones, the same kind of picture was read differently.
-      const stretchNote = () => {
+      const stretchBounds = () => {
         const culprits = wrong.map((item) => Math.max(0, frames.slice(0, item.index).findIndex((earlier, before) => drawnBefore(before, item.index) && earlier.markerX > item.markerX + allowed(before, item.index))));
-        const start = Math.max(Math.min(...culprits), wrong[0].index - 8), end = Math.min(wrong.at(-1).index + 1, start + 60);
+        const start = Math.max(Math.min(...culprits), wrong[0].index - 8);
+        return [start, Math.min(wrong.at(-1).index + 1, start + 60, frames.length - 1)];
+      };
+      const stretchNote = () => {
+        const [start, end] = stretchBounds();
         const runs = [];
-        for (let index = start; index <= end && index < frames.length; index++) {
+        for (let index = start; index <= end; index++) {
           const item = frames[index], step = stepAt(index), picture = whichPicture(item), last = runs.at(-1);
           if (last && last.step === step && last.picture === picture && last.markerX === item.markerX) last.to = index;
           else runs.push({ from: index, to: index, step, picture, markerX: item.markerX, ramp: item.ramp, glow: item.glow });
@@ -3133,6 +3142,14 @@ test("light rays play at a lower resolution on a large 2× stage; no older or un
         const older = wrong.map((item) => whichPicture(item));
         return `the failing stretch, frames ${start} to ${end}, by test step and picture (small: rays drawn, enlarged soft edge; full: no rays, sharp; ramp: pixels from 10% to 90% across the edges; glow: brightness beside the sun, 0 to 255): ${runs.map((run) => `#${run.from}${run.to > run.from ? `-${run.to}` : ""} [${run.step}] ${run.picture} x ${run.markerX} ramp ${run.ramp} glow ${run.glow}`).join("; ")}; the ${wrong.length} frames that read older: ${older.filter((picture) => picture === "small").length} small, ${older.filter((picture) => picture === "full").length} full, ${older.filter((picture) => picture === "none").length} unread`;
       };
+      // A failure keeps the stretch's frames beside the screenshots of timed-out waits (CI uploads
+      // that folder when a test fails), so the pictures themselves can be read again.
+      const shotsFolder = process.env.KINO_DASHBOARD_SHOTS || process.env.KINO_DASHBOARD_TIMEOUT_SHOTS;
+      if (wrong.length && shotsFolder) {
+        const [start, end] = stretchBounds();
+        await mkdir(shotsFolder, { recursive: true });
+        for (let index = start; index <= end; index++) await writeFile(path.join(shotsFolder, `light-rays-frame-${index}.jpg`), Buffer.from(painted[index].data, "base64"));
+      }
       assert.deepEqual(wrong, [], `${wrong.length ? `${stretchNote()}; ` : ""}every frame fills the stage and is no older than the ones before it: ${JSON.stringify(frames)}; frames ${resizing.from} to ${resizing.to - 1} were painted while the window resized; the page drew, in the second before each: ${JSON.stringify(drewThen)}`);
       assert.ok(Math.max(...markers) > markerAt(1.5), `the frames show the scene playing: ${markers.join(" ")}`);
     } else {
