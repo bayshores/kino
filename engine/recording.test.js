@@ -12,6 +12,7 @@ import { styleFor } from "./blocks/looks.js";
 import { placeMove, readMoveInput, runMove } from "./blocks/move.js";
 import { MOVES } from "./blocks/moves/index.js";
 import { evaluateLayer } from "./animation.js";
+import { mediaFrameState } from "./playback.js";
 
 const META = { frame: { width: 1600, height: 1000 }, scale: 2, duration: 20, cursors: { c1: { shape: "arrow" }, c2: { shape: "text" } } };
 
@@ -199,4 +200,33 @@ test("the screen-recording move zooms in at a click and kino's pointer lands whe
   // It hides while typing and a ring opens at each click; the clicks are cues.
   assert.ok(pointer.animations.some((animation) => animation.id.startsWith("rec-pointer.typing-hide")));
   assert.deepEqual(made.cues.map((cue) => cue.name), ["rec.click1", "rec.click2"]);
+});
+
+// The screen-recording move on a 12 s recording with these events, played by a clip with `timing`.
+function recordingMove(events, timing, input = {}) {
+  const rec = compactRecording({ ...META, duration: 12 }, events);
+  const clip = createLayer("video", { id: "screen", name: "screen", src: "/api/media/a.mp4", x: 0, y: 0, width: 1920, height: 1080, mediaStart: 0, mediaSourceDuration: 12, recording: rec, ...timing });
+  const scene = createScene({ id: "s1", width: 1920, height: 1080, duration: 12, layers: [clip] });
+  const made = runMove(MOVES["screen-recording"], { id: "rec", input: readMoveInput(MOVES["screen-recording"], { layer: "screen", ...input }), scene, style: styleFor({ look: "crisp", frame: { width: 1920, height: 1080 } }), fonts: defaultFonts, start: 0, media: () => null });
+  const zoomIns = made.animations.filter(({ animation }) => /zoom\d+-in$/.test(animation.id)).map(({ animation }) => animation.start);
+  return { clip, made, zoomIns };
+}
+
+test("the screen-recording move counts a clip's mediaOffset once and skips clicks before it", () => {
+  const { clip, made, zoomIns } = recordingMove([...click(1, 400, 300), ...click(3, 800, 500), ...click(9, 300, 700)], { mediaOffset: 1.32, mediaDuration: 10 });
+  // The click at 1 s is before the clip's first frame; the others show 1.32 s earlier on the scene.
+  assert.equal(made.cues.length, 2);
+  made.cues.forEach((cue, index) => assert.ok(Math.abs(mediaFrameState(clip, cue.time).sourceTime - [3, 9][index]) < 0.01, `${cue.name} at ${cue.time} s`));
+  // Each zoom starts 0.3 s before its click; the last one is cut to the clip's end, not dropped.
+  assert.deepEqual(zoomIns, [1.38, 7.38]);
+});
+
+test("the screen-recording move keeps a zoom the clip's Speed animation reaches and places it where the clip shows it", () => {
+  // 1x to 2x from 1 s: 6 s of Play show 10.75 s of the file (not 6), so the click at 7.5 s plays.
+  const speedUp = { id: "faster", start: 1, duration: 0.5, easing: "linear", from: { speed: 1 }, to: { speed: 2 } };
+  const { clip, made, zoomIns } = recordingMove(click(7.5, 300, 700), { mediaDuration: 6, animations: [speedUp] }, { hold: 4 });
+  // Its 4 s hold runs past the clip's end: the zoom is cut to it, starting where the clip shows 7.2 s.
+  assert.equal(zoomIns.length, 1);
+  assert.ok(Math.abs(mediaFrameState(clip, zoomIns[0]).sourceTime - 7.2) < 0.01, `the zoom starts at ${zoomIns[0]} s`);
+  assert.ok(Math.abs(mediaFrameState(clip, made.cues[0].time).sourceTime - 7.5) < 0.01, `its click at ${made.cues[0].time} s`);
 });
