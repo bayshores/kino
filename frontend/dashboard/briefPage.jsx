@@ -5,6 +5,7 @@
 // brief is: you change the brief by telling your agent. The rows come from the same functions as
 // the session view (state.js).
 import React, { useRef } from "react";
+import { projectStudioCapabilities } from "../../engine/studioCapabilities.js";
 import { renderFileUrl } from "./api.js";
 import { Btn, Icon } from "./controls.jsx";
 import { planRows, stopRows } from "./state.js";
@@ -47,6 +48,7 @@ export function BriefScreen({ data, brief, document, onNote, onAddFiles, onReope
   const plan = planRows(data.agent?.plan, 99);
   const stops = stopRows(data);
   const renders = (data.renders ?? []).filter((job) => job.projectId === data.projectId);
+  const capabilities = projectStudioCapabilities(document);
   // Without a brief the page says so in two parts: "No brief" as its headline, the reason under it
   // (state.js writes them as one line, "no brief: this video was started without one").
   const [none, why = ""] = String(brief.empty ?? "no brief yet").split(/:\s*/);
@@ -72,6 +74,18 @@ export function BriefScreen({ data, brief, document, onNote, onAddFiles, onReope
           <Btn icon="comment" onClick={onNote} disabled={!first} title="Tell the agent what to change in the brief">Note to the agent</Btn>
         </span>
       </div>
+      {capabilities.length > 0 ? (
+        <div className="brief-using" role="region" aria-label="Studio tools used in this video">
+          <span className="brief-using-label">Using</span>
+          <ul className="brief-using-list" aria-label="Studio tools">
+            {capabilities.map((cap, index) => (
+              <li key={cap.id} className="ui-chip brief-using-chip" style={{ "--cap-i": Math.min(index, 8) }} title={cap.summary}>
+                {cap.label}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       {left || renders.length > 0 ? <div className="brief-cols">
         {left ? <div className="brief-col">
           {rest.length ? <>

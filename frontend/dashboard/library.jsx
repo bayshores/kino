@@ -18,7 +18,7 @@ import { Btn, Icon } from "./controls.jsx";
 import "./library.css";
 
 // In a group or a search, each card says its kind (a move and an effect can share a name).
-const KIND_LABEL = { move: "move", effect: "effect", animation: "animation", style: "layer style", recipe: "recipe", look: "look", format: "format", technique: "plain edit" };
+const KIND_LABEL = { studio: "studio", move: "move", effect: "effect", animation: "animation", style: "layer style", recipe: "recipe", look: "look", format: "format", technique: "plain edit" };
 
 // "zoom through" → "Zoom through": the words the page shows start with a capital.
 const sentence = (text) => (typeof text === "string" && text ? text[0].toUpperCase() + text.slice(1) : text ?? "");
@@ -150,22 +150,37 @@ function Detail({ entry, used, shots, onAsk }) {
   );
 }
 
-export function LibraryScreen({ document, shots = [], onSend }) {
+export function LibraryScreen({ document, shots = [], onSend, initialView = null, initialEntry = null }) {
   const [catalog, setCatalog] = useState(null);
   const [error, setError] = useState(null);
-  const [view, setView] = useState({ group: "transition" });
+  const [view, setView] = useState(() => initialView ?? { kind: "studio" });
   const [search, setSearch] = useState("");
   const [onlyUsed, setOnlyUsed] = useState(false);
-  const [openId, setOpenId] = useState(null);
+  const [openId, setOpenId] = useState(() => initialEntry ?? null);
   const [asks, setAsks] = useState([]);
   const [words, setWords] = useState("");
   const [sending, setSending] = useState(false);
   useEffect(() => { libraryCatalog().then(setCatalog, (cause) => setError(cause.message)); }, []);
+  useEffect(() => {
+    if (initialView) { setView(initialView); setSearch(""); }
+    if (initialEntry) setOpenId(initialEntry);
+  }, [initialView, initialEntry]);
+  useEffect(() => {
+    const onOpen = (event) => {
+      const detail = event?.detail;
+      if (!detail || typeof detail !== "object") return;
+      if (detail.view) { setView(detail.view); setSearch(""); }
+      if (detail.entryId) setOpenId(detail.entryId);
+    };
+    window.addEventListener?.("kino:library-open", onOpen);
+    return () => window.removeEventListener?.("kino:library-open", onOpen);
+  }, []);
   const used = useMemo(() => usedIn(document), [document]);
   // A search looks through everything; otherwise the chosen group or kind.
   const searching = Boolean(search.trim());
   const entries = shownEntries(catalog, { ...(searching ? {} : view), search, onlyUsed, used });
   const open = entries.find((entry) => entry.id === openId) ?? entries[0] ?? null;
+  const viewKey = searching ? "search" : (view.kind ? `k:${view.kind}` : `g:${view.group ?? "all"}`);
   const send = async () => {
     setSending(true);
     try { await onSend(askNote(asks, words)); setAsks([]); setWords(""); } finally { setSending(false); }
@@ -176,7 +191,7 @@ export function LibraryScreen({ document, shots = [], onSend }) {
       <div className="lib-top">
         <label className="ui-field lib-field">
           <Icon name="search" />
-          <input className="lib-search" type="search" placeholder="Search moves, effects, looks" aria-label="search the library" value={search} onChange={(event) => setSearch(event.target.value)} />
+          <input className="lib-search" type="search" placeholder="Search studio tools, moves, effects, looks" aria-label="search the library" value={search} onChange={(event) => setSearch(event.target.value)} />
         </label>
         {searching && catalog ? <span className="lib-found" role="status">{entries.length} found</span> : null}
         <span className="lib-scope" role="group" aria-label="show">
@@ -187,13 +202,6 @@ export function LibraryScreen({ document, shots = [], onSend }) {
       {error ? <p className="err">The library could not be read: {error}</p> : !catalog ? <p className="muted">Reading the library…</p> : (
         <>
           <nav className="lib-nav" aria-label="Library lists">
-            <span className="lib-tabs" role="group" aria-label="By what it does">
-              {catalog.groups.map((group) => (
-                <button key={group.group} type="button" className="lib-pick" title={group.line || undefined} aria-current={!searching && view.group === group.group ? "true" : undefined}
-                  onClick={() => pick({ group: group.group })}>{sentence(group.label)}</button>
-              ))}
-            </span>
-            <span className="lib-divider" aria-hidden="true" />
             <span className="lib-tabs lib-kinds" role="group" aria-label="By kind">
               {catalog.kinds.map((kind) => (
                 <button key={kind.kind} type="button" className="lib-pick" aria-current={!searching && view.kind === kind.kind ? "true" : undefined} onClick={() => pick({ kind: kind.kind })}>
@@ -201,12 +209,19 @@ export function LibraryScreen({ document, shots = [], onSend }) {
                 </button>
               ))}
             </span>
+            <span className="lib-divider" aria-hidden="true" />
+            <span className="lib-tabs" role="group" aria-label="By what it does">
+              {catalog.groups.map((group) => (
+                <button key={group.group} type="button" className="lib-pick" title={group.line || undefined} aria-current={!searching && view.group === group.group ? "true" : undefined}
+                  onClick={() => pick({ group: group.group })}>{sentence(group.label)}</button>
+              ))}
+            </span>
           </nav>
           {open ? <Detail key={open.id} entry={open} used={used.has(open.id)} shots={shots} onAsk={(entry, shot) => setAsks((value) => withAsk(value, entry, shot))} /> : null}
           {entries.length ? (
-            <ul className="lib-grid" aria-label="Entries">
-              {entries.map((entry) => (
-                <li key={entry.id}>
+            <ul key={viewKey} className="lib-grid" aria-label="Entries">
+              {entries.map((entry, index) => (
+                <li key={entry.id} style={{ "--lib-i": Math.min(index, 8) }}>
                   <button type="button" className={`lib-card${open?.id === entry.id ? " open" : ""}`} aria-pressed={open?.id === entry.id} onClick={() => setOpenId(entry.id)}>
                     <span className="lib-thumb"><Still entry={entry} />{used.has(entry.id) ? <span className="lib-badge" title="in this video"><Icon name="check" /><span className="sr-only">in this video</span></span> : null}</span>
                     <span className="lib-card-name">{sentence(entry.words)}{view.kind && !searching ? null : <span className="lib-kind"> {KIND_LABEL[entry.kind]}</span>}</span>

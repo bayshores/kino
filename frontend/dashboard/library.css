@@ -46,7 +46,18 @@
 .lib-count, .lib-n { font-family: var(--mono-ui); font-size: 11px; font-weight: 500; color: inherit; }
 
 /* ---- the open entry: its sample beside its words ---- */
-.lib-detail { display: grid; grid-template-columns: minmax(0, 520fr) minmax(0, 530fr); gap: 24px; align-items: stretch; }
+@keyframes lib-detail-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes lib-card-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.lib-detail {
+  display: grid; grid-template-columns: minmax(0, 520fr) minmax(0, 530fr); gap: 24px; align-items: stretch;
+  animation: lib-detail-in var(--t-ui, 180ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)) both;
+}
 .lib-player { display: grid; gap: 6px; align-content: start; }
 .lib-stage { position: relative; display: grid; place-items: center; aspect-ratio: 16 / 9; overflow: hidden; background: var(--well); }
 .lib-stage > :not(.lib-none) { position: absolute; inset: 0; }
@@ -89,6 +100,10 @@
 
 /* ---- every entry in the list ---- */
 .dash .lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px 8px; margin: 28px 0 0; padding: 0; list-style: none; }
+.dash .lib-grid > li {
+  animation: lib-card-in var(--t-panel, 260ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)) both;
+  animation-delay: calc(var(--lib-i, 0) * 25ms);
+}
 .lib-card { display: grid; gap: 8px; width: 100%; padding: 0; border: 0; background: none; color: var(--fg1); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
 .lib-thumb {
   position: relative; display: grid; place-items: center; aspect-ratio: 16 / 9; overflow: hidden; background: var(--well);

@@ -55,7 +55,7 @@ export function shotWords(numbers) {
   return `shots ${numbers.slice(0, -1).join(", ")} and ${numbers.at(-1)}`;
 }
 
-const KIND_WORDS = { move: "move", effect: "effect", animation: "animation", style: "layer style", recipe: "recipe", look: "look", format: "video format", technique: "technique" };
+const KIND_WORDS = { studio: "studio", move: "move", effect: "effect", animation: "animation", style: "layer style", recipe: "recipe", look: "look", format: "video format", technique: "technique" };
 
 /** One pick's chip: "zoom through · shot 2", or the entry's words alone. */
 export function askChip(ask) {

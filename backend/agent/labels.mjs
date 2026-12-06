@@ -5,6 +5,7 @@
 // and paths and URLs never appear. Also the pointing line the agent's status shows (and the
 // dashboard shows word for word), and the words for what a call is about.
 import path from "node:path";
+import { studioActivityOfCall } from "../../engine/studioCapabilities.js";
 import { refName } from "./describe.mjs";
 import { createResolver, emptyCodes } from "./refs.mjs";
 
@@ -141,7 +142,8 @@ export function callLabel(verb, input = {}, { document = null, codes = null } = 
   let label;
   if (verb === "edit") {
     const ops = Array.isArray(asked.ops) ? asked.ops : [];
-    label = typeof asked.retry === "string" ? `retry ${plain(asked.retry)}` : ops.length ? opLabel(ops[0], names) : "edit";
+    const studio = typeof asked.retry !== "string" && ops.length ? studioActivityOfCall("edit", { ops }, { document, codes }) : null;
+    label = typeof asked.retry === "string" ? `retry ${plain(asked.retry)}` : studio ? studio.headline : ops.length ? opLabel(ops[0], names) : "edit";
     if (ops.length > 1) label += ` +${ops.length - 1} more`;
     if (asked.dry_run === true) label = `try: ${label}`;
   } else if (verb === "look") label = lookLabel(asked, names);
@@ -175,8 +177,10 @@ export function callLabel(verb, input = {}, { document = null, codes = null } = 
     const id = typeof asked.id === "string" ? plain(asked.id) : "";
     label = { list: "read the notes", set_plan: "update the plan", add: "add a note", reply: `reply to ${id}`, resolve: `resolve ${id}`,
       brief: "save the brief", checkpoint: `ask the ${id} stop`, answer: `record the answer to ${id}` }[action] ?? `notes ${words(action)}`;
-  } else if (verb === "project") label = projectLabel(asked);
-  else label = words(verb);
+  } else if (verb === "project") {
+    const studio = studioActivityOfCall("project", asked, { document, codes });
+    label = studio ? studio.headline : projectLabel(asked);
+  } else label = words(verb);
   return cut(plain(label).replace(/\s+/g, " ").trim() || words(verb), LABEL_LENGTH);
 }
 
