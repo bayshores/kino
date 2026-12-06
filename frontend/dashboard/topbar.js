@@ -2,6 +2,7 @@
 // frontend/dashboardModules.test.js): one chip per working agent, the line when all are idle, the
 // render that runs now and the agent that asked for it, and where an agent works on the timeline.
 import { activeAgents, AGENT_STATUS_WORDS, callAgent } from "./state.js";
+import { displayAgentName } from "./agentLabels.js";
 import { isShown, spotOf } from "./presence.js";
 
 const FINISHED = new Set(["done", "canceled", "failed", "error", "gone"]);
@@ -20,7 +21,7 @@ export function agentChips(data, now = Date.now()) {
     const latest = data?.live?.latest?.[agent.id];
     // An agent that waits for you or whose last call failed says so in words, not only by color.
     const doing = AGENT_STATUS_WORDS[agent.status] && agent.status !== "idle" ? AGENT_STATUS_WORDS[agent.status] : fewWords(latest?.label || latest?.verb || "") || "working";
-    return { id: agent.id, name: agent.name || "Agent", color: agent.color ?? null, doing, status: agent.status };
+    return { id: agent.id, name: displayAgentName(agent.name), color: agent.color ?? null, doing, status: agent.status };
   });
 }
 

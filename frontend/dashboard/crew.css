@@ -33,7 +33,7 @@
 
 .dash .crew2 .crew-card-facts { margin: 6px 0 0; display: flex; flex-wrap: wrap; gap: 2px 20px; color: var(--fg1); font-size: 12.5px; }
 .dash .crew2 .crew-holds-chip { display: inline-flex; align-items: center; gap: 6px; color: var(--fg0); }
-.dash .crew2 .crew-holds-chip .ui-icon { width: 12px; height: 12px; color: var(--who-ink, var(--who, var(--fg1))); }
+.dash .crew2 .crew-holds-chip .ui-icon { width: 12px; height: 12px; color: var(--who, var(--fg1)); }
 
 /* Its last 10 minutes: a tick per run of calls on one hairline, "10 min" at the end. */
 .dash .crew2 .crew-lane { display: flex; align-items: flex-end; gap: 10px; margin-top: 18px; max-width: 554px; }
@@ -48,7 +48,7 @@
 .dash .crew2 .lane-wait.open { border-color: var(--yellow); }
 .dash .crew2 .lane-held { position: absolute; bottom: -1px; top: auto; height: 3px; background: var(--fg0); }
 .dash .crew2 .lane-mark { position: absolute; bottom: 14px; top: auto; transform: translateX(-50%); font-size: 9px; line-height: 1; color: var(--fg1); }
-.dash .crew2 .lane-mark.m-handed-back { color: var(--who-ink, var(--who, var(--fg0))); }
+.dash .crew2 .lane-mark.m-handed-back { color: var(--who, var(--fg0)); }
 .dash .crew2 .lane-you { position: absolute; bottom: 2px; top: auto; width: 2px; height: 12px; border: 0; padding: 0; background: var(--fg0); }
 
 /* Its buttons: Hold, Watch, Stop. */
@@ -80,17 +80,17 @@
 .dash .crew2 .crew-hold-row { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 0; background: none; color: var(--fg1); font-size: 13px; }
 .dash .crew2 .crew-hold-row.held { color: var(--fg0); }
 .dash .crew2 .crew-hold-mark { width: 9px; height: 9px; background: var(--fg2); flex: none; }
-.dash .crew2 .crew-hold-row.held .crew-hold-mark, .dash .crew2 .crew-hold-row.held .ui-icon { background: none; color: var(--who-ink, var(--who, var(--fg0))); }
-.dash .crew2 .crew-hold-row.held .crew-hold-mark { background: var(--who-ink, var(--who, var(--fg0))); }
+.dash .crew2 .crew-hold-row.held .crew-hold-mark, .dash .crew2 .crew-hold-row.held .ui-icon { background: none; color: var(--who, var(--fg0)); }
+.dash .crew2 .crew-hold-row.held .crew-hold-mark { background: var(--who, var(--fg0)); }
 .dash .crew2 .crew-free { width: 32px; min-height: 32px; color: var(--fg1); }
 
 :root[data-theme="light"] .dash .crew2 .crew-holds-chip .ui-icon,
 :root[data-theme="light"] .dash .crew2 .lane-mark.m-handed-back,
 :root[data-theme="light"] .dash .crew2 .crew-hold-row.held .ui-icon {
-  color: var(--who-ink, color-mix(in srgb, var(--who, var(--fg0)) 58%, #000));
+  color: color-mix(in srgb, var(--who, var(--fg0)) 58%, #000);
 }
 :root[data-theme="light"] .dash .crew2 .crew-hold-row.held .crew-hold-mark {
-  background: var(--who-ink, color-mix(in srgb, var(--who, var(--fg0)) 58%, #000));
+  background: color-mix(in srgb, var(--who, var(--fg0)) 58%, #000);
 }
 
 .dash .crew2 .crew-limits { order: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; margin-left: auto; }

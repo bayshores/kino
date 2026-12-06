@@ -19,6 +19,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import "./presence.css";
 import { Bot, useQuietBots } from "./bot.jsx";
+import { displayAgentName } from "./agentLabels.js";
 import { botMood, moodTimes } from "./bot.js";
 import {
   START_MS, STAGE_BOT_PX, agentColor, announceText, changeMarks, chipPlaces, createAnnouncer, cursorPlaces, isShown, leavingPresence,
@@ -176,7 +177,7 @@ export function StagePresence({ live, sceneId, scenes, layerBox, boxStyle, still
             style={{ "--who": presence.agent.color, "--slot": `${rest.slot}px`, transform: `translate(${spot.x}px, ${spot.y}px)` }}>
             <Bot color={presence.agent.color} mood={botMood({ presence, hold, now })} size={STAGE_BOT_PX} still={still}
               gaze={ride ? gazeAt(ride.box, ride.x, ride.y) : null} />
-            <span className="stage-bot-name">{/^agent(?:\s+\d+)?$/i.test(String(presence.agent.name ?? "").trim()) ? String(presence.agent.name).trim().replace(/^a/i, "A") : (presence.agent.name || "Agent")}</span>
+            <span className="stage-bot-name">{displayAgentName(presence.agent.name)}</span>
           </div>
         );
       })}

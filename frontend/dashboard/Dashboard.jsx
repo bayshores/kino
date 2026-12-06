@@ -1200,7 +1200,7 @@ export function Dashboard() {
     focusStop.current = null;
     const active = window.document.activeElement;
     if (active && active !== window.document.body) return;
-    const line = window.document.querySelector(`[data-stop-line="${CSS.escape(id)}"]`);
+    const line = [...window.document.querySelectorAll(`[data-stop-line="${CSS.escape(id)}"]`)].find((node) => !node.closest(".dash-offstage"));
     (line?.querySelector("button") ?? line)?.focus();
   });
   const keepAsking = useCallback(async () => {
@@ -1901,7 +1901,7 @@ export function Dashboard() {
   const hasPageFoot = !phone && screen.name !== "main" && screen.name !== "try" && Boolean(projectId && doc);
   const topline = (
     <header className="topline" inert={waiting}>
-      <span className="title">
+      <span className="title" title={projectName ? `kino: ${projectName}` : undefined}>
         <Tooltip label="All projects">
           <button type="button" className="brand" onClick={() => setScreen({ name: "projects" })} aria-label="kino: all projects">kino</button>
         </Tooltip>

@@ -254,7 +254,7 @@ test("the dashboard is the default view at /, with real frames from the export r
   assert.match(await browser.evaluate(textOf("#panel-agent .agent-call.open .call-details")), /headline/);
   // No step is ticked off yet, so the task is the plan's first step.
   assert.equal(await browser.evaluate(textOf("#panel-agent .agent-task")), "brief", "the plan's step now is the agent's task");
-  assert.match(await browser.evaluate(textOf("#panel-agent .agent-step")), /^step 1 of 4 · last call \d+s ago$/);
+  assert.match(await browser.evaluate(textOf("#panel-agent .agent-step")), /^step 1 of 4, last call \d+s ago$/);
   // The seen view: the picture the agent looked at.
   await showView("seen", { focus: false });
   await browser.waitFor(`document.querySelector(".seen-strip img")?.naturalWidth > 0`, { what: "the image the agent saw" });
@@ -333,14 +333,14 @@ test("approvals by mouse: deny in the session pane; note, always allow, allow on
   assert.equal((await approval(id)).note, "from the mouse");
   assert.equal((await settings()).approvals["share-link"], "allow");
   await asDashboard("settings", { approvals: { "share-link": "ask" } }, "PUT");
-  // The top line's "Your video" goes back from the approval screen.
-  await browser.click(q('.topline .back-stage[data-view="main"]'));
+  // PageFoot "Your video" goes back from the approval screen.
+  await browser.click(q('.page-foot[data-view="main"]'));
 
   id = await share();
   await browser.click(`document.querySelector('[aria-label^="Approval ${id}:"]')`);
   await browser.click(q('.screen button[aria-label="Allow once"]'));
   await until(async () => (await approval(id))?.status === "allowed", "allow once by click");
-  await browser.click(q('.topline .back-stage[data-view="main"]'));
+  await browser.click(q('.page-foot[data-view="main"]'));
 
   id = await share();
   await browser.click(`document.querySelector('[aria-label^="Approval ${id}:"]')`);
@@ -743,7 +743,7 @@ test("export, cancel, download and share, by keyboard and by mouse", async () =>
     const keyed = await runningRender();
     await browser.key("x");
     await browser.waitFor(`${renderRowOf(keyed)}?.innerText.toLowerCase().includes("canceled")`, { timeout: 30_000, what: `${keyed} canceled by x` });
-    await browser.click(button("Render", ".p-session"));
+    await browser.click(q(".topline .top-render"));
     const clicked = await runningRender();
     assert.notEqual(clicked, keyed);
     await browser.click(q(`.p-session button[aria-label="Cancel the final render ${clicked}"]`));
@@ -756,9 +756,9 @@ test("export, cancel, download and share, by keyboard and by mouse", async () =>
     await resize(640, 360);
   }
 
-  // Share: from the dashboard it needs no approval. The Share button opens the share box, and
-  // Make link shows the link in it.
-  await browser.click(button("Share", ".p-session"));
+  // Share: from the dashboard it needs no approval. The top line's Share button opens the share box,
+  // and Make link shows the link in it.
+  await browser.click(q('.topline button[aria-label="Share"]'));
   await browser.waitFor(`!!${q("#share-box")}`, { what: "the share box" });
   await browser.click(button("Make link", "#share-box"));
   await browser.waitFor(`/^https?:\\/\\//.test(${textOf("#share-box .share-url")})`, { what: "the share link" });
@@ -907,9 +907,9 @@ test("settings by keyboard and by mouse save at once", async () => {
     await browser.waitFor(`document.querySelector('[aria-live="polite"][aria-atomic="true"]')?.textContent === "Frame cache cleared."`);
     // The screens pane opens the pages the top line has no word for; "Your video" comes back.
     await browser.click(button("References", '.set-pane[data-pane="8"]'));
-    await browser.waitFor(`!!document.querySelector(".screen-wrap.is-inspire") && !!document.querySelector(".topline .back-stage")`, { what: "References opens the inspire screen" });
-    await browser.click(q('.topline .back-stage[data-view="main"]'));
-    await browser.waitFor(`!!document.querySelector(".panes.screening") && !document.querySelector(".topline .back-stage")`, { what: "Your video back to the stage" });
+    await browser.waitFor(`!!document.querySelector(".screen-wrap.is-inspire") && !!document.querySelector('.page-foot[data-view="main"]')`, { what: "References opens the inspire screen" });
+    await browser.click(q('.page-foot[data-view="main"]'));
+    await browser.waitFor(`!!document.querySelector(".panes.screening:not(.dash-offstage)") && !document.querySelector(".screen-wrap.is-inspire")`, { what: "Your video back to the stage" });
   } finally {
     // Put them back even if a step failed: the share rule "deny" would refuse later tests' links.
     await asDashboard("settings", { approvals: { "share-link": "ask" }, limits: { finalRenderFrames: 600 }, channels: false }, "PUT");
@@ -1101,8 +1101,8 @@ test("panes, zoom, filter, help, transcript, full frames, follow and the command
   await browser.type("help");
   await browser.key("Enter");
   await browser.waitFor(`${textOf("#screen-title")} === "Keys"`);
-  await browser.click(q('.topline .back-stage[data-view="main"]'));
-  await browser.waitFor(`!document.querySelector(".help-screen") && !document.querySelector(".topline .back-stage")`, { what: "keys screen closed by Your video" });
+  await browser.click(q('.page-foot[data-view="main"]'));
+  await browser.waitFor(`!document.querySelector(".help-screen") && !document.querySelector('.page-foot[data-view="main"]')`, { what: "keys screen closed by Your video" });
   await browser.key("f");
   await browser.click(button("Follow agent", ".topline"));
   await browser.waitFor(`${q(".topline .follow")}?.getAttribute("aria-pressed") === "true"`, { what: "follow on by mouse" });
@@ -1537,8 +1537,13 @@ test("in [3] ← and k pick the older picture, → and j the newer; the focus mo
   // The key buttons (the bottom key line is gone): undo is the only one with a key left under the
   // frame, in words, in the quieter text (--fg1); its key is in its tooltip and aria-keyshortcuts,
   // and the button does what its key does.
-  const keyButtons = await browser.evaluate(`[...document.querySelectorAll(".voice-tools [aria-keyshortcuts]")].map((item) => ({ word: item.getAttribute("aria-label"), key: item.getAttribute("aria-keyshortcuts"), title: item.title, colour: getComputedStyle(item).color }))`);
-  assert.deepEqual(keyButtons.map((entry) => [entry.word, entry.key, entry.title]), [["Undo the last turn", "u", "Undo the last turn (u)"]], "the key buttons");
+  const keyButtons = await browser.evaluate(`[...document.querySelectorAll(".voice-tools [aria-keyshortcuts]")].map((item) => ({ word: item.getAttribute("aria-label"), key: item.getAttribute("aria-keyshortcuts"), colour: getComputedStyle(item).color }))`);
+  assert.deepEqual(keyButtons.map((entry) => [entry.word, entry.key]), [["Undo the last turn", "u"]], "the key buttons");
+  const undoBox = await browser.box(q(".voice-tools [aria-keyshortcuts]"), "undo button");
+  await browser.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: undoBox.x, y: undoBox.y });
+  const undoTip = await browser.waitFor(`document.querySelector('[role="tooltip"]')?.innerText?.replace(/\\s+/g, " ")?.trim() || null`, { what: "Undo custom tooltip" });
+  assert.match(undoTip, /Undo the last turn.*u/i);
+  await browser.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 5, y: 5 });
   const quiet = await browser.evaluate(token("--fg1"));
   for (const entry of keyButtons) assert.equal(entry.colour, quiet, `${entry.word} is quiet text: ${JSON.stringify(keyButtons)}`);
   // The status line draws no ▶ or ‖ before the time; a screen reader says the state as a word.
@@ -1700,7 +1705,7 @@ test("the accessibility tree: landmarks, named panes and controls, a log, live r
   // The panes are regions named by their titles, with no number: "stage · 00:00.00"...
   for (const start of ["stage", "timeline"])
     assert.ok(regions.some((region) => region.startsWith(start)), `a region named ${start}: ${regions.join(" | ")}`);
-  assert.ok(regions.some((region) => /^(test-agent|agent)\b/.test(region)), `the agent pane is a region named by its agent: ${regions.join(" | ")}`);
+  assert.ok(regions.some((region) => /^(test-agent|agent)\b/i.test(region)), `the agent pane is a region named by its agent: ${regions.join(" | ")}`);
   const buttons = shown.filter((node) => role(node) === "button");
   assert.ok(buttons.length > 20);
   assert.deepEqual(buttons.filter((node) => !name(node).trim()).map((node) => node.nodeId), [], "every button has a name");
@@ -1768,10 +1773,7 @@ test("the brief shows read only: you said with the agent's quote, guessed, missi
     await open();
     await browser.waitFor(`${q(".topline .title")}?.title === "kino: Orbit"`, { what: "the orbit project on the stage" });
     await showView("session", { focus: false });
-    assert.deepEqual(await browser.evaluate(`[${caret}.getAttribute("aria-expanded"), ${section}.hidden]`), ["false", true], "the brief starts closed");
-    await browser.click(caret);
-    await browser.waitFor(pageHas("no brief: this video was started without one", "#section-brief"), { what: "orbit's brief: none, and none to come" });
-    assert.equal(await browser.evaluate(pageHas("asks", "#section-brief")), false, "no promise of questions the agent is told not to ask");
+    assert.equal(await browser.evaluate(`!!${caret}`), false, "empty brief section is omitted in Session");
 
     // The brief page (the project's name on the top line) says the same as a headline and its
     // reason, then only what exists: no heading over "none yet", one Add files, no second Render.
@@ -1787,7 +1789,7 @@ test("the brief shows read only: you said with the agent's quote, guessed, missi
     // A page keeps the stage's side margins (at most 48 px), not a narrow column in the middle.
     const side = await browser.evaluate(`parseFloat(getComputedStyle(document.querySelector(".brief-page")).paddingLeft)`);
     assert.ok(side >= 24 && side <= 48, `the page's side margin: ${side} px`);
-    await browser.click(q(".topline .back-stage"));
+    await browser.click(q('.page-foot[data-view="main"]'));
     await browser.waitFor(`!document.querySelector(".brief-page")`, { what: "Your video back from the brief page" });
 
     // The agent saves the brief from its chat with the person (notes brief); the dashboard only shows it.
@@ -1796,13 +1798,15 @@ test("the brief shows read only: you said with the agent's quote, guessed, missi
     await open();
     await browser.waitFor(`${q(".topline .title")}?.title === "kino: Brief panel"`, { what: "the brief-panel project on the stage" });
     await showView("session", { focus: false });
-    await browser.waitFor(pageHas("no brief yet: kino tells your agent to ask you in the chat before it builds", "#section-brief"), { what: "the empty brief of a new video" });
+    assert.equal(await browser.evaluate(`!!${caret}`), false, "empty brief section is omitted before r1");
 
     // r1: one line in the person's words, one guessed, one reply logged. It shows without a reload.
     await brief({
       fields: { ask: "no meme text please", never: { text: "no meme text", by: "you", quote: "no meme text please" }, plays_on: { text: "TikTok, 9:16, 24 s", by: "guessed" } },
       log: [{ q: "What would make you wince if I got it wrong?", a: "no meme text please" }],
     });
+    await browser.waitFor(`!!${caret}`, { what: "brief section appears after r1" });
+    if (await browser.evaluate(`${caret}.getAttribute("aria-expanded") !== "true"`)) await browser.click(caret);
     await browser.waitFor(pageHas("r1 · not confirmed yet", "#section-brief"), { what: "brief r1 on screen" });
     const shown = await browser.evaluate(`${section}.innerText`);
     for (const words of ['never you said "no meme text please"', "→ no meme text", "plays on guessed: TikTok, 9:16, 24 s", "your replies 1 of 10",
@@ -1970,7 +1974,7 @@ test("a comment link opens the viewer with comments; a new comment saves and rea
   const frame = await browser.box(q(".viewer-marks.placing"), "the frame, ready for a comment");
   await browser.clickAt(frame.left + frame.width * 0.25, frame.top + frame.height * 0.4);
   await browser.waitFor(`document.activeElement?.getAttribute("aria-label") === "Comment text"`, { what: "the new comment box" });
-  assert.match(await browser.evaluate(textOf(".viewer-new-comment-place")), /new comment · .* · at 1[56]\d, 14\d/);
+  assert.match(await browser.evaluate(textOf(".viewer-new-comment-place")), /^New comment, .*, at 1[56]\d, 14\d$/);
   await browser.type("The headline comes in late");
   await browser.key("Enter");
   const saved = await until(async () => (await comments()).find((entry) => entry.text === "The headline comes in late"), "the saved comment");
@@ -1995,7 +1999,7 @@ test("a comment link opens the viewer with comments; a new comment saves and rea
   await browser.clickAt(frame.left + frame.width * 0.25, frame.top + frame.height * 0.4);
   await browser.waitFor(`document.activeElement?.getAttribute("aria-label") === "Comment text"`, { what: "the second comment box" });
   await browser.click(`[...document.querySelectorAll(".viewer-new-comment .comment-chip")].find((chip) => chip.textContent === "whole video")`);
-  assert.equal(await browser.evaluate(textOf(".viewer-new-comment-place")), "new comment · whole video");
+  assert.equal(await browser.evaluate(textOf(".viewer-new-comment-place")), "New comment, whole video");
   await browser.click(q('textarea[aria-label="Comment text"]'));
   await browser.type("The music is too loud");
   await browser.key("Enter");
@@ -3488,18 +3492,18 @@ test("more lanes than fit: the timeline ends on a whole lane and shows its scrol
       // Closed, a row shows the time, the mark and the message only: the rule, the layer and the fix wait for a click.
       assert.equal(row.shown.trim(), row.message_text.trim(), `a closed row shows only its message: ${JSON.stringify(row.shown)}`);
     }
-    const contrast = rows.find((row) => row.what.startsWith("contrast title"));
+    const contrast = rows.find((row) => row.what.startsWith("Contrast, title"));
     assert.ok(contrast, rows.map((row) => row.what).join("\n"));
-    assert.match(contrast.fix, /^update_layer title · fill #[0-9a-f]{6} \(auto\)$/);
-    // A long line ends in "…"; its tooltip has all of it, and a click opens it to full length.
+    assert.match(contrast.fix, /title.*#[0-9a-f]{6}.*\(auto\)/i);
+    assert.doesNotMatch(contrast.fix, /update_layer/);
+    // A long line ends in "…"; a click opens it to full length without truncation.
     const long = rows.findIndex((row) => row.cut);
     assert.ok(long >= 0, `a line long enough to be cut: ${rows.map((row) => row.text).join(" | ")}`);
-    assert.match(rows[long].title, /^(error|warning) \S+/);
     const row = `document.querySelectorAll("#panel-checks .check-row")[${long}]`;
     await browser.click(row);
     await browser.waitFor(`${row}.getAttribute("aria-expanded") === "true" && [...${row}.querySelectorAll(".check-line")].every((line) => line.scrollWidth <= line.clientWidth + 1)`, { what: "the long line opened" });
     const opened = await browser.evaluate(`${row}.innerText.replace(/\\s+/g, " ")`);
-    assert.ok(rows[long].title.split("\n")[0].split(": ").slice(1).join(": ").split(" ").every((word) => opened.includes(word)), `the opened line says all the tooltip says: ${opened}`);
+    assert.ok(rows[long].message_text.split(" ").every((word) => opened.includes(word)), `the opened line says all the message says: ${opened}`);
     // Enter on the focused line closes it again.
     await browser.evaluate(`${row}.focus()`);
     await browser.key("Enter");

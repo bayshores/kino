@@ -77,9 +77,14 @@ test("the crew page shows the real crew: the agents, their lanes, what is held, 
   assert.deepEqual(checks, [["You", true, true], ["Your notes", false, false], ["Agent", true, false], ["Timers", false, false]]);
   const numbers = await browser.evaluate(`[...document.querySelectorAll(".crew-rules input[type=number]")].map((field) => [field.getAttribute("aria-label"), field.value])`);
   assert.deepEqual(numbers.map(([, value]) => value), ["3", "4", "60", "15"]);
-  // No key line: the keys are in the buttons' tooltips; the dashboard's own key line is not shown here either.
+  // No key line: the keys are in the buttons' custom tooltips; the dashboard's own key line is not shown here either.
   assert.equal(await browser.evaluate(`${q(".crew-keyline")} === null`), true);
-  assert.equal(await browser.evaluate(`${q(".crew-card[aria-selected=true] button[aria-keyshortcuts=h]")}.title`), "Hold (key h)");
+  assert.equal(await browser.evaluate(`${q(".crew-card[aria-selected=true] button[aria-keyshortcuts=h]")}.getAttribute("aria-keyshortcuts")`), "h");
+  const holdBtn = await browser.box(q(".crew-card[aria-selected=true] button[aria-keyshortcuts=h]"), "Hold button");
+  await browser.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: holdBtn.x, y: holdBtn.y });
+  const holdTip = await browser.waitFor(`document.querySelector('[role="tooltip"]')?.innerText?.replace(/\\s+/g, " ")?.trim() || null`, { what: "Hold custom tooltip" });
+  assert.match(holdTip, /Hold.*h/i);
+  await browser.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 5, y: 5 });
   assert.equal(await browser.evaluate(`${q(".keyline")} === null`), true);
   await browser.shot("crew-1-boxes");
   // i opens the inspire screen (F3); F2 comes back.
