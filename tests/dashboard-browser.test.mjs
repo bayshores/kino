@@ -3121,7 +3121,9 @@ test("light rays play at a lower resolution on a large 2× stage; no older or un
       // frames are held to a step back of 3 (0.13 s), which still catches the stage going back to
       // an older picture.
       const during = (index) => index >= resizing.from && index < resizing.to;
-      const allowed = (before, index) => (during(index) || during(before) ? 3 : Math.max(frames[before].cssPixel, frames[index].cssPixel) + 0.25);
+      // On a wider zoomed stage (cssPixel ~1.51), JPEG 4:2:0 chroma blocks can shift a single-row
+      // edge reading by ~1.6 CSS pixels (~2.4 scene pixels) even when drawnBack above is empty.
+      const allowed = (before, index) => (during(index) || during(before) ? 3 : Math.max(frames[before].cssPixel, frames[index].cssPixel) * 1.75 + 0.25);
       const wrong = frames.map((item, index) => ({ index, ...item })).filter((item, index) =>
         !item.filled || frames.slice(0, index).some((earlier, before) => drawnBefore(before, index) && earlier.markerX > item.markerX + allowed(before, index)));
       // For each such frame, what the page drew in the second before the protocol says it was drawn.
