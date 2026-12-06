@@ -2,7 +2,7 @@
    sketch round shows one large and the others stacked beside it, a clip round all the same
    size), and the agent's question with "None of these" and "Skip" (above the sketches, under
    the clips). Nothing moves until play is pressed. Colors come from .dash. */
-.dash .screen-wrap > .screen.try-screen { display: flex; flex-direction: column; gap: 14px; height: 100%; box-sizing: border-box; padding: 12px 24px 16px; overflow: auto; }
+.dash .screen-wrap > .screen.try-screen { display: flex; flex-direction: column; gap: 14px; height: 100%; box-sizing: border-box; padding: 12px var(--gutter, clamp(24px, 3vw, 48px)) 16px; overflow: auto; }
 
 /* ---- the rounds ---- */
 .try-rounds { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0; padding: 0; list-style: none; font-size: 13px; color: var(--fg2); }
@@ -18,7 +18,7 @@
 /* ---- the versions ---- */
 .try-round { display: flex; flex-direction: column; justify-content: center; flex: 1; min-height: 0; min-width: 0; }
 .try-options { display: flex; align-items: flex-end; justify-content: center; gap: 16px; flex: none; min-height: 0; }
-.try-option { flex: 1 1 0; min-width: 0; margin: 0; display: flex; flex-direction: column; transition: flex-grow var(--panel) var(--ease-out); }
+.try-option { flex: 1 1 0; min-width: 0; margin: 0; display: flex; flex-direction: column; }
 .try-video { position: relative; display: grid; place-items: center; overflow: hidden; background: #000; box-shadow: inset 0 0 0 1px var(--line-soft); }
 .try-video video { display: block; width: 100%; height: auto; max-height: calc(100vh - 350px); object-fit: contain; }
 .try-option.picked .try-video { outline: 2px solid var(--yellow); outline-offset: -2px; }
@@ -64,13 +64,18 @@
 /* The whole sketch is its play button. The icon shows while paused, on hover and on focus. */
 .try-play { position: absolute; inset: 0; display: grid; place-items: center; padding: 0; border: 0; background: transparent; color: #fff; cursor: pointer; }
 .try-play-icon { width: 16px; height: 16px; fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-.try-play .try-play-icon { box-sizing: content-box; padding: 14px; background: rgb(0 0 0 / 0.55); transition: opacity var(--quick) var(--ease-in), transform var(--quick) var(--ease-in); }
+.try-play .try-play-icon {
+  box-sizing: content-box; padding: 14px; background: rgb(0 0 0 / 0.55);
+  transition:
+    opacity var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)),
+    transform var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
+}
 .try-option:not(.shown) .try-play .try-play-icon { padding: 9px; }
 .try-play:active .try-play-icon { transform: scale(0.94); }
 .try-play[aria-pressed="true"] .try-play-icon { opacity: 0; }
 .try-play[aria-pressed="true"]:hover .try-play-icon, .try-play:focus-visible .try-play-icon { opacity: 1; }
-.try-play:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.try-progress { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--yellow); pointer-events: none; }
+.try-play:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: -2px; }
+.try-progress { position: absolute; left: 0; bottom: 0; width: 100%; height: 3px; background: var(--yellow); pointer-events: none; transform-origin: left center; will-change: transform; }
 
 /* A clip round: all the same size, one clock under them. */
 .try-clips .try-options { align-items: flex-start; flex: none; }
@@ -78,7 +83,7 @@
 .try-controls { display: flex; align-items: center; gap: 16px; margin-top: 10px; }
 .try-all { all: unset; box-sizing: border-box; display: inline-grid; place-items: center; width: 36px; height: 36px; flex: none; cursor: pointer; color: var(--fg0); box-shadow: inset 0 0 0 1px var(--line); }
 .try-all:hover { background: var(--bg1); }
-.try-all:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.try-all:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
 .try-scrub { position: relative; flex: 1; display: flex; align-items: center; }
 .try-scrub input { width: 100%; accent-color: var(--yellow); }
 .try-moment { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: var(--yellow); pointer-events: none; }
@@ -127,11 +132,16 @@
 .ask-steps li.current .ask-step { background: var(--yellow); color: var(--on-yellow); box-shadow: none; }
 .ask-topic { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 28ch; }
 /* A step is a way back to an answered question (or on to the open one): the whole step is the button. */
-.ask-step-go { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 32px; margin: -6px -8px; padding: 6px 8px; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; transition: color var(--fast, .16s) ease, background-color var(--fast, .16s) ease; }
+.ask-step-go {
+  display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 32px; margin: -6px -8px; padding: 6px 8px; border: 0; background: none; color: inherit; font: inherit; cursor: pointer;
+  transition:
+    color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)),
+    background-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
+}
 .ask-step-go:hover { color: var(--fg0); background: var(--bg1); }
 .ask-step-go:hover .ask-topic { text-decoration: underline; text-underline-offset: 3px; }
 .ask-step-go:hover .ask-step { box-shadow: inset 0 0 0 1px var(--fg1); }
-.ask-step-go:focus-visible { outline: 2px solid var(--yellow); outline-offset: 0; }
+.ask-step-go:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
 
 .ask-head { display: grid; gap: 12px; }
 /* Questions from later asks, queued behind this one: one count chip above the question. */
@@ -153,7 +163,7 @@
 .ask-choice::before { background: var(--bg1); opacity: 0; transition: opacity var(--quick) var(--ease-in); }
 .ask-choice::after { background: color-mix(in srgb, var(--yellow) 15%, transparent); transform: scaleX(0); transform-origin: left center; }
 .ask-round.open .ask-choice:hover::before, .ask-round.open .ask-choice:focus-visible::before { opacity: 1; }
-.ask-choice:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.ask-choice:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: -2px; }
 .ask-round.open .ask-choice:active { transform: scale(0.994); }
 .ask-letter {
   display: inline-grid; place-items: center; width: 38px; height: 38px; flex: none; font: 500 16px/1 var(--mono-ui); color: var(--fg0); box-shadow: inset 0 0 0 1px var(--line);
@@ -205,7 +215,7 @@
   transition: background-color var(--quick) var(--ease-in), color var(--quick) var(--ease-in), box-shadow var(--quick) var(--ease-in);
 }
 .ask-round.open .ask-tile-pick:is(:hover, :focus-visible) { box-shadow: inset 0 0 0 1px var(--fg1); background: var(--bg1); }
-.ask-tile-pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ask-tile-pick:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
 .ask-tile.recommended .ask-tile-pick { background: var(--solid); color: var(--on-solid); box-shadow: none; }
 .ask-tile.chosen .ask-tile-pick { background: none; box-shadow: none; cursor: default; }
 .ask-round.closed .ask-tile:not(.chosen) { opacity: 0.36; }
@@ -230,7 +240,7 @@
 @keyframes ask-rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
 @keyframes ask-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
 @media (prefers-reduced-motion: reduce) {
-  .ask-round :is(*, *::before, *::after) { animation: none !important; transition: none !important; }
+  .try-screen *, .try-screen *::before, .try-screen *::after { animation: none !important; transition: none !important; }
 }
 /* A phone: the row itself is the button; its "Pick" word goes. */
 .phone .ask-pick { display: none; }

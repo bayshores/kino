@@ -12,7 +12,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { ScenePreview } from "../components/ScenePreview.jsx";
 import { loadBrowserFonts } from "../browserFonts.js";
 import { libraryCatalog, librarySample, libraryStillUrl } from "./api.js";
-import { askNote, shotWords, shotsUsing, shownEntries, usedIn, withAsk } from "./libraryRows.js";
+import { askNote, cleanLibraryText, shotWords, shotsUsing, shownEntries, usedIn, withAsk } from "./libraryRows.js";
 import { Screen } from "./screens.jsx";
 import { Btn, Icon } from "./controls.jsx";
 import "./library.css";
@@ -60,36 +60,55 @@ function Still({ entry }) {
 }
 
 // The open entry's sample (`sample`, null while it loads), playing on a loop until pause.
+// Respects prefers-reduced-motion and pauses RAF completely when the window is hidden.
 function Player({ entry, sample }) {
-  const [playing, setPlaying] = useState(true);
+  const [reduced, setReduced] = useState(() => Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches));
+  const [hidden, setHidden] = useState(() => Boolean(window.document?.hidden));
+  const [playing, setPlaying] = useState(() => !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
   const [time, setTime] = useState(0);
   const scene = sample?.document?.scenes?.[0];
   // It loops the stretch where the entry acts (sample.loop), not the whole sample.
   const [from, to] = sample?.loop ?? [0, Number(scene?.duration) || 1];
   const length = Math.max(0.1, to - from);
   useEffect(() => {
-    if (!scene || !playing) return undefined;
+    const query = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    if (!query) return undefined;
+    const update = () => {
+      setReduced(query.matches);
+      if (query.matches) setPlaying(false);
+    };
+    query.addEventListener?.("change", update);
+    return () => query.removeEventListener?.("change", update);
+  }, []);
+  useEffect(() => {
+    const update = () => setHidden(Boolean(window.document?.hidden));
+    window.document?.addEventListener("visibilitychange", update);
+    return () => window.document?.removeEventListener("visibilitychange", update);
+  }, []);
+  useEffect(() => {
+    if (!scene || !playing || reduced || hidden) return undefined;
     let frame = 0;
     const start = performance.now() - Math.max(0, time - from) * 1000;
     const step = (now) => { setTime(from + (((now - start) / 1000) % length)); frame = requestAnimationFrame(step); };
     frame = requestAnimationFrame(step);
     return () => cancelAnimationFrame(frame);
-  }, [scene, playing, from, length]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { setTime(sample?.loop?.[0] ?? 0); setPlaying(true); }, [entry.id, sample]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [scene, playing, reduced, hidden, from, length]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setTime(sample?.loop?.[0] ?? 0); setPlaying(!reduced); }, [entry.id, sample, reduced]); // eslint-disable-line react-hooks/exhaustive-deps
+  const progress = Math.min(1, Math.max(0, (time - from) / length));
   return (
     <div className="lib-player">
       <div className="lib-stage">
         {/* The card's still sits under the preview, so the box is never black while its pictures load. */}
         {entry.kind !== "format" && (scene || !sample) ? <img className="lib-under" src={libraryStillUrl(entry.kind, entry.name)} alt="" /> : null}
-        {scene ? <ScenePreview document={sample.document} scene={scene} time={time} design={false} playing={playing} fontVersion={0} audio="external" skipPrewarm />
+        {scene ? <ScenePreview document={sample.document} scene={scene} time={time} design={false} playing={playing && !reduced && !hidden} fontVersion={0} audio="external" skipPrewarm />
           : <span className="lib-none">{sample ? (entry.kind === "format" ? "A whole video, made from your own material: no preview here. Ask for it to see it on yours" : "No sample") : ""}</span>}
       </div>
       {scene ? (
         <div className="lib-controls">
-          <button type="button" className="lib-play" aria-label={playing ? "pause" : "play"} onClick={() => setPlaying((value) => !value)}>
+          <button type="button" className="lib-play" aria-label={playing ? "Pause preview" : "Play preview"} onClick={() => setPlaying((value) => !value)}>
             {playing ? <Icon name="hold" /> : <svg className="ui-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5 3.5v9l7-4.5z" /></svg>}
           </button>
-          <span className="lib-bar" aria-hidden="true"><span style={{ width: `${Math.min(100, Math.max(0, (time - from) / length) * 100)}%` }} /></span>
+          <span className="lib-bar" aria-hidden="true"><span style={{ transform: `scaleX(${progress})` }} /></span>
         </div>
       ) : null}
     </div>
@@ -101,18 +120,20 @@ function Detail({ entry, used, shots, onAsk }) {
   const sample = useSample(entry);
   const inShots = shotsUsing(entry, shots);
   const acts = sample?.loop ? Math.max(0, sample.loop[1] - sample.loop[0]) : null;
+  const lineText = cleanLibraryText(entry.line);
+  const fitsText = cleanLibraryText(entry.fits);
   return (
     <section className="lib-detail" aria-label={entry.words}>
       <Player entry={entry} sample={sample} />
       <div className="lib-info">
         <h3 className="lib-name">{sentence(entry.words)}</h3>
-        <p className="lib-line">{sentence(entry.line)}</p>
+        <p className="lib-line">{sentence(lineText)}</p>
         <p className="lib-meta">
           {acts ? <span title="how long it acts in the sample"><Icon name="timer" /><span className="lib-mono">{acts.toFixed(1)} s</span></span> : null}
           <span><Icon name="screen" />{sentence(KIND_LABEL[entry.kind] ?? entry.kind)}</span>
           {used ? <span className="lib-used"><Icon name="check" />In this video{inShots.length ? `: ${shotWords(inShots)}` : ""}</span> : null}
         </p>
-        {entry.fits ? <p className="lib-fits"><span className="lib-fits-word">Fits</span> {entry.fits}</p> : null}
+        {fitsText ? <p className="lib-fits"><span className="lib-fits-word">Fits</span> {fitsText}</p> : null}
         <div className="lib-ask">
           <Btn kind="primary" icon="comment" onClick={() => onAsk(entry, shot ? Number(shot) : null)}>Ask for this</Btn>
           {shots.length ? (
@@ -172,6 +193,7 @@ export function LibraryScreen({ document, shots = [], onSend }) {
                   onClick={() => pick({ group: group.group })}>{sentence(group.label)}</button>
               ))}
             </span>
+            <span className="lib-divider" aria-hidden="true" />
             <span className="lib-tabs lib-kinds" role="group" aria-label="By kind">
               {catalog.kinds.map((kind) => (
                 <button key={kind.kind} type="button" className="lib-pick" aria-current={!searching && view.kind === kind.kind ? "true" : undefined} onClick={() => pick({ kind: kind.kind })}>

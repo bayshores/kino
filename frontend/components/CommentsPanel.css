@@ -1,6 +1,6 @@
 /* The Comments panel (CommentsPanel.jsx): the viewer's comments column (Viewer.css
-   .viewer-comments) for comment and edit links. Dashboard look: dark, monospace, square 1px boxes,
-   coral for people. The colors are in base.css. */
+   .viewer-comments) for comment and edit links. Screening look: Bricolage Grotesque + DM Mono,
+   square corners, yellow accent, high contrast in both dark and light themes. */
 .comments-panel {
   width: 100%;
   min-width: 0;
@@ -11,27 +11,29 @@
   overflow: hidden;
   background: var(--bg1);
   color: var(--fg0);
-  font-size: 12px;
-  line-height: 1.5;
+  font-family: var(--sans);
+  font-size: 13px;
+  line-height: 1.45;
 }
 .comments-panel-header {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 2px;
-  min-height: 2lh;
-  padding: 0 0.5ch 0 1.5ch;
-  border-bottom: 1px solid var(--line);
+  gap: 4px;
+  min-height: 46px;
+  padding: 0 8px 0 16px;
+  border-bottom: 1px solid var(--line-soft);
 }
 .comments-panel-header h2 {
   flex: 1;
   margin: 0;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 700;
+  letter-spacing: -0.01em;
   outline: none;
 }
 .comments-panel-header h2:focus-visible {
-  outline: 1px solid var(--accent);
+  outline: var(--focus-ring, 2px solid var(--accent));
   outline-offset: 2px;
 }
 .comments-panel-header .icon-button[aria-pressed="false"] {
@@ -42,60 +44,80 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 0.75lh 1.5ch;
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
-  gap: 0.75lh;
+  gap: 14px;
 }
 .comments-panel-hint {
   margin: 0;
   color: var(--fg1);
+  font-size: 13px;
 }
 .comments-panel .comment-here {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 1ch;
+  gap: 8px;
   width: 100%;
+  min-height: 36px;
 }
 .comments-name {
   display: grid;
-  gap: 2px;
+  gap: 4px;
   color: var(--fg1);
+  font-size: 12px;
 }
 .comments-name input {
   width: 100%;
   min-width: 0;
-  height: 1.75lh;
-  padding: 0 1ch;
+  height: 34px;
+  padding: 0 10px;
   color: var(--fg0);
+  font-size: 13px;
 }
 .comment-filters {
   display: flex;
-  gap: 1ch;
+  gap: 0;
+  padding: 2px;
+  border: 1px solid var(--line);
 }
 .comments-panel .comment-filters button {
   flex: 1 1 auto;
   min-width: 0;
-  padding: 0 1ch;
+  min-height: 30px;
+  padding: 0 8px;
+  border: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 1ch;
+  gap: 6px;
   white-space: nowrap;
   overflow: hidden;
   color: var(--fg1);
+  font-size: 13px;
+  font-weight: 500;
+  transition:
+    color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)),
+    background-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.comments-panel .comment-filters button:active:not(:disabled) {
+  transform: none;
 }
 .comment-filters button span {
-  color: var(--fg2);
+  font-family: var(--mono-ui);
+  font-size: 11px;
+  color: inherit;
 }
 .comments-panel .comment-filters button[aria-pressed="true"] {
-  border-color: var(--accent);
-  color: var(--accent);
+  background: var(--solid);
+  color: var(--on-solid);
+  font-weight: 700;
 }
 .comments-empty {
-  margin: 0.5lh 0;
-  color: var(--fg2);
+  margin: 8px 0;
+  color: var(--fg1);
+  font-size: 13px;
 }
 .comment-threads,
 .comment-replies {
@@ -104,102 +126,133 @@
   padding: 0;
 }
 .comment-thread {
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--line-soft);
 }
 .comment-thread-row {
   display: flex;
   align-items: flex-start;
-  gap: 2px;
+  gap: 4px;
 }
 .comments-panel button.comment-thread-open {
   flex: 1;
   min-width: 0;
   display: flex;
   align-items: flex-start;
-  gap: 1ch;
-  padding: 0.5lh 0.5ch;
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 10px 6px;
   border-color: transparent;
   background: transparent;
   color: var(--fg0);
+  font-weight: 400;
   text-align: left;
+  transition:
+    border-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)),
+    background-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
 }
 .comments-panel button.comment-thread-open:hover {
-  border-color: var(--line);
+  border-color: transparent;
+  background: var(--bg2);
   color: var(--fg0);
 }
+.comments-panel button.comment-thread-open:active:not(:disabled) {
+  transform: none;
+}
 .comments-panel .comment-thread.open button.comment-thread-open {
-  border-color: var(--accent);
+  border-color: var(--line);
+  background: var(--bg0);
 }
 .comment-avatar {
-  flex: 0 0 2.5ch;
-  width: 2.5ch;
-  height: 1.5lh;
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid var(--accent);
-  color: var(--accent);
+  border: 1px solid var(--line);
+  background: var(--bg0);
+  color: var(--fg0);
+  font-family: var(--mono-ui);
+  font-size: 12px;
   font-weight: 700;
 }
 .comment-thread-text {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
 .comment-thread-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 0 1ch;
+  gap: 0 8px;
 }
 .comment-thread-meta strong {
   overflow-wrap: anywhere;
+  font-weight: 700;
 }
 .comment-thread-meta time,
 .comment-thread-place,
 .comment-thread-note {
   color: var(--fg1);
+  font-size: 12px;
+}
+.comment-thread-meta time {
+  font-family: var(--mono-ui);
+  font-size: 11px;
 }
 .comment-thread-place {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 0 1ch;
+  gap: 4px 8px;
+  font-family: var(--mono-ui);
+  font-size: 11px;
 }
 /* A thread's layer or range (comments.js commentChips): a small boxed word in the line. */
 .comment-thread-place .comment-chip {
-  padding: 0 0.5ch;
+  padding: 0 6px;
   border: 1px solid var(--line);
-  font-size: 12px;
+  font-size: 11px;
+  color: var(--fg0);
 }
 /* The open thread someone else resolved or reopened (CommentsPanel.jsx KEPT_TEXT). */
 .comment-thread-kept {
-  margin: 0 0 0.5lh 3.5ch;
+  margin: 0 0 8px 36px;
   color: var(--warn);
+  font-size: 12px;
 }
 .comment-thread-body {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  color: var(--fg0);
 }
 .comment-thread.resolved .comment-thread-body,
 .comment-thread.resolved .comment-avatar {
-  opacity: 0.55;
+  opacity: 0.65;
 }
 .comments-panel button.comment-resolve {
   flex: 0 0 auto;
-  margin-top: 0.5lh;
+  margin-top: 8px;
   color: var(--ok);
 }
 .comment-replies {
-  margin: 0 0 0.5lh 3.5ch;
-  padding-left: 1ch;
+  margin: 0 0 10px 36px;
+  padding-left: 10px;
   border-left: 1px solid var(--line);
   display: grid;
-  gap: 0.5lh;
+  gap: 8px;
 }
 .comment-replies p {
   margin: 2px 0 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .comments-panel *, .comments-panel *::before, .comments-panel *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }

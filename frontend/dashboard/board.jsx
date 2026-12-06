@@ -364,6 +364,9 @@ function ShotStrip({ shots, data, projectId, current, playing, time, hover, tota
     event.preventDefault();
     event.stopPropagation();
   };
+  const trackPx = width > 0 ? (width * track) / 100 : (trackRef.current?.clientWidth ?? 0);
+  const playheadPct = stripPlace(parts, shots, time);
+  const hoverPct = hover != null ? stripPlace(parts, shots, hover) : null;
   return (
     <div className="board-strip" ref={stripRef}>
       <div className="strip-track" ref={trackRef} style={{ width: `${track}%` }} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
@@ -372,8 +375,8 @@ function ShotStrip({ shots, data, projectId, current, playing, time, hover, tota
         {beats ? (
           <svg className="strip-beats" viewBox="0 0 100 1" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path d={beats} vectorEffect="non-scaling-stroke" /></svg>
         ) : null}
-        {hover != null ? <span className="strip-hover" aria-hidden="true" style={{ left: `${stripPlace(parts, shots, hover)}%` }} /> : null}
-        <span className="strip-playhead" aria-hidden="true" style={{ left: `${stripPlace(parts, shots, time)}%` }} />
+        {hoverPct != null ? <span className="strip-hover" aria-hidden="true" style={trackPx > 0 ? { transform: `translateX(${(hoverPct / 100) * trackPx}px)` } : { left: `${hoverPct}%` }} /> : null}
+        <span className="strip-playhead" aria-hidden="true" style={trackPx > 0 ? { transform: `translateX(${(playheadPct / 100) * trackPx}px)` } : { left: `${playheadPct}%` }} />
       </div>
     </div>
   );
@@ -435,20 +438,24 @@ function RoughCut({ shots, data, total, time, playing, onTime, onPlaying, projec
   const videos = useRef(new Map());
   const timeRef = useRef(time);
   timeRef.current = time;
-  // The clock: the playhead moves with the real time while it plays.
+  // The clock: the playhead moves with the real time while it plays; pauses cleanly when window hides.
   useEffect(() => {
     if (!playing || !(total > 0)) return undefined;
+    if (window.document?.hidden) { onPlaying(false); return undefined; }
     const from = timeRef.current >= total ? 0 : timeRef.current;
     const started = performance.now();
     let frame = 0;
+    const onVisibility = () => { if (window.document?.hidden) { cancelAnimationFrame(frame); onPlaying(false); } };
+    window.document?.addEventListener("visibilitychange", onVisibility);
     const step = (now) => {
+      if (window.document?.hidden) { onPlaying(false); return; }
       const at = from + (now - started) / 1000;
       if (at >= total) { onTime(total); onPlaying(false); return; }
       onTime(at);
       frame = requestAnimationFrame(step);
     };
     frame = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(frame);
+    return () => { cancelAnimationFrame(frame); window.document?.removeEventListener("visibilitychange", onVisibility); };
   }, [playing, total]);
   // The file at the playhead: at its in-point plus the time into the shot, at the shot's speed.
   const fileTime = (entry, at) => (typeof entry.in === "number" ? entry.in : 0) + Math.max(0, at - entry.start) * (Number(entry.speed) || 1);

@@ -189,8 +189,8 @@ function AgentRow({ data, row, member, plan, lane, nameOf, selected, holdOn, sti
         <Lane lane={lane} />
       </div>
       <span className="crew-card-keys" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
-        {holdable ? <Btn kind="quiet" className="icon-only" icon="hold" keys={selected ? "h" : undefined} aria-pressed={Boolean(member.heldBy)}
-          aria-label={`${member.heldBy ? "Release" : "Hold"} ${member.name}`} title={member.heldBy ? "Release" : "Hold"} onClick={() => onAct("hold")} /> : null}
+        {holdable ? <Btn kind="quiet" icon="hold" keys={selected ? "h" : undefined} aria-pressed={Boolean(member.heldBy)}
+          aria-label={`${member.heldBy ? "Release" : "Hold"} ${member.name}`} title={member.heldBy ? "Release" : "Hold"} onClick={() => onAct("hold")}>{member.heldBy ? "Resume" : "Hold"}</Btn> : null}
         <Btn icon="eye" keys={selected ? "Enter" : undefined} onClick={() => onAct("watch")}>Watch</Btn>
         {holdable ? <Btn icon="stop" keys={selected ? "x" : undefined} onClick={() => onAct("stop")}>{member.role === "timer" ? "End run" : "Stop"}</Btn> : null}
         {member.role === "timer" ? <Btn kind="quiet" className="icon-only" icon="trash" keys={selected ? "r" : undefined} aria-label={`Remove the timer ${member.name}`} title="Remove" onClick={() => onAct("remove")} /> : null}
@@ -211,6 +211,7 @@ export function CrewScreen({ data, now, hold, still = false, onHold, onWatch, on
   const holds = useMemo(() => crewHolds(view), [view]);
   const [selectedId, setSelectedId] = useState(null);
   const [form, setForm] = useState(null); // null, "start" or "timer"
+  const sectionRef = useRef(null);
   const listRef = useRef(null);
   // The first look: whoever needs you, else the first agent, else you.
   const fallback = rows.find((row) => row.state === "needs-you") ?? rows[1] ?? rows[0];
@@ -223,8 +224,8 @@ export function CrewScreen({ data, now, hold, still = false, onHold, onWatch, on
   const leads = (crew?.members ?? []).filter((entry) => entry.role === "lead" && !ENDED.includes(entry.state));
   const nameOf = (id) => members.get(id)?.name ?? data?.agents?.find((entry) => entry.id === id)?.name ?? null;
 
-  // The list takes the focus when the screen opens, so ↑ ↓ and the letter keys act on it.
-  useEffect(() => { listRef.current?.focus(); }, []);
+  // The screen itself takes focus on open so keys work immediately without drawing a focus ring on the first card.
+  useEffect(() => { sectionRef.current?.focus({ preventScroll: true }); }, []);
 
   const step = (by) => {
     if (!rows.length) return;
@@ -285,7 +286,7 @@ export function CrewScreen({ data, now, hold, still = false, onHold, onWatch, on
   const saveRules = (change, words) => act(() => server.saveCrewRules(change), words);
   const optionId = (row) => `crew-row-${row.id}`;
   const projectId = data?.projectId ?? null;
-  const pick = (id) => { setSelectedId(id); listRef.current?.focus(); };
+  const pick = (id) => { setSelectedId(id); sectionRef.current?.focus({ preventScroll: true }); };
 
   if (!crew) {
     return (
@@ -301,7 +302,7 @@ export function CrewScreen({ data, now, hold, still = false, onHold, onWatch, on
   const parts = holds.filter((row) => row.key !== "render" && row.holder);
   const free = (row) => act(() => server.freePart(projectId, row.key), `${row.label} freed: another agent may change it now.`);
   return (
-    <section className={`screen crew crew2${still ? " still" : ""}`} tabIndex={-1} aria-labelledby="crew-heading" onKeyDown={onKeyDown}>
+    <section ref={sectionRef} className={`screen crew crew2${still ? " still" : ""}`} tabIndex={-1} aria-labelledby="crew-heading" onKeyDown={onKeyDown}>
       <h2 id="crew-heading" className="sr-only">Crew</h2>
       <div className="crew-table crew-lanes">
         <p className="sr-only">{crewLanesSummary(laneRows)}</p>

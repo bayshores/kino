@@ -33,38 +33,85 @@
 }
 
 :root {
-  --bg0: #111113;
-  --bg1: #17171a;
-  --bg2: #1e1e22;
-  --line: #2a2a2f;
-  --fg0: #e6e6e8;
-  --fg1: #85858f;
-  --fg2: #55555c;
-  --accent: #ff6b4a;
-  --agent: #3cc8b4;
-  --warn: #e5b454;
-  --ok: #5bd49a;
-  --err: #ef5350;
+  --bg0: #0a0a0a;
+  --well: #111110;
+  --bg1: #181817;
+  --bg2: #22221f;
+  --line: #3a3936;
+  --line-soft: #252523;
+  --fg0: #f2f0ea;
+  --fg-mid: #c9c6be;
+  --fg1: #a09d96;
+  --fg2: #908d86;
+  --yellow: #f7d417;
+  --on-yellow: #121212;
+  --on-who: #121212;
+  --accent: #f7d417;
+  --on-accent: #121212;
+  --solid: #f2f0ea;
+  --on-solid: #0a0a0a;
+  --agent: #42c0b6;
+  --warn: #f7d417;
+  --ok: #6fd3a0;
+  --err: #ff6b60;
+  --checker-a: #1d1d20;
+  --checker-b: #141416;
+  --gutter: clamp(24px, 3vw, 48px);
+  --t-fast: 120ms;
+  --t-ui: 180ms;
+  --t-panel: 260ms;
+  --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --ease-move: cubic-bezier(0.22, 1, 0.36, 1);
+  --focus-ring: 2px solid var(--accent);
   --mono: "JetBrains Mono", "Apple Braille", ui-monospace, Menlo, monospace;
   /* The dashboard's faces. Its mono falls back to JetBrains Mono for box-drawing characters. */
   --sans: "Bricolage Grotesque", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
   --mono-ui: "DM Mono", "JetBrains Mono", "Apple Braille", ui-monospace, Menlo, monospace;
   color-scheme: dark;
-  font-family: var(--mono);
+  font-family: var(--sans);
   color: var(--fg0);
   background: var(--bg0);
   font-synthesis: none;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg0); }
-/* The dashboard's light theme (dashboard/theme.js): the page behind it and the startup line. */
-:root[data-theme="light"] { --bg0: #f4f2ec; --bg1: #e6e3da; --bg2: #dcd8ce; --line: #c4c0b5; --fg0: #121212; --fg1: #55524b; --accent: #121212; color-scheme: light; }
+/* The dashboard's light theme (dashboard/theme.js): shared by the startup line and Share Viewer. */
+:root[data-theme="light"] {
+  --bg0: #f4f2ec;
+  --well: #eceae2;
+  --bg1: #e6e3da;
+  --bg2: #dcd8ce;
+  --line: #c4c0b5;
+  --line-soft: #dedbd2;
+  --fg0: #121212;
+  --fg-mid: #3a3834;
+  --fg1: #4d4a44;
+  --fg2: #595650;
+  --accent: #121212;
+  --on-accent: #f4f2ec;
+  --solid: #121212;
+  --on-solid: #f4f2ec;
+  --agent: #166a63;
+  --warn: #7a5400;
+  --ok: #15663c;
+  --err: #b8140a;
+  --checker-a: #e8e5dd;
+  --checker-b: #f4f2ec;
+  color-scheme: light;
+}
 :root[data-theme="dark"] { --bg0: #0a0a0a; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
-button:disabled { cursor: default; opacity: .4; }
-:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
-.startup { min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1lh; padding: 24px; text-align: center; font-size: 13px; line-height: 1.5; }
+button:disabled { cursor: default; opacity: .45; }
+:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
+.startup { min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 24px; text-align: center; font-size: 14px; line-height: 1.5; }
 .startup p { max-width: 42rem; margin: 0; color: var(--fg1); }
-.startup button { border: 1px solid var(--line); border-radius: 0; background: var(--bg1); color: var(--fg0); padding: 2px 2ch; }
-.startup button:hover { border-color: var(--accent); color: var(--accent); }
+.startup button {
+  min-height: 34px; padding: 0 16px; border: 1px solid var(--line); border-radius: 0; background: none; color: var(--fg0); font-weight: 600;
+  transition: background-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)), border-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.startup button:hover { background: var(--bg1); border-color: var(--fg1); }
+@media (prefers-reduced-motion: reduce) {
+  .startup button { transition: none !important; }
+}

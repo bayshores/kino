@@ -136,18 +136,73 @@ export function callLine(call) {
   return call.held || call.waiting || call.isError ? [call.label, callSummary(call)].filter(Boolean).join(", ") : call.label;
 }
 
-/** One line about a call. Edit receipts are JSON, so they become "card, headline → rev 2". */
+// Removes raw tool JSON snippets ("{op: ...}", "{action: ...}") from plain-English error text.
+function cleanErrorWords(words) {
+  return String(words ?? "")
+    .replace(/\s*\{[^}]*\}?/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .replace(/[:;,\s]+$/, "")
+    .trim();
+}
+
+// Extracts a short plain-English message from a JSON payload (whole or truncated at 600 chars).
+function jsonMessage(raw) {
+  let parsed = null;
+  try {
+    const value = JSON.parse(raw);
+    if (value && typeof value === "object" && !Array.isArray(value)) parsed = value;
+  } catch { /* truncated JSON: fall back to field matching below */ }
+  const field = (key) => {
+    if (parsed && typeof parsed[key] === "string") return parsed[key];
+    const match = raw.match(new RegExp(`"${key}"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"?`));
+    if (!match) return "";
+    try { return JSON.parse(`"${match[1].replace(/\\$/, "")}"`); } catch { return match[1].replace(/\\"/g, '"'); }
+  };
+  const errorCode = field("error");
+  const isErrorShape = Boolean(parsed?.error || errorCode);
+  const direct = field("reason") || field("message") || field("summary") || field("text");
+  if (direct) {
+    const clean = cleanErrorWords(direct);
+    if (clean) return cut(clean, 140);
+  }
+  if (isErrorShape) {
+    const code = cleanErrorWords(errorCode.replaceAll("_", " "));
+    return code ? cut(code, 140) : "Request failed";
+  }
+  return "";
+}
+
+/** One line about a call. Edit receipts become "card, headline → rev 2"; JSON errors become plain words. */
 export function callSummary(call) {
-  const text = String(call?.summary ?? "");
-  if (call?.verb !== "edit" || !text.startsWith("{")) return text;
-  // The input arrives as compact JSON text, cut at 600 characters.
-  const asked = typeof call.input === "string" ? call.input : JSON.stringify(call.input ?? {});
-  const rev = call.rev ?? text.match(/"rev":(\d+)/)?.[1];
-  const after = rev ? ` → rev ${rev}` : "";
-  const retry = asked.match(/"retry":"([^"]+)"/)?.[1];
-  if (retry) return `retry ${retry}${after}`;
-  const names = [...new Set([...asked.matchAll(/"(?:name|layer|layerId|scene|sceneId)":"([^"]{1,40})"/g)].map((match) => match[1]))];
-  const kinds = [...new Set([...asked.matchAll(/"op":"([a-z_]+)"/g)].map((match) => match[1]))];
-  const what = names.length ? `${names.slice(0, 3).join(", ")}${names.length > 3 ? "…" : ""}` : kinds.slice(0, 2).join(", ") || "edit";
-  return `${what}${after}`;
+  const text = String(call?.summary ?? "").trim();
+  if (!text) return "";
+  const isJson = text.startsWith("{");
+  const embedded = !isJson ? text.indexOf('{"') : -1;
+  if (embedded > 0 && /"(?:error|reason|message)"\s*:/.test(text.slice(embedded))) {
+    const parsed = jsonMessage(text.slice(embedded));
+    const head = text.slice(0, embedded).replace(/[:,\s]+$/, "").trim();
+    if (parsed) return head && !parsed.toLowerCase().includes(head.toLowerCase()) ? cut(`${head}: ${parsed}`, 140) : parsed;
+    return head || "Request failed";
+  }
+  if (isJson) {
+    const hasError = Boolean(call?.isError) || /"error"\s*:/.test(text);
+    if (hasError || (call?.verb !== "edit" && /"(?:reason|message)"\s*:/.test(text))) {
+      const message = jsonMessage(text);
+      if (message) return message;
+      if (hasError) return "Request failed";
+    }
+    if (call?.verb !== "edit") return text;
+    // The input arrives as compact JSON text, cut at 600 characters.
+    const asked = typeof call.input === "string" ? call.input : JSON.stringify(call.input ?? {});
+    const rev = call.rev ?? text.match(/"rev":(\d+)/)?.[1];
+    const after = rev ? ` → rev ${rev}` : "";
+    const retry = asked.match(/"retry":"([^"]+)"/)?.[1];
+    if (retry) return `retry ${retry}${after}`;
+    const names = [...new Set([...asked.matchAll(/"(?:name|layer|layerId|scene|sceneId)":"([^"]{1,40})"/g)].map((match) => match[1]))];
+    const kinds = [...new Set([...asked.matchAll(/"op":"([a-z_]+)"/g)].map((match) => match[1]))];
+    const what = names.length ? `${names.slice(0, 3).join(", ")}${names.length > 3 ? "…" : ""}` : kinds.slice(0, 2).join(", ") || "edit";
+    return `${what}${after}`;
+  }
+  return text;
 }

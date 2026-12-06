@@ -4,7 +4,7 @@
   max-width: 230px;
   align-items: center;
   color: var(--fg0);
-  font: 12px/1.35 var(--mono);
+  font: 12px/1.35 var(--sans);
 }
 
 .presence-avatars--open {
@@ -36,22 +36,24 @@
   justify-content: center;
   border: 1px solid var(--bg0);
   border-radius: 0;
-  background: var(--presence-color, var(--agent));
+  background: var(--presence-color, #0e7490);
   box-shadow: none;
   color: #fff;
+  font-family: var(--mono-ui);
   font-size: 11px;
-  font-weight: 650;
+  font-weight: 700;
   letter-spacing: -0.02em;
   line-height: 1;
   user-select: none;
 }
 
 .presence-avatars__self-label {
-  padding: 3px 5px;
+  padding: 3px 6px;
   border-radius: 0;
   background: var(--bg2);
-  color: var(--accent);
-  font-size: 10px;
+  color: var(--fg0);
+  font-family: var(--mono-ui);
+  font-size: 11px;
   font-weight: 600;
   line-height: 1;
 }
@@ -69,10 +71,13 @@
   background: var(--bg1);
   color: var(--fg0);
   cursor: pointer;
-  font: inherit;
-  font-size: 10px;
+  font-family: var(--mono-ui);
+  font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
+  transition:
+    background-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)),
+    border-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
 }
 
 .presence-avatars__more:hover {
@@ -114,11 +119,13 @@
   padding: 5px;
   border: 1px solid var(--line);
   border-radius: 0;
-  background: var(--bg2);
-  box-shadow: none;
+  background: var(--bg1);
+  box-shadow: 0 14px 36px rgb(0 0 0 / 0.25);
   scrollbar-color: var(--line) transparent;
   scrollbar-width: thin;
+  animation: presence-pop-in var(--t-ui, 180ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
 }
+@keyframes presence-pop-in { from { opacity: 0; transform: translateY(-4px); } }
 
 .presence-avatars__list {
   display: flex;
@@ -150,10 +157,11 @@
   cursor: pointer;
   font: inherit;
   text-align: left;
+  transition: background-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
 }
 
 .presence-avatars .presence-avatars__person:hover:not(:disabled) {
-  background: var(--bg1);
+  background: var(--bg2);
 }
 
 .presence-avatars .presence-avatars__person:disabled {
@@ -163,7 +171,7 @@
 .presence-avatars .presence-avatars__person:focus-visible,
 .presence-avatars .presence-avatars__more:focus-visible,
 .presence-avatars .presence-avatars__follow:focus-visible {
-  outline: 1px solid var(--accent);
+  outline: var(--focus-ring, 2px solid var(--accent));
   outline-offset: 2px;
 }
 
@@ -213,5 +221,12 @@
 @media (max-width: 420px) {
   .presence-avatars__popover {
     width: min(320px, calc(100vw - 16px));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .presence-avatars *, .presence-avatars *::before, .presence-avatars *::after {
+    animation: none !important;
+    transition: none !important;
   }
 }

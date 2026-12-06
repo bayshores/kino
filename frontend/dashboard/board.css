@@ -47,7 +47,10 @@
 .cut-play { all: unset; position: absolute; inset: 0; display: grid; place-items: center; cursor: pointer; }
 .cut-badge {
   display: grid; place-items: center; width: 56px; height: 56px; color: #fff; background: rgb(0 0 0 / 0.55);
-  transition: opacity var(--quick) var(--ease-in), transform var(--quick) var(--ease-in), background-color var(--quick) var(--ease-in);
+  transition:
+    opacity var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)),
+    transform var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)),
+    background-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
 }
 .cut-play:hover .cut-badge { background: rgb(0 0 0 / 0.78); }
 .cut-play:active .cut-badge { transform: scale(0.94); }
@@ -62,16 +65,16 @@
 .board-strip { min-width: 0; padding: 6px 0 2px; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
 .strip-track { position: relative; min-width: 100%; cursor: pointer; touch-action: pan-x pan-y; user-select: none; }
 .strip-shots { display: flex; height: var(--strip-h); margin: 0; padding: 0; list-style: none; }
-.strip-shots li { box-sizing: border-box; flex: none; min-width: 0; padding: 0 1px; container-type: inline-size; animation: strip-in var(--panel) var(--ease-out) backwards; animation-delay: calc(var(--at, 0) * 30ms); }
+.strip-shots li { box-sizing: border-box; flex: none; min-width: 0; padding: 0 1px; container-type: inline-size; animation: strip-in var(--t-panel, 260ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)) backwards; animation-delay: calc(var(--at, 0) * 30ms); }
 @keyframes strip-in { from { opacity: 0; transform: translateY(4px); } }
 .board-clip { all: unset; box-sizing: border-box; position: relative; display: block; width: 100%; height: 100%; overflow: hidden; background: #000; cursor: pointer; }
 /* The shot's still, side by side as on a strip of film. The shots not picked are dimmed. */
-.clip-film { position: absolute; inset: 0; display: grid; place-items: center; background-repeat: no-repeat; background-size: cover; background-position: 50% 40%; opacity: 0.55; transition: opacity var(--quick) var(--ease-in); }
+.clip-film { position: absolute; inset: 0; display: grid; place-items: center; background-repeat: no-repeat; background-size: cover; background-position: 50% 40%; opacity: 0.55; transition: opacity var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)); }
 .board-clip:hover .clip-film { opacity: 0.8; }
 .board-clip.on .clip-film { opacity: 1; }
 /* The picked shot's ring: two tones, so it shows on a light and on a dark picture. */
 .board-clip.on::after { content: ""; position: absolute; inset: 0; box-shadow: inset 0 0 0 2px var(--fg0), inset 0 0 0 3px var(--bg0); pointer-events: none; }
-.board-clip:focus-visible { outline: 2px solid var(--fg0); outline-offset: 2px; }
+.board-clip:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
 .board-clip.removed .clip-film { opacity: 0.18; }
 .board-clip.removed .clip-n { text-decoration: line-through; }
 /* On a shot: its number (and story role), its length, and its marks in the other corner. */
@@ -92,9 +95,9 @@
 /* The song's beats, the pointer's line and the playhead. */
 .strip-beats { display: block; width: 100%; height: 6px; margin-top: 3px; overflow: visible; }
 .strip-beats path { fill: none; stroke: var(--fg2); stroke-width: 1; }
-.strip-hover, .strip-playhead { position: absolute; top: -4px; bottom: -2px; width: 2px; margin-left: -1px; pointer-events: none; }
+.strip-hover, .strip-playhead { position: absolute; top: -4px; bottom: -2px; left: 0; width: 2px; margin-left: -1px; pointer-events: none; }
 .strip-hover { width: 1px; margin-left: 0; background: var(--fg0); opacity: 0.55; }
-.strip-playhead { background: var(--yellow); box-shadow: 0 0 0 1px rgb(0 0 0 / 0.35); transition: left var(--quick) var(--ease-out); }
+.strip-playhead { background: var(--yellow); box-shadow: 0 0 0 1px rgb(0 0 0 / 0.35); will-change: transform; transition: transform var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)); }
 .strip-playhead::before { content: ""; position: absolute; top: 0; left: -3px; width: 8px; height: 6px; background: var(--yellow); }
 /* While it plays or is dragged the playhead is where the time is, with no glide. */
 .board.playing .strip-playhead, .strip-track:active .strip-playhead { transition: none; }
@@ -105,21 +108,23 @@
   border-left: 1px solid var(--line-soft); contain: size; overflow-y: auto; scrollbar-width: thin;
 }
 .board-shot:focus { outline: none; }
-.board-shot:focus-visible { outline: 1px solid var(--fg0); outline-offset: -1px; }
+.board-shot:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: -2px; }
 .shot-head { display: flex; align-items: center; gap: 12px; }
 .board-row-head { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; }
 .board-row-head strong { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; color: var(--fg0); }
 .shot-steps { display: flex; flex: none; gap: 2px; }
 .shot-step {
   all: unset; box-sizing: border-box; display: inline-grid; place-items: center; width: 32px; height: 32px; cursor: pointer; color: var(--fg1);
-  transition: background-color var(--quick) var(--ease-in), color var(--quick) var(--ease-in);
+  transition:
+    background-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)),
+    color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
 }
 .shot-step:hover { background: var(--bg1); color: var(--fg0); }
-.shot-step:focus-visible { outline: 1px solid var(--fg0); }
+.shot-step:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
 .shot-step .ui-icon { width: 16px; height: 16px; }
 .shot-step .flip { transform: scaleX(-1); }
 /* The shot's own part comes in from the side when the shot changes (not while the cut plays). */
-.shot-content { display: flex; flex-direction: column; gap: 14px; min-width: 0; animation: shot-in var(--panel) var(--ease-out) backwards; }
+.shot-content { display: flex; flex-direction: column; gap: 14px; min-width: 0; animation: shot-in var(--t-panel, 260ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)) backwards; }
 @keyframes shot-in { from { opacity: 0; transform: translateX(6px); } }
 .board.playing .shot-content { animation: none; }
 .board-why { font-size: 15px; line-height: 1.45; color: var(--fg0); }
@@ -132,10 +137,10 @@
 .option-cards { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; }
 .board-option { all: unset; box-sizing: border-box; display: grid; align-content: start; gap: 6px; min-width: 0; font-size: 13px; color: var(--fg-mid); }
 button.board-option { cursor: pointer; }
-button.board-option:focus-visible { outline: 1px solid var(--fg0); outline-offset: 3px; }
+button.board-option:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
 .board-option.on { color: var(--fg0); }
 .option-picture { position: relative; display: block; overflow: hidden; background: #000; }
-.option-picture img { display: block; width: 100%; height: 100%; object-fit: cover; transition: opacity var(--quick) var(--ease-in); }
+.option-picture img { display: block; width: 100%; height: 100%; object-fit: cover; transition: opacity var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)); }
 button.board-option:hover .option-picture img { opacity: 0.82; }
 .board-option.on .option-picture { outline: 2px solid var(--yellow); outline-offset: -2px; }
 .option-letter { top: 6px; left: 6px; }
@@ -146,10 +151,10 @@ button.board-option:hover .option-picture img { opacity: 0.82; }
 .shot-direct { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .shot-length { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 .stepper { display: inline-flex; align-items: center; height: 32px; box-shadow: inset 0 0 0 1px var(--line); }
-.stepper button { all: unset; box-sizing: border-box; display: inline-grid; place-items: center; width: 32px; height: 32px; cursor: pointer; color: var(--fg0); transition: background-color var(--quick) var(--ease-in); }
+.stepper button { all: unset; box-sizing: border-box; display: inline-grid; place-items: center; width: 32px; height: 32px; cursor: pointer; color: var(--fg0); transition: background-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)); }
 .stepper button:hover:not(:disabled) { background: var(--bg1); }
 .stepper button:disabled { color: var(--fg2); cursor: default; }
-.stepper button:focus-visible { outline: 1px solid var(--fg0); outline-offset: -1px; }
+.stepper button:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: -2px; }
 .stepper output, .shot-length-value { min-width: 6ch; text-align: center; font-family: var(--mono-ui); font-size: 13px; color: var(--fg0); font-variant-numeric: tabular-nums; }
 .shot-length-value { min-width: 0; text-align: left; color: var(--fg-mid); }
 .shot-length .board-change { font-size: 12px; color: var(--fg1); }
@@ -211,9 +216,9 @@ button.board-option:hover .option-picture img { opacity: 0.82; }
 .answer-chips .ui-chip { gap: 4px; padding-right: 0; min-height: 24px; font-size: 12px; color: var(--fg-mid); white-space: normal; }
 .answer-chips button { all: unset; display: inline-grid; place-items: center; width: 22px; height: 22px; cursor: pointer; color: var(--fg1); }
 .answer-chips button:hover { color: var(--fg0); }
-.answer-chips button:focus-visible { outline: 1px solid var(--fg0); outline-offset: -2px; }
+.answer-chips button:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: -2px; }
 .answer-chips .ui-icon { width: 11px; height: 11px; }
-.stop-note { box-sizing: border-box; display: flex; align-items: center; gap: 10px; width: min(100%, 640px); min-height: 40px; padding: 0 12px; color: var(--fg2); box-shadow: inset 0 -1px 0 var(--line); transition: box-shadow var(--quick) var(--ease-in); }
+.stop-note { box-sizing: border-box; display: flex; align-items: center; gap: 10px; width: min(100%, 640px); min-height: 40px; padding: 0 12px; color: var(--fg2); box-shadow: inset 0 -1px 0 var(--line); transition: box-shadow var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)); }
 .stop-note:focus-within { color: var(--fg0); box-shadow: inset 0 -1px 0 var(--fg0); }
 .dash .stop-answer .stop-note textarea { flex: 1; min-width: 0; min-height: 0; max-height: 6lh; padding: 10px 0; border: 0; border-radius: 0; background: none; resize: none; field-sizing: content; font: 15px/20px var(--sans); color: var(--fg0); }
 .dash .stop-answer .stop-note textarea:focus, .dash .stop-answer .stop-note textarea:focus-visible { outline: none; }
@@ -228,7 +233,7 @@ button.board-option:hover .option-picture img { opacity: 0.82; }
 .board-facts { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 12px; color: var(--fg1); }
 .board-title { font-family: var(--mono-ui); font-size: 12px; color: var(--fg2); }
 .board-title:focus { outline: none; }
-.board-title:focus-visible { outline: 1px solid var(--fg0); outline-offset: 2px; }
+.board-title:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
 .board-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .board-chips .ui-chip { min-height: 24px; color: var(--fg-mid); }
 .board-try-count { margin-left: 2px; }
@@ -243,11 +248,12 @@ button.board-option:hover .option-picture img { opacity: 0.82; }
 .board-calls li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--line-soft); }
 .board-calls .said-no .call-words { text-decoration: line-through; color: var(--fg2); }
 .call-no {
-  all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 4px; flex: none; height: 26px; padding: 0 10px; cursor: pointer;
-  font-size: 12px; font-weight: 600; color: var(--fg0); box-shadow: inset 0 0 0 1px var(--line); transition: background-color var(--quick) var(--ease-in);
+  all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 4px; flex: none; height: 32px; padding: 0 12px; cursor: pointer;
+  font-size: 12px; font-weight: 600; color: var(--fg0); box-shadow: inset 0 0 0 1px var(--line);
+  transition: background-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
 }
 .call-no:hover { background: var(--bg1); }
-.call-no:focus-visible { outline: 1px solid var(--fg0); outline-offset: 2px; }
+.call-no:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
 .call-no[aria-pressed="true"] { background: var(--solid); color: var(--on-solid); box-shadow: none; }
 .call-no .ui-icon { width: 12px; height: 12px; }
 .board-section { margin: 12px 0 4px; font-size: 13px; font-weight: 700; color: var(--fg0); }
@@ -274,8 +280,10 @@ button.board-option:hover .option-picture img { opacity: 0.82; }
 .phone .board-lines > div { grid-template-columns: minmax(0, 1fr); }
 
 @media (prefers-reduced-motion: reduce) {
-  .strip-shots li, .shot-content, .stop-card .voice-line { animation: none; }
-  .clip-film, .cut-badge, .strip-playhead, .shot-step, .stepper button, .option-picture img, .board-more summary, .stop-note, .board-calls-box summary, .call-no { transition: none; }
+  .board *, .board *::before, .board *::after, .stop-card *, .stop-card *::before, .stop-card *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 /* The answers wrap when the row is narrow (a phone), and a phone's buttons are 44 px tall. */
 .stop-ask-row .voice-answers { flex: 0 1 auto; flex-wrap: wrap; justify-content: center; max-width: 100%; }
