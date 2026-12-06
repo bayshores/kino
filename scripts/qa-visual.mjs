@@ -1,0 +1,479 @@
+#!/usr/bin/env node
+// Tier C one-command hand-run Electron visual QA matrix (NOT part of npm test).
+// Builds if changed, launches the real Electron desktop app hidden, unfocusable and muted on a
+// temporary profile and data folder, seeds deterministic empty-1s and rich projects, captures:
+//   - 2 themes (dark, light) x 4 widths (960x700, 1160x760, 1440x900, 1720x980) + 125% & 150% zoom
+//     across reachable screens (stage, stage-timeline, stage-history, try-pick, brief, projects,
+//     settings, crew, inspire, library, share)
+//   - hover, tooltip-clamping and focus-visible captures in both themes
+//   - 2x Retina beginFrameSubscription tiled contact sheets for theme switch, History toggle,
+//     Timeline toggle and Settings -> Stage return
+// Runs the shared DOM geometry/contrast/no-scroll audit on every state, writes report.json + PNGs
+// into .local/qa-visual/<timestamp>/, supports --baseline <dir> pixel diffs (tests/golden/compare.mjs),
+// and auto-prunes older runs keeping only the last 3 runs.
+//
+//   npm run qa:visual [-- --baseline <dir>] [-- --out <dir>] [-- --quick] [-- --no-build]
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import { createCanvas, loadImage } from "@napi-rs/canvas";
+import { _electron as electron } from "playwright-core";
+import { auditPageGeometry } from "../tests/dashboard-browser.support.mjs";
+import { comparePixels, decodePng, encodePng, MAX_MISMATCH_RATIO } from "../tests/golden/compare.mjs";
+
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const require = createRequire(import.meta.url);
+const QA_BASE = path.join(root, ".local", "qa-visual");
+const KEEP_RUNS = 3;
+
+const WIDTHS = [
+  [960, 700],
+  [1160, 760],
+  [1440, 900],
+  [1720, 980],
+];
+
+function parseArgs(argv) {
+  const opts = { baseline: null, out: null, quick: false, build: true };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--quick") { opts.quick = true; continue; }
+    if (arg === "--no-build") { opts.build = false; continue; }
+    if (arg === "--baseline" && argv[i + 1]) { opts.baseline = path.resolve(argv[++i]); continue; }
+    if (arg === "--out" && argv[i + 1]) { opts.out = path.resolve(argv[++i]); continue; }
+    throw new Error(`Unknown option: ${arg}`);
+  }
+  return opts;
+}
+
+function timestampId() {
+  return new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+}
+
+async function pruneOldRuns(baseDir, keep = KEEP_RUNS) {
+  if (!existsSync(baseDir)) return [];
+  const entries = (await readdir(baseDir, { withFileTypes: true }))
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort();
+  const removed = [];
+  while (entries.length > keep) {
+    const oldest = entries.shift();
+    await rm(path.join(baseDir, oldest), { recursive: true, force: true });
+    removed.push(oldest);
+  }
+  return removed;
+}
+
+async function waitForRuntime(profile, timeoutMs = 30_000) {
+  const file = path.join(profile, "runtime.json");
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const text = await readFile(file, "utf8");
+      const parsed = JSON.parse(text);
+      if (parsed?.origin && parsed?.ownerToken) return parsed;
+    } catch { /* starting */ }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`Timed out waiting for ${file}`);
+}
+
+async function seedProjects(runtime) {
+  const call = async (verb, body, session = "qa-visual-agent-1") => {
+    const response = await fetch(`${runtime.origin}/api/agent/${verb}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Kino-Owner": runtime.ownerToken,
+        "x-kino-session": session,
+      },
+      body: JSON.stringify({ client: "claude-code", ...body }),
+    });
+    if (response.status !== 200) throw new Error(`${verb} returned ${response.status}: ${(await response.text()).slice(0, 200)}`);
+    return response.json();
+  };
+
+  await call("project", { action: "create", id: "empty-1s", name: "Empty 1s", width: 1280, height: 720, duration: 1 });
+  await call("project", { action: "create", id: "rich", name: "QA Visual Reel", width: 1280, height: 720, duration: 6 });
+  await call("edit", {
+    project: "rich",
+    ops: [
+      { op: "add_layer", type: "rectangle", name: "Backdrop", x: 0, y: 0, width: 1280, height: 720, fill: "#12151a" },
+      { op: "add_layer", type: "text", name: "Headline", text: "Visual QA Matrix", x: 140, y: 210, width: 1000, height: 140, fontSize: 84, color: "#f4f2ec" },
+      { op: "add_layer", type: "text", name: "Subhead", text: "Deterministic Electron capture", x: 140, y: 370, width: 840, height: 80, fontSize: 36, color: "#c9c6be" },
+      { op: "add_layer", type: "rectangle", name: "AccentBar", x: 140, y: 470, width: 320, height: 14, fill: "#f7d417" },
+    ],
+  });
+  await call("notes", { project: "rich", action: "set_plan", steps: ["Build scenes", "Check themes", "Verify motion"] });
+  await call("notes", { project: "rich", action: "add", text: "Check contrast in light theme.", time: 1.5 });
+  // Seed an ask/pick question round cleanly so the try-pick flow is reachable without spawning renders.
+  await call("notes", {
+    project: "rich",
+    action: "ask",
+    question: "Which opener pacing reads cleaner?",
+    options: [
+      { name: "Snappy 0.3s entry", detail: "Tight title reveal" },
+      { name: "Measured 0.6s entry", detail: "Slower title fade" },
+    ],
+  }).catch(() => null);
+}
+
+async function launchHiddenApp({ dataDir, profileDir, dpr = 1 }) {
+  const args = [root, `--user-data-dir=${profileDir}`];
+  if (dpr !== 1) args.push(`--force-device-scale-factor=${dpr}`);
+  const app = await electron.launch({
+    executablePath: require("electron"),
+    args,
+    env: { ...process.env, MOTION_DATA_DIR: path.resolve(dataDir) },
+  });
+  const page = await app.firstWindow();
+  await app.evaluate(({ BrowserWindow }) => {
+    for (const w of BrowserWindow.getAllWindows()) {
+      w.setFocusable(false);
+      w.blur();
+      w.setOpacity(0);
+      w.setIgnoreMouseEvents(true);
+      w.webContents.setAudioMuted(true);
+    }
+  });
+  return { app, page };
+}
+
+async function setWindowState(app, page, { width, height, zoom = 1, theme = "dark" }) {
+  await app.evaluate(({ BrowserWindow }, opts) => {
+    for (const w of BrowserWindow.getAllWindows()) {
+      w.setContentSize(opts.width, opts.height);
+      w.webContents.setZoomFactor(opts.zoom);
+    }
+  }, { width, height, zoom });
+  await page.emulateMedia({ colorScheme: theme });
+  await page.evaluate((value) => {
+    try { localStorage.setItem("dashboard.theme", value); } catch {}
+    document.documentElement.dataset.theme = value;
+  }, theme);
+  await page.waitForTimeout(80);
+}
+
+async function navigateScreen(page, screen) {
+  if (screen === "stage" || screen === "stage-timeline" || screen === "stage-history") {
+    await page.keyboard.press("F1");
+    await page.waitForSelector(".panes.screening", { timeout: 10_000 });
+    const wantTimeline = screen === "stage-timeline";
+    const wantHistory = screen === "stage-history";
+    const tl = page.locator(".top-right .timeline-toggle");
+    if (await tl.count()) {
+      const pressed = await tl.getAttribute("aria-pressed");
+      if ((wantTimeline && pressed !== "true") || (!wantTimeline && screen === "stage" && pressed === "true")) {
+        await tl.click();
+        await page.waitForTimeout(100);
+      }
+    }
+    const hist = page.locator(".top-right .history-toggle");
+    if (await hist.count()) {
+      const pressed = await hist.getAttribute("aria-pressed");
+      if ((wantHistory && pressed !== "true") || (!wantHistory && screen === "stage" && pressed === "true")) {
+        await hist.click();
+        await page.waitForTimeout(120);
+      }
+    }
+    return;
+  }
+  if (screen === "brief") {
+    await page.click("#project-name");
+    await page.waitForSelector(".screen-wrap.is-brief", { timeout: 10_000 });
+    return;
+  }
+  if (screen === "projects") {
+    await page.click(".topline .brand");
+    await page.waitForSelector(".screen-wrap.is-projects", { timeout: 10_000 });
+    return;
+  }
+  if (screen === "settings") {
+    await page.click('.topline button[aria-label="Settings"]');
+    await page.waitForSelector(".screen-wrap.is-settings", { timeout: 10_000 });
+    return;
+  }
+  if (screen === "crew") {
+    await page.keyboard.press("F2");
+    await page.waitForSelector(".screen-wrap.is-crew", { timeout: 10_000 });
+    return;
+  }
+  if (screen === "inspire") {
+    await page.keyboard.press("F3");
+    await page.waitForSelector(".screen-wrap.is-inspire", { timeout: 10_000 });
+    return;
+  }
+  if (screen === "library") {
+    await page.keyboard.press("F4");
+    await page.waitForSelector(".screen-wrap.is-library", { timeout: 10_000 });
+    return;
+  }
+  if (screen === "share") {
+    await page.keyboard.press("F1");
+    await page.waitForSelector("#share-button", { timeout: 10_000 });
+    const open = await page.locator("#share-box").count();
+    if (!open) await page.click("#share-button");
+    await page.waitForSelector("#share-box", { timeout: 10_000 });
+    return;
+  }
+  if (screen === "try-pick") {
+    await page.keyboard.press("F1");
+    await page.waitForSelector(".panes.screening", { timeout: 10_000 });
+    const tryBtn = page.locator("button:has-text('Pick'), button:has-text('Compare')").first();
+    if (await tryBtn.count()) {
+      await tryBtn.click();
+      await page.waitForTimeout(150);
+    }
+  }
+}
+
+/** Records presented frames via Electron webContents.beginFrameSubscription(false, cb) and tiles them into a PNG contact sheet. */
+async function captureMotionStrip(app, action, outPath, { maxFrames = 36, settleMs = 700 } = {}) {
+  await app.evaluate(({ BrowserWindow }, limit) => {
+    const w = BrowserWindow.getAllWindows()[0];
+    globalThis.__qaStrip = { raw: [], t0: Date.now() };
+    w.webContents.beginFrameSubscription(false, (image) => {
+      if (!globalThis.__qaStrip || globalThis.__qaStrip.raw.length >= limit) {
+        try { w.webContents.endFrameSubscription(); } catch {}
+        return;
+      }
+      if (!image.isEmpty()) globalThis.__qaStrip.raw.push({ dt: Date.now() - globalThis.__qaStrip.t0, png: image.toPNG().toString("base64") });
+    });
+  }, maxFrames);
+
+  let frames = [];
+  try {
+    await action();
+    await new Promise((resolve) => setTimeout(resolve, settleMs));
+  } finally {
+    frames = await app.evaluate(({ BrowserWindow }) => {
+      const w = BrowserWindow.getAllWindows()[0];
+      try { w.webContents.endFrameSubscription(); } catch {}
+      const out = globalThis.__qaStrip?.raw ?? [];
+      globalThis.__qaStrip = null;
+      return out;
+    });
+  }
+
+  if (!frames.length) return { file: outPath, frames: 0 };
+
+  // Tile up to 12 evenly spaced frames into a 4-column PNG contact sheet.
+  const pickCount = Math.min(12, frames.length);
+  const picked = [];
+  for (let i = 0; i < pickCount; i += 1) {
+    const idx = pickCount === 1 ? 0 : Math.round((i * (frames.length - 1)) / (pickCount - 1));
+    picked.push(frames[idx]);
+  }
+  const tileW = 480;
+  const tileH = 300;
+  const gap = 8;
+  const cols = Math.min(4, picked.length);
+  const rows = Math.ceil(picked.length / cols);
+  const canvas = createCanvas(cols * tileW + (cols + 1) * gap, rows * tileH + (rows + 1) * gap);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#161618";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  for (let i = 0; i < picked.length; i += 1) {
+    const img = await loadImage(Buffer.from(picked[i].png, "base64"));
+    const x = gap + (i % cols) * (tileW + gap);
+    const y = gap + Math.floor(i / cols) * (tileH + gap);
+    ctx.drawImage(img, x, y, tileW, tileH);
+    ctx.fillStyle = "rgba(0, 0, 0, 0.72)";
+    ctx.fillRect(x, y + tileH - 22, 110, 22);
+    ctx.fillStyle = "#f4f2ec";
+    ctx.font = "13px sans-serif";
+    ctx.fillText(`#${i + 1} +${picked[i].dt}ms`, x + 6, y + tileH - 6);
+  }
+  await writeFile(outPath, await canvas.encode("png"));
+  return { file: outPath, frames: frames.length, tiled: picked.length };
+}
+
+async function diffAgainstBaseline(name, pngPath, baselineDir, diffDir) {
+  if (!baselineDir) return null;
+  const basePath = path.join(baselineDir, name);
+  if (!existsSync(basePath)) return { status: "new" };
+  const [expected, actual] = await Promise.all([decodePng(await readFile(basePath)), decodePng(await readFile(pngPath))]);
+  if (expected.width !== actual.width || expected.height !== actual.height) {
+    return { status: "size-mismatch", expected: `${expected.width}x${expected.height}`, actual: `${actual.width}x${actual.height}` };
+  }
+  const { mismatched, diff } = comparePixels(expected, actual);
+  const ratio = mismatched / (expected.width * expected.height);
+  const ok = ratio <= MAX_MISMATCH_RATIO;
+  let diffFile = null;
+  if (!ok) {
+    await mkdir(diffDir, { recursive: true });
+    diffFile = path.join(diffDir, name);
+    await writeFile(diffFile, await encodePng(expected.width, expected.height, diff));
+  }
+  return { status: ok ? "match" : "diff", mismatched, ratio: Math.round(ratio * 100000) / 100000, diffFile };
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const started = Date.now();
+  if (opts.build) {
+    execFileSync(process.execPath, [path.join(root, "scripts", "build-if-changed.mjs")], { cwd: root, stdio: "inherit" });
+  }
+
+  const outDir = opts.out ?? path.join(QA_BASE, timestampId());
+  const diffDir = path.join(outDir, "diffs");
+  await mkdir(outDir, { recursive: true });
+
+  const dataDir = await mkdtemp(path.join(tmpdir(), "kino-qa-visual-data-"));
+  const profile1x = await mkdtemp(path.join(tmpdir(), "kino-qa-visual-p1-"));
+  const profile2x = await mkdtemp(path.join(tmpdir(), "kino-qa-visual-p2-"));
+
+  const report = {
+    startedAt: new Date().toISOString(),
+    outDir,
+    quick: opts.quick,
+    baseline: opts.baseline,
+    captures: [],
+    motionStrips: [],
+    summary: { total: 0, auditPassed: 0, auditFailed: 0, pixelDiffs: 0 },
+  };
+
+  let app1;
+  let app2;
+  try {
+    // Pass 1: 1x full screen/width/theme/zoom + hover/tooltip/focus matrix.
+    const launched = await launchHiddenApp({ dataDir, profileDir: profile1x, dpr: 1 });
+    app1 = launched.app;
+    const page = launched.page;
+    await page.waitForSelector(".dash", { timeout: 30_000 });
+    const runtime = await waitForRuntime(profile1x);
+    await seedProjects(runtime);
+
+    const recordShot = async (name) => {
+      const file = `${name}.png`;
+      const pngPath = path.join(outDir, file);
+      const audit = await page.evaluate(auditPageGeometry, { checkContrast: true });
+      await page.screenshot({ path: pngPath });
+      const diff = await diffAgainstBaseline(file, pngPath, opts.baseline, diffDir);
+      report.captures.push({ name, file, audit, ...(diff ? { diff } : {}) });
+      report.summary.total += 1;
+      if (audit.ok) report.summary.auditPassed += 1;
+      else report.summary.auditFailed += 1;
+      if (diff && (diff.status === "diff" || diff.status === "size-mismatch")) report.summary.pixelDiffs += 1;
+    };
+
+    const themes = ["dark", "light"];
+    const widths = opts.quick ? [[960, 700], [1440, 900]] : WIDTHS;
+    const zooms = opts.quick ? [1.25] : [1.25, 1.5];
+    const screens = opts.quick
+      ? ["stage-timeline", "brief", "settings", "projects"]
+      : ["stage", "stage-timeline", "stage-history", "try-pick", "brief", "projects", "settings", "crew", "inspire", "library", "share"];
+
+    for (const project of ["rich", "empty-1s"]) {
+      const baseUrl = new URL(`/?project=${project}`, page.url()).href;
+      await page.goto(baseUrl);
+      await page.waitForSelector(".dash", { timeout: 30_000 });
+
+      for (const theme of themes) {
+        for (const [w, h] of widths) {
+          await setWindowState(app1, page, { width: w, height: h, zoom: 1, theme });
+          await navigateScreen(page, "stage-timeline");
+          await recordShot(`${project}-stage-${w}x${h}-${theme}`);
+        }
+        await setWindowState(app1, page, { width: 1440, height: 900, zoom: 1, theme });
+        for (const screen of screens) {
+          if (project === "empty-1s" && screen === "try-pick") continue;
+          await navigateScreen(page, screen);
+          await recordShot(`${project}-${screen}-1440x900-${theme}`);
+          if (screen === "share") {
+            const closeBtn = page.locator("#share-box button[aria-label='Close'], #share-button").first();
+            if (await closeBtn.count()) await closeBtn.click().catch(() => {});
+          }
+        }
+        if (project === "rich") {
+          for (const zoom of zooms) {
+            await setWindowState(app1, page, { width: 1440, height: 900, zoom, theme });
+            await navigateScreen(page, "stage-timeline");
+            await recordShot(`${project}-stage-zoom${Math.round(zoom * 100)}-${theme}`);
+            await navigateScreen(page, "settings");
+            await recordShot(`${project}-settings-zoom${Math.round(zoom * 100)}-${theme}`);
+          }
+          await setWindowState(app1, page, { width: 1440, height: 900, zoom: 1, theme });
+
+          // Hover, tooltip-clamping and focus-visible captures in both themes.
+          await navigateScreen(page, "stage-timeline");
+          const hoverBtn = page.locator(".top-right .timeline-toggle").first();
+          if (await hoverBtn.count()) {
+            await hoverBtn.hover();
+            await page.waitForTimeout(80);
+            await recordShot(`state-hover-${theme}`);
+          }
+          const track = page.locator(".p-timeline .row-button + .track").first();
+          if (await track.count()) {
+            const box = await track.boundingBox();
+            if (box) {
+              await page.mouse.move(box.x + box.width - 12, box.y + box.height / 2);
+              await page.waitForTimeout(120);
+              await recordShot(`state-tooltip-edge-${theme}`);
+            }
+          }
+          await page.mouse.move(4, 4);
+          await page.keyboard.press("Tab");
+          await page.keyboard.press("Tab");
+          await page.waitForTimeout(80);
+          await recordShot(`state-focus-visible-${theme}`);
+        }
+      }
+    }
+
+    await app1.close();
+    app1 = null;
+
+    // Pass 2: 2x Retina beginFrameSubscription tiled motion contact sheets.
+    const launched2x = await launchHiddenApp({ dataDir, profileDir: profile2x, dpr: 2 });
+    app2 = launched2x.app;
+    const page2 = launched2x.page;
+    await page2.waitForSelector(".dash", { timeout: 30_000 });
+    await page2.goto(new URL("/?project=rich", page2.url()).href);
+    await page2.waitForSelector(".panes.screening", { timeout: 30_000 });
+    await setWindowState(app2, page2, { width: 1440, height: 900, zoom: 1, theme: "dark" });
+
+    report.motionStrips.push({
+      name: "theme-switch",
+      ...await captureMotionStrip(app2, () => page2.click(".theme-switch"), path.join(outDir, "motion-theme-switch.png"), { settleMs: 700 }),
+    });
+    report.motionStrips.push({
+      name: "history-toggle",
+      ...await captureMotionStrip(app2, () => page2.click(".history-toggle"), path.join(outDir, "motion-history-toggle.png"), { settleMs: 360 }),
+    });
+    report.motionStrips.push({
+      name: "timeline-toggle",
+      ...await captureMotionStrip(app2, () => page2.click(".timeline-toggle"), path.join(outDir, "motion-timeline-toggle.png"), { settleMs: 360 }),
+    });
+    await page2.click('.topline button[aria-label="Settings"]');
+    await page2.waitForSelector(".screen-wrap.is-settings", { timeout: 10_000 });
+    report.motionStrips.push({
+      name: "settings-return",
+      ...await captureMotionStrip(app2, async () => {
+        await page2.click(".back-stage");
+        await page2.waitForSelector(".panes.screening", { timeout: 10_000 });
+      }, path.join(outDir, "motion-settings-return.png"), { settleMs: 300 }),
+    });
+  } finally {
+    await app1?.close().catch(() => {});
+    await app2?.close().catch(() => {});
+    await rm(profile1x, { recursive: true, force: true });
+    await rm(profile2x, { recursive: true, force: true });
+    await rm(dataDir, { recursive: true, force: true });
+  }
+
+  report.durationMs = Date.now() - started;
+  await writeFile(path.join(outDir, "report.json"), JSON.stringify(report, null, 2));
+  const pruned = opts.out ? [] : await pruneOldRuns(QA_BASE, KEEP_RUNS);
+  console.log(`qa:visual finished in ${(report.durationMs / 1000).toFixed(1)} s -> ${outDir}`);
+  console.log(`captures: ${report.summary.total} (audit passed: ${report.summary.auditPassed}, audit failed: ${report.summary.auditFailed}, pixel diffs: ${report.summary.pixelDiffs}); motion strips: ${report.motionStrips.length}`);
+  if (pruned.length) console.log(`pruned old runs: ${pruned.join(", ")}`);
+}
+
+await main();

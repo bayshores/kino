@@ -7,7 +7,7 @@
 // main-thread time (from a Chrome trace). Hand-run, not
 // part of npm test. Build first (npm run build); the app is muted and uses its own profile.
 //
-//   node scripts/playback-perf.mjs --data <data folder> [--seconds 84] [--size 1440x900] [--json out.json]
+//   node scripts/playback-perf.mjs --data <data folder> [--seconds 84] [--size 1440x900] [--json out.json] [--assert]
 //
 // --data is a kino data folder (MOTION_DATA_DIR) whose agent/current.json opens the project to
 // measure. Use a copy (store.json with only that project, media symlinked), never the owner's.
@@ -18,10 +18,15 @@ import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { _electron as electron } from "playwright-core";
 
+const CEILINGS = { minPicturesPerSecond: 28, maxWorstWaitMs: 120 };
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const require = createRequire(import.meta.url);
-const args = { seconds: "84", size: "1440x900" };
-for (let i = 2; i < process.argv.length; i += 2) args[process.argv[i].replace(/^--/, "")] = process.argv[i + 1];
+const args = { seconds: "84", size: "1440x900", assert: false };
+for (let i = 2; i < process.argv.length; i += 1) {
+  if (process.argv[i] === "--assert") { args.assert = true; continue; }
+  args[process.argv[i].replace(/^--/, "")] = process.argv[i + 1];
+  i += 1;
+}
 if (!args.data) throw new Error("Give --data <kino data folder>.");
 const [width, height] = args.size.split("x").map(Number);
 
@@ -140,3 +145,15 @@ console.log(`pictures/s ${(pictures / wall).toFixed(1)} over ${wall.toFixed(1)} 
 console.log(`worst waits ms (at scene s): ${waits.slice(0, 5).map(([ms, at]) => `${ms.toFixed(0)} (${at.toFixed(1)})`).join(", ")}`);
 console.log(`garbage collection ms: ${(gc.minor + gc.major).toFixed(0)} (minor ${gc.minor.toFixed(0)}, major ${gc.major.toFixed(0)}); longest ${Math.max(0, ...rec.trace.filter((event) => event[1].endsWith("GC")).map((event) => event[3])).toFixed(0)}`);
 console.log(`main thread ms a picture: animation frames ${(total("FireAnimationFrame") / Math.max(1, pictures)).toFixed(1)}, all tasks ${(total("ThreadControllerImpl::RunTask") / Math.max(1, pictures)).toFixed(1)}`);
+if (args.assert) {
+  const picturesPerSecond = wall > 0 ? pictures / wall : 0;
+  const worstWaitMs = waits[0]?.[0] ?? 0;
+  const failures = [];
+  if (!(picturesPerSecond >= CEILINGS.minPicturesPerSecond)) failures.push(`pictures/s ${picturesPerSecond.toFixed(1)} < ${CEILINGS.minPicturesPerSecond}`);
+  if (!(worstWaitMs < CEILINGS.maxWorstWaitMs)) failures.push(`worst wait ${worstWaitMs.toFixed(0)} ms >= ${CEILINGS.maxWorstWaitMs} ms`);
+  if (failures.length) {
+    console.error(`playback-perf --assert FAILED: ${failures.join("; ")}`);
+    process.exit(1);
+  }
+  console.log(`playback-perf --assert PASSED (pictures/s >= ${CEILINGS.minPicturesPerSecond}, worst wait < ${CEILINGS.maxWorstWaitMs} ms)`);
+}

@@ -95,3 +95,226 @@ test("the README's counts are the code's counts", async () => {
     assert.equal(Number(pattern.exec(readme)?.[1]), actual, `README.md ${pattern} should say ${actual}`);
   }
 });
+
+// ---- UI CSS motion, theme-safety, dual-theme WCAG contrast and copy guards ---------------------
+
+const CSS_MOTION_FILES = () => trackedFiles().filter((file) =>
+  (/^frontend\/dashboard\/[^/]+\.css$/.test(file) || file === "frontend/Viewer.css"));
+
+// Layout-thrashing transition properties banned unless explicitly allowlisted with a reason.
+const LAYOUT_TRANSITION_PROPS = new Set([
+  "all", "left", "top", "right", "bottom",
+  "width", "height", "min-width", "max-width", "min-height", "max-height",
+  "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
+  "padding", "padding-top", "padding-right", "padding-bottom", "padding-left",
+  "flex-grow", "flex-shrink", "flex-basis",
+]);
+const TRANSITION_ALLOWLIST = new Map([
+  // "<file>:<property>" -> "reason"
+]);
+
+function stripCssComments(css) {
+  return css.replace(/\/\*[\s\S]*?\*\//g, "");
+}
+
+function isLayoutProperty(prop) {
+  const name = prop.trim().toLowerCase();
+  return LAYOUT_TRANSITION_PROPS.has(name) || name.startsWith("grid-template-");
+}
+
+function transitionProperties(value) {
+  // Split comma-separated transition shorthands outside parentheses (e.g. cubic-bezier(...)).
+  const parts = [];
+  let depth = 0;
+  let current = "";
+  for (const ch of value) {
+    if (ch === "(") depth += 1;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    if (ch === "," && depth === 0) { parts.push(current); current = ""; }
+    else current += ch;
+  }
+  if (current.trim()) parts.push(current);
+  return parts.map((item) => item.trim().split(/\s+/)[0]).filter(Boolean);
+}
+
+test("dashboard and viewer CSS ban layout-thrashing transitions", () => {
+  const thrash = [];
+  for (const file of CSS_MOTION_FILES()) {
+    const clean = stripCssComments(readFileSync(path.join(ROOT, file), "utf8"));
+    for (const match of clean.matchAll(/(?:^|[;{}])\s*(transition|transition-property)\s*:\s*([^;{}]+)/gi)) {
+      const value = match[2].trim();
+      for (const prop of transitionProperties(value)) {
+        if (isLayoutProperty(prop) && !TRANSITION_ALLOWLIST.has(`${file}:${prop.toLowerCase()}`)) {
+          thrash.push(`${file}: transition on "${prop}" (${value})`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(thrash, [], `Layout-thrashing CSS transitions found (animate transform/opacity instead):\n${thrash.join("\n")}`);
+});
+
+test("every animated dashboard and viewer CSS file honors prefers-reduced-motion", () => {
+  const missingReduced = [];
+  for (const file of CSS_MOTION_FILES()) {
+    const clean = stripCssComments(readFileSync(path.join(ROOT, file), "utf8"));
+    let hasActiveMotion = false;
+    for (const match of clean.matchAll(/(?:^|[;{}])\s*(transition|transition-property|animation|animation-name)\s*:\s*([^;{}]+)/gi)) {
+      const lower = match[2].trim().toLowerCase();
+      if (lower !== "none" && !lower.startsWith("none ")) { hasActiveMotion = true; break; }
+    }
+    if (hasActiveMotion && !/@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)/i.test(clean)) {
+      missingReduced.push(file);
+    }
+  }
+  assert.deepEqual(missingReduced, [], `CSS files with animations/transitions missing @media (prefers-reduced-motion: reduce):\n${missingReduced.join("\n")}`);
+});
+
+test("dashboard CSS never puts theme-flipping text tokens on fixed-hue fills", () => {
+  const found = [];
+  const files = trackedFiles().filter((file) => /^frontend\/dashboard\/[^/]+\.css$/.test(file));
+  for (const file of files) {
+    const clean = stripCssComments(readFileSync(path.join(ROOT, file), "utf8"));
+    for (const match of clean.matchAll(/([^{}@]+)\{([^{}]+)\}/g)) {
+      const selector = match[1].trim().replace(/\s+/g, " ");
+      const body = match[2];
+      const hasFixedFill = /(?:^|;)\s*background(?:-color)?\s*:[^;]*var\(\s*--(who|yellow|rec)\b/i.test(body);
+      const hasFlipColor = /(?:^|;)\s*color\s*:[^;]*var\(\s*--(bg0|bg1|bg2|well)\b/i.test(body);
+      if (hasFixedFill && hasFlipColor) {
+        found.push(`${file} (${selector}): uses theme-flipping color on fixed-hue background`);
+      }
+    }
+  }
+  assert.deepEqual(found, [], `Theme-unsafe CSS rules found (use --on-who, --on-yellow, or fixed ink):\n${found.join("\n")}`);
+});
+
+function parseHex(hex) {
+  const clean = hex.trim().replace(/^#/, "");
+  const full = clean.length === 3 ? clean.split("").map((c) => c + c).join("") : clean;
+  if (!/^[0-9a-f]{6}$/i.test(full)) throw new Error(`Expected 6-digit hex color, got ${hex}`);
+  return [0, 2, 4].map((offset) => parseInt(full.slice(offset, offset + 2), 16) / 255);
+}
+
+function relativeLuminance(hex) {
+  const [r, g, b] = parseHex(hex).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function wcagContrast(fg, bg) {
+  const [hi, lo] = [relativeLuminance(fg), relativeLuminance(bg)].sort((a, b) => b - a);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function parseCssVars(block) {
+  const vars = {};
+  for (const match of block.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
+    vars[match[1]] = match[2].trim();
+  }
+  return vars;
+}
+
+test("dashboard and base CSS semantic tokens meet WCAG AA contrast in both dark and light themes", async () => {
+  const { PALETTE } = await import("../backend/agent/live.mjs");
+  const { PRESENCE_COLORS } = await import("../backend/presence.mjs");
+  const dashCss = stripCssComments(readFileSync(path.join(ROOT, "frontend/dashboard/dashboard.css"), "utf8"));
+  const baseCss = stripCssComments(readFileSync(path.join(ROOT, "frontend/base.css"), "utf8"));
+
+  const dashDarkMatch = dashCss.match(/(?:^|\n)\.dash\s*\{([^}]+)\}/);
+  const dashLightMatch = dashCss.match(/:root\[data-theme="light"\]\s+\.dash\s*\{([^}]+)\}/);
+  assert.ok(dashDarkMatch && dashLightMatch, "dashboard.css must define .dash and :root[data-theme=\"light\"] .dash");
+  const dashDark = parseCssVars(dashDarkMatch[1]);
+  const dashLight = { ...dashDark, ...parseCssVars(dashLightMatch[1]) };
+
+  const baseDarkMatch = baseCss.match(/:root\s*\{([^}]+)\}/);
+  const baseLightMatch = baseCss.match(/:root\[data-theme="light"\]\s*\{([^}]+)\}/);
+  assert.ok(baseDarkMatch && baseLightMatch, "base.css must define :root and :root[data-theme=\"light\"]");
+  const baseDark = parseCssVars(baseDarkMatch[1]);
+  const baseLight = { ...baseDark, ...parseCssVars(baseLightMatch[1]) };
+
+  const failures = [];
+  const check = (label, fg, bg, min) => {
+    const ratio = wcagContrast(fg, bg);
+    if (ratio < min) failures.push(`${label}: ${fg} on ${bg} is ${ratio.toFixed(2)}:1 (need >= ${min}:1)`);
+  };
+
+  for (const [theme, tokens] of [["dashboard dark", dashDark], ["dashboard light", dashLight]]) {
+    const textPairs = [
+      ["--fg0", "--bg0"], ["--fg-mid", "--bg0"], ["--fg1", "--bg0"], ["--fg2", "--bg0"],
+      ["--fg0", "--well"], ["--fg-mid", "--well"], ["--fg1", "--well"],
+      ["--fg0", "--bg1"], ["--fg-mid", "--bg1"], ["--fg1", "--bg1"],
+      ["--fg0", "--bg2"], ["--fg-mid", "--bg2"], ["--fg1", "--bg2"],
+      ["--ok", "--bg0"], ["--warn", "--bg0"], ["--err", "--bg0"],
+      ["--accent", "--bg0"], ["--agent", "--bg0"], ["--link", "--bg0"],
+      ["--ruler", "--lane"],
+      ["--on-yellow", "--yellow"], ["--on-accent", "--accent"], ["--on-solid", "--solid"],
+    ];
+    for (const [fg, bg] of textPairs) check(`${theme} ${fg} on ${bg}`, tokens[fg], tokens[bg], 4.5);
+    const voiceBg = tokens["--voice-bg"] === "transparent" ? tokens["--bg0"] : tokens["--voice-bg"];
+    check(`${theme} --voice on voice-bg`, tokens["--voice"], voiceBg, 4.5);
+    // Recording button is bold UI text on --rec.
+    check(`${theme} #ffffff on --rec`, "#ffffff", tokens["--rec"], 3.0);
+    // Focus ring and UI accents.
+    check(`${theme} --accent focus on --bg1`, tokens["--accent"], tokens["--bg1"], 3.0);
+    // --on-who against all 6 agent colors (5 live PALETTE colors + --yellow).
+    for (const color of [...PALETTE, tokens["--yellow"]]) {
+      check(`${theme} --on-who on agent ${color}`, tokens["--on-who"], color, 4.5);
+    }
+  }
+
+  for (const color of PRESENCE_COLORS) {
+    check(`presence #ffffff on ${color}`, "#ffffff", color, 4.5);
+  }
+
+  for (const [theme, tokens] of [["base dark", baseDark], ["base light", baseLight]]) {
+    for (const fg of ["--fg0", "--fg1", "--accent", "--ok", "--warn", "--err"]) {
+      check(`${theme} ${fg} on --bg0`, tokens[fg], tokens["--bg0"], 4.5);
+    }
+  }
+
+  assert.deepEqual(failures, [], `Dual-theme WCAG AA contrast failures:\n${failures.join("\n")}`);
+});
+
+function stripJsComments(source) {
+  let out = "";
+  let i = 0;
+  let quote = null;
+  while (i < source.length) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (quote) {
+      out += ch;
+      if (ch === "\\" && next !== undefined) { out += next; i += 2; continue; }
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      while (i < source.length && source[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) i += 1;
+      i += 2;
+      continue;
+    }
+    if (ch === "'" || ch === "\"" || ch === "`") quote = ch;
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+test("dashboard JSX contains no invented agent names in person-facing UI copy", () => {
+  const INVENTED = /\b(Nova|Juno|Atlas|Iris|Orion|Vega)\b/g;
+  const found = [];
+  const files = trackedFiles().filter((file) => /^frontend\/dashboard\/[^/]+\.jsx$/.test(file) && !/\.test\./.test(file));
+  for (const file of files) {
+    const clean = stripJsComments(readFileSync(path.join(ROOT, file), "utf8"));
+    const lines = clean.split("\n");
+    lines.forEach((line, index) => {
+      const matches = [...line.matchAll(INVENTED)].map((m) => m[0]);
+      if (matches.length) found.push(`${file}:${index + 1}: ${matches.join(", ")} -> ${line.trim().slice(0, 100)}`);
+    });
+  }
+  assert.deepEqual(found, [], `Invented agent names found in dashboard JSX (use "Agent" / agentLabels):\n${found.join("\n")}`);
+});

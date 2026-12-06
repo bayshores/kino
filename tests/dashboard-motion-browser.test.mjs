@@ -1,0 +1,309 @@
+// Permanent Tier B real-pixel motion guard suite (runs in <= 15 s at 2x Retina scale).
+// Records presented pixels via Electron webContents.beginFrameSubscription(false, cb) to catch
+// Retina-only view-transition bugs, 1-frame teleports, black flashes, and reduced-motion leaks.
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { decodePng } from "./golden/compare.mjs";
+import { q, sleep, startDashboard } from "./dashboard-browser.support.mjs";
+
+const AGENT_SESSION = "motion-guards-agent-1";
+
+let ctx;
+
+async function agent(verb, body = {}) {
+  const response = await ctx.server.api(`/api/agent/${verb}`, {
+    method: "POST",
+    body: { client: "claude-code", ...body },
+    headers: { "x-kino-session": AGENT_SESSION },
+  });
+  assert.equal(response.status, 200, `${verb} should answer 200`);
+  return response.json();
+}
+
+/** Samples a coarse grid of pixels from decoded RGBA ImageData for fast motion analysis. */
+function sampleGrid(img, step = 16) {
+  const cols = Math.floor(img.width / step);
+  const rows = Math.floor(img.height / step);
+  const points = [];
+  for (let row = 0; row < rows; row += 1) {
+    const y = row * step + Math.floor(step / 2);
+    for (let col = 0; col < cols; col += 1) {
+      const x = col * step + Math.floor(step / 2);
+      const idx = (y * img.width + x) * 4;
+      points.push({ x, y, r: img.data[idx], g: img.data[idx + 1], b: img.data[idx + 2] });
+    }
+  }
+  return points;
+}
+
+const colorDist = (a, b) => Math.abs(a.r - b.r) + Math.abs(a.g - b.g) + Math.abs(a.b - b.b);
+
+/** Fraction of pixels in the 4 outer page corners (clear of topline buttons and bottomline) matching target theme. */
+function cornerThemeMatch(img, targetTheme) {
+  const scaleX = img.width / 1440;
+  const scaleY = img.height / 900;
+  const gx = Math.max(8, Math.floor(14 * scaleX));
+  const topY = Math.floor(64 * scaleY);
+  const botY = Math.floor(840 * scaleY);
+  const bandH = Math.max(16, Math.floor(40 * scaleY));
+  const boxes = [
+    [2, topY, gx, topY + bandH],
+    [img.width - gx, topY, img.width - 2, topY + bandH],
+    [2, botY - bandH, gx, botY],
+    [img.width - gx, botY - bandH, img.width - 2, botY],
+  ];
+  let total = 0;
+  let matched = 0;
+  for (const [x0, y0, x1, y1] of boxes) {
+    for (let y = y0; y < y1; y += 2) {
+      for (let x = x0; x < x1; x += 2) {
+        const idx = (y * img.width + x) * 4;
+        const avg = (img.data[idx] + img.data[idx + 1] + img.data[idx + 2]) / 3;
+        total += 1;
+        if (targetTheme === "light" ? avg >= 195 : avg <= 55) matched += 1;
+      }
+    }
+  }
+  return total ? matched / total : 0;
+}
+
+/** True when a frame is essentially solid black (> 95% near-black pixels). */
+function isSolidBlack(img) {
+  const pts = sampleGrid(img, 24);
+  if (!pts.length) return false;
+  const dark = pts.filter((p) => p.r < 12 && p.g < 12 && p.b < 12).length;
+  return dark / pts.length > 0.95;
+}
+
+before(async () => {
+  ctx = await startDashboard({ prefix: "kino-motion-guards-", scaleFactor: 2, rateCheckMs: 0 });
+  await agent("project", { action: "create", id: "motion", name: "Motion Check", width: 1280, height: 720, duration: 4 });
+  await agent("edit", {
+    project: "motion",
+    ops: [
+      { op: "add_layer", type: "rectangle", name: "Card", x: 180, y: 120, width: 920, height: 480, fill: "#2a4f6e" },
+      { op: "add_layer", type: "text", name: "Title", text: "Retina Motion Guard", x: 240, y: 300, width: 800, height: 100, fontSize: 64, color: "#f4f2ec" },
+    ],
+  });
+  await ctx.open(`${ctx.appUrl}?project=motion`);
+  await ctx.browser.setViewport(1440, 900, { scaleFactor: 2 });
+  await ctx.browser.setTheme("dark");
+});
+
+after(async () => {
+  await ctx?.stop();
+});
+
+test("2x Retina theme switch expands smoothly from button origin past 50% and completes across all 4 corners", async () => {
+  const { browser } = ctx;
+  await browser.setTheme("dark");
+  const btnBox = await browser.box(q(".theme-switch"), "theme switch button");
+
+  for (const target of ["light", "dark"]) {
+    // Capture a baseline frame before clicking so we always have start + transition + end.
+    const beforeShot = await browser.send("capture", {}, 5000);
+    assert.ok(!beforeShot.empty && beforeShot.data, `baseline capture before -> ${target} should not be empty`);
+
+    const frames = await browser.recordFrames(
+      async () => { await browser.click(q(".theme-switch"), `theme switch to ${target}`); },
+      { maxFrames: 60, maxMs: 1400, settleMs: 750 },
+    );
+
+    const afterShot = await browser.send("capture", {}, 5000);
+    assert.ok(!afterShot.empty && afterShot.data, `settled capture after -> ${target} should not be empty`);
+
+    assert.ok(frames.length >= 3, `expected >= 3 presented frames during theme switch to ${target}, got ${frames.length}`);
+
+    const firstImg = await decodePng(Buffer.from(beforeShot.data, "base64"));
+    const lastImg = await decodePng(Buffer.from(afterShot.data, "base64"));
+    // Verify Retina 2x pixel density on recorded frames.
+    assert.ok(frames[0].width >= 1440 * 1.5, `expected 2x Retina frame width >= 2160, got ${frames[0].width}`);
+
+    const scaleX = lastImg.width / 1440;
+    const scaleY = lastImg.height / 900;
+    const originX = btnBox.x * scaleX;
+    const originY = btnBox.y * scaleY;
+
+    const firstGrid = sampleGrid(firstImg, 24);
+    const lastGrid = sampleGrid(lastImg, 24);
+    const flipping = [];
+    for (let i = 0; i < firstGrid.length; i += 1) {
+      if (colorDist(firstGrid[i], lastGrid[i]) > 120) flipping.push(i);
+    }
+    assert.ok(flipping.length > 50, `expected > 50 theme-flipping grid points for -> ${target}, got ${flipping.length}`);
+
+    // Analyze recorded frames (sample up to 18 evenly spaced frames to stay fast).
+    const stride = Math.max(1, Math.floor(frames.length / 18));
+    const sampled = frames.filter((_, idx) => idx % stride === 0 || idx === frames.length - 1);
+    const stats = [];
+    for (const frame of sampled) {
+      const img = await decodePng(Buffer.from(frame.pngBase64, "base64"));
+      if (img.width !== lastImg.width || img.height !== lastImg.height) continue;
+      const grid = sampleGrid(img, 24);
+      let switched = 0;
+      let distSwitched = 0;
+      let distUnswitched = 0;
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const idx of flipping) {
+        const dLast = colorDist(grid[idx], lastGrid[idx]);
+        const dFirst = colorDist(grid[idx], firstGrid[idx]);
+        const pt = grid[idx];
+        const distOrigin = Math.hypot(pt.x - originX, pt.y - originY);
+        if (dLast < dFirst * 0.5) {
+          switched += 1;
+          distSwitched += distOrigin;
+          if (pt.x < minX) minX = pt.x;
+          if (pt.x > maxX) maxX = pt.x;
+          if (pt.y < minY) minY = pt.y;
+          if (pt.y > maxY) maxY = pt.y;
+        } else {
+          distUnswitched += distOrigin;
+        }
+      }
+      const ratio = switched / flipping.length;
+      const unswitched = flipping.length - switched;
+      stats.push({
+        ratio,
+        avgSwitchedDist: switched ? distSwitched / switched : 0,
+        avgUnswitchedDist: unswitched ? distUnswitched / unswitched : 0,
+        spanW: switched ? (maxX - minX) / img.width : 0,
+        spanH: switched ? (maxY - minY) / img.height : 0,
+      });
+    }
+
+    // (a) Early partial frame switches pixels closer to the .theme-switch button origin first.
+    const early = stats.find((s) => s.ratio >= 0.02 && s.ratio <= 0.65);
+    assert.ok(early, `expected an early partial transition frame for -> ${target}; ratios=${stats.map((s) => s.ratio.toFixed(2)).join(",")}`);
+    assert.ok(early.avgSwitchedDist < early.avgUnswitchedDist,
+      `early transition pixels for -> ${target} should be closer to button origin (${Math.round(early.avgSwitchedDist)} < ${Math.round(early.avgUnswitchedDist)})`);
+
+    // (b) Mid-transition frame expands past 50% width and height (catches 2x half-size circle bug).
+    const mid = stats.find((s) => s.ratio >= 0.35 && s.ratio < 0.98 && s.spanW > 0.5 && s.spanH > 0.5);
+    assert.ok(mid, `expected mid-transition frame expanding past 50% width & height for -> ${target}; stats=${JSON.stringify(stats.map((s) => ({ r: +s.ratio.toFixed(2), w: +s.spanW.toFixed(2), h: +s.spanH.toFixed(2) })))}`);
+
+    // (c) Final frame reaches >= 98% target theme pixels across all 4 corners.
+    const cornerRatio = cornerThemeMatch(lastImg, target);
+    assert.ok(cornerRatio >= 0.98, `final frame corner match for -> ${target} was ${(cornerRatio * 100).toFixed(1)}% (need >= 98%)`);
+  }
+});
+
+test("History toggle at 1440px produces smooth FLIP motion (not a 1-frame teleport)", async () => {
+  const { browser } = ctx;
+  await browser.setViewport(1440, 900, { scaleFactor: 2 });
+  await browser.setTheme("light");
+
+  // Ensure History starts open on 1440px, then toggle it closed and measure FLIP Web Animation + intermediate frames.
+  const isOpen = await browser.evaluate(`document.querySelector(".history-toggle")?.getAttribute("aria-pressed") === "true"`);
+  if (!isOpen) {
+    await browser.click(q(".history-toggle"), "open history");
+    await sleep(300);
+  }
+
+  // Instrument .screening .stage animate() and also capture presented frames while toggling History.
+  await browser.evaluate(`(() => {
+    window.__flipCalls = [];
+    const stage = document.querySelector(".screening .stage");
+    if (stage && !stage.__origAnimate) {
+      stage.__origAnimate = stage.animate.bind(stage);
+      stage.animate = function wrappedAnimate(keyframes, opts) {
+        window.__flipCalls.push({ keyframes, opts });
+        return stage.__origAnimate(keyframes, opts);
+      };
+    }
+  })()`);
+
+  const beforeRect = await browser.evaluate(`(() => {
+    const r = document.querySelector(".screening .stage").getBoundingClientRect();
+    return { left: r.left, top: r.top, width: r.width, height: r.height };
+  })()`);
+
+  const historyFrames = await browser.recordFrames(
+    async () => { await browser.click(q(".history-toggle"), "toggle history at 1440px"); },
+    { maxFrames: 30, maxMs: 500, settleMs: 320 },
+  );
+
+  const afterRect = await browser.evaluate(`(() => {
+    const r = document.querySelector(".screening .stage").getBoundingClientRect();
+    return { left: r.left, top: r.top, width: r.width, height: r.height };
+  })()`);
+  const flipCalls = await browser.evaluate(`window.__flipCalls || []`);
+
+  const moved = Math.abs(afterRect.left - beforeRect.left) > 4 || Math.abs(afterRect.width - beforeRect.width) > 4;
+  assert.ok(moved, `expected stage to move/resize when toggling History at 1440px (${JSON.stringify(beforeRect)} -> ${JSON.stringify(afterRect)})`);
+  assert.ok(flipCalls.length > 0, `History toggle at 1440px teleported stage without a FLIP Web Animation (moved from left=${Math.round(beforeRect.left)} w=${Math.round(beforeRect.width)} to left=${Math.round(afterRect.left)} w=${Math.round(afterRect.width)}, captured ${historyFrames.length} frames)`);
+});
+
+test("Settings -> Stage return has zero solid-black flash frames", async () => {
+  const { browser } = ctx;
+  await browser.setViewport(1440, 900, { scaleFactor: 2 });
+  await browser.setTheme("light");
+
+  // Settings -> Stage return in light theme must never produce a solid-black flash frame.
+  await browser.click(q('.topline button[aria-label="Settings"]'), "open settings");
+  await browser.waitFor(`!!${q(".screen-wrap.is-settings")}`, { what: "settings screen" });
+
+  const returnFrames = await browser.recordFrames(
+    async () => {
+      await browser.click(q(".back-stage"), "return to stage from settings");
+      await browser.waitFor(`!!${q(".panes.screening")}`, { what: "stage after settings" });
+    },
+    { maxFrames: 30, maxMs: 700, settleMs: 250 },
+  );
+
+  let blackFrames = 0;
+  for (const frame of returnFrames) {
+    const img = await decodePng(Buffer.from(frame.pngBase64, "base64"));
+    if (isSolidBlack(img)) blackFrames += 1;
+  }
+  assert.equal(blackFrames, 0, `Settings -> Stage return flashed ${blackFrames} solid-black frame(s) out of ${returnFrames.length}`);
+});
+
+test("prefers-reduced-motion completes theme switch in <= 2 frames and keeps document.getAnimations() empty", async () => {
+  const { browser } = ctx;
+  await browser.setTheme("dark");
+  await browser.send("Emulation.setEmulatedMedia", {
+    features: [
+      { name: "prefers-reduced-motion", value: "reduce" },
+      { name: "prefers-color-scheme", value: "dark" },
+    ],
+  });
+  await browser.waitFor(`matchMedia("(prefers-reduced-motion: reduce)").matches`, { timeout: 2000, what: "reduced motion media query" });
+  await sleep(60);
+
+  const beforeShot = await browser.send("capture", {}, 5000);
+  const frames = await browser.recordFrames(
+    async () => { await browser.click(q(".theme-switch"), "reduced-motion theme switch"); },
+    { maxFrames: 20, maxMs: 400, settleMs: 220 },
+  );
+  const afterShot = await browser.send("capture", {}, 5000);
+
+  const firstImg = await decodePng(Buffer.from(beforeShot.data, "base64"));
+  const lastImg = await decodePng(Buffer.from(afterShot.data, "base64"));
+  const firstGrid = sampleGrid(firstImg, 32);
+  const lastGrid = sampleGrid(lastImg, 32);
+  const flipping = [];
+  for (let i = 0; i < firstGrid.length; i += 1) {
+    if (colorDist(firstGrid[i], lastGrid[i]) > 120) flipping.push(i);
+  }
+
+  // Count how many presented frames sit strictly between start and target (partial animation frames).
+  let partialFrames = 0;
+  for (const frame of frames) {
+    const img = await decodePng(Buffer.from(frame.pngBase64, "base64"));
+    if (img.width !== lastImg.width || img.height !== lastImg.height) continue;
+    const grid = sampleGrid(img, 32);
+    let switched = 0;
+    for (const idx of flipping) {
+      if (colorDist(grid[idx], lastGrid[idx]) < colorDist(grid[idx], firstGrid[idx]) * 0.5) switched += 1;
+    }
+    const ratio = flipping.length ? switched / flipping.length : 1;
+    if (ratio > 0.05 && ratio < 0.95) partialFrames += 1;
+  }
+  assert.ok(partialFrames <= 2, `reduced-motion theme switch produced ${partialFrames} partial animation frames (expected <= 2)`);
+
+  // Trigger a live agent edit so working chips / presence markers update, and check document.getAnimations() stays empty.
+  await agent("edit", { project: "motion", ops: [{ op: "update_layer", layer: "Card", properties: { x: 190 } }] });
+  await sleep(100);
+  const animations = await browser.evaluate(`document.getAnimations().map((a) => ({ name: a.animationName || a.transitionProperty || a.id || "web", state: a.playState }))`);
+  assert.deepEqual(animations, [], `expected empty document.getAnimations() under prefers-reduced-motion: reduce`);
+});
