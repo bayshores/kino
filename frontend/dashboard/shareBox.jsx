@@ -52,9 +52,10 @@ export function ShareBox({ data, now, onMake, onRevoke, onClose }) {
   const copy = async (text) => { try { await navigator.clipboard.writeText(text); setCopied(true); } catch { setCopied(false); } };
   async function make(event) {
     event.preventDefault();
-    const link = await onMake(role, label.trim());
+    const name = label.trim() || "Shared link";
+    const link = await onMake(role, name);
     if (!link) return;
-    setMade({ ...link, label: label.trim() });
+    setMade({ ...link, label: name });
     setCopied(false);
     setLabel("");
     reload();
@@ -68,7 +69,7 @@ export function ShareBox({ data, now, onMake, onRevoke, onClose }) {
       onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); } }}>
       <form className="share-form" aria-label="Make a share link" onSubmit={make}>
         <Segmented name="share-role" label="What the link allows" value={role} onChange={setRole}
-          options={["view", "comment", "edit"].map((value) => ({ value, text: ROLE_WORDS[value] }))} />
+          options={["view", "comment"].map((value) => ({ value, text: ROLE_WORDS[value] }))} />
         <label className="ui-field"><span className="sr-only">Who it's for</span>
           <input ref={fieldRef} id="share-label" type="text" value={label} maxLength={100} placeholder="Who it's for" spellCheck={false} onChange={(event) => setLabel(event.target.value)} />
         </label>
@@ -84,9 +85,10 @@ export function ShareBox({ data, now, onMake, onRevoke, onClose }) {
         <ul className="share-list" aria-label="Links">
           {rows.map((share) => {
             const access = ROLE_WORDS[share.role] ?? share.role;
+            const displayLabel = share.label && share.label !== "made on the dashboard" ? share.label : "Shared link";
             return (
               <li key={share.id} className={share.revokedAt ? "revoked" : undefined}>
-                <span className="share-who" title={share.label || undefined}>{share.label ? cut(share.label, 28) : "No name"}</span>
+                <span className="share-who" title={displayLabel}>{cut(displayLabel, 28)}</span>
                 <span className="share-meta">{access}, {share.revokedAt ? `revoked ${ago(share.revokedAt, now)} ago` : `${ago(share.createdAt, now)} ago`}</span>
                 {share.revokedAt ? null : (
                   <Btn kind="quiet" className="icon-only" icon="x" onClick={() => onRevoke(share, reload)} title="Revoke: the link stops working"

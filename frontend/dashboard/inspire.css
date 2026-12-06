@@ -14,7 +14,11 @@
 .insp-icon.filled { fill: currentColor; }
 .insp-btn, .insp-ibtn, .insp-tab, .insp-link, .insp-more {
   font: inherit; color: var(--fg-mid); background: none; border: 1px solid transparent; border-radius: 0; cursor: pointer;
-  transition: background-color var(--quick) var(--ease-in), border-color var(--quick) var(--ease-in), color var(--quick) var(--ease-in), transform var(--quick) var(--ease-in);
+  transition:
+    background-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)),
+    border-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)),
+    color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)),
+    transform var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
 }
 .insp-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 0 14px; min-height: 34px; white-space: nowrap;
@@ -36,10 +40,11 @@
 .insp-link:hover { color: var(--fg0); }
 .insp-link.right { margin-left: auto; }
 .insp-link .insp-icon { width: 14px; height: 14px; }
-.screen.inspire :is(button, input, select, [role="slider"]):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.screen.inspire :is(button, input, select, [role="slider"]):focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
 .insp-field {
   display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 0 6px 0 14px; color: var(--fg1);
-  background: none; border: 1px solid var(--line); border-radius: 0; transition: border-color var(--quick) var(--ease-in);
+  background: none; border: 1px solid var(--line); border-radius: 0;
+  transition: border-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
 }
 .insp-field:focus-within { border-color: var(--fg0); }
 .insp-field input { flex: 1; min-width: 0; background: none; border: 0; color: var(--fg0); font: inherit; font-size: 15px; }
@@ -52,7 +57,7 @@
   position: relative; display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 6px 0 8px; color: var(--fg-mid); font-size: 13px;
 }
 .insp-menu:hover { color: var(--fg0); }
-.insp-menu:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+.insp-menu:focus-within { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
 .insp-menu select { appearance: none; background: none; border: 0; color: inherit; font: inherit; padding-right: 14px; cursor: pointer; }
 .screen.inspire .insp-menu select:focus-visible { outline: none; }
 .insp-menu::after { content: ""; position: absolute; right: 8px; top: 50%; width: 5px; height: 5px; margin-top: -4px; border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(45deg); pointer-events: none; }
@@ -83,14 +88,17 @@
 .insp-shorts.on { font-weight: 700; }
 
 /* ---- the picked reference: picture left, facts right -------------------------------------- */
-.insp-hero { animation: insp-in var(--panel) var(--ease-out); }
+.insp-hero { animation: insp-in var(--t-panel, 260ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)); }
 @keyframes insp-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 .insp-hero-none { padding: 40px 0; }
 .insp-ref-thumb { position: relative; display: block; min-width: 0; }
 .insp-ref-thumb .insp-thumb { outline: 0; }
 .insp-thumb-play {
   position: absolute; left: 50%; top: 50%; display: grid; place-items: center; width: 56px; height: 56px; margin: -28px 0 0 -28px; padding: 0; cursor: pointer;
-  color: #f2f0ea; background: rgba(18, 18, 18, 0.72); border: 0; transition: transform var(--quick) var(--ease-in), background-color var(--quick) var(--ease-in);
+  color: #f2f0ea; background: rgba(18, 18, 18, 0.72); border: 0;
+  transition:
+    transform var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)),
+    background-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
 }
 .insp-thumb-play:hover { background: rgba(18, 18, 18, 0.88); transform: scale(1.04); }
 .insp-thumb-play .insp-icon { width: 22px; height: 22px; }
@@ -159,10 +167,11 @@
 .insp-pick { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; width: 100%; padding: 0; text-align: left; font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
 .insp-thumb {
   position: relative; display: block; aspect-ratio: 16 / 9; overflow: hidden; background: var(--bg1);
-  outline: 2px solid transparent; outline-offset: -2px; transition: outline-color var(--quick) var(--ease-in);
+  outline: 2px solid transparent; outline-offset: -2px;
+  transition: outline-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
 }
 .insp-thumb .resolve, .insp-thumb img { width: 100%; height: 100%; }
-.insp-thumb img { display: block; object-fit: cover; transition: transform var(--panel) var(--ease-out); }
+.insp-thumb img { display: block; object-fit: cover; transition: transform var(--t-panel, 260ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)); }
 /* A vertical Short: its whole 9:16 frame, centered in the 16:9 tile. */
 .insp-thumb.vertical img { object-fit: contain; background: var(--well); }
 .insp-thumb > .resolve-ascii, .insp-thumb .resolve-ascii { border-radius: 0; color: var(--fg2); }
@@ -261,7 +270,10 @@
 .insp-keyline { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding: 12px 0 0; }
 
 @media (prefers-reduced-motion: reduce) {
-  .insp-spin::before { animation: none; }
+  .screen.inspire *, .screen.inspire *::before, .screen.inspire *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 
 /* ---- narrow windows: the picture over its facts ------------------------------------------- */
@@ -312,6 +324,24 @@
 .iv-line-words { display: flex; justify-content: space-between; gap: 1ch; font-size: 10px; color: var(--fg2); margin: -12px 0 0; }
 .iv-sofar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 12px; margin: 0; }
 .iv-chip { padding: 5px 10px; background: var(--bg1); border: 1px solid var(--line-soft); color: var(--fg0); }
+
+/* Sound listening view inside WatchView. */
+.iv-wave-box { aspect-ratio: auto; min-height: 180px; border: 1px solid var(--line-soft); }
+.iv-wave-box .insp-wave { height: 112px; }
+.iv-wave-wait { display: grid; gap: 14px; justify-items: center; padding: 24px 0; color: var(--fg1); font-size: 13px; }
+.iv-wave-flat { display: block; width: 100%; height: 2px; background: var(--line); }
+.iv-sound-list { list-style: none; margin: 4px 0 0; padding: 0; display: grid; border-top: 1px solid var(--line-soft); }
+.iv-sound-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(100px, 220px) 6ch 80px; align-items: center; gap: 14px;
+  min-height: 44px; padding: 6px 8px; border-bottom: 1px solid var(--line-soft); font-size: 13px; color: var(--fg1);
+}
+.iv-sound-row .insp-len { text-align: right; }
+.iv-sound-row.now { background: var(--well); color: var(--fg0); }
+.iv-sound-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; }
+.iv-sound-row.now .iv-sound-title { font-weight: 700; }
+.iv-sound-wave { display: flex; align-items: center; }
+.iv-sound-wave .insp-wave { height: 20px; }
+.iv-sound-chip { justify-self: end; padding: 2px 8px; background: var(--yellow); color: var(--on-yellow); font-family: var(--mono-ui); font-size: 11px; font-weight: 700; }
 
 /* Their video: the strips laid along its length, the ideas marked in orange (grey when off). */
 .ii-label { display: flex; gap: 12px; align-items: baseline; font-size: 11px; color: var(--fg-mid); margin: 0 0 6px; }

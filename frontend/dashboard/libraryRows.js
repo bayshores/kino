@@ -70,6 +70,28 @@ export function askNote(asks, words = "") {
   return `From the library, use: ${lines.join("; ")}.${said ? ` ${said}` : ""}`;
 }
 
+/** Strips agent-only parameter syntax (reverse:true, {action:"record"}, [x, y, w, h]) from person-facing library copy. */
+export function cleanLibraryText(text) {
+  if (!text) return "";
+  return String(text)
+    .replace(/\bproject\s*\{[^}]*\}/g, "kino")
+    .replace(/\bthe\s+(?:scene|text\s+layer)\s+field\s+[A-Za-z_]+\s*\{[^}]*\}(?:,\s*each\s+[^,]+(?:,\s*|\s*\([^)]*\),?\s*))?/g, "")
+    .replace(/\btextLoop\s*\{[^}]*\}\s*/g, "")
+    .replace(/\s*\([^)]*\{[^}]*\}[^)]*\)/g, "")
+    .replace(/\s*\([^)]*:\s*(?:true|false)[^)]*\)/g, "")
+    .replace(/\s*\([^)]*\[[^\]]+\][^)]*\)/g, "")
+    .replace(/\b(?:region|box)\s*\[[^\]]+\]/g, "the target area")
+    .replace(/\breverse\s*:\s*true\b/g, "in reverse, it")
+    .replace(/\bheader\s*:\s*true\b/g, "the header option")
+    .replace(/\b[A-Za-z_][A-Za-z0-9_]*\s*:\s*(?:true|false)\b/g, "this option")
+    .replace(/\s*\{[^}]*\}/g, "")
+    .replace(/:\s*,\s*/g, ": ")
+    .replace(/\s+/g, " ")
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .replace(/^\s*[,;:]+\s*/, "")
+    .trim();
+}
+
 /** Adds a pick, or moves an entry already picked to the new shot. */
 export function withAsk(asks, entry, shot = null) {
   const ask = { id: entry.id, kind: entry.kind, name: entry.name, words: entry.words, shot, ...(entry.field ? { field: entry.field } : {}) };

@@ -20,7 +20,7 @@ export function agentChips(data, now = Date.now()) {
     const latest = data?.live?.latest?.[agent.id];
     // An agent that waits for you or whose last call failed says so in words, not only by color.
     const doing = AGENT_STATUS_WORDS[agent.status] && agent.status !== "idle" ? AGENT_STATUS_WORDS[agent.status] : fewWords(latest?.label || latest?.verb || "") || "working";
-    return { id: agent.id, name: agent.name ?? "agent", color: agent.color ?? null, doing, status: agent.status };
+    return { id: agent.id, name: agent.name || "Agent", color: agent.color ?? null, doing, status: agent.status };
   });
 }
 

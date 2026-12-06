@@ -23,8 +23,8 @@ import { APPROVAL_KINDS, APPROVAL_WORDS, DRAFT_WIDTHS, EXPORT_FORMATS, EXPORT_FP
 // The approvals with a limit in their row come first.
 const LIMITED_FIRST = ["final-render", "large-import", ...APPROVAL_KINDS.filter((kind) => kind !== "final-render" && kind !== "large-import")];
 
-// The colors of a chosen ask, allow or deny (the dot in its chip).
-export const POLICY_COLORS = { ask: "var(--accent)", allow: "var(--ok)", deny: "var(--urgent)" };
+// Kept exported for stops.jsx; solid fill on the chosen chip already marks selection with >= 16:1 contrast.
+export const POLICY_COLORS = { ask: "var(--on-solid)", allow: "var(--on-solid)", deny: "var(--on-solid)" };
 
 // The sections, in page order: the nav at the left lists them, and 1 to 8 jump to them.
 const SECTIONS = [["1", "Agents"], ["2", "Stops"], ["3", "Approvals"], ["4", "Export"], ["5", "Render"], ["6", "Notify"], ["7", "Storage"], ["8", "Screens"]];
@@ -130,15 +130,14 @@ export function SettingRow({ id, label, hint, warn = false, choice = false, chil
  * and choose (the browser's own keys). `options` are { value, text?, disabled? }; `colors` maps a
  * value to the dot its chip shows while chosen.
  */
-export function Choice({ id, value, options, onChange, disabled = false, colors = {}, ...rest }) {
+export function Choice({ id, value, options, onChange, disabled = false, colors: _colors = {}, ...rest }) {
   return (
     <div role="radiogroup" id={id} className="choice" aria-labelledby={rest["aria-label"] ? undefined : `${id}-label`} {...rest}>
       {options.map(({ value: option, text = POLICY_TEXT[option] ?? String(option), disabled: off = false }) => {
         const on = String(option) === String(value);
         return (
-          <label key={String(option)} className="chip" data-on={on || undefined}>
+          <label key={String(option)} className="chip" data-on={on || undefined} data-value={String(option)}>
             <input type="radio" name={id} value={String(option)} checked={on} disabled={disabled || off} onChange={() => onChange(option)} />
-            {on && colors[option] ? <span className="chip-dot" style={{ background: colors[option] }} aria-hidden="true" /> : null}
             {text}
           </label>
         );

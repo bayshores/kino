@@ -200,8 +200,8 @@ function NewComment({ state, doc }) {
     >
       <p className="viewer-new-comment-place">
         {draft.whole
-          ? "new comment · whole video"
-          : `new comment · ${target?.name ?? "scene"} · ${formatCommentTime(draft.time)} · at ${Math.round(draft.x)}, ${Math.round(draft.y)}`}
+          ? "New comment, whole video"
+          : `New comment, ${target?.name ?? "scene"}, ${formatCommentTime(draft.time)}, at ${Math.round(draft.x)}, ${Math.round(draft.y)}`}
       </p>
       <DraftChips state={state} draft={draft} target={target} />
       <MentionTextarea

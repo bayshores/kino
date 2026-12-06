@@ -38,13 +38,13 @@ const EMPTY_TEXT = {
   all: "No comments yet.",
 };
 
-// Where a thread sits: "Scene 1 · 1.25 s", or why it has no pin. A range shows as a chip instead
+// Where a thread sits: "Scene 1, 1.25 s", or why it has no pin. A range shows as a chip instead
 // of the time (commentChips), and so does the whole video.
 function threadPlace(comment, doc) {
   const scene = commentScene(comment, doc);
   if (!scene) return comment.sceneId ? "Its scene was deleted" : Number.isFinite(comment.x) ? "Not placed on a scene" : "";
   const { time } = pinPlacement(comment, scene);
-  return Number.isFinite(time) && !Number.isFinite(comment.timeEnd) ? `${scene.name} · ${formatCommentTime(time)}` : scene.name;
+  return Number.isFinite(time) && !Number.isFinite(comment.timeEnd) ? `${scene.name}, ${formatCommentTime(time)}` : scene.name;
 }
 
 // `placeHint` says how a comment is placed; `children` (the viewer's new-comment box) go under it.

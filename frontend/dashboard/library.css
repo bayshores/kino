@@ -19,25 +19,31 @@
 .lib-found { font-family: var(--mono-ui); font-size: 12px; color: var(--fg1); }
 .lib-scope { display: inline-flex; margin-left: auto; padding: 2px; border: 1px solid var(--line); }
 .lib-scope button {
-  appearance: none; display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 10px; border: 0; background: none;
-  color: var(--fg1); font: inherit; font-size: 13px; cursor: pointer; transition: color var(--quick) var(--ease-in), background-color var(--quick) var(--ease-in);
+  appearance: none; display: inline-flex; align-items: center; gap: 4px; height: 30px; padding: 0 10px; border: 0; background: none;
+  color: var(--fg1); font: inherit; font-size: 13px; cursor: pointer;
+  transition:
+    color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)),
+    background-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
 }
 .lib-scope button:hover { color: var(--fg0); }
 .lib-scope button[aria-pressed="true"] { background: var(--solid); color: var(--on-solid); font-weight: 700; }
-.lib-scope button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.lib-scope button:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
 
-/* ---- the lists: by what it does, then by kind ---- */
-.lib-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 28px; margin: 14px 0 19px; }
+/* ---- the lists: by what it does, then a hairline divider, then by kind ---- */
+.lib-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 14px 0 19px; }
 .lib-tabs { display: flex; flex-wrap: wrap; gap: 2px; }
+.lib-divider { width: 1px; height: 20px; background: var(--line); align-self: center; flex: none; }
 .lib-pick {
-  appearance: none; display: inline-flex; align-items: center; gap: 6px; height: 27px; padding: 0 11px; border: 0; background: none;
+  appearance: none; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px; border: 0; background: none;
   color: var(--fg1); font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap;
-  transition: color var(--quick) var(--ease-in), background-color var(--quick) var(--ease-in);
+  transition:
+    color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)),
+    background-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
 }
 .lib-pick:hover { color: var(--fg0); }
 .lib-pick[aria-current="true"] { background: var(--solid); color: var(--on-solid); font-weight: 700; }
-.lib-pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.lib-count, .lib-n { font-family: var(--mono-ui); font-size: 11px; font-weight: 500; color: inherit; opacity: 0.8; }
+.lib-pick:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
+.lib-count, .lib-n { font-family: var(--mono-ui); font-size: 11px; font-weight: 500; color: inherit; }
 
 /* ---- the open entry: its sample beside its words ---- */
 .lib-detail { display: grid; grid-template-columns: minmax(0, 520fr) minmax(0, 530fr); gap: 24px; align-items: stretch; }
@@ -49,14 +55,15 @@
 .lib-stage .scene-svg, .lib-stage .scene-svg > svg { display: block; width: 100%; height: 100%; }
 .lib-controls { display: flex; align-items: center; gap: 10px; }
 .lib-play {
-  appearance: none; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; background: none; color: var(--fg1); cursor: pointer;
+  appearance: none; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; background: none; color: var(--fg1); cursor: pointer;
+  transition: color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
 }
 .lib-play:hover { color: var(--fg0); }
-.lib-play:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.lib-play:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
 .lib-play .ui-icon { width: 14px; height: 14px; }
 .lib-play svg path { fill: currentColor; }
-.lib-bar { flex: 1; height: 2px; background: var(--line-soft); }
-.lib-bar span { display: block; height: 100%; background: var(--fg1); }
+.lib-bar { flex: 1; height: 2px; background: var(--line-soft); overflow: hidden; }
+.lib-bar span { display: block; width: 100%; height: 100%; background: var(--fg1); transform-origin: left center; will-change: transform; }
 
 .lib-info { display: flex; flex-direction: column; min-width: 0; padding-top: 2px; }
 .dash .screen.library-screen .lib-name { margin: 0 0 12px; font-size: 30px; line-height: 1.15; font-weight: 700; letter-spacing: -0.015em; color: var(--fg0); }
@@ -73,17 +80,22 @@
 .lib-drop { position: relative; display: inline-flex; }
 .lib-drop select {
   appearance: none; height: 34px; padding: 0 30px 0 12px; border: 1px solid var(--line); border-radius: 0; background: none;
-  color: var(--fg0); font: inherit; font-size: 13px; cursor: pointer; transition: border-color var(--quick) var(--ease-in);
+  color: var(--fg0); font: inherit; font-size: 13px; cursor: pointer;
+  transition: border-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
 }
 .lib-drop select:hover { border-color: var(--fg1); }
-.lib-drop select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.lib-drop select:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
 .lib-drop::after { content: "▾"; position: absolute; right: 10px; top: 50%; transform: translateY(-50%); color: var(--fg2); pointer-events: none; }
 
 /* ---- every entry in the list ---- */
 .dash .lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px 8px; margin: 28px 0 0; padding: 0; list-style: none; }
 .lib-card { display: grid; gap: 8px; width: 100%; padding: 0; border: 0; background: none; color: var(--fg1); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
-.lib-thumb { position: relative; display: grid; place-items: center; aspect-ratio: 16 / 9; overflow: hidden; background: var(--well); outline: 2px solid transparent; outline-offset: -2px; transition: outline-color var(--quick) var(--ease-in); }
-.lib-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transition: transform var(--panel) var(--ease-in); }
+.lib-thumb {
+  position: relative; display: grid; place-items: center; aspect-ratio: 16 / 9; overflow: hidden; background: var(--well);
+  outline: 2px solid transparent; outline-offset: -2px;
+  transition: outline-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.lib-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transition: transform var(--t-panel, 260ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)); }
 .lib-card:hover .lib-img { transform: scale(1.03); }
 .lib-card:hover { color: var(--fg0); }
 .lib-card.open .lib-thumb { outline-color: var(--fg0); }
@@ -106,16 +118,26 @@
 .lib-chip-shot { font-family: var(--mono-ui); font-size: 11px; color: var(--fg1); }
 .lib-chip button { appearance: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; background: none; color: var(--fg1); cursor: pointer; }
 .lib-chip button:hover { color: var(--fg0); }
-.lib-chip button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.lib-chip button:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: -2px; }
 .lib-chip .ui-icon { width: 12px; height: 12px; }
 .lib-words { flex: 1; min-width: 16ch; height: 34px; padding: 0 12px; border: 1px solid var(--line); border-radius: 0; background: none; color: var(--fg0); font: inherit; font-size: 13px; }
 .lib-words::placeholder { color: var(--fg2); }
 .lib-words:focus-visible { outline: none; border-color: var(--fg0); }
 
-/* Narrow: the open entry's words under its sample. */
+/* Narrow: wrap the divider into a clean horizontal hairline between purpose and kind filters. */
+@media (max-width: 1200px) {
+  .lib-divider { flex: 1 0 100%; width: 100%; height: 1px; background: var(--line-soft); }
+}
 @media (max-width: 900px) {
   .lib-detail { grid-template-columns: minmax(0, 1fr); }
   .lib-scope { margin-left: 0; }
 }
 .phone .lib-detail { grid-template-columns: minmax(0, 1fr); }
 .phone .lib-field { width: 100%; }
+
+@media (prefers-reduced-motion: reduce) {
+  .dash .screen.library-screen *, .dash .screen.library-screen *::before, .dash .screen.library-screen *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

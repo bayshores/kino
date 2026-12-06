@@ -197,7 +197,7 @@ export function Viewer({ access }) {
         <button onClick={() => navigate("next")} disabled={index >= scenes.length - 1} aria-label="Next scene">→</button>
       </nav>
       {canComment && <button ref={commentsButton} type="button" className="viewer-comments-toggle" aria-expanded={showComments} aria-controls="viewer-comments"
-        onClick={comments.toggleMode}>comments {counts.open}{comments.unreadCount > 0 ? <span className="viewer-unread"> · {comments.unreadCount} unread</span> : null}</button>}
+        onClick={comments.toggleMode}>Comments {counts.open}{comments.unreadCount > 0 ? <span className="viewer-unread">, {comments.unreadCount} unread</span> : null}</button>}
     </header>
     <div className="viewer-controls" role="group" aria-label="Playback">
       <button onClick={() => toggle()} disabled={!scene} aria-label={playing ? "Pause" : "Play"}>{playing ? "Pause" : "Play"}</button>

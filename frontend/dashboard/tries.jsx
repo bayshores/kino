@@ -211,7 +211,7 @@ function SketchRound({ projectId, round, shots, onAnswer, steps }) {
                     aria-label={`${plays ? "Pause" : "Play"} sketch ${option.letter}: ${option.name}, with sound`} onClick={() => toggle(option.letter)}>
                     <PlayIcon playing={plays} />
                   </button>
-                  {plays ? <span className="try-progress" style={{ width: `${Math.min(100, (time / length) * 100)}%` }} aria-hidden="true" /> : null}
+                  {plays ? <span className="try-progress" style={{ transform: `scaleX(${Math.min(1, Math.max(0, time / length))})` }} aria-hidden="true" /> : null}
                 </>) : <span className="try-missing">{option.error ? "Could not be made" : "Making it"}</span>}
               </div>
               <figcaption>
@@ -241,14 +241,18 @@ function ClipRound({ projectId, round, shots, onAnswer }) {
   const open = round.status === "waiting" && !sent;
   const answer = sent ?? (round.pick ? answerWords(round) : null);
   const all = () => [...videos.current.values()];
-  // One clock: the first clip leads, the others follow it.
+  // One clock: the first clip leads, the others follow it. Pauses cleanly when the window hides.
   useEffect(() => {
     if (!playing) { for (const video of all()) video.pause(); return undefined; }
+    if (window.document?.hidden) { setPlaying(false); return undefined; }
     const list = all();
     if (!list.length) { setPlaying(false); return undefined; }
     for (const video of list) { if (video.currentTime >= length - 0.05) video.currentTime = 0; video.play().catch(() => {}); }
     let frame = 0;
+    const onVisibility = () => { if (window.document?.hidden) { cancelAnimationFrame(frame); setPlaying(false); } };
+    window.document?.addEventListener("visibilitychange", onVisibility);
     const step = () => {
+      if (window.document?.hidden) { setPlaying(false); return; }
       const lead = all()[0];
       if (!lead) return;
       for (const video of all().slice(1)) if (Math.abs(video.currentTime - lead.currentTime) > 0.08) video.currentTime = lead.currentTime;
@@ -257,7 +261,7 @@ function ClipRound({ projectId, round, shots, onAnswer }) {
       frame = requestAnimationFrame(step);
     };
     frame = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(frame);
+    return () => { cancelAnimationFrame(frame); window.document?.removeEventListener("visibilitychange", onVisibility); };
   }, [playing]);
   const seek = (value) => {
     setPlaying(false);
@@ -455,20 +459,24 @@ function QuestionRound({ projectId, round, group, queued = 0, onAnswer, again = 
   );
 }
 
-/** A reference's frame strips stepped through once at 12 frames a second while it plays; nothing when it does not. */
+/** A reference's frame strips stepped through once at 12 frames a second while it plays; pauses if hidden or reduced motion. */
 function StripPlayer({ id, strips, plays, onEnd }) {
   const [step, setStep] = useState(0);
   useEffect(() => {
     setStep(0);
     if (!plays) return undefined;
+    if (window.document?.hidden || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) { onEnd(); return undefined; }
     const total = strips.length * STRIP_FRAMES;
     let at = 0;
+    const onVisibility = () => { if (window.document?.hidden) { clearInterval(timer); onEnd(); } };
+    window.document?.addEventListener("visibilitychange", onVisibility);
     const timer = setInterval(() => {
+      if (window.document?.hidden) { clearInterval(timer); onEnd(); return; }
       at += 1;
       if (at >= total) { clearInterval(timer); onEnd(); return; }
       setStep(at);
     }, 1000 / STRIP_FPS);
-    return () => clearInterval(timer);
+    return () => { clearInterval(timer); window.document?.removeEventListener("visibilitychange", onVisibility); };
   }, [plays]);
   if (!plays) return null;
   const strip = strips[Math.floor(step / STRIP_FRAMES)];

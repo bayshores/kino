@@ -9,14 +9,17 @@
 /* A screen scrolls inside its own box. The box is the containing block of everything in it, so a
    hidden input far down a long screen (a chip's radio) cannot make the window itself scroll. */
 .dash .screen-wrap { margin: 0; border: 0; border-radius: 0; position: relative; }
-.dash .screen-wrap > .screen { padding: 20px var(--gutter) 28px; }
+.dash .screen-wrap > .screen { padding: 20px var(--gutter, clamp(24px, 3vw, 48px)) 28px; }
 .dash .screen h2 { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.25; margin: 0 0 14px; }
 .dash .screen h3 { font-size: 18px; font-weight: 700; color: var(--fg0); letter-spacing: -0.01em; margin: 28px 0 8px; }
 
 /* ---- shared controls ---- */
 .dash .ui-btn {
   min-height: 34px; padding: 0 14px; gap: 8px; font-size: 13px; font-weight: 600; border-radius: 0; background: none;
-  transition: background-color var(--quick) var(--ease-in), border-color var(--quick) var(--ease-in), transform var(--quick) var(--ease-in);
+  transition:
+    background-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)),
+    border-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)),
+    transform var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
 }
 .dash .ui-btn:hover:not(:disabled) { background: var(--bg1); border-color: var(--fg1); }
 .dash .ui-btn:active:not(:disabled) { transform: scale(0.97); }
@@ -27,16 +30,26 @@
 .dash .ui-icon { width: 16px; height: 16px; }
 
 .dash .ui-seg { border-radius: 0; padding: 2px; gap: 0; }
-.dash .ui-seg-item { min-height: 28px; padding: 0 12px; font-size: 13px; border-radius: 0; transition: color var(--quick) var(--ease-in), background-color var(--quick) var(--ease-in); }
+.dash .ui-seg-item {
+  min-height: 28px; padding: 0 12px; font-size: 13px; border-radius: 0;
+  transition: color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)), background-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
+}
 .dash .ui-seg-item.on, .dash .ui-seg-item.ok.on { background: var(--solid); color: var(--on-solid); font-weight: 700; }
 .dash .ui-seg-item.on .ui-seg-n { color: inherit; }
 
-/* A switch: a square that slides to the right and turns yellow when on. */
+/* A switch: a square that slides to the right and turns yellow when on (on a dark track in light mode). */
 .dash .ui-switch { width: 38px; height: 20px; }
-.dash .ui-switch-track { border-radius: 0; background: none; box-shadow: inset 0 0 0 1px var(--line); }
-.dash .ui-switch-track > span { top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 0; background: var(--fg2); transition: transform var(--quick) var(--ease-in), background-color var(--quick) var(--ease-in); }
-.dash .ui-switch input:checked + .ui-switch-track { background: none; }
+.dash .ui-switch-track {
+  border-radius: 0; background: none; box-shadow: inset 0 0 0 1px var(--fg2);
+  transition: background-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)), box-shadow var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.dash .ui-switch-track > span {
+  top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 0; background: var(--fg2);
+  transition: transform var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)), background-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.dash .ui-switch input:checked + .ui-switch-track { background: none; box-shadow: inset 0 0 0 1px var(--yellow); }
 .dash .ui-switch input:checked + .ui-switch-track > span { left: 3px; transform: translateX(18px); background: var(--yellow); }
+:root[data-theme="light"] .dash .ui-switch input:checked + .ui-switch-track { background: var(--solid); box-shadow: inset 0 0 0 1px var(--solid); }
 
 .dash .ui-stepper { border-radius: 0; height: 30px; }
 .dash .ui-stepper input { font-family: var(--mono-ui); font-size: 13px; font-weight: 500; }
@@ -53,11 +66,11 @@
 
 /* ---- the foot line: the cut, small, and what the agent does; a click goes back to the stage ---- */
 .page-foot {
-  all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 22px; height: 73px; padding: 0 24px; cursor: pointer;
-  border-top: 1px solid var(--line-soft); min-width: 0; transition: background-color var(--quick) var(--ease-in);
+  all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 22px; height: 73px; padding: 0 var(--gutter, clamp(24px, 3vw, 48px)); cursor: pointer;
+  border-top: 1px solid var(--line-soft); min-width: 0; transition: background-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
 }
 .page-foot:hover { background: var(--well); }
-.page-foot:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+.page-foot:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: -2px; }
 .page-foot img { display: block; width: 96px; height: 54px; object-fit: cover; background: var(--bg1); flex: none; }
 .page-foot .voice-line { font-size: 18px; line-height: 26px; gap: 10px; padding: 2px 8px; animation: none; }
 .page-foot .voice-line .tool-icon { width: 18px; height: 18px; }
@@ -75,7 +88,7 @@
 
 /* Keys: three columns of hairline rows, the key caps on the left. */
 .dash .help-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 0 40px; margin: 12px 0 0; }
-.dash .help-grid > div { display: grid; grid-template-columns: 116px minmax(0, 1fr); gap: 12px; align-items: start; padding: 7px 0; border-bottom: 1px solid var(--line-soft); }
+.dash .help-grid > div { display: grid; grid-template-columns: 136px minmax(0, 1fr); gap: 12px; align-items: start; padding: 7px 0; border-bottom: 1px solid var(--line-soft); }
 .dash .help-grid dt { display: flex; flex-wrap: wrap; gap: 4px; }
 .dash .help-grid dd { margin: 0; padding-top: 2px; color: var(--fg1); font-size: 13px; line-height: 1.4; }
 .dash .help-grid dd::first-letter { text-transform: uppercase; }
@@ -128,8 +141,8 @@
 .dash .approval-card.compact h3 { font-size: 18px; }
 
 /* ---- the command list and the confirm box: boxes over the dashboard ---- */
-.dash .command-backdrop { background: color-mix(in srgb, var(--bg0) 60%, transparent); animation: over-fade var(--quick) var(--ease-in); }
-.dash .command-box { top: 96px; width: min(620px, calc(100vw - 32px)); background: var(--bg0); border: 1px solid var(--line); box-shadow: 0 24px 64px rgb(0 0 0 / 0.3); animation: over-in var(--panel) var(--ease-out); }
+.dash .command-backdrop { background: color-mix(in srgb, var(--bg0) 60%, transparent); animation: over-fade var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)); }
+.dash .command-box { top: 96px; width: min(620px, calc(100vw - 32px)); background: var(--bg0); border: 1px solid var(--line); box-shadow: 0 24px 64px rgb(0 0 0 / 0.3); animation: over-in var(--t-panel, 260ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)); }
 .dash .command-box .command-line { gap: 12px; min-height: 52px; padding: 0 8px 0 18px; border-bottom: 1px solid var(--line-soft); flex-wrap: nowrap; }
 .dash .command-box .command-line label { display: inline-flex; color: var(--fg1); }
 .dash .command-box .command-line input { font-family: var(--sans); font-size: 17px; }
@@ -147,7 +160,7 @@
 .dash .confirm {
   position: fixed; z-index: 70; top: 28vh; left: 50%; translate: -50% 0; width: min(440px, calc(100vw - 32px)); box-sizing: border-box; margin: 0; padding: 22px 22px 18px;
   background: var(--bg0); border: 1px solid var(--line); border-radius: 0; box-shadow: 0 24px 64px rgb(0 0 0 / 0.3), 0 0 0 100vmax color-mix(in srgb, var(--bg0) 60%, transparent);
-  animation: over-in var(--panel) var(--ease-out);
+  animation: over-in var(--t-panel, 260ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
 }
 .dash .confirm p { margin: 0; max-width: none; white-space: normal; }
 .dash .confirm #confirm-text { font-size: 18px; font-weight: 600; line-height: 1.35; letter-spacing: -0.01em; }
@@ -155,3 +168,11 @@
 .dash .confirm .ui-btn { min-height: 40px; padding: 0 18px; }
 @keyframes over-in { from { opacity: 0; transform: translateY(-8px) scale(0.985); } }
 @keyframes over-fade { from { opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .dash .ui-btn, .dash .ui-seg-item, .dash .ui-switch-track, .dash .ui-switch-track > span,
+  .page-foot, .dash .command-backdrop, .dash .command-box, .dash .confirm {
+    animation: none !important;
+    transition: none !important;
+  }
+}

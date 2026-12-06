@@ -235,19 +235,89 @@ export function ReferenceFrame({ reference: ref, live, inspire, onAll }) {
   );
 }
 
-/** A reference being read: the frame kino measures now, with its arrows, one sentence, and its cuts so far. */
+// Steps for a sound reference being listened to and measured.
+function soundSteps(ref) {
+  const hasSound = Boolean(ref?.sound);
+  const phase = String(ref?.phase ?? "").toLowerCase();
+  const stage = hasSound ? 2 : /loud|peak|level/.test(phase) ? 2 : /wave|sound|read|measur/.test(phase) ? 1 : 0;
+  return ["audio", "waveform", "peak and loudness"].map((name, index) => ({
+    name,
+    state: index < stage ? "done" : index === stage ? "now" : "next",
+  }));
+}
+
+/** A reference being read: video shows the live frame and cuts; sound shows waveforms and listening steps. */
 function WatchView({ data, ref_: ref, live, onBack, onFull, still }) {
   const sectionRef = useRef(null);
   useEffect(() => { sectionRef.current?.focus(); }, []);
   const looking = data?.inspire?.looking?.id === ref.id ? data.inspire.looking.by : null;
   const agent = looking ? agentOf(data, looking) : { name: "kino", color: null };
-  const steps = stepStates(ref.phase);
-  const partial = ref.partial ?? null;
-  const seconds = readSeconds(ref, live);
+  const isSound = ref.kind === "sound";
   const onKeyDown = (event) => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.key === "Escape") { event.preventDefault(); onBack(); }
   };
+  if (isSound) {
+    const steps = soundSteps(ref);
+    const { words, rows } = readingSounds(data?.inspire, ref.id);
+    const sound = ref.sound ?? null;
+    const seconds = sound?.length ?? ref.duration ?? 0;
+    const peak = sound && seconds ? Math.min(1, Math.max(0, (sound.peakAt ?? 0) / seconds)) : null;
+    const facts = soundDetail(ref).filter(([, value]) => value && value !== "not read");
+    return (
+      <section ref={sectionRef} className="screen inspire iv iv-sound" tabIndex={-1} aria-labelledby="iv-watch-title" onKeyDown={onKeyDown}>
+        <div className="iv-body">
+          <Head agent={agent} still={still} mood="look" title={<span id="iv-watch-title">{agent.label ?? agent.name} is listening to "{ref.title}"</span>}
+            sub={words ? `found for "${words}", measuring its waveform and loudness for your video` : "measuring its waveform, peak and loudness for your video"} />
+          <ol className="iv-steps" aria-label="steps">
+            {steps.map((step, index) => (
+              <li key={step.name} className={`iv-step ${step.state}`} aria-current={step.state === "now" ? "step" : undefined}>
+                <span className="iv-step-mark" aria-hidden="true">{step.state === "done" ? "✓" : index + 1}</span>{step.name}
+                <span className="sr-only">{step.state === "done" ? ", done" : step.state === "now" ? ", now" : ""}</span>
+              </li>
+            ))}
+          </ol>
+          <div className="insp-bigwave iv-wave-box">
+            {sound?.peaks?.length ? (
+              <>
+                <Wave peaks={sound.peaks} peak={peak} label={`${ref.title}: waveform`} />
+                <p className="insp-axis"><span>0:00</span><span>{clockWords(seconds)}</span></p>
+              </>
+            ) : (
+              <div className="iv-wave-wait" role="status">
+                <span className="iv-wave-flat" aria-hidden="true" />
+                <span>Listening for the hit and reading the waveform…</span>
+              </div>
+            )}
+          </div>
+          <p className="iv-sentence"><span className="iv-arrow-mark" aria-hidden="true">→</span> {sound?.peaks?.length ? "Waveform measured. Checking peak timing and loudness." : "Reading the sound file and mapping its waveform."}</p>
+          {facts.length ? (
+            <p className="iv-sofar">{facts.map(([label, value]) => <span key={label} className="iv-chip">{label}: {value}</span>)}</p>
+          ) : null}
+          {rows.length > 1 ? (
+            <ol className="iv-sound-list" aria-label="Sounds found">
+              {rows.map((row) => (
+                <li key={row.id} className={`iv-sound-row${row.now ? " now" : ""}`} aria-current={row.now ? "true" : undefined}>
+                  <span className="iv-sound-title" title={row.title}>{row.title}</span>
+                  <span className="iv-sound-wave">
+                    {row.peaks.length ? <Wave peaks={row.peaks} label={`${row.title}: waveform`} /> : <span className="iv-wave-flat" aria-hidden="true" />}
+                  </span>
+                  <span className="insp-len">{row.length}</span>
+                  {row.now ? <span className="iv-sound-chip">Listening</span> : null}
+                </li>
+              ))}
+            </ol>
+          ) : null}
+        </div>
+        <nav className="insp-keyline" aria-label="Inspire views">
+          <button type="button" className="insp-btn" onClick={onFull}>All found</button>
+        </nav>
+      </section>
+    );
+  }
+  const steps = stepStates(ref.phase);
+  const partial = ref.partial ?? null;
+  const seconds = readSeconds(ref, live);
   return (
     <section ref={sectionRef} className="screen inspire iv" tabIndex={-1} aria-labelledby="iv-watch-title" onKeyDown={onKeyDown}>
       <div className="iv-body">
