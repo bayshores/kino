@@ -6,13 +6,13 @@
 // GIFs are read by engine/gifDecode.js, the same decoder the editor uses, with browser rules; never by FFmpeg.
 // It also builds the FFmpeg arguments that sample a video on a fixed frame grid (videoGridArgs).
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { ImageData, createCanvas } from "@napi-rs/canvas";
 import { composeGifFrames, parseGif } from "../engine/gifDecode.js";
 import { CLIP_FACTS_WIDTH, imageFacts } from "../engine/imageFacts.js";
 import { probeSlot } from "./process-slots.mjs";
+import { makeTempFolder, removeTempFolder } from "./temp-folders.mjs";
 
 const MAX_ERROR_LENGTH = 12000;
 // Video frame lookups accept 1 ms of drift; this matches MEDIA_SAMPLE_TOLERANCE in src/playback.js.
@@ -203,7 +203,7 @@ async function probeMediaNow(path, { signal } = {}) {
  * camera footage by them. One short FFmpeg run; {busy: null} when the frame cannot be read.
  */
 export async function videoFrameFacts(path, duration = 0, { signal } = {}) {
-  const folder = await mkdtemp(join(tmpdir(), "kino-facts-"));
+  const folder = await makeTempFolder("kino-facts-");
   const output = join(folder, "frame.gray");
   try {
     await runMediaTool("ffmpeg", [
@@ -220,7 +220,7 @@ export async function videoFrameFacts(path, duration = 0, { signal } = {}) {
     // A failed run (a timeout under load) is no fact: null, so it is measured again later.
     return null;
   } finally {
-    await rm(folder, { recursive: true, force: true });
+    await removeTempFolder(folder);
   }
 }
 

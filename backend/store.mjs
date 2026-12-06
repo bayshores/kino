@@ -522,6 +522,20 @@ function projectEntry(project) {
   return entry;
 }
 
+// Read-only view of a project whose document is already frozen: avoids deep-cloning the whole
+// document on hot validation paths (for example WebSocket cursor/selection relay).
+function projectEntryReadonly(project) {
+  const entry = {
+    document: project.document,
+    revision: project.revision,
+    folderId: project.folderId,
+    updatedAt: project.updatedAt,
+    createdAt: project.createdAt,
+  };
+  if (project.trashedAt !== null) entry.trashedAt = project.trashedAt;
+  return entry;
+}
+
 function projectSummary(project) {
   return {
     id: project.document.id,
@@ -692,6 +706,16 @@ export async function openStore(root) {
           (entry) => entry.document.id === id,
         );
         return project ? projectEntry(project) : null;
+      });
+    },
+
+    async getProjectReadonly(id) {
+      validateId(id, "Project ID");
+      return read((state) => {
+        const project = state.projects.find(
+          (entry) => entry.document.id === id,
+        );
+        return project ? projectEntryReadonly(project) : null;
       });
     },
 

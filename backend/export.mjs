@@ -1490,7 +1490,7 @@ export async function measureLayerBrightness(scene, layer, { mediaRoot, signal }
   if (layer.type === "image") return layerBrightness([await stillPicture(await readFile(file))]);
   const duration = Math.max(0.001, Number(scene.duration) || 1);
   const times = Array.from({ length: LEVEL_SAMPLES }, (_, index) => duration * (index + 0.5) / LEVEL_SAMPLES);
-  const directory = await mkdtemp(join(tmpdir(), "kino-brightness-"));
+  const directory = await makeTempFolder("kino-brightness-");
   try {
     const pictures = [];
     for (const [index, entry] of videoSourceTimes(layer, times, false, layerClocks(scene.layers, layer)).entries()) {
@@ -1500,7 +1500,7 @@ export async function measureLayerBrightness(scene, layer, { mediaRoot, signal }
       pictures.push(await stillPicture(await readFile(output)));
     }
     return pictures.length ? layerBrightness(pictures) : null;
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  } finally { await removeTempFolder(directory); }
 }
 
 const BLACK_ROW = 0.08; // a row or column whose brightest sample is under 8% gray is a black bar (a guess)

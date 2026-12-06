@@ -4,7 +4,7 @@ import { copyFile, mkdir, open, readFile, readdir, rename, rm, stat, writeFile }
 import { pipeline } from "node:stream/promises";
 import { PROXY_WIDTH, setProxyCacheDir, startProxy } from "./check-proxy.mjs";
 import { queueImportWork } from "./import-queue.mjs";
-import { backgroundStep } from "./render-activity.mjs";
+import { backgroundStep, onRenderActivity } from "./render-activity.mjs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -146,6 +146,7 @@ const fontCatalog = await createFontCatalog({ dataRoot });
 const bundledFontRegistry = await loadBundledFonts();
 defaultFonts.replace(bundledFontRegistry);
 const shares = await openShareStore(dataRoot);
+const OWNER_SESSIONS_KEPT = 64;
 const ownerSessions = new Set();
 await mkdir(mediaRoot, { recursive: true, mode: 0o700 });
 // Every readable media record; an unreadable one is skipped and logged once (media-records.mjs).
@@ -442,6 +443,7 @@ const agentService = createAgentService({
       const result = await store.deleteProjectForever(id);
       // Its agent state goes too: the brief holds the person's quoted words and replies.
       await agentState.remove(id);
+      liveAgents.remove(id);
       projectUnavailable(id, "deleted");
       const released = await releaseProjectMedia({ projectId: id, removedIds: mediaIds(record.document, { fonts }), projects: references.filter((project) => project.id !== id), mediaRoot, recordWrites: mediaRecordWrites });
       return { ...result, ...released };
@@ -509,18 +511,40 @@ const dashboardRoutes = createDashboardRoutes({
   previewEnabled: () => previewCacheOn() && dashboard.settings().compute.previewCache !== false, renderSettings: machineSettings,
 });
 // The render queue: tell open dashboards when a render job moves on, 4 times a second while one
-// runs and once a second otherwise (render-watch.mjs).
+// runs, and pause completely while no render is active (render-watch.mjs).
 const renderStates = new Map();
+let renderWatchTimer = null;
+let renderWatchChecking = false;
+let renderWatchQueued = false;
 async function watchRenders() {
+  renderWatchTimer = null;
+  if (renderWatchChecking) { renderWatchQueued = true; return; }
+  renderWatchChecking = true;
   let running = false;
   try {
     const check = renderReports(renderStates, await agentService.renderJobs());
     running = check.running;
     for (const { job, keep } of check.reports) dashboard.publish({ type: "render", projectId: job.projectId, job }, { keep });
   } catch (error) { console.warn(`[kino] The render queue could not be read: ${error.message}`); }
-  setTimeout(watchRenders, running ? RENDER_WATCH_MS.running : RENDER_WATCH_MS.idle).unref();
+  finally { renderWatchChecking = false; }
+  if (renderWatchQueued) {
+    renderWatchQueued = false;
+    kickWatchRenders(0);
+  } else if (running) {
+    renderWatchTimer = setTimeout(watchRenders, RENDER_WATCH_MS.running);
+    renderWatchTimer.unref?.();
+  }
 }
-setTimeout(watchRenders, RENDER_WATCH_MS.idle).unref();
+function kickWatchRenders(delay = 0) {
+  if (renderWatchTimer && delay > 0) return;
+  if (renderWatchTimer) clearTimeout(renderWatchTimer);
+  renderWatchTimer = setTimeout(watchRenders, delay);
+  renderWatchTimer.unref?.();
+}
+dashboard.onEvent((event) => {
+  if ((event.type === "call" && event.event?.verb === "render") || event.type === "approval") kickWatchRenders(0);
+});
+onRenderActivity((kind) => { if (kind === "start" || kind === "end") kickWatchRenders(0); });
 const safeId = /^[a-zA-Z0-9_.:-]{1,128}$/;
 // A comment's JSON is small: 2,000 characters of text and at most 20 mentions.
 const COMMENT_BODY_LIMIT = 64 * 1024;
@@ -608,12 +632,17 @@ async function authorize(req, url) {
   if (token) {
     const grant = await shares.authorize(token);
     if (!grant) forbidden("This sharing link was revoked or is invalid.");
-    const project = await store.getProject(grant.projectId);
+    const project = await store.getProjectReadonly(grant.projectId);
     if (!project || project.trashedAt) forbidden("This shared file is unavailable.");
     return { ...accessFor(grant.role), projectId: grant.projectId, grantId: grant.id };
   }
   const session = req.headers.cookie?.match(/(?:^|;\s*)kino_owner=([a-f0-9-]{36})(?:;|$)/)?.[1];
-  if (ownerToken && (sameSecret(req.headers["x-kino-owner"], ownerToken) || ownerSessions.has(session))) return accessFor();
+  if (ownerToken && session && ownerSessions.has(session)) {
+    ownerSessions.delete(session);
+    ownerSessions.add(session);
+    return accessFor();
+  }
+  if (ownerToken && sameSecret(req.headers["x-kino-owner"], ownerToken)) return accessFor();
   const requestHost = new URL(`http://${req.headers.host || host}`).hostname;
   if (!ownerToken && localMode && ["127.0.0.1", "localhost", "[::1]"].includes(requestHost) && !req.headers["x-forwarded-for"] && !req.headers.forwarded) return accessFor();
   forbidden("Open a sharing link or use the host's workspace key.");
@@ -913,6 +942,7 @@ function withMeasurements(entry) {
 // saves nothing and is tried again after FACTS_RETRY_MS.
 let videoFactsQueue = Promise.resolve();
 const FACTS_RETRY_MS = 10 * 60_000;
+const FACTS_FAILED_KEPT = 512;
 const factsFailed = new Map();
 function videoFactsOf(id) {
   if (!mediaFilePattern.test(id)) return Promise.resolve({});
@@ -920,7 +950,12 @@ function videoFactsOf(id) {
   const job = videoFactsQueue.then(async () => {
     const record = JSON.parse(await readFile(path.join(mediaRoot, `${id}.json`), "utf8"));
     const facts = Object.hasOwn(record, "busy") ? { busy: record.busy, edges: record.edges, flat: record.flat } : await videoFrameFacts(path.join(mediaRoot, id), record.duration);
-    if (!facts) { factsFailed.set(id, Date.now()); return {}; }
+    if (!facts) {
+      factsFailed.delete(id);
+      factsFailed.set(id, Date.now());
+      while (factsFailed.size > FACTS_FAILED_KEPT) factsFailed.delete(factsFailed.keys().next().value);
+      return {};
+    }
     // The text burned into its frames (a site name, the source's own subtitles): read once, kept.
     // A record read by an older reader (no static overlays) is read again once.
     const current = burnedTextCurrent(record);
@@ -1393,7 +1428,9 @@ const server = http.createServer(async (req, res) => {
       if (url.pathname === "/api/session" && method === "POST") {
         requireOwner(access);
         const id = randomUUID();
+        ownerSessions.delete(id);
         ownerSessions.add(id);
+        while (ownerSessions.size > OWNER_SESSIONS_KEPT) ownerSessions.delete(ownerSessions.values().next().value);
         res.setHeader("Set-Cookie", `kino_owner=${id}; HttpOnly; SameSite=Strict; Path=/${publicOrigin?.startsWith("https:") ? "; Secure" : ""}`);
         return json(res, 200, { access });
       }
@@ -1529,6 +1566,7 @@ const server = http.createServer(async (req, res) => {
           const result = await store.deleteProjectForever(id);
           // Its agent state goes too: the brief holds the person's quoted words and replies.
           await agentState.remove(id);
+          liveAgents.remove(id);
           projectUnavailable(id, "deleted");
           const released = await releaseProjectMedia({ projectId: id, removedIds: mediaIds(record.document, { fonts }),
             projects: references.filter((project) => project.id !== id), mediaRoot, recordWrites: mediaRecordWrites });
@@ -1541,6 +1579,7 @@ const server = http.createServer(async (req, res) => {
           if (parts.length === 5 && method === "DELETE") {
             const result = await shares.revoke(id, parts[4]);
             for (const { socket } of sessions.revoke(parts[4])) socket.close(1008, "Sharing link revoked.");
+            syncPresenceExpiry();
             presence(id);
             return json(res, 200, result);
           }
@@ -1742,14 +1781,17 @@ const server = http.createServer(async (req, res) => {
         if (mime === RIVE_MIME) checkRiveFile(bytes);
         let id = `${randomUUID()}.${extension}`;
         let converted = null;
+        let fileSize;
         if (remux) {
           ({ id, mime, converted } = await remuxUpload(bytes, id.slice(0, -".mp4".length)));
-          bytes = await readFile(path.join(mediaRoot, id));
+          bytes = null;
+          fileSize = (await stat(path.join(mediaRoot, id))).size;
         } else {
           await writeFile(path.join(mediaRoot, id), bytes, {
             mode: 0o600,
             flag: "wx",
           });
+          fileSize = bytes.length;
         }
         const measurements = svgAsset
           ? { ...svgAsset.measurements, measurementVersion: 1, measurementSucceeded: true }
@@ -1767,7 +1809,7 @@ const server = http.createServer(async (req, res) => {
           src: `/api/media/${id}`,
           name: name.slice(0, 200),
           mime,
-          size: bytes.length,
+          size: fileSize,
           ...(converted ? { converted } : {}),
           ...measurements,
           ...shots,
@@ -2021,6 +2063,7 @@ wsServer.on("connection", (socket, req) => {
     if (error.status === 403) {
       const projectId = clients.get(socket)?.projectId;
       sessions.leave(socket);
+      syncPresenceExpiry();
       if (projectId) presence(projectId);
       socket.close(1008, "Access to this shared file is unavailable.");
     } else if (socket.readyState === 1) socket.send(JSON.stringify({ type: "error", error: "Invalid collaboration message." }));
@@ -2040,7 +2083,7 @@ wsServer.on("connection", (socket, req) => {
     try {
       const access = await authorize(req, new URL(req.url, `http://${host}:${port}`));
       requireProject(access, client.projectId);
-      const record = await store.getProject(client.projectId);
+      const record = await store.getProjectReadonly(client.projectId);
       // A leave, switch, revocation, timeout or close during either read invalidates this work.
       if (clients.get(socket) !== client || version !== joinVersion || socket.readyState !== 1) return;
       if (record.trashedAt) throw new Error("The file is in Trash.");
@@ -2071,6 +2114,7 @@ wsServer.on("connection", (socket, req) => {
         clearRelay();
         const projectId = clients.get(socket)?.projectId;
         sessions.leave(socket);
+        syncPresenceExpiry();
         if (projectId) presence(projectId);
         return;
       }
@@ -2091,6 +2135,7 @@ wsServer.on("connection", (socket, req) => {
         if (version !== joinVersion || socket.readyState !== 1) return;
         const previous = clients.get(socket)?.projectId;
         const client = sessions.join(socket, { projectId: message.projectId, name: message.name, grantId: currentAccess.grantId });
+        syncPresenceExpiry();
         // This client-supplied label only associates a save with a display name.
         // Presence IDs and authorization continue to come from the server/grant.
         client.actorId = typeof message.clientId === "string" && safeId.test(message.clientId) ? message.clientId : null;
@@ -2120,19 +2165,29 @@ wsServer.on("connection", (socket, req) => {
     clearRelay();
     const id = clients.get(socket)?.projectId;
     sessions.leave(socket);
+    syncPresenceExpiry();
     if (id) presence(id);
   });
   socket.on("error", () => {});
 });
-const presenceExpiry = setInterval(() => {
-  const projects = new Set();
-  for (const { socket, client } of sessions.expire()) {
-    projects.add(client.projectId);
-    socket.close(1001, "This session was inactive.");
+let presenceExpiry = null;
+function syncPresenceExpiry() {
+  if (clients.size > 0 && !presenceExpiry) {
+    presenceExpiry = setInterval(() => {
+      const projects = new Set();
+      for (const { socket, client } of sessions.expire()) {
+        projects.add(client.projectId);
+        socket.close(1001, "This session was inactive.");
+      }
+      for (const id of projects) presence(id);
+      if (clients.size === 0) syncPresenceExpiry();
+    }, 1000);
+    presenceExpiry.unref();
+  } else if (clients.size === 0 && presenceExpiry) {
+    clearInterval(presenceExpiry);
+    presenceExpiry = null;
   }
-  for (const id of projects) presence(id);
-}, 1000);
-presenceExpiry.unref();
+}
 server.once("error", (error) => {
   const message = { type: "kino-startup-error", code: error.code === "EADDRINUSE" ? "EADDRINUSE" : "START_FAILED" };
   process.parentPort?.postMessage(message);
@@ -2176,7 +2231,9 @@ process.on("SIGTERM", async () => {
   // The steps below wait for the crew file, running exports and a recording. If one of them never
   // ends, the service still exits, so no kino server is left running after its app or test quit.
   setTimeout(() => process.exit(0), 30_000).unref();
+  clearTimeout(renderWatchTimer);
   clearInterval(presenceExpiry);
+  presenceExpiry = null;
   // whisper and FFmpeg runs end now, not minutes after kino quit.
   stopChildren();
   // The agents kino started end with it (their crew rows read "kino restarted" next time).
@@ -2186,6 +2243,7 @@ process.on("SIGTERM", async () => {
   await crew.flush().catch(() => {});
   for (const controller of activeExports) controller.abort();
   exportProgress.clear();
+  dashboardRoutes.preview?.close();
   await exportBatches.close();
   // The script layers' hidden drawing window ends with the server.
   await closeScriptRenderer();

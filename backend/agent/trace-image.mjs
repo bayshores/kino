@@ -6,9 +6,7 @@
 // place and size, animations aside); from media (an imported "/api/media/<id>" src), the region is
 // in the file's pixels and `time` is seconds into the file. GAPS item 2: directors hand-wrote one
 // SVG polygon for a cel-shaded fist and set a wordmark in a stock font.
-import { mkdtemp, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { DOMParser } from "@xmldom/xmldom";
@@ -18,6 +16,7 @@ import { parseDocument } from "../../engine/model.js";
 import { traceImage, traceSvg } from "../../engine/traceImage.js";
 import { runMediaTool } from "../media-probe.mjs";
 import { applyLineArt } from "../line-art.mjs";
+import { makeTempFolder, removeTempFolder } from "../temp-folders.mjs";
 
 // The traced grid: twice the file's pixels (anti-aliased edges become smooth half-pixel steps; the
 // benchmark wordmark, 316 px wide in the file, kept its star cut and open 6 at 632), at most a
@@ -32,12 +31,12 @@ const mediaId = (src) => /^\/api\/media\/([A-Za-z0-9._-]+)$/.exec(String(src ?? 
 
 async function readPicture(file, isVideo, seconds) {
   if (!isVideo) return loadImage(file);
-  const folder = await mkdtemp(path.join(tmpdir(), "kino-trace-"));
+  const folder = await makeTempFolder("kino-trace-");
   try {
     const out = path.join(folder, "frame.png");
     await runMediaTool("ffmpeg", ["-v", "error", "-ss", String(Math.max(0, seconds)), "-i", file, "-frames:v", "1", "-y", out], { timeoutMs: 30_000 });
     return await loadImage(out);
-  } finally { await rm(folder, { recursive: true, force: true }); }
+  } finally { await removeTempFolder(folder); }
 }
 
 function checkRegion(region, label) {

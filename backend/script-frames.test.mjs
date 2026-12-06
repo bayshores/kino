@@ -304,3 +304,56 @@ test("a webgl2 context clears to a color, when the hidden window has WebGL 2", {
   t.diagnostic("webgl2 is available in the hidden window");
   assert.deepEqual((await pixels(frame.png)).at(20, 10), [0, 0, 255, 255], frame.error?.message);
 });
+
+test("aborting a script render mid-draw stops the stuck worker immediately and unblocks queued renders", async (t) => {
+  const { EventEmitter } = await import("node:events");
+  const { PassThrough } = await import("node:stream");
+  const png4x4 = createCanvas(4, 4).toBuffer("image/png").toString("base64");
+  let spawned = 0;
+  let killed = 0;
+  const fakeSpawn = () => {
+    spawned += 1;
+    const workerNum = spawned;
+    const child = Object.assign(new EventEmitter(), {
+      pid: 100000 + workerNum,
+      exitCode: null,
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      unref() {},
+      kill() {
+        killed += 1;
+        this.exitCode = 1;
+        this.emit("exit", 1, "SIGKILL");
+        this.emit("close", 1, "SIGKILL");
+      },
+    });
+    queueMicrotask(() => child.stdout.write(`${JSON.stringify({ type: "ready" })}\n`));
+    let buf = "";
+    child.stdin.setEncoding("utf8");
+    child.stdin.on("data", (chunk) => {
+      buf += chunk;
+      let idx;
+      while ((idx = buf.indexOf("\n")) !== -1) {
+        const msg = JSON.parse(buf.slice(0, idx));
+        buf = buf.slice(idx + 1);
+        if (msg.type === "mount") child.stdout.write(`${JSON.stringify({ id: msg.id, ok: true })}\n`);
+        // Worker 1 hangs on draw until aborted; worker 2 responds immediately.
+        else if (msg.type === "draw" && workerNum > 1) child.stdout.write(`${JSON.stringify({ id: msg.id, ok: true, png: png4x4, empty: false })}\n`);
+      }
+    });
+    return child;
+  };
+  const custom = createScriptRenderer({ spawn: fakeSpawn, electronExecutable: process.execPath });
+  t.after(() => custom.close());
+  const controller = new AbortController();
+  const started = Date.now();
+  const first = custom.render({ script: "export default () => () => {};", width: 4, height: 4, frames: [frameAt(0)], signal: controller.signal });
+  const second = custom.render({ script: "export default () => () => {};", width: 4, height: 4, frames: [frameAt(0.5)] });
+  setTimeout(() => controller.abort(), 30);
+  await assert.rejects(first, { name: "AbortError" });
+  assert.ok(Date.now() - started < 2000, "aborted draw returns immediately without waiting for backstop");
+  assert.ok(killed >= 1, "stuck worker was stopped on abort");
+  const [frame] = await second;
+  assert.ok(frame.png, "queued render completes on a fresh worker");
+});

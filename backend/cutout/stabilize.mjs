@@ -19,12 +19,15 @@
 //      whose worst jerk is above the file's own is marked worse, and the op keeps the original.
 //   5. Everything is written in a ".work-" folder that is renamed into place last.
 // Only files up to 1080p are read (no 4K decoding), and one stabilization runs at a time.
-import { spawn } from "node:child_process";
+import { spawn as nodeSpawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { endWithService } from "../child-exit.mjs";
 import { sha256File } from "../voice/model.mjs";
 import { cutoutEngines, cutoutError, cutoutHelperPath, probeVideo } from "./cutout.mjs";
+
+const spawn = (...args) => endWithService(nodeSpawn(...args));
 
 const STABILIZE_FORMAT = 3;
 export const MAX_ZOOM = 1.15;

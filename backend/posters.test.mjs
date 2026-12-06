@@ -115,3 +115,35 @@ test("a poster frame is one of the middle third, not a black gap or a flash", ()
     JSON.stringify({ verb: "render", summary: "R5 final queued rev 13" }),
   ].join("\n")), [{ id: "R2", rev: 11, duration: 15, path: "/a/b-r11-draft-R2.mp4", format: "mp4", status: "done" }]);
 });
+
+test("posters abort when caller disconnects and return 503 when queue depth cap is reached", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "kino-posters-cap-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const agentDirectory = path.join(root, "agent");
+  const video = path.join(root, "clip.mp4");
+  await writeFile(video, "video");
+  let abortedCount = 0;
+  let releaseFirst;
+  const run = (_command, _args, signal) => new Promise((resolve, reject) => {
+    signal?.addEventListener("abort", () => { abortedCount += 1; reject(Object.assign(new Error("aborted"), { name: "AbortError" })); }, { once: true });
+    releaseFirst ??= () => resolve("");
+  });
+  const jobs = [
+    { id: "R1", projectId: "p1", rev: 1, status: "done", format: "mp4", path: video, duration: 10 },
+    { id: "R2", projectId: "p2", rev: 1, status: "done", format: "mp4", path: video, duration: 10 },
+    { id: "R3", projectId: "p3", rev: 1, status: "done", format: "mp4", path: video, duration: 10 },
+  ];
+  const posters = createPosters({ directory: path.join(root, "cache"), agentDirectory, renderJobs: async () => jobs, run, maxQueue: 2 });
+  const c1 = new AbortController();
+  const c2 = new AbortController();
+  const p1 = posters.render("R1", { signal: c1.signal });
+  const p2 = posters.render("R2", { signal: c2.signal });
+  // Wait a tick for render() to enter make()
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  await assert.rejects(posters.render("R3"), { status: 503 });
+  c1.abort();
+  c2.abort();
+  assert.equal(await p1, null);
+  assert.equal(await p2, null);
+  assert.ok(abortedCount >= 1, "FFmpeg spawn received abort signal when caller disconnected");
+});

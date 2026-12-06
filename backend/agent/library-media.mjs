@@ -3,13 +3,13 @@
 // folder under fixed names (no .json record, so they never show in a person's media library).
 // They are served like any upload, at /api/media/<file>, to the export renderer and the app.
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { LIBRARY_MEDIA } from "./library-catalog.mjs";
 import { compactRecording } from "../../engine/recording.js";
 import { runMediaTool } from "../media-probe.mjs";
+import { makeTempFolder, removeTempFolder } from "../temp-folders.mjs";
 
 const FONT = "800 {size}px Inter, Helvetica, Arial, sans-serif";
 const font = (size, weight = 800) => FONT.replace("800", String(weight)).replace("{size}", String(size));
@@ -157,7 +157,7 @@ async function writeAtomic(file, bytes) {
 }
 
 async function makeClip(item, file) {
-  const folder = await mkdtemp(path.join(tmpdir(), "kino-library-clip-"));
+  const folder = await makeTempFolder("kino-library-clip-");
   try {
     const canvas = createCanvas(item.width, item.height);
     const ctx = canvas.getContext("2d");
@@ -170,7 +170,7 @@ async function makeClip(item, file) {
     await runMediaTool("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-framerate", "30", "-i", path.join(folder, "f%03d.png"),
       "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", out]);
     await rename(out, file);
-  } finally { await rm(folder, { recursive: true, force: true }); }
+  } finally { await removeTempFolder(folder); }
 }
 
 // The pointer and clicks kino's recorder would keep with a screen recording (the screen-recording

@@ -40,3 +40,54 @@ test("an event log over 4,000 lines is cut to its newest 2,000 when it is first 
     await rm(dataRoot, { recursive: true, force: true });
   }
 });
+
+test("events.jsonl rotates live while running so disk usage stays bounded", async () => {
+  const dataRoot = await mkdtemp(path.join(tmpdir(), "kino-events-live-"));
+  try {
+    const store = createAgentStateStore(dataRoot, { maxEventLines: 20 });
+    for (let index = 0; index < 35; index += 1) await store.record("p1", { verb: "edit", n: index });
+    const file = path.join(dataRoot, "agent", "projects", "p1.events.jsonl");
+    const lines = (await readFile(file, "utf8")).trim().split("\n").map((line) => JSON.parse(line).n);
+    assert.ok(lines.length <= 20, `expected <= 20 lines on disk, got ${lines.length}`);
+    assert.equal(lines.at(-1), 34, "newest event is preserved after live rotation");
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test("recentDecks uses a bounded recent-decks.json index, seeds lazily if missing, and updates on write and remove", async () => {
+  const dataRoot = await mkdtemp(path.join(tmpdir(), "kino-recent-decks-"));
+  try {
+    // Seed lazily from pre-existing project files when recent-decks.json does not exist yet.
+    const projectsDir = path.join(dataRoot, "agent", "projects");
+    await mkdir(projectsDir, { recursive: true });
+    await writeFile(path.join(projectsDir, "old.json"), JSON.stringify({
+      deck: { dealtAt: "2026-01-01T00:00:00.000Z", cards: [{ tag: "cut-a" }], used: ["cut-a"] },
+    }));
+    const store = createAgentStateStore(dataRoot);
+    const seeded = await store.recentDecks("other", 5);
+    assert.equal(seeded.length, 1);
+    assert.equal(seeded[0].projectId, "old");
+
+    // Writing 20 decks keeps recent-decks.json bounded to 16 newest entries.
+    for (let index = 1; index <= 20; index += 1) {
+      const id = `p${index}`;
+      const dealtAt = `2026-02-${String(index).padStart(2, "0")}T00:00:00.000Z`;
+      await store.update(id, (state) => {
+        state.deck = { dealtAt, cards: [{ tag: `card-${index}` }], used: [] };
+      });
+    }
+    const index = JSON.parse(await readFile(path.join(dataRoot, "agent", "recent-decks.json"), "utf8"));
+    assert.equal(index.decks.length, 16, "recent-decks.json is capped at 16 entries");
+    assert.equal(index.decks[0].projectId, "p20");
+
+    const top3 = await store.recentDecks("p20", 3);
+    assert.deepEqual(top3.map((entry) => entry.projectId), ["p19", "p18", "p17"]);
+
+    await store.remove("p19");
+    const afterRemove = await store.recentDecks("p20", 3);
+    assert.deepEqual(afterRemove.map((entry) => entry.projectId), ["p18", "p17", "p16"]);
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});

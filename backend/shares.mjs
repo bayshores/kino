@@ -1,6 +1,11 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+
+/** How often this process parsed shares.json (tests check that cached authorize avoids re-reading). */
+export const shareCounters = { parses: 0 };
+
+const stampOf = (info) => `${info.ino}:${info.size}:${info.mtimeNs}`;
 
 const queues = new Map();
 const roles = new Set(["view", "comment", "edit"]);
@@ -44,11 +49,21 @@ function metadata(grant) {
 export async function openShareStore(directory) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const filename = path.join(directory, "shares.json");
+  let loaded = null;
   async function read() {
+    let info;
+    try { info = await stat(filename, { bigint: true }); }
+    catch (error) {
+      if (error.code === "ENOENT") { loaded = null; return { version: 1, grants: [] }; }
+      throw new Error("The sharing store could not be read.");
+    }
+    const stamp = stampOf(info);
+    if (loaded && loaded.stamp === stamp) return loaded.state;
+    shareCounters.parses += 1;
     let state;
     try { state = JSON.parse(await readFile(filename, "utf8")); }
     catch (error) {
-      if (error.code === "ENOENT") return { version: 1, grants: [] };
+      if (error.code === "ENOENT") { loaded = null; return { version: 1, grants: [] }; }
       throw new Error("The sharing store could not be read.");
     }
     if (state.version !== 1 || !Array.isArray(state.grants)) throw new Error("Invalid sharing store format.");
@@ -60,6 +75,7 @@ export async function openShareStore(directory) {
         throw new Error("The sharing store contains an invalid grant.");
       ids.add(grant.id);
     }
+    loaded = { stamp, state };
     return state;
   }
   async function write(state) {
@@ -68,6 +84,8 @@ export async function openShareStore(directory) {
       await writeFile(temporary, JSON.stringify(state), { mode: 0o600, flag: "wx" });
       await rename(temporary, filename);
       await chmod(filename, 0o600);
+      const info = await stat(filename, { bigint: true }).catch(() => null);
+      loaded = info ? { stamp: stampOf(info), state } : null;
     } finally { await unlink(temporary).catch(() => {}); }
   }
   async function queue(operation) {
@@ -91,8 +109,8 @@ export async function openShareStore(directory) {
         const id = randomUUID();
         const token = `${id}.${randomBytes(32).toString("base64url")}`;
         const grant = { id, projectId, role, label: label.trim(), tokenHash: createHash("sha256").update(token).digest("hex"), createdAt: new Date().toISOString(), revokedAt: null };
-        state.grants.push(grant);
-        await write(state);
+        const next = { version: 1, grants: [...state.grants, grant] };
+        await write(next);
         return { grant: metadata(grant), token };
       });
     },
@@ -108,11 +126,13 @@ export async function openShareStore(directory) {
     async revoke(projectId, grantId) {
       return queue(async () => {
         const state = await read();
-        const grant = state.grants.find((entry) => entry.id === grantId && entry.projectId === projectId);
-        if (!grant) throw new Error("This sharing link could not be found.");
-        grant.revokedAt ??= new Date().toISOString();
-        await write(state);
-        return { grant: metadata(grant) };
+        const index = state.grants.findIndex((entry) => entry.id === grantId && entry.projectId === projectId);
+        if (index < 0) throw new Error("This sharing link could not be found.");
+        const existing = state.grants[index];
+        const updated = { ...existing, revokedAt: existing.revokedAt ?? new Date().toISOString() };
+        const next = { version: 1, grants: state.grants.map((entry, at) => (at === index ? updated : entry)) };
+        await write(next);
+        return { grant: metadata(updated) };
       });
     },
   };

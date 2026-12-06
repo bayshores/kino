@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { accessFor, hideShareSecrets, openShareStore } from "./shares.mjs";
+import { accessFor, hideShareSecrets, openShareStore, shareCounters } from "./shares.mjs";
 
 test("share links persist only a secret hash and survive reopening", async (t) => {
   const directory = await mkdtemp(path.join(tmpdir(), "kino-shares-"));
@@ -143,4 +143,22 @@ test("hiding share secrets leaves ordinary text alone: ids, file names, paths an
     "the #share part of a link",
   ];
   for (const text of ordinary) assert.equal(hideShareSecrets(text), text);
+});
+
+test("openShareStore caches parsed shares.json by inode/size/mtime and reloads after external write", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "kino-shares-cache-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const shares = await openShareStore(directory);
+  const { grant, token } = await shares.create("project-cache", { role: "view" });
+  const parsesBefore = shareCounters.parses;
+  for (let i = 0; i < 10; i += 1) {
+    assert.deepEqual(await shares.authorize(token), grant);
+  }
+  assert.equal(shareCounters.parses, parsesBefore, "repeated authorize calls do not re-parse unchanged shares.json");
+
+  // An external store instance revoking the grant updates shares.json, invalidating the cache.
+  const other = await openShareStore(directory);
+  await other.revoke("project-cache", grant.id);
+  assert.equal(await shares.authorize(token), null);
+  assert.ok(shareCounters.parses > parsesBefore, "modified shares.json is re-parsed");
 });

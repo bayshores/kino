@@ -7,6 +7,7 @@
 // (renderContentKey adds the renderer's code, FFmpeg, fonts and media files). An edit to a layer
 // that is hidden in every frame of a segment leaves that segment's key as it was. When unsure,
 // a layer counts as shown: a stale picture is worse than a render we did not need.
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { evaluateLayer, animatesSpeed } from "../engine/animation.js";
 import { exportFrameTimes } from "../engine/exportOptions.js";
@@ -73,25 +74,45 @@ export function hiddenThroughout(layer, times) {
   } catch { return false; }
 }
 
-// hiddenThroughout's answers by the layer's JSON and the frames asked about, kept across calls:
-// after an edit, only the layers it changed are evaluated again (a product trailer's 106 layers
-// over 41 segments take about 1.5 s to evaluate, and a few ms to look up).
+// hiddenThroughout's answers by the SHA-256 hash of the layer's JSON and the frames asked about,
+// kept across calls: after an edit, only the layers it changed are evaluated again (a product
+// trailer's 106 layers over 41 segments take about 1.5 s to evaluate, and a few ms to look up).
 const HIDDEN_KEPT = 4000;
+const HIDDEN_ANSWERS_PER_LAYER = 128;
 const hiddenAnswers = new Map();
 function rememberedHidden() {
-  const texts = new WeakMap();
+  const hashes = new WeakMap();
   return (layer, times) => {
-    if (!texts.has(layer)) texts.set(layer, JSON.stringify(layer));
-    const text = texts.get(layer);
-    let answers = hiddenAnswers.get(text);
-    if (answers) hiddenAnswers.delete(text);
+    if (!hashes.has(layer)) hashes.set(layer, createHash("sha256").update(JSON.stringify(layer)).digest("hex"));
+    const key = hashes.get(layer);
+    let answers = hiddenAnswers.get(key);
+    if (answers) hiddenAnswers.delete(key);
     else answers = new Map();
-    hiddenAnswers.set(text, answers);
+    hiddenAnswers.set(key, answers);
     if (hiddenAnswers.size > HIDDEN_KEPT) hiddenAnswers.delete(hiddenAnswers.keys().next().value);
     const frames = `${times.length}:${times[0]}:${times.at(-1)}`;
-    if (!answers.has(frames)) answers.set(frames, hiddenThroughout(layer, times));
-    return answers.get(frames);
+    if (answers.has(frames)) {
+      const value = answers.get(frames);
+      answers.delete(frames);
+      answers.set(frames, value);
+      return value;
+    }
+    const value = hiddenThroughout(layer, times);
+    answers.set(frames, value);
+    while (answers.size > HIDDEN_ANSWERS_PER_LAYER) answers.delete(answers.keys().next().value);
+    return value;
   };
+}
+
+/** Bounds snapshot of hiddenAnswers for tests: { layers, maxKeyLength, maxAnswersPerLayer }. */
+export function hiddenAnswersStats() {
+  let maxKeyLength = 0;
+  let maxAnswersPerLayer = 0;
+  for (const [key, answers] of hiddenAnswers) {
+    if (key.length > maxKeyLength) maxKeyLength = key.length;
+    if (answers.size > maxAnswersPerLayer) maxAnswersPerLayer = answers.size;
+  }
+  return { layers: hiddenAnswers.size, maxKeyLength, maxAnswersPerLayer };
 }
 
 function walk(value, visit) {

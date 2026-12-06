@@ -1,6 +1,9 @@
 import { spawn } from "node:child_process";
 import { basename } from "node:path";
+import { endWithService } from "./child-exit.mjs";
 import { ffmpegArgs, lowerIfBackground } from "./render-activity.mjs";
+
+const MAX_STDOUT_BYTES = 2 * 1024 * 1024;
 
 function canceled() {
   const error = new Error("Export was cancelled.");
@@ -13,11 +16,14 @@ function canceled() {
 export function runExportProcess(command, args, signal, cwd) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) { reject(canceled()); return; }
-    const child = spawn(command, basename(command).startsWith("ffmpeg") ? ffmpegArgs(args) : args, { stdio: ["ignore", "pipe", "pipe"], shell: false, cwd });
+    const child = endWithService(spawn(command, basename(command).startsWith("ffmpeg") ? ffmpegArgs(args) : args, { stdio: ["ignore", "pipe", "pipe"], shell: false, cwd }));
     lowerIfBackground(child);
     let stderr = "", stdout = "", killTimer;
     child.stdout.setEncoding("utf8"); child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+      if (stdout.length > MAX_STDOUT_BYTES) stdout = stdout.slice(-MAX_STDOUT_BYTES);
+    });
     child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-12000); });
     const stop = () => {
       child.kill("SIGTERM");
@@ -42,7 +48,7 @@ export async function runExportStream(command, args, { input, signal, cwd } = {}
   if (typeof input !== "function") throw new TypeError("An encoder input producer is required.");
   if (signal?.aborted) throw canceled();
   const controller = new AbortController();
-  const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"], shell: false, cwd });
+  const child = endWithService(spawn(command, basename(command).startsWith("ffmpeg") ? ffmpegArgs(args) : args, { stdio: ["pipe", "pipe", "pipe"], shell: false, cwd }));
   lowerIfBackground(child);
   let stderr = "", stdout = "", spawnError, inputError, killTimer, stopping = false, inputComplete = false;
   const stop = () => {
@@ -59,12 +65,21 @@ export async function runExportStream(command, args, { input, signal, cwd } = {}
   child.stdout.setEncoding("utf8"); child.stderr.setEncoding("utf8");
   child.stdout.on("data", chunk => { stdout = (stdout + chunk).slice(-1_000_000); });
   child.stderr.on("data", chunk => { stderr = (stderr + chunk).slice(-12000); });
+  let closedDone = false;
   const closed = new Promise(resolve => {
-    child.once("error", error => { spawnError = error; });
-    child.once("close", (code, terminatingSignal) => {
+    const finish = (result) => {
+      if (closedDone) return;
+      closedDone = true;
       controller.abort();
       child.stdin.destroy();
-      resolve({ code, terminatingSignal });
+      resolve(result);
+    };
+    child.once("error", error => {
+      spawnError = error;
+      finish({ code: null, terminatingSignal: null });
+    });
+    child.once("close", (code, terminatingSignal) => {
+      finish({ code, terminatingSignal });
     });
   });
   signal?.addEventListener("abort", stop, { once: true });

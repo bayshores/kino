@@ -14,12 +14,15 @@
 // any pairing of loops). The simplifying is Douglas-Peucker with the tolerance raised until the
 // loop fits the point budget (default 240 points: a guess, a human outline of a figure needs
 // about 100 to 300 to keep fingers and hair).
-import { spawn } from "node:child_process";
+import { spawn as nodeSpawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { endWithService } from "../child-exit.mjs";
 import { ffmpegCommand } from "../media-probe.mjs";
 import { scaleMatte } from "./cutout.mjs";
 import { matteShape } from "../../engine/blocks/moves/silhouette.js";
+
+const spawn = (...args) => endWithService(nodeSpawn(...args));
 
 export const OUTLINE_DEFAULTS = Object.freeze({ step: 4, points: 240, side: 640, level: 128 });
 
