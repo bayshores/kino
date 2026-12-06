@@ -200,9 +200,8 @@ export function sceneScriptFrames(scene, { dimensions, readImage, warnings = [],
   }
 
   // Draws what `times` need that is not cached: each layer's missing frames go to the renderer in
-  // one request, so a layer mounts once for all of them (the renderer holds one module at a time,
-  // and a scene with three script layers drawn one time at a time mounted all three every frame:
-  // 0.6 s a check frame, 74 of a 150 s check, measured 2026-11-23).
+  // one request, and distinct layers prepare concurrently across the affinity-routed worker pool
+  // while keeping warning/error order deterministic by layer order.
   // Gives {problems: [sentences], at: Map<scene time, [sentences]>}: each time's own failures.
   async function prepareTimes(times, signal) {
     const problems = [];
@@ -211,21 +210,19 @@ export function sceneScriptFrames(scene, { dimensions, readImage, warnings = [],
       if (!at.has(sceneTime)) at.set(sceneTime, []);
       at.get(sceneTime).push(sentence);
     };
-    holdLimit = Math.max(holdLimit, 2 * times.length * layers.length);
+    holdLimit = Math.max(holdLimit, 2 * times.length * layers.length + 16);
+    const activeRenderer = renderer ?? scriptRenderer();
     users += 1;
     keepAlive();
     try {
-      for (const layer of layers) {
+      const layerOutcomes = await Promise.all(layers.map(async (layer) => {
         let plan;
         try {
           plan = await planFor(layer);
         } catch (error) {
           if (error?.name === "AbortError") throw error;
           const failure = { message: error?.message ?? String(error), phase: "load", time: times[0] ?? 0 };
-          const sentence = record(layer, failure);
-          problems.push(sentence);
-          for (const time of times) { note(layer, time, { kind: "error", error: failure }); fail(time, sentence); }
-          continue;
+          return { layer, failures: [{ error: failure, sceneTimes: times }] };
         }
         ready.set(layer.id, plan);
         // Frames by canvas size: a layer whose size animates mounts once per size.
@@ -249,24 +246,34 @@ export function sceneScriptFrames(scene, { dimensions, readImage, warnings = [],
           if (!group.has(key)) group.set(key, { frame, at: [] });
           group.get(key).at.push({ sceneTime, seen });
         }
+        const failures = [];
         for (const group of missing.values()) {
           const keys = [...group.keys()], entries = [...group.values()];
           const { width, height } = entries[0].frame;
           if (!(width > 0 && height > 0)) continue;
-          const results = await (renderer ?? scriptRenderer()).render({ script: layer.script, width, height, pixelRatio: plan.pixelRatio,
+          const results = await activeRenderer.render({ script: layer.script, width, height, pixelRatio: plan.pixelRatio,
             frames: entries.map((entry) => entry.frame), images: plan.images, models: plan.models, signal, name: layer.name ?? "" });
           results.forEach((result, index) => {
             const shown = entries[index].at;
             if (result.error) {
-              const sentence = record(layer, result.error);
-              problems.push(sentence);
-              for (const { sceneTime } of shown) { note(layer, sceneTime, { kind: "error", error: result.error }); fail(sceneTime, sentence); }
+              failures.push({ error: result.error, sceneTimes: shown.map((item) => item.sceneTime) });
             } else {
               remember(keys[index], result);
               hold(keys[index], result);
               if (result.empty) for (const { sceneTime, seen } of shown) if (seen) note(layer, sceneTime, { kind: "empty" });
             }
           });
+        }
+        return { layer, failures };
+      }));
+      for (const { layer, failures } of layerOutcomes) {
+        for (const { error, sceneTimes } of failures) {
+          const sentence = record(layer, error);
+          problems.push(sentence);
+          for (const sceneTime of sceneTimes) {
+            note(layer, sceneTime, { kind: "error", error });
+            fail(sceneTime, sentence);
+          }
         }
       }
     } finally {

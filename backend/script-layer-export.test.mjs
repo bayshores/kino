@@ -79,6 +79,42 @@ test("an export or a look prepares its script frames a batch of output frames at
   assert.deepEqual(asked, [[0, 0.1, 0.2, 0.3], [0.4, 0.5, 0.6, 0.7], [0.8, 0.9]]);
 });
 
+test("prepareEach runs distinct script layers concurrently while keeping failure order deterministic", async () => {
+  clearScriptFrameCache();
+  let active = 0, maxActive = 0;
+  const renderer = {
+    async render({ name, frames }) {
+      active += 1;
+      if (active > maxActive) maxActive = active;
+      await new Promise((resolve) => setTimeout(resolve, name === "a" ? 30 : 10));
+      active -= 1;
+      return frames.map((frame) => ({ error: { message: `err-${name}`, phase: "draw", time: frame.time } }));
+    },
+  };
+  const layer = (id, name) => ({ id, type: "script", name, x: 0, y: 0, width: 100, height: 50, script: `${BAR}\n/* ${id} */`, inputs: [{ key: "reveal", type: "number" }], values: { reveal: 1 }, animations: [] });
+  const scene = { width: 200, height: 100, duration: 1, layers: [layer("L1", "a"), layer("L2", "b"), layer("L3", "c")] };
+  const at = await sceneScriptFrames(scene, { dimensions: { width: 200, height: 100 }, renderer }).prepareEach([0]);
+  assert.equal(maxActive, 3, "all 3 distinct script layers prepared concurrently");
+  assert.deepEqual(at.get(0), [
+    'script layer "a": err-a at 0.00 s (draw)',
+    'script layer "b": err-b at 0.00 s (draw)',
+    'script layer "c": err-c at 0.00 s (draw)',
+  ], "failure sentences stay in deterministic layer order even when layer a finishes last");
+});
+
+test("scriptBatches with prefetch starts at most one batch ahead and stops on abort", async () => {
+  const asked = [];
+  const controller = new AbortController();
+  const ready = scriptBatches({ prepareEach: async (times) => { asked.push(times); return new Map(); } }, 12, (index) => [index], 4, { prefetch: true });
+  await ready(0, controller.signal);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(asked, [[0, 1, 2, 3], [4, 5, 6, 7]], "prefetches batch 1 only, never batch 2 while still on batch 0");
+  controller.abort();
+  await ready(4, controller.signal);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(asked, [[0, 1, 2, 3], [4, 5, 6, 7]], "aborted signal prevents prefetching batch 2");
+});
+
 test("a Lottie export refuses a script layer, names it and says what to use instead", async () => {
   const layer = createLayer("script", { id: "L1", name: "bars", width: 100, height: 50, script: BAR, inputs: [{ key: "reveal", type: "number" }], values: { reveal: 1 } });
   const scene = createScene({ id: "s1", width: 200, height: 100, duration: 1, layers: [layer] });
