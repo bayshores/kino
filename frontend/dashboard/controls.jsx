@@ -4,6 +4,7 @@
 // a button names its key in its tooltip (title) and aria-keyshortcuts.
 import React from "react";
 import "./screens.css";
+import { Tooltip } from "./tooltip.jsx";
 
 const ICONS = {
   back: "M13 8H3M7 4L3 8l4 4",
@@ -52,12 +53,13 @@ export function Icon({ name, className = "" }) {
  * words), "quiet" (no border). `keys` is the key that does the same, shown in the tooltip.
  */
 export function Btn({ icon, kind = "", keys, title, children, className = "", ...rest }) {
-  const tip = (title && keys ? `${title} (key ${keys})` : title || (keys ? `Key ${keys}` : "")) || undefined;
-  return (
-    <button type="button" className={`ui-btn${kind ? ` ${kind}` : ""}${className ? ` ${className}` : ""}`} title={tip} aria-keyshortcuts={keys || undefined} {...rest}>
+  const button = (
+    <button type="button" className={`ui-btn${kind ? ` ${kind}` : ""}${className ? ` ${className}` : ""}`} aria-keyshortcuts={keys || undefined} {...rest}>
       {icon ? <Icon name={icon} /> : null}{children}
     </button>
   );
+  if (!title && !keys) return button;
+  return <Tooltip label={title || `Shortcut ${keys}`} shortcut={keys || ""}>{button}</Tooltip>;
 }
 
 /** A row of choices where one is on: [{ value, text, icon?, count? }]. Radio buttons inside. */

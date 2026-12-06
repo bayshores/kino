@@ -3,10 +3,21 @@
 // card's lines, and the story row's parts.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createServer } from "vite";
 import {
   addedLayers, agoWords, hoverLines, lastChanges, newLayerIds, newMarks, onScreenRanges, partAt, readSeenRev, reviewLayerIds,
   saveSeenRev, scrollToShow, spanText, storyParts, turnAuthor, turnsToReview,
 } from "./dashboard/timeline.js";
+
+async function loadClampTooltipRect() {
+  const vite = await createServer({ server: { middlewareMode: true }, appType: "custom", logLevel: "silent" });
+  try {
+    const mod = await vite.ssrLoadModule("/frontend/dashboard/tooltip.jsx");
+    return mod.clampTooltipRect;
+  } finally {
+    await vite.close();
+  }
+}
 
 const NOW = Date.parse("2026-10-26T06:00:00.000Z");
 
@@ -139,4 +150,42 @@ test("the story row's parts come from the storyboard's shots, else from named cu
   assert.equal(partAt(parts, 9), 1);
   assert.equal(partAt(parts, 12), 1, "the end of the video is in the last part");
   assert.equal(partAt([], 3), -1);
+});
+
+test("clampTooltipRect clamps tooltips and hover cards inside all four viewport edges", async () => {
+  const clampTooltipRect = await loadClampTooltipRect();
+  const viewport = { width: 800, height: 600 };
+  const tip = { width: 160, height: 32 };
+
+  // Centered below anchor with plenty of room.
+  assert.deepEqual(
+    clampTooltipRect({ anchor: { left: 300, top: 100, width: 80, height: 34 }, tip, viewport }),
+    { left: 260, top: 140, side: "bottom" },
+  );
+
+  // Near left edge: clamps to margin (8 px) instead of overflowing left.
+  assert.equal(
+    clampTooltipRect({ anchor: { left: 2, top: 100, width: 28, height: 28 }, tip, viewport }).left,
+    8,
+  );
+
+  // Near right edge: clamps to viewport.width - margin - tip.width.
+  assert.equal(
+    clampTooltipRect({ anchor: { left: 770, top: 100, width: 28, height: 28 }, tip, viewport }).left,
+    800 - 8 - 160,
+  );
+
+  // Near bottom edge with preferred="bottom": flips above anchor.
+  const flippedUp = clampTooltipRect({ anchor: { left: 300, top: 560, width: 80, height: 32 }, tip, viewport, preferred: "bottom" });
+  assert.equal(flippedUp.side, "top");
+  assert.equal(flippedUp.top, 560 - 6 - 32);
+
+  // Near top edge with preferred="top" (HoverCard): flips below anchor instead of clipping above y=0.
+  const flippedDown = clampTooltipRect({ anchor: { left: 100, top: 12, width: 0, height: 0 }, tip, viewport, preferred: "top", align: "start" });
+  assert.equal(flippedDown.side, "bottom");
+  assert.ok(flippedDown.top >= 8 && flippedDown.top + tip.height <= viewport.height - 8);
+
+  // Tiny viewport: stays strictly within margin on top and left.
+  const tiny = clampTooltipRect({ anchor: { left: -20, top: -20, width: 10, height: 10 }, tip, viewport: { width: 120, height: 40 } });
+  assert.deepEqual({ left: tiny.left, top: tiny.top }, { left: 8, top: 8 });
 });

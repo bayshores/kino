@@ -5,10 +5,11 @@
 // - StoryRow: the video's parts above the lanes;
 // - HoverCard: a small box about the lane under the pointer (or the focused layer).
 // The facts themselves are plain functions in timeline.js.
-import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { turnReview } from "./api.js";
 import { lastChanges, newLayerIds, partAt, readSeenRev, reviewLayerIds, saveSeenRev, turnAuthor, turnsToReview } from "./timeline.js";
 import { labelCall } from "./agentLabels.js";
+import { clampTooltipRect, Tooltip } from "./tooltip.jsx";
 
 // The `l` key (Dashboard.jsx) marks the timeline's changes seen through this.
 const seenListeners = new Set();
@@ -16,9 +17,27 @@ export function markTimelineSeen() {
   for (const listener of seenListeners) listener();
 }
 
-// Turn reviews already fetched, by "project/turn/last rev": a turn that gets more edits is asked again.
+// Turn reviews already fetched, by "project/turn/last rev": bounded LRU cache (max 200 entries).
+const MAX_REVIEWS = 200;
 const reviews = new Map();
 const reviewKey = (projectId, turn) => `${projectId}/${turn.id}/${turn.edits.at(-1)?.after ?? ""}`;
+
+function setReview(key, value) {
+  if (reviews.has(key)) reviews.delete(key);
+  reviews.set(key, value);
+  while (reviews.size > MAX_REVIEWS) {
+    const oldest = reviews.keys().next().value;
+    reviews.delete(oldest);
+  }
+}
+
+function getReview(key) {
+  if (!reviews.has(key)) return undefined;
+  const value = reviews.get(key);
+  reviews.delete(key);
+  reviews.set(key, value);
+  return value;
+}
 
 // How long the ▾ marks take to fade after you mark them seen (ms); the CSS fade is as long.
 const FADE_MS = 200;
@@ -53,7 +72,7 @@ export function useTimelineChanges({ data, scene, still }) {
     if (!missing.length) return undefined;
     Promise.all(missing.map((turn) => turnReview(projectId, turn.id)
       // A turn that cannot be read is not asked again until it gets more edits.
-      .then((review) => reviews.set(reviewKey(projectId, turn), review), () => reviews.set(reviewKey(projectId, turn), null))))
+      .then((review) => setReview(reviewKey(projectId, turn), review), () => setReview(reviewKey(projectId, turn), null))))
       .then(() => { if (active) setFetched((count) => count + 1); });
     return () => { active = false; };
   }, [projectId, wantedKey]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -61,7 +80,7 @@ export function useTimelineChanges({ data, scene, still }) {
   // One entry per turn that a review could name: which of this scene's layers it changed, when
   // and who made it.
   const entries = wanted.flatMap((turn) => {
-    const review = reviews.get(reviewKey(projectId, turn));
+    const review = getReview(reviewKey(projectId, turn));
     if (!review?.changes?.created) return [];
     return [{
       turn: turn.id, at: turn.edits.at(-1).at, after: turn.edits.at(-1).after,
@@ -74,13 +93,16 @@ export function useTimelineChanges({ data, scene, still }) {
   const last = lastChanges(entries, data.live?.building ?? [], data.agents ?? []);
 
   // Marking seen saves the revision now; the marks shown fade out first.
+  const fadeTimer = useRef(null);
+  useEffect(() => () => clearTimeout(fadeTimer.current), []);
   const markSeen = () => {
     if (!projectId || !revision) return;
     saveSeenRev(projectId, revision);
     setSeenRev(revision);
     if (newIds.size && !still) {
       setLeaving(newIds);
-      setTimeout(() => setLeaving(null), FADE_MS);
+      clearTimeout(fadeTimer.current);
+      fadeTimer.current = setTimeout(() => { fadeTimer.current = null; setLeaving(null); }, FADE_MS);
     }
   };
   const latest = useRef(markSeen);
@@ -98,9 +120,11 @@ export function useTimelineChanges({ data, scene, still }) {
 export function NewButton({ count, onSeen }) {
   if (!count) return null;
   return (
-    <button type="button" className="tb tl-new" onClick={onSeen} aria-keyshortcuts="l" title="Mark as seen (l)">
-      <span aria-hidden="true">▾</span> {count} new since you looked
-    </button>
+    <Tooltip label="Mark changes as seen" shortcut="l">
+      <button type="button" className="tb tl-new" onClick={onSeen} aria-keyshortcuts="l">
+        <span aria-hidden="true">▾</span> {count} new since you looked
+      </button>
+    </Tooltip>
   );
 }
 
@@ -135,17 +159,28 @@ export function StoryRow({ parts, percent, timeStore, playing, time, duration })
   );
 }
 
-/** The hover card: `lines` (at most 3) in a small box at `place` {x, y} (window px), above it. */
+/** The hover card: `lines` (at most 3) in a small box clamped inside all 4 viewport edges on frame 1. */
 export function HoverCard({ id, lines, place, still }) {
   const box = useRef(null);
-  const [shift, setShift] = useState(0);
-  // Kept inside the window: a card near the right edge moves left.
-  useEffect(() => {
-    const width = box.current?.offsetWidth ?? 0;
-    setShift(Math.min(0, window.innerWidth - 8 - (place.x + 12 + width)));
-  }, [place.x, lines.join("\n")]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [pos, setPos] = useState(null);
+  const contentKey = lines.join("\n");
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    setPos(clampTooltipRect({
+      anchor: { left: (place?.x ?? 0) + 12, top: place?.y ?? 0, width: 0, height: 0 },
+      tip: { width: rect.width, height: rect.height },
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      margin: 8,
+      gap: 6,
+      preferred: "top",
+      align: "start",
+    }));
+  }, [place?.x, place?.y, contentKey]);
+  const style = pos ? { left: pos.left, top: pos.top } : { left: -9999, top: -9999, visibility: "hidden" };
   return (
-    <div ref={box} id={id} role="tooltip" className={`tl-card${still ? " still" : ""}`} style={{ left: place.x + 12 + shift, top: place.y }}>
+    <div ref={box} id={id} role="tooltip" className={`tl-card${still ? " still" : ""}`} style={style}>
       {lines.map((line, index) => <p key={index} className={line.startsWith("▾") ? "tl-card-new" : index ? "dim" : ""}>{line}</p>)}
     </div>
   );

@@ -10,6 +10,7 @@ import { continuePrompt } from "../../engine/continuePrompt.js";
 import { clock } from "./format.js";
 import { MaterialChoices } from "./live.jsx";
 import { useRenderFill } from "./renderFill.js";
+import { Tooltip } from "./tooltip.jsx";
 
 // One line icon per tool (16 px box, 1.4 px lines), so a line says what kind of call it was
 // before it is read.
@@ -116,43 +117,99 @@ export function Voice({ data, agent, now, scene, time, still, ask = null, onRun,
         {line.state === "need" && need.words.allow ? (
           <span className={`voice-answers${material ? " choices" : ""}`}>
             {material ? <MaterialChoices need={material} onPick={onMaterial} className="voice-button" recommendedClass="primary" /> : approval ? <>
-              <button type="button" className="voice-button primary" onClick={() => onAnswer(approval.id, "allow", false)} title="Allow once (a)" aria-keyshortcuts="a">Allow</button>
-              <button type="button" className="voice-button" onClick={() => onAnswer(approval.id, "allow", true)} title="Always allow this (A)" aria-keyshortcuts="Shift+A">Always</button>
-              <button type="button" className="voice-button" onClick={() => onAnswer(approval.id, "deny", false)} title="Not yet (d)" aria-keyshortcuts="d">Not yet</button>
+              <Tooltip label="Allow once" shortcut="a">
+                <button type="button" className="voice-button primary" onClick={() => onAnswer(approval.id, "allow", false)} aria-keyshortcuts="a">Allow</button>
+              </Tooltip>
+              <Tooltip label="Always allow this" shortcut="A">
+                <button type="button" className="voice-button" onClick={() => onAnswer(approval.id, "allow", true)} aria-keyshortcuts="Shift+A">Always</button>
+              </Tooltip>
+              <Tooltip label="Not yet" shortcut="d">
+                <button type="button" className="voice-button" onClick={() => onAnswer(approval.id, "deny", false)} aria-keyshortcuts="d">Not yet</button>
+              </Tooltip>
             </> : <>
-              <button type="button" className="voice-button primary" onClick={() => onRun("allow")} title={`${need.words.allow} (a)`} aria-keyshortcuts="a">{capital(need.words.allow)}</button>
-              {need.words.deny ? <button type="button" className="voice-button" onClick={() => onRun("deny")} title={`${need.words.deny} (d)`} aria-keyshortcuts="d">{capital(need.words.deny)}</button> : null}
+              <Tooltip label={capital(need.words.allow)} shortcut="a">
+                <button type="button" className="voice-button primary" onClick={() => onRun("allow")} aria-keyshortcuts="a">{capital(need.words.allow)}</button>
+              </Tooltip>
+              {need.words.deny ? (
+                <Tooltip label={capital(need.words.deny)} shortcut="d">
+                  <button type="button" className="voice-button" onClick={() => onRun("deny")} aria-keyshortcuts="d">{capital(need.words.deny)}</button>
+                </Tooltip>
+              ) : null}
             </>}
           </span>
         ) : null}
-        {line.state === "hold" ? <span className="voice-answers"><button type="button" className="voice-button primary" onClick={() => onRun("hold")} title="Release: agent writes work again (h)" aria-keyshortcuts="h">Release</button></span> : null}
-        {line.state === "ask" ? (
+        {line.state === "hold" ? (
           <span className="voice-answers">
-            <button type="button" className="voice-button primary" onClick={ask.onYes} aria-keyshortcuts="y">{ask.yes}</button>
-            <button type="button" className="voice-button" onClick={ask.onNo} aria-keyshortcuts="n">{ask.no}</button>
+            <Tooltip label="Release: agent writes work again" shortcut="h">
+              <button type="button" className="voice-button primary" onClick={() => onRun("hold")} aria-keyshortcuts="h">Release</button>
+            </Tooltip>
           </span>
         ) : null}
-        {line.state === "recording" ? <span className="voice-answers"><button type="button" className="voice-button rec" onClick={onStopRecording} title="Stop recording (the recording so far is kept)">Stop</button></span> : null}
-        {line.state === "render" ? <span className="voice-answers"><button type="button" className="voice-button" onClick={onCancelRender}>Cancel</button></span> : null}
+        {line.state === "ask" ? (
+          <span className="voice-answers">
+            <Tooltip label={ask.yes} shortcut="y">
+              <button type="button" className="voice-button primary" onClick={ask.onYes} aria-keyshortcuts="y">{ask.yes}</button>
+            </Tooltip>
+            <Tooltip label={ask.no} shortcut="n">
+              <button type="button" className="voice-button" onClick={ask.onNo} aria-keyshortcuts="n">{ask.no}</button>
+            </Tooltip>
+          </span>
+        ) : null}
+        {line.state === "recording" ? (
+          <span className="voice-answers">
+            <Tooltip label="Stop recording (keeps footage recorded so far)">
+              <button type="button" className="voice-button rec" onClick={onStopRecording}>Stop</button>
+            </Tooltip>
+          </span>
+        ) : null}
+        {line.state === "render" ? (
+          <span className="voice-answers">
+            <Tooltip label="Cancel render" shortcut="x">
+              <button type="button" className="voice-button" onClick={onCancelRender} aria-keyshortcuts="x">Cancel</button>
+            </Tooltip>
+          </span>
+        ) : null}
         {/* Away: Continue when kino can start the agent's last chat itself, else the prompt to copy. */}
         {line.state === "away" && data.projectId ? (
           <span className="voice-answers">
-            {canStart ? <button type="button" className="voice-button primary" onClick={startHere} title={startProblem || "kino starts your agent app on this project"}>Start agent</button> : null}
-            {data.resume?.possible && !line.failed
-              ? <button type="button" className="voice-button primary" onClick={startAgain} title="Start your agent again in its last chat">Continue</button>
-              // A chat kino runs failed (its line says why): the same chat once more.
-              : data.resume?.chat ? <button type="button" className="voice-button primary" onClick={startAgain} title="Start your agent again in its chat">Try again</button>
-              : <button type="button" className="voice-button" onClick={copyReconnect} title={reconnect}><ToolIcon name={copied ? "done" : "copy"} />{copied ? "Copied. Paste it in your agent's chat" : "Copy prompt for your agent"}</button>}
+            {canStart ? (
+              <Tooltip label={startProblem || "kino starts your agent app on this project"}>
+                <button type="button" className="voice-button primary" onClick={startHere}>Start agent</button>
+              </Tooltip>
+            ) : null}
+            {data.resume?.possible && !line.failed ? (
+              <Tooltip label="Start your agent again in its last chat">
+                <button type="button" className="voice-button primary" onClick={startAgain}>Continue</button>
+              </Tooltip>
+            ) : data.resume?.chat ? (
+              <Tooltip label="Start your agent again in its chat">
+                <button type="button" className="voice-button primary" onClick={startAgain}>Try again</button>
+              </Tooltip>
+            ) : (
+              <Tooltip label="Copy prompt to reconnect your agent">
+                <button type="button" className="voice-button" onClick={copyReconnect}><ToolIcon name={copied ? "done" : "copy"} />{copied ? "Copied. Paste it in your agent's chat" : "Copy prompt for your agent"}</button>
+              </Tooltip>
+            )}
           </span>
         ) : null}
         {line.state === "empty" && canStart ? (
           <span className="voice-answers"><button type="button" className="voice-button primary" onClick={startHere} title={startProblem || "kino starts your agent app on this project"}>Start agent</button></span>
         ) : null}
         {/* What a background run said at the end: Reply opens the note box, and the note starts it again. */}
-        {line.state === "said" ? <span className="voice-answers"><button type="button" className="voice-button primary" onClick={() => onRun("note")} title="Answer with a note (c)">Reply</button></span> : null}
+        {line.state === "said" ? (
+          <span className="voice-answers">
+            <Tooltip label="Answer with a note" shortcut="c">
+              <button type="button" className="voice-button primary" onClick={() => onRun("note")} aria-keyshortcuts="c">Reply</button>
+            </Tooltip>
+          </span>
+        ) : null}
         {/* An agent Continue started has no chat window to stop it in: Stop stays on its line. */}
         {line.state === "starting" || (continuing(data) && (line.state === "working" || line.state === "idle")) ? (
-          <span className="voice-answers"><button type="button" className="voice-button" onClick={stopAgain} title="Stop your agent">Stop</button></span>
+          <span className="voice-answers">
+            <Tooltip label="Stop your agent">
+              <button type="button" className="voice-button" onClick={stopAgain}>Stop</button>
+            </Tooltip>
+          </span>
         ) : null}
         {line.state === "ready" ? (
           <span className="voice-answers">
@@ -162,7 +219,9 @@ export function Voice({ data, agent, now, scene, time, still, ask = null, onRun,
         ) : null}
         <span className="voice-tools">
           {undoableTurn(data) && line.state !== "need" && line.state !== "ask" ? (
-            <button type="button" className="voice-icon" onClick={() => onRun("undo")} aria-label="Undo the last turn" title="Undo the last turn (u)" aria-keyshortcuts="u"><ToolIcon name="undo" />Undo</button>
+            <Tooltip label="Undo the last turn" shortcut="u">
+              <button type="button" className="voice-icon" onClick={() => onRun("undo")} aria-label="Undo the last turn" aria-keyshortcuts="u"><ToolIcon name="undo" />Undo</button>
+            </Tooltip>
           ) : null}
         </span>
       </div>
@@ -178,11 +237,13 @@ export function PageFoot({ data, agent, now, scene, time, onStage }) {
   const nameOf = (id) => data.agents?.find((entry) => entry.id === id)?.name;
   const line = voiceLine(data, agent, now, nameOf);
   return (
-    <button type="button" className={`page-foot is-${line.state}`} onClick={onStage} aria-label={`Back to the stage. ${line.text}`}>
-      {scene && data.projectId ? <img src={frameUrl({ projectId: data.projectId, sceneId: scene.id, time, width: 192, rev: data.record?.revision, low: true })} alt="" draggable={false} /> : null}
-      <span className="voice-line"><ToolIcon name={line.verb} /><span>{line.text}</span></span>
-      {scene ? <span className="page-foot-time">{clock(time)}</span> : null}
-    </button>
+    <Tooltip label="Back to your video" shortcut="F1" side="top">
+      <button type="button" className={`page-foot is-${line.state}`} data-view="main" aria-keyshortcuts="F1" onClick={onStage} aria-label={`Back to the stage. ${line.text}`}>
+        {scene && data.projectId ? <img src={frameUrl({ projectId: data.projectId, sceneId: scene.id, time, width: 192, rev: data.record?.revision, low: true })} alt="" draggable={false} /> : null}
+        <span className="voice-line"><ToolIcon name={line.verb} /><span>{line.text}</span></span>
+        {scene ? <span className="page-foot-time">{clock(time)}</span> : null}
+      </button>
+    </Tooltip>
   );
 }
 

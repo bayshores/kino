@@ -161,7 +161,7 @@ function stack(places, widthOf, step, bottom = null, right = Infinity) {
  */
 export function tagPlaces(presences, { sceneId, width, height, boxOf, sceneName = (id) => id }) {
   const places = presences.map((presence) => {
-    const name = presence.agent?.name || "agent";
+    const name = presence.agent?.name || "Agent";
     const spot = spotOf(presence);
     if (spot?.sceneId && spot.sceneId !== sceneId) {
       return { presence, text: `${name} in ${sceneName(spot.sceneId) || spot.sceneName || spot.sceneId}`, x: width, y: 0, box: null, edge: true };
@@ -294,7 +294,7 @@ export function timelineMarks(presences, { sceneId, duration, trackWidth }) {
 /** The name chips over the timeline marks, stacked 15 px apart where they meet. */
 export function chipPlaces(marks) {
   // A chip is the agent's bot (14 px) and a name, at most about 78 px wide.
-  return stack(marks.map((mark) => ({ presence: mark.presence, text: mark.presence.agent?.name || "agent", x: mark.x, y: 0 })), () => 78, 15);
+  return stack(marks.map((mark) => ({ presence: mark.presence, text: mark.presence.agent?.name || "Agent", x: mark.x, y: 0 })), () => 78, 15);
 }
 
 /**
@@ -406,7 +406,7 @@ export function nextChangeAt(live, now) {
  */
 export function announceText(presence) {
   if (!presence?.agent) return "";
-  const name = presence.agent.name || "agent";
+  const name = presence.agent.name || "Agent";
   const label = presence.label || presence.verb || "a call";
   if (presence.phase === "done" && presence.held) return `${name}: ${label}, held (nothing changed)`;
   if (presence.phase === "done" && presence.refused) return `${name}: ${label}, refused: a stop waits (nothing changed)`;

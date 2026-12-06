@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../client.js";
 import { previewRate, segmentShows } from "./previewPick.js";
+import { useDocumentHidden } from "./useDocumentHidden.js";
 
 // While playing, the list is asked again this often with playing=1, so background renders wait.
 const POLL_MS = 1500;
@@ -14,18 +15,6 @@ const PLAYHEAD_STEP = 2;
 const SEEK_DRIFT = 0.2;
 const VIDEO_STYLE = { position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "fill", visibility: "hidden", pointerEvents: "none" };
 
-// Whether the window is hidden (minimized, covered or on another desktop): kino then draws no
-// preview segments, so an agent's edits cost nothing while nobody can watch.
-function useHidden() {
-  const [hidden, setHidden] = useState(() => typeof document !== "undefined" && document.hidden === true);
-  useEffect(() => {
-    const update = () => setHidden(document.hidden === true);
-    document.addEventListener("visibilitychange", update);
-    return () => document.removeEventListener("visibilitychange", update);
-  }, []);
-  return hidden;
-}
-
 /**
  * The scene's preview segment list at revision `rev`, with the projectId and sceneId it is for.
  * Asked again on a new revision or scene, when `bump` changes (a "preview" stream event), when the
@@ -35,7 +24,7 @@ function useHidden() {
 export function usePreviewList({ projectId, sceneId, rev, playing, bump, off, time = 0 }) {
   const [list, setList] = useState(null);
   const gone = useRef(false);
-  const hidden = useHidden();
+  const hidden = useDocumentHidden();
   const step = Math.max(0, Math.floor((Number(time) || 0) / PLAYHEAD_STEP));
   useEffect(() => {
     if (off || !projectId || !sceneId || !rev || gone.current) return undefined;
@@ -46,9 +35,17 @@ export function usePreviewList({ projectId, sceneId, rev, playing, bump, off, ti
       if (hidden) query.set("away", "1");
       try {
         const answer = await api(`/dashboard/preview?${query}`);
-        if (active) setList({ ...answer, projectId, sceneId });
+        if (!active) return;
+        if (answer?.on === false) {
+          gone.current = true;
+          setList(null);
+          return;
+        }
+        setList({ ...answer, projectId, sceneId });
       } catch (error) {
-        if (error?.status === 404) gone.current = true;
+        // Never latch off on a generic 404 (transient scene/revision switch race); only disable
+        // for the session when the server explicitly reports preview caching is unavailable.
+        if (error?.status === 501 || error?.code === "no_preview_cache") gone.current = true;
       }
     };
     ask(playing);
@@ -112,7 +109,7 @@ export function PreviewVideos({ pick, time, soundTime, playing, onCover }) {
     const ready = segmentShows(shown, at, covering.current);
     if (shown) shown.style.visibility = ready ? "visible" : "hidden";
     if (ready !== covering.current) { covering.current = ready; onCover(ready); }
-  });
+  }, [pick.show?.key, pick.show?.url, pick.show?.start, pick.show?.end, pick.preload?.key, pick.preload?.url, time, playing, soundTime, onCover]);
   useEffect(() => () => {
     for (const ref of refs) ref.current?.pause();
     if (covering.current) onCover(false);

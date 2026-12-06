@@ -2,11 +2,15 @@
 // helpers, and how the snapshot plus stream events become the rows each pane shows.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createServer } from "vite";
 import { callSummary, clock, cut, fixWords, noteState, progressBar, tokens, bytes, ago } from "./dashboard/format.js";
 import { isTyping, keyAction, parseCommand } from "./dashboard/keys.js";
 import { editCommandTarget } from "./desktopEdit.js";
 import { windowTitle } from "./dashboard/notify.js";
-import { desktopServiceLine } from "./dashboard/stream.js";
+import { desktopServiceLine, nextRetryDelay, openStream } from "./dashboard/stream.js";
+import { readDocumentHidden } from "./dashboard/useDocumentHidden.js";
 import { tickWhileShown } from "./dashboard/visibleClock.js";
 import { agentChips, idleLine, nowBlock, renderAgent, runningRender } from "./dashboard/topbar.js";
 import { isFlat, mainScene, projectGroups } from "./dashboard/projectRows.js";
@@ -440,4 +444,109 @@ test("the dashboard clock does not tick while the window is hidden", (t) => {
 
 test("the dashboard's background check renders frames but hears only saved results (no whisper or sound decodes)", () => {
   assert.deepEqual(backgroundCheckInput("p1"), { project: "p1", quiet: true, listen: false });
+});
+
+test("readDocumentHidden reports hidden and visible document states safely", () => {
+  assert.equal(readDocumentHidden(null), false);
+  assert.equal(readDocumentHidden({ hidden: false, visibilityState: "visible" }), false);
+  assert.equal(readDocumentHidden({ hidden: true, visibilityState: "visible" }), true);
+  assert.equal(readDocumentHidden({ hidden: false, visibilityState: "hidden" }), true);
+});
+
+test("openStream uses jittered backoff, listens to ping watchdog, pauses while hidden, and reconnects on visibility", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  assert.equal(nextRetryDelay(0, () => 0), 375);
+  assert.equal(nextRetryDelay(0, () => 1), 625);
+  assert.equal(nextRetryDelay(10, () => 0.5), 8000);
+
+  const sources = [];
+  class FakeEventSource {
+    constructor(url) {
+      this.url = url;
+      this.closed = false;
+      this.listeners = new Map();
+      sources.push(this);
+    }
+    addEventListener(name, fn) { this.listeners.set(name, fn); }
+    emit(name, payload = {}) { this.listeners.get(name)?.(payload); }
+    close() { this.closed = true; }
+  }
+  const visListeners = new Set();
+  const doc = {
+    hidden: false,
+    visibilityState: "visible",
+    addEventListener: (_, fn) => visListeners.add(fn),
+    removeEventListener: (_, fn) => visListeners.delete(fn),
+  };
+  const statuses = [];
+  const stop = openStream({
+    position: () => ({ seq: 12, boot: "b1" }),
+    onEvent: () => {},
+    onResync: () => {},
+    onStatus: (status) => statuses.push(status.state),
+    EventSourceImpl: FakeEventSource,
+    doc,
+    random: () => 0.5,
+    heartbeatMs: 50_000,
+  });
+
+  assert.equal(sources.length, 1);
+  // Ping at 25 s resets the 50 s watchdog so connection stays open past 50 s.
+  t.mock.timers.tick(25_000);
+  sources[0].emit("ping");
+  t.mock.timers.tick(40_000);
+  assert.equal(sources.length, 1, "ping kept the stream alive");
+  // Silence for 50 s triggers dead-connection reconnect.
+  t.mock.timers.tick(15_000);
+  assert.equal(sources[0].closed, true);
+  assert.equal(statuses.at(-1), "reconnecting");
+  t.mock.timers.tick(500);
+  assert.equal(sources.length, 2, "reconnected after jittered backoff");
+
+  // While hidden, an error pauses reconnect instead of polling in the background.
+  doc.hidden = true;
+  doc.visibilityState = "hidden";
+  for (const fn of visListeners) fn();
+  sources[1].onerror();
+  t.mock.timers.tick(20_000);
+  assert.equal(sources.length, 2, "no reconnect attempts while hidden");
+
+  // Becoming visible reconnects immediately.
+  doc.hidden = false;
+  doc.visibilityState = "visible";
+  for (const fn of visListeners) fn();
+  assert.equal(sources.length, 3, "reconnected immediately when visible");
+
+  stop();
+  assert.equal(sources[2].closed, true);
+  assert.equal(visListeners.size, 0);
+});
+
+test("DashboardBoundary and PaneBoundary catch errors, log via componentDidCatch, and render recovery UI", async () => {
+  const vite = await createServer({ server: { middlewareMode: true }, appType: "custom", logLevel: "silent" });
+  try {
+    const { DashboardBoundary, PaneBoundary } = await vite.ssrLoadModule("/frontend/dashboard/Dashboard.jsx");
+    const caught = [];
+    const err = new Error("render boom");
+
+    const dash = new DashboardBoundary({ onError: (e) => caught.push(["dash", e.message]), children: React.createElement("p", null, "ok") });
+    assert.deepEqual(DashboardBoundary.getDerivedStateFromError(err), { error: err });
+    dash.componentDidCatch(err, { componentStack: "\n  in StagePane" });
+    dash.state = { error: err };
+    const dashHtml = renderToStaticMarkup(dash.render());
+    assert.match(dashHtml, /The dashboard stopped: render boom/);
+    assert.match(dashHtml, /reload/);
+
+    const pane = new PaneBoundary({ name: "History", onError: (e) => caught.push(["pane", e.message]), children: React.createElement("p", null, "ok") });
+    assert.deepEqual(PaneBoundary.getDerivedStateFromError(err), { error: err });
+    pane.componentDidCatch(err, { componentStack: "\n  in AgentPane" });
+    pane.state = { error: err };
+    const paneHtml = renderToStaticMarkup(pane.render());
+    assert.match(paneHtml, /History stopped: render boom/);
+    assert.match(paneHtml, /try again/);
+
+    assert.deepEqual(caught, [["dash", "render boom"], ["pane", "render boom"]]);
+  } finally {
+    await vite.close();
+  }
 });
