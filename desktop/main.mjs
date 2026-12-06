@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { createDesktopSettings } from "./settings.mjs";
 import { isEditorUrl, serviceRequestAllowed } from "./navigation.mjs";
 import { installEditCommands } from "./edit-commands.mjs";
-import { allowClipboardPermission, installClipboard } from "./clipboard.mjs";
+import { allowClipboardPermission, createFileClipboard, installClipboard } from "./clipboard.mjs";
 import { installOpenSource } from "./open-source.mjs";
 import { installAgentConnect } from "./agent-connect.mjs";
 import { outsideShell, revealRender, underAutomation } from "./outside.mjs";
@@ -64,6 +64,14 @@ if (!app.requestSingleInstanceLock()) {
   const closing = new Set();
   const approvedClose = new Set();
   const preload = path.join(root, "desktop/preload.cjs");
+  // Under automation (Playwright, a recorder's temporary profile) nothing opens outside the app.
+  const automated = underAutomation({ argv: process.argv, env: process.env, hasSwitch: (name) => app.commandLine.hasSwitch(name) });
+  // Isolated desktop-shell tests keep windows hidden, unfocusable, muted and free of OS dialogs.
+  const desktopTest = automated && process.env.KINO_DESKTOP_TEST === "1";
+  if (desktopTest) {
+    app.commandLine.appendSwitch("disable-audio-output");
+    for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => { app.quit(); });
+  }
   // On a Mac, kino's top line is the title bar: no system title, the traffic lights sit on the
   // left of the top line (the page keeps room for them and makes the line drag the window).
   const macTitleBar = process.platform === "darwin" ? { titleBarStyle: "hidden", trafficLightPosition: { x: 18, y: 19 } } : {};
@@ -97,11 +105,15 @@ if (!app.requestSingleInstanceLock()) {
         } catch { return false; }
       });
       if (!window) { openEditor(destination); return; }
-      if (window.isMinimized()) window.restore();
-      window.show(); window.focus();
+      if (!desktopTest) {
+        if (window.isMinimized()) window.restore();
+        window.show(); window.focus();
+      }
       if (window.webContents.getURL() === destination || !await readyToLeave(window, "link") || window.isDestroyed()) return;
       await window.loadURL(destination);
-    }).catch(() => dialog.showErrorBox("kino could not open the link", "Reopen the file link after kino has finished starting."));
+    }).catch(() => {
+      if (!desktopTest) dialog.showErrorBox("kino could not open the link", "Reopen the file link after kino has finished starting.");
+    });
     return true;
   }
   // macOS can deliver a cold-start URL before ready or any async initialization.
@@ -115,9 +127,11 @@ if (!app.requestSingleInstanceLock()) {
       event.senderFrame?.url.startsWith(`${origin}/`);
   }
   installEditCommands({ ipcMain, trustedSender, isClosing: () => stopping || quitting });
-  installClipboard({ ipcMain, clipboard, trustedSender, isClosing: () => stopping || quitting });
-  // Under automation (Playwright, a recorder's temporary profile) nothing opens outside the app.
-  const outside = outsideShell(shell, underAutomation({ argv: process.argv, env: process.env, hasSwitch: (name) => app.commandLine.hasSwitch(name) }));
+  const clipboardSink = desktopTest && process.env.KINO_TEST_CLIPBOARD_FILE
+    ? createFileClipboard(process.env.KINO_TEST_CLIPBOARD_FILE)
+    : clipboard;
+  installClipboard({ ipcMain, clipboard: clipboardSink, trustedSender, isClosing: () => stopping || quitting });
+  const outside = outsideShell(shell, automated);
   installOpenSource({ ipcMain, shell: outside, trustedSender, isClosing: () => stopping || quitting });
   installAgentConnect({ ipcMain, shell: outside, trustedSender, isClosing: () => stopping || quitting, bundle: path.join(root, "release/kino.mcpb") });
   // A finished render's "Open" (frontend/dashboard/live.jsx): shown in Finder; its file comes from the local service.
@@ -139,7 +153,7 @@ if (!app.requestSingleInstanceLock()) {
   ipcMain.on("kino:set-badge", (event, count) => {
     if (!trustedSender(event)) return;
     const value = Number.isSafeInteger(count) && count > 0 && count < 1000 ? count : 0;
-    app.setBadgeCount?.(value);
+    if (!desktopTest) app.setBadgeCount?.(value);
   });
   ipcMain.on("kino:checkpointed-before-reload", (event, result) => {
     if (!trustedSender(event)) return;
@@ -176,7 +190,7 @@ if (!app.requestSingleInstanceLock()) {
     const id = randomUUID();
     let finish;
     const promise = new Promise((resolve) => {
-      const timeout = setTimeout(() => finish(false), 15000);
+      const timeout = setTimeout(() => finish(false), desktopTest ? 1000 : 15000);
       finish = (saved) => {
         clearTimeout(timeout);
         saveRequests.delete(contents.id);
@@ -193,13 +207,18 @@ if (!app.requestSingleInstanceLock()) {
   // page that does not answer in 15 s is busy or stuck, and the person chooses: go ahead or wait.
   async function readyToLeave(window, action) {
     if (await requestSave(window)) return true;
-    if (window.isDestroyed()) return true;
+    if (window.isDestroyed() || desktopTest) return true;
     window.show();
     return askWhenWindowDoesNotAnswer(dialog, window, action);
   }
 
   function protectWindow(window) {
     windows.add(window);
+    if (desktopTest) {
+      window.webContents.setAudioMuted(true);
+      window.setFocusable(false);
+      window.blur();
+    }
     // A crashed or frozen page always goes to the log; with KINO_LOG_CONSOLE=1 the page's console
     // warnings and errors do too (for watching the app while it is in alpha).
     let lastCrashAt = 0;
@@ -214,6 +233,11 @@ if (!app.requestSingleInstanceLock()) {
       if (crashReloads < 1 && destination) {
         crashReloads += 1;
         void window.loadURL(destination).catch(() => {});
+        return;
+      }
+      if (desktopTest) {
+        approvedClose.add(window);
+        window.close();
         return;
       }
       void dialog.showMessageBox(window, {
@@ -288,6 +312,7 @@ if (!app.requestSingleInstanceLock()) {
       if (!isEditorUrl(url, origin)) return { action: "deny" };
       return { action: "allow", overrideBrowserWindowOptions: {
         width: 1280, height: 840, backgroundColor: pageColor(), ...macTitleBar,
+        ...(desktopTest ? { show: false, focusable: false } : {}),
         webPreferences: { session: desktopSession, preload, nodeIntegration: false, contextIsolation: true, sandbox: true },
       } };
     });
@@ -297,12 +322,16 @@ if (!app.requestSingleInstanceLock()) {
   function openEditor(destination = origin) {
     const window = new BrowserWindow({
       title: "kino", width: 1440, height: 960, minWidth: 760, minHeight: 560,
-      show: false, backgroundColor: pageColor(), ...macTitleBar,
+      show: false, ...(desktopTest ? { focusable: false } : {}),
+      backgroundColor: pageColor(), ...macTitleBar,
       webPreferences: { session: desktopSession, preload, nodeIntegration: false, contextIsolation: true, sandbox: true },
     });
     protectWindow(window);
-    window.once("ready-to-show", () => window.show());
-    window.loadURL(destination).catch(() => dialog.showErrorBox("kino could not open", "The local kino page could not be loaded. Reopen kino to try again."));
+    if (!desktopTest) window.once("ready-to-show", () => window.show());
+    window.loadURL(destination).catch(() => {
+      if (desktopTest) process.stderr.write(`[kino page] failed to load ${destination}\n`);
+      else dialog.showErrorBox("kino could not open", "The local kino page could not be loaded. Reopen kino to try again.");
+    });
     return window;
   }
 
@@ -420,6 +449,7 @@ if (!app.requestSingleInstanceLock()) {
       }
       if (!stopping) {
         announceService("failed");
+        if (desktopTest) { app.quit(); return; }
         // The windows stay open and say the service stopped (frontend/useViewerDocument.js). The
         // projects were saved by the service as they changed; the person picks what happens next.
         void askAfterServiceStopped(dialog).then((choice) => {
@@ -434,10 +464,11 @@ if (!app.requestSingleInstanceLock()) {
 
   async function start() {
     await app.whenReady();
-    if (app.isPackaged) app.setAsDefaultProtocolClient("kino");
+    if (desktopTest) app.dock?.hide();
+    if (app.isPackaged && !desktopTest) app.setAsDefaultProtocolClient("kino");
     // The packaged app gets its Dock icon from assets/kino-icon.icns; `npm run desktop` would
     // otherwise show Electron's default icon.
-    else app.dock?.setIcon(nativeImage.createFromPath(path.join(root, "assets/kino-icon.png")));
+    else if (!desktopTest) app.dock?.setIcon(nativeImage.createFromPath(path.join(root, "assets/kino-icon.png")));
     await mkdir(support, { recursive: true, mode: 0o700 });
     const dataRoot = process.env.MOTION_DATA_DIR || path.join(support, "data");
     const settings = createDesktopSettings(path.join(support, "settings"));
@@ -543,8 +574,11 @@ if (!app.requestSingleInstanceLock()) {
   // Shows the first window, or opens the editor once the service is ready (as the Dock icon does).
   function bringForward() {
     const window = [...windows][0];
-    if (window) { if (window.isMinimized()) window.restore(); window.show(); window.focus(); }
-    else if (origin && serviceStatus === "ready") openEditor();
+    if (window) {
+      if (desktopTest) return;
+      if (window.isMinimized()) window.restore();
+      window.show(); window.focus();
+    } else if (origin && serviceStatus === "ready") openEditor();
   }
   app.on("activate", () => { if (!windows.size && origin && serviceStatus === "ready") openEditor(); });
   app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
@@ -577,6 +611,11 @@ if (!app.requestSingleInstanceLock()) {
       if (JSON.parse(readFileSync(runtimeFile, "utf8")).instanceId === instanceId) unlinkSync(runtimeFile);
     } catch { /* A failed startup may never create the connection file. */ }
   });
-  start().catch((error) => { dialog.showErrorBox("kino could not start", error.message); stopping = true; app.quit(); });
+  start().catch((error) => {
+    if (desktopTest) process.stderr.write(`kino could not start: ${error.message}\n`);
+    else dialog.showErrorBox("kino could not start", error.message);
+    stopping = true;
+    app.quit();
+  });
 }
 }
