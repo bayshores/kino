@@ -132,8 +132,8 @@ test("2x Retina theme switch expands smoothly from button origin past 50% and co
     }
     assert.ok(flipping.length > 50, `expected > 50 theme-flipping grid points for -> ${target}, got ${flipping.length}`);
 
-    // Analyze recorded frames (sample up to 18 evenly spaced frames to stay fast).
-    const stride = Math.max(1, Math.floor(frames.length / 18));
+    // Analyze recorded frames (sample up to 40 evenly spaced frames so slow xvfb runs never skip partial frames).
+    const stride = Math.max(1, Math.floor(frames.length / 40));
     const sampled = frames.filter((_, idx) => idx % stride === 0 || idx === frames.length - 1);
     const stats = [];
     for (const frame of sampled) {
@@ -172,7 +172,8 @@ test("2x Retina theme switch expands smoothly from button origin past 50% and co
     }
 
     // (a) Early partial frame switches pixels closer to the .theme-switch button origin first.
-    const early = stats.find((s) => s.ratio >= 0.02 && s.ratio <= 0.92) ?? stats.find((s) => s.ratio >= 0.005 && s.ratio <= 0.92);
+    // Skip <= 0.05 pre-transition frames (hover/cursor noise) and allow up to 0.96 for slow xvfb captures.
+    const early = stats.find((s) => s.ratio >= 0.05 && s.ratio <= 0.96);
     assert.ok(early, `expected an early partial transition frame for -> ${target}; ratios=${stats.map((s) => s.ratio.toFixed(2)).join(",")}`);
     assert.ok(early.avgSwitchedDist < early.avgUnswitchedDist,
       `early transition pixels for -> ${target} should be closer to button origin (${Math.round(early.avgSwitchedDist)} < ${Math.round(early.avgUnswitchedDist)})`);
