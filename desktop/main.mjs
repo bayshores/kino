@@ -3,11 +3,11 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createDesktopSettings } from "./settings.mjs";
 import { isEditorUrl, serviceRequestAllowed } from "./navigation.mjs";
 import { installEditCommands } from "./edit-commands.mjs";
-import { allowClipboardPermission, createFileClipboard, installClipboard } from "./clipboard.mjs";
+import { allowDesktopPermission, createFileClipboard, installClipboard } from "./clipboard.mjs";
 import { installOpenSource } from "./open-source.mjs";
 import { installAgentConnect } from "./agent-connect.mjs";
 import { outsideShell, revealRender, underAutomation } from "./outside.mjs";
@@ -64,6 +64,11 @@ if (!app.requestSingleInstanceLock()) {
   const closing = new Set();
   const approvedClose = new Set();
   const preload = path.join(root, "desktop/preload.cjs");
+  const bootFile = path.join(root, "desktop/boot.html");
+  const bootFileUrl = pathToFileURL(bootFile).href;
+  let bootWindow = null;
+  let bootTask = null;
+  let bootState = { state: "starting", message: "Starting kino", detail: "" };
   // Under automation (Playwright, a recorder's temporary profile) nothing opens outside the app.
   const automated = underAutomation({ argv: process.argv, env: process.env, hasSwitch: (name) => app.commandLine.hasSwitch(name) });
   // Isolated desktop-shell tests keep windows hidden, unfocusable, muted and free of OS dialogs.
@@ -79,7 +84,11 @@ if (!app.requestSingleInstanceLock()) {
   // --bg0), else of the system's, so a light window does not open dark for a moment.
   const PAGE_COLORS = { dark: "#0a0a0a", light: "#f4f2ec" };
   let keptTheme = () => null;
-  const pageColor = () => PAGE_COLORS[keptTheme()] ?? (nativeTheme.shouldUseDarkColors ? PAGE_COLORS.dark : PAGE_COLORS.light);
+  const activeTheme = () => {
+    const stored = keptTheme();
+    return PAGE_COLORS[stored] ? stored : (nativeTheme.shouldUseDarkColors ? "dark" : "light");
+  };
+  const pageColor = () => PAGE_COLORS[activeTheme()];
   const pendingLinks = [];
   let linksReady = false, openingLink = Promise.resolve();
 
@@ -121,11 +130,62 @@ if (!app.requestSingleInstanceLock()) {
   app.on("open-url", (event, value) => { event.preventDefault(); if (!queueLink(value) && value === "kino://open") bringForward(); });
   for (const value of process.argv) if (value.startsWith("kino:")) queueLink(value);
 
-  function trustedSender(event) {
+  function isBootUrl(url) {
+    return typeof url === "string" && (url === bootFileUrl || url.startsWith(`${bootFileUrl}?`));
+  }
+
+  function isBootSender(event) {
     return [...windows].some((window) => window.webContents === event.sender) &&
+      event.senderFrame === event.sender.mainFrame &&
+      isBootUrl(event.senderFrame?.url);
+  }
+
+  function trustedSender(event) {
+    return Boolean(origin) &&
+      [...windows].some((window) => window.webContents === event.sender) &&
       event.senderFrame === event.sender.mainFrame &&
       event.senderFrame?.url.startsWith(`${origin}/`);
   }
+
+  function sendBootState(next) {
+    bootState = next;
+    for (const window of windows) {
+      if (!window.isDestroyed() && isBootUrl(window.webContents.getURL())) {
+        window.webContents.send("kino:boot-state", bootState);
+      }
+    }
+  }
+
+  function triggerManualRestart() {
+    // A running service is stopped first and its exit starts the restart, which still counts
+    // as one the person asked for, so it goes ahead after the automatic tries are used up.
+    if (serviceStatus === "ready") { restartPolicy.personAsked(); service?.kill(); }
+    else if (origin) restartService({ manual: true });
+    else if (bootState.state === "failed") void bootService();
+  }
+
+  ipcMain.on("kino:boot-state", (event) => {
+    const window = BrowserWindow.fromWebContents(event.sender);
+    event.returnValue = isBootSender(event) ? {
+      ...bootState,
+      insetTitleBar: Boolean(macTitleBar.titleBarStyle),
+      fullScreen: Boolean(window?.isFullScreen()),
+    } : null;
+  });
+  ipcMain.handle("kino:boot-retry", (event) => {
+    if (!isBootSender(event) || stopping || quitting) {
+      return { ok: false, error: "This request is not allowed." };
+    }
+    void bootService();
+    return { ok: true };
+  });
+  ipcMain.handle("kino:restart-service", (event) => {
+    if (!trustedSender(event) || stopping || quitting) {
+      return { ok: false, error: "This request is not allowed." };
+    }
+    triggerManualRestart();
+    return { ok: true };
+  });
   installEditCommands({ ipcMain, trustedSender, isClosing: () => stopping || quitting });
   const clipboardSink = desktopTest && process.env.KINO_TEST_CLIPBOARD_FILE
     ? createFileClipboard(process.env.KINO_TEST_CLIPBOARD_FILE)
@@ -133,7 +193,8 @@ if (!app.requestSingleInstanceLock()) {
   installClipboard({ ipcMain, clipboard: clipboardSink, trustedSender, isClosing: () => stopping || quitting });
   const outside = outsideShell(shell, automated);
   installOpenSource({ ipcMain, shell: outside, trustedSender, isClosing: () => stopping || quitting });
-  installAgentConnect({ ipcMain, shell: outside, trustedSender, isClosing: () => stopping || quitting, bundle: path.join(root, "release/kino.mcpb") });
+  const claudeBundle = app.isPackaged ? path.join(process.resourcesPath, "kino.mcpb") : path.join(root, "release/kino.mcpb");
+  installAgentConnect({ ipcMain, shell: outside, trustedSender, isClosing: () => stopping || quitting, bundle: claudeBundle });
   // A finished render's "Open" (frontend/dashboard/live.jsx): shown in Finder; its file comes from the local service.
   ipcMain.handle("kino:reveal-render", (event, id) => revealRender({ shell: outside, trusted: trustedSender(event) && !stopping && !quitting, id, exists: existsSync,
     where: async (job) => {
@@ -167,7 +228,8 @@ if (!app.requestSingleInstanceLock()) {
   }
 
   function checkpoint(window) {
-    if (window.isDestroyed() || window.webContents.getURL() === "about:blank") return Promise.resolve(true);
+    const url = window.isDestroyed() ? "" : window.webContents.getURL();
+    if (window.isDestroyed() || !url || url === "about:blank" || isBootUrl(url)) return Promise.resolve(true);
     const contents = window.webContents, id = randomUUID();
     return new Promise((resolve) => {
       const timeout = setTimeout(() => finish(false), 5000);
@@ -184,7 +246,8 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   function requestSave(window) {
-    if (window.isDestroyed() || window.webContents.getURL() === "about:blank") return Promise.resolve(true);
+    const url = window.isDestroyed() ? "" : window.webContents.getURL();
+    if (window.isDestroyed() || !url || url === "about:blank" || isBootUrl(url)) return Promise.resolve(true);
     const contents = window.webContents;
     if (saveRequests.has(contents.id)) return saveRequests.get(contents.id).promise;
     const id = randomUUID();
@@ -319,6 +382,25 @@ if (!app.requestSingleInstanceLock()) {
     window.webContents.on("did-create-window", protectWindow);
   }
 
+  function openBootWindow() {
+    if (bootWindow && !bootWindow.isDestroyed()) return bootWindow;
+    const theme = activeTheme();
+    const window = new BrowserWindow({
+      title: "kino", width: 1440, height: 960, minWidth: 760, minHeight: 560,
+      show: false, ...(desktopTest ? { focusable: false } : {}),
+      backgroundColor: PAGE_COLORS[theme], ...macTitleBar,
+      webPreferences: { session: desktopSession, preload, nodeIntegration: false, contextIsolation: true, sandbox: true },
+    });
+    bootWindow = window;
+    window.on("closed", () => { if (bootWindow === window) bootWindow = null; });
+    protectWindow(window);
+    if (!desktopTest) window.once("ready-to-show", () => window.show());
+    window.loadFile(bootFile, { query: { theme } }).catch(() => {
+      if (desktopTest) process.stderr.write("[kino page] failed to load boot shell\n");
+    });
+    return window;
+  }
+
   function openEditor(destination = origin) {
     const window = new BrowserWindow({
       title: "kino", width: 1440, height: 960, minWidth: 760, minHeight: 560,
@@ -418,6 +500,7 @@ if (!app.requestSingleInstanceLock()) {
           for (const window of windows) {
             if (window.isDestroyed()) continue;
             const location = windowLocations.get(window);
+            if (!location?.url) continue;
             const from = new URL(location.url).origin;
             if (from === ready.origin && !location.reload) continue;
             if (!location.frozen) {
@@ -460,6 +543,85 @@ if (!app.requestSingleInstanceLock()) {
       }
     })().finally(() => { restartTask = null; });
     return restartTask;
+  }
+
+  function bootDiagnostics(error) {
+    const lines = [
+      error?.message || String(error || "Unknown startup error."),
+      ...(error?.code ? [`Code: ${error.code}`] : []),
+      `Version: kino ${app.getVersion()} (Electron ${process.versions.electron}, ${process.platform} ${process.arch})`,
+      `Data folder: ${serviceEnvironment?.MOTION_DATA_DIR || support}`,
+    ];
+    return lines.join("\n");
+  }
+
+  function bootService() {
+    if (stopping || quitting) return Promise.resolve();
+    if (bootTask) return bootTask;
+    sendBootState({ state: "starting", message: "Starting kino", detail: "" });
+    bootTask = (async () => {
+      try {
+        const ready = await launchService(0);
+        origin = ready.origin;
+        await configureService(origin);
+        if (ready.exited()) throw new Error("The local renderer stopped during startup.");
+        networkOrigin = origin;
+        announceService("ready");
+        linksReady = true;
+
+        const links = pendingLinks.splice(0);
+        const target = bootWindow && !bootWindow.isDestroyed() ? bootWindow : null;
+        bootWindow = null;
+
+        if (links.length) {
+          const firstDestination = desktopLinkUrl(links[0], origin);
+          if (target && firstDestination) {
+            const location = windowLocations.get(target);
+            if (location) location.url = firstDestination;
+            void target.loadURL(firstDestination).catch(() => {
+              if (desktopTest) process.stderr.write(`[kino page] failed to load ${firstDestination}\n`);
+              else dialog.showErrorBox("kino could not open", "The local kino page could not be loaded. Reopen kino to try again.");
+            });
+            for (const link of links.slice(1)) queueLink(link);
+          } else {
+            if (target && !target.isDestroyed()) { approvedClose.add(target); target.close(); }
+            for (const link of links) queueLink(link);
+          }
+        } else if (target) {
+          const location = windowLocations.get(target);
+          if (location) location.url = origin;
+          void target.loadURL(origin).catch(() => {
+            if (desktopTest) process.stderr.write(`[kino page] failed to load ${origin}\n`);
+            else dialog.showErrorBox("kino could not open", "The local kino page could not be loaded. Reopen kino to try again.");
+          });
+        } else if (!windows.size) {
+          openEditor();
+        }
+      } catch (error) {
+        networkOrigin = null;
+        origin = undefined;
+        service?.kill();
+        if (desktopTest) {
+          process.stderr.write(`kino could not start: ${error?.message || error}\n`);
+          stopping = true;
+          app.quit();
+          return;
+        }
+        const target = openBootWindow();
+        const failedState = {
+          state: "failed",
+          message: String(error?.message || "The local service did not start."),
+          detail: bootDiagnostics(error),
+        };
+        sendBootState(failedState);
+        target.webContents.once("did-finish-load", () => {
+          if (!target.isDestroyed() && isBootUrl(target.webContents.getURL()) && bootState.state === "failed") {
+            target.webContents.send("kino:boot-state", bootState);
+          }
+        });
+      }
+    })().finally(() => { bootTask = null; });
+    return bootTask;
   }
 
   async function start() {
@@ -519,20 +681,15 @@ if (!app.requestSingleInstanceLock()) {
       KINO_MCP_COMMAND: mcp.command, KINO_MCP_ARGS: JSON.stringify(mcp.args), KINO_MCP_ENV: JSON.stringify(mcp.env),
     };
     desktopSession = session.fromPartition(`kino-${instanceId}`);
-    desktopSession.setPermissionRequestHandler((contents, permission, callback) => {
-      callback(allowClipboardPermission(permission, contents?.getURL?.() || "", origin));
+    desktopSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+      callback(allowDesktopPermission(permission, details?.requestingUrl || contents?.getURL?.() || "", origin));
     });
     desktopSession.setPermissionCheckHandler((_contents, permission, requestingOrigin) => (
-      allowClipboardPermission(permission, requestingOrigin || "", origin)
+      allowDesktopPermission(permission, requestingOrigin || "", origin)
     ));
     desktopSession.webRequest.onBeforeRequest({ urls: ["<all_urls>"] }, (details, callback) => {
       callback({ cancel: !serviceRequestAllowed(details.url, networkOrigin) });
     });
-    const ready = await launchService(0);
-    origin = ready.origin;
-    await configureService(origin);
-    if (ready.exited()) throw new Error("The local renderer stopped during startup.");
-    networkOrigin = origin;
     app.setAboutPanelOptions({
       applicationName: "kino", applicationVersion: app.getVersion(),
       credits: "kino application source and original artwork are MIT licensed.\nIncludes FFmpeg with x264 (GPL), libvpx and Opus (BSD), and Gifski (AGPL).\nOpen Help for bundled media licenses and complete corresponding source.",
@@ -552,18 +709,12 @@ if (!app.requestSingleInstanceLock()) {
       reload: async (window) => {
         if (await readyToLeave(window, "reload") && !window.isDestroyed()) window.reload();
       },
-      restartService: () => {
-        // A running service is stopped first and its exit starts the restart, which still counts
-        // as one the person asked for, so it goes ahead after the automatic tries are used up.
-        if (serviceStatus === "ready") { restartPolicy.personAsked(); service?.kill(); }
-        else restartService({ manual: true });
-      },
+      restartService: () => triggerManualRestart(),
       openBundledFolder: (name) => void openBundledFolder(name),
     })));
-    announceService("ready");
-    linksReady = true;
-    if (pendingLinks.length) for (const link of pendingLinks.splice(0)) queueLink(link);
-    else openEditor();
+    // Open the themed boot window immediately while the local service starts in parallel.
+    openBootWindow();
+    await bootService();
   }
 
   app.on("second-instance", (_event, argv) => {
@@ -580,7 +731,11 @@ if (!app.requestSingleInstanceLock()) {
       window.show(); window.focus();
     } else if (origin && serviceStatus === "ready") openEditor();
   }
-  app.on("activate", () => { if (!windows.size && origin && serviceStatus === "ready") openEditor(); });
+  app.on("activate", () => {
+    if (windows.size) return;
+    if (origin && serviceStatus === "ready") openEditor();
+    else if (desktopSession && !stopping && !quitting) openBootWindow();
+  });
   app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
   function stopServiceGracefully(timeoutMs = 2500) {
     if (!service) return Promise.resolve();
