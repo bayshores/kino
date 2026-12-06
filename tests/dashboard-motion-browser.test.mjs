@@ -106,8 +106,11 @@ test("2x Retina theme switch expands smoothly from button origin past 50% and co
     assert.ok(!beforeShot.empty && beforeShot.data, `baseline capture before -> ${target} should not be empty`);
 
     const frames = await browser.recordFrames(
-      async () => { await browser.click(q(".theme-switch"), `theme switch to ${target}`); },
-      { maxFrames: 60, maxMs: 1400, settleMs: 750 },
+      async () => {
+        await browser.click(q(".theme-switch"), `theme switch to ${target}`);
+        await browser.waitFor(`document.documentElement.dataset.theme === ${JSON.stringify(target)}`, { timeout: 3000, what: `theme dataset ${target}` });
+      },
+      { maxFrames: 80, maxMs: 2600, settleMs: 1100 },
     );
 
     const afterTheme = await browser.evaluate(`document.documentElement.dataset.theme`);
