@@ -245,7 +245,7 @@
 /* The whole timeline is open: integrated header row + ruler/lanes/layers inside one crisp hairline border.
    When no scene exists (.is-empty), hide the ghost empty wireframe box cleanly. */
 .screening.strip-open > .p-timeline {
-  height: clamp(200px, 24vh, 300px); display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
+  height: clamp(220px, 25vh, 320px); display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
   margin-top: 8px; border: 1px solid var(--line); box-sizing: border-box;
   animation: tl-open var(--t-ui) var(--ease-enter) backwards;
 }
