@@ -62,7 +62,7 @@ test("start rules: defaults, strict changes, kinds and schedules", () => {
   assert.throws(() => mergeRules(rules, { anyone: true }), /Unknown start rule "anyone"/);
   assert.throws(() => mergeRules(rules, { atOnce: 0 }), /atOnce is a whole number from 1 to 12/);
   assert.throws(() => mergeRules(rules, { leads: { helpers: 9 } }), /from 0 to 8/);
-  assert.throws(() => mergeRules(rules, { kind: "other" }), /kind is claude-code or codex/);
+  assert.throws(() => mergeRules(rules, { kind: "other" }), /kind is claude-code, codex or agy/);
   assert.throws(() => mergeRules(rules, { budget: { tokens: 5 } }), /Unknown budget field/);
   assert.equal(crewKind("claude-code"), "claude-code");
   assert.equal(crewKind("codex-mcp-client"), "codex");
@@ -357,9 +357,11 @@ test("launcher: finds programs, builds each command line, and keeps kino's secre
     assert.ok(clean.PATH.split(path.delimiter).includes("/opt/homebrew/bin"));
     const mcp = { command: "/usr/bin/node", args: ["/kino/backend/crew-mcp.mjs", "/data/crew/k1/agent.json"], env: {} };
     const claude = agentCommand("claude-code", { program: "/bin/claude", prompt: "do it", folder: "/data/crew/k1", mcp });
-    assert.deepEqual(claude.args, ["-p", "do it", "--mcp-config", "/data/crew/k1/mcp.json", "--strict-mcp-config", "--allowedTools", "mcp__kino", "--output-format", "json"]);
+    // `--tools ""` leaves Claude Code no built-in tool (no shell); only kino's MCP tools are allowed.
+    assert.deepEqual(claude.args, ["-p", "do it", "--mcp-config", "/data/crew/k1/mcp.json", "--strict-mcp-config", "--tools", "", "--allowedTools", "mcp__kino", "--output-format", "json"]);
     const codex = agentCommand("codex", { program: "/bin/codex", prompt: "do it", folder: "/data/crew/k1", mcp });
-    assert.deepEqual(codex.args.slice(0, 6), ["exec", "--skip-git-repo-check", "-C", "/data/crew/k1/work", "-o", "/data/crew/k1/last.txt"]);
+    assert.deepEqual(codex.args.slice(0, 6), ["exec", "-C", "/data/crew/k1/work", "--skip-git-repo-check", "-o", "/data/crew/k1/last.txt"]);
+    assert.equal(codex.args.at(-1), "do it");
     assert.ok(codex.args.includes('mcp_servers.kino.args=["/kino/backend/crew-mcp.mjs","/data/crew/k1/agent.json"]'));
     assert.ok(codex.args.includes('mcp_servers.kino.default_tools_approval_mode="approve"'));
     assert.ok(!codex.args.join(" ").includes("secret"));
