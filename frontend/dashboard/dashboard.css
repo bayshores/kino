@@ -187,14 +187,90 @@
   font-size: 20px; font-weight: 800; letter-spacing: -0.02em; line-height: 1;
 }
 .topline .brand:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
-/* The project's name opens its brief page. */
+/* The project's name opens the Project Switcher dropdown menu. */
 .topline .project-name {
-  all: unset; box-sizing: border-box; height: 32px; padding: 0 4px; display: block; line-height: 32px; color: var(--fg1); min-width: 0;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; -webkit-app-region: no-drag; transition: color var(--t-fast) var(--ease-enter);
+  all: unset; box-sizing: border-box; height: 34px; padding: 0 8px; display: inline-flex; align-items: center; gap: 6px; line-height: 34px; color: var(--fg1); min-width: 0; max-width: 100%;
+  cursor: pointer; -webkit-app-region: no-drag;
+  transition: color var(--t-fast) var(--ease-enter), background-color var(--t-fast) var(--ease-enter);
 }
-.topline .project-name:hover, .topline .project-name.current { color: var(--fg0); }
+.topline .project-name .project-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.topline .project-name .icon { width: 12px; height: 12px; flex: none; color: var(--fg2); transition: transform var(--t-fast) var(--ease-enter), color var(--t-fast) var(--ease-enter); }
+.topline .project-name:hover, .topline .project-name.current, .topline .project-name.open { color: var(--fg0); background: var(--bg1); }
+.topline .project-name:hover .icon, .topline .project-name.open .icon { color: var(--fg0); }
+.topline .project-name.open .icon { transform: rotate(180deg); }
 .topline .project-name.current { font-weight: 700; }
 .topline .project-name:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
+
+/* Project Switcher portal menu (reuses .menu animation + hairline styling) */
+.project-switcher-menu {
+  padding: 4px;
+  min-width: 232px;
+  max-width: min(320px, calc(100vw - 16px));
+}
+.project-switcher-menu.still { animation: none !important; }
+.project-switcher-head {
+  margin: 0;
+  padding: 4px 8px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg1);
+}
+.project-switcher-menu .menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 8px;
+  line-height: 32px;
+  color: var(--fg-mid);
+}
+.project-switcher-menu .menu-item[aria-checked="true"]::before,
+.project-switcher-menu .menu-item[aria-checked="false"]::before {
+  content: none;
+}
+.project-switcher-menu .menu-item.is-active {
+  color: var(--fg0);
+  font-weight: 600;
+}
+.project-switcher-check,
+.project-switcher-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--fg1);
+}
+.project-switcher-menu .menu-item.is-active .project-switcher-check {
+  color: var(--accent);
+}
+.project-switcher-check .ui-icon,
+.project-switcher-icon .icon,
+.project-switcher-icon .tool-icon {
+  width: 14px;
+  height: 14px;
+}
+.project-switcher-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.project-switcher-action.is-new {
+  color: var(--fg0);
+  font-weight: 600;
+}
+.project-switcher-key {
+  margin-left: auto;
+  font-family: var(--mono-ui);
+  font-size: 11px;
+  color: var(--fg1);
+}
+.menu-sep {
+  border: 0;
+  border-top: 1px solid var(--line-soft);
+  margin: 4px 2px;
+}
 /* The middle of the line: who is at work, or who asks, and the last message. */
 .topbar { position: relative; flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 0 6px; }
 .agent-chips { display: inline-flex; align-items: center; gap: 14px; min-width: 0; overflow: hidden; }

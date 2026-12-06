@@ -230,7 +230,7 @@ export function AgentRail({ agents, now, notes, still, onOpen, onNotes }) {
           </li>
         ))}
       </ul>
-      <button type="button" className="tb icon-button rail-notes" onClick={onNotes} aria-label={`Notes${notes ? `, ${notes} for you` : ""}`} title="Notes">
+      <button type="button" className="tb icon-button rail-notes" onClick={onNotes} aria-label={`Chat${notes ? `, ${notes} for you` : ""}`} title="Chat">
         <Glyph name="notes" />{notes ? <span className="rail-badge">{notes}</span> : null}
       </button>
     </nav>
