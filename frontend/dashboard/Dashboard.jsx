@@ -72,6 +72,7 @@ import { JudgeBox } from "./judge.jsx";
 import { PickBox } from "./picks.jsx";
 import { STOP_WORDS } from "./words.js";
 import { needsBar } from "./needsBar.js";
+import { externalMcpSession } from "./studioState.js";
 
 // A screen recording's running time: 75 000 ms → "1:15".
 const recClock = (ms) => {
@@ -2051,6 +2052,7 @@ export function Dashboard() {
   const asking = screen.name === "main" ? needsBar(needs, targetIndex, nameOf) : ideasRow ? needsBar([ideasRow], 0, nameOf, { here: true }) : null;
   const need = screen.name === "main" && needs.length ? needWords(needs[targetIndex] ?? needs[0], nameOf) : null;
   const agentShown = shownAgent(data, now);
+  const externalMcp = externalMcpSession(data, agentShown, now);
   const askingAgent = ideasRow ? data.agents?.find((agent) => agent.id === ideasRow.ideas.by?.id) ?? null : need?.agentId ? data.agents?.find((agent) => agent.id === need.agentId) ?? agentOfCalls(data, need.agentId) : null;
   const workChips = agentChips(data, now);
   const rendering = runningRender(data);
@@ -2142,6 +2144,33 @@ export function Dashboard() {
         {message ? <span className={`message ${message.error ? "err" : "dim"}`} title={message.text}>{message.text}</span> : null}
       </div>
       <span className="top-right">
+        {/* External MCP indicator: shown when an external MCP client (Claude Code, Codex, etc.) is driving this project. */}
+        {externalMcp.active && !phone ? (
+          <Tooltip label={`${externalMcp.appLabel} is controlling this project via MCP. Press h to hold or release its edits.`}>
+            <button
+              type="button"
+              className={`tb top-button mcp-badge${externalMcp.paused ? " is-paused" : externalMcp.working ? " is-working" : ""}`}
+              aria-label={externalMcp.paused
+                ? `${externalMcp.appLabel} MCP paused. Open chat.`
+                : `${externalMcp.appLabel} MCP ${externalMcp.working ? "working" : "connected"}. Open chat.`}
+              onClick={() => {
+                if (screen.name !== "main") setScreen({ name: "main" });
+                setAgentView("chat");
+                setListOpen(true);
+                focusPane(2);
+              }}
+            >
+              <span className="mcp-dot" aria-hidden="true" />
+              {externalMcp.paused ? (
+                <span className="mcp-label">MCP <span className="mcp-app-word">paused</span></span>
+              ) : externalMcp.appLabel === "MCP agent" ? (
+                <span className="mcp-label">MCP <span className="mcp-app-word">agent</span></span>
+              ) : (
+                <span className="mcp-label"><span className="mcp-app-word">{externalMcp.appLabel} </span>MCP</span>
+              )}
+            </button>
+          </Tooltip>
+        ) : null}
         {/* Timeline and History: one button each shows and hides the lanes under the frame and the
             earlier lines beside it, in the same place open or closed. First in the row, so the
             others stay put on a screen without them. */}

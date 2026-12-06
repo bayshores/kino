@@ -11,8 +11,10 @@ import * as server from "./api.js";
 import { Glyph } from "./live.jsx";
 import { ToolIcon } from "./voice.jsx";
 import { Tooltip } from "./tooltip.jsx";
-import { classifyStudioCall, STUDIO_PICKER_TOOLS } from "./studioState.js";
+import { classifyStudioCall, externalMcpSession, MCP_LINGER_MS, STUDIO_PICKER_TOOLS } from "./studioState.js";
 import "./chatView.css";
+
+export { externalMcpSession };
 
 const APP_KIND_LABELS = {
   "claude-code": "Claude Code",
@@ -38,25 +40,38 @@ function parseTimeMs(iso, fallback = 0) {
 
 /**
  * Quiet active agent bar state: active app name ("Claude Code", "Codex", "Antigravity", or "Agent"),
- * plain status ("Ready", "Working", or "Stopped", never disconnected jargon), and whether Stop is shown.
+ * connection mode ("mcp" | "builtin" | "none"), plain status ("Ready", "Working", "Connected",
+ * "Paused", or "Stopped"), and whether Stop or Pause/Resume edits is shown.
  */
 export function chatAgentStatus(data, agent, apps = null, now = Date.now()) {
   const chat = boxChat(data);
   const picked = pickedApp(apps, { chat, setting: data?.settings?.agents?.app ?? "" });
   const pickedEntry = picked.found.find((entry) => entry.kind === picked.app) ?? null;
   const kindKey = String(agent?.kind ?? "").toLowerCase();
-  const appLabel = chat?.label
-    || pickedEntry?.label
-    || APP_KIND_LABELS[kindKey]
-    || "Agent";
-
+  const mcp = externalMcpSession(data, agent, now);
   const chatRunning = chat?.state === "starting" || chat?.state === "running";
   const agentBusy = Boolean(agent && isWorking(data, agent, now));
   const stopped = Boolean(chat && (chat.stopped || chat.state === "failed") && !chatRunning && !agentBusy);
 
+  const connectionMode = mcp.active ? "mcp" : (chat || picked.app) ? "builtin" : "none";
+  const appLabel = connectionMode === "mcp"
+    ? mcp.appLabel
+    : (chat?.label || pickedEntry?.label || APP_KIND_LABELS[kindKey] || "Agent");
+
   let status = "Ready";
   let statusKind = "ready";
-  if (chatRunning || agentBusy) {
+  if (connectionMode === "mcp") {
+    if (mcp.paused) {
+      status = "Paused";
+      statusKind = "paused";
+    } else if (mcp.working || agentBusy) {
+      status = "Working";
+      statusKind = "working";
+    } else {
+      status = "Connected";
+      statusKind = "ready";
+    }
+  } else if (chatRunning || agentBusy) {
     status = "Working";
     statusKind = "working";
   } else if (stopped) {
@@ -66,10 +81,13 @@ export function chatAgentStatus(data, agent, apps = null, now = Date.now()) {
 
   return {
     appLabel,
-    appKind: chat?.app ?? picked.app ?? null,
+    appKind: connectionMode === "mcp" ? (agent?.kind ?? null) : (chat?.app ?? picked.app ?? null),
+    connectionMode,
     status,
     statusKind,
+    paused: Boolean(data?.hold?.on),
     canStop: chatRunning,
+    canToggleHold: connectionMode === "mcp",
   };
 }
 
@@ -263,8 +281,12 @@ export function buildChatTimeline(data, agent) {
 }
 
 /** One collapsible inline work-step group inside the Chat stream. */
-function WorkGroupRow({ group, onSee, onUndo }) {
-  const [open, setOpen] = useState(false);
+function WorkGroupRow({ group, defaultOpen = false, onSee, onUndo }) {
+  const [open, setOpen] = useState(Boolean(defaultOpen));
+  const toggledRef = useRef(false);
+  useEffect(() => {
+    if (defaultOpen && !toggledRef.current) setOpen(true);
+  }, [defaultOpen]);
   const extraCount = group.count > 1 ? group.count - 1 : 0;
   return (
     <div className={`chat-item chat-work${open ? " open" : ""}${group.running ? " is-running" : ""}`}>
@@ -272,7 +294,7 @@ function WorkGroupRow({ group, onSee, onUndo }) {
         type="button"
         className="chat-work-toggle"
         aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => { toggledRef.current = true; setOpen((value) => !value); }}
       >
         <span className="chat-work-tag">{group.tag}</span>
         <span className="chat-work-summary" title={group.headline}>
@@ -328,6 +350,7 @@ export function ChatView({
   now,
   onSendChat,
   onStopChat,
+  onToggleHold,
   onNoteSent,
   onPoint,
   onSeek,
@@ -339,9 +362,10 @@ export function ChatView({
   const [apps] = useAgentApps(true);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
-  const [statusNote, setStatusNote] = useState("");
+  const [statusNote, setStatusNote] = useState(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerPos, setPickerPos] = useState(null);
+  const [mcpTick, setMcpTick] = useState(0);
   const streamRef = useRef(null);
   const stickRef = useRef(true);
   const inputRef = useRef(null);
@@ -350,7 +374,9 @@ export function ChatView({
   const composerRef = useRef(null);
 
   const chat = boxChat(data);
-  const header = useMemo(() => chatAgentStatus(data, agent, apps, now), [data, agent, apps, now]);
+  const effectiveNow = now ?? Date.now();
+  const mcp = useMemo(() => externalMcpSession(data, agent, effectiveNow), [data, agent, effectiveNow, mcpTick]);
+  const header = useMemo(() => chatAgentStatus(data, agent, apps, effectiveNow), [data, agent, apps, effectiveNow, mcpTick]);
   const timeline = useMemo(() => buildChatTimeline(data, agent), [data, agent]);
   const streaming = chat?.state === "starting" || chat?.state === "running";
   const waitingForYou = needsYouRows(data).length > 0;
@@ -358,16 +384,43 @@ export function ChatView({
     ? (String(chat?.words ?? "").trim() || (chat?.state === "starting" ? `Starting ${header.appLabel}...` : "Working in kino..."))
     : "";
 
+  // External MCP live mode: expand the newest work group when no built-in chat messages exist,
+  // and show a live breathing row while an MCP call runs or within MCP_LINGER_MS (4 s) after.
+  const mcpLiveMode = header.connectionMode === "mcp" && !timeline.some((item) => item.kind === "message");
+  const lastWorkIndex = useMemo(() => {
+    for (let i = timeline.length - 1; i >= 0; i -= 1) {
+      if (timeline[i].kind === "work") return i;
+    }
+    return -1;
+  }, [timeline]);
+  const mcpCallAge = mcp.lastCallAt != null ? effectiveNow - mcp.lastCallAt : Infinity;
+  const mcpRecentCall = Boolean(
+    header.connectionMode === "mcp"
+    && !streaming
+    && !mcp.paused
+    && (mcp.running || (mcpCallAge >= -5000 && mcpCallAge < MCP_LINGER_MS))
+    && mcp.lastCallLabel,
+  );
+  const mcpLiveExpiresAt = mcpRecentCall && !mcp.running && mcp.lastCallAt != null ? mcp.lastCallAt + MCP_LINGER_MS : null;
+
+  // Single timer wake to clear the live MCP breathing row cleanly after 4 s (zero idle CPU).
+  useEffect(() => {
+    if (!Number.isFinite(mcpLiveExpiresAt)) return undefined;
+    const wait = Math.max(0, mcpLiveExpiresAt - Date.now()) + 15;
+    const timer = setTimeout(() => setMcpTick((count) => count + 1), wait);
+    return () => clearTimeout(timer);
+  }, [mcpLiveExpiresAt]);
+
   // Keep the newest message or streaming reply in view while scrolled to bottom.
   useLayoutEffect(() => {
     const box = streamRef.current;
     if (box && stickRef.current) box.scrollTop = box.scrollHeight;
-  }, [timeline.length, streamingWords, streaming]);
+  }, [timeline.length, streamingWords, streaming, mcpRecentCall, mcp.lastCallLabel]);
 
-  // Clear transient composer feedback after 4 s.
+  // Clear transient composer feedback after 5 s.
   useEffect(() => {
     if (!statusNote) return undefined;
-    const timer = setTimeout(() => setStatusNote(""), 4000);
+    const timer = setTimeout(() => setStatusNote(null), 5000);
     return () => clearTimeout(timer);
   }, [statusNote]);
 
@@ -413,14 +466,19 @@ export function ChatView({
     };
   }, [pickerOpen]);
 
+  const toggleHold = () => {
+    if (onToggleHold) { onToggleHold(); return; }
+    server.setHold(!data?.hold?.on).catch((cause) => setStatusNote({ kind: "error", text: cause?.message || "Could not update hold." }));
+  };
+
   const sendMessage = async (urgent = false) => {
     const words = text.trim();
     if (!words || sending || !data?.projectId) return;
     setSending(true);
-    setStatusNote("");
+    setStatusNote(null);
     try {
       const picked = pickedApp(apps, { chat, setting: data?.settings?.agents?.app ?? "" });
-      const hasExternalOnly = Boolean((data?.agents?.length ?? 0) > 0 && !chat && !data?.resume?.chat);
+      const hasExternalOnly = header.connectionMode === "mcp" || Boolean((data?.agents?.length ?? 0) > 0 && !chat && !data?.resume?.chat);
       const useBuiltInChat = Boolean(onSendChat && !urgent && (chat || data?.resume?.chat || (!hasExternalOnly && picked.app)));
 
       if (useBuiltInChat) {
@@ -431,7 +489,7 @@ export function ChatView({
         } catch (chatError) {
           // If built-in chat could not run and an external MCP session or project inbox is available, fall back to notes.
           if (!hasExternalOnly && (chat || picked.app)) {
-            setStatusNote(chatError?.message || "Could not send message.");
+            setStatusNote({ kind: "error", text: chatError?.message || "Could not send message." });
             return;
           }
         }
@@ -445,9 +503,12 @@ export function ChatView({
       });
       if (reply.isError) throw new Error(reply.text);
       setText("");
+      if (header.connectionMode === "mcp") {
+        setStatusNote({ kind: "info", text: `Sent to ${header.appLabel} (MCP). It reads this on its next kino call.` });
+      }
       onNoteSent?.(reply.data?.note);
     } catch (cause) {
-      setStatusNote(cause?.message || "Could not send message.");
+      setStatusNote({ kind: "error", text: cause?.message || "Could not send message." });
     } finally {
       setSending(false);
     }
@@ -468,7 +529,15 @@ export function ChatView({
     });
   };
 
-  const placeholder = waitingForYou ? "Reply to Agent" : "Message Agent";
+  const placeholder = header.connectionMode === "mcp"
+    ? (waitingForYou ? `Reply to ${header.appLabel} (MCP)` : `Message ${header.appLabel} (MCP)`)
+    : (waitingForYou ? "Reply to Agent" : "Message Agent");
+  const hasQueuedMcpNote = header.connectionMode === "mcp" && (data?.agent?.notes ?? []).some((entry) => entry?.status === "new");
+  const composerCue = statusNote
+    ? statusNote
+    : hasQueuedMcpNote
+      ? { kind: "info", text: `Sent to ${header.appLabel} (MCP). It reads this on its next kino call.` }
+      : null;
 
   return (
     <div role="tabpanel" id="panel-chat" aria-labelledby="tab-chat" className={`chat-view${still ? " still" : ""}`}>
@@ -476,12 +545,24 @@ export function ChatView({
       <header className="chat-agent-bar" aria-label="Active agent">
         <span className={`chat-dot is-${header.statusKind}`} aria-hidden="true" />
         <span className="chat-app-name">{header.appLabel}</span>
+        {header.connectionMode === "mcp" ? <span className="chat-mcp-badge">External MCP</span> : null}
         <span className={`chat-status-pill is-${header.statusKind}`}>{header.status}</span>
         <span className="chat-bar-gap" aria-hidden="true" />
         {header.canStop ? (
           <Tooltip label="Stop the active agent turn">
             <button type="button" className="tb chat-stop-btn" onClick={() => onStopChat?.()}>
               <Glyph name="stop" /> Stop
+            </button>
+          </Tooltip>
+        ) : header.canToggleHold ? (
+          <Tooltip label={header.paused ? "Allow external MCP edits again" : "Pause external MCP edits"} shortcut="h">
+            <button
+              type="button"
+              className={`tb chat-stop-btn chat-hold-btn${header.paused ? " is-paused" : ""}`}
+              aria-pressed={header.paused}
+              onClick={toggleHold}
+            >
+              <ToolIcon name="hold" /> {header.paused ? "Resume edits" : "Pause edits"}
             </button>
           </Tooltip>
         ) : null}
@@ -499,15 +580,25 @@ export function ChatView({
           stickRef.current = box.scrollTop + box.clientHeight >= box.scrollHeight - 4;
         }}
       >
-        {timeline.length === 0 && !streaming ? (
+        {timeline.length === 0 && !streaming && !mcpRecentCall ? (
           <p className="chat-empty">
-            Ask Agent to adjust timing, add a 3D scene, or refine a shot.
+            {header.connectionMode === "mcp"
+              ? `${header.appLabel} is connected over MCP. Live tool steps will appear here as it works.`
+              : "Ask Agent to adjust timing, add a 3D scene, or refine a shot."}
           </p>
         ) : null}
 
-        {timeline.map((item) => {
+        {timeline.map((item, index) => {
           if (item.kind === "work") {
-            return <WorkGroupRow key={item.id} group={item} onSee={onSee} onUndo={onUndo} />;
+            return (
+              <WorkGroupRow
+                key={item.id}
+                group={item}
+                defaultOpen={mcpLiveMode && index === lastWorkIndex}
+                onSee={onSee}
+                onUndo={onUndo}
+              />
+            );
           }
           const isYou = item.from === "you";
           const hasPin = item.time != null;
@@ -550,6 +641,16 @@ export function ChatView({
               <span className="chat-cursor" aria-hidden="true" />
             </p>
           </article>
+        ) : null}
+
+        {mcpRecentCall ? (
+          <div className={`chat-item chat-mcp-live${mcp.running ? " is-running" : ""}`} role="status" aria-label={`${header.appLabel} MCP activity`}>
+            <span className="chat-work-tag">{mcp.lastCallTag || "MCP"}</span>
+            <span className="chat-mcp-live-text">
+              {mcp.lastCallLabel}{mcp.running ? " ..." : ""}
+            </span>
+            <span className="chat-cursor" aria-hidden="true" />
+          </div>
         ) : null}
       </div>
 
@@ -658,7 +759,11 @@ export function ChatView({
               </button>
             </Tooltip>
           </div>
-          {statusNote ? <p className="chat-composer-status" role="status">{statusNote}</p> : null}
+          {composerCue ? (
+            <p className={`chat-composer-status${composerCue.kind === "info" ? " is-info" : ""}`} role="status">
+              {composerCue.text}
+            </p>
+          ) : null}
         </form>
       </div>
     </div>

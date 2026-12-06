@@ -13,6 +13,8 @@
 // { sceneId, sceneName, layerIds, time, range, text }. All times here are the server's clock in
 // ms (serverNow), so a computer clock that is off moves nothing.
 
+import { mcpAppLabel } from "./studioState.js";
+
 /** Only a write under 1 s old when the dashboard first sees it flashes: a replay never does. */
 export const FRESH_MS = 1000;
 /** A marker stays 5 s after its call is done, then fades out in 300 ms. */
@@ -22,6 +24,8 @@ export const FADE_MS = 300;
 export const START_MS = 600_000;
 /** The flash on what a write changed: 200 ms in, 400 ms held, 300 ms out. */
 export const FLASH_MS = 900;
+/** Extended layer flash for single external MCP edits so fast tool calls stay visible. */
+export const MCP_FLASH_MS = 2200;
 /** Under reduced motion a steady outline shows instead, for 1.5 s. */
 export const STEADY_MS = 1500;
 /** Building marks hide once the newest write is 2 min old: the turn is over. */
@@ -151,6 +155,18 @@ function stack(places, widthOf, step, bottom = null, right = Infinity) {
 }
 
 /**
+ * Formats the display name prefix for a stage presence tag. When a single external MCP client
+ * drives the project, surfaces its client label ("Claude Code (MCP)" or "Agent (MCP)") instead
+ * of a generic "Agent", while preserving numbered multi-agent labels ("Agent 1", "Agent 2").
+ */
+export function presenceTagLabel(presence, { externalMcp = false } = {}) {
+  const name = presence?.agent?.name || "Agent";
+  if (!externalMcp || !/^agent$/i.test(name)) return name;
+  const app = mcpAppLabel(presence?.agent?.kind);
+  return app === "MCP agent" ? "Agent (MCP)" : `${app} (MCP)`;
+}
+
+/**
  * Where each shown marker's tag goes on the stage, in px from its top left corner (`width` and
  * `height` are the stage's size in px): just above the outline of the layers the call is about
  * (inside it at the stage's top edge), at the top left when the call names no layer the stage can
@@ -159,9 +175,9 @@ function stack(places, widthOf, step, bottom = null, right = Infinity) {
  * null, and `sceneName(id)` a scene's name.
  * → [{ presence, text, x, y, box, edge }]
  */
-export function tagPlaces(presences, { sceneId, width, height, boxOf, sceneName = (id) => id }) {
+export function tagPlaces(presences, { sceneId, width, height, boxOf, sceneName = (id) => id, externalMcp = false }) {
   const places = presences.map((presence) => {
-    const name = presence.agent?.name || "Agent";
+    const name = presenceTagLabel(presence, { externalMcp });
     const spot = spotOf(presence);
     if (spot?.sceneId && spot.sceneId !== sceneId) {
       return { presence, text: `${name} in ${sceneName(spot.sceneId) || spot.sceneName || spot.sceneId}`, x: width, y: 0, box: null, edge: true };
@@ -315,12 +331,12 @@ export function noteFirstSeen(seen, presences, now) {
  * the call already was when first seen (the CSS animation starts there, so it ends on time).
  * → [{ presence, steady: boolean, delay }]
  */
-export function changeMarks(presences, now, { still = false, seen }) {
+export function changeMarks(presences, now, { still = false, seen, flashMs = FLASH_MS }) {
   return presences.flatMap((presence) => {
     if (presence.phase !== "done" || !presence.changed || presence.isError) return [];
     const first = seen.get(callKey(presence));
     if (!first || first.age >= FRESH_MS) return [];
-    if (ageOf(presence, now) >= (still ? STEADY_MS : FLASH_MS)) return [];
+    if (ageOf(presence, now) >= (still ? STEADY_MS : flashMs)) return [];
     return [{ presence, steady: still, delay: first.age }];
   });
 }
@@ -383,13 +399,13 @@ export function buildingIds(live, sceneId, now) {
  * flash or steady outline ends, a call stops being fresh, the building marks hide), or null. A
  * component sets one timer for it.
  */
-export function nextChangeAt(live, now) {
+export function nextChangeAt(live, now, { flashMs = FLASH_MS } = {}) {
   const times = [];
   for (const presence of Object.values(live?.latest ?? {})) {
     const at = timeOf(presence?.at);
     if (!Number.isFinite(at)) continue;
     const end = at + (stillRunning(presence) ? START_MS : SHOWN_MS);
-    times.push(at + FRESH_MS, at + FLASH_MS, at + STEADY_MS, end, end + FADE_MS);
+    times.push(at + FRESH_MS, at + flashMs, at + STEADY_MS, end, end + FADE_MS);
   }
   const newest = newestWriteAt(live);
   if ((live?.building ?? []).length && Number.isFinite(newest)) times.push(newest + TURN_GAP_MS + 1);

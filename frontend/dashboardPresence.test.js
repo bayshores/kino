@@ -6,8 +6,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  FADE_MS, FLASH_MS, FOLLOW_GAP_MS, REST_ROW_PX, SHOWN_MS, STACK_PX, STAGE_BOT_PX, START_MS, STEADY_MS, TAG_PX, TURN_GAP_MS, announceText, buildingIds, changeMarks, chipPlaces, createAnnouncer, cursorPlaces, followStart,
-  leavingPresence, newestPresence, nextChangeAt, noteFirstSeen, restPlaces, ridePlace, serverNow, shownPresence, stageBuilding, stageCrew, tagPlaces, timelineMarks, timelineSpan, timelineX,
+  FADE_MS, FLASH_MS, FOLLOW_GAP_MS, MCP_FLASH_MS, REST_ROW_PX, SHOWN_MS, STACK_PX, STAGE_BOT_PX, START_MS, STEADY_MS, TAG_PX, TURN_GAP_MS, announceText, buildingIds, changeMarks, chipPlaces, createAnnouncer, cursorPlaces, followStart,
+  leavingPresence, newestPresence, nextChangeAt, noteFirstSeen, presenceTagLabel, restPlaces, ridePlace, serverNow, shownPresence, stageBuilding, stageCrew, tagPlaces, timelineMarks, timelineSpan, timelineX,
 } from "./dashboard/presence.js";
 import { callLine } from "./dashboard/format.js";
 
@@ -367,4 +367,24 @@ test("resting bots: in the bottom margin, else a left margin a bot fits in, else
 test("a riding bot sits just under and right of its cursor's tip, inside the frame", () => {
   assert.deepEqual(ridePlace({ x: 100, y: 80 }, { width: 800, height: 450 }), { x: 110, y: 96 });
   assert.deepEqual(ridePlace({ x: 795, y: 445 }, { width: 800, height: 450 }), { x: 800 - STAGE_BOT_PX, y: 450 - STAGE_BOT_PX });
+});
+
+test("single external MCP presence shows client MCP tag and extended 2.2 s layer flash while preserving numbered crew tags", () => {
+  const singleClaude = presence({ agent: { id: "a1", name: "Agent", color: "#42c0b6", kind: "claude-code" } });
+  const singleGeneric = presence({ agent: { id: "a1", name: "Agent", color: "#42c0b6", kind: "cli" } });
+  const crewOne = presence({ agent: { id: "a1", name: "Agent 1", color: "#42c0b6", kind: "claude-code" } });
+
+  assert.equal(presenceTagLabel(singleClaude, { externalMcp: true }), "Claude Code (MCP)");
+  assert.equal(presenceTagLabel(singleGeneric, { externalMcp: true }), "Agent (MCP)");
+  assert.equal(presenceTagLabel(crewOne, { externalMcp: true }), "Agent 1");
+  assert.equal(presenceTagLabel(singleClaude, { externalMcp: false }), "Agent");
+
+  const [mcpPlace] = places([write({ agent: singleClaude.agent })], { externalMcp: true });
+  assert.equal(mcpPlace.text, "Claude Code (MCP): move Title");
+
+  const done = write({ agent: singleClaude.agent });
+  const seen = noteFirstSeen(new Map(), [done], T0 + 100);
+  assert.equal(changeMarks([done], T0 + 1500, { seen, flashMs: MCP_FLASH_MS }).length, 1, "still flashing at 1.5 s");
+  assert.equal(changeMarks([done], T0 + MCP_FLASH_MS - 1, { seen, flashMs: MCP_FLASH_MS }).length, 1);
+  assert.equal(changeMarks([done], T0 + MCP_FLASH_MS, { seen, flashMs: MCP_FLASH_MS }).length, 0, "over at 2.2 s");
 });

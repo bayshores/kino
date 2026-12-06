@@ -301,6 +301,53 @@
 .top-right .top-button:hover:not(:disabled) { color: var(--fg0); background: var(--bg1); }
 .top-right .top-button:active:not(:disabled) { transform: scale(0.96); }
 .top-right .top-button.icon-only { width: 36px; padding: 0; justify-content: center; }
+/* External MCP status badge in the top bar: square hairline button, >= 32 px tall. */
+.top-right .top-button.mcp-badge {
+  min-height: 32px;
+  height: 34px;
+  padding: 0 10px;
+  gap: 7px;
+  border: 1px solid var(--line);
+  background: var(--bg1);
+  color: var(--fg0);
+  font-size: 13px;
+  font-weight: 500;
+  transition: color var(--t-fast) var(--ease-enter), background-color var(--t-fast) var(--ease-enter), border-color var(--t-fast) var(--ease-enter), transform var(--t-fast) var(--ease-enter);
+}
+.top-right .top-button.mcp-badge:hover {
+  background: var(--bg2);
+  border-color: var(--fg1);
+  color: var(--fg0);
+}
+.top-right .top-button.mcp-badge.is-working {
+  border-color: var(--accent);
+}
+.top-right .top-button.mcp-badge.is-paused {
+  background: var(--well);
+  border-color: var(--line);
+  color: var(--fg1);
+}
+.top-right .mcp-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+.top-right .mcp-badge.is-working .mcp-dot {
+  background: var(--yellow);
+  animation: mcp-breathe 1.5s ease-in-out infinite;
+}
+:root[data-theme="light"] .dash .top-right .mcp-badge.is-working .mcp-dot {
+  background: var(--yellow);
+  box-shadow: 0 0 0 1px var(--fg0);
+}
+.top-right .mcp-badge.is-paused .mcp-dot {
+  background: var(--fg2);
+  animation: none;
+}
+@keyframes mcp-breathe { 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) { .top-right .mcp-badge.is-working .mcp-dot { animation: none; } }
 /* On hold: the button is the yellow "Release". */
 .top-right .top-button.held { background: var(--yellow); color: var(--on-yellow); font-weight: 700; }
 .top-right .top-button.held:hover { background: color-mix(in srgb, var(--yellow) 86%, #fff); color: var(--on-yellow); }
@@ -1309,6 +1356,8 @@
 @media (max-width: 1099px) {
   .topline { gap: 6px; }
   .top-right .top-button { padding: 0 8px; gap: 6px; }
+  .top-right .top-button.mcp-badge { padding: 0 8px; gap: 6px; }
+  .top-right .mcp-app-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .render-split { margin-left: 6px; }
   .topbar .agent-chips, .topbar .idle-line { display: none; }
 }

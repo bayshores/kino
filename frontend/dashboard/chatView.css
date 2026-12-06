@@ -16,10 +16,11 @@
 .chat-agent-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-height: 36px;
   padding: 2px 0 8px;
   border-bottom: 1px solid var(--line-soft);
+  min-width: 0;
 }
 .chat-dot {
   width: 7px;
@@ -35,7 +36,8 @@
 :root[data-theme="light"] .dash .chat-dot.is-working {
   background: var(--fg0);
 }
-.chat-dot.is-stopped {
+.chat-dot.is-stopped,
+.chat-dot.is-paused {
   background: var(--fg2);
 }
 .chat-app-name {
@@ -45,14 +47,29 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
+}
+.chat-mcp-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  background: var(--bg1);
+  color: var(--fg0);
+  font-family: var(--mono-ui);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex: none;
 }
 .chat-status-pill {
   display: inline-flex;
   align-items: center;
   height: 22px;
-  padding: 0 8px;
+  padding: 0 7px;
   border: 1px solid var(--line);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 500;
   color: var(--fg1);
   white-space: nowrap;
@@ -64,6 +81,10 @@
   color: var(--on-yellow);
   font-weight: 600;
 }
+.chat-status-pill.is-paused {
+  background: var(--well);
+  color: var(--fg1);
+}
 .chat-bar-gap {
   flex: 1 1 auto;
   min-width: 4px;
@@ -71,16 +92,21 @@
 .chat-stop-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   height: 32px;
   min-height: 32px;
-  padding: 0 12px;
+  padding: 0 10px;
   border: 1px solid var(--line);
   background: var(--bg1);
   color: var(--fg0);
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
+  flex: none;
   transition: background-color var(--t-fast) var(--ease-enter), border-color var(--t-fast) var(--ease-enter), transform var(--t-fast) var(--ease-enter);
+}
+.chat-stop-btn .tool-icon {
+  width: 14px;
+  height: 14px;
 }
 .chat-stop-btn:hover {
   background: var(--bg2);
@@ -88,6 +114,16 @@
 }
 .chat-stop-btn:active {
   transform: scale(0.96);
+}
+.chat-hold-btn.is-paused {
+  background: var(--yellow);
+  border-color: var(--yellow);
+  color: var(--on-yellow);
+}
+.chat-hold-btn.is-paused:hover {
+  background: color-mix(in srgb, var(--yellow) 86%, #fff);
+  border-color: var(--yellow);
+  color: var(--on-yellow);
 }
 
 /* ---- conversation stream ---- */
@@ -385,6 +421,32 @@
   border-color: var(--fg1);
 }
 
+/* Live external MCP activity row at bottom of stream */
+.chat-mcp-live {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-left: 2px solid var(--yellow);
+  background: var(--well);
+  min-width: 0;
+}
+.chat-mcp-live.is-running .chat-work-tag {
+  background: var(--yellow);
+  color: var(--on-yellow);
+}
+.chat-mcp-live-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg0);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* ---- composer + upward "+" Studio Picker popover ---- */
 .chat-composer-wrap {
   position: relative;
@@ -499,6 +561,9 @@
   margin: 0;
   font-size: 12px;
   color: var(--err);
+}
+.chat-composer-status.is-info {
+  color: var(--fg1);
 }
 
 /* Upward GPU-animated Studio Picker popover (portaled into .dash so it never clips) */

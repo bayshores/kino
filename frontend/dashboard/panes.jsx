@@ -20,7 +20,7 @@ import { StagePresence, TimelinePresence } from "./presence.jsx";
 import { displayAgentName } from "./agentLabels.js";
 import { Bot } from "./bot.jsx";
 import { moodOfRow } from "./bot.js";
-import { buildingIds, serverNow } from "./presence.js";
+import { buildingIds, newestPresence, serverNow } from "./presence.js";
 import { HoverCard, NewButton, NewMarks, StoryRow, useTimelineChanges } from "./timeline.jsx";
 import { LANE_PX, TimelineLanes, useLanes } from "./lanes.jsx";
 import { knownAgents, needRange, rulerCues, rulerTicks } from "./lanes.js";
@@ -38,7 +38,7 @@ import { StopLines } from "./stops.jsx";
 import { APPROVAL_WORDS, STOP_WORDS } from "./words.js";
 import { MaterialChoices, RenderDock } from "./live.jsx";
 import { useRenderFill } from "./renderFill.js";
-import { studioActivityOfLive } from "./studioState.js";
+import { externalMcpSession, studioActivityOfLive } from "./studioState.js";
 
 const capital = (text) => String(text ?? "").replace(/^./, (letter) => letter.toUpperCase());
 
@@ -692,21 +692,40 @@ export const StagePane = memo(function StagePane({ data, scene, time, rev, check
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
   const toolbarMenuOpen = sceneMenuOpen || zoomMenuOpen;
 
-  // Live Studio Activity overlay (real active presence, running chat, or screen recording).
-  const activePresence = useMemo(
-    () => Object.values(data.live?.latest ?? {}).find((entry) => entry?.phase === "start") ?? null,
-    [data.live],
+  // Live Studio Activity overlay (real active presence, lingering MCP call, running chat,
+  // screen recording, or active render). Uses a single setTimeout wake on expiry; zero idle CPU.
+  const [lingerTick, setLingerTick] = useState(0);
+  const stageNow = serverNow(data.live);
+  const externalMcp = useMemo(
+    () => externalMcpSession(data, shownAgent(data, stageNow), stageNow),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [data, lingerTick],
   );
+  const activePresence = useMemo(() => {
+    const entries = Object.values(data.live?.latest ?? {});
+    return entries.find((entry) => entry?.phase === "start") ?? newestPresence(data.live);
+  }, [data.live]);
   const liveActivity = useMemo(
     () => (checkpoint ? null : studioActivityOfLive({
       presence: activePresence,
       chat: boxChat(data),
       recording: data.recording,
+      renders: data.renders,
+      projectId: data.projectId,
+      isExternalMcp: externalMcp.active,
+      now: stageNow,
       document: data.record?.document ?? null,
       codes: data.agent?.codes ?? null,
     })),
-    [checkpoint, activePresence, data.chat, data.chatNew, data.projectId, data.recording, data.record?.document, data.agent?.codes],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [checkpoint, activePresence, data.chat, data.chatNew, data.projectId, data.recording, data.renders, data.record?.document, data.agent?.codes, externalMcp.active, lingerTick],
   );
+  useEffect(() => {
+    if (!Number.isFinite(liveActivity?.expiresAt)) return undefined;
+    const wait = Math.max(0, liveActivity.expiresAt - serverNow(data.live)) + 15;
+    const timer = setTimeout(() => setLingerTick((count) => count + 1), wait);
+    return () => clearTimeout(timer);
+  }, [liveActivity?.expiresAt, data.live]);
   const [pillActivity, setPillActivity] = useState(liveActivity);
   useEffect(() => {
     if (liveActivity) { setPillActivity(liveActivity); return undefined; }
@@ -1177,7 +1196,7 @@ export const StagePane = memo(function StagePane({ data, scene, time, rev, check
                 }) : null}
                 {pointingArea ? <div className="pointing-box" style={boxStyle(pointingArea)} /> : null}
                 {/* A checkpoint is an older turn's frame: the agents' marks are about now. */}
-                {checkpoint ? null : <StagePresence live={data.live} sceneId={scene.id} scenes={scenes} layerBox={layerBox} boxStyle={boxStyle} still={still} playing={playing} marks={overlays.marks !== false} hold={Boolean(data.hold?.on)} />}
+                {checkpoint ? null : <StagePresence live={data.live} sceneId={scene.id} scenes={scenes} layerBox={layerBox} boxStyle={boxStyle} still={still} playing={playing} marks={overlays.marks !== false} hold={Boolean(data.hold?.on)} externalMcp={externalMcp} />}
                 {pins.map((note) => (
                   <React.Fragment key={note.id}>
                     {note.area.width > 1 || note.area.height > 1 ? <div className="note-area" style={boxStyle(note.area)} /> : null}
@@ -1192,14 +1211,15 @@ export const StagePane = memo(function StagePane({ data, scene, time, rev, check
                 {draftDot ? <div className="note-pin drafting" style={dotStyle(draftDot)} /> : null}
                 {drag ? <div className="drag-box" style={boxStyle({ x: Math.min(drag.from.x, drag.to.x), y: Math.min(drag.from.y, drag.to.y), width: Math.abs(drag.to.x - drag.from.x), height: Math.abs(drag.to.y - drag.from.y) })} /> : null}
               </div>
-              {liveActivity ? (
+              {liveActivity?.active ? (
                 <div className={`stage-work-sweep${still ? " still" : ""}`} aria-hidden="true">
                   <span className="stage-work-sweep-bar" />
                 </div>
               ) : null}
               {pillActivity ? (
                 <div className="stage-work-pill-anchor" aria-hidden="true">
-                  <div className={`stage-work-pill${!liveActivity ? " is-leaving" : ""}${still ? " still" : ""}`} data-studio={pillActivity.id}>
+                  <div className={`stage-work-pill${pillActivity.settled ? " is-settled" : ""}${!liveActivity ? " is-leaving" : ""}${still ? " still" : ""}`} data-studio={pillActivity.id}>
+                    {pillActivity.source === "mcp" ? <span className="stage-work-mcp">MCP</span> : null}
                     <span className="stage-work-tag">{pillActivity.tag}</span>
                     <span className="stage-work-text">{pillActivity.headline}</span>
                   </div>

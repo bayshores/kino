@@ -7,6 +7,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 import {
   classifyStudioCall,
+  externalMcpSession,
+  MCP_LINGER_MS,
+  mcpAppLabel,
   projectStudioCapabilities,
   STUDIO_PICKER_TOOLS,
   studioActivityOfLive,
@@ -101,6 +104,92 @@ test("studioActivityOfLive maps active studio calls, chat streaming, and recordi
   );
   assert.equal(classifyStudioCall({ verb: "edit", label: "stabilizing handheld shot" }).tag, "Stabilize");
   assert.equal(STUDIO_PICKER_TOOLS.length, 8);
+});
+
+test("externalMcpSession detects external MCP clients cleanly and studioActivityOfLive lingers MCP calls and shows active renders", () => {
+  const T0 = Date.parse("2026-12-06T14:00:00.000Z");
+  assert.equal(mcpAppLabel("claude-code"), "Claude Code");
+  assert.equal(mcpAppLabel("codex-mcp-client"), "Codex");
+  assert.equal(mcpAppLabel("cursor-vscode"), "Cursor");
+  assert.equal(mcpAppLabel("Visual-Studio-Code"), "VS Code");
+  assert.equal(mcpAppLabel("unknown-cli"), "MCP agent");
+
+  const mcpAgent = { id: "a1", name: "Agent", color: "#42c0b6", kind: "claude-code", projectId: "demo", lastAt: new Date(T0).toISOString() };
+  const mcpData = {
+    projectId: "demo",
+    agents: [mcpAgent],
+    live: {
+      latest: {
+        a1: { agent: mcpAgent, call: 9, phase: "done", verb: "edit", label: "building 3D scene arena", at: new Date(T0).toISOString() },
+      },
+    },
+    calls: [
+      { verb: "edit", agent: mcpAgent, at: new Date(T0).toISOString(), label: "building 3D scene arena", rev: 4 },
+    ],
+  };
+
+  // Recently active external MCP client (< 8 s): active + working.
+  const recent = externalMcpSession(mcpData, mcpAgent, T0 + 2500);
+  assert.equal(recent.active, true);
+  assert.equal(recent.working, true);
+  assert.equal(recent.paused, false);
+  assert.equal(recent.appLabel, "Claude Code");
+  assert.equal(recent.lastCallTag, "3D");
+  assert.equal(recent.lastCallLabel, "Building 3D scene arena");
+
+  // Quiet between calls (> 8 s): still active/connected, not working.
+  const quiet = externalMcpSession(mcpData, mcpAgent, T0 + 12_000);
+  assert.equal(quiet.active, true);
+  assert.equal(quiet.working, false);
+
+  // On hold: paused = true, working = false.
+  const held = externalMcpSession({ ...mcpData, hold: { on: true } }, mcpAgent, T0 + 1000);
+  assert.equal(held.active, true);
+  assert.equal(held.paused, true);
+  assert.equal(held.working, false);
+
+  // Built-in chat running owns the session: external MCP is inactive.
+  const builtIn = externalMcpSession(
+    { ...mcpData, chat: { id: "c1", state: "running", label: "Claude Code", messages: [{ id: "m1", from: "you", text: "Hi", at: new Date(T0).toISOString() }] } },
+    mcpAgent,
+    T0 + 1000,
+  );
+  assert.equal(builtIn.active, false);
+
+  // Stage activity pill: external MCP start includes source="mcp", lingers for 4000 ms after done, then clears.
+  const liveMcp = studioActivityOfLive({
+    presence: { phase: "start", verb: "edit", label: "building 3D scene arena", at: new Date(T0).toISOString() },
+    isExternalMcp: true,
+    now: T0 + 100,
+  });
+  assert.deepEqual(liveMcp, { id: "3d-scene", tag: "3D", headline: "Building 3D scene arena", active: true, source: "mcp" });
+
+  const lingering = studioActivityOfLive({
+    presence: { phase: "done", verb: "edit", label: "building 3D scene arena", at: new Date(T0).toISOString() },
+    isExternalMcp: true,
+    now: T0 + 2000,
+  });
+  assert.equal(lingering.source, "mcp");
+  assert.equal(lingering.tag, "3D");
+  assert.equal(lingering.headline, "Updated 3D scene arena");
+  assert.equal(lingering.settled, true);
+  assert.equal(lingering.active, false);
+  assert.equal(lingering.expiresAt, T0 + MCP_LINGER_MS);
+
+  const expired = studioActivityOfLive({
+    presence: { phase: "done", verb: "edit", label: "building 3D scene arena", at: new Date(T0).toISOString() },
+    isExternalMcp: true,
+    now: T0 + MCP_LINGER_MS + 1,
+  });
+  assert.equal(expired, null);
+
+  // Active render surfaces a crisp Stage pill when no tool call is mid-flight.
+  const renderPill = studioActivityOfLive({
+    renders: [{ id: "R8", projectId: "demo", quality: "draft", status: "inProgress", progress: 0.52 }],
+    projectId: "demo",
+    now: T0,
+  });
+  assert.deepEqual(renderPill, { id: "render", tag: "Rendering", headline: "Draft R8, 52%", active: true, render: true });
 });
 
 test("ChatView merges messages, deduplicates notes, groups inline work steps, and renders cleanly", async () => {
@@ -220,6 +309,79 @@ test("ChatView merges messages, deduplicates notes, groups inline work steps, an
       }),
     );
     assert.doesNotMatch(plainVoiceHtml, /Using:/);
+
+    // Active render hides Using: and Undo so Cancel never clips or pushes off the right edge.
+    const renderData = {
+      ...data,
+      renders: [{
+        id: "R8",
+        projectId: "demo",
+        quality: "draft",
+        format: "mp4",
+        status: "inProgress",
+        progress: 4159 / 8052,
+        duration: 8052 / 30,
+        fps: 30,
+        startedAt: "2026-12-06T12:00:00.000Z",
+      }],
+    };
+    const renderVoiceHtml = renderToStaticMarkup(
+      React.createElement(Voice, { data: renderData, agent, now: Date.parse("2026-12-06T12:01:10.000Z"), scene: data.record.document.scenes[0], time: 1 }),
+    );
+    assert.match(renderVoiceHtml, /Rendering frame 4159 of 8052\./);
+    assert.match(renderVoiceHtml, /Cancel/);
+    assert.doesNotMatch(renderVoiceHtml, /Using:/);
+    assert.doesNotMatch(renderVoiceHtml, /voice-tools|Undo/);
+
+    // External MCP mode in ChatView: External MCP badge, Pause edits, expanded newest work group,
+    // live breathing row, and honest MCP composer placeholder + queued cue.
+    const mcpNow = Date.parse("2026-12-06T12:00:32.000Z");
+    const mcpData = {
+      projectId: "demo",
+      agents: [{ id: "a1", name: "Agent", color: "#42c0b6", kind: "claude-code", projectId: "demo", lastAt: "2026-12-06T12:00:30.000Z" }],
+      live: {
+        latest: {
+          a1: {
+            agent: { id: "a1", name: "Agent", color: "#42c0b6", kind: "claude-code" },
+            call: 5,
+            phase: "done",
+            verb: "edit",
+            label: "building 3D scene arena",
+            at: "2026-12-06T12:00:30.000Z",
+          },
+        },
+      },
+      agent: {
+        turns: [{ id: "T1", edits: [{ before: 1, after: 2, ops: 3 }] }],
+        notes: [{ id: "N9", text: "Make the camera orbit faster.", createdAt: "2026-12-06T12:00:31.000Z", status: "new" }],
+      },
+      calls: [
+        { verb: "edit", agent: { id: "a1", name: "Agent", kind: "claude-code" }, at: "2026-12-06T12:00:10.000Z", label: "building 3D scene arena", rev: 2 },
+        { verb: "look", agent: { id: "a1", name: "Agent", kind: "claude-code" }, at: "2026-12-06T12:00:20.000Z", label: "at 1.0 s", images: ["f1.png"] },
+      ],
+      record: data.record,
+    };
+    const mcpStatus = chatAgentStatus(mcpData, mcpData.agents[0], null, mcpNow);
+    assert.equal(mcpStatus.connectionMode, "mcp");
+    assert.equal(mcpStatus.appLabel, "Claude Code");
+    assert.equal(mcpStatus.status, "Working");
+    assert.equal(mcpStatus.canToggleHold, true);
+
+    const mcpChatHtml = renderToStaticMarkup(
+      React.createElement(ChatView, { data: mcpData, agent: mcpData.agents[0], now: mcpNow }),
+    );
+    assert.match(mcpChatHtml, /External MCP/);
+    assert.match(mcpChatHtml, /Pause edits/);
+    assert.match(mcpChatHtml, /aria-expanded="true"/, "newest MCP work group expands by default");
+    assert.match(mcpChatHtml, /chat-mcp-live/, "recent MCP call shows live breathing row");
+    assert.match(mcpChatHtml, /placeholder="Message Claude Code \(MCP\)"/);
+    assert.match(mcpChatHtml, /Sent to Claude Code \(MCP\)\. It reads this on its next kino call\./);
+
+    const mcpPausedHtml = renderToStaticMarkup(
+      React.createElement(ChatView, { data: { ...mcpData, hold: { on: true } }, agent: mcpData.agents[0], now: mcpNow }),
+    );
+    assert.match(mcpPausedHtml, /Paused/);
+    assert.match(mcpPausedHtml, /Resume edits/);
   } finally {
     await vite.close();
   }
