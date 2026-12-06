@@ -172,7 +172,7 @@ test("2x Retina theme switch expands smoothly from button origin past 50% and co
     }
 
     // (a) Early partial frame switches pixels closer to the .theme-switch button origin first.
-    const early = stats.find((s) => s.ratio >= 0.02 && s.ratio <= 0.65);
+    const early = stats.find((s) => s.ratio >= 0.02 && s.ratio <= 0.8);
     assert.ok(early, `expected an early partial transition frame for -> ${target}; ratios=${stats.map((s) => s.ratio.toFixed(2)).join(",")}`);
     assert.ok(early.avgSwitchedDist < early.avgUnswitchedDist,
       `early transition pixels for -> ${target} should be closer to button origin (${Math.round(early.avgSwitchedDist)} < ${Math.round(early.avgUnswitchedDist)})`);

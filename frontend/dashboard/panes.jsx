@@ -738,10 +738,12 @@ export const StagePane = memo(function StagePane({ data, scene, time, rev, check
     return () => { cancelAnimationFrame(frame); clearInterval(timer); };
   }, [playing, fps]);
 
-  // Measure the stage pane. A resize of the pane itself updates synchronously (flushSync) so a
-  // playing stage never paints one frame cut to a smaller box; label-only height changes defer to
-  // avoid ResizeObserver feedback loops. Ignore 0x0 measurements while the stage is mounted
-  // off-stage so returning from Settings/Brief/Projects keeps the exact cached frame.
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
+  // Measure the stage pane. While playing, a resize of the pane itself updates synchronously
+  // (flushSync) so a playing stage never paints one frame cut to a smaller box; paused or
+  // error-note height changes defer to avoid ResizeObserver feedback loops. Ignore 0x0
+  // measurements while the stage is mounted off-stage so returning from Settings keeps the frame.
   useEffect(() => {
     const element = wrapRef.current;
     const label = labelRef.current;
@@ -751,7 +753,7 @@ export const StagePane = memo(function StagePane({ data, scene, time, rev, check
       const height = Math.max(0, element.clientHeight - (label?.offsetHeight ?? 0));
       if (width === 0 && height === 0) return;
       const update = () => setBox((old) => (old.width === width && old.height === height ? old : { width, height }));
-      if (entries.some((entry) => entry.target === element) && !label?.offsetHeight) flushSync(update);
+      if (playingRef.current && entries.some((entry) => entry.target === element) && !label?.offsetHeight) flushSync(update);
       else update();
     };
     const observer = new ResizeObserver(measure);
