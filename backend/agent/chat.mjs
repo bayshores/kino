@@ -374,9 +374,17 @@ export function createChats({ directory, agentState, connection, publish = () =>
     return shown(chat);
   }
 
-  /** Starts the project's chat again with the continue sentence (a note or an answer waits for its agent). Answers resumeView. */
-  async function again(projectId) {
-    const chat = await chatOf(projectId);
+  /**
+   * Starts the project's chat again with the continue sentence (a note or an answer waits for its
+   * agent). `start`: a project without a chat gets one (the person pressed "Start agent").
+   * Answers resumeView.
+   */
+  async function again(projectId, { start = false } = {}) {
+    let chat = await chatOf(projectId);
+    if (!chat && start && PROJECT.test(String(projectId ?? ""))) {
+      chat = await create(await pickApp(null));
+      await attach(chat, projectId);
+    }
     if (!chat) throw new ChatError("no_chat", "No chat of kino's works on this project.", 404);
     if (!alive(chat)) {
       keep(chat);

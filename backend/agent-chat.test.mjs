@@ -128,6 +128,11 @@ test("a chat works on the project its agent names: that project's messages, Cont
   // A message typed in that project goes on in its chat.
   assert.equal((await chats.send({ project: "p1", text: "bigger title" })).id, id);
   assert.equal(started[2].prompt, "bigger title");
+  // "Start agent" on a project no chat works on: a new chat for it, told which project and to go on.
+  await assert.rejects(chats.again("p3"), (error) => error.code === "no_chat");
+  const begun = await chats.again("p3", { start: true });
+  assert.deepEqual([begun.chat, begun.run.state, (await chats.view("p3")).projectId], [true, "starting", "p3"]);
+  assert.match(started[3].prompt, /Work in kino project "p3"[\s\S]*Continue the kino project "Promo" \(p3\)/);
 });
 
 test("a turn that fails says why in one sentence, and a message without an agent app is refused", async (t) => {

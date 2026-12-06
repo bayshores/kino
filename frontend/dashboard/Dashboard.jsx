@@ -44,7 +44,7 @@ import { agentChips, idleLine, renderAgent, runningRender } from "./topbar.js";
 import { useRenderFill } from "./renderFill.js";
 import { usePreviewList } from "./previewCache.jsx";
 import { AgentPane } from "./agentPane.jsx";
-import { agentOfCalls, canWake, needWords, shownAgent, undoableTurn, wakeFor } from "./agentView.js";
+import { agentOfCalls, boxChat, canWake, needWords, noVideoYet, shownAgent, undoableTurn, wakeFor } from "./agentView.js";
 import { theAgent, withAgentLabels } from "./agentLabels.js";
 import { noteCursorRows, noteGroups, noteReader, readerLine } from "./noteSpot.js";
 import { Bot } from "./bot.jsx";
@@ -266,7 +266,7 @@ function useDashboardData() {
 }
 
 export function Dashboard() {
-  const { data, error, connection, load } = useDashboardData();
+  const { data, setData, error, connection, load } = useDashboardData();
   const phone = useMedia(PHONE_QUERY);
   const wide = useMedia(WIDE_QUERY);
   const still = useMedia(STILL_QUERY);
@@ -860,10 +860,12 @@ export function Dashboard() {
     if (onCursor && shift.cursor !== cursors[1]) setCursors((value) => ({ ...value, 1: shift.cursor }));
   }, [needs.map(needKey).join("\n")]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const openProject = useCallback((id) => {
-    if (!data?.projects.some((entry) => entry.id === id)) { say(`There is no project "${id}".`, true); return; }
-    if (id !== data.current && follow) { setFollow(false); say(`Opened ${id}. Follow agent is off because the agent works in ${data.current ?? "no project"}; f turns it back on.`); }
-    else say(`Opened ${id}.`);
+  // `made`: a project this window just made (the list of projects may not have it yet).
+  const openProject = useCallback((id, { made = false } = {}) => {
+    if (!made && !data?.projects.some((entry) => entry.id === id)) { say(`There is no project "${id}".`, true); return; }
+    const away = id !== data.current && follow;
+    if (away) setFollow(false);
+    say(made ? "New project." : away ? `Opened ${id}. Follow agent is off because the agent works in ${data.current ?? "no project"}; f turns it back on.` : `Opened ${id}.`);
     load(id);
     setScreen({ name: "main" });
   }, [data, follow, load, say]);
@@ -901,6 +903,29 @@ export function Dashboard() {
     setUnread(null);
     if (what === "wake") server.continueAgent(projectId).catch(() => {});
   }, [unread, data, now, projectId]);
+
+  // The prompt box on the empty stage (promptBox.jsx): your message goes to your own agent app, in
+  // a chat kino runs (backend/agent/chat.mjs). With a project open it is that project's chat.
+  const sentChat = useRef(null);
+  const sendChat = useCallback(async (text, app) => {
+    const seen = boxChat(data)?.id;
+    const { chat } = await server.sendChat({ text, ...(projectId ? { project: projectId } : seen ? { chat: seen } : {}), ...(app ? { app } : {}) });
+    sentChat.current = chat.id;
+    // You asked an agent for this video: the view goes with it (opening a project may have turned that off).
+    if (!follow) setFollow(true);
+    setData((state) => (state ? { ...state, [chat.projectId && chat.projectId === state.projectId ? "chat" : "chatNew"]: chat } : state));
+  }, [data, projectId, follow]);
+  const stopChat = useCallback(() => {
+    server.stopChat(projectId ? { project: projectId } : { chat: boxChat(data)?.id }).catch(fail);
+  }, [data, projectId, fail]);
+  // The chat on the empty stage goes to the project its agent makes: open it (with a project
+  // open, only for a chat this window sent).
+  const chatWent = data?.chatNew?.projectId ?? null;
+  useEffect(() => {
+    if (!chatWent || chatWent === projectId || (projectId && data.chatNew.id !== sentChat.current)) return;
+    load(chatWent);
+    setScreen({ name: "main" });
+  }, [chatWent]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A button in the notes view (Looks good, Not yet, always, Keep it, Let ...): one notes action.
   const noteAct = useCallback(async (payload, words) => {
@@ -1847,7 +1872,7 @@ export function Dashboard() {
   );
 
   const stage = (
-    <StagePane {...paneProps(1)} data={data} scene={scene} time={time} rev={stageRev} checkpoint={checkpoint?.turn ?? null} full={full} playing={playing} fps={fps} still={still} previewList={previewList}
+    <StagePane {...paneProps(1)} data={data} scene={noVideoYet(data) ? null : scene} onChat={sendChat} onChatStop={stopChat} time={time} rev={stageRev} checkpoint={checkpoint?.turn ?? null} full={full} playing={playing} fps={fps} still={still} previewList={previewList}
       marks={reactions.marks} onUnmark={reactions.remove} onClearMarks={reactions.clear}
       overlays={overlays} findings={findings} selectedLayer={selectedLayer} onPin={(area, extra) => startNote(area, true, extra)} draft={draft}
       timeStore={timeStore} fontVersion={fontVersion} sound={{ state: soundState, mix: mix.state, error: mix.error, blocked: SOUND_BLOCKED }} onSoundOn={() => player.resume()} soundTime={player.time}
@@ -1926,7 +1951,7 @@ export function Dashboard() {
             the frame (once it has stepped back) on a narrower one. Another pane filling the window
             (+) takes the history's room too. */}
         {listOpen && !refFront ? (
-          <AgentPane {...paneProps(2)} data={data} agent={askingAgent ?? agentShown} still={still} now={now} view={agentView} onView={setAgentView} needs={needs.length} follow={follow} checks={checks} onRun={run} onAnswer={answer} onMaterial={answerMaterial}
+          <AgentPane {...paneProps(2)} data={data} agent={askingAgent ?? agentShown} still={still} now={now} view={agentView} onView={setAgentView} needs={needs.length} follow={follow} checks={checks} onRun={run} onAnswer={answer} onNoteSent={noteSent} onMaterial={answerMaterial}
             underStage noteLine={noteLine} views={{
               session, log, checks: log, notes: log,
               seen: <SeenPane data={data} cursor={cursors[3]} enlarged={enlarged} onEnlarge={setEnlarged} still={still} onSelect={pickSeen} bare />,

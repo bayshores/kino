@@ -957,14 +957,16 @@ export function createDashboardRoutes(deps) {
       return json(res, 200, { hold });
     }
     // POST resume {project}: Continue, the project's agent starts again in its last chat
-    // (agent/resume.mjs). POST resume/stop {project}: ends that run.
+    // (agent/resume.mjs). POST resume/stop {project}: ends that run. POST resume {project,
+    // start: true} ("Start agent"): a project no chat of kino's works on gets one.
     if ((route === "resume" || route === "resume/stop") && method === "POST" && deps.resume) {
       const input = (await body(req, 4 * 1024)) ?? {};
       const record = await projectRecord(input.project);
       const id = record.document.id;
+      const start = route === "resume" && input.start === true && Boolean(deps.chat);
       // A project whose agent is a chat kino runs continues (or stops) that chat.
-      if (await deps.chat?.resumeView(id)) {
-        if (route === "resume") return json(res, 200, { resume: await chatCall(() => deps.chat.again(id)) });
+      if (start || await deps.chat?.resumeView(id)) {
+        if (route === "resume") return json(res, 200, { resume: await chatCall(() => deps.chat.again(id, { start })) });
         await deps.chat.stop(id);
         return json(res, 200, { resume: await deps.chat.resumeView(id) });
       }

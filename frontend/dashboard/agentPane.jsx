@@ -76,7 +76,7 @@ export function AgentView({ data, agent, still, now, follow = null, onFollow, on
     const box = logRef.current;
     if (box && stick.current) box.scrollTop = box.scrollHeight;
   });
-  if (!agent) return <p className="faint agent-empty">No agent has called kino in this project yet. Connect one in settings.</p>;
+  if (!agent) return <p className="faint agent-empty">No agent has called kino in this project yet.</p>;
   const task = agentTask(data, agent, now);
   const working = isWorking(data, agent, now) && agent.status !== "needs-you" && task !== "ready for you";
   return (
@@ -106,9 +106,10 @@ export function AgentView({ data, agent, still, now, follow = null, onFollow, on
 /**
  * The note box: a note about the whole video. With several agents at work, "to" picks who it is
  * for (the note says so first: "for Nova: …"; every agent reads the project's notes). The
- * point button starts a note at a place on the stage (n).
+ * point button starts a note at a place on the stage (n). `onSent(note)` after a note is saved:
+ * the dashboard then starts your agent when none is working (Dashboard.jsx noteSent).
  */
-function NoteBox({ data, agents, to, onTo, onPoint, inputRef }) {
+function NoteBox({ data, agents, to, onTo, onPoint, onSent, inputRef }) {
   const [text, setText] = useState("");
   const [state, setState] = useState("");
   const target = agents.find((agent) => agent.id === to) ?? null;
@@ -122,6 +123,7 @@ function NoteBox({ data, agents, to, onTo, onPoint, inputRef }) {
       if (reply.isError) throw new Error(reply.text);
       setText("");
       setState(reply.text?.split(";")[0] ?? "sent");
+      onSent?.(reply.data?.note);
     } catch (cause) { setState(cause.message); }
   };
   useEffect(() => { if (!state || state === "sending") return undefined; const timer = setTimeout(() => setState(""), 4000); return () => clearTimeout(timer); }, [state]);
@@ -155,7 +157,7 @@ function NoteBox({ data, agents, to, onTo, onPoint, inputRef }) {
  * question's answer) wire its buttons. `underStage` is the stage's history: History on the top
  * line shows and hides it, and the agent's line under the frame takes the answers.
  */
-export function AgentPane({ data, agent, still, now, view, onView, views, noteLine = null, needs = 0, follow = null, checks = null, onRun, onAnswer, onMaterial, underStage = false, ...pane }) {
+export function AgentPane({ data, agent, still, now, view, onView, views, noteLine = null, needs = 0, follow = null, checks = null, onRun, onAnswer, onMaterial, onNoteSent, underStage = false, ...pane }) {
   const tabsRef = useRef(null);
   const noteRef = useRef(null);
   const [only, setOnly] = useState(null);
@@ -234,7 +236,7 @@ export function AgentPane({ data, agent, still, now, view, onView, views, noteLi
           </div>
         ) : views[view]}
       </div>
-      {noteLine === false ? null : <NoteBox key={data.projectId ?? ""} data={data} agents={crewMode ? crew : shownAgent ? [shownAgent] : []} to={to} onTo={setTo} onPoint={() => onRun?.("note")} inputRef={noteRef} />}
+      {noteLine === false ? null : <NoteBox key={data.projectId ?? ""} data={data} agents={crewMode ? crew : shownAgent ? [shownAgent] : []} to={to} onTo={setTo} onPoint={() => onRun?.("note")} onSent={onNoteSent} inputRef={noteRef} />}
     </Pane>
   );
 }

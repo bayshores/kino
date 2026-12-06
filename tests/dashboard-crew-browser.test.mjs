@@ -5,7 +5,8 @@
 // Covers: the five boxes with real rows (the tree, a lead's held part, the rules), the agent
 // detail (and i to the inspire screen), changing the start rules by mouse and by keyboard, starting an agent (and the reason
 // codex cannot start), holding and releasing it with h, freeing a held part, stopping it with x
-// (asked first), and the phone layout. Set KINO_DASHBOARD_SHOTS=<folder> to keep screenshots.
+// (asked first), the phone layout, and the prompt box of a new project (the stub claude as the
+// person's own agent app). Set KINO_DASHBOARD_SHOTS=<folder> to keep screenshots.
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -36,7 +37,7 @@ const pressOnTable = async (...keys) => {
 before(async () => {
   home = await mkdtemp(path.join(tmpdir(), "kino-crew-screen-home-"));
   const { KINO_CLAUDE } = await writeStubPrograms(path.join(home, "stub-bin"));
-  dashboard = await startDashboard({ prefix: "kino-dashboard-crew-", env: { HOME: home, KINO_CLAUDE, KINO_CODEX: path.join(home, "no-codex") } });
+  dashboard = await startDashboard({ prefix: "kino-dashboard-crew-", env: { HOME: home, KINO_CLAUDE, KINO_CODEX: path.join(home, "no-codex"), KINO_AGY: path.join(home, "no-agy") } });
   ({ server, browser } = dashboard);
   await nova("project", { action: "create", id: "crew", name: "Crew", width: 640, height: 360, duration: 4 });
   const made = await nova("edit", { ops: [{ op: "add_layer", layerType: "text", name: "hero-5 caption", properties: { text: "walk", x: 100, y: 100, fontSize: 30, fill: "#ffffff" } }] });
@@ -187,4 +188,23 @@ test("at phone width the boxes stack without a sideways scroll", async () => {
   } finally {
     await browser.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   }
+});
+
+test("New project opens an empty stage with the prompt box, and what you type there starts your agent app on that project", async () => {
+  await browser.click(q("button.brand"), "kino: all projects");
+  await browser.waitFor(`!!${q(".proj-new button")}`, { what: "the projects screen" });
+  await browser.click(q(".proj-new button"), "New project");
+  // Only the agent apps on this computer are offered: the stub claude, picked.
+  await browser.waitFor(`${textOf(".prompt-box .pb-app.on")}.trim() === "Claude Code"`, { what: "the prompt box with Claude Code picked" });
+  assert.equal(await browser.evaluate(`document.querySelectorAll(".prompt-box .pb-app").length`), 1);
+  await browser.evaluate(`${q(".pb-field textarea")}.focus()`);
+  await browser.type("Task: make a title");
+  await browser.keys("Enter");
+  // Its edit lands in the new project, the frame takes the box's place, and what it said is under the frame.
+  await browser.waitFor(`!${q(".prompt-box")} && !!${q(".voice.is-said")}`, { what: "the agent's video and its last words" });
+  const { projects } = await (await server.api("/api/dashboard/snapshot")).json();
+  const made = await (await server.api(`/api/dashboard/snapshot?project=${projects.find((entry) => entry.name === "New video").id}`)).json();
+  assert.deepEqual(made.record.document.scenes[0].layers.map((layer) => layer.name), ["stub title"]);
+  assert.deepEqual([made.chat.state, made.chat.messages[0].text, made.resume.chat], ["ended", "Task: make a title", true]);
+  await browser.shot("crew-5-prompt-box");
 });

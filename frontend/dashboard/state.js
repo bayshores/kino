@@ -122,6 +122,11 @@ export function fromSnapshot(snapshot, previous = null, clientNow = Date.now()) 
     recording: snapshot.recording ?? null,
     // Continue (backend/agent/resume.mjs): {possible, run} for this project; "resume" events replace it.
     resume: snapshot.resume ?? null,
+    // The chats kino runs with your own agent app (backend/agent/chat.mjs view): this project's,
+    // and the one without a project yet (the prompt box on the empty stage). "chat" and
+    // "chat-words" events change them (withChatEvent).
+    chat: snapshot.chat ?? null,
+    chatNew: snapshot.chatNew ?? null,
     // Where the agent last edited (for "follow agent"), and whether the document is behind.
     focus: previous && previous.projectId === snapshot.projectId ? previous.focus : null,
     behind: false,
@@ -158,6 +163,18 @@ export function withBuffered(state, events) {
 }
 
 /** Applies one stream event. Returns the same state object when nothing changed. */
+const CHAT_MESSAGES_SHOWN = 50;
+
+/** A chat's view after a "chat" event ({chat: its facts, message?}) or a "chat-words" one ({id, words}). */
+export function withChatEvent(chat, event) {
+  if (event.type === "chat-words") return chat?.id === event.id ? { ...chat, words: String(event.words ?? "") } : chat;
+  const before = chat?.id === event.chat.id ? chat : { messages: [], words: "" };
+  const messages = event.message ? [...before.messages.filter((entry) => entry.id !== event.message.id), event.message].slice(-CHAT_MESSAGES_SHOWN) : before.messages;
+  const alive = event.chat.state === "starting" || event.chat.state === "running";
+  // A whole message replaces the piece that was being written.
+  return { ...before, ...event.chat, messages, words: alive && event.message?.from !== "agent" ? before.words : "" };
+}
+
 export function applyEvent(state, event) {
   if (!state || !event || typeof event !== "object") return state;
   if (Number.isSafeInteger(event.seq) && event.seq <= state.seq) return state;
@@ -262,6 +279,15 @@ export function applyEvent(state, event) {
     case "resume":
       if (here) next.resume = event.resume ?? null;
       return next;
+    case "chat": case "chat-words": {
+      const id = event.chat?.id ?? event.id;
+      // This project's chat, or one that just came to it.
+      if (here && (state.chat?.id === id || event.type === "chat")) next.chat = withChatEvent(state.chat, event);
+      // The chat without a project; once its agent makes one it keeps that project's id here,
+      // so the dashboard can open it (Dashboard.jsx).
+      if (state.chatNew?.id === id || (event.type === "chat" && !event.projectId)) next.chatNew = withChatEvent(state.chatNew, event);
+      return next;
+    }
     case "inspire": case "inspire-ref": case "inspire-live":
       next.inspire = withInspireEvent(state.inspire ?? null, event, state.projectId);
       return next;

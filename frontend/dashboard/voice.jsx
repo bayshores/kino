@@ -3,8 +3,9 @@
 // and its answers sit beside it; on hold it is "On hold" and Release; while a render runs it is
 // the frame count and Cancel. The words are plain functions in agentView.js (voiceLine).
 import React, { useState } from "react";
-import { continuing, undoableTurn, voiceLine } from "./agentView.js";
-import { continueAgent, frameUrl, renderFileUrl, stopContinued } from "./api.js";
+import { boxChat, continuing, noVideoYet, undoableTurn, voiceLine } from "./agentView.js";
+import { continueAgent, frameUrl, renderFileUrl, startChatHere, stopContinued } from "./api.js";
+import { pickedApp, useAgentApps } from "./promptBox.jsx";
 import { continuePrompt } from "../../engine/continuePrompt.js";
 import { clock } from "./format.js";
 import { MaterialChoices } from "./live.jsx";
@@ -74,9 +75,18 @@ export function Voice({ data, agent, now, scene, time, still, ask = null, onRun,
   // Continue and its Stop: the run's state comes back as "resume" events (backend/agent/resume.mjs).
   const startAgain = () => { continueAgent(data.projectId).catch(() => {}); };
   const stopAgain = () => { stopContinued(data.projectId).catch(() => {}); };
+  // Start agent: where kino cannot continue a chat (no agent has worked here, or its own chat is
+  // gone), kino starts your agent app on this project in a chat it runs (backend/agent/chat.mjs).
+  // Only on your click: a note alone never starts an app you did not start here before.
+  const nothingToContinue = Boolean(data.projectId) && !data.resume?.possible && !data.resume?.chat && !data.hold?.on && (live.state === "away" || (live.state === "empty" && !noVideoYet(data)));
+  const [apps] = useAgentApps(nothingToContinue);
+  const canStart = nothingToContinue && Boolean(pickedApp(apps, { setting: data.settings?.agents?.app }).app);
+  const [startProblem, setStartProblem] = useState("");
+  const startHere = () => { setStartProblem(""); startChatHere(data.projectId).catch((cause) => setStartProblem(cause.message)); };
   // A question of the dashboard's own ("Undo this turn?") takes the line until it is answered
   // (`ask`: {text, yes, no, facts, from, to, onYes, onNo}; y and n answer it too).
-  const line = ask ? { state: "ask", verb: "undo", text: ask.text, facts: ask.facts ?? [], before: live.before } : live;
+  // A Start agent that failed says why in the line's place.
+  const line = ask ? { state: "ask", verb: "undo", text: ask.text, facts: ask.facts ?? [], before: live.before } : startProblem && nothingToContinue ? { ...live, text: startProblem } : live;
   const { need } = line;
   const approval = need?.row.type === "approval" ? need.row.approval : null;
   const material = need?.row.type === "material" ? need.row.need : null;
@@ -84,6 +94,8 @@ export function Voice({ data, agent, now, scene, time, still, ask = null, onRun,
   const edit = line.state === "working" || line.state === "idle"
     ? (data.agent?.turns ?? []).flatMap((turn) => turn.edits ?? []).findLast((entry) => entry.after === data.record?.revision && line.verb === "edit") ?? null : null;
   const who = need?.words.who ?? agent?.name ?? "the agent";
+  // On the empty stage the prompt box is what to do next: no "Waiting for an agent." under it.
+  if (!ask && live.state === "empty" && noVideoYet(data) && !["starting", "running"].includes(boxChat(data)?.state)) return <section className="voice is-empty" aria-hidden="true" />;
   return (
     <section className={`voice is-${line.state}${still ? " still" : ""}`} aria-label={need ? `${who} needs you` : `What ${who} is doing`} style={agent?.color ? { "--who": agent.color } : undefined}>
       {/* One row from the frame's left edge: the sentence, its facts in quieter text, its answers, and
@@ -125,10 +137,16 @@ export function Voice({ data, agent, now, scene, time, still, ask = null, onRun,
         {/* Away: Continue when kino can start the agent's last chat itself, else the prompt to copy. */}
         {line.state === "away" && data.projectId ? (
           <span className="voice-answers">
+            {canStart ? <button type="button" className="voice-button primary" onClick={startHere} title={startProblem || "kino starts your agent app on this project"}>Start agent</button> : null}
             {data.resume?.possible && !line.failed
               ? <button type="button" className="voice-button primary" onClick={startAgain} title="Start your agent again in its last chat">Continue</button>
+              // A chat kino runs failed (its line says why): the same chat once more.
+              : data.resume?.chat ? <button type="button" className="voice-button primary" onClick={startAgain} title="Start your agent again in its chat">Try again</button>
               : <button type="button" className="voice-button" onClick={copyReconnect} title={reconnect}><ToolIcon name={copied ? "done" : "copy"} />{copied ? "Copied. Paste it in your agent's chat" : "Copy prompt for your agent"}</button>}
           </span>
+        ) : null}
+        {line.state === "empty" && canStart ? (
+          <span className="voice-answers"><button type="button" className="voice-button primary" onClick={startHere} title={startProblem || "kino starts your agent app on this project"}>Start agent</button></span>
         ) : null}
         {/* What a background run said at the end: Reply opens the note box, and the note starts it again. */}
         {line.state === "said" ? <span className="voice-answers"><button type="button" className="voice-button primary" onClick={() => onRun("note")} title="Answer with a note (c)">Reply</button></span> : null}

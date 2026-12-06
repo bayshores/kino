@@ -114,7 +114,12 @@ export function ProjectsScreen({ data, cursor, onCursor, onOpen, onDuplicate, on
   const groups = projectGroups(projects, filter);
   const shown = view === "tests" ? groups.tests : groups.mine;
   const create = async () => {
-    try { const reply = await act("project", { action: "create" }); setStatus(reply.text ?? ""); } catch (cause) { setStatus(cause.message); }
+    // The new project opens: its empty stage is where you say what you want (promptBox.jsx).
+    try {
+      const reply = await act("project", { action: "create" });
+      if (reply.isError || !reply.data?.project) throw new Error(reply.data?.reason ?? reply.text ?? "kino could not make a project.");
+      onOpen(reply.data.project, { made: true });
+    } catch (cause) { setStatus(cause.message); }
   };
   const row = ({ project, index }) => (
     <ProjectRow key={project.id} data={data} project={project} index={index} cursor={cursor} onCursor={onCursor} onOpen={onOpen} onDuplicate={onDuplicate} onArchive={onArchive} />

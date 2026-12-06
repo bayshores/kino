@@ -130,6 +130,26 @@ test("a wait saved in another server run is matched by client, not by an id anot
   assert.deepEqual(statusOf(withStop({ ...round, agentBoot: "b0" })), { Nova: "needs-you", Juno: "needs-you" });
 });
 
+test("chat events: the project's chat and the one without a project grow by messages, and a chat that goes to a project keeps saying where", () => {
+  const facts = (extra = {}) => ({ id: "c1", app: "codex", label: "Codex", projectId: null, state: "running", stopped: false, error: null, ...extra });
+  let state = fromSnapshot(snapshot({ projects: [], current: null, projectId: null }), null, T0);
+  assert.deepEqual([state.chat, state.chatNew], [null, null]);
+  state = applyEvent(state, { type: "chat", seq: 2, projectId: null, chat: facts({ state: "starting" }), message: { id: "m1", from: "you", text: "a promo" } });
+  state = applyEvent(state, { type: "chat-words", seq: 3, projectId: null, id: "c1", words: "On it" });
+  assert.deepEqual([state.chatNew.state, state.chatNew.words, state.chatNew.messages.length], ["starting", "On it", 1]);
+  // The whole message replaces the piece that was being written.
+  state = applyEvent(state, { type: "chat", seq: 4, projectId: null, chat: facts(), message: { id: "m2", from: "agent", text: "On it." } });
+  assert.deepEqual([state.chatNew.words, state.chatNew.messages.map((entry) => entry.text)], ["", ["a promo", "On it."]]);
+  // Its agent made project p9: the chat on the empty stage says so (the dashboard opens p9), and words for another chat change nothing.
+  state = applyEvent(state, { type: "chat", seq: 5, projectId: "p9", chat: facts({ projectId: "p9" }) });
+  assert.deepEqual([state.chatNew.projectId, state.chat, applyEvent(state, { type: "chat-words", seq: 6, projectId: null, id: "c2", words: "x" }).chatNew.words], ["p9", null, ""]);
+  // With p1 open: its chat's events only.
+  let open = fromSnapshot(snapshot({ chat: { ...facts({ projectId: "p1" }), words: "", messages: [] } }), null, T0);
+  open = applyEvent(open, { type: "chat", seq: 2, projectId: "p2", chat: facts({ id: "c2", projectId: "p2" }) });
+  open = applyEvent(open, { type: "chat", seq: 3, projectId: "p1", chat: facts({ projectId: "p1", state: "ended" }), message: { id: "m3", from: "agent", text: "Done." } });
+  assert.deepEqual([open.chat.id, open.chat.state, open.chat.messages.length, open.chatNew], ["c1", "ended", 1, null]);
+});
+
 test("a call you approved is not the agent calling, and a building event replaces the open project's marks", () => {
   let state = fromSnapshot(snapshot({ agents: [{ ...juno, lastAt: iso(T0 - 5000), lastVerb: "look" }] }), null, T0);
   state = applyEvent(state, { type: "call", seq: 2, projectId: "p1", event: { verb: "project", at: iso(T0), client: "dashboard", turn: "T1", approved: "R1", agent: juno } });
