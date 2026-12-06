@@ -9,6 +9,12 @@ import path from "node:path";
 import { ROOT, listTestFiles } from "./test-times.mjs";
 
 const IMPORT = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)["'](\.{1,2}\/[^"']+)["']/g;
+const UI_GUARD_SOURCES = /^(?:frontend\/dashboard\/[^/]+\.(?:css|jsx)|frontend\/base\.css|frontend\/Viewer(?:\.css|\.jsx|\.js)?)$/;
+const UI_GUARD_TESTS = new Set([
+  "tests/repo-rules.test.mjs",
+  "tests/dashboard-ui-guards-browser.test.mjs",
+  "tests/dashboard-motion-browser.test.mjs",
+]);
 
 /** Repository paths that differ from main (committed on this branch or not) plus untracked files. */
 export function changedFiles(root = ROOT) {
@@ -21,8 +27,10 @@ export function changedFiles(root = ROOT) {
 export function relatedTests(changed, { root = ROOT, tests = listTestFiles(root) } = {}) {
   const wanted = new Set(changed);
   const stems = changed.map((file) => file.replace(/\.(m?js|jsx|cjs)$/, ""));
+  const touchesUiGuards = changed.some((file) => UI_GUARD_SOURCES.test(file));
   return tests.filter((test) => {
     if (wanted.has(test)) return true;
+    if (touchesUiGuards && UI_GUARD_TESTS.has(test)) return true;
     if (stems.some((stem) => test.startsWith(`${stem}.`) || test.startsWith(`${stem}-`))) return true;
     const full = path.join(root, test);
     if (!existsSync(full)) return false;

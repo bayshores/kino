@@ -4,7 +4,7 @@
 // a Chrome trace. Hand-run, not part of npm test. Build first (npm run build); the window is
 // invisible, silent and uses its own profile.
 //
-//   node scripts/dashboard-perf.mjs --data <data folder> [--seconds 10] [--calls 20] [--json out.json]
+//   node scripts/dashboard-perf.mjs --data <data folder> [--seconds 10] [--calls 20] [--json out.json] [--assert]
 //
 // --data is a kino data folder (MOTION_DATA_DIR) whose agent/current.json opens the project to
 // measure. Use a copy, never the owner's: the edits move its first layer.
@@ -15,10 +15,15 @@ import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { _electron as electron } from "playwright-core";
 
+const CEILINGS = { idleMsASecond: 15, statusMs: 40, editMs: 120 };
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const require = createRequire(import.meta.url);
-const args = { seconds: "10", calls: "20", size: "1440x900" };
-for (let i = 2; i < process.argv.length; i += 2) args[process.argv[i].replace(/^--/, "")] = process.argv[i + 1];
+const args = { seconds: "10", calls: "20", size: "1440x900", assert: false };
+for (let i = 2; i < process.argv.length; i += 1) {
+  if (process.argv[i] === "--assert") { args.assert = true; continue; }
+  args[process.argv[i].replace(/^--/, "")] = process.argv[i + 1];
+  i += 1;
+}
 if (!args.data) throw new Error("Give --data <kino data folder>.");
 const [width, height] = args.size.split("x").map(Number);
 const project = JSON.parse(await readFile(path.join(args.data, "agent", "current.json"), "utf8")).project;
@@ -84,3 +89,14 @@ try {
 if (args.json) await writeFile(args.json, JSON.stringify(results));
 const round = (value) => Math.round(value * 10) / 10;
 console.log(`page main thread: idle ${round(results.idleMsASecond)} ms a second; one status ${round(results.statusMs)} ms; one edit ${round(results.editMs)} ms`);
+if (args.assert) {
+  const failures = [];
+  if (!(results.idleMsASecond < CEILINGS.idleMsASecond)) failures.push(`idle ${round(results.idleMsASecond)} ms/s >= ${CEILINGS.idleMsASecond} ms/s`);
+  if (!(results.statusMs < CEILINGS.statusMs)) failures.push(`status ${round(results.statusMs)} ms >= ${CEILINGS.statusMs} ms`);
+  if (!(results.editMs < CEILINGS.editMs)) failures.push(`edit ${round(results.editMs)} ms >= ${CEILINGS.editMs} ms`);
+  if (failures.length) {
+    console.error(`dashboard-perf --assert FAILED: ${failures.join("; ")}`);
+    process.exit(1);
+  }
+  console.log(`dashboard-perf --assert PASSED (idle < ${CEILINGS.idleMsASecond} ms/s, status < ${CEILINGS.statusMs} ms, edit < ${CEILINGS.editMs} ms)`);
+}

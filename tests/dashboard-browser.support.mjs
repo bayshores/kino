@@ -43,7 +43,7 @@ export function freePort() {
 const KEYS = {
   Enter: ["Enter", 13, "\r"], Escape: ["Escape", 27], Tab: ["Tab", 9], Delete: ["Delete", 46], Backspace: ["Backspace", 8],
   ArrowDown: ["ArrowDown", 40], ArrowUp: ["ArrowUp", 38], ArrowLeft: ["ArrowLeft", 37], ArrowRight: ["ArrowRight", 39],
-  Home: ["Home", 36], End: ["End", 35], F1: ["F1", 112], F2: ["F2", 113], PageUp: ["PageUp", 33], PageDown: ["PageDown", 34],
+  Home: ["Home", 36], End: ["End", 35], F1: ["F1", 112], F2: ["F2", 113], F3: ["F3", 114], F4: ["F4", 115], PageUp: ["PageUp", 33], PageDown: ["PageDown", 34],
   " ": ["Space", 32, " "], ",": ["Comma", 188, ","], ".": ["Period", 190, "."], "/": ["Slash", 191, "/"], "?": ["Slash", 191, "?", true],
   "[": ["BracketLeft", 219, "["], "]": ["BracketRight", 221, "]"], "{": ["BracketLeft", 219, "{", true], "}": ["BracketRight", 221, "}", true],
   "+": ["Equal", 187, "+", true], _: ["Minus", 189, "_", true], ":": ["Semicolon", 186, ":", true],
@@ -57,8 +57,9 @@ function keyInfo(key) {
 }
 
 export class Browser {
-  constructor(child) {
+  constructor(child, { scaleFactor = 1 } = {}) {
     this.child = child;
+    this.scaleFactor = scaleFactor;
     this.next = 1;
     this.waiting = new Map();
     this.listeners = new Set();
@@ -71,11 +72,12 @@ export class Browser {
     });
   }
 
-  static async open(profile) {
-    const env = { ...process.env };
+  static async open(profile, { scaleFactor = 1 } = {}) {
+    const env = { ...process.env, KINO_TEST_SCALE_FACTOR: String(scaleFactor) };
     delete env.ELECTRON_RUN_AS_NODE;
-    const child = spawn(electronPath, [path.join(root, "tests/dashboard-browser.electron.cjs"), profile], { env, stdio: ["pipe", "pipe", "pipe"] });
-    const browser = new Browser(child);
+    const args = [path.join(root, "tests/dashboard-browser.electron.cjs"), `--scale-factor=${scaleFactor}`, profile];
+    const child = spawn(electronPath, args, { env, stdio: ["pipe", "pipe", "pipe"] });
+    const browser = new Browser(child, { scaleFactor });
     await browser.once((message) => message.ready, 60_000, "the browser to start");
     return browser;
   }
@@ -278,6 +280,57 @@ export class Browser {
     }
   }
 
+  async setTheme(theme) {
+    assert.ok(theme === "dark" || theme === "light", `theme must be "dark" or "light", got ${theme}`);
+    await this.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: theme }] });
+    await this.evaluate(`(() => {
+      const style = document.createElement("style");
+      style.textContent = "*, *::before, *::after { transition: none !important; }";
+      document.head.appendChild(style);
+      try { localStorage.setItem("dashboard.theme", ${JSON.stringify(theme)}); } catch {}
+      document.documentElement.dataset.theme = ${JSON.stringify(theme)};
+      void document.documentElement.offsetHeight;
+      return new Promise((resolve) => requestAnimationFrame(() => {
+        style.remove();
+        requestAnimationFrame(() => resolve(document.documentElement.dataset.theme));
+      }));
+    })()`);
+  }
+
+  async setZoom(factor) {
+    const value = Number(factor) || 1;
+    await this.send("setZoom", { factor: value });
+    await this.evaluate(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`);
+  }
+
+  async setViewport(width, height, { scaleFactor = this.scaleFactor } = {}) {
+    await this.send("setSize", { width, height });
+    await this.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scaleFactor, mobile: false });
+    await this.evaluate(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`);
+  }
+
+  /**
+   * Records real presented frames via Electron's webContents.beginFrameSubscription(false, cb)
+   * while `action` runs and settles, returning [{ ts, width, height, pngBase64 }].
+   * Always unsubscribes in `finally`, bounded to at most 60 frames / 2 s.
+   */
+  async recordFrames(action, { maxFrames = 60, maxMs = 2000, settleMs = 700 } = {}) {
+    await this.send("recordFrames", { action: "start", maxFrames, maxMs });
+    try {
+      if (typeof action === "function") await action();
+      if (settleMs > 0) await sleep(settleMs);
+    } finally {
+      // Stop and unsubscribe even if action threw.
+      this._lastRecorded = await this.send("recordFrames", { action: "stop" }).catch(() => ({ frames: [] }));
+    }
+    return this._lastRecorded?.frames ?? [];
+  }
+
+  /** Runs the shared DOM geometry, top-bar, margin, copy and WCAG contrast audit in the page. */
+  async auditGeometry(options = {}) {
+    return this.evaluate(`(${auditPageGeometry.toString()})(${JSON.stringify(options)})`);
+  }
+
   async quit() {
     if (this.child.exitCode !== null) return;
     const exited = new Promise((resolve) => this.child.once("exit", resolve));
@@ -331,7 +384,7 @@ export async function until(check, what = "the server", timeout = 15_000) {
  * for its first real stage frame, and reviewKey() asks for a new review key the way a dashboard
  * page asks (send it as x-kino-review to change things as the dashboard).
  */
-export async function startDashboard({ prefix = "kino-dashboard-browser-", env } = {}) {
+export async function startDashboard({ prefix = "kino-dashboard-browser-", env, scaleFactor = 1, rateCheckMs = 1000 } = {}) {
   const folder = await mkdtemp(path.join(tmpdir(), prefix));
   let server;
   let vite;
@@ -354,26 +407,28 @@ export async function startDashboard({ prefix = "kino-dashboard-browser-", env }
     await vite.listen();
     const appUrl = `http://127.0.0.1:${process.env.KINO_DEV_PORT}/`;
 
-    browser = await Browser.open(path.join(folder, "electron"));
+    browser = await Browser.open(path.join(folder, "electron"), { scaleFactor });
     // The playback tests count display frames. A window that paints about once a second (a hidden
     // window on Linux, see tests/dashboard-browser.electron.cjs) fails them with timeouts that do
     // not say why, so the rate is checked here first: for one second the blank page draws a new
     // number in every display frame (with nothing to draw, even that window gets 60 a second).
-    const displayRate = await browser.evaluate(`new Promise((done) => requestAnimationFrame((start) => {
-      let count = 0;
-      const tick = (now) => {
-        count += 1;
-        document.body.textContent = count;
-        if (now - start < 1000) requestAnimationFrame(tick);
-        else { document.body.textContent = ""; done(Math.round((count * 1000) / (now - start))); }
-      };
-      requestAnimationFrame(tick);
-    }))`);
-    assert.ok(displayRate >= 20, `the test window paints ${displayRate} display frames a second; the playback tests need the screen's rate`);
+    if (rateCheckMs > 0) {
+      const displayRate = await browser.evaluate(`new Promise((done) => requestAnimationFrame((start) => {
+        let count = 0;
+        const tick = (now) => {
+          count += 1;
+          document.body.textContent = count;
+          if (now - start < ${Number(rateCheckMs)}) requestAnimationFrame(tick);
+          else { document.body.textContent = ""; done(Math.round((count * 1000) / (now - start))); }
+        };
+        requestAnimationFrame(tick);
+      }))`);
+      assert.ok(displayRate >= 20, `the test window paints ${displayRate} display frames a second; the playback tests need the screen's rate`);
+    }
     await browser.send("Page.enable");
     await browser.send("Accessibility.enable");
     await browser.send("Emulation.setFocusEmulationEnabled", { enabled: true });
-    await browser.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await browser.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: scaleFactor, mobile: false });
     if (slowdown > 1) await browser.send("Emulation.setCPUThrottlingRate", { rate: slowdown });
 
     /** Loads the dashboard fresh and waits for its first real stage frame. */
@@ -391,4 +446,233 @@ export async function startDashboard({ prefix = "kino-dashboard-browser-", env }
     await stop();
     throw error;
   }
+}
+
+/**
+ * Self-contained DOM geometry, layout, copy and rendered WCAG AA contrast audit.
+ * Evaluable directly in CDP Runtime.evaluate or Playwright page.evaluate(auditPageGeometry, opts).
+ */
+export function auditPageGeometry(options = {}) {
+  const { checkContrast = true, minTextContrast = 4.5, minLargeContrast = 3.0 } = options ?? {};
+
+  const parseColor = (raw) => {
+    if (!raw || raw === "transparent") return [0, 0, 0, 0];
+    const srgb = raw.match(/^color\(\s*srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+%?))?\s*\)$/i);
+    if (srgb) {
+      const alpha = srgb[4] === undefined ? 1 : srgb[4].endsWith("%") ? parseFloat(srgb[4]) / 100 : parseFloat(srgb[4]);
+      return [Math.round(parseFloat(srgb[1]) * 255), Math.round(parseFloat(srgb[2]) * 255), Math.round(parseFloat(srgb[3]) * 255), alpha];
+    }
+    const rgb = raw.match(/^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/i);
+    if (rgb) {
+      const alpha = rgb[4] === undefined ? 1 : rgb[4].endsWith("%") ? parseFloat(rgb[4]) / 100 : parseFloat(rgb[4]);
+      return [parseFloat(rgb[1]), parseFloat(rgb[2]), parseFloat(rgb[3]), alpha];
+    }
+    return null;
+  };
+  const blend = (top, bottom) => {
+    const a = top[3];
+    if (a >= 0.999) return [top[0], top[1], top[2], 1];
+    if (a <= 0.001) return bottom;
+    return [
+      top[0] * a + bottom[0] * (1 - a),
+      top[1] * a + bottom[1] * (1 - a),
+      top[2] * a + bottom[2] * (1 - a),
+      1,
+    ];
+  };
+  const luminance = ([r, g, b]) => {
+    const lin = (v) => { const n = v / 255; return n <= 0.03928 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4; };
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  };
+  const contrast = (fg, bg) => {
+    const [hi, lo] = [luminance(fg), luminance(bg)].sort((a, b) => b - a);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+  const effectiveBg = (el) => {
+    const layers = [];
+    for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
+      const c = parseColor(getComputedStyle(node).backgroundColor);
+      if (c && c[3] > 0) layers.push(c);
+    }
+    const theme = document.documentElement.dataset.theme;
+    let base = theme === "light" ? [244, 242, 236, 1] : [10, 10, 10, 1];
+    for (let i = layers.length - 1; i >= 0; i -= 1) base = blend(layers[i], base);
+    return base;
+  };
+  const isVisible = (el) => {
+    if (!el || el.closest("[inert]")) return false;
+    const style = getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity) < 0.05) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return false;
+    if (rect.bottom < 0 || rect.top > window.innerHeight || rect.right < 0 || rect.left > window.innerWidth) return false;
+    return true;
+  };
+  const visibleText = (el) => {
+    let text = "";
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const parent = node.parentElement;
+      if (!parent) continue;
+      if (parent.closest(".sr-only, [aria-hidden='true']")) continue;
+      const st = getComputedStyle(parent);
+      if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity) < 0.05) continue;
+      const r = parent.getBoundingClientRect();
+      if (r.width <= 1.5 && r.height <= 1.5) continue;
+      text += node.nodeValue || "";
+    }
+    return text.replace(/\s+/g, " ").trim();
+  };
+  const describeEl = (el) => {
+    const cls = typeof el.className === "string" ? el.className.trim().split(/\s+/).slice(0, 3).join(".") : "";
+    const txt = visibleText(el).slice(0, 36);
+    return `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ""}${cls ? `.${cls}` : ""}${txt ? `("${txt}")` : ""}`;
+  };
+
+  const innerWidth = window.innerWidth;
+  const innerHeight = window.innerHeight;
+  const scrollHeight = document.documentElement.scrollHeight;
+  const scrollWidth = document.documentElement.scrollWidth;
+  const theme = document.documentElement.dataset.theme || "unknown";
+
+  const scrollOverflow = {
+    x: Math.max(0, scrollWidth - innerWidth),
+    y: Math.max(0, scrollHeight - innerHeight),
+    innerWidth,
+    innerHeight,
+    scrollWidth,
+    scrollHeight,
+  };
+
+  // Top-bar clipping and overlaps.
+  const topBarClips = [];
+  const topBarOverlaps = [];
+  const topline = document.querySelector(".topline");
+  if (topline && isVisible(topline)) {
+    const topRect = topline.getBoundingClientRect();
+    const items = [...topline.querySelectorAll("button, a, [role='tab'], [role='button'], input, select")]
+      .filter((el) => isVisible(el))
+      .map((el) => ({ el, rect: el.getBoundingClientRect() }));
+    for (const { el, rect } of items) {
+      if (rect.left < -1 || rect.right > innerWidth + 1 || rect.top < topRect.top - 1 || rect.bottom > topRect.bottom + 1) {
+        topBarClips.push({ element: describeEl(el), rect: { left: Math.round(rect.left), right: Math.round(rect.right), top: Math.round(rect.top), bottom: Math.round(rect.bottom) }, viewport: { innerWidth, topBottom: Math.round(topRect.bottom) } });
+      }
+    }
+    for (let i = 0; i < items.length; i += 1) {
+      for (let j = i + 1; j < items.length; j += 1) {
+        const a = items[i];
+        const b = items[j];
+        if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+        const ox = Math.max(0, Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left));
+        const oy = Math.max(0, Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top));
+        if (ox * oy > 2) {
+          topBarOverlaps.push({ a: describeEl(a.el), b: describeEl(b.el), area: Math.round(ox * oy) });
+        }
+      }
+    }
+  }
+
+  // Primary and top button minimum height (>= 32 px).
+  const smallButtons = [];
+  for (const el of document.querySelectorAll(".topline .top-button, .topline .top-render, .voice-button, .ui-btn.primary")) {
+    if (!isVisible(el) || el.disabled) continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.height < 31.5) {
+      smallButtons.push({ element: describeEl(el), height: Math.round(rect.height * 10) / 10 });
+    }
+  }
+
+  // Stage controls must stay aligned with the stage center column (no side-margin leaks).
+  const marginLeaks = [];
+  const screening = document.querySelector(".panes.screening");
+  const well = screening?.querySelector(".stage-well");
+  if (screening && well && !document.querySelector(".dash.phone") && isVisible(well)) {
+    const wellRect = well.getBoundingClientRect();
+    for (const sel of [".transport-buttons", ".transport-marks", ".voice"]) {
+      const el = screening.querySelector(sel);
+      if (!el || !isVisible(el)) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.left < wellRect.left - 16 || rect.right > wellRect.right + 16 || rect.left < -1 || rect.right > innerWidth + 1) {
+        marginLeaks.push({ element: sel, rect: { left: Math.round(rect.left), right: Math.round(rect.right) }, well: { left: Math.round(wellRect.left), right: Math.round(wellRect.right) } });
+      }
+    }
+  }
+
+  // Invented agent names anywhere in visible body text.
+  const bodyText = document.body?.innerText ?? "";
+  const leakedNames = [...new Set(bodyText.match(/\b(Nova|Juno|Atlas|Iris|Orion|Vega)\b/g) ?? [])];
+
+  // Raw JSON or stack trace errors in Voice banner.
+  const voiceEl = document.querySelector(".voice");
+  const voiceText = voiceEl ? visibleText(voiceEl) : "";
+  const rawVoiceErrors = [];
+  if (/\{"(?:error|isError|code|stack)"\s*:|^\s*\{[\s\S]{10,}\}\s*$|\b(?:TypeError|ReferenceError|SyntaxError):/.test(voiceText)) {
+    rawVoiceErrors.push(voiceText.slice(0, 160));
+  }
+
+  // Rendered WCAG contrast check across visible controls, chips, labels and banners.
+  const contrastFailures = [];
+  if (checkContrast) {
+    const targets = document.querySelectorAll(
+      ".topline button, .voice-line, .voice-button, .voice-facts > span, .tl-label, .tl-content .lane-now, .tl-content .lane-render-text, .presence-tag, .chip, .set-label, .set-nav-item, .set-note, .ui-btn, .view-tab, .statusline, .statusline button, .note-chip, .agent-chip, .needs-chip"
+    );
+    const seen = new Set();
+    for (const rootEl of targets) {
+      if (!isVisible(rootEl)) continue;
+      if (rootEl.disabled || rootEl.getAttribute("aria-disabled") === "true" || rootEl.querySelector(":scope > input:disabled")) continue;
+      const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        if (!(node.nodeValue || "").trim()) continue;
+        const el = node.parentElement;
+        if (!el || seen.has(el)) continue;
+        if (el.closest(".sr-only, [aria-hidden='true'], [inert], :disabled, [aria-disabled='true']")) continue;
+        if (!isVisible(el)) continue;
+        seen.add(el);
+        const style = getComputedStyle(el);
+        const fgRaw = parseColor(style.color);
+        if (!fgRaw) continue;
+        const bg = effectiveBg(el);
+        const fg = blend(fgRaw, bg);
+        const ratio = contrast(fg, bg);
+        const fontSize = parseFloat(style.fontSize) || 14;
+        const fontWeight = parseInt(style.fontWeight, 10) || 400;
+        const isLarge = fontSize >= 24 || (fontSize >= 18.66 && fontWeight >= 700) || Boolean(el.closest(".recording, .rec"));
+        const min = isLarge ? minLargeContrast : minTextContrast;
+        if (ratio < min) {
+          contrastFailures.push({
+            element: describeEl(el),
+            ratio: Math.round(ratio * 100) / 100,
+            min,
+            fg: style.color,
+            bg: `rgb(${Math.round(bg[0])}, ${Math.round(bg[1])}, ${Math.round(bg[2])})`,
+          });
+        }
+      }
+    }
+  }
+
+  const ok = scrollOverflow.x <= 1
+    && scrollOverflow.y <= 1
+    && topBarClips.length === 0
+    && topBarOverlaps.length === 0
+    && smallButtons.length === 0
+    && marginLeaks.length === 0
+    && leakedNames.length === 0
+    && rawVoiceErrors.length === 0
+    && contrastFailures.length === 0;
+
+  return {
+    ok,
+    theme,
+    scrollOverflow,
+    topBarClips,
+    topBarOverlaps,
+    smallButtons,
+    marginLeaks,
+    leakedNames,
+    rawVoiceErrors,
+    contrastFailures,
+  };
 }

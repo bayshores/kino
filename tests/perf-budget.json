@@ -3,6 +3,8 @@
     "status": { "storeParses": 0, "storeWrites": 0, "storeDocumentTexts": 0, "stateWrites": 1, "fontRegistriesBuilt": 0 },
     "inspect": { "storeParses": 0, "storeWrites": 0, "storeDocumentTexts": 0, "stateWrites": 1, "fontRegistriesBuilt": 0 },
     "check": { "storeParses": 0, "storeWrites": 0, "storeDocumentTexts": 0, "stateWrites": 1, "fontRegistriesBuilt": 0 },
+    "notes": { "storeParses": 0, "storeWrites": 0, "storeDocumentTexts": 0, "stateWrites": 1, "fontRegistriesBuilt": 0 },
+    "look": { "storeParses": 0, "storeWrites": 0, "storeDocumentTexts": 0, "stateWrites": 1, "fontRegistriesBuilt": 0 },
     "edit": { "storeParses": 0, "storeWrites": 1, "storeDocumentTexts": 1, "stateWrites": 2, "fontRegistriesBuilt": 0 }
   }
 }

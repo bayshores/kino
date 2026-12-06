@@ -9,13 +9,16 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { createCanvas } from "@napi-rs/canvas";
 import { createDocument, createLayer, createScene } from "../engine/model.js";
+import { createFrameCache, createLook } from "./agent/look.mjs";
 import { createAgentService } from "./agent/service.mjs";
 import { createAgentStateStore, stateCounters } from "./agent/state.mjs";
 import { fontCounters, loadProjectFonts } from "./fonts.mjs";
 import { openStore, storeCounters } from "./store.mjs";
 
 const budgets = JSON.parse(await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "tests", "perf-budget.json"), "utf8"));
+const CACHED_FRAME_PNG = createCanvas(4, 4).toBuffer("image/png");
 
 const counts = () => ({ storeParses: storeCounters.parses, storeWrites: storeCounters.writes, storeDocumentTexts: storeCounters.documentTexts, stateWrites: stateCounters.writes, fontRegistriesBuilt: fontCounters.registriesBuilt });
 
@@ -30,9 +33,23 @@ async function callCosts(projects) {
         createLayer("rectangle", { id: "box", name: "box", x: 100, y: 400, width: 200, height: 200 })];
       await store.createProject(createDocument({ id: `p${index}`, name: `p${index}`, scenes: [createScene({ id: "s1", duration: 4, layers })] }));
     }
+    const baseCache = createFrameCache(path.join(dataRoot, "cache"));
+    // Seed the first look frame into the real disk+memory cache so repeat calls exercise
+    // createLook's full content-key and cache-hit path without spawning a renderer.
+    const cache = {
+      ...baseCache,
+      async get(key) {
+        const hit = await baseCache.get(key);
+        if (hit) return hit;
+        await baseCache.set(key, CACHED_FRAME_PNG);
+        return CACHED_FRAME_PNG;
+      },
+    };
+    const look = createLook({ cache, outDirectory: path.join(dataRoot, "out"), mediaRoot });
     const service = createAgentService({
       store, agentState: createAgentStateStore(dataRoot), agentDirectory: path.join(dataRoot, "agent"), mediaRoot,
       exportBatches: {}, fontCatalog: { async loadInto() {} }, loadFonts: () => loadProjectFonts({ mediaRoot }), operationContext: async () => ({}),
+      look,
       quality: { async check() { return { findings: [], notes: [], ms: 0, unchecked: [], scenes: 1 }; } },
       saveDocument: (projectId, before, document, expectedRevision, options = {}) => store.updateProject(projectId, document, expectedRevision, options),
     });
@@ -41,11 +58,19 @@ async function callCosts(projects) {
       const answer = await service.call(verb, { project: "p0", ...input }, meta);
       assert.equal(answer.isError, undefined, answer.text);
     };
-    // The first calls load fonts and write the project's first agent state: not what is counted.
+    // The first calls load fonts, warm the look cache, and write the project's first agent state: not what is counted.
     await call("status");
     await call("edit", { ops: [{ op: "update_layer", layer: "box", properties: { x: 110 } }] });
+    await call("look", { mode: "frame", scene: "s1", t: 0, width: 120 });
     const costs = {};
-    for (const [verb, input] of [["status", {}], ["inspect", { targets: ["s1"] }], ["check", { pixels: false }], ["edit", { ops: [{ op: "update_layer", layer: "box", properties: { x: 120 } }] }]]) {
+    for (const [verb, input] of [
+      ["status", {}],
+      ["inspect", { targets: ["s1"] }],
+      ["check", { pixels: false }],
+      ["notes", { action: "list" }],
+      ["look", { mode: "frame", scene: "s1", t: 0, width: 120 }],
+      ["edit", { ops: [{ op: "update_layer", layer: "box", properties: { x: 120 } }] }],
+    ]) {
       const before = counts();
       await call(verb, input);
       const after = counts();

@@ -16,6 +16,7 @@
     "mcp": "node backend/mcp.mjs",
     "mcp:budget": "node scripts/mcp-budget.mjs",
     "perf": "node scripts/perf.mjs",
+    "qa:visual": "node scripts/qa-visual.mjs",
     "skill:fields": "node scripts/field-sheet.mjs",
     "eval": "node evals/run.mjs",
     "desktop": "node scripts/build-if-changed.mjs && node scripts/dev-app-name.mjs && electron .",
