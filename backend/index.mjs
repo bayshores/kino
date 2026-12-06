@@ -59,6 +59,8 @@ import { agentToolList } from "./agent/tool-sync.mjs";
 import { createDashboard, editFocus } from "./agent/dashboard.mjs";
 import { cleanKind, createLiveAgents, validSession } from "./agent/live.mjs";
 import { createResumer, readAppHeader } from "./agent/resume.mjs";
+import { createChats } from "./agent/chat.mjs";
+import { createReady } from "./agent/ready.mjs";
 import { createDashboardRoutes } from "./dashboard-routes.mjs";
 import { createPreviewCache } from "./preview-segments.mjs";
 import { previewCacheOn } from "./preview-scheduler.mjs";
@@ -193,7 +195,17 @@ dashboard.onEvent((event) => { if (event.type === "approval") crew.changed(); })
 // Continue (agent/resume.mjs): the dashboard starts the person's agent again in its last chat.
 const resumer = createResumer({ agentState, directory: path.join(agentDirectory, "resume"), publish: (event) => dashboard.publish(event),
   projectName: async (id) => (await store.getProject(id))?.document?.name ?? "" });
-process.on("exit", () => { crewLauncher.stopAll(); resumer.stopAll(); stopChildren(); });
+// The agent apps on this computer (agent/ready.mjs) and the chats kino runs with them
+// (agent/chat.mjs): the person types in the app, no plugin or setup needed.
+const agentReady = createReady({ directory: path.join(agentDirectory, "ready") });
+const chats = createChats({
+  directory: path.join(agentDirectory, "chat"), agentState, ready: agentReady,
+  connection: () => ({ url: `http://127.0.0.1:${server.address().port}`, ownerToken }),
+  publish: (event, options) => dashboard.publish(event, options),
+  settings: () => dashboard.settings(),
+  projectName: async (id) => (await store.getProject(id))?.document?.name ?? "",
+});
+process.on("exit", () => { crewLauncher.stopAll(); resumer.stopAll(); chats.stopAll(); stopChildren(); });
 const frameCache = createFrameCache(path.join(agentDirectory, "frames"));
 await frameCache.limit(dashboard.settings().compute.frameCacheMegabytes * 1024 * 1024).catch(() => {});
 // The render cache size from your settings (512 MB unless you changed it); it trims at once.
@@ -308,6 +320,7 @@ const agentService = createAgentService({
   mediaRoot,
   live: liveAgents,
   resume: resumer,
+  chat: chats,
   crew,
   // isolate_voice: stems are cached in <data>/voice and become library media; the DPDFNet model
   // is kept in <data>/models. KINO_VOICE_DOWNLOAD=0 stops its one-time download.
@@ -486,7 +499,7 @@ const agentService = createAgentService({
   },
 });
 const dashboardRoutes = createDashboardRoutes({
-  store, agentService, agentState, dashboard, live: liveAgents, resume: resumer, crew, launcher: crewLauncher, look: agentLook, frameCache, inspire, soundtrack, recorder, renderCache: exportBatches.renderCache, fontCatalog, agentDirectory, dataDirectory: dataRoot, mediaRoot,
+  store, agentService, agentState, dashboard, live: liveAgents, resume: resumer, chat: chats, ready: agentReady, crew, launcher: crewLauncher, look: agentLook, frameCache, inspire, soundtrack, recorder, renderCache: exportBatches.renderCache, fontCatalog, agentDirectory, dataDirectory: dataRoot, mediaRoot,
   lastRender: () => lastRender,
   loadFonts: () => loadProjectFonts({ catalog: fontCatalog, mediaRoot }),
   json, body, sendFile, attachmentName,
@@ -2169,6 +2182,7 @@ process.on("SIGTERM", async () => {
   // The agents kino started end with it (their crew rows read "kino restarted" next time).
   crewLauncher.stopAll();
   resumer.stopAll();
+  chats.stopAll();
   await crew.flush().catch(() => {});
   for (const controller of activeExports) controller.abort();
   exportProgress.clear();

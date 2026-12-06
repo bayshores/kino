@@ -61,7 +61,12 @@ const SETTING_FIELDS = Object.freeze({
   compute: ["draftWidth", "frameCacheMegabytes", "graphics", "framesAtOnce", "keepFreePercent", "renderCacheMegabytes", "previewCache", "previewCacheMegabytes"],
   notify: ["quiet"],
   sounds: ["search", "freesoundKey"],
+  agents: ["app", "tools"],
 });
+// The agent apps the prompt box can start (agent/providers/) and what a chat's agent may use
+// besides kino's tools: "kino" (nothing) or "read" (reading files and web search; never a shell).
+const AGENT_APPS = ["claude-code", "codex", "agy"];
+const AGENT_TOOLS = ["kino", "read"];
 const EVENTS_KEPT = 1000;
 const APPROVALS_KEPT = 200;
 const REVIEW_KEYS_KEPT = 16;
@@ -96,6 +101,9 @@ export function defaultSettings() {
     // (footage-finder/licensed.mjs). Off by default: it sends the agent's search words to those
     // sites (direction plan fix 8).
     sounds: { search: false },
+    // app: the agent app the prompt box starts ("" picks the first one that is ready).
+    // tools: "kino" (kino's tools only) or "read" (reading files and web search too).
+    agents: { app: "", tools: "kino" },
   };
 }
 
@@ -124,7 +132,7 @@ export function mergeSettings(current, change) {
   if (!isObject(change)) throw settingsError("Settings must be a JSON object.");
   const next = structuredClone(current);
   for (const key of Object.keys(change))
-    if (!["approvals", "limits", "exports", "compute", "channels", "notify", "sounds"].includes(key)) throw settingsError(`Unknown setting "${key}".`);
+    if (!["approvals", "limits", "exports", "compute", "channels", "notify", "sounds", "agents"].includes(key)) throw settingsError(`Unknown setting "${key}".`);
   for (const [section, fields] of Object.entries(SETTING_FIELDS)) {
     if (change[section] === undefined) continue;
     if (!isObject(change[section])) throw settingsError(`"${section}" must be an object of settings.`);
@@ -207,6 +215,14 @@ export function mergeSettings(current, change) {
   if (change.sounds?.search !== undefined) {
     if (typeof change.sounds.search !== "boolean") throw settingsError("sounds.search is true or false.");
     next.sounds.search = change.sounds.search;
+  }
+  if (change.agents?.app !== undefined) {
+    if (change.agents.app !== "" && !AGENT_APPS.includes(change.agents.app)) throw settingsError(`agents.app is one of ${AGENT_APPS.join(", ")}, or "" for the first one that is ready.`);
+    next.agents.app = change.agents.app;
+  }
+  if (change.agents?.tools !== undefined) {
+    if (!AGENT_TOOLS.includes(change.agents.tools)) throw settingsError(`agents.tools is ${AGENT_TOOLS.join(" or ")}.`);
+    next.agents.tools = change.agents.tools;
   }
   // An optional free Freesound API key (backend/sound-search.mjs); "" removes it.
   if (change.sounds?.freesoundKey !== undefined) {

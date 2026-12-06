@@ -4,8 +4,8 @@
 // would and make real tool calls. Never the real claude, codex or agy, never the real home folder.
 // Covers: the person starting an agent from the dashboard, look-only refusals, a lead's helper
 // whose final message reaches only that lead's inbox, held parts between two agents, stop
-// ending the process, a budget that holds the agent and asks the person, and a note that
-// starts an agent.
+// ending the process, a budget that holds the agent and asks the person, a note that
+// starts an agent, and the person typing to their own agent app in kino (agent/chat.mjs).
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -207,4 +207,34 @@ test("rules are strict, and a note starts an agent only when your notes may", as
   // Without the review key nothing changes.
   const refused = await server.api("/api/dashboard/crew/start", { method: "POST", body: { task: "x" } });
   assert.equal(refused.status, 403);
+});
+
+test("the person types in kino: their own agent app runs with kino's tools, the chat goes to the project its agent makes, and Continue is one more turn of it", async () => {
+  const snapshot = async (project) => (await dashboard(`snapshot${project ? `?project=${project}` : ""}`, { method: "GET" })).body;
+  // The agent apps kino found, each asked whether it is signed in.
+  const apps = (await dashboard("agents", { method: "GET" })).body.agents;
+  assert.deepEqual(apps.map((app) => [app.kind, app.state, app.version]), [["claude-code", "ready", "9.9.9"], ["codex", "ready", "9.9.9"], ["agy", "ready", "9.9.9"]]);
+
+  // No project yet: the first ready app starts, and its agent makes the project.
+  const sent = await dashboard("chat", { body: { text: "Task: new video" } });
+  assert.deepEqual([sent.status, sent.body.chat.app, sent.body.chat.projectId], [200, "claude-code", null]);
+  const made = await until(() => snapshot(), (data) => data.chat?.id === sent.body.chat.id && data.chat.state === "ended", "the chat's first turn");
+  const project = made.chat.projectId;
+  assert.deepEqual([made.projects.find((entry) => entry.id === project).name, made.chatNew], ["stub video", null]);
+  assert.deepEqual(made.chat.messages.map((message) => message.from), ["you", "agent"]);
+  assert.match(made.chat.messages[1].text, /^stub claude done\nstatus: .*\nproject: created .*\nedit: \{"rev"/);
+  assert.deepEqual([made.resume.possible, made.resume.chat, made.resume.run.state, made.resume.run.called], [true, true, "ended", true]);
+
+  // Continue (what a note that wakes the agent calls) is one more turn of the same chat at the app.
+  const again = await dashboard("resume", { body: { project } });
+  assert.equal(again.body.resume.run.state, "starting");
+  const continued = await until(() => snapshot(project), (data) => data.chat.state === "ended" && data.chat.messages.length === 3, "the continued turn");
+  assert.match(continued.chat.messages[2].text, /^stub claude again in stub-claude-1\nstatus: /);
+
+  // A message in a project that has no chat starts one there, with the app the person picked.
+  const codex = await dashboard("chat", { body: { project: "crew-test", text: "Task: make a title", app: "codex" } });
+  assert.deepEqual([codex.body.chat.app, codex.body.chat.projectId], ["codex", "crew-test"]);
+  const titled = await until(() => snapshot("crew-test"), (data) => data.chat?.state === "ended", "the Codex turn");
+  assert.match(titled.chat.messages.at(-1).text, /^stub codex done\nstatus: .*\nedit: \{"rev"/);
+  assert.equal((await dashboard("chat", { body: { text: " " } })).status, 400);
 });

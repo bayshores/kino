@@ -322,8 +322,15 @@ export function createDashboardRoutes(deps) {
       picks: agentService.picks ? await agentService.picks.view() : null,
       // A screen recording an agent is making (backend/recorder); "recording" events replace it.
       recording: deps.recorder?.active() ?? null,
-      // Continue (agent/resume.mjs): {possible, run} for this project; "resume" events replace it.
-      resume: chosen && deps.resume ? await deps.resume.view(chosen) : null,
+      // Continue: {possible, run} for this project; "resume" events replace it. A project whose
+      // agent is a chat kino runs (agent/chat.mjs) continues that chat, else the agent app's own
+      // chat (agent/resume.mjs).
+      resume: chosen ? (await deps.chat?.resumeView(chosen)) ?? (deps.resume ? await deps.resume.view(chosen) : null) : null,
+      // The chats kino runs with the person's agent app (agent/chat.mjs): this project's, and the
+      // one that has no project yet (its agent has not made one). "chat" events replace them and
+      // add messages; "chat-words" is the message being written.
+      chat: deps.chat && chosen ? await deps.chat.view(chosen) : null,
+      chatNew: deps.chat ? await deps.chat.view(null) : null,
     };
   }
 
@@ -334,6 +341,14 @@ export function createDashboardRoutes(deps) {
     if (!crew) throw failure(404, "This kino has no crew.");
     try { return await work(); }
     catch (error) {
+      if (Number.isInteger(error?.status) && error.code) throw failure(error.status, error.message);
+      throw error;
+    }
+  }
+
+  // A chat's refusals as HTTP (ChatError carries the status).
+  async function chatCall(run) {
+    try { return await run(); } catch (error) {
       if (Number.isInteger(error?.status) && error.code) throw failure(error.status, error.message);
       throw error;
     }
@@ -886,6 +901,12 @@ export function createDashboardRoutes(deps) {
     if (route === "cache" && method === "GET") return json(res, 200, { cache: await frameCache.usage(), renderCache: await renderCacheUsage(),
       previewCache: deps.previewCache ? await deps.previewCache.usage() : null });
     if (route === "render/devices" && method === "GET") return json(res, 200, await renderDevices(url.searchParams.get("refresh") === "1"));
+    // GET agents: the agent apps kino can start and whether each is ready (agent/ready.mjs):
+    // [{kind, label, state: "ready"|"signed-out"|"missing"|"unknown", version, signIn}]. ?fresh=1 looks again.
+    if (route === "agents" && method === "GET" && deps.ready) {
+      const apps = await deps.ready.all({ fresh: url.searchParams.get("fresh") === "1" });
+      return json(res, 200, { agents: apps.map(({ kind, label, state, version, signIn }) => ({ kind, label, state, version, signIn })) });
+    }
     if (route === "channel-sent" && method === "POST") {
       const input = await body(req, 4 * 1024);
       await projectRecord(input?.project);
@@ -941,7 +962,23 @@ export function createDashboardRoutes(deps) {
       const input = (await body(req, 4 * 1024)) ?? {};
       const record = await projectRecord(input.project);
       const id = record.document.id;
+      // A project whose agent is a chat kino runs continues (or stops) that chat.
+      if (await deps.chat?.resumeView(id)) {
+        if (route === "resume") return json(res, 200, { resume: await chatCall(() => deps.chat.again(id)) });
+        await deps.chat.stop(id);
+        return json(res, 200, { resume: await deps.chat.resumeView(id) });
+      }
       return json(res, 200, { resume: route === "resume" ? await deps.resume.start(id) : await deps.resume.stop(id) });
+    }
+    // POST chat {text, project?, chat?, app?, fresh?}: the person's message to their own agent app
+    // (agent/chat.mjs). No project: the chat with that id, else the one that has no project yet,
+    // else a new one (fresh: always new). POST chat/stop {project?, chat?}: ends the running
+    // turn. Both answer {chat}.
+    if ((route === "chat" || route === "chat/stop") && method === "POST" && deps.chat) {
+      const input = (await body(req, 32 * 1024)) ?? {};
+      const id = input.project == null ? null : (await projectRecord(input.project)).document.id;
+      if (route === "chat/stop") return json(res, 200, { chat: await deps.chat.stop(id, input.chat ?? null) });
+      return json(res, 200, { chat: await chatCall(() => deps.chat.send({ project: id, chat: input.chat ?? null, text: input.text, app: input.app ?? null, fresh: input.fresh === true })) });
     }
     if (parts[2] === "crew") return crewRoute(req, res, parts.slice(2).join("/"), method);
     if (route === "settings" && method === "PUT") {
