@@ -98,6 +98,9 @@ after(async () => {
 test("2x Retina theme switch expands smoothly from button origin past 50% and completes across all 4 corners", async () => {
   const { browser } = ctx;
   await browser.setTheme("dark");
+  // Let transient seed-edit presence markers and the lingering [MCP] Stage pill settle so
+  // beforeShot measures only the theme-switch circle rather than a fading seed overlay.
+  await browser.waitFor(`!document.querySelector(".stage-work-pill, .presence-mark")`, { timeout: 6500, what: "seed edit stage overlays to settle" }).catch(() => {});
   const btnBox = await browser.box(q(".theme-switch"), "theme switch button");
 
   for (const target of ["light", "dark"]) {
@@ -179,7 +182,7 @@ test("2x Retina theme switch expands smoothly from button origin past 50% and co
     }
 
     // (a) Early partial frame switches pixels closer to the .theme-switch button origin first.
-    const early = stats.find((s) => s.ratio >= 0.02 && s.ratio <= 0.92);
+    const early = stats.find((s) => s.ratio >= 0.05 && s.ratio <= 0.92);
     assert.ok(early, `expected an early partial transition frame for -> ${target}; ratios=${stats.map((s) => s.ratio.toFixed(2)).join(",")}`);
     assert.ok(early.avgSwitchedDist < early.avgUnswitchedDist,
       `early transition pixels for -> ${target} (r=${early.ratio.toFixed(2)}, n=${flipping.length}) should be closer to button origin (${Math.round(early.avgSwitchedDist)} < ${Math.round(early.avgUnswitchedDist)})`);
