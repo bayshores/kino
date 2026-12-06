@@ -8,8 +8,11 @@ import { flushSync } from "react-dom";
 import "./dashboard.css";
 import "./stage.css";
 import "./page.css";
+import "./tooltip.css";
 import * as server from "./api.js";
 import { accessHeaders } from "../client.js";
+import { Tooltip } from "./tooltip.jsx";
+import { readDocumentHidden, useDocumentHidden } from "./useDocumentHidden.js";
 import { createPictureClock, createPlaybackClock, createTimeStore, decodeSound, frameStart } from "./playbackClock.js";
 import { useReactions } from "./useReactions.js";
 import { createMediaKeys } from "./mediaKeys.js";
@@ -118,21 +121,83 @@ function useNow(ms) {
   return now;
 }
 
-// Calls `step` once a display frame while it runs, with the display frame's time (ms). A window
-// that is not drawn (hidden, or in the background) gets no animation frames, so a timer keeps the
-// time moving there too.
+// Root clock that stays completely quiet while idle/hidden so the dashboard does 0 full-tree
+// re-renders per second at rest. Ticks every 1 s only while an unread note waits to wake an agent,
+// or every 5 s while an agent was active in the last 130 s.
+function useCoarseNow(data, unread) {
+  const [now, setNow] = useState(() => Date.now());
+  const latestActivity = useMemo(() => {
+    let newest = 0;
+    for (const agent of data?.agents ?? []) {
+      const at = Date.parse(agent?.lastAt ?? "");
+      if (Number.isFinite(at) && at > newest) newest = at;
+    }
+    for (const presence of Object.values(data?.live?.latest ?? {})) {
+      const at = typeof presence?.at === "number" ? presence.at : Date.parse(presence?.at ?? "");
+      if (Number.isFinite(at) && at > newest) newest = at;
+    }
+    return newest;
+  }, [data?.agents, data?.live]);
+  useEffect(() => { setNow(Date.now()); }, [data]);
+  const recent = latestActivity > 0 && Date.now() - latestActivity < 130_000;
+  const intervalMs = unread ? 1000 : recent ? 5000 : 0;
+  useEffect(() => {
+    if (!intervalMs) return undefined;
+    return tickWhileShown(() => setNow(Date.now()), intervalMs);
+  }, [intervalMs]);
+  return now;
+}
+
+/** Leaf component for the screen-recording timer so ticking every 1 s never re-renders Dashboard. */
+function RecordingButton({ startedAt, onStop }) {
+  const now = useNow(1000);
+  const elapsed = recClock(now - startedAt);
+  return (
+    <Tooltip label="Stop recording (keeps footage recorded so far)">
+      <button type="button" className="tb top-button recording" onClick={onStop}
+        aria-label={`Recording the screen, ${elapsed}. Stop recording`}>
+        <span className="rec-dot" aria-hidden="true" /><span className="rec-time">{elapsed}</span> Stop
+      </button>
+    </Tooltip>
+  );
+}
+
+/** Leaf component for the message-box reader hint so relative time updates locally. */
+function MessageHint({ data }) {
+  const now = useNow(10_000);
+  return <p className="message-hint">{readerLine(noteReader(data, now))}</p>;
+}
+
+// Calls `step` once a display frame while visible; pauses visual updates while hidden so a hidden
+// window never drives offscreen SVG/video redraws, and resumes immediately on visibilitychange.
 function everyFrame(step) {
   let frame = 0, timer = 0, stopped = false;
   const tick = (frameMs) => {
     if (stopped) return;
     cancelAnimationFrame(frame);
     clearTimeout(timer);
+    if (readDocumentHidden()) return;
     step(typeof frameMs === "number" ? frameMs : performance.now());
     frame = requestAnimationFrame(tick);
     timer = setTimeout(tick, 100);
   };
+  const onVisibility = () => {
+    if (stopped) return;
+    if (readDocumentHidden()) {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    } else {
+      tick();
+    }
+  };
+  globalThis.document?.addEventListener?.("visibilitychange", onVisibility);
   tick();
-  return () => { stopped = true; cancelAnimationFrame(frame); clearTimeout(timer); };
+  return () => {
+    stopped = true;
+    globalThis.document?.removeEventListener?.("visibilitychange", onVisibility);
+    cancelAnimationFrame(frame);
+    clearTimeout(timer);
+  };
 }
 
 // How long after a change the stage asks for the scene's sound mix: soon while playing, so an
@@ -246,12 +311,22 @@ function useDashboardData() {
     return () => { if (typeof unsubscribe === "function") unsubscribe(); };
   }, [showStatus]);
 
-  // A newer document revision arrived: read it.
+  // A newer document revision arrived: read it, retrying transient failures up to 3 times.
   useEffect(() => {
     if (!data?.behind || !data.projectId) return undefined;
-    let active = true;
-    server.projectRecord(data.projectId).then((record) => { if (active) setData((state) => withRecord(state, record)); }).catch(() => {});
-    return () => { active = false; };
+    const controller = new AbortController();
+    let timer = null;
+    const delays = [500, 1500, 3500];
+    const fetchWithRetry = (attempt) => {
+      server.projectRecord(data.projectId, { signal: controller.signal })
+        .then((record) => { if (!controller.signal.aborted) setData((state) => withRecord(state, record)); })
+        .catch(() => {
+          if (controller.signal.aborted || attempt >= delays.length) return;
+          timer = setTimeout(() => fetchWithRetry(attempt + 1), delays[attempt]);
+        });
+    };
+    fetchWithRetry(0);
+    return () => { controller.abort(); clearTimeout(timer); };
   }, [data?.behind, data?.projectId, data?.wantRev]);
 
   // Every screen draws an agent by its label ("Agent", "Agent 2"), not the name kino gave it (agentLabels.js).
@@ -273,7 +348,9 @@ export function Dashboard() {
   const phone = useMedia(PHONE_QUERY);
   const wide = useMedia(WIDE_QUERY);
   const still = useMedia(STILL_QUERY);
-  const now = useNow(1000);
+  const hidden = useDocumentHidden();
+  const [unread, setUnread] = useState(null);
+  const now = useCoarseNow(data, unread);
 
   const [screen, setScreen] = useState({ name: "main" });
   // The theme, dark or light (theme.js): the top line's sun or moon button switches it.
@@ -319,16 +396,22 @@ export function Dashboard() {
   wideNow.current = wide;
   // The timeline under the frame shows every lane and layer unless the person folded it to the shot strip.
   const [stripOpen, setStripOpenOnly] = useState(timelineKeptOpen);
+  // The frame glides to its new place and size when History or Timeline opens or closes: where it
+  // was is noted before the change, and once layout settles it glides smoothly via FLIP.
+  const frameWas = useRef(null);
+  const captureFrameRect = () => {
+    frameWas.current = window.document.querySelector(".screening:not(.dash-offstage) .stage")?.getBoundingClientRect() ?? null;
+  };
   const setStripOpen = useCallback((open) => {
-    setStripOpenOnly(open);
+    setStripOpenOnly((old) => {
+      if (old !== open) captureFrameRect();
+      return open;
+    });
     try { localStorage.setItem(TIMELINE_KEY, open ? "open" : "closed"); } catch { /* kept for this page only */ }
   }, []);
-  // The frame glides to its new place and size when the list opens or closes: where it was is
-  // noted before the change, and once the stage has its new size it starts from there.
-  const frameWas = useRef(null);
   const setListOpen = useCallback((open) => {
     setListOpenOnly((old) => {
-      if (old !== open) frameWas.current = window.document.querySelector(".screening .stage")?.getBoundingClientRect() ?? null;
+      if (old !== open) captureFrameRect();
       return open;
     });
     if (wideNow.current) { try { localStorage.setItem(HISTORY_KEY, open ? "open" : "closed"); } catch { /* kept for this page only */ } }
@@ -341,24 +424,33 @@ export function Dashboard() {
     wasWide.current = wide;
     setListOpenOnly(wide && historyKeptOpen());
   }, [wide]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const from = frameWas.current;
     frameWas.current = null;
-    const frame = window.document.querySelector(".screening .stage");
-    if (still || !from?.width || !frame || typeof frame.animate !== "function" || typeof ResizeObserver !== "function") return undefined;
-    const observer = new ResizeObserver(() => {
+    const frame = window.document.querySelector(".screening:not(.dash-offstage) .stage");
+    if (still || !from?.width || !frame || typeof frame.animate !== "function") return undefined;
+    const animateTo = () => {
       const to = frame.getBoundingClientRect();
-      if (!to.width || (to.width === from.width && to.top === from.top)) return;
-      observer.disconnect();
+      if (!to.width) return false;
+      const dx = from.left - to.left;
+      const dy = from.top - to.top;
+      const sx = from.width / to.width;
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5 && Math.abs(sx - 1) < 0.002) return false;
       frame.animate([
-        { transformOrigin: "0 0", transform: `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width / to.width})` },
+        { transformOrigin: "0 0", transform: `translate(${dx}px, ${dy}px) scale(${sx})` },
         { transformOrigin: "0 0", transform: "none" },
-      ], { duration: 240, easing: "cubic-bezier(0.05, 0.7, 0.1, 1)" });
+      ], { duration: 260, easing: "cubic-bezier(0.22, 1, 0.36, 1)" });
+      return true;
+    };
+    if (animateTo()) return undefined;
+    if (typeof ResizeObserver !== "function") return undefined;
+    const observer = new ResizeObserver(() => {
+      if (animateTo()) observer.disconnect();
     });
     observer.observe(frame);
-    const timer = setTimeout(() => observer.disconnect(), 500);
+    const timer = setTimeout(() => observer.disconnect(), 400);
     return () => { clearTimeout(timer); observer.disconnect(); };
-  }, [listOpen]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [listOpen, stripOpen]); // eslint-disable-line react-hooks/exhaustive-deps
   const setAgentView = useCallback((value) => { setAgentViewOnly(value); setListOpen(true); }, []);
   // The log, checks and notes were the tabs of a pane of their own; now they are views.
   const logTab = agentView;
@@ -441,9 +533,9 @@ export function Dashboard() {
   const duration = Number(scene?.duration) || 0;
   const time = Math.min(view.time, duration);
   const revision = data?.record?.revision;
-  const pending = data ? pendingApprovals(data) : [];
+  const pending = useMemo(() => (data ? pendingApprovals(data) : []), [data]);
   // "needs you": the waiting stop first, then the requests (pane 1's cursor moves over both).
-  const needs = data ? needsYouRows(data) : [];
+  const needs = useMemo(() => (data ? needsYouRows(data) : []), [data]);
   const waitingStop = data ? waitingStopOf(data) : null;
   const stopLines = useMemo(() => (data ? stopRows(data) : []), [data]);
   const turns = useMemo(() => (data ? turnRows(data, now) : []), [data, now]);
@@ -580,9 +672,15 @@ export function Dashboard() {
     setView({ sceneId, time: 0 });
   };
 
-  // ---- the scene's sound: the export's own mix (GET /api/dashboard/mix), again after edits ----
+  // Pause stage playback while another screen is active (the stage stays mounted off-stage).
   useEffect(() => {
-    if (!projectId || !scene?.id || !revision) return undefined;
+    if (screen.name !== "main" && playingRef.current) stopPlaying();
+  }, [screen.name, stopPlaying]);
+
+  // ---- the scene's sound: the export's own mix (GET /api/dashboard/mix), again after edits ----
+  // Quiet while hidden; deferred to run once on becoming visible for the latest revision.
+  useEffect(() => {
+    if (!projectId || !scene?.id || !revision || hidden) return undefined;
     const target = `${projectId}\n${scene.id}\n${fps}`;
     if (soundRef.current.target !== target) {
       // Another scene or project: its sound is not this one's.
@@ -624,7 +722,7 @@ export function Dashboard() {
       }
     }, playingRef.current ? MIX_DELAY_PLAYING_MS : MIX_DELAY_PAUSED_MS);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [projectId, scene?.id, revision, fps, player]);
+  }, [projectId, scene?.id, revision, fps, player, hidden]);
 
   // While the browser holds the sound back, your next key press or click asks again.
   useEffect(() => {
@@ -646,16 +744,17 @@ export function Dashboard() {
   }, [fontKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- background checks: the same findings the agent gets, after each new revision ---------
+  // Quiet while hidden; passes AbortController.signal so rapid edits cancel superseded checks.
   useEffect(() => {
-    if (!projectId || !revision) return undefined;
-    let active = true;
+    if (!projectId || !revision || hidden) return undefined;
+    const controller = new AbortController();
     const timer = setTimeout(() => {
-      server.act("check", backgroundCheckInput(projectId))
-        .then((reply) => { if (active) setChecks(reply.isError ? { error: reply.text } : { text: reply.text, data: reply.data }); })
-        .catch((cause) => { if (active) setChecks({ error: cause.message }); });
+      server.act("check", backgroundCheckInput(projectId), { signal: controller.signal })
+        .then((reply) => { if (!controller.signal.aborted) setChecks(reply.isError ? { error: reply.text } : { text: reply.text, data: reply.data }); })
+        .catch((cause) => { if (!controller.signal.aborted) setChecks({ error: cause.message }); });
     }, CHECK_DELAY_MS);
-    return () => { active = false; clearTimeout(timer); };
-  }, [projectId, revision]);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [projectId, revision, hidden]);
 
   // ---- notifications, title and badge (plan §5.13) --------------------------------------------
   // The open document's own name first: it follows the agent's rename_project at once, while the
@@ -706,6 +805,7 @@ export function Dashboard() {
     const check = () => {
       if (!quietData.current || window.document.hasFocus()) return;
       for (const row of quietToTell(quietData.current, Date.now(), toldQuiet.current)) notify("quiet", "kino", row.text, () => focusPane(2));
+      while (toldQuiet.current.size > 200) toldQuiet.current.delete(toldQuiet.current.values().next().value);
     };
     const timer = setInterval(check, QUIET_CHECK_MS);
     return () => clearInterval(timer);
@@ -783,7 +883,7 @@ export function Dashboard() {
     if (!data) return;
     const to = followOpen(autoRef.current, { waiting: reading?.id ?? null, follow, screen: screen.name === "main" ? front : screen.name }, "reference");
     if (to) swapFront(to);
-    else if (!reading && front === "reference") setFront("main");
+    else if (!reading && front === "reference") swapFront("main");
   }, [data, follow, screen.name, front, reading?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   // The two frames change places in one move, where the app can (and motion is wanted).
   const swapFront = (to) => {
@@ -900,7 +1000,6 @@ export function Dashboard() {
   // A note or an answer (a sketch pick, an approval, a button in the notes view) the agent has not
   // read yet starts your agent in the background once none is working, when kino can continue its
   // chat; an agent that calls first has read it (agentView.js wakeFor, backend/agent/resume.mjs).
-  const [unread, setUnread] = useState(null);
   const leftForAgent = useCallback(() => setUnread({ project: projectId, at: Date.now() }), [projectId]);
   useEffect(() => {
     if (!unread) return;
@@ -1660,6 +1759,12 @@ export function Dashboard() {
     bump: data?.previewSeq, off: Boolean(checkpoint) || data?.settings?.compute?.previewCache === false });
   // The render button's line fills at the render's own speed (renderFill.js).
   const renderFill = useRenderFill(runningRender(data));
+  const codes = data?.agent?.codes ?? {};
+  const findings = useMemo(() => (checks?.data?.findings ?? []).map((finding) => {
+    const ref = String(finding.ref ?? "");
+    const layer = scene?.layers.find((entry) => ref === entry.id || ref === codes[entry.id] || ref.startsWith(`${entry.id}.`) || (codes[entry.id] && ref.startsWith(`${codes[entry.id]}.`)));
+    return { layerId: layer?.id, severity: finding.severity, text: `${finding.rule} ${finding.message}` };
+  }).filter((finding) => finding.layerId), [checks, scene, codes]);
   if (!data) {
     return (
       <div className="dash">
@@ -1668,13 +1773,6 @@ export function Dashboard() {
       </div>
     );
   }
-
-  const codes = data.agent?.codes ?? {};
-  const findings = (checks?.data?.findings ?? []).map((finding) => {
-    const ref = String(finding.ref ?? "");
-    const layer = scene?.layers.find((entry) => ref === entry.id || ref === codes[entry.id] || ref.startsWith(`${entry.id}.`) || (codes[entry.id] && ref.startsWith(`${codes[entry.id]}.`)));
-    return { layerId: layer?.id, severity: finding.severity, text: `${finding.rule} ${finding.message}` };
-  }).filter((finding) => finding.layerId);
   const paneProps = (number) => ({ focused: pane === number, zoomed: zoomed && pane === number, onFocus: setPane });
   // While a question (the confirm box) is open, everything behind it is inert: it cannot be
   // focused or clicked, so only the question's own buttons and y, n, Esc answer it.
@@ -1693,7 +1791,7 @@ export function Dashboard() {
   // On a phone the note is written in the notes view (the desktop writes it in the stage's bubble).
   const composer = draft && phone ? (
     <form className="note-form" aria-label="New note" onSubmit={(event) => { event.preventDefault(); submitDraft(); }}>
-      <label htmlFor="note-text">note at {clock(draft.time)}{draft.area ? ` · area ${draft.area.x},${draft.area.y} ${draft.area.width}×${draft.area.height}` : ""}</label>
+      <label htmlFor="note-text">note at {clock(draft.time)}{draft.area ? `, area ${draft.area.x},${draft.area.y} ${draft.area.width}×${draft.area.height}` : ""}</label>
       <textarea id="note-text" ref={noteRef} value={draft.text} maxLength={2000} placeholder="What should the agent change? Enter sends, Shift+Enter is a new line."
         onChange={(event) => setDraft({ ...draft, text: event.target.value })}
         onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submitDraft(); } }} />
@@ -1727,9 +1825,13 @@ export function Dashboard() {
             if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submitDraft(event.metaKey || event.ctrlKey); }
             if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); dropDraft(); }
           }} />
-        <span className="note-field-at" title={`At ${clock(draft.time)}, about ${about}`}><ToolIcon name="pin" />{clock(draft.time)}{draft.layer ? <span className="note-field-layer">{cut(about, 18)}</span> : null}</span>
-        <button type="button" className="voice-icon" onClick={dropDraft} aria-keyshortcuts="Escape" aria-label="Drop this note" title="Drop this note (Esc)"><ToolIcon name="x" /></button>
-        <button type="submit" className="note-field-send" aria-keyshortcuts="Enter" aria-label="Send the note" title="Send (Enter). ⌘Enter sends it marked urgent."><ToolIcon name="up" /></button>
+        <span className="note-field-at"><ToolIcon name="pin" />{clock(draft.time)}{draft.layer ? <span className="note-field-layer">{cut(about, 18)}</span> : null}</span>
+        <Tooltip label="Drop this note" shortcut="Esc">
+          <button type="button" className="voice-icon" onClick={dropDraft} aria-keyshortcuts="Escape" aria-label="Drop this note"><ToolIcon name="x" /></button>
+        </Tooltip>
+        <Tooltip label="Send note (Cmd+Enter marks urgent)" shortcut="Enter">
+          <button type="submit" className="note-field-send" aria-keyshortcuts="Enter" aria-label="Send the note"><ToolIcon name="up" /></button>
+        </Tooltip>
       </div>
     </form>
   ) : null;
@@ -1743,9 +1845,11 @@ export function Dashboard() {
           placeholder={`Note for ${messageTo}`}
           onChange={(event) => setMessageText(event.target.value)}
           onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendMessage(event.metaKey || event.ctrlKey); } }} />
-        <button type="submit" className="tb message-send" aria-label="Send" title="Send (Enter; ⌘Enter marks it urgent)">↵</button>
+        <Tooltip label="Send note (Cmd+Enter marks urgent)" shortcut="Enter" side="top">
+          <button type="submit" className="tb message-send" aria-label="Send">↵</button>
+        </Tooltip>
       </div>
-      <p className="message-hint">{readerLine(noteReader(data, now))}</p>
+      <MessageHint data={data} />
     </form>
   );
 
@@ -1794,16 +1898,23 @@ export function Dashboard() {
   // fills the window), and the history waits until the video is back.
   const refFront = screen.name === "main" && !phone && front === "reference" && Boolean(reading) && !zoomed;
   const historyShown = listOpen && !refFront && !(zoomed && pane !== 2);
+  const hasPageFoot = !phone && screen.name !== "main" && screen.name !== "try" && Boolean(projectId && doc);
   const topline = (
     <header className="topline" inert={waiting}>
-      <span className="title" title={projectName ? `kino: ${projectName}` : undefined}>
-        <button type="button" className="brand" onClick={() => setScreen({ name: "projects" })} title="All projects" aria-label="kino: all projects">kino</button>
+      <span className="title">
+        <Tooltip label="All projects">
+          <button type="button" className="brand" onClick={() => setScreen({ name: "projects" })} aria-label="kino: all projects">kino</button>
+        </Tooltip>
         {projectName ? <><span className="sr-only">, </span>
-          <button type="button" id="project-name" className={`project-name${screen.name === "brief" ? " current" : ""}`} aria-current={screen.name === "brief" ? "page" : undefined}
-            onClick={() => setScreen({ name: "brief" })} title="The brief, plan and media of this video" aria-label={`Project: ${projectName}. Its brief.`}>{cut(projectName, 28)}</button></> : null}
-        {screen.name !== "main" ? (
-          <button type="button" className="tb top-button back-stage" data-view="main" aria-keyshortcuts="F1" title="Back to your video (F1)" onClick={() => run("stage")}>
-            <LineIcon name="back" />Your video</button>
+          <Tooltip label="Brief, plan, and media for this video">
+            <button type="button" id="project-name" className={`project-name${screen.name === "brief" ? " current" : ""}`} aria-current={screen.name === "brief" ? "page" : undefined}
+              onClick={() => setScreen({ name: "brief" })} aria-label={`Project: ${projectName}. Its brief.`}>{cut(projectName, 28)}</button>
+          </Tooltip></> : null}
+        {screen.name !== "main" && !hasPageFoot && screen.name !== "try" ? (
+          <Tooltip label="Back to your video" shortcut="F1">
+            <button type="button" className="tb top-button back-stage" data-view="main" aria-keyshortcuts="F1" onClick={() => run("stage")}>
+              <LineIcon name="back" />Your video</button>
+          </Tooltip>
         ) : null}
       </span>
       <div className={`topbar${asking ? " asking" : ""}`}>
@@ -1816,8 +1927,16 @@ export function Dashboard() {
           <span className="needs-chip" role="status">
             {askingAgent ? <Bot color={askingAgent.color} mood="wait" size={14} still={still} /> : <span className="chip-dot" aria-hidden="true" />}
             <strong>{asking.who} needs you</strong> <span className="asking-what">{need?.todo ?? asking.what}{asking.more ? `, ${asking.more} more` : ""}</span>
-            {asking.keys.length ? <button type="button" className="tb chip-answer" onClick={() => run("allow")} aria-keyshortcuts="a" title={`${asking.keys[0][1]} (a)`}>{asking.keys[0][1]}</button> : null}
-            {phone && asking.keys[1] ? <button type="button" className="tb chip-answer" onClick={() => run("deny")} aria-keyshortcuts="d" title={`${asking.keys[1][1]} (d)`}>{asking.keys[1][1]}</button> : null}
+            {asking.keys.length ? (
+              <Tooltip label={asking.keys[0][1]} shortcut="a">
+                <button type="button" className="tb chip-answer" onClick={() => run("allow")} aria-keyshortcuts="a">{asking.keys[0][1]}</button>
+              </Tooltip>
+            ) : null}
+            {phone && asking.keys[1] ? (
+              <Tooltip label={asking.keys[1][1]} shortcut="d">
+                <button type="button" className="tb chip-answer" onClick={() => run("deny")} aria-keyshortcuts="d">{asking.keys[1][1]}</button>
+              </Tooltip>
+            ) : null}
           </span>
         ) : workChips.length ? chipsAtWork : idleLine(data, now) ? <span className="idle-line">{idleLine(data, now)}</span> : <span className="idle-line">no agent yet</span>}
         {message ? <span className={`message ${message.error ? "err" : "dim"}`} title={message.text}>{message.text}</span> : null}
@@ -1827,50 +1946,58 @@ export function Dashboard() {
             earlier lines beside it, in the same place open or closed. First in the row, so the
             others stay put on a screen without them. */}
         {screen.name === "main" && !phone ? (
-          <button type="button" className={`tb top-button timeline-toggle${stripOpen ? " on" : ""}`} aria-pressed={stripOpen}
-            aria-label={stripOpen ? "Timeline. Fold it to the shot strip" : "Timeline. Show every lane and layer"}
-            title={stripOpen ? "Fold the timeline to the shot strip" : "Show the timeline: every lane and layer"}
-            onClick={() => setStripOpen(!stripOpen)}>
-            <ToolIcon name="lanes" /><span className="tab-word">Timeline</span></button>
+          <Tooltip label={stripOpen ? "Fold timeline to shot strip" : "Show full timeline"}>
+            <button type="button" className={`tb top-button timeline-toggle${stripOpen ? " on" : ""}`} aria-pressed={stripOpen}
+              aria-label={stripOpen ? "Timeline. Fold it to the shot strip" : "Timeline. Show every lane and layer"}
+              onClick={() => setStripOpen(!stripOpen)}>
+              <ToolIcon name="lanes" /><span className="tab-word">Timeline</span></button>
+          </Tooltip>
         ) : null}
         {screen.name === "main" && !phone ? (
-          <button type="button" className={`tb top-button history-toggle${historyShown ? " on" : ""}`} aria-pressed={historyShown} aria-keyshortcuts="2" disabled={refFront}
-            aria-label={historyShown ? "History. Hide it" : "History. Show it"}
-            title={refFront ? "The history is back when the reference has been read" : historyShown ? "Hide the history" : "Show the history: earlier lines, checks and notes (2)"}
-            onClick={() => { if (listOpen) { setListOpen(false); focusPane(1); } else { setAgentViewOnly("agent"); focusPane(2); } }}>
-            <ToolIcon name="history" /><span className="tab-word">History</span></button>
+          <Tooltip label={refFront ? "History returns after reading reference" : historyShown ? "Hide history" : "Show history, checks, and notes"} shortcut={refFront ? "" : "2"}>
+            <button type="button" className={`tb top-button history-toggle${historyShown ? " on" : ""}`} aria-pressed={historyShown} aria-keyshortcuts="2" disabled={refFront}
+              aria-label={historyShown ? "History. Hide it" : "History. Show it"}
+              onClick={() => { if (listOpen) { setListOpen(false); focusPane(1); } else { setAgentViewOnly("agent"); focusPane(2); } }}>
+              <ToolIcon name="history" /><span className="tab-word">History</span></button>
+          </Tooltip>
         ) : null}
         {/* Follow agent (f): the stage goes where the agent works; a check while on, an empty box while off. */}
-        <button type="button" className={`tb top-button follow${follow ? " on" : ""}`} aria-pressed={follow} aria-keyshortcuts="f" title="Follow the agent (f)" onClick={() => run("follow")}>
-          <span className="follow-box" aria-hidden="true">{follow ? <LineIcon name="check" /> : null}</span>Follow agent</button>
-        {data.recording ? (
-          <button type="button" className="tb top-button recording" onClick={stopRecording}
-            title="An agent is recording the screen. Stop it (the recording so far is kept)" aria-label={`Recording the screen, ${recClock(now - data.recording.startedAt)}. Stop recording`}>
-            <span className="rec-dot" aria-hidden="true" /><span className="rec-time">{recClock(now - data.recording.startedAt)}</span> Stop</button>
-        ) : null}
-        <button type="button" className={`tb top-button${data.hold?.on ? " held" : ""}`} onClick={() => toggleHold()} aria-keyshortcuts="h" aria-pressed={Boolean(data.hold?.on)}
-          title={data.hold?.on ? "Release: agent writes work again (h)" : "Hold: pause agent writes (h)"}>
-          <Icon name="hold" /><span className="tab-word">{data.hold?.on ? "Release" : screen.name === "crew" ? "Hold all" : "Hold"}</span></button>
+        <Tooltip label={follow ? "Follow agent: on" : "Follow agent: off"} shortcut="f">
+          <button type="button" className={`tb top-button follow${follow ? " on" : ""}`} aria-pressed={follow} aria-keyshortcuts="f" onClick={() => run("follow")}>
+            <span className="follow-box" aria-hidden="true">{follow ? <LineIcon name="check" /> : null}</span>Follow agent</button>
+        </Tooltip>
+        {data.recording ? <RecordingButton startedAt={data.recording.startedAt} onStop={stopRecording} /> : null}
+        <Tooltip label={data.hold?.on ? "Release: agent writes work again" : "Hold: pause agent writes"} shortcut="h">
+          <button type="button" className={`tb top-button${data.hold?.on ? " held" : ""}`} onClick={() => toggleHold()} aria-keyshortcuts="h" aria-pressed={Boolean(data.hold?.on)}>
+            <Icon name="hold" /><span className="tab-word">{data.hold?.on ? "Release" : screen.name === "crew" ? "Hold all" : "Hold"}</span></button>
+        </Tooltip>
         {phone ? null : <>
-          <button type="button" id="share-button" className={`tb top-button icon-only${shareOpen ? " open" : ""}`} onClick={() => setShareOpen((open) => !open)} disabled={!projectId}
-            aria-label="Share" aria-haspopup="dialog" aria-expanded={shareOpen} aria-controls={shareOpen ? "share-box" : undefined} title="Share: make a link, or revoke one">
-            <Icon name="link" /></button>
+          <Tooltip label="Share links" disabled={shareOpen || !projectId}>
+            <button type="button" id="share-button" className={`tb top-button icon-only${shareOpen ? " open" : ""}`} onClick={() => setShareOpen((open) => !open)} disabled={!projectId}
+              aria-label="Share" aria-haspopup="dialog" aria-expanded={shareOpen} aria-controls={shareOpen ? "share-box" : undefined}>
+              <Icon name="link" /></button>
+          </Tooltip>
           {shareOpen && projectId ? <ShareBox data={data} now={now} onMake={makeLink} onRevoke={revokeLink}
             onClose={() => { setShareOpen(false); window.document.getElementById("share-button")?.focus(); }} /> : null}
-          <button type="button" className="tb top-button icon-only" onClick={() => setScreen({ name: "settings" })} aria-label="Settings" title="Settings">
-            <Icon name="gear" /></button>
+          <Tooltip label="Settings">
+            <button type="button" className="tb top-button icon-only" onClick={() => setScreen({ name: "settings" })} aria-label="Settings">
+              <Icon name="gear" /></button>
+          </Tooltip>
         </>}
-        <button type="button" className="tb top-button icon-only theme-switch" onClick={toggleTheme} aria-pressed={theme === "light"}
-          aria-label={theme === "light" ? "Light theme. Switch to dark" : "Dark theme. Switch to light"} title={theme === "light" ? "Switch to the dark theme" : "Switch to the light theme"}>
-          <Icon name={theme === "light" ? "sun" : "moon"} /></button>
+        <Tooltip label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}>
+          <button type="button" className="tb top-button icon-only theme-switch" onClick={toggleTheme} aria-pressed={theme === "light"}
+            aria-label={theme === "light" ? "Light theme. Switch to dark" : "Dark theme. Switch to light"}>
+            <Icon name={theme === "light" ? "sun" : "moon"} /></button>
+        </Tooltip>
         <span className={`render-split${rendering ? " is-rendering" : ""}`} style={renderBy?.color ? { "--who": renderBy.color } : undefined}>
-          <button type="button" className="tb top-render" onClick={() => (rendering ? setAgentView("session") : exportScene())} aria-keyshortcuts="r" disabled={!scene}
-            title={rendering ? `Rendering ${renderPercent}%${renderBy ? ` for ${theAgent(renderBy.name)}` : ""}: show the renders` : "Render this scene, final mp4 (r)"}
-            aria-label={rendering ? `Rendering, ${renderPercent} percent. Show the renders.` : "Render"}>
-            {rendering ? `${renderPercent}%` : "Render"}
-            {rendering ? <span className="render-line" style={renderFill?.style} aria-hidden="true" /> : null}
-          </button>
-          <Menu id="render-menu" label="" ariaLabel="Render options" listLabel="Render" title="Render: final, draft, format, cancel"
+          <Tooltip label={rendering ? `Rendering ${renderPercent}%${renderBy ? ` for ${theAgent(renderBy.name)}` : ""}` : "Render this scene (final MP4)"} shortcut="r" disabled={!scene}>
+            <button type="button" className="tb top-render" onClick={() => (rendering ? setAgentView("session") : exportScene())} aria-keyshortcuts="r" disabled={!scene}
+              aria-label={rendering ? `Rendering, ${renderPercent} percent. Show the renders.` : "Render"}>
+              {rendering ? `${renderPercent}%` : "Render"}
+              {rendering ? <span className="render-line" style={renderFill?.style} aria-hidden="true" /> : null}
+            </button>
+          </Tooltip>
+          <Menu id="render-menu" label="" ariaLabel="Render options" listLabel="Render" title="Render options: final, draft, format, cancel"
             value={null} options={renderOptions} onPick={pickRender} className="render-more" />
         </span>
       </span>
@@ -1925,9 +2052,48 @@ export function Dashboard() {
       onCancelRender={cancelRender} onShare={makeShare} onShares={() => setShareOpen(true)} share={share} onAddFiles={dropFiles} onExport={() => exportScene()} bare />
   );
 
-  let body;
+  // Keep desktop Screening stage mounted (visually hidden via .dash-offstage) while secondary
+  // screens are open so returning to the stage paints the decoded frame on frame 0 with zero black flash.
+  const desktopStage = !phone ? (
+    <main className={`panes screening${screen.name !== "main" ? " dash-offstage" : ""}${refFront ? ` ref-front${reading.kind === "sound" ? " ref-sound" : ""}` : listOpen && !(zoomed && pane !== 2) ? (wide ? " side" : " list-open") : ""}${stripOpen ? " strip-open" : ""}${zoomed ? " zoomed" : ""}${listOpen && agentView === "seen" && enlarged && seenFiles.includes(enlarged) ? " seen-open" : ""}`} aria-label="Dashboard" inert={waiting || screen.name !== "main"} aria-hidden={screen.name !== "main" || undefined}
+      style={{ "--stage-aspect": scene?.width && scene?.height ? scene.width / scene.height : 16 / 9 }}>
+      {stage}
+      {/* A reference being read stands beside the video, the two filling the frame's row; a click on the video brings it back alone. */}
+      {refFront ? <ReferenceFrame reference={reading} live={data.inspire.live?.id === reading.id ? data.inspire.live : null} inspire={data.inspire} onAll={() => setScreen({ name: "inspire" })} /> : null}
+      {refFront ? (
+        <Tooltip label="Bring your video back to the front">
+          <button type="button" className="ref-back" onClick={() => swapFront("main")} aria-label="Your video: bring it back to the front">
+            <span className="ref-back-pill"><LineIcon name="back" />Your video</span>
+          </button>
+        </Tooltip>
+      ) : null}
+      {/* The earlier lines, checks, looks and notes: right of the frame on a wide window, under
+          the frame (once it has stepped back) on a narrower one. Another pane filling the window
+          (+) takes the history's room too. */}
+      {listOpen && !refFront ? (
+        <PaneBoundary name="History">
+          <AgentPane {...paneProps(2)} data={data} agent={askingAgent ?? agentShown} still={still} now={now} view={agentView} onView={setAgentView} needs={needs.length} follow={follow} checks={checks} onRun={run} onAnswer={answer} onNoteSent={noteSent} onMaterial={answerMaterial}
+            underStage stageNoteOpen={Boolean(draft && !phone)} noteLine={noteLine} views={{
+              session, log, checks: log, notes: log,
+              seen: <SeenPane data={data} cursor={cursors[3]} enlarged={enlarged} onEnlarge={setEnlarged} still={still} onSelect={pickSeen} bare />,
+            }} />
+        </PaneBoundary>
+      ) : null}
+      {noteField ?? <Voice data={data} agent={askingAgent ?? agentShown} now={now} scene={scene} time={time} still={still}
+        onRun={run} onAnswer={answer} onMaterial={answerMaterial} onCancelRender={() => cancelRender()} onStopRecording={stopRecording} ask={inlineAsk} onShare={() => setShareOpen(true)} />}
+      <PaneBoundary name="Timeline">
+        <TimelinePane {...paneProps(3)} data={data} scene={scene} time={time} cursor={list === 5 ? cursors[5] : -1} selectedLayer={selectedLayer}
+          onSeek={(value) => { stopPlaying(); setView((current) => ({ ...current, time: value })); }} onSelectLayer={selectLayer} onTurn={selectTurn} viewTurn={checkpoint?.turn ?? null}
+          playing={playing} timeStore={timeStore} point={pointedRange ? point : null} onPoint={pointAt} still={still} now={now}
+          needAgent={need?.watch && need.key === "allow" ? need.agentId ?? null : undefined} previewList={previewList} rev={stageRev}
+          strip={!stripOpen} follow={follow} />
+      </PaneBoundary>
+    </main>
+  ) : null;
+
+  let secondaryBody = null;
   if (phone && screen.name === "main") {
-    body = (
+    secondaryBody = (
       <main className="phone-stack" aria-label="Dashboard" inert={waiting}>
         {waitingStop ? <StopCard key={waitingStop.id} {...stopCard(waitingStop)} compact />
           : recentLine ? <StopDone row={recentLine} onReopen={reopenStop} onKeepAsking={keepAsking} onDismiss={() => setRecentStop(null)} /> : null}
@@ -1945,34 +2111,7 @@ export function Dashboard() {
         {log}
       </main>
     );
-  } else if (screen.name === "main") {
-    body = (
-      <main className={`panes screening${refFront ? ` ref-front${reading.kind === "sound" ? " ref-sound" : ""}` : listOpen && !(zoomed && pane !== 2) ? (wide ? " side" : " list-open") : ""}${stripOpen ? " strip-open" : ""}${zoomed ? " zoomed" : ""}${listOpen && agentView === "seen" && enlarged && seenFiles.includes(enlarged) ? " seen-open" : ""}`} aria-label="Dashboard" inert={waiting}
-        style={{ "--stage-aspect": scene?.width && scene?.height ? scene.width / scene.height : 16 / 9 }}>
-        {stage}
-        {/* A reference being read stands beside the video, the two filling the frame's row; a click on the video brings it back alone. */}
-        {refFront ? <ReferenceFrame reference={reading} live={data.inspire.live?.id === reading.id ? data.inspire.live : null} inspire={data.inspire} onAll={() => setScreen({ name: "inspire" })} /> : null}
-        {refFront ? <button type="button" className="ref-back" onClick={() => swapFront("main")} aria-label="Your video: bring it back to the front"><span>Your video</span></button> : null}
-        {/* The earlier lines, checks, looks and notes: right of the frame on a wide window, under
-            the frame (once it has stepped back) on a narrower one. Another pane filling the window
-            (+) takes the history's room too. */}
-        {listOpen && !refFront ? (
-          <AgentPane {...paneProps(2)} data={data} agent={askingAgent ?? agentShown} still={still} now={now} view={agentView} onView={setAgentView} needs={needs.length} follow={follow} checks={checks} onRun={run} onAnswer={answer} onNoteSent={noteSent} onMaterial={answerMaterial}
-            underStage noteLine={noteLine} views={{
-              session, log, checks: log, notes: log,
-              seen: <SeenPane data={data} cursor={cursors[3]} enlarged={enlarged} onEnlarge={setEnlarged} still={still} onSelect={pickSeen} bare />,
-            }} />
-        ) : null}
-        {noteField ?? <Voice data={data} agent={askingAgent ?? agentShown} now={now} scene={scene} time={time} still={still}
-          onRun={run} onAnswer={answer} onMaterial={answerMaterial} onCancelRender={() => cancelRender()} onStopRecording={stopRecording} ask={inlineAsk} onShare={() => setShareOpen(true)} />}
-        <TimelinePane {...paneProps(3)} data={data} scene={scene} time={time} cursor={list === 5 ? cursors[5] : -1} selectedLayer={selectedLayer}
-          onSeek={(value) => { stopPlaying(); setView((current) => ({ ...current, time: value })); }} onSelectLayer={selectLayer} onTurn={selectTurn} viewTurn={checkpoint?.turn ?? null}
-          playing={playing} timeStore={timeStore} point={pointedRange ? point : null} onPoint={pointAt} still={still} now={now}
-          needAgent={need?.watch && need.key === "allow" ? need.agentId ?? null : undefined} previewList={previewList} rev={stageRev}
-          strip={!stripOpen} follow={follow} />
-      </main>
-    );
-  } else {
+  } else if (screen.name !== "main") {
     const back = () => setScreen({ name: "main" });
     const screens = {
       projects: () => <ProjectsScreen data={data} cursor={cursors.projects} onCursor={(index) => setCursors((value) => ({ ...value, projects: index }))} onOpen={openProject}
@@ -2012,7 +2151,11 @@ export function Dashboard() {
       help: () => <HelpScreen />,
       transcript: () => <TranscriptScreen data={data} />,
     };
-    body = <main className={`screen-wrap is-${screen.name}`} style={{ minHeight: 0, overflow: "auto" }} inert={waiting}>{(screens[screen.name] ?? screens.help)()}</main>;
+    secondaryBody = (
+      <main className={`screen-wrap is-${screen.name}`} style={{ minHeight: 0, overflow: "auto" }} inert={waiting}>
+        <PaneBoundary name={screen.name} key={screen.name}>{(screens[screen.name] ?? screens.help)()}</PaneBoundary>
+      </main>
+    );
   }
 
   return (
@@ -2021,9 +2164,10 @@ export function Dashboard() {
       onDragLeave={(event) => { if (event.currentTarget === event.target || !event.relatedTarget) setDragging(false); }}
       onDrop={(event) => { if (!event.dataTransfer?.files?.length) return; event.preventDefault(); setDragging(false); dropFiles([...event.dataTransfer.files]); }}>
       {topline}
-      {body}
+      {desktopStage}
+      {secondaryBody}
       {/* A page beside the stage keeps the cut and the agent's line in view, at its foot. */}
-      {!phone && screen.name !== "main" && screen.name !== "try" && projectId && doc ? <PageFoot data={data} agent={askingAgent ?? agentShown} now={now} scene={scene} time={time} onStage={() => focusPane(1)} /> : null}
+      {hasPageFoot ? <PageFoot data={data} agent={askingAgent ?? agentShown} now={now} scene={scene} time={time} onStage={() => focusPane(1)} /> : null}
       {judgeShown ? <JudgeBox key={judge.id} projectId={projectId} judge={judge}
         onPick={(pair, pick) => {
           if (judge.pairs.filter((entry) => !entry.pick && entry.n !== pair).length === 0) setJudgeReview(judge.id);
@@ -2053,10 +2197,35 @@ export function Dashboard() {
   );
 }
 
+/** Isolates secondary pane or screen errors so the video stage keeps running. */
+export class PaneBoundary extends React.Component {
+  state = { error: null };
+  static getDerivedStateFromError(error) { return { error }; }
+  componentDidCatch(error, info) {
+    this.props.onError?.(error, info);
+    globalThis.console?.error?.(`[kino:${this.props.name || "pane"}]`, error, info?.componentStack ?? "");
+  }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <section className="pane pane-error" role="alert">
+        <div className="pane-body">
+          <p className="err">{this.props.name ? `${this.props.name} stopped: ` : "Panel stopped: "}{this.state.error.message || "unknown error"}.</p>
+          <p><button type="button" className="tb tb-box" onClick={() => this.setState({ error: null })}>try again</button></p>
+        </div>
+      </section>
+    );
+  }
+}
+
 /** Shows what went wrong instead of a blank window, with a reload button. */
 export class DashboardBoundary extends React.Component {
   state = { error: null };
   static getDerivedStateFromError(error) { return { error }; }
+  componentDidCatch(error, info) {
+    this.props.onError?.(error, info);
+    globalThis.console?.error?.("[kino:dashboard]", error, info?.componentStack ?? "");
+  }
   render() {
     if (!this.state.error) return this.props.children;
     return (

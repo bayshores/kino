@@ -6,8 +6,9 @@
 // functions in lanes.js; the data comes from GET /dashboard/lanes (shots and spoken sentences),
 // the export renderer's frames (thumbnails, cached by the server and, by what they show, the browser)
 // and the media's peaks (waveforms).
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useEffect, useMemo, useRef, useState } from "react";
 import { frameKeys, frameUrl, mediaPeaks, sceneLanes } from "./api.js";
+import { useDocumentHidden } from "./useDocumentHidden.js";
 import { serverNow } from "./presence.js";
 import { nowBlock, renderAgent, runningRender } from "./topbar.js";
 import { useRenderFill } from "./renderFill.js";
@@ -30,31 +31,58 @@ export const STRIP_PX = { shots: 58, voice: 0, audio: 0, music: 20, agent: 0, yo
  */
 export function useSceneLanes(projectId, sceneId, rev) {
   const [value, setValue] = useState(null);
+  const hidden = useDocumentHidden();
   useEffect(() => {
     if (!projectId || !sceneId) { setValue(null); return undefined; }
-    let active = true;
-    sceneLanes(projectId, sceneId).then((lanes) => { if (active) setValue({ ...lanes, forRev: rev }); })
-      .catch(() => { if (active) setValue((old) => ({ ...(old?.sceneId === sceneId ? old : { sceneId, shots: null, voice: [] }), forRev: rev })); });
-    return () => { active = false; };
-  }, [projectId, sceneId, rev]);
+    if (hidden) return undefined;
+    const controller = new AbortController();
+    sceneLanes(projectId, sceneId, { signal: controller.signal })
+      .then((lanes) => { if (!controller.signal.aborted) setValue({ ...lanes, forRev: rev }); })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setValue((old) => ({ ...(old?.sceneId === sceneId ? old : { sceneId, shots: null, voice: [] }), forRev: rev }));
+        }
+      });
+    return () => { controller.abort(); };
+  }, [projectId, sceneId, rev, hidden]);
   return value?.sceneId === sceneId ? value : null;
 }
 
-// Peaks already read, by media id (a file's peaks never change).
+// Peaks already read, by media id: bounded LRU cache (max 128 entries). Failed fetches are evicted so retries work.
+const MAX_PEAK_CACHE = 128;
 const peakCache = new Map();
+function setPeak(id, value) {
+  if (peakCache.has(id)) peakCache.delete(id);
+  peakCache.set(id, value);
+  while (peakCache.size > MAX_PEAK_CACHE) {
+    peakCache.delete(peakCache.keys().next().value);
+  }
+}
 function usePeaks(ids) {
   const [, setCount] = useState(0);
+  const hidden = useDocumentHidden();
   const key = ids.join(",");
   useEffect(() => {
+    if (hidden) return undefined;
     let active = true;
     for (const id of ids) {
       if (peakCache.has(id)) continue;
-      peakCache.set(id, null);
-      mediaPeaks(id).then((peaks) => { peakCache.set(id, peaks); if (active) setCount((count) => count + 1); }).catch(() => {});
+      setPeak(id, null);
+      mediaPeaks(id)
+        .then((peaks) => { setPeak(id, peaks); if (active) setCount((count) => count + 1); })
+        .catch(() => { peakCache.delete(id); });
     }
     return () => { active = false; };
-  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
-  return (id) => peakCache.get(id) ?? null;
+  }, [key, hidden]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (id) => {
+    if (!peakCache.has(id)) return null;
+    const value = peakCache.get(id);
+    if (value != null) {
+      peakCache.delete(id);
+      peakCache.set(id, value);
+    }
+    return value ?? null;
+  };
 }
 
 /**
@@ -107,15 +135,20 @@ function ShotTile({ tile, src, percent, onSeek, duration }) {
  */
 function useFrameKeys(projectId, sceneId, rev, times, width, current) {
   const [answer, setAnswer] = useState(null);
+  const hidden = useDocumentHidden();
   const asked = times.join(",");
   useEffect(() => {
-    if (!projectId || !sceneId || !times.length || !current) return undefined;
-    let active = true;
-    frameKeys({ projectId, sceneId, times, width })
-      .then(({ keys }) => { if (active) setAnswer({ sceneId, width, keys: new Map(times.map((time, index) => [time, keys[index]])) }); })
+    if (!projectId || !sceneId || !times.length || !current || hidden) return undefined;
+    const controller = new AbortController();
+    frameKeys({ projectId, sceneId, times, width, signal: controller.signal })
+      .then(({ keys }) => {
+        if (!controller.signal.aborted) {
+          setAnswer({ sceneId, width, keys: new Map(times.map((time, index) => [time, keys[index]])) });
+        }
+      })
       .catch(() => {});
-    return () => { active = false; };
-  }, [projectId, sceneId, rev, width, asked, current]); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => { controller.abort(); };
+  }, [projectId, sceneId, rev, width, asked, current, hidden]); // eslint-disable-line react-hooks/exhaustive-deps
   return (time) => (answer?.sceneId === sceneId && answer.width === width ? answer.keys.get(time) ?? null : null);
 }
 
@@ -151,7 +184,9 @@ function LaneRender({ agent, render }) {
   return (
     <span className="lane-render" aria-label={`${agent.name} renders ${render.id ?? ""}: ${fill.percent}%`} role="img">
       <span className="lane-render-done" style={fill.style} />
-      <span className="lane-render-text" style={{ left: fill.left, "--fill-ms": fill.style["--fill-ms"] }}>{`${render.id ?? "render"} ${fill.percent}%`}</span>
+      <span className="lane-render-head" style={fill.style}>
+        <span className="lane-render-text">{`${render.id ?? "render"} ${fill.percent}%`}</span>
+      </span>
     </span>
   );
 }
@@ -161,7 +196,7 @@ function LaneRender({ agent, render }) {
  * a time on the track; `trackWidth` is the track in px; `onSeek`, `onTurn` and `viewTurn` as in
  * TimelinePane; `last` the timeline's who-changed-it-last ({layerId: {who, at, turn}}).
  */
-export function TimelineLanes({ model, data, scene, percent, trackWidth, onSeek, onTurn, viewTurn, last, still, now, pinTop = 0 }) {
+export const TimelineLanes = memo(function TimelineLanes({ model, data, scene, percent, trackWidth, tileBaseWidth = null, onSeek, onTurn, viewTurn, last, still, now, pinTop = 0 }) {
   const { rows, strip = false, shots, shotsCurrent = true, voice, voiceNames = [], sounds, musicId = null, agents, notes = [], duration } = model;
   // The song's beats on its lane: a thin line each, a stronger one on each bar line.
   const beats = useMemo(() => (musicId ? beatLines(data.record?.document?.cues, { duration, width: trackWidth || 800 }) : []), [musicId, data.record?.document?.cues, duration, trackWidth]);
@@ -184,12 +219,16 @@ export function TimelineLanes({ model, data, scene, percent, trackWidth, onSeek,
     return { top: pinTop + musicTop + agentRows.slice(0, at).reduce((sum, row) => sum + row.height, 0), bottom: agentRows.slice(at + 1).reduce((sum, row) => sum + row.height, 0) };
   };
   // A cut line per shot change, at least 4 px apart (a fast edit would draw a solid bar).
-  const cuts = spaced((shots ?? []).slice(1).map((shot) => shot.start), { duration, width: trackWidth || 800, gap: 4 });
+  const widthForLayout = trackWidth || 800;
+  const cuts = useMemo(() => spaced((shots ?? []).slice(1).map((shot) => shot.start), { duration, width: widthForLayout, gap: 4 }), [shots, duration, widthForLayout]);
   const aspect = scene ? scene.width / scene.height : 16 / 9;
-  const tiles = shotTiles(shots, { duration, width: trackWidth || 800, height: strip ? shotsHeight : shotsHeight - 4, aspect });
+  // Keep thumbnail layout anchored to the strip height and full timeline box width so toggling
+  // Timeline <-> Strip reuses the exact same cached frame keys and bitmaps with zero blank flash.
+  const tileWidthForLayout = tileBaseWidth || widthForLayout;
+  const tiles = useMemo(() => shotTiles(shots, { duration, width: tileWidthForLayout, height: STRIP_PX.shots, aspect }), [shots, duration, tileWidthForLayout, aspect]);
   const ratio = typeof window === "undefined" ? 1 : window.devicePixelRatio || 1;
-  const tileWidth = tiles.length ? ((tiles[0].end - tiles[0].start) / duration) * (trackWidth || 800) : 64;
-  const frameWidth = Math.max(64, Math.min(320, Math.ceil((tileWidth * ratio) / 32) * 32));
+  const tileWidth = tiles.length ? ((tiles[0].end - tiles[0].start) / duration) * tileWidthForLayout : 64;
+  const frameWidth = Math.max(64, Math.min(320, Math.ceil((tileWidth * ratio) / 64) * 64));
   const rev = data.record?.revision;
   // Each thumbnail's address (low: the server draws it after the stage's frames), loaded in order.
   // It names what the frame shows (its still key), not the revision, so an edit refetches only
@@ -225,7 +264,14 @@ export function TimelineLanes({ model, data, scene, percent, trackWidth, onSeek,
     const block = voice[index];
     return lane && block ? { x: lane.left + (block.start / duration) * lane.width, y: lane.top } : { x: 0, y: 0 };
   };
-  const bars = Math.max(20, Math.min(600, Math.round((trackWidth || 800) / 4)));
+  const bars = Math.max(20, Math.min(600, Math.round(widthForLayout / 4)));
+  const peakStamp = sounds.flatMap((group) => group.sounds).map((sound) => {
+    const p = peakOf(sound);
+    return `${sound.id}:${p ? p.peaks?.length ?? 1 : 0}`;
+  }).join(",");
+  const audioWaves = useMemo(() => new Map(
+    sounds.map((group) => [group.id, mixBars(group.sounds, peakOf, { duration, count: bars })]),
+  ), [sounds, peakStamp, duration, bars]); // eslint-disable-line react-hooks/exhaustive-deps
   const rendering = runningRender(data);
   const renderBy = rendering ? renderAgent(data, rendering) : null;
   return (
@@ -276,7 +322,7 @@ export function TimelineLanes({ model, data, scene, percent, trackWidth, onSeek,
               <div className={`track lane-audio${off(row)}${pinned}`} style={{ height: row.height, ...pinStyle }} onClick={seek} role="img"
                 aria-label={`${group.name}: ${group.sounds.map((sound) => `${group.sounds.length > 1 || sound.name !== group.name ? `${sound.name} ` : ""}plays ${spanText([sound.start, sound.end], duration)}`).join("; ")}`}>
                 {group.sounds.map((sound) => <span key={sound.id} className="audio-span" style={{ left: percent(sound.start), width: `calc(${percent(sound.end)} - ${percent(sound.start)})` }} />)}
-                <Wave bars={mixBars(group.sounds, peakOf, { duration, count: bars })} />
+                <Wave bars={audioWaves.get(group.id) ?? []} />
                 {row.id === musicId ? beats.map((line) => <span key={line.time} className={`beat-line${line.bar ? " bar-line" : ""}`} style={{ left: percent(line.time) }} aria-hidden="true" />) : null}
               </div>
             </React.Fragment>
@@ -334,7 +380,7 @@ export function TimelineLanes({ model, data, scene, percent, trackWidth, onSeek,
       {card ? <HoverCard id="voice-card" lines={card.lines} place={card.place} still={still} /> : null}
     </>
   );
-}
+});
 
 const cutName = (name) => (String(name).length > 12 ? `${String(name).slice(0, 11)}…` : String(name));
 

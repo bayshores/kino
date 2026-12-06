@@ -4,22 +4,32 @@
 import { accessHeaders, api } from "../client.js";
 
 let reviewKey = null;
+let inflightReviewKey = null;
 
 async function freshReviewKey() {
-  const { key } = await api("/dashboard/review-key", { method: "POST", body: {} });
-  reviewKey = key;
-  return key;
+  if (!inflightReviewKey) {
+    inflightReviewKey = api("/dashboard/review-key", { method: "POST", body: {} })
+      .then(({ key }) => {
+        reviewKey = key;
+        return key;
+      })
+      .finally(() => {
+        inflightReviewKey = null;
+      });
+  }
+  return inflightReviewKey;
 }
 
 /** A change from the dashboard. Gets a new review key once if the server restarted. */
-async function change(path, { method = "POST", body } = {}) {
-  const send = async () => api(`/dashboard/${path}`, { method, body: body ?? {}, headers: { "x-kino-review": reviewKey ?? await freshReviewKey() } });
+async function change(path, { method = "POST", body, signal } = {}) {
+  const send = async (key) => api(`/dashboard/${path}`, { method, body: body ?? {}, signal, headers: { "x-kino-review": key } });
+  const used = reviewKey ?? await freshReviewKey();
   try {
-    return await send();
+    return await send(used);
   } catch (error) {
-    if (error.status !== 403) throw error;
-    await freshReviewKey();
-    return send();
+    if (error.status !== 403 || signal?.aborted) throw error;
+    const next = reviewKey && reviewKey !== used ? reviewKey : await freshReviewKey();
+    return send(next);
   }
 }
 
@@ -29,11 +39,11 @@ export async function startSession() {
 }
 
 export const snapshot = (projectId) => api(`/dashboard/snapshot${projectId ? `?project=${encodeURIComponent(projectId)}` : ""}`);
-export const projectRecord = (projectId) => api(`/projects/${encodeURIComponent(projectId)}`);
+export const projectRecord = (projectId, options = {}) => api(`/projects/${encodeURIComponent(projectId)}`, options);
 export const turnReview = (projectId, turn) => api(`/dashboard/turn?project=${encodeURIComponent(projectId)}&turn=${encodeURIComponent(turn)}`);
 export const cacheUsage = () => api("/dashboard/cache");
 // The timeline's shots and spoken sentences for a scene (lanes.jsx).
-export const sceneLanes = (projectId, sceneId) => api(`/dashboard/lanes?project=${encodeURIComponent(projectId)}&scene=${encodeURIComponent(sceneId)}`);
+export const sceneLanes = (projectId, sceneId, options = {}) => api(`/dashboard/lanes?project=${encodeURIComponent(projectId)}&scene=${encodeURIComponent(sceneId)}`, options);
 // A sound file's waveform peaks ({peaks, secondsPerPeak, duration}).
 export const mediaPeaks = (id) => api(`/media/${encodeURIComponent(id)}/peaks`);
 export const mcpConfig = () => api("/mcp-config");
@@ -46,7 +56,7 @@ export const listTrash = () => api("/trash");
 export const restoreProject = (projectId) => api(`/projects/${encodeURIComponent(projectId)}/restore`, { method: "POST", body: {} });
 
 /** Runs an agent verb as you (notes add, check, render, project, history …). */
-export const act = (verb, input) => change(`act/${encodeURIComponent(verb)}`, { body: input });
+export const act = (verb, input, options = {}) => change(`act/${encodeURIComponent(verb)}`, { body: input, ...options });
 export const answerApproval = (id, answer) => change(`approvals/${encodeURIComponent(id)}`, { body: answer });
 export const setHold = (on, note = "") => change("hold", { body: { on, note } });
 export const stopRecording = () => change("recording/stop");
@@ -95,7 +105,10 @@ export async function uploadMedia(file, projectId) {
     body: file,
   });
   const text = await response.text();
-  const value = text ? JSON.parse(text) : null;
+  let value = null;
+  if (text) {
+    try { value = JSON.parse(text); } catch { value = null; }
+  }
   if (!response.ok) throw Object.assign(new Error(value?.error ?? `The file was refused (${response.status}).`), { status: response.status });
   return value;
 }
@@ -117,8 +130,8 @@ export function frameUrl({ projectId, sceneId, time, width, rev = null, key = nu
 const frameTime = (time) => (Math.round(time * 1000) / 1000).toString();
 
 /** The still keys of the newest revision's frames at `times`, `width` px wide: {revision, keys}. */
-export const frameKeys = ({ projectId, sceneId, times, width }) =>
-  api(`/dashboard/frame-keys?${new URLSearchParams({ project: projectId, scene: sceneId, w: String(width), t: times.map(frameTime).join(",") })}`);
+export const frameKeys = ({ projectId, sceneId, times, width, signal }) =>
+  api(`/dashboard/frame-keys?${new URLSearchParams({ project: projectId, scene: sceneId, w: String(width), t: times.map(frameTime).join(",") })}`, signal ? { signal } : {});
 
 /** One page of the storyboard of revision `rev` (4 shots a page), as the agent's look {mode:"board"} draws it. */
 export function boardPageUrl({ projectId, rev, page }) {

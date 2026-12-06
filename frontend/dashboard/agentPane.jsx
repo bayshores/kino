@@ -11,7 +11,7 @@
 // What waits for you is a card on top (NeedsYouCard); with no agent at work for 2 min the pane
 // folds to a slim rail (AgentRail) until something happens. The note box is at the bottom.
 // The facts are plain functions in agentView.js.
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Bot } from "./bot.jsx";
 import { moodOfRow } from "./bot.js";
 import { agentLog, agentSaid, agentTask, crewAgents, isWorking, paneIdle, planStep, railAgents, rowSentence, stepWords, turnWords } from "./agentView.js";
@@ -24,6 +24,7 @@ import * as server from "./api.js";
 import { AgentRail, Glyph, NeedsYouCard } from "./live.jsx";
 import { CrewView } from "./crewPane.jsx";
 import { ToolIcon } from "./voice.jsx";
+import { Tooltip } from "./tooltip.jsx";
 
 /** The views, in tab order: [id, word]. */
 export const AGENT_VIEWS = [["agent", "All"], ["log", "Edits"], ["seen", "Looks"], ["checks", "Checks"], ["notes", "Notes"], ["session", "Session"]];
@@ -49,8 +50,16 @@ function LogRow({ row, still, onSee, onUndo }) {
         </span>
         {row.images || row.rev != null ? (
           <span className="call-hover">
-            {row.images ? <button type="button" className="tb tb-box" onClick={onSee} title="See the frames it looked at (l)"><Glyph name="eye" /> See</button> : null}
-            {row.rev != null ? <button type="button" className="tb tb-box" onClick={() => onUndo(row.rev)} title="Undo this edit's turn"><Glyph name="undo" /> Undo</button> : null}
+            {row.images ? (
+              <Tooltip label="See the frames it looked at">
+                <button type="button" className="tb tb-box" onClick={onSee}><Glyph name="eye" /> See</button>
+              </Tooltip>
+            ) : null}
+            {row.rev != null ? (
+              <Tooltip label="Undo this edit's turn">
+                <button type="button" className="tb tb-box" onClick={() => onUndo(row.rev)}><Glyph name="undo" /> Undo</button>
+              </Tooltip>
+            ) : null}
           </span>
         ) : null}
         {more ? <button type="button" className="call-more" aria-expanded={open} aria-label={open ? "Hide the facts of this call" : "Show the facts of this call"} onClick={() => setOpen((value) => !value)}><ToolIcon name="down" /></button> : null}
@@ -86,11 +95,14 @@ export function AgentView({ data, agent, still, now, follow = null, onFollow, on
         {working ? <span className="agent-working"><Spinner still={still} /></span> : null}
         <div className="agent-what">
           <p className="agent-task">{task}</p>
-          <p className="agent-step dim">{[stepWords(planStep(data.agent?.plan)), agent.lastAt ? `last call ${ago(agent.lastAt, now)} ago` : ""].filter(Boolean).join(" · ")}</p>
+          <p className="agent-step dim">{[stepWords(planStep(data.agent?.plan)), agent.lastAt ? `last call ${ago(agent.lastAt, now)} ago` : ""].filter(Boolean).join(", ")}</p>
         </div>
         {follow != null ? (
-          <button type="button" className={`tb tb-box agent-follow${follow ? " on" : ""}`} aria-pressed={follow} onClick={onFollow}
-            title={follow ? "Follow the agent: on (f)" : "Follow the agent: off (f)"} aria-keyshortcuts="f"><Glyph name="eye" /> follow</button>
+          <Tooltip label={follow ? "Follow the agent: on" : "Follow the agent: off"} shortcut="f">
+            <button type="button" className={`tb tb-box agent-follow${follow ? " on" : ""}`} aria-pressed={follow} onClick={onFollow} aria-keyshortcuts="f">
+              <Glyph name="eye" /> follow
+            </button>
+          </Tooltip>
         ) : null}
       </div>
       {/* A run of the same call takes the wider time column ("22:27–22:30"). */}
@@ -109,7 +121,7 @@ export function AgentView({ data, agent, still, now, follow = null, onFollow, on
  * point button starts a note at a place on the stage (n). `onSent(note)` after a note is saved:
  * the dashboard then starts your agent when none is working (Dashboard.jsx noteSent).
  */
-function NoteBox({ data, agents, to, onTo, onPoint, onSent, inputRef }) {
+function NoteBox({ data, agents, to, onTo, onPoint, onSent, inputRef, dimmed = false }) {
   const [text, setText] = useState("");
   const [state, setState] = useState("");
   const target = agents.find((agent) => agent.id === to) ?? null;
@@ -128,7 +140,7 @@ function NoteBox({ data, agents, to, onTo, onPoint, onSent, inputRef }) {
   };
   useEffect(() => { if (!state || state === "sending") return undefined; const timer = setTimeout(() => setState(""), 4000); return () => clearTimeout(timer); }, [state]);
   return (
-    <form className="note-box" aria-label={`Note for ${name}`} onSubmit={(event) => { event.preventDefault(); send(); }}>
+    <form className={`note-box${dimmed ? " is-dimmed" : ""}`} inert={dimmed || undefined} aria-label={`Note for ${name}`} onSubmit={(event) => { event.preventDefault(); send(); }}>
       {agents.length > 1 ? (
         <label className="note-to" style={{ "--who": target?.color ?? "var(--fg1)" }}>
           <span className="sr-only">to</span>
@@ -139,11 +151,15 @@ function NoteBox({ data, agents, to, onTo, onPoint, onSent, inputRef }) {
           </select>
         </label>
       ) : null}
-      <textarea id="message-text" ref={inputRef} rows={1} value={text} maxLength={2000} placeholder={agents.length > 1 ? "Note" : `Note for ${name}`} aria-label={`Note for ${name} about the whole video`}
+      <textarea id="message-text" ref={inputRef} rows={1} value={text} maxLength={2000} disabled={dimmed} placeholder={agents.length > 1 ? "Note" : `Note for ${name}`} aria-label={`Note for ${name} about the whole video`}
         onChange={(event) => setText(event.target.value)}
         onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); send(event.metaKey || event.ctrlKey); } }} />
-      <button type="button" className="tb icon-button note-point" onClick={onPoint} aria-label="Point at the stage" title="Point at something on the stage (n)" aria-keyshortcuts="n"><Glyph name="point" /></button>
-      <button type="submit" className="tb icon-button note-send" disabled={!text.trim() || state === "sending"} aria-label="Send" title="Send (Enter; ⌘Enter marks it urgent)"><Glyph name="send" /></button>
+      <Tooltip label="Point at something on the stage" shortcut="n" side="top">
+        <button type="button" className="tb icon-button note-point" disabled={dimmed} onClick={onPoint} aria-label="Point at the stage" aria-keyshortcuts="n"><Glyph name="point" /></button>
+      </Tooltip>
+      <Tooltip label="Send note (Cmd+Enter marks urgent)" shortcut="Enter" side="top">
+        <button type="submit" className="tb icon-button note-send" disabled={dimmed || !text.trim() || state === "sending"} aria-label="Send"><Glyph name="send" /></button>
+      </Tooltip>
       <span className="sr-only" role="status">{state === "sending" ? "" : state}</span>
     </form>
   );
@@ -157,7 +173,7 @@ function NoteBox({ data, agents, to, onTo, onPoint, onSent, inputRef }) {
  * question's answer) wire its buttons. `underStage` is the stage's history: History on the top
  * line shows and hides it, and the agent's line under the frame takes the answers.
  */
-export function AgentPane({ data, agent, still, now, view, onView, views, noteLine = null, needs = 0, follow = null, checks = null, onRun, onAnswer, onMaterial, onNoteSent, underStage = false, ...pane }) {
+export const AgentPane = memo(function AgentPane({ data, agent, still, now, view, onView, views, noteLine = null, needs = 0, follow = null, checks = null, onRun, onAnswer, onMaterial, onNoteSent, underStage = false, stageNoteOpen = false, closing = false, ...pane }) {
   const tabsRef = useRef(null);
   const noteRef = useRef(null);
   const [only, setOnly] = useState(null);
@@ -202,13 +218,17 @@ export function AgentPane({ data, agent, still, now, view, onView, views, noteLi
       </section>
     );
   }
-  const title = crewMode ? <span>crew <span className="crew-count">{crew.length} working</span></span> : shownAgent ? <AgentName agent={shownAgent} /> : "agent";
+  const title = crewMode ? <span>crew <span className="crew-count">{crew.length} working</span></span> : shownAgent ? <AgentName agent={shownAgent} /> : "Agent";
   return (
-    <Pane {...pane} number={2} className={`p-agent live-pane${crewMode ? " crew-mode" : ""}`} style={color ? { "--who": color } : undefined} labelId="pane-2-title"
+    <Pane {...pane} number={2} className={`p-agent live-pane${crewMode ? " crew-mode" : ""}${closing ? " is-closing" : ""}`} style={color ? { "--who": color } : undefined} labelId="pane-2-title"
       name={title} title={!crewMode && shownAgent?.kind && shownAgent.kind !== shownAgent.name ? shownAgent.kind : ""}
       facts={<span className="pane-facts-row">
         <span className="turn-words">{turnWords(data)}</span>
-        {underStage ? null : <button type="button" className="tb icon-button pane-fold" onClick={() => { setPinned(false); setFolded(true); }} aria-label="Fold the agent pane" title="Fold to a rail"><Glyph name="fold" /></button>}
+        {underStage ? null : (
+          <Tooltip label="Fold to a rail">
+            <button type="button" className="tb icon-button pane-fold" onClick={() => { setPinned(false); setFolded(true); }} aria-label="Fold the agent pane"><Glyph name="fold" /></button>
+          </Tooltip>
+        )}
       </span>}>
       {/* Under the stage the agent's line (voice.jsx) asks and takes the answers. */}
       {underStage ? null : <NeedsYouCard data={data} still={still} now={now} onAnswer={onAnswer ?? (() => {})} onRun={onRun ?? (() => {})} onMaterial={onMaterial} />}
@@ -219,7 +239,7 @@ export function AgentPane({ data, agent, still, now, view, onView, views, noteLi
             {id === "agent" && crewMode ? "Crew" : word}
             {id === "session" && needs ? <span className="tab-count urgent" aria-label={`, ${needs} waiting for you`}>{needs}</span> : null}
             {id === "notes" && forYou ? <span className="tab-count urgent" aria-label={`, ${forYou} for you`}>{forYou}</span> : null}
-            {id === "checks" && checkCount ? <span className="tab-count" aria-label={`, ${checkCount} findings`} title={`${checks.data.errors ?? 0} errors · ${checks.data.warnings ?? 0} warnings, every check`}>{checkCount}</span> : null}
+            {id === "checks" && checkCount ? <span className="tab-count" aria-label={`, ${checkCount} findings`}>{checkCount}</span> : null}
           </button>
         ))}
       </div>
@@ -236,7 +256,7 @@ export function AgentPane({ data, agent, still, now, view, onView, views, noteLi
           </div>
         ) : views[view]}
       </div>
-      {noteLine === false ? null : <NoteBox key={data.projectId ?? ""} data={data} agents={crewMode ? crew : shownAgent ? [shownAgent] : []} to={to} onTo={setTo} onPoint={() => onRun?.("note")} onSent={onNoteSent} inputRef={noteRef} />}
+      {noteLine === false ? null : <NoteBox key={data.projectId ?? ""} data={data} agents={crewMode ? crew : shownAgent ? [shownAgent] : []} to={to} onTo={setTo} onPoint={() => onRun?.("note")} onSent={onNoteSent} inputRef={noteRef} dimmed={stageNoteOpen} />}
     </Pane>
   );
-}
+});

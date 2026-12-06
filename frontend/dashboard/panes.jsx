@@ -2,10 +2,12 @@
 // <section> you can focus (keys 1–5 or a click); Tab then moves through its buttons and
 // fields, and on to the next pane's. Each pane is a box with a header row: its title on the
 // left, facts and controls on the right.
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ResolveImage } from "./resolve.jsx";
 import { Icon as ControlIcon } from "./controls.jsx";
-import { createPortal, flushSync } from "react-dom";
+import { createPortal } from "react-dom";
+import { tickWhileShown } from "./visibleClock.js";
+import { Tooltip } from "./tooltip.jsx";
 import { ScenePreview } from "../components/ScenePreview.jsx";
 import { layerBounds } from "../layerBounds.js";
 import { expandComponents } from "../../engine/linkedComponents.js";
@@ -38,13 +40,12 @@ import { useRenderFill } from "./renderFill.js";
 
 const capital = (text) => String(text ?? "").replace(/^./, (letter) => letter.toUpperCase());
 
-/** A spinner that stands still (…) under reduced motion. */
+/** A spinner that stands still (…) under reduced motion and pauses while the window is hidden. */
 export function Spinner({ still }) {
   const [frame, setFrame] = useState(0);
   useEffect(() => {
     if (still) return undefined;
-    const timer = setInterval(() => setFrame((value) => (value + 1) % SPINNER.length), 100);
-    return () => clearInterval(timer);
+    return tickWhileShown(() => setFrame((value) => (value + 1) % SPINNER.length), 100);
   }, [still]);
   return <span className="cell braille s-working" aria-hidden="true">{still ? "…" : SPINNER[frame]}</span>;
 }
@@ -57,10 +58,15 @@ export function Status({ status, still }) {
   return <span className={`s-${status}`}>{look[0] ? <span className="cell" aria-hidden="true">{look[0]}</span> : <Spinner still={still} />} {look[1]}</span>;
 }
 
-/** An agent's name in its own color (F1 keeps every color readable on the dark panes). */
+const displayAgentName = (name) => {
+  const clean = String(name ?? "").trim();
+  if (!clean) return "Agent";
+  return /^agent(?:\s+\d+)?$/i.test(clean) ? capital(clean.toLowerCase()) : clean;
+};
+
+/** An agent's name in its own AA-safe ink color (--who-ink adapts for light mode). */
 export function AgentName({ agent, className = "agent-name", before = "" }) {
-  // `before` goes in the same text, so a screen reader hears "· Nova" and not a lone name.
-  return <span className={className} style={agent?.color ? { color: agent.color } : undefined}>{`${before}${agent?.name ?? "agent"}`}</span>;
+  return <span className={className} style={agent?.color ? { "--who": agent.color } : undefined}>{`${before}${displayAgentName(agent?.name)}`}</span>;
 }
 
 /**
@@ -80,7 +86,7 @@ export function Pane({ number, name, title, facts, focused, zoomed, onFocus, cla
   return (
     <section className={`pane ${className}${zoomed ? " is-zoomed" : ""}`} style={style} data-focused={focused} data-pane={number} tabIndex={-1}
       aria-labelledby={labelId} onMouseDown={() => onFocus(number)} onFocus={() => onFocus(number)}>
-      <h2 id={labelId} onBlur={titleBack}><span><span className="pane-name">{name}</span>{title ? <span className="dim"> · {title}</span> : null}</span></h2>
+      <h2 id={labelId} onBlur={titleBack}><span><span className="pane-name">{name}</span>{title ? <span className="dim"> {title}</span> : null}</span></h2>
       <div className="pane-facts">{facts}</div>
       <div className="pane-body">{children}</div>
     </section>
@@ -168,18 +174,19 @@ function FirstRun({ data, connected, onSend, onStop }) {
   );
 }
 
-export function Menu({ id, label, ariaLabel, listLabel, title, value, options, onPick, className = "" }) {
+export function Menu({ id, label, ariaLabel, listLabel, title, shortcut = "", value, options, onPick, onOpenChange, className = "" }) {
   const [place, setPlace] = useState(null);
   const buttonRef = useRef(null);
   const listRef = useRef(null);
   const open = Boolean(place);
+  useEffect(() => { onOpenChange?.(open); }, [open, onOpenChange]);
   const close = (refocus) => { setPlace(null); if (refocus) buttonRef.current?.focus(); };
-  // First drawn under the button and hidden; once drawn, its real height decides where it goes.
+  // First drawn off-screen before layout measurement; useLayoutEffect snaps it into place before paint (zero flash).
   const toggle = () => {
     if (open) { close(false); return; }
     const rect = buttonRef.current.getBoundingClientRect();
     setPlace({ left: Math.max(4, Math.min(rect.left, window.innerWidth - Math.max(rect.width, 80) - 4)), minWidth: rect.width,
-      top: rect.bottom + 2, visibility: "hidden", sized: false });
+      top: rect.bottom + 2, opacity: 0, sized: false, below: true });
   };
   useLayoutEffect(() => {
     if (!place || place.sized || !listRef.current || !buttonRef.current) return;
@@ -188,11 +195,11 @@ export function Menu({ id, label, ariaLabel, listLabel, title, value, options, o
     const roomBelow = window.innerHeight - rect.bottom - 2 - MENU_EDGE;
     const roomAbove = rect.top - 2 - MENU_EDGE;
     const below = height <= roomBelow || roomBelow >= roomAbove;
-    const { top, visibility, ...rest } = place;
+    const { top, opacity, ...rest } = place;
     // Once drawn its real width is known: keep it inside the window (a menu at the right edge opens leftward).
     const width = listRef.current.offsetWidth;
     rest.left = Math.max(4, Math.min(rest.left, window.innerWidth - width - 4));
-    setPlace({ ...rest, sized: true, maxHeight: Math.max(40, Math.floor(below ? roomBelow : roomAbove)),
+    setPlace({ ...rest, sized: true, below, maxHeight: Math.max(40, Math.floor(below ? roomBelow : roomAbove)),
       ...(below ? { top: rect.bottom + 2 } : { bottom: window.innerHeight - rect.top + 2 }) });
   }, [place]);
   const placed = Boolean(place?.sized);
@@ -232,14 +239,17 @@ export function Menu({ id, label, ariaLabel, listLabel, title, value, options, o
     else if (event.key === "Tab") close(true);
   };
   const root = buttonRef.current?.closest(".dash") ?? (typeof document === "undefined" ? null : document.body);
+  const trigger = (
+    <button ref={buttonRef} id={id} type="button" className={`tb menu-button ${className}`} aria-haspopup="menu" aria-expanded={open}
+      aria-label={ariaLabel} onClick={toggle}>
+      <span className="menu-value">{label}</span><Icon name="down" />
+    </button>
+  );
   return (
     <>
-      <button ref={buttonRef} id={id} type="button" className={`tb menu-button ${className}`} aria-haspopup="menu" aria-expanded={open}
-        aria-label={ariaLabel} title={title} onClick={toggle}>
-        <span className="menu-value">{label}</span><Icon name="down" />
-      </button>
+      {title && !open ? <Tooltip label={title} shortcut={shortcut}>{trigger}</Tooltip> : trigger}
       {open && root ? createPortal(
-        <div ref={listRef} className="menu" role="menu" aria-label={listLabel ?? ariaLabel} style={menuStyle(place)} onKeyDown={onKeyDown}>
+        <div ref={listRef} className={`menu${place?.below === false ? " is-above" : ""}`} role="menu" aria-label={listLabel ?? ariaLabel} style={menuStyle(place)} onKeyDown={onKeyDown}>
           {options.map((option) => (
             <button key={option.value} type="button" role="menuitemradio" tabIndex={-1} aria-checked={option.value === value} className="tb menu-item"
               onClick={() => { close(true); onPick(option.value); }}>{option.label}</button>
@@ -251,7 +261,7 @@ export function Menu({ id, label, ariaLabel, listLabel, title, value, options, o
 
 // A menu list keeps this far from the window's top and bottom edges.
 const MENU_EDGE = 6;
-const menuStyle = ({ sized, ...style }) => style;
+const menuStyle = ({ sized, below, ...style }) => style;
 
 // What a person chose to open or close stays chosen on this computer. Storage can be missing
 // or blocked (a private window); then the choice lasts until the page reloads.
@@ -315,7 +325,7 @@ function Section({ name, label, open, onToggle, count, urgent, children }) {
  * it is not the open one. `onMaterial(need, answer)` answers a material question ("option N",
  * "have" or "drop").
  */
-export function SessionPane({ data, still, cursor, sections: open, onSections: setOpen, onAnswer, onOpenApproval, onIdeas, onJudge, onTry, onMaterial, onStop, onReopen, onKeepAsking, onOpenProject, onCancelRender, onShare, onShares, share, onAddFiles, onExport, now, bare = false, ...pane }) {
+export const SessionPane = memo(function SessionPane({ data, still, cursor, sections: open, onSections: setOpen, onAnswer, onOpenApproval, onIdeas, onJudge, onTry, onMaterial, onStop, onReopen, onKeepAsking, onOpenProject, onCancelRender, onShare, onShares, share, onAddFiles, onExport, now, bare = false, ...pane }) {
   const fileRef = useRef(null);
   const toggle = (name) => setOpen((value) => ({ ...value, [name]: !value[name] }));
   const anyOpen = Object.keys(SECTIONS).some((name) => open[name]);
@@ -348,17 +358,20 @@ export function SessionPane({ data, still, cursor, sections: open, onSections: s
   const plan = planRows(data.agent?.plan);
   const renders = [...(data.renders ?? [])].reverse().slice(0, 6);
   const facts = (
-    <button type="button" className="tb icon-button" aria-expanded={anyOpen} onClick={() => setOpen(Object.fromEntries(Object.keys(SECTIONS).map((name) => [name, !anyOpen])))}
-      aria-label={anyOpen ? "Close the needs you, agents, brief, stops and plan sections" : "Open the needs you, agents, brief, stops and plan sections"} title={anyOpen ? "Close all sections" : "Open all sections"}>
-      <Icon name={anyOpen ? "up" : "down"} />
-    </button>
+    <Tooltip label={anyOpen ? "Close all sections" : "Open all sections"}>
+      <button type="button" className="tb icon-button" aria-expanded={anyOpen} onClick={() => setOpen(Object.fromEntries(Object.keys(SECTIONS).map((name) => [name, !anyOpen])))}
+        aria-label={anyOpen ? "Close the needs you, agents, brief, stops and plan sections" : "Open the needs you, agents, brief, stops and plan sections"}>
+        <Icon name={anyOpen ? "up" : "down"} />
+      </button>
+    </Tooltip>
   );
-  // The agent pane's session view (agentPane.jsx): the same sections, with the open-all button
-  // at the top instead of in a pane title.
+  const hasBrief = !brief.empty || brief.lines.length > 0;
+  // Omit empty sections (one-screen-direction.md) and omit duplicate top-bar Render/Share controls.
   const body = (
     <>
-      <Section name="needs-you" label="Needs you" open={open["needs-you"]} onToggle={toggle} count={needs.length} urgent={needs.length > 0}>
-        {needs.length === 0 ? <p className="faint indent">Nothing waits for you.</p> : needs.map((row, index) => {
+      {needs.length > 0 ? (
+        <Section name="needs-you" label="Needs you" open={open["needs-you"]} onToggle={toggle} count={needs.length} urgent>
+          {needs.map((row, index) => {
           // A stop in a project that is not open: open that project to see and answer it.
           if (row.type === "elsewhere") {
             const { round } = row;
@@ -467,65 +480,78 @@ export function SessionPane({ data, still, cursor, sections: open, onSections: s
             </div>
           );
         })}
-      </Section>
-      <Section name="agents" label="Agents" open={open.agents} onToggle={toggle} count={agents.length}>
-        {agents.length === 0 ? <p className="faint indent">None yet. Start one on the Crew page.</p> : agents.map((agent) => (
-          <p key={agent.id} className="row agent-row">
-            <span className="agent-bot"><Bot color={agent.color} mood={moodOfRow(data, agent, now)} size={14} still={still} /></span>
-            <span className="grow agent-words"><AgentName agent={agent} />{agent.kind && agent.kind !== agent.name ? <span className="dim">{agent.kind}</span> : null}{agent.offline ? <span className="dim">Not connected</span> : null}</span>
-            <Status status={agent.status} still={still} />
-          </p>
-        ))}
-      </Section>
-      <Section name="brief" label="Brief" open={open.brief} onToggle={toggle} count={brief.short}>
-        <BriefLines rows={brief} />
-      </Section>
-      <Section name="stops" label="Stops" open={open.stops} onToggle={toggle} count={stops.length}>
-        <StopLines rows={stops} onReopen={onReopen} onKeepAsking={onKeepAsking} />
-      </Section>
-      <Section name="plan" label="Plan" open={open.plan} onToggle={toggle} count={plan.length}>
-        {plan.length === 0 ? <p className="faint indent">No plan yet.</p> : plan.map((step, index) => (
-          <p key={index} className={`row plan-step ${step.state}`}>
-            <span className="plan-mark" aria-hidden="true">{step.state === "done" ? <ControlIcon name="check" /> : null}</span><span className="grow">{step.text}</span><span className="sr-only">({step.state})</span>
-          </p>
-        ))}
-      </Section>
+        </Section>
+      ) : null}
+      {agents.length > 0 ? (
+        <Section name="agents" label="Agents" open={open.agents} onToggle={toggle} count={agents.length}>
+          {agents.map((agent) => (
+            <p key={agent.id} className="row agent-row">
+              <span className="agent-bot"><Bot color={agent.color} mood={moodOfRow(data, agent, now)} size={14} still={still} /></span>
+              <span className="grow agent-words"><AgentName agent={agent} />{agent.kind && agent.kind !== agent.name ? <span className="dim">{agent.kind}</span> : null}{agent.offline ? <span className="dim">Not connected</span> : null}</span>
+              <Status status={agent.status} still={still} />
+            </p>
+          ))}
+        </Section>
+      ) : null}
+      {hasBrief ? (
+        <Section name="brief" label="Brief" open={open.brief} onToggle={toggle} count={brief.short}>
+          <BriefLines rows={brief} />
+        </Section>
+      ) : null}
+      {stops.length > 0 ? (
+        <Section name="stops" label="Stops" open={open.stops} onToggle={toggle} count={stops.length}>
+          <StopLines rows={stops} onReopen={onReopen} onKeepAsking={onKeepAsking} />
+        </Section>
+      ) : null}
+      {plan.length > 0 ? (
+        <Section name="plan" label="Plan" open={open.plan} onToggle={toggle} count={plan.length}>
+          {plan.map((step, index) => (
+            <p key={index} className={`row plan-step ${step.state}`}>
+              <span className="plan-mark" aria-hidden="true">{step.state === "done" ? <ControlIcon name="check" /> : null}</span><span className="grow">{step.text}</span><span className="sr-only">({step.state})</span>
+            </p>
+          ))}
+        </Section>
+      ) : null}
       <div className="session-section">
         <h3 className="section-head plain">Media</h3>
         <p className="row">
-          <button type="button" className="ui-btn" title="Or drop files on the window" onClick={() => fileRef.current?.click()} disabled={!data.projectId}><ControlIcon name="plus" />Add files</button>
+          <Tooltip label="Or drop files anywhere on the window">
+            <button type="button" className="ui-btn" onClick={() => fileRef.current?.click()} disabled={!data.projectId}><ControlIcon name="plus" />Add files</button>
+          </Tooltip>
           <input ref={fileRef} type="file" multiple hidden aria-label="Add media files" data-testid="media-input"
             onChange={(event) => { const files = [...event.target.files]; event.target.value = ""; if (files.length) onAddFiles(files); }} />
         </p>
       </div>
-      <div className="session-section">
-        <h3 className="section-head plain">Renders</h3>
-        <p className="row">
-          <button type="button" className="ui-btn" aria-keyshortcuts="e" onClick={onExport} disabled={!data.projectId}><ControlIcon name="film" />Render</button>
-          <button type="button" className="ui-btn" onClick={onShares} disabled={!data.projectId}><ControlIcon name="link" />Share</button>
-        </p>
-        {share ? <p className="agent" style={{ wordBreak: "break-all", whiteSpace: "normal" }}>{share}</p> : null}
-        {renders.length === 0 ? <p className="faint">None yet.</p> : renders.map((job) => (
-          <div key={job.id} className="row render-row">
-            {/* The revision and format drop out (to a hidden second line) when the column is narrow. */}
-            <span className="grow render-name" title={`${job.quality} ${job.id} r${job.rev} ${job.format}`}><span>{capital(job.quality)}</span> <span className="need-id">{job.id} r{job.rev} {job.format}</span></span>
-            {job.status === "done" ? <>
-              <span className="ui-chip">Done</span>
-              <a href={renderFileUrl(job.id)} download className="ui-btn quiet icon-only" aria-label={`Download the ${job.quality} render ${job.id}`} title="Download"><ControlIcon name="download" /></a>
-            </> : !RENDER_FINISHED.includes(job.status) ? <>
-              <RenderProgress job={job} />
-              <button type="button" className="ui-btn quiet icon-only" onClick={() => onCancelRender(job.id)} aria-keyshortcuts="x" title="Cancel" aria-label={`Cancel the ${job.quality} render ${job.id}`}><ControlIcon name="x" /></button>
-            </> : <span className={job.status === "canceled" ? "dim" : "s-failed"}>{capital(job.status)}</span>}
-          </div>
-        ))}
-      </div>
+      {renders.length > 0 || share ? (
+        <div className="session-section">
+          <h3 className="section-head plain">Renders</h3>
+          {share ? <p className="agent" style={{ wordBreak: "break-all", whiteSpace: "normal" }}>{share}</p> : null}
+          {renders.map((job) => (
+            <div key={job.id} className="row render-row">
+              {/* The revision and format drop out (to a hidden second line) when the column is narrow. */}
+              <span className="grow render-name"><span>{capital(job.quality)}</span> <span className="need-id">{job.id} r{job.rev} {job.format}</span></span>
+              {job.status === "done" ? <>
+                <span className="ui-chip">Done</span>
+                <Tooltip label="Download render">
+                  <a href={renderFileUrl(job.id)} download className="ui-btn quiet icon-only" aria-label={`Download the ${job.quality} render ${job.id}`}><ControlIcon name="download" /></a>
+                </Tooltip>
+              </> : !RENDER_FINISHED.includes(job.status) ? <>
+                <RenderProgress job={job} />
+                <Tooltip label="Cancel render" shortcut="x">
+                  <button type="button" className="ui-btn quiet icon-only" onClick={() => onCancelRender(job.id)} aria-keyshortcuts="x" aria-label={`Cancel the ${job.quality} render ${job.id}`}><ControlIcon name="x" /></button>
+                </Tooltip>
+              </> : <span className={job.status === "canceled" ? "dim" : "s-failed"}>{capital(job.status)}</span>}
+            </div>
+          ))}
+        </div>
+      ) : null}
     </>
   );
   // The agent pane's session view (agentPane.jsx): the same sections, with the open-all button
   // at the top instead of in a pane title.
   if (bare) return <div role="tabpanel" id="panel-session" aria-labelledby="tab-session" className="p-session view-panel"><div className="session-facts">{facts}</div>{body}</div>;
   return <Pane {...pane} number={1} name="session" className="p-session" labelId="pane-1-title" facts={facts}>{body}</Pane>;
-}
+});
 
 // ---- the time on screen while playing ---------------------------------------------------------
 
@@ -657,7 +683,7 @@ function stopLoading(image) {
   image.removeAttribute("src");
 }
 
-export function StagePane({ data, scene, time, rev, checkpoint, full, playing, fps, overlays, findings, selectedLayer, onPin, onFrameShown, timeStore, fontVersion, sound, onSoundOn, still, onToggleOutlines,
+export const StagePane = memo(function StagePane({ data, scene, time, rev, checkpoint, full, playing, fps, overlays, findings, selectedLayer, onPin, onFrameShown, timeStore, fontVersion, sound, onSoundOn, still, onToggleOutlines,
   onKey, onScene, onZoomPane, onNow, phone, onSeek, need = null, draft = null, previewList = null, soundTime = null,
   marks = [], onUnmark, onClearMarks, onChat, onChatStop, ...pane }) {
   const wrapRef = useRef(null);
@@ -668,6 +694,9 @@ export function StagePane({ data, scene, time, rev, checkpoint, full, playing, f
   const [failed, setFailed] = useState("");
   const loading = useRef(null);
   const [drag, setDrag] = useState(null);
+  const [sceneMenuOpen, setSceneMenuOpen] = useState(false);
+  const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
+  const toolbarMenuOpen = sceneMenuOpen || zoomMenuOpen;
   // "fit" fits the frame in the pane; a number is scene pixels to screen pixels (1 = 100%).
   const [zoom, setZoom] = useState("fit");
   // The playback clock's time, on the frame grid (the paused time while paused).
@@ -716,31 +745,28 @@ export function StagePane({ data, scene, time, rev, checkpoint, full, playing, f
     return () => { cancelAnimationFrame(frame); clearInterval(timer); };
   }, [playing, fps]);
 
-  // The frame gets the pane's room less the label line that sits right under it. It is measured
-  // and drawn in the same display frame (flushSync): the stage box shrinks with the pane at once
-  // (its CSS max-width), so drawing the new size a frame later showed one frame of the old
-  // picture cut to the smaller box (all black with light rays).
-  // Only a change of the pane's own size is drawn at once. The label line is as wide as the
-  // frame, so a long note in it (a failed frame's error) can wrap to another height when the
-  // frame changes size; drawing that at once, inside this observer's callback, resized the label
-  // again in the same display frame, and the browser stopped the loop with "ResizeObserver loop
-  // completed with undelivered notifications". A change of the label alone is drawn by React's
-  // next render instead, and the sizes settle over the next frames.
+  // Measure the stage pane safely via requestAnimationFrame (no flushSync re-entrancy inside
+  // ResizeObserver). Ignore 0x0 measurements while the stage is kept mounted off-stage so returning
+  // from Settings/Brief/Projects keeps the exact cached frame with zero black flash.
   useEffect(() => {
     const element = wrapRef.current;
     const label = labelRef.current;
     if (!element) return undefined;
-    const measure = (entries = []) => {
-      const width = element.clientWidth;
-      const height = Math.max(0, element.clientHeight - (label?.offsetHeight ?? 0));
-      const update = () => setBox((old) => (old.width === width && old.height === height ? old : { width, height }));
-      if (entries.some((entry) => entry.target === element)) flushSync(update);
-      else update();
+    let raf = 0;
+    const measure = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const width = element.clientWidth;
+        const height = Math.max(0, element.clientHeight - (label?.offsetHeight ?? 0));
+        if (width === 0 && height === 0) return;
+        setBox((old) => (old.width === width && old.height === height ? old : { width, height }));
+      });
     };
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     if (label) observer.observe(label);
-    return () => observer.disconnect();
+    measure();
+    return () => { cancelAnimationFrame(raf); observer.disconnect(); };
   }, []);
 
   // The frame row's height on the stage grid (--well-h), while the frame fits: on a window too
@@ -1011,29 +1037,37 @@ export function StagePane({ data, scene, time, rev, checkpoint, full, playing, f
   // short window) keeps them on the picture. A zoomed frame fills the column.
   const overFrame = scene && zoom === "fit" && displayWidth > 0 ? { "--frame-w": `${displayWidth}px` } : undefined;
   const toolbar = scene ? (
-    <div className="stage-toolbar" style={overFrame}>
-      {hasMenu ? <Menu id="scene-menu" label={sceneName} ariaLabel={`Scene: ${sceneName}`} listLabel="Scenes" title="Show another scene ({ and })"
-        value={scene.id} options={scenes.map((entry) => ({ value: entry.id, label: cut(entry.name || entry.id, 24) }))} onPick={onScene} className="scene-menu" />
+    <div className={`stage-toolbar${toolbarMenuOpen ? " menu-open" : ""}`} style={overFrame}>
+      {hasMenu ? <Menu id="scene-menu" label={sceneName} ariaLabel={`Scene: ${sceneName}`} listLabel="Scenes" title="Show another scene" shortcut="{ }"
+        value={scene.id} options={scenes.map((entry) => ({ value: entry.id, label: cut(entry.name || entry.id, 24) }))} onPick={onScene} onOpenChange={setSceneMenuOpen} className="scene-menu" />
         : <span className="scene-name">{sceneName}</span>}
       {/* Each fact is its own word group: no dots between them. */}
       <span className="stage-label" title={label}>{String(facts).split(" · ").map((fact, index) => <span key={index}>{fact}</span>)}</span>
-      {checkpoint ? <button type="button" className="tb tb-box" aria-label={`Back to now from the ${checkpoint} checkpoint (Esc)`} title="Back to now (Esc)"
-        onClick={(event) => {
-          // The button goes once it is pressed: the focus goes to the stage pane, not to the page.
-          event.currentTarget.closest("section.pane")?.focus();
-          onNow();
-        }}>now</button> : null}
+      {checkpoint ? (
+        <Tooltip label="Back to now" shortcut="Esc">
+          <button type="button" className="tb tb-box" aria-label={`Back to now from the ${checkpoint} checkpoint (Esc)`}
+            onClick={(event) => {
+              // The button goes once it is pressed: the focus goes to the stage pane, not to the page.
+              event.currentTarget.closest("section.pane")?.focus();
+              onNow();
+            }}>now</button>
+        </Tooltip>
+      ) : null}
       {/* GPU drawing was turned off after the GPU process quit (gpuState.js): only a restart brings it back. */}
-      {gpu.software ? <button type="button" className="tb tb-box gpu-chip" onClick={gpu.restart}
-        aria-label="kino is drawing on the CPU after a GPU problem, which is slow. Restart kino"
-        title="The GPU process quit, so kino draws on the CPU (slow, hot) until it restarts">cpu drawing · restart</button> : null}
+      {gpu.software ? (
+        <Tooltip label="GPU process quit; kino draws on CPU until restarted">
+          <button type="button" className="tb tb-box gpu-chip" onClick={gpu.restart}
+            aria-label="kino is drawing on the CPU after a GPU problem, which is slow. Restart kino">CPU drawing, restart</button>
+        </Tooltip>
+      ) : null}
       <span className="toolbar-gap" />
       <Menu id="stage-zoom" label={zoomLabel.toLowerCase()} ariaLabel={`Stage zoom: ${zoomLabel}`} listLabel="Stage zoom"
-        title="Zoom the frame: fit, or scene pixels at 25 to 200%" value={zoom} options={zooms} onPick={setZoom} className="zoom-menu stage-zoom" />
+        title="Zoom frame (fit or 25 to 200%)" value={zoom} options={zooms} onPick={setZoom} onOpenChange={setZoomMenuOpen} className="zoom-menu stage-zoom" />
       {phone ? null : (
-        <button type="button" className="tb icon-button" aria-pressed={Boolean(pane.zoomed)} onClick={onZoomPane}
-          aria-label={pane.zoomed ? "Restore the panes" : "Fill the window with the stage"} aria-keyshortcuts={pane.zoomed ? "_" : "+"}
-          title={pane.zoomed ? "Restore the panes (_ or Esc)" : "Fill the window with the stage (+)"}><Icon name={pane.zoomed ? "restore" : "expand"} /></button>
+        <Tooltip label={pane.zoomed ? "Restore panes" : "Fill window with stage"} shortcut={pane.zoomed ? "_" : "+"}>
+          <button type="button" className="tb icon-button" aria-pressed={Boolean(pane.zoomed)} onClick={onZoomPane}
+            aria-label={pane.zoomed ? "Restore the panes" : "Fill the window with the stage"} aria-keyshortcuts={pane.zoomed ? "_" : "+"}><Icon name={pane.zoomed ? "restore" : "expand"} /></button>
+        </Tooltip>
       )}
     </div>
   ) : null;
@@ -1153,10 +1187,15 @@ export function StagePane({ data, scene, time, rev, checkpoint, full, playing, f
       {scene ? (
         <div className="stage-transport" role="group" aria-label="Playback and view">
           <span className="transport-buttons">
-            <button type="button" className="tb icon-button" onClick={() => onKey("frame-back")} aria-label="One frame back" aria-keyshortcuts="," title="One frame back (,)"><Icon name="frame-back" /></button>
-            <button type="button" className="tb icon-button play-button" onClick={() => onKey("play")} aria-label={playing ? "Pause" : "Play"} aria-keyshortcuts="Space"
-              title={playing ? "Pause (space)" : "Play (space)"}><Icon name={playing ? "pause" : "play"} /></button>
-            <button type="button" className="tb icon-button" onClick={() => onKey("frame-forward")} aria-label="One frame forward" aria-keyshortcuts="." title="One frame forward (.)"><Icon name="frame-forward" /></button>
+            <Tooltip label="One frame back" shortcut=",">
+              <button type="button" className="tb icon-button" onClick={() => onKey("frame-back")} aria-label="One frame back" aria-keyshortcuts=","><Icon name="frame-back" /></button>
+            </Tooltip>
+            <Tooltip label={playing ? "Pause" : "Play"} shortcut="Space">
+              <button type="button" className="tb icon-button play-button" onClick={() => onKey("play")} aria-label={playing ? "Pause" : "Play"} aria-keyshortcuts="Space"><Icon name={playing ? "pause" : "play"} /></button>
+            </Tooltip>
+            <Tooltip label="One frame forward" shortcut=".">
+              <button type="button" className="tb icon-button" onClick={() => onKey("frame-forward")} aria-label="One frame forward" aria-keyshortcuts="."><Icon name="frame-forward" /></button>
+            </Tooltip>
             {/* The time under the frame (the status line has it on a phone): it says "playing" or
                 "paused" to a screen reader, and its data-state says the same. It stands between
                 play and the two frame-step buttons (stage.css). */}
@@ -1172,7 +1211,7 @@ export function StagePane({ data, scene, time, rev, checkpoint, full, playing, f
               event.preventDefault(); event.stopPropagation();
               onSeek?.(Math.max(0, Math.min(scene.duration, time + step)));
             }}>
-            <span className="scrub-done" style={{ width: `${Math.min(100, (shownTime / Math.max(0.001, scene.duration)) * 100)}%` }} />
+            <span className="scrub-done" style={{ transform: `scaleX(${Math.max(0, Math.min(1, shownTime / Math.max(0.001, scene.duration)))})` }} />
             {(data.agent?.notes ?? []).filter((note) => note.time != null && (!note.sceneId || note.sceneId === scene.id)).map((note) => (
               <span key={note.id} className={`scrub-note${note.status === "resolved" ? " done" : ""}`} style={{ left: `${Math.min(100, (note.time / Math.max(0.001, scene.duration)) * 100)}%` }} aria-hidden="true" />
             ))}
@@ -1183,31 +1222,48 @@ export function StagePane({ data, scene, time, rev, checkpoint, full, playing, f
               return (
                 <React.Fragment key={mark.id}>
                   {mark.b > mark.a ? <span className={`scrub-mark-range ${mark.kind}`} style={{ left: at(mark.a), width: `calc(${at(mark.b)} - ${at(mark.a)})` }} aria-hidden="true" /> : null}
-                  <button type="button" className={`scrub-mark ${mark.kind}`} aria-label={`Remove ${mark.kind} mark at ${mark.b} s`} title={`${mark.kind} ${mark.a === mark.b ? `${mark.b}` : `${mark.a} to ${mark.b}`} s (click removes)`}
-                    style={{ left: at(mark.b) }} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); onUnmark?.(mark); }} />
+                  <Tooltip label={`${mark.kind} ${mark.a === mark.b ? `${mark.b}` : `${mark.a} to ${mark.b}`} s (click removes)`} side="top">
+                    <button type="button" className={`scrub-mark ${mark.kind}`} aria-label={`Remove ${mark.kind} mark at ${mark.b} s`}
+                      style={{ left: at(mark.b) }} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); onUnmark?.(mark); }} />
+                  </Tooltip>
                 </React.Fragment>
               );
             })}
           </span>
           <span className="transport-marks" role="group" aria-label="Your marks">
-            <button type="button" className="tb icon-button mark-chip good" onClick={() => onKey("mark-good")} aria-label="Good moment" aria-keyshortcuts="m" title="Good moment (m)"><Icon name="mark-good" /></button>
-            <button type="button" className="tb icon-button mark-chip bad" onClick={() => onKey("mark-bad")} aria-label="Bad moment" aria-keyshortcuts="Shift+M" title="Bad moment (M)"><Icon name="mark-bad" /></button>
-            <button type="button" className="tb icon-button mark-chip note" onClick={() => onKey("note")} aria-label="Leave a note here" aria-keyshortcuts="n" title="Leave a note at this time (n)"><Icon name="note" /></button>
-            {marks.length ? <button type="button" className="tb icon-button mark-clear" onClick={() => onClearMarks?.()} aria-label="Clear my marks and viewing" title="Clear my marks and viewing"><Icon name="close" /></button> : null}
+            <Tooltip label="Good moment" shortcut="m">
+              <button type="button" className="tb icon-button mark-chip good" onClick={() => onKey("mark-good")} aria-label="Good moment" aria-keyshortcuts="m"><Icon name="mark-good" /></button>
+            </Tooltip>
+            <Tooltip label="Bad moment" shortcut="M">
+              <button type="button" className="tb icon-button mark-chip bad" onClick={() => onKey("mark-bad")} aria-label="Bad moment" aria-keyshortcuts="Shift+M"><Icon name="mark-bad" /></button>
+            </Tooltip>
+            <Tooltip label="Leave a note here" shortcut="n">
+              <button type="button" className="tb icon-button mark-chip note" onClick={() => onKey("note")} aria-label="Leave a note here" aria-keyshortcuts="n"><Icon name="note" /></button>
+            </Tooltip>
+            {marks.length ? (
+              <Tooltip label="Clear marks and viewing">
+                <button type="button" className="tb icon-button mark-clear" onClick={() => onClearMarks?.()} aria-label="Clear my marks and viewing"><Icon name="close" /></button>
+              </Tooltip>
+            ) : null}
           </span>
           <span className="transport-view" role="group" aria-label="On the frame" style={overFrame}>
-            <button type="button" className="tb" aria-pressed={Boolean(overlays.safe)} onClick={() => onKey("safe")} aria-keyshortcuts="s" title="The safe area (s)"><Icon name="safe" />safe</button>
-            <button type="button" className="tb" aria-pressed={Boolean(overlays.grid)} onClick={() => onKey("grid")} aria-keyshortcuts="g" title="The grid (g)"><Icon name="grid" />grid</button>
+            <Tooltip label="Safe area guides" shortcut="s" side="top">
+              <button type="button" className="tb" aria-pressed={Boolean(overlays.safe)} onClick={() => onKey("safe")} aria-keyshortcuts="s"><Icon name="safe" />safe</button>
+            </Tooltip>
+            <Tooltip label="Composition grid" shortcut="g" side="top">
+              <button type="button" className="tb" aria-pressed={Boolean(overlays.grid)} onClick={() => onKey("grid")} aria-keyshortcuts="g"><Icon name="grid" />grid</button>
+            </Tooltip>
             {/* One switch for every box drawn on the frame: the check's findings and the agents' marks. */}
-            <button type="button" className="tb boxes-button" aria-pressed={Boolean(overlays.findings || overlays.marks)} onClick={onToggleOutlines} aria-keyshortcuts="b"
-              title={overlays.findings || overlays.marks ? "Hide the boxes: check findings and the agents' marks (b)" : "Show the boxes: check findings and the agents' marks (b)"}>
-              <Icon name="boxes" />boxes</button>
+            <Tooltip label={overlays.findings || overlays.marks ? "Hide check and agent boxes" : "Show check and agent boxes"} shortcut="b" side="top">
+              <button type="button" className="tb boxes-button" aria-pressed={Boolean(overlays.findings || overlays.marks)} onClick={onToggleOutlines} aria-keyshortcuts="b">
+                <Icon name="boxes" />boxes</button>
+            </Tooltip>
           </span>
         </div>
       ) : null}
     </Pane>
   );
-}
+});
 
 // ---- [3] what the agent saw ------------------------------------------------------------------
 
@@ -1448,31 +1504,75 @@ export function topWaivers(waivedFindings) {
   }));
 }
 
+// Turn internal check rule IDs, refs, and agent-only op syntax into plain human descriptions.
+function humanizeCheckRule(rule) {
+  const clean = String(rule ?? "").trim();
+  if (!clean) return "";
+  return capital(clean.replace(/[_-]+/g, " "));
+}
+
+function humanizeCheckRef(ref, scenes = []) {
+  const clean = String(ref ?? "").trim();
+  if (!clean) return "";
+  const dot = clean.indexOf(".");
+  const tail = dot > 0 ? clean.slice(dot + 1) : clean;
+  for (const scene of scenes) {
+    if (scene.id === clean) return scene.name || clean;
+    const layer = (scene.layers ?? []).find((entry) => entry.id === clean || entry.id === tail);
+    if (layer) return layer.name || layer.id;
+  }
+  return tail.replace(/[_-]+/g, " ");
+}
+
+function humanizeCheckText(text, scenes = []) {
+  let clean = String(text ?? "");
+  // Translate agent-only JSON op snippets like `with {op:"source", name, text}` or `edit {...}`.
+  clean = clean.replace(/\bwith\s+(?:edit|notes|check|render|project|look)?\s*\{[^{}]*"?op"?\s*:\s*"?source"?[^{}]*\}/gi, "in the project brief");
+  clean = clean.replace(/\bwith\s+(?:edit|notes|check|render|project|look)?\s*\{[^{}]*"?op"?\s*:[^{}]*\}/gi, "in the project");
+  clean = clean.replace(/\b(?:run|call|use|send)?\s*(?:edit|notes|check|render|project|look)?\s*\{[^{}]*"?op"?\s*:[^{}]*\}/gi, "");
+  clean = clean.replace(/\{[^{}]*"[a-z_]+"[^{}]*\}/gi, "");
+  clean = clean.replace(/\bproject's\s+videoType\b/gi, "project type").replace(/\bvideoType\b/g, "project type");
+  clean = clean.replace(/\bs(\d+)\b/g, (match, num) => {
+    const idx = Number(num) - 1;
+    return scenes[idx]?.name || `Scene ${num}`;
+  });
+  clean = clean.replace(/\b([a-z]+_[a-z0-9_]+)\b/g, (_, id) => id.replace(/_/g, " "));
+  clean = clean.replace(/\s+([.,;:])/g, "$1").replace(/\s{2,}/g, " ").trim();
+  return clean;
+}
+
 /**
  * The checks tab: the findings the agent gets after each revision, one line each. Only the mark
- * is coloured (✕ error, ▲ warning); the rule, the layer, the time and the message are text, and the
- * fix is in plain words (fixWords). A long line ends with "…": its tooltip has all of it, and a
- * click or Enter opens it to full length.
+ * is coloured (✕ error, ▲ warning); internal rule IDs and agent op syntax are translated into
+ * plain words for people.
  */
-function CheckList({ checks, onSeek, onAsk }) {
+function CheckList({ checks, scenes = [], onSeek, onAsk }) {
   const [asked, setAsked] = useState([]);
   const [open, setOpen] = useState([]);
   const toggle = (key) => setOpen((value) => (value.includes(key) ? value.filter((entry) => entry !== key) : [...value, key]));
   const data = checks.data;
   // An answer without findings (an error, or an older server): its lines, marked the same way.
-  const rows = checks.error ? [{ severity: "error", what: "", message: checks.error, fix: "" }]
-    : Array.isArray(data?.findings) ? data.findings.map((finding) => ({
-      severity: finding.severity === "error" ? "error" : "warn",
-      rule: String(finding.rule ?? ""),
-      ref: String(finding.ref ?? ""),
-      at: atWords(finding.at),
-      time: Number.isFinite(Number(finding.at)) && finding.at != null && finding.at !== "" ? Number(finding.at) : null,
-      message: String(finding.message ?? ""),
-      fix: `${fixWords(finding.fix)}${finding.auto && finding.fix ? " (auto)" : ""}`,
-    }))
+  const rows = checks.error ? [{ severity: "error", what: "", message: checks.error, displayMessage: checks.error, fix: "", displayFix: "" }]
+    : Array.isArray(data?.findings) ? data.findings.map((finding) => {
+      const rawMessage = String(finding.message ?? "");
+      const rawFix = `${fixWords(finding.fix)}${finding.auto && finding.fix ? " (auto)" : ""}`;
+      return {
+        severity: finding.severity === "error" ? "error" : "warn",
+        rule: String(finding.rule ?? ""),
+        displayRule: humanizeCheckRule(finding.rule),
+        ref: String(finding.ref ?? ""),
+        displayRef: humanizeCheckRef(finding.ref, scenes),
+        at: atWords(finding.at),
+        time: Number.isFinite(Number(finding.at)) && finding.at != null && finding.at !== "" ? Number(finding.at) : null,
+        message: rawMessage,
+        displayMessage: humanizeCheckText(rawMessage, scenes) || rawMessage,
+        fix: rawFix,
+        displayFix: humanizeCheckText(rawFix, scenes),
+      };
+    })
       : String(checks.text ?? "").split("\n").slice(1).filter((line) => /^[EW] /.test(line)).map((line) => {
         const [message, fix = ""] = line.slice(2).split(" fix: ");
-        return { severity: line.startsWith("E ") ? "error" : "warn", message, fix };
+        return { severity: line.startsWith("E ") ? "error" : "warn", message, displayMessage: humanizeCheckText(message, scenes) || message, fix, displayFix: humanizeCheckText(fix, scenes) };
       });
   const errors = data?.errors ?? rows.filter((row) => row.severity === "error").length;
   const warnings = data?.warnings ?? rows.filter((row) => row.severity === "warn").length;
@@ -1488,7 +1588,7 @@ function CheckList({ checks, onSeek, onAsk }) {
         <p className="note-meta waived-chips" aria-label="Waived findings">
           {waivedTop.map((item) => (
             <span key={item.rule} className="note-chip c-queued" title={item.reason ? `waived: ${item.reason}` : "waived"}>
-              ×{item.count} {item.rule}<span className="sr-only">{item.reason ? ` (${item.reason})` : ""}</span>
+              ×{item.count} {humanizeCheckRule(item.rule)}<span className="sr-only">{item.reason ? ` (${item.reason})` : ""}</span>
             </span>
           ))}
         </p>
@@ -1497,19 +1597,18 @@ function CheckList({ checks, onSeek, onAsk }) {
         {rows.map((row, index) => {
           const key = `${index} ${row.rule ?? ""} ${row.ref ?? ""}`;
           const isOpen = open.includes(key);
-          const what = [row.rule, row.ref, row.at].filter(Boolean).join(" ");
           const word = row.severity === "error" ? "error" : "warning";
+          const displayWhat = [row.displayRule, row.displayRef].filter(Boolean).join(", ");
           return (
             <li key={key} className={isOpen ? "open" : undefined}>
-              <button type="button" className="tb check-row" aria-expanded={isOpen} onClick={(event) => { const item = event.currentTarget.parentElement; toggle(key); if (!isOpen && row.time != null) onSeek?.(row.time); if (!isOpen) requestAnimationFrame(() => item.scrollIntoView({ block: "nearest" })); }}
-                title={`${word}${what ? ` ${what}` : ""}: ${row.message}${row.fix ? `\nfix: ${row.fix}` : ""}`}>
+              <button type="button" className="tb check-row" aria-expanded={isOpen} onClick={(event) => { const item = event.currentTarget.parentElement; toggle(key); if (!isOpen && row.time != null) onSeek?.(row.time); if (!isOpen) requestAnimationFrame(() => item.scrollIntoView({ block: "nearest" })); }}>
                 <span className="check-at">{row.time != null ? clock(row.time) : ""}</span>
                 <ControlIcon name={row.severity === "error" ? "x" : "warning"} className={`check-mark ${row.severity === "error" ? "err" : "warn"}`} />
                 <span className="sr-only">{word}: </span>
                 <span className="check-text">
-                  <span className="check-line">{row.message}</span>
-                  {row.rule || row.ref ? <span className="check-line check-what">{row.rule ? <span className="check-rule">{row.rule}</span> : null}{row.ref ? <> {row.ref}</> : null}</span> : null}
-                  {row.fix ? <span className="check-line check-fix"><span className="sr-only">fix: </span>{row.fix}</span> : null}
+                  <span className="check-line">{row.displayMessage}</span>
+                  {displayWhat ? <span className="check-line check-what">{displayWhat}</span> : null}
+                  {row.displayFix ? <span className="check-line check-fix"><span className="sr-only">fix: </span>{row.displayFix}</span> : null}
                 </span>
               </button>
               {isOpen && onAsk && !checks.error ? (
@@ -1524,7 +1623,7 @@ function CheckList({ checks, onSeek, onAsk }) {
       {rows.length === 0 && !checks.error ? <p className="faint check-none">Nothing found.</p> : null}
       {data?.more ? <p className="dim">+{data.more} more, not shown</p> : null}
       {/* A note says why a check did not run and how to turn it on: it wraps, so all of it shows. */}
-      {(data?.notes ?? []).map((note, index) => <p key={index} className="check-note dim">{note}</p>)}
+      {(data?.notes ?? []).map((note, index) => <p key={index} className="check-note dim">{capital(humanizeCheckText(note, scenes) || note)}</p>)}
     </>
   );
 }
@@ -1538,10 +1637,10 @@ function keepRowInView(box, row) {
   else if (inner.bottom > bottom) box.scrollTop += Math.min(inner.bottom - bottom, inner.top - outer.top);
 }
 
-/** A note's frame, 80x45, with its numbered dot. Null for a note on the whole video. */
+/** A note's frame, 80x45, with its numbered dot. Null for a note on the whole video (no empty placeholder box). */
 function NoteThumb({ data, note, scenes }) {
   const scene = scenes.find((entry) => entry.id === note?.sceneId) ?? scenes[0];
-  if (note?.time == null || !scene || !data.projectId) return <span className="note-thumb" aria-hidden="true" />;
+  if (note?.time == null || !scene || !data.projectId) return null;
   const dot = noteDot(note);
   const src = frameUrl({ projectId: data.projectId, sceneId: scene.id, time: note.time, width: 160, rev: data.record?.revision, low: true });
   return (
@@ -1623,7 +1722,7 @@ function NoteThread({ data, notes, cursor, now, onNote }) {
   const lastReply = (note) => note.replies?.filter((reply) => reply.from === "agent").at(-1) ?? null;
   const toggle = (part) => setShown((value) => ({ ...value, [part]: !value[part] }));
   const needs = data.agent?.needs ?? [];
-  if (!rows.length && !groups.always.length && !groups.done.length && !needs.length) return <p className="faint note-empty">no notes yet</p>;
+  if (!rows.length && !groups.always.length && !groups.done.length && !needs.length) return <p className="faint note-empty">No notes yet.</p>;
   return (
     <div className="note-view">
       <NeedRows needs={needs} act={act} />
@@ -1706,7 +1805,7 @@ function NoteThread({ data, notes, cursor, now, onNote }) {
   );
 }
 
-export function LogPane({ data, tab, onTab, cursor, expanded, onToggle, onTurn, onReview, filter, onFilter, filterOpen, checks, onCompose, composer, onForwardComment, onNote, onSeek, still, now, bare = false, ...pane }) {
+export const LogPane = memo(function LogPane({ data, tab, onTab, cursor, expanded, onToggle, onTurn, onReview, filter, onFilter, filterOpen, checks, onCompose, composer, onForwardComment, onNote, onSeek, still, now, bare = false, ...pane }) {
   const turns = useMemo(() => turnRows(data, now), [data, now]);
   const shown = filter ? turns.filter((row) => `${row.id} ${row.summary} ${row.calls.map((call) => `${call.verb} ${callSummary(call)} ${call.summary}`).join(" ")}`.toLowerCase().includes(filter.toLowerCase())) : turns;
   // Turns that were already there when the log opened; a newer one slides in once (dashboard.css).
@@ -1779,7 +1878,7 @@ export function LogPane({ data, tab, onTab, cursor, expanded, onToggle, onTurn, 
         </div>
       ) : tab === "checks" ? (
         <div role="tabpanel" id="panel-checks" aria-labelledby="tab-checks">
-          {!checks ? <p className="faint">Checking</p> : <CheckList checks={checks} onSeek={onSeek} onAsk={(row) => onNote?.({ action: "add", text: `Fix this check finding: ${row.message}${row.rule ? ` (${[row.rule, row.ref].filter(Boolean).join(" ")})` : ""}`, ...(row.time != null ? { t: row.time } : {}) }, "Asked. The agent gets it with its next call.")} />}
+          {!checks ? <p className="faint">Checking</p> : <CheckList checks={checks} scenes={data.record?.document?.scenes ?? []} onSeek={onSeek} onAsk={(row) => onNote?.({ action: "add", text: `Fix this check finding: ${row.message}${row.rule ? ` (${[row.rule, row.ref].filter(Boolean).join(" ")})` : ""}`, ...(row.time != null ? { t: row.time } : {}) }, "Asked. The agent gets it with its next call.")} />}
         </div>
       ) : (
         <div role="tabpanel" id="panel-notes" aria-labelledby="tab-notes">
@@ -1821,7 +1920,7 @@ export function LogPane({ data, tab, onTab, cursor, expanded, onToggle, onTurn, 
       {panel}
     </Pane>
   );
-}
+});
 
 // ---- [5] timeline -------------------------------------------------------------------------------
 
@@ -1855,7 +1954,7 @@ const STRIP_RULER_PX = 16;
  * per layer. `needAgent` is the agent a "needs you" row waits for (null: none named), or
  * undefined when nothing waits: then the range that wait is about is outlined.
  */
-export function TimelinePane({ data, scene, time, cursor, selectedLayer, onSeek, onSelectLayer, onTurn, viewTurn, playing, timeStore, point = null, onPoint, still, now, needAgent, previewList = null, rev = null, strip = false, follow = false, ...pane }) {
+export const TimelinePane = memo(function TimelinePane({ data, scene, time, cursor, selectedLayer, onSeek, onSelectLayer, onTurn, viewTurn, playing, timeStore, point = null, onPoint, still, now, needAgent, previewList = null, rev = null, strip = false, follow = false, ...pane }) {
   const rows = timelineRows(scene);
   const duration = Math.max(0.01, Number(scene?.duration) || 0.01);
   const scrollRef = useRef(null);
@@ -1873,6 +1972,7 @@ export function TimelinePane({ data, scene, time, cursor, selectedLayer, onSeek,
     if (!element) return undefined;
     const measure = () => {
       const width = element.clientWidth;
+      if (width === 0) return;
       const label = labelRef.current?.offsetWidth ?? 0;
       const end = labelRef.current?.parentElement ? parseFloat(getComputedStyle(labelRef.current.parentElement).paddingRight) || 0 : 0;
       setRoom((old) => (old.width === width && old.label === label && old.end === end ? old : { width, label, end }));
@@ -2041,14 +2141,18 @@ export function TimelinePane({ data, scene, time, cursor, selectedLayer, onSeek,
   const facts = scene ? (<>
     {need ? <span className="tl-need-words">{need.text}</span> : <NewButton count={newCount} onSeen={changes.markSeen} />}
     <span className="zoom-group" role="group" aria-label="Timeline zoom">
-      <button type="button" ref={zoomOutRef} className="tb zoom-step" onClick={() => step(-1)} disabled={zoom === TIMELINE_ZOOMS[0]} aria-label="Zoom the timeline out" title="Zoom out"><Icon name="minus" /></button>
-      <button type="button" ref={zoomInRef} className="tb zoom-step" onClick={() => step(1)} disabled={zoom === TIMELINE_ZOOMS.at(-1)} aria-label="Zoom the timeline in" title="Zoom in"><Icon name="plus" /></button>
-      <Menu id="timeline-zoom" label={zoomName(zoom)} ariaLabel={`Timeline zoom: ${zoomName(zoom)}`} listLabel="Timeline zoom" title="Timeline zoom: Fit shows the whole scene"
+      <Tooltip label="Zoom timeline out" side="top">
+        <button type="button" ref={zoomOutRef} className="tb zoom-step" onClick={() => step(-1)} disabled={zoom === TIMELINE_ZOOMS[0]} aria-label="Zoom the timeline out"><Icon name="minus" /></button>
+      </Tooltip>
+      <Tooltip label="Zoom timeline in" side="top">
+        <button type="button" ref={zoomInRef} className="tb zoom-step" onClick={() => step(1)} disabled={zoom === TIMELINE_ZOOMS.at(-1)} aria-label="Zoom the timeline in"><Icon name="plus" /></button>
+      </Tooltip>
+      <Menu id="timeline-zoom" label={zoomName(zoom)} ariaLabel={`Timeline zoom: ${zoomName(zoom)}`} listLabel="Timeline zoom" title="Timeline zoom (Fit shows the whole scene)"
         value={zoom} options={TIMELINE_ZOOMS.map((value) => ({ value, label: zoomName(value) }))} onPick={setZoom} className="zoom-menu" />
     </span>
   </>) : null;
   return (
-    <Pane {...pane} number={3} name="timeline" className={`p-timeline${strip ? " strip" : ""}`} labelId="pane-3-title" facts={facts}>
+    <Pane {...pane} number={3} name="timeline" className={`p-timeline${strip ? " strip" : ""}${!scene ? " is-empty" : ""}`} labelId="pane-3-title" facts={facts}>
       {!scene ? <p className="tl-none"><span className="sr-only">No video yet.</span></p> : (
         <div className={`tl-scroll${zoom > 1 ? " wide" : ""}${story ? " has-story" : ""}`} ref={scrollRef} style={{ "--tl-head": `${headPx}px` }}>
           <div className="tl-content" style={{ ...(trackWidth ? { "--tl-track": `${trackWidth}px` } : {}), gridTemplateRows: headRows.map((value) => `${value}px`).join(" ") }}>
@@ -2093,11 +2197,13 @@ export function TimelinePane({ data, scene, time, cursor, selectedLayer, onSeek,
               <Playhead timeStore={timeStore} playing={playing} time={time} duration={duration} marker />
             </div>
             {story ? <StoryRow parts={parts} percent={percent} timeStore={timeStore} playing={playing} time={time} duration={duration} /> : null}
-            <TimelineLanes model={lanes} data={data} scene={scene} percent={percent} trackWidth={trackWidth || 800} onSeek={onSeek} onTurn={onTurn}
+            <TimelineLanes model={lanes} data={data} scene={scene} percent={percent} trackWidth={trackWidth || 800} tileBaseWidth={(room.width || 800) * zoom} onSeek={onSeek} onTurn={onTurn}
               viewTurn={viewTurn} last={changes.last} still={still} now={now} pinTop={rulerPx} />
             {/* The scene's layers, one row each: pick one to point the agent at it. */}
-            {strip ? null : <><span className="tl-label layers-head" aria-hidden="true">layers</span>
-            <span className="track layers-head" aria-hidden="true"><span className="dim">{rows.length}</span></span></>}
+            {strip ? null : <>
+              <span className="tl-label layers-head" aria-hidden="true"><span>layers</span><span className="tl-layers-count">{rows.length}</span></span>
+              <span className="track layers-head" aria-hidden="true" />
+            </>}
             {(strip ? [] : rows).map((row, index) => (
               <React.Fragment key={row.id}>
                 <button type="button" data-layer={row.id} className={`tb tl-label row-button${selectedLayer === row.id ? " selected" : ""}${cursor === index ? " on" : ""}`} style={row.depth ? { paddingLeft: `calc(var(--tl-pad) + ${row.depth}ch)` } : undefined}
@@ -2141,14 +2247,14 @@ export function TimelinePane({ data, scene, time, cursor, selectedLayer, onSeek,
       {card ? <HoverCard id="tl-card" lines={card} place={hover} still={still} /> : null}
     </Pane>
   );
-}
+});
 
 // A selected layer's values, read only (plan §5.5 "point at something").
 function layerValues(layer) {
   const fields = ["type", "x", "y", "width", "height", "rotation", "scale", "opacity", "fill", "color", "text", "fontFamily", "fontSize", "role"];
   const parts = fields.filter((key) => layer[key] !== undefined && layer[key] !== null && layer[key] !== "")
     .map((key) => `${key} ${typeof layer[key] === "number" ? Math.round(layer[key] * 100) / 100 : cut(typeof layer[key] === "object" ? JSON.stringify(layer[key]) : layer[key], 40)}`);
-  return `${layer.name || layer.id} · ${parts.join(" · ")} · ${(layer.animations ?? []).length} anims`;
+  return `${layer.name || layer.id}: ${[...parts, `${(layer.animations ?? []).length} anims`].join(", ")}`;
 }
 
 // ---- the key line and the status line --------------------------------------------------------
@@ -2167,7 +2273,7 @@ function PlayTime({ timeStore, playing, time, duration }) {
  * so it keeps what they do not: hold, a stop waiting in another project, kino's MCP traffic,
  * the checks and the connection. `inert` while a question is open: the checks button is behind it.
  */
-export function StatusLine({ data, scene, time, playing, timeStore, checks, onChecks, connection, still, now, compact = false, inert = false }) {
+export const StatusLine = memo(function StatusLine({ data, scene, time, playing, timeStore, checks, onChecks, connection, still, now, compact = false, inert = false }) {
   const agent = agentRows(data, now)[0];
   // More than one agent at work: the line names them all, each in its color.
   const active = activeAgents(data, now);
@@ -2176,7 +2282,7 @@ export function StatusLine({ data, scene, time, playing, timeStore, checks, onCh
   const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
   // No project: nothing to check. A check that failed says so instead of waiting forever.
   // The wide window's line is quieter: "Checks: 0 errors, 2 warnings".
-  const counts = checks?.data ? (compact ? `Checks: ${plural(checks.data.errors ?? 0, "error")}, ${plural(checks.data.warnings ?? 0, "warning")}` : `checks ${plural(checks.data.errors ?? 0, "error")} · ${plural(checks.data.warnings ?? 0, "warning")}`)
+  const counts = checks?.data ? (compact ? `Checks: ${plural(checks.data.errors ?? 0, "error")}, ${plural(checks.data.warnings ?? 0, "warning")}` : `checks ${plural(checks.data.errors ?? 0, "error")}, ${plural(checks.data.warnings ?? 0, "warning")}`)
     : !data.projectId ? (compact ? "Checks" : "checks") : checks?.error ? (compact ? "Checks failed" : "checks failed") : compact ? "Checking" : "checks …";
   const project = data.projects.find((entry) => entry.id === data.projectId);
   const stop = waitingStopOf(data);
@@ -2185,17 +2291,17 @@ export function StatusLine({ data, scene, time, playing, timeStore, checks, onCh
   return (
     <footer className={`statusline${compact ? " compact" : ""}`} aria-label="Status" inert={inert}>
       {/* On a wide window the line under the frame and the top line's button say the hold and the stop. */}
-      {data.hold?.on && !compact ? <span className="hold">HOLD · agent writes paused</span> : null}
+      {data.hold?.on && !compact ? <span className="hold">HOLD: agent writes paused</span> : null}
       {compact ? null : many ? (
         // The spinner only while one of them works; an agent that waits for you or failed says so.
         <span className="status-agents" title={many}>
           {active.some((entry) => entry.status === "working") ? <><Spinner still={still} /> </> : null}{active.length} agents{active.map((entry) => (
-            <React.Fragment key={entry.id}> <span className="dim">·</span> <Bot className="status-bot" color={entry.color} mood={moodOfRow(data, entry, now)} size={14} still={still} /><AgentName agent={entry} />{entry.status === "working" ? null : <> <Status status={entry.status} still={still} /></>}</React.Fragment>
+            <React.Fragment key={entry.id}>, <Bot className="status-bot" color={entry.color} mood={moodOfRow(data, entry, now)} size={14} still={still} /><AgentName agent={entry} />{entry.status === "working" ? null : <> <Status status={entry.status} still={still} /></>}</React.Fragment>
           ))}
         </span>
-      ) : <span>{agent ? <><Bot className="status-bot" color={agent.color} mood={moodOfRow(data, agent, now)} size={14} still={still} /><Status status={agent.status} still={still} /> <AgentName agent={agent} before="· " /></> : <span className="s-idle">○ no agent yet</span>}</span>}
-      {stop && !compact ? <span className="s-needs-you"><span aria-hidden="true">◉</span> {stopName(stop)} waits for you · asked {timeOfDay(stop.askedAt)}</span> : null}
-      {other && !compact ? <span className="s-needs-you"><span aria-hidden="true">◉</span> {stopName(other.round)} waits for you in {other.name} · asked {timeOfDay(other.round.askedAt)}</span> : null}
+      ) : <span>{agent ? <><Bot className="status-bot" color={agent.color} mood={moodOfRow(data, agent, now)} size={14} still={still} /><Status status={agent.status} still={still} /> <AgentName agent={agent} before=" " /></> : <span className="s-idle">○ no agent yet</span>}</span>}
+      {stop && !compact ? <span className="s-needs-you"><span aria-hidden="true">◉</span> {stopName(stop)} waits for you, asked {timeOfDay(stop.askedAt)}</span> : null}
+      {other && !compact ? <span className="s-needs-you"><span aria-hidden="true">◉</span> {stopName(other.round)} waits for you in {other.name}, asked {timeOfDay(other.round.askedAt)}</span> : null}
       {compact ? null : <>
         <span>{project ? `${data.projectId} › ${scene?.name || scene?.id || ""}` : "no project"}</span>
         <PlayTime timeStore={timeStore} playing={playing} time={time} duration={scene?.duration ?? 0} />
@@ -2203,13 +2309,14 @@ export function StatusLine({ data, scene, time, playing, timeStore, checks, onCh
       </>}
       <span className="s-mcp" title="What kino sent and received over MCP for this project">{tokens(trafficTokens(data))} tokens</span>
       {/* The check counts are a link: it opens the checks view, which says what each one is. */}
-      <button type="button" className={`tb s-checks${checks?.data?.errors ? " err" : checks?.data?.warnings ? " warn" : ""}`} onClick={onChecks} disabled={!data.projectId}
-        title={checks?.error ?? "Show the checks: each error and warning, the layer it is about and its fix"}>{counts}</button>
+      <Tooltip label={checks?.error ?? "Show checks, errors, and warnings"} side="top">
+        <button type="button" className={`tb s-checks${checks?.data?.errors ? " err" : checks?.data?.warnings ? " warn" : ""}`} onClick={onChecks} disabled={!data.projectId}>{counts}</button>
+      </Tooltip>
       {data.restart ? <RestartChip /> : null}
       <span className={`s-live ${connection.state === "live" ? "is-live" : "warn"}`}><span className="live-dot" aria-hidden="true" />{connection.text}</span>
     </footer>
   );
-}
+});
 
 /**
  * kino's files changed while it ran and a worker could not start (backend/launch-files.mjs): a

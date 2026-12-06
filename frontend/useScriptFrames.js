@@ -12,28 +12,64 @@ import { isLate, previewRatio, scriptLayersToDraw, scriptRequest, shouldSend } f
 
 const MAX_IMAGE_BYTES = 48 * 1024 * 1024;
 const MAX_MODEL_BYTES = 64 * 1024 * 1024;
+const MAX_ASSET_CACHE_BYTES = 16 * 1024 * 1024;
+
+// Bounded LRU byte cache for script image/model assets so script edits do not re-download media.
+const assetCache = new Map();
+let assetCacheBytes = 0;
+
+function readCachedAsset(key) {
+  if (!assetCache.has(key)) return null;
+  const entry = assetCache.get(key);
+  assetCache.delete(key);
+  assetCache.set(key, entry);
+  return entry.slice(0);
+}
+
+function writeCachedAsset(key, bytes) {
+  if (!bytes || bytes.byteLength > MAX_ASSET_CACHE_BYTES) return;
+  if (assetCache.has(key)) {
+    assetCacheBytes -= assetCache.get(key).byteLength;
+    assetCache.delete(key);
+  }
+  while (assetCache.size > 0 && assetCacheBytes + bytes.byteLength > MAX_ASSET_CACHE_BYTES) {
+    const [oldestKey, oldestBytes] = assetCache.entries().next().value;
+    assetCache.delete(oldestKey);
+    assetCacheBytes -= oldestBytes.byteLength;
+  }
+  assetCache.set(key, bytes.slice(0));
+  assetCacheBytes += bytes.byteLength;
+}
 
 // An image (or model) input's file, loaded by the page with the same address an image layer uses.
-async function imageBytes(src, maxBytes = MAX_IMAGE_BYTES) {
+async function imageBytes(src, maxBytes = MAX_IMAGE_BYTES, signal = undefined) {
   if (!src) return null;
-  const response = await fetch(authorizedMediaUrl(src));
+  const url = authorizedMediaUrl(src);
+  const cacheKey = `${url}\n${maxBytes}`;
+  const cached = readCachedAsset(cacheKey);
+  if (cached) return cached;
+  const response = await fetch(url, signal ? { signal } : undefined);
   if (!response.ok) return null;
+  const headerLength = Number(response.headers?.get?.("content-length"));
+  if (Number.isFinite(headerLength) && headerLength > maxBytes) return null;
   const bytes = await response.arrayBuffer();
-  return bytes.byteLength <= maxBytes ? bytes : null;
+  if (bytes.byteLength > maxBytes) return null;
+  writeCachedAsset(cacheKey, bytes);
+  return bytes;
 }
 
 // The library modules the script imports, as text, loaded once per page (the frame fetches nothing).
 const libraryCache = new Map();
-async function libraryTexts(script) {
+async function libraryTexts(script, signal = undefined) {
   const texts = {};
   for (const name of scriptLibraryNames(script)) {
-    if (!libraryCache.has(name)) libraryCache.set(name, fetch(`${SCRIPT_LIBRARY_PATH}?name=${encodeURIComponent(name)}`)
+    if (!libraryCache.has(name)) libraryCache.set(name, fetch(`${SCRIPT_LIBRARY_PATH}?name=${encodeURIComponent(name)}`, signal ? { signal } : undefined)
       .then((response) => (response.ok ? response.text() : Promise.reject(new Error(String(response.status)))))
       .catch((error) => { libraryCache.delete(name); throw error; }));
     texts[name] = await libraryCache.get(name);
   }
   // The model loader imports the library itself.
-  if (texts["three/addons/loaders/GLTFLoader.js"] && !texts.three) return { ...texts, ...(await libraryTexts('import * as THREE from "three";')) };
+  if (texts["three/addons/loaders/GLTFLoader.js"] && !texts.three) return { ...texts, ...(await libraryTexts('import * as THREE from "three";', signal)) };
   return texts;
 }
 
@@ -87,6 +123,9 @@ export function useScriptFrames(scene, time, { active = true, container } = {}) 
         paint();
       }
       pump(slot);
+    }).catch(() => {
+      slot.pending = null;
+      if (!slot.gone) fail(slot, wanted.mountKey);
     });
   }, [paint]);
 
@@ -110,12 +149,15 @@ export function useScriptFrames(scene, time, { active = true, container } = {}) 
     const host = slot.host;
     slot.mountId = (slot.mountId ?? 0) + 1;
     const mountId = slot.mountId;
+    slot.abort?.abort();
+    const controller = new AbortController();
+    slot.abort = controller;
     const images = {}, models = {};
     let libraries = {};
     try {
-      for (const [key, src] of Object.entries(wanted.mount.images)) images[key] = await imageBytes(src);
-      for (const [key, src] of Object.entries(wanted.mount.models ?? {})) models[key] = await imageBytes(src, MAX_MODEL_BYTES);
-      libraries = await libraryTexts(wanted.mount.script);
+      for (const [key, src] of Object.entries(wanted.mount.images)) images[key] = await imageBytes(src, MAX_IMAGE_BYTES, controller.signal);
+      for (const [key, src] of Object.entries(wanted.mount.models ?? {})) models[key] = await imageBytes(src, MAX_MODEL_BYTES, controller.signal);
+      libraries = await libraryTexts(wanted.mount.script, controller.signal);
     } catch {
       // A picture or model that cannot be loaded is none, as for an image layer.
     }
@@ -137,6 +179,7 @@ export function useScriptFrames(scene, time, { active = true, container } = {}) 
     for (const [id, slot] of slots.current) {
       if (ids.has(id)) continue;
       slot.gone = true;
+      slot.abort?.abort();
       slot.host?.destroy();
       slot.bitmap?.close();
       slots.current.delete(id);
@@ -158,7 +201,7 @@ export function useScriptFrames(scene, time, { active = true, container } = {}) 
 
   // Everything goes when the preview goes.
   useEffect(() => () => {
-    for (const slot of slots.current.values()) { slot.gone = true; slot.host?.destroy(); slot.bitmap?.close(); }
+    for (const slot of slots.current.values()) { slot.gone = true; slot.abort?.abort(); slot.host?.destroy(); slot.bitmap?.close(); }
     slots.current.clear();
   }, []);
 

@@ -119,14 +119,16 @@ export function StagePresence({ live, sceneId, scenes, layerBox, boxStyle, still
   const building = marks ? stageBuilding(live, sceneId, now, { playing }) : [];
   const cursors = cursorPlaces(tags, { width: stage.width, height: stage.height, last: lastPoints });
   // Each agent's bot: beside its cursor while its call shows and is about something here (a
-  // layer, or another scene at the stage's edge), else in its resting slot.
+  // layer, or another scene at the stage's edge), else anchored cleanly inside the frame's
+  // bottom-left corner (never floating in side margins or clipped below the stage well).
   const crew = stageCrew(live, now);
-  const rest = restPlaces(crew.length, { width: stage.width, height: stage.height, room });
+  const rest = restPlaces(crew.length, { width: stage.width, height: stage.height, room: null });
   const riding = new Map();
   cursors.forEach((cursor, index) => {
     const { presence, box, edge } = tags[index];
     if ((box || edge) && !gone.has(presence.agent.id)) riding.set(presence.agent.id, { ...ridePlace(cursor, stage), box });
   });
+  const cursorByAgent = new Map(cursors.map((cursor) => [cursor.presence.agent.id, cursor]));
   return (
     <div ref={roomRef} className={`presence-stage${still ? " presence-still" : ""}`}>
       {building.map((entry) => {
@@ -152,10 +154,17 @@ export function StagePresence({ live, sceneId, scenes, layerBox, boxStyle, still
           <path d="M1 1 L1 16 L5 12 L8 19 L11 17.6 L8 11 L14 11 Z" />
         </svg>
       ))}
-      {tags.map(({ presence, text, x, y, edge }) => (
-        <div key={`t:${presence.agent.id}`} className={`presence-tag${edge ? " is-edge" : ""}${leavingClass(gone, presence)}`} data-agent={presence.agent.id}
-          style={{ "--who": presence.agent.color, transform: inside(x, y, stage.width) }}>{text}</div>
-      ))}
+      {tags.map(({ presence, text, x, y, edge }) => {
+        // Offset the tag right of the cursor arrow tip when both sit near the same corner (e.g. (0,0)).
+        const cursor = cursorByAgent.get(presence.agent.id);
+        const overlapsCursor = cursor && cursor.x >= x - 4 && cursor.x <= x + 18 && cursor.y >= y - 4 && cursor.y <= y + 20;
+        const tagX = overlapsCursor ? Math.max(x, cursor.x + 20) : x;
+        const shownText = String(text ?? "").replace(/^agent(\s*\d*):/i, (_, n) => `Agent${n}:`);
+        return (
+          <div key={`t:${presence.agent.id}`} className={`presence-tag${edge ? " is-edge" : ""}${leavingClass(gone, presence)}`} data-agent={presence.agent.id}
+            style={{ "--who": presence.agent.color, transform: inside(tagX, y, stage.width) }}>{shownText}</div>
+        );
+      })}
       {crew.map((presence, index) => {
         // One element per agent, kept from render to render, so it glides between its resting
         // slot and its cursor (and jumps under reduced motion).
@@ -167,7 +176,7 @@ export function StagePresence({ live, sceneId, scenes, layerBox, boxStyle, still
             style={{ "--who": presence.agent.color, "--slot": `${rest.slot}px`, transform: `translate(${spot.x}px, ${spot.y}px)` }}>
             <Bot color={presence.agent.color} mood={botMood({ presence, hold, now })} size={STAGE_BOT_PX} still={still}
               gaze={ride ? gazeAt(ride.box, ride.x, ride.y) : null} />
-            <span className="stage-bot-name">{presence.agent.name || "agent"}</span>
+            <span className="stage-bot-name">{/^agent(?:\s+\d+)?$/i.test(String(presence.agent.name ?? "").trim()) ? String(presence.agent.name).trim().replace(/^a/i, "A") : (presence.agent.name || "Agent")}</span>
           </div>
         );
       })}

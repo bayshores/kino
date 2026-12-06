@@ -7,13 +7,12 @@
 .panes.screening {
   /* The room left and right of the frame stays empty: everything under the frame keeps the frame's
      two edges (the agent's line, then play, the time and your marks, then the strip). */
-  --gutter: clamp(64px, 12.7vw, 183px);
-  /* The middle column is as wide as the frame at the frame row's height (--well-h, measured by
-     panes.jsx StagePane), so on a short window it narrows to the frame and the two sides (--edge)
-     share the rest. One length, never wider than the room between the gutters and never under
-     760 px (a tall video keeps a readable timeline), so the frame itself never gets smaller. */
+  --gutter: clamp(24px, 3vw, 48px);
+  /* The middle column matches the frame width at the frame row's height (--well-h, measured by
+     panes.jsx StagePane), bounded by the viewport gutters and a sane readable minimum so narrow
+     or short viewports keep frame, voice, controls, and timeline locked to the same edges. */
   --edge: minmax(var(--gutter), 1fr);
-  --center: clamp(min(760px, 100% - 2 * var(--gutter)), var(--well-h, 100vh) * var(--stage-aspect, 1.7778), 100% - 2 * var(--gutter));
+  --center: clamp(min(480px, 100% - 2 * var(--gutter)), var(--well-h, 100vh) * var(--stage-aspect, 1.7778), 100% - 2 * var(--gutter));
   display: grid; gap: 0; padding: 4px 0 12px; min-height: 0;
   grid-template-columns: [full-start] var(--edge) [center-start] var(--center) [center-end] var(--edge) [full-end];
   grid-template-rows: [frame-start] minmax(0, 1fr) [frame-end list-start list-end voice-start] auto [voice-end controls-start] 40px [controls-end strip-start] auto [strip-end];
@@ -32,13 +31,13 @@
   --gutter: clamp(24px, 3vw, 48px);
   --side-gap: 32px;
   --chrome: 260px;
-  --side: clamp(420px, calc(100vw - 2 * var(--gutter) - var(--side-gap) - (100vh - var(--chrome)) * var(--stage-aspect, 1.7778)), 520px);
+  --side: clamp(400px, calc(100vw - 2 * var(--gutter) - var(--side-gap) - (100vh - var(--chrome)) * var(--stage-aspect, 1.7778)), 520px);
   --center-room: calc(100% - 2 * var(--gutter) - var(--side-gap) - var(--side));
-  --center: clamp(min(760px, var(--center-room)), var(--well-h, 100vh) * var(--stage-aspect, 1.7778), var(--center-room));
+  --center: clamp(min(560px, var(--center-room)), var(--well-h, 100vh) * var(--stage-aspect, 1.7778), var(--center-room));
   grid-template-columns: [full-start] var(--edge) [center-start] var(--center) [center-end] var(--side-gap) [side-start] var(--side) [side-end] var(--edge) [full-end];
   grid-template-rows: [frame-start] minmax(0, calc((100vw - 2 * var(--gutter) - var(--side-gap) - var(--side)) / var(--stage-aspect, 1.7778))) [frame-end list-start list-end voice-start] auto [voice-end controls-start] 40px [controls-end strip-start] auto [strip-end] minmax(0, 1fr) [page-end];
 }
-.panes.screening.side.strip-open { --chrome: calc(208px + clamp(170px, 25vh, 320px)); }
+.panes.screening.side.strip-open { --chrome: calc(200px + clamp(170px, 24vh, 300px)); }
 /* A pane filling the window (+) takes the whole middle: fixed gutters, so the middle is the only
    flexible column (with flexible sides too, the three shared the width and the frame got smaller). */
 .panes.screening.zoomed { --edge: var(--gutter); --center: minmax(0, 1fr); }
@@ -61,51 +60,67 @@
 }
 .screening > .p-stage > .pane-body > * { pointer-events: auto; }
 .dash .screening > .p-stage:focus-visible { outline: none; }
-.dash .screening > .p-stage:focus-visible .stage { outline: 1px solid var(--accent); outline-offset: 2px; }
+.dash .screening > .p-stage:focus-visible .stage { outline: var(--focus-ring); outline-offset: 2px; }
 
-.screening .stage-well { grid-row: frame-start / frame-end; grid-column: center; min-height: 0; min-width: 0; }
+.screening .stage-well { grid-row: frame-start / frame-end; grid-column: center; min-height: 0; min-width: 0; view-transition-name: stage-main; }
 .screening .stage-well .corner { display: none; }
 .screening .stage { box-shadow: 0 0 0 1px var(--line-soft); }
+:root[data-theme="light"] .screening .stage { box-shadow: 0 0 0 1px var(--line); }
 /* The agent's box on the frame, the check's boxes and your note are the only color on it. */
 .screening .rendering { right: 8px; bottom: 8px; padding: 2px 8px; font-family: var(--mono-ui); font-size: 11px; color: var(--fg1); background: var(--bg0); }
 .screening .stage-mode { font-family: var(--mono-ui); font-size: 11px; padding: 2px 8px; background: var(--bg0); }
 
 /* The scene, its facts, the zoom and full screen: over the frame's top edge, shown while the
-   pointer is on the stage or one of them has the focus. */
+   pointer is on the stage, one of them has focus, or one of its portal menus is open. */
 .screening .stage-toolbar {
   grid-row: frame-start / frame-end; grid-column: center; align-self: start; z-index: 4; height: auto; margin: 0; padding: 10px;
-  width: fit-content; min-width: min(100%, var(--frame-w, 100%)); max-width: 100%; justify-self: center;
-  gap: 6px; opacity: 0; transition: opacity var(--quick) var(--ease-in); pointer-events: none;
+  width: min(100%, var(--frame-w, 100%)); max-width: 100%; min-width: 0; justify-self: center;
+  gap: 6px; opacity: 0; transition: opacity var(--t-fast) var(--ease-enter); pointer-events: none;
 }
-.screening .p-stage:hover .stage-toolbar, .screening .stage-toolbar:focus-within, .screening.zoomed .stage-toolbar { opacity: 1; }
+.screening .p-stage:hover .stage-toolbar,
+.screening .stage-toolbar:focus-within,
+.screening .stage-toolbar.menu-open,
+.screening .stage-toolbar:has([aria-expanded="true"]),
+.screening.zoomed .stage-toolbar { opacity: 1; }
 /* GPU drawing turned off (gpuState.js): the chip stays in sight until kino restarts. */
 .screening .stage-toolbar:has(.gpu-chip) { opacity: 1; }
 .stage-toolbar .tb-box.gpu-chip, .screening .stage-toolbar .tb-box.gpu-chip { color: var(--err); border-color: var(--err); }
-.screening .stage-toolbar > * { pointer-events: auto; }
-.screening .stage-toolbar .toolbar-gap { pointer-events: none; }
+.screening .stage-toolbar > * { pointer-events: none; }
+.screening .p-stage:hover .stage-toolbar > *,
+.screening .stage-toolbar:focus-within > *,
+.screening .stage-toolbar.menu-open > *,
+.screening .stage-toolbar:has([aria-expanded="true"]) > *,
+.screening.zoomed .stage-toolbar > *,
+.screening .stage-toolbar:has(.gpu-chip) > * { pointer-events: auto; }
+.screening .stage-toolbar .toolbar-gap { pointer-events: none !important; min-width: 0; }
 .screening .stage-toolbar .menu-button, .screening .stage-toolbar .scene-name, .screening .stage-toolbar .icon-button, .screening .stage-toolbar .stage-label, .screening .stage-toolbar .tb-box {
-  height: 28px; padding: 0 10px; border: 0; background: var(--bg0); color: var(--fg0); display: inline-flex; align-items: center;
+  height: 30px; padding: 0 10px; border: 0; background: var(--bg0); color: var(--fg0); display: inline-flex; align-items: center;
+  transition: background-color var(--t-fast) var(--ease-enter), color var(--t-fast) var(--ease-enter);
 }
-.screening .stage-toolbar .stage-label { font-family: var(--mono-ui); font-size: 11px; color: var(--fg1); }
-.screening .stage-toolbar .icon-button { width: 28px; padding: 0; }
+.screening .stage-toolbar .stage-label { font-family: var(--mono-ui); font-size: 11px; color: var(--fg1); flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.screening .stage-toolbar .icon-button { width: 30px; padding: 0; justify-content: center; flex: none; }
 .screening .stage-toolbar .menu-button:hover, .screening .stage-toolbar .icon-button:hover { background: var(--bg2); }
 
 /* Playback and your marks: one row between the agent's line and the strip. Play, the time and
-   then the two frame-step buttons (shown on hover or focus) start at the frame's left edge; your
-   marks end at its right edge. Nothing stands in the room left of the frame. */
+   then the two frame-step buttons start at the frame's left edge; your marks end at its right edge. */
 .screening .stage-transport { display: contents; }
 .screening .transport-buttons {
   grid-row: controls-start / controls-end; grid-column: center; align-self: center; justify-self: start;
-  display: flex; align-items: center; gap: 0; margin: 0 0 0 -6px; position: relative;
+  display: flex; align-items: center; gap: 2px; margin: 0 0 0 -6px; position: relative;
 }
 .screening .transport-buttons .play-button { order: -2; }
-.screening .transport-buttons .icon-button { width: 22px; height: 30px; color: var(--fg2); opacity: 0; transition: opacity var(--quick) var(--ease-in); }
+.screening .transport-buttons .icon-button {
+  width: 32px; height: 32px; color: var(--fg1); opacity: 0.6;
+  transition: opacity var(--t-fast) var(--ease-enter), color var(--t-fast) var(--ease-enter), background-color var(--t-fast) var(--ease-enter), transform var(--t-fast) var(--ease-enter);
+}
 .screening .transport-buttons:hover .icon-button, .screening .transport-buttons:focus-within .icon-button { opacity: 1; }
-.screening .transport-buttons .play-button { width: 34px; height: 34px; opacity: 1; color: var(--fg0); background: none; border-radius: 0; transition: transform var(--quick) var(--ease-in); }
+.screening .transport-buttons .icon-button:hover { color: var(--fg0); background: var(--bg1); }
+.screening .transport-buttons .icon-button:active { transform: scale(0.92); }
+.screening .transport-buttons .play-button { width: 34px; height: 34px; opacity: 1; color: var(--fg0); background: none; border-radius: 0; transition: transform var(--t-fast) var(--ease-enter), background-color var(--t-fast) var(--ease-enter); }
 .screening .transport-buttons .play-button .icon { width: 22px; height: 22px; }
 .screening .transport-buttons .play-button:hover { background: var(--bg1); }
 .screening .transport-buttons .play-button:active { transform: scale(0.92); }
-.screening .transport-time { order: -1; margin: 0 8px 0 10px; width: auto; }
+.screening .transport-time { order: -1; margin: 0 8px 0 8px; width: auto; }
 .screening .play-time { display: block; font-family: var(--mono-ui); font-size: 14px; line-height: 18px; color: var(--fg0); font-variant-numeric: tabular-nums; }
 .screening .play-time .play-total { display: inline; margin-left: 4px; font-size: 12px; color: var(--fg2); }
 /* The scrub bar lies over the strip's top row: it draws your notes and marks there. A press goes
@@ -120,7 +135,7 @@
   grid-row: controls-start / controls-end; grid-column: center; align-self: center; justify-self: end;
   display: flex; align-items: center; gap: 6px; margin: 0 -7px 0 0;
 }
-.screening .transport-marks .icon-button { width: 34px; height: 34px; color: var(--fg0); transition: transform var(--quick) var(--ease-in), color var(--quick) var(--ease-in), background-color var(--quick) var(--ease-in); }
+.screening .transport-marks .icon-button { width: 34px; height: 34px; color: var(--fg0); transition: transform var(--t-fast) var(--ease-enter), color var(--t-fast) var(--ease-enter), background-color var(--t-fast) var(--ease-enter); }
 .screening .transport-marks .icon-button .icon { width: 20px; height: 20px; }
 .screening .transport-marks .icon-button:hover { background: var(--bg1); }
 .screening .transport-marks .icon-button:active { transform: scale(0.88); }
@@ -130,10 +145,10 @@
 .screening .transport-view {
   grid-row: frame-start / frame-end; grid-column: center; align-self: end; justify-self: end; z-index: 4; margin: 10px;
   margin-right: calc(10px + (100% - min(100%, var(--frame-w, 100%))) / 2);
-  display: flex; gap: 0; padding: 0; border: 0; background: var(--bg0); opacity: 0; transition: opacity var(--quick) var(--ease-in);
+  display: flex; gap: 0; padding: 0; border: 0; background: var(--bg0); opacity: 0; pointer-events: none; transition: opacity var(--t-fast) var(--ease-enter);
 }
-.screening .p-stage:hover .transport-view, .screening .transport-view:focus-within { opacity: 1; }
-.screening .transport-view .tb { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; color: var(--fg1); font-size: 12px; border-radius: 0; }
+.screening .p-stage:hover .transport-view, .screening .transport-view:focus-within { opacity: 1; pointer-events: auto; }
+.screening .transport-view .tb { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; color: var(--fg1); font-size: 12px; border-radius: 0; transition: color var(--t-fast) var(--ease-enter), background-color var(--t-fast) var(--ease-enter); }
 .screening .transport-view .tb[aria-pressed="true"] { color: var(--on-yellow); background: var(--yellow); }
 
 /* ---- the agent's line ---- */
@@ -147,19 +162,20 @@
 .voice-icon {
   all: unset; box-sizing: border-box; flex: none; display: inline-flex; align-items: center; gap: 8px; min-width: 36px; height: 36px; padding: 0 10px; justify-content: center;
   cursor: pointer; color: var(--fg1); font-size: 14px; font-weight: 500; white-space: nowrap;
-  transition: color var(--quick) var(--ease-in), background-color var(--quick) var(--ease-in);
+  transition: color var(--t-fast) var(--ease-enter), background-color var(--t-fast) var(--ease-enter), transform var(--t-fast) var(--ease-enter);
 }
 .voice-icon .tool-icon { width: 18px; height: 18px; }
 .voice-icon:hover { color: var(--fg0); background: var(--bg1); }
-.voice-icon:focus-visible { outline: 1px solid var(--accent); }
+.voice-icon:active { transform: scale(0.96); }
+.voice-icon:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 .voice-icon[aria-expanded="true"] { color: var(--fg0); background: var(--bg2); }
 .voice-row { display: flex; align-items: center; justify-content: flex-start; gap: 16px; min-height: 40px; max-width: 100%; min-width: 0; }
 /* The sentence: yellow words in the dark theme, black words on a yellow box in the light one. */
 .voice-line {
-  display: flex; align-items: center; gap: 10px; min-width: 0; padding: 2px 10px;
+  display: flex; align-items: center; gap: 10px; flex: 0 1 auto; min-width: 0; padding: 2px 10px;
   font-size: 22px; font-weight: 500; line-height: 30px; letter-spacing: -0.01em;
   color: var(--voice); background: var(--voice-bg);
-  animation: voice-in var(--panel) var(--ease-big) both;
+  animation: voice-in var(--t-panel) var(--ease-enter) both;
 }
 .voice-line > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .voice-line .tool-icon { width: 20px; height: 20px; stroke-width: 1.5; }
@@ -180,11 +196,11 @@
 .voice-button {
   all: unset; box-sizing: border-box; display: inline-flex; align-items: center; height: 36px; padding: 0 16px; cursor: pointer; white-space: nowrap;
   font-size: 15px; font-weight: 600; color: var(--fg0); box-shadow: inset 0 0 0 1px var(--line);
-  transition: background-color var(--quick) var(--ease-in), transform var(--quick) var(--ease-in), box-shadow var(--quick) var(--ease-in);
+  transition: background-color var(--t-fast) var(--ease-enter), transform var(--t-fast) var(--ease-enter), box-shadow var(--t-fast) var(--ease-enter);
 }
 .voice-button:hover { background: var(--bg1); box-shadow: inset 0 0 0 1px var(--fg1); }
 .voice-button:active { transform: scale(0.96); }
-.voice-button:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.voice-button:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 .voice-button.primary { background: var(--solid); color: var(--on-solid); box-shadow: none; }
 .voice-button.primary:hover { background: color-mix(in srgb, var(--solid) 86%, var(--bg0)); }
 /* The sentence's facts, beside it in quieter text: they give way first when the row is full. */
@@ -209,7 +225,7 @@
 .screening .p-timeline.strip .ruler .tick, .screening .p-timeline.strip .ruler .cue, .screening .p-timeline.strip .playhead-marker, .screening .p-timeline.strip .playhead-time { display: none; }
 .screening .p-timeline.strip .lane-shots { background: var(--bg1); overflow: hidden; }
 .screening .p-timeline.strip .shot-tile { top: 0; bottom: 0; height: auto; border: 0; border-radius: 0; }
-.screening .p-timeline.strip .shot-tile img { width: 100%; height: 100%; object-fit: cover; display: block; animation: fade-in var(--panel) var(--ease-in) both; }
+.screening .p-timeline.strip .shot-tile img { width: 100%; height: 100%; object-fit: cover; display: block; animation: fade-in var(--t-ui) var(--ease-enter) both; }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 .screening .p-timeline.strip .shot-cut { top: 0; bottom: 0; width: 3px; margin-left: -1.5px; background: var(--bg0); opacity: 1; }
 .screening .p-timeline.strip .lane-audio { margin-top: 8px; height: 12px !important; }
@@ -220,35 +236,45 @@
 .screening .p-timeline.strip .lane-agent > :not(.lane-now):not(.lane-render) { display: none; }
 .screening .p-timeline.strip .lane-now {
   top: calc(3px - var(--under-shots, 0px)); bottom: auto; height: 3px; min-width: 8px; background: var(--yellow); border-radius: 0;
-  animation: bar-in var(--panel) var(--ease-big) both; transform-origin: left;
+  animation: bar-in var(--t-panel) var(--ease-move) both; transform-origin: left;
 }
 @keyframes bar-in { from { transform: scaleX(0); opacity: 0; } to { transform: none; opacity: 1; } }
 .screening .p-timeline.strip .lane-now-text { display: none; }
 .screening .p-timeline.strip .lane-render { top: calc(3px - var(--under-shots, 0px)); height: 3px; }
-.screening .p-timeline.strip .lane-render-text { display: none; }
+.screening .p-timeline.strip .lane-render-head, .screening .p-timeline.strip .lane-render-text { display: none; }
 .screening .p-timeline.strip .lane-render-done { background: var(--yellow); }
 .screening .p-timeline.strip .tl-lines .playhead { width: 2px; background: var(--fg0); top: -10px; bottom: -2px; }
 .screening .p-timeline.strip .tl-range { background: color-mix(in srgb, var(--yellow) 22%, transparent); }
 .screening .p-timeline.strip .tl-foot { position: absolute; left: 0; right: 0; top: 100%; font-size: 11px; color: var(--fg1); }
-/* The whole timeline is open: it takes a quarter of the window (never so little that no layer
-   row shows under the lanes) and scrolls. */
-.screening.strip-open > .p-timeline { height: clamp(220px, 25vh, 320px); display: grid; grid-template-rows: minmax(0, 1fr); margin-top: 22px; }
-.screening.strip-open > .p-timeline > .pane-body { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; overflow: hidden; }
-/* The open timeline has an edge: one hairline around it, one between the names and the tracks,
-   and the tracks are one surface from under the ruler to the bottom edge (it ends where the
-   tracks end, the pane's inset before the right edge). The room kept for more
-   layers then reads as empty tracks inside the timeline, not as empty page under it. */
-.screening.strip-open > .p-timeline { border: 1px solid var(--line); box-sizing: border-box; }
-/* The names column grows with the window (a wide timeline has room for whole layer names). */
-.screening.strip-open > .p-timeline .tl-scroll { --tl-label: clamp(14.5ch, 12vw, 24ch); }
-.screening.strip-open > .p-timeline > .pane-body {
-  --tl-names: clamp(14.5ch, 12vw, 24ch); position: relative;
-  background: linear-gradient(var(--lane), var(--lane)) no-repeat var(--tl-names) 36px / calc(100% - var(--tl-names) - var(--inset)) calc(100% - 36px);
+/* The whole timeline is open: integrated header row + ruler/lanes/layers inside one crisp hairline border.
+   When no scene exists (.is-empty), hide the ghost empty wireframe box cleanly. */
+.screening.strip-open > .p-timeline {
+  height: clamp(200px, 24vh, 300px); display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
+  margin-top: 8px; border: 1px solid var(--line); box-sizing: border-box;
+  animation: tl-open var(--t-ui) var(--ease-enter) both;
 }
+@keyframes tl-open { from { opacity: 0.7; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@media (max-height: 740px) {
+  .screening.strip-open > .p-timeline { height: clamp(160px, 22vh, 200px); }
+}
+.screening > .p-timeline.is-empty { display: none; }
+.screening.strip-open > .p-timeline > .pane-facts {
+  display: flex; position: static; margin: 0; height: 30px; max-width: none; justify-self: stretch;
+  justify-content: flex-end; align-items: center; padding: 0 8px; gap: 8px;
+  background: var(--bg0); border-bottom: 1px solid var(--line-soft); z-index: 4;
+}
+.screening.strip-open > .p-timeline > .pane-body {
+  grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto;
+  overflow: hidden; --tl-names: clamp(14.5ch, 12vw, 24ch); position: relative;
+  background: linear-gradient(var(--lane), var(--lane)) no-repeat var(--tl-names) 30px / calc(100% - var(--tl-names)) calc(100% - 30px);
+}
+.screening.strip-open > .p-timeline .tl-scroll { --tl-label: clamp(14.5ch, 12vw, 24ch); }
+.screening.strip-open > .p-timeline .tl-content { padding-right: 0; }
+.screening.strip-open > .p-timeline .tl-label.layers-head { gap: 6px; }
+.screening.strip-open > .p-timeline .tl-layers-count { color: var(--fg1); font-family: var(--mono-ui); font-variant-numeric: tabular-nums; }
 .screening.strip-open > .p-timeline > .pane-body::after {
   content: ""; position: absolute; top: 0; bottom: 0; left: calc(var(--tl-names) - 1px); width: 1px; background: var(--line); pointer-events: none; z-index: 3;
 }
-.screening.strip-open > .p-timeline > .pane-facts { display: flex; position: absolute; right: 0; bottom: 100%; margin: 0; height: 22px; background: none; }
 .screening.strip-open .scrub { display: none; }
 
 /* ---- the history: the agent pane as a list, right of the frame on a wide window (.side) or
@@ -256,21 +282,28 @@
 .screening > .p-agent {
   grid-row: list-start / list-end; grid-column: center; width: 100%; min-width: 0; min-height: 0; margin-top: 10px;
   display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);
-  animation: list-in var(--panel) var(--ease-in) both;
+  animation: list-in var(--t-panel) var(--ease-enter) both;
 }
-@keyframes list-in { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+.screening > .p-agent.is-closing {
+  pointer-events: none;
+  animation: list-out var(--t-ui) var(--ease-exit) both;
+}
+@keyframes list-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes list-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(10px); } }
 /* contain: a long view (the session) would otherwise make the rows it spans taller. */
 .panes.screening.side > .p-agent { grid-row: frame-start / strip-end; grid-column: side; margin-top: 0; contain: size; animation-name: side-in; }
+.panes.screening.side > .p-agent.is-closing { animation-name: side-out; }
 /* The session has no named place in this grid (dashboard.css gives it one in the old layout). */
 .screening .view-body > .p-session { grid-area: auto; }
-@keyframes side-in { from { opacity: 0; transform: translateX(12px); } to { opacity: 1; transform: none; } }
+@keyframes side-in { from { opacity: 0; transform: translateX(14px); } to { opacity: 1; transform: none; } }
+@keyframes side-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateX(14px); } }
 .screening > .p-agent > .pane-facts { display: none; }
 .screening > .p-agent > .pane-body { grid-column: 1; padding: 0; overflow: hidden; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
 /* The views are chips on one row, the close button at its right end. */
 .screening > .p-agent.live-pane .view-tabs { display: flex; align-items: center; gap: 2px; padding: 0; margin: 0 0 10px; border: 0; background: none; height: 32px; }
 .screening > .p-agent.live-pane .view-tabs .view-tab {
   height: 28px; font-size: 13px; padding: 0 10px; border: 0; border-radius: 0; color: var(--fg1); font-weight: 500; text-transform: none;
-  display: inline-flex; align-items: center; gap: 6px; transition: color var(--quick) var(--ease-in), background-color var(--quick) var(--ease-in);
+  display: inline-flex; align-items: center; gap: 6px; transition: color var(--t-fast) var(--ease-enter), background-color var(--t-fast) var(--ease-enter);
 }
 .screening > .p-agent.live-pane .view-tabs .view-tab:hover { color: var(--fg0); background: var(--bg1); }
 .screening > .p-agent.live-pane .view-tabs .view-tab[aria-selected="true"] { background: var(--solid); color: var(--on-solid); font-weight: 700; box-shadow: none; }
@@ -281,7 +314,7 @@
 .screening .agent-head { display: none; }
 .screening .agent-log { overflow: auto; }
 /* The words start under the tabs' words; the button at the right end sits under the close button. */
-.screening .agent-call { padding: 0 2px 0 10px; }
+.screening .agent-call { padding: 0 2px 0 10px; transition: background-color var(--t-fast) var(--ease-enter); }
 .screening .agent-call:hover, .screening .agent-call.current { background: var(--bg2); }
 /* The tool, the words, then at the right end the result, the time and the button that opens the
    call's facts. The time is as wide as it reads ("22:27" or "22:27–22:30"), so no row has a gap. */
@@ -301,10 +334,10 @@
 .screening .call-result.r-done { display: none; }
 .screening .call-result::first-letter { text-transform: uppercase; }
 .screening .call-more { all: unset; box-sizing: border-box; display: inline-grid; place-items: center; width: 24px; height: 24px; color: var(--fg2); cursor: pointer; }
-.screening .call-more .tool-icon { width: 14px; height: 14px; transition: transform var(--quick) var(--ease-in); }
+.screening .call-more .tool-icon { width: 14px; height: 14px; transition: transform var(--t-fast) var(--ease-enter); }
 .screening .call-more[aria-expanded="true"] .tool-icon { transform: rotate(180deg); }
 .screening .call-more:hover { color: var(--fg0); }
-.screening .call-more:focus-visible { outline: 1px solid var(--accent); }
+.screening .call-more:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 .screening .agent-call:not(.open) > .call-details { display: none; }
 .screening .call-details .tree { display: none; }
 .screening .agent-why { display: none; }
@@ -313,15 +346,15 @@
 .screening .call-details, .screening .agent-log.has-spans .call-details { font-family: var(--mono-ui); font-size: 11px; color: var(--fg1); padding: 0 0 10px 26px; }
 .screening .agent-why { padding: 8px 10px; color: var(--fg1); }
 /* The note box at the list's foot. */
-.screening .note-box { margin: 10px 0 0; background: var(--well); border: 0; box-shadow: inset 0 0 0 1px var(--line); }
+.screening .note-box { margin: 10px 0 0; background: var(--well); border: 0; box-shadow: inset 0 0 0 1px var(--line); transition: opacity var(--t-fast) var(--ease-enter); }
+.screening .note-box.is-dimmed { opacity: 0.42; pointer-events: none; }
 .screening.list-open .note-box { margin-bottom: 10px; }
 
 @media (max-width: 1339px) {
-  .panes.screening { --gutter: 56px; }
   .voice-line { font-size: 18px; line-height: 26px; }
-  /* A narrow window: the sentence takes the row; its facts, answers and the tools go under it, so nothing is cut short. */
+  /* Wrap only when genuinely out of horizontal space; keep short phrases compact alongside Undo. */
   .voice-row { flex-wrap: wrap; row-gap: 4px; }
-  .voice-line { flex: 1 1 100%; }
+  .voice-line { flex: 0 1 auto; }
 }
 
 /* The frames kept ready for playback are not drawn on the strip (the whole timeline shows them). */
@@ -336,8 +369,8 @@
 /* ---- a note in progress: its field takes the place of the agent's line ---- */
 .note-field { grid-row: voice-start / voice-end; grid-column: center; z-index: 2; display: grid; align-content: center; justify-items: stretch; min-height: 52px; padding: 2px 0; box-sizing: border-box; min-width: 0; }
 .note-field-box {
-  display: flex; align-items: center; gap: 14px; box-sizing: border-box; width: min(776px, 100%); min-height: 48px; padding: 4px 4px 4px 14px;
-  box-shadow: inset 0 0 0 2px var(--fg0); background: var(--bg0); animation: voice-in var(--panel) var(--ease-big) both;
+  display: flex; align-items: center; gap: 14px; box-sizing: border-box; width: 100%; min-height: 48px; padding: 4px 4px 4px 14px;
+  box-shadow: inset 0 0 0 2px var(--fg0); background: var(--bg0); animation: voice-in var(--t-panel) var(--ease-enter) both;
 }
 .note-field-box > .tool-icon { width: 20px; height: 20px; color: var(--fg0); }
 .note-field-box textarea {
@@ -350,11 +383,11 @@
 .note-field-layer { font-family: var(--sans); color: var(--fg1); }
 .note-field-send {
   all: unset; box-sizing: border-box; display: inline-grid; place-items: center; width: 40px; height: 40px; flex: none; cursor: pointer;
-  background: var(--solid); color: var(--on-solid); transition: transform var(--quick) var(--ease-in), background-color var(--quick) var(--ease-in);
+  background: var(--solid); color: var(--on-solid); transition: transform var(--t-fast) var(--ease-enter), background-color var(--t-fast) var(--ease-enter);
 }
 .note-field-send:hover { background: color-mix(in srgb, var(--solid) 86%, var(--bg0)); }
 .note-field-send:active { transform: scale(0.94); }
-.note-field-send:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.note-field-send:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 .voice-button.rec { background: var(--rec); color: #fff; box-shadow: none; }
 .voice-button.rec:hover { background: color-mix(in srgb, var(--rec) 86%, #000); box-shadow: none; }
 @media (prefers-reduced-motion: reduce) { .note-field-box { animation: none; } }
@@ -366,7 +399,7 @@
   padding: 24px; box-shadow: inset 0 0 0 1px var(--line-soft); text-align: center;
 }
 .first-run p { margin: 0; max-width: 64ch; color: var(--fg1); font-size: 15px; line-height: 22px; }
-.screening .p-timeline .tl-none { margin: 0; height: 58px; box-shadow: inset 0 0 0 1px var(--line-soft); }
+.screening .p-timeline .tl-none { margin: 0; height: 0; }
 .dash .bottomline { justify-content: flex-end; }
 .screening .stage-toolbar .stage-label { display: inline-flex; gap: 12px; }
 .screening .stage-toolbar .stage-label > span { white-space: nowrap; }
@@ -379,7 +412,7 @@
 .dash .p-session .section-head { margin: 0 0 8px; padding: 0; font-size: 13px; line-height: 20px; font-weight: 700; color: var(--fg0); }
 .dash .p-session .section-head.plain { padding-left: 20px; }
 .dash .p-session .section-head .caret-button { display: flex; align-items: center; gap: 8px; font: inherit; color: inherit; }
-.dash .p-session .section-head .caret { flex: none; width: 12px; height: 12px; color: var(--fg2); transition: transform var(--quick) var(--ease-in); }
+.dash .p-session .section-head .caret { flex: none; width: 12px; height: 12px; color: var(--fg2); transition: transform var(--t-fast) var(--ease-enter); }
 .dash .p-session .section-head .caret.open { transform: rotate(90deg); }
 .dash .p-session .section-count { font-weight: 400; color: var(--fg1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dash .p-session .session-section.urgent .section-head { color: var(--fg0); }
@@ -420,7 +453,7 @@
    the rule, the fix in words and "Ask to fix" (a note to the agent); it puts the frame there. ---- */
 .dash .check-summary { margin: 0 0 6px; padding: 0 10px; font-size: 13px; color: var(--fg1); }
 .dash .check-list { margin: 0; padding: 0; list-style: none; }
-.dash .check-list > li { transition: background-color var(--quick) var(--ease-in); }
+.dash .check-list > li { transition: background-color var(--t-fast) var(--ease-enter); }
 .dash .check-list > li:hover, .dash .check-list > li.open { background: var(--bg2); }
 .dash .check-row {
   display: grid; grid-template-columns: 9ch 16px minmax(0, 1fr); column-gap: 12px; align-items: start; box-sizing: border-box;
@@ -450,7 +483,7 @@
 .screening .strip-scroll { display: none; }
 .dash .screening .seen-strip { width: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px 8px; padding: 2px; overflow: visible; scroll-snap-type: none; mask-image: none; }
 .screening .thumb { width: 100%; border-radius: 0; outline-offset: 0; }
-.screening .thumb img { width: 100%; height: auto; aspect-ratio: 16 / 9; border-radius: 0; transition: opacity var(--quick) var(--ease-in); }
+.screening .thumb img { width: 100%; height: auto; aspect-ratio: 16 / 9; border-radius: 0; transition: opacity var(--t-fast) var(--ease-enter); }
 .screening .thumb:not([aria-current="true"]) img { opacity: 0.78; }
 .screening .thumb:hover img, .screening .thumb:focus-visible img { opacity: 1; }
 .screening .thumb-caption { height: 22px; padding: 0; background: none; border-radius: 0; font-family: var(--mono-ui); font-size: 11px; color: var(--fg2); }
@@ -479,9 +512,9 @@
 .voice .voice-button .tool-icon { width: 14px; height: 14px; }
 /* Reveals: an opened row's facts, the looks, and the lines of an opened check (none under reduced
    motion: the rule in dashboard.css turns every animation off). */
-.screening .agent-call.open > .call-details, .dash .check-list li.open .check-what, .dash .check-list li.open .check-fix, .dash .check-list li.open .check-ask { animation: voice-in var(--quick) var(--ease-out) both; }
-.screening .seen-strip > li { animation: fade-in var(--panel) var(--ease-out) both; }
-.screening .seen-strip > li:nth-last-child(-n + 12) { animation-delay: calc(var(--quick) / 2); }
+.screening .agent-call.open > .call-details, .dash .check-list li.open .check-what, .dash .check-list li.open .check-fix, .dash .check-list li.open .check-ask { animation: voice-in var(--t-fast) var(--ease-enter) both; }
+.screening .seen-strip > li { animation: fade-in var(--t-panel) var(--ease-enter) both; }
+.screening .seen-strip > li:nth-last-child(-n + 12) { animation-delay: calc(var(--t-fast) / 2); }
 /* Faint text on a filled row would be under 4.5:1: it takes the quiet text color there. */
 .screening .agent-call:hover .call-time, .screening .agent-call.current .call-time, .screening .agent-call.open .call-time,
 .dash .check-list > li:hover .check-at, .dash .check-list > li.open .check-at { color: var(--fg1); }
@@ -504,7 +537,7 @@
 .panes.screening.seen-open > .p-agent { grid-row: frame-start / list-end; z-index: 5; margin-top: 0; background: var(--bg0); }
 /* Beside the frame, an enlarged look takes the frame's place too. */
 .panes.screening.side.seen-open > .p-agent { grid-area: frame-start / center-start / page-end / side-end; }
-.screening.seen-open .seen-full { margin: 0 0 10px; animation: fade-in var(--panel) var(--ease-out) both; }
+.screening.seen-open .seen-full { margin: 0 0 10px; animation: fade-in var(--t-panel) var(--ease-enter) both; }
 .screening.seen-open .seen-full img { object-position: center; }
 .screening.seen-open .seen-full figcaption { padding-top: 6px; text-align: center; font-family: var(--mono-ui); font-size: 11px; color: var(--fg1); }
 .screening.seen-open .filmstrip { min-width: 0; }
@@ -532,8 +565,8 @@
   grid-template-columns: [full-start] var(--gutter) [center-start back-start] calc(var(--pic-h) * var(--stage-aspect, 1.7778)) [back-end] var(--ref-gap)
     [ref-start] minmax(0, 1fr) [ref-end center-end] var(--gutter) [full-end];
 }
-.ref-frame { grid-row: frame-start / frame-end; grid-column: ref; min-width: 0; min-height: 0; container-type: size; display: flex; justify-content: center; align-items: flex-end; }
-.ref-fit { width: min(100cqw, (100cqh - var(--ref-foot)) * 16 / 9); animation: fade-in var(--panel) var(--ease-in) both; }
+.ref-frame { grid-row: frame-start / frame-end; grid-column: ref; min-width: 0; min-height: 0; container-type: size; display: flex; justify-content: center; align-items: flex-end; view-transition-name: stage-ref; }
+.ref-fit { width: min(100cqw, (100cqh - var(--ref-foot)) * 16 / 9); animation: fade-in var(--t-panel) var(--ease-enter) both; }
 .ref-caption { display: flex; align-items: center; gap: 14px; height: 52px; margin: 0; min-width: 0; }
 .ref-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 18px; font-weight: 700; letter-spacing: -0.01em; color: var(--fg0); }
 .ref-length { flex: none; font-family: var(--mono-ui); font-size: 12px; color: var(--fg1); font-variant-numeric: tabular-nums; }
@@ -557,9 +590,19 @@
 .ref-front .transport-view { grid-column: back; margin-bottom: calc(10px + var(--ref-foot)); }
 .ref-back {
   all: unset; box-sizing: border-box; grid-row: frame-start / frame-end; grid-column: back; align-self: end; z-index: 2;
-  display: flex; align-items: flex-end; height: calc(var(--pic-h) + var(--ref-foot)); cursor: pointer;
+  display: flex; align-items: flex-end; height: calc(var(--pic-h) + var(--ref-foot)); padding-bottom: 9px; cursor: pointer;
 }
-.ref-back span { height: 52px; line-height: 52px; font-size: 14px; color: var(--fg0); }
-.ref-back:hover span { text-decoration: underline; text-underline-offset: 4px; }
-.ref-back:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
-@media (prefers-reduced-motion: reduce) { .ref-fit { animation: none; } }
+.ref-back .ref-back-pill {
+  display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 14px;
+  font-size: 13px; font-weight: 600; color: var(--fg0); background: var(--bg0);
+  box-shadow: inset 0 0 0 1px var(--line);
+  transition: background-color var(--t-fast) var(--ease-enter), box-shadow var(--t-fast) var(--ease-enter), transform var(--t-fast) var(--ease-enter);
+}
+.ref-back .ui-icon { width: 14px; height: 14px; }
+.ref-back:hover .ref-back-pill { background: var(--bg1); box-shadow: inset 0 0 0 1px var(--fg1); }
+.ref-back:active .ref-back-pill { transform: scale(0.97); }
+.ref-back:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  .ref-fit, .screening.strip-open > .p-timeline, .screening > .p-agent, .screening > .p-agent.is-closing { animation: none; }
+  .screening .stage-well, .ref-frame { view-transition-name: none; }
+}
