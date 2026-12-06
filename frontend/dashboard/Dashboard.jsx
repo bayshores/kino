@@ -357,7 +357,8 @@ export function Dashboard() {
   const [theme, setTheme] = useState(() => startTheme());
   useLayoutEffect(() => { showTheme(theme); }, []);
   const toggleTheme = (event) => {
-    const next = otherTheme(theme);
+    const current = document.documentElement.dataset.theme === "light" ? "light" : document.documentElement.dataset.theme === "dark" ? "dark" : theme;
+    const next = otherTheme(current);
     const box = event?.currentTarget?.getBoundingClientRect?.();
     switchTheme(next, { origin: box ? { x: box.left + box.width / 2, y: box.top + box.height / 2 } : null, still });
     setTheme(next);
