@@ -20,7 +20,7 @@
 }
 /* The earlier lines are open: the frame steps back to the top half and the list takes the rest. */
 .panes.screening.list-open {
-  grid-template-rows: [frame-start] minmax(120px, 0.9fr) [frame-end list-start] minmax(0, 1fr) [list-end voice-start] auto [voice-end controls-start] 40px [controls-end strip-start] auto [strip-end];
+  grid-template-rows: [frame-start] minmax(100px, 0.78fr) [frame-end list-start] minmax(196px, 1.15fr) [list-end voice-start] auto [voice-end controls-start] 40px [controls-end strip-start] auto [strip-end];
 }
 /* A wide window (Dashboard.jsx, WIDE_QUERY): the history is a column right of the frame, which
    keeps its height. The side gutters narrow so the frame loses little width. The column takes the
@@ -113,7 +113,7 @@
   bottom: 10px;
   display: flex;
   justify-content: flex-end;
-  padding: 0 10px 0 68px;
+  padding: 0 10px;
   z-index: 4;
   pointer-events: none;
   transition: transform var(--t-fast) var(--ease-enter);
@@ -133,6 +133,26 @@
   box-shadow: 0 4px 14px var(--shade);
   animation: work-pill-in 220ms var(--ease-enter) both;
 }
+.panes.screening.list-open .stage-well:has(.render-dock) .stage-work-pill-anchor {
+  bottom: 40px;
+}
+.panes.screening.list-open .stage-work-pill {
+  min-height: 24px;
+  gap: 6px;
+  padding-right: 8px;
+}
+.panes.screening.list-open .stage-work-mcp,
+.panes.screening.list-open .stage-work-tag {
+  height: 24px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+.panes.screening.list-open .stage-work-mcp + .stage-work-tag {
+  margin-left: -6px;
+}
+.panes.screening.list-open .stage-work-text {
+  font-size: 12px;
+}
 .stage-work-pill.is-leaving {
   animation: work-pill-out 160ms var(--ease-exit) both;
 }
@@ -147,6 +167,24 @@
   from { opacity: 1; transform: none; }
   to { opacity: 0; transform: translateY(6px); }
 }
+.stage-work-mcp {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 7px;
+  background: var(--bg2);
+  color: var(--fg0);
+  border-right: 1px solid var(--line);
+  font-family: var(--mono-ui);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.stage-work-mcp + .stage-work-tag {
+  margin-left: -8px;
+}
 .stage-work-tag {
   flex: none;
   display: inline-flex;
@@ -158,6 +196,18 @@
   font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
+}
+.stage-work-pill.is-settled {
+  border-color: var(--line);
+}
+.stage-work-pill.is-settled .stage-work-tag {
+  background: var(--bg1);
+  color: var(--fg0);
+  border-right: 1px solid var(--line);
+  font-weight: 600;
+}
+.stage-work-pill.is-settled .stage-work-text {
+  color: var(--fg-mid);
 }
 .stage-work-text {
   font-size: 13px;
@@ -295,7 +345,7 @@
 .voice.still .voice-line { animation: none; }
 /* Quiet anchored "Using: ..." capability strip when studio capabilities are used in the video. */
 .voice-using {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   max-width: min(260px, 34%);
   min-width: 0;
   overflow: hidden;
@@ -318,8 +368,12 @@
 .voice:is(.is-away, .is-starting, .is-said) .voice-button { height: 32px; padding: 0 12px; font-size: 14px; font-weight: 500; }
 .voice-pair { display: flex; align-items: center; gap: 10px; flex: none; color: var(--fg2); }
 .voice-pair img { display: block; width: 80px; height: 45px; object-fit: cover; background: var(--bg1); }
-.voice-answers { display: flex; align-items: center; gap: 8px; flex: none; }
+.voice-answers { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
 .voice-answers.choices { flex-wrap: wrap; flex: 0 1 auto; }
+.voice.is-render .voice-row { gap: 12px; flex-wrap: wrap; row-gap: 6px; }
+.voice.is-render .voice-line { font-size: clamp(15px, 1.35vw, 18px); line-height: 24px; flex: 0 1 auto; }
+.voice.is-render .voice-facts { flex: 0 1 auto; gap: 10px; }
+.voice.is-render .voice-facts > span:not(.voice-meter) { flex: 0 0 auto; overflow: visible; text-overflow: clip; }
 .voice-button {
   all: unset; box-sizing: border-box; display: inline-flex; align-items: center; height: 36px; padding: 0 16px; cursor: pointer; white-space: nowrap;
   font-size: 15px; font-weight: 600; color: var(--fg0); box-shadow: inset 0 0 0 1px var(--line);
@@ -334,7 +388,7 @@
 .voice-facts { display: flex; align-items: center; gap: 16px; flex: 0 1000 auto; min-width: 0; overflow: hidden; color: var(--fg1); font-size: 14px; line-height: 20px; white-space: nowrap; }
 .voice-facts > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .voice-facts > span::first-letter { text-transform: uppercase; }
-.voice-meter { flex: none; width: 220px; height: 3px; background: var(--line); }
+.voice-meter { flex: 0 1 160px; width: clamp(56px, 14vw, 160px); min-width: 44px; height: 3px; background: var(--line); }
 .voice-meter > span { display: block; height: 100%; background: var(--yellow); transform-origin: left; transform: scaleX(var(--fill, 0)); transition: transform var(--fill-ms, 0ms) linear; }
 @media (prefers-reduced-motion: reduce) { .voice-meter > span { transition: none; } }
 
@@ -398,8 +452,12 @@
   padding-top: 4px;
 }
 .panes.screening.list-open .chat-composer {
-  padding: 6px 6px 4px 8px;
+  padding: 6px 6px 5px 8px;
   gap: 4px;
+}
+.panes.screening.list-open .chat-composer-status {
+  font-size: 11px;
+  line-height: 15px;
 }
 .screening > .p-timeline.is-empty { display: none; }
 .screening.strip-open > .p-timeline > .pane-facts {

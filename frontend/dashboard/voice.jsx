@@ -47,6 +47,8 @@ export function ToolIcon({ name }) {
   return <svg className="tool-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={SHAPES[name] ?? SHAPES.status} /></svg>;
 }
 
+const USING_STATES = new Set(["idle", "working", "said", "away"]);
+
 /** The frame before and after an edit, small, with an arrow between them. */
 function BeforeAfter({ data, scene, time, before, after }) {
   if (!data.projectId || !scene || before == null || after == null) return null;
@@ -224,18 +226,18 @@ export function Voice({ data, agent, now, scene, time, still, ask = null, chatOp
             {onShare ? <button type="button" className="voice-button" onClick={onShare}>Make a link</button> : null}
           </span>
         ) : null}
-        {usingText && line.state !== "need" && line.state !== "ask" ? (
+        {usingText && USING_STATES.has(line.state) ? (
           <span className="voice-using" title={`Using: ${usingText}`}>
             <span className="voice-using-label">Using:</span> {usingText}
           </span>
         ) : null}
-        <span className="voice-tools">
-          {undoableTurn(data) && line.state !== "need" && line.state !== "ask" ? (
+        {undoableTurn(data) && line.state !== "need" && line.state !== "ask" && line.state !== "render" && line.state !== "recording" ? (
+          <span className="voice-tools">
             <Tooltip label="Undo the last turn" shortcut="u">
               <button type="button" className="voice-icon" onClick={() => onRun("undo")} aria-label="Undo the last turn" aria-keyshortcuts="u"><ToolIcon name="undo" />Undo</button>
             </Tooltip>
-          ) : null}
-        </span>
+          </span>
+        ) : null}
       </div>
     </section>
   );

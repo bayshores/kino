@@ -22,7 +22,7 @@ import { Bot, useQuietBots } from "./bot.jsx";
 import { displayAgentName } from "./agentLabels.js";
 import { botMood, moodTimes } from "./bot.js";
 import {
-  START_MS, STAGE_BOT_PX, agentColor, announceText, changeMarks, chipPlaces, createAnnouncer, cursorPlaces, isShown, leavingPresence,
+  FLASH_MS, MCP_FLASH_MS, START_MS, STAGE_BOT_PX, agentColor, announceText, changeMarks, chipPlaces, createAnnouncer, cursorPlaces, isShown, leavingPresence,
   newestPresence, nextChangeAt, noteFirstSeen, restPlaces, ridePlace, serverNow, shownPresence, spotOf, stageBuilding, stageCrew,
   tagPlaces, timelineMarks, timelineSpan,
 } from "./presence.js";
@@ -43,12 +43,12 @@ function crewChangeAt(live, now) {
  * The server's time now, what this view has seen of each call, and a re-render at the next
  * change (with `crew`, also at each stage bot's next mood).
  */
-function usePresenceClock(live, { crew = false } = {}) {
+function usePresenceClock(live, { crew = false, flashMs = FLASH_MS } = {}) {
   const [, setTick] = useState(0);
   const [seen] = useState(() => new Map());
   const now = serverNow(live);
   noteFirstSeen(seen, Object.values(live?.latest ?? {}), now);
-  const marks = nextChangeAt(live, now);
+  const marks = nextChangeAt(live, now, { flashMs });
   const bots = crew ? crewChangeAt(live, now) : null;
   const next = marks == null ? bots : bots == null ? marks : Math.min(marks, bots);
   useEffect(() => {
@@ -99,8 +99,15 @@ const leavingClass = (gone, presence) => (gone.has(presence.agent.id) ? " presen
  * outlines wait (the timeline keeps showing them). With `marks` off (the stage's outlines button)
  * no outline is drawn: only the agents' arrows and name tags.
  */
-export function StagePresence({ live, sceneId, scenes, layerBox, boxStyle, still, playing = false, marks = true, hold = false }) {
-  const { now, seen } = usePresenceClock(live, { crew: true });
+export function StagePresence({ live, sceneId, scenes, layerBox, boxStyle, still, playing = false, marks = true, hold = false, externalMcp = null }) {
+  const latestList = Object.values(live?.latest ?? {});
+  const singleExternalMcp = Boolean(
+    externalMcp?.active
+    && latestList.length <= 1
+    && !latestList.some((entry) => /^agent\s+\d+$/i.test(entry?.agent?.name ?? "")),
+  );
+  const flashMs = singleExternalMcp ? MCP_FLASH_MS : FLASH_MS;
+  const { now, seen } = usePresenceClock(live, { crew: true, flashMs });
   const [lastPoints] = useState(() => new Map());
   const [roomRef, room] = useStageRoom();
   useQuietBots(playing);
@@ -115,8 +122,8 @@ export function StagePresence({ live, sceneId, scenes, layerBox, boxStyle, still
   const shown = shownPresence(live, now);
   const leaving = still ? [] : leavingPresence(live, now);
   const gone = new Set(leaving.map((presence) => presence.agent.id));
-  const tags = tagPlaces([...shown, ...leaving], { sceneId, width: stage.width, height: stage.height, boxOf, sceneName });
-  const changes = marks ? changeMarks(shown, now, { still, seen }).filter((mark) => (mark.presence.changed.sceneId ?? sceneId) === sceneId) : [];
+  const tags = tagPlaces([...shown, ...leaving], { sceneId, width: stage.width, height: stage.height, boxOf, sceneName, externalMcp: singleExternalMcp });
+  const changes = marks ? changeMarks(shown, now, { still, seen, flashMs }).filter((mark) => (mark.presence.changed.sceneId ?? sceneId) === sceneId) : [];
   const building = marks ? stageBuilding(live, sceneId, now, { playing }) : [];
   const cursors = cursorPlaces(tags, { width: stage.width, height: stage.height, last: lastPoints });
   // Each agent's bot: beside its cursor while its call shows and is about something here (a
@@ -146,7 +153,7 @@ export function StagePresence({ live, sceneId, scenes, layerBox, boxStyle, still
         if (!box) return null;
         return steady
           ? <div key={`f:${presence.call}:${layerId}`} className="presence-steady" style={{ ...box, "--who": presence.agent.color }} />
-          : <div key={`f:${presence.call}:${layerId}`} className="presence-flash" style={{ ...box, "--who": presence.agent.color, animationDelay: `-${delay}ms` }} />;
+          : <div key={`f:${presence.call}:${layerId}`} className="presence-flash" style={{ ...box, "--who": presence.agent.color, animationDelay: `-${delay}ms`, ...(flashMs !== FLASH_MS ? { animationDuration: `${flashMs}ms` } : {}) }} />;
       }) ?? [])}
       {cursors.map(({ presence, x, y }) => (
         // One arrow per agent, kept from call to call, so it glides to what the agent works on.

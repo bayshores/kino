@@ -116,12 +116,202 @@ export function classifyStudioCall({ verb = "", label = "", why = "", studio = n
   return { id: v || "working", tag: "Working", headline: cleanHeadline(label || why, "Working in kino") };
 }
 
+/** How long an external MCP tool-call pill lingers on Stage after finishing (ms). */
+export const MCP_LINGER_MS = 4000;
+/** How long an external MCP client stays in its active "working" pulse after a call (ms). */
+export const MCP_WORKING_MS = 8000;
+
+/** Maps an agent client kind string to its plain app name, never inventing an agent name. */
+export function mcpAppLabel(kind) {
+  const raw = String(kind ?? "").trim();
+  if (!raw) return "MCP agent";
+  if (/claude[ _-]?code/i.test(raw)) return "Claude Code";
+  if (/codex/i.test(raw)) return "Codex";
+  if (/antigravity/i.test(raw)) return "Antigravity";
+  if (/cursor/i.test(raw)) return "Cursor";
+  if (/vs[ _-]?code|visual[ _-]?studio[ _-]?code/i.test(raw)) return "VS Code";
+  if (/claude[ _-]?(ai|desktop)/i.test(raw)) return "Claude";
+  return "MCP agent";
+}
+
+function parseAtMs(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  const ms = Date.parse(value ?? "");
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+const SETTLED_VERBS = {
+  building: "Updated",
+  build: "Built",
+  editing: "Updated",
+  edit: "Edited",
+  updating: "Updated",
+  update: "Updated",
+  coding: "Updated",
+  working: "Updated",
+  changing: "Changed",
+  change: "Changed",
+  moving: "Moved",
+  move: "Moved",
+  resizing: "Resized",
+  resize: "Resized",
+  retiming: "Retimed",
+  retime: "Retimed",
+  adding: "Added",
+  add: "Added",
+  creating: "Created",
+  create: "Created",
+  deleting: "Deleted",
+  delete: "Deleted",
+  removing: "Removed",
+  remove: "Removed",
+  checking: "Checked",
+  check: "Checked",
+  looking: "Looked",
+  look: "Looked",
+  inspecting: "Inspected",
+  inspect: "Inspected",
+  tracing: "Traced",
+  trace: "Traced",
+  cutting: "Cut",
+  cut: "Cut",
+  isolating: "Isolated",
+  isolate: "Isolated",
+  syncing: "Synced",
+  sync: "Synced",
+  grading: "Graded",
+  grade: "Graded",
+  drawing: "Drew",
+  draw: "Drew",
+  tracking: "Tracked",
+  track: "Tracked",
+  stabilizing: "Stabilized",
+  stabilize: "Stabilized",
+  applying: "Applied",
+  apply: "Applied",
+  restoring: "Restored",
+  restore: "Restored",
+  rendering: "Rendered",
+  render: "Rendered",
+  polishing: "Polished",
+  polish: "Polished",
+  recording: "Recorded",
+  record: "Recorded",
+};
+
+function settledHeadline(headline) {
+  const clean = String(headline ?? "").trim();
+  if (!clean) return "Updated scene";
+  const match = clean.match(/^([A-Za-z]+)(\s+.*)?$/);
+  if (!match) return clean;
+  const mapped = SETTLED_VERBS[match[1].toLowerCase()];
+  return mapped ? `${mapped}${match[2] ?? ""}` : clean;
+}
+
+/**
+ * Detects whether an external MCP client (Claude Code, Codex, Cursor, VS Code, etc.) is actively
+ * connected and driving the open project instead of kino's built-in Chat process.
+ */
+export function externalMcpSession(data, agent = null, now = Date.now()) {
+  const paused = Boolean(data?.hold?.on);
+  const chat = (data?.projectId ? data?.chat : data?.chatNew) ?? null;
+  const builtInRunning = Boolean(chat && (chat.state === "starting" || chat.state === "running"));
+  const builtInMessages = Array.isArray(chat?.messages) ? chat.messages : [];
+  const builtInActive = Boolean(chat && (builtInRunning || builtInMessages.length > 0));
+
+  const connected = Array.isArray(data?.agents) ? data.agents : [];
+  const projectId = data?.projectId ?? null;
+  const liveAgent = (agent?.id ? connected.find((entry) => entry.id === agent.id) : null)
+    ?? (projectId ? connected.find((entry) => entry.projectId === projectId) : null)
+    ?? connected[0]
+    ?? null;
+
+  const presences = Object.values(data?.live?.latest ?? {})
+    .filter((entry) => entry?.agent)
+    .sort((a, b) => parseAtMs(b.at) - parseAtMs(a.at) || (Number(b.seq) || 0) - (Number(a.seq) || 0));
+  const targetPresence = (liveAgent ? presences.find((entry) => entry.agent.id === liveAgent.id) : null)
+    ?? presences[0]
+    ?? null;
+
+  const presenceMs = parseAtMs(targetPresence?.at);
+  const presenceRecent = Boolean(
+    targetPresence && (targetPresence.phase === "start" || (presenceMs > 0 && now - presenceMs < 120_000)),
+  );
+  const newestChatMs = builtInMessages.reduce((max, msg) => Math.max(max, parseAtMs(msg?.at)), 0);
+  const externalOvertookIdleChat = Boolean(
+    !builtInRunning && presenceRecent && (targetPresence.phase === "start" || (newestChatMs > 0 && presenceMs > newestChatMs + 5000)),
+  );
+
+  const active = Boolean(
+    !builtInRunning && ((Boolean(liveAgent) && !builtInActive) || (!builtInActive && presenceRecent) || externalOvertookIdleChat),
+  );
+  if (!active) {
+    return {
+      active: false,
+      working: false,
+      paused,
+      running: false,
+      appLabel: "MCP agent",
+      agentId: null,
+      lastCallAt: null,
+      lastCallLabel: "",
+      lastCallTag: "",
+    };
+  }
+
+  const agentId = liveAgent?.id ?? targetPresence?.agent?.id ?? agent?.id ?? null;
+  const appLabel = mcpAppLabel(liveAgent?.kind ?? targetPresence?.agent?.kind ?? agent?.kind);
+
+  const rawCalls = Array.isArray(data?.calls) ? data.calls : [];
+  const matchingCall = [...rawCalls].reverse().find((call) => (
+    call && call.by !== "you" && !call.approved && (!agentId || call.agent?.id === agentId || !call.agent?.id)
+  )) ?? null;
+  const callMs = parseAtMs(matchingCall?.at);
+  const agentLastMs = parseAtMs(liveAgent?.lastAt);
+
+  const usePresence = Boolean(targetPresence && (targetPresence.phase === "start" || presenceMs >= callMs));
+  const lastCallAt = Math.max(presenceMs, callMs, agentLastMs) || null;
+  const sourceCall = usePresence
+    ? { verb: targetPresence.verb, label: targetPresence.label, why: targetPresence.why, studio: targetPresence.studio, input: targetPresence.input }
+    : matchingCall
+      ? { verb: matchingCall.verb, label: matchingCall.label, why: matchingCall.why, studio: matchingCall.studio }
+      : null;
+  const classified = sourceCall ? classifyStudioCall(sourceCall) : null;
+
+  const running = Boolean(targetPresence?.phase === "start");
+  const recentCall = lastCallAt != null && now - lastCallAt >= -5000 && now - lastCallAt < MCP_WORKING_MS;
+  const working = Boolean(!paused && (running || recentCall));
+
+  return {
+    active: true,
+    working,
+    paused,
+    running,
+    appLabel,
+    agentId,
+    lastCallAt,
+    lastCallLabel: classified?.headline ?? "",
+    lastCallTag: classified?.tag ?? "",
+  };
+}
+
 /**
  * Computes the live studio activity pill for the Stage overlay from real live state:
- * `presence` (the newest active presence entry), `chat` (`data.chat`), and `recording` (`data.recording`).
- * Returns `{ id, tag, headline, active: true }` when genuinely active, else `null`.
+ * `presence` (the newest active/recent presence entry), `chat` (`data.chat`), `recording`
+ * (`data.recording`), and `renders` (`data.renders`). For fast external MCP calls, lingers
+ * smoothly for MCP_LINGER_MS (4 s) after completion so the user can read what just ran.
  */
-export function studioActivityOfLive({ presence = null, chat = null, recording = null, document = null, codes = null } = {}) {
+export function studioActivityOfLive({
+  presence = null,
+  chat = null,
+  recording = null,
+  renders = null,
+  projectId = null,
+  isExternalMcp = false,
+  now = Date.now(),
+  document = null,
+  codes = null,
+} = {}) {
   if (recording) {
     return { id: "screen-recording", tag: "Recording", headline: "Recording your screen", active: true };
   }
@@ -135,7 +325,7 @@ export function studioActivityOfLive({ presence = null, chat = null, recording =
       document,
       codes,
     });
-    return { ...info, active: true };
+    return isExternalMcp ? { ...info, active: true, source: "mcp" } : { ...info, active: true };
   }
   if (chat?.state === "running" || chat?.state === "starting") {
     if (chat.tool) {
@@ -149,6 +339,42 @@ export function studioActivityOfLive({ presence = null, chat = null, recording =
       return { id: "starting", tag: "Starting", headline: `Starting ${chat.label || "Agent"}`, active: true };
     }
     return { id: "thinking", tag: "Thinking", headline: "Working on request", active: true };
+  }
+  if (isExternalMcp && (presence?.phase === "done" || presence?.phase === "end")) {
+    const atMs = parseAtMs(presence.at);
+    const age = atMs > 0 ? now - atMs : Infinity;
+    if (age >= -5000 && age < MCP_LINGER_MS) {
+      const info = classifyStudioCall({
+        verb: presence.verb,
+        label: presence.label,
+        why: presence.why,
+        studio: presence.studio,
+        input: presence.input,
+        document,
+        codes,
+      });
+      return {
+        ...info,
+        headline: settledHeadline(info.headline),
+        active: false,
+        settled: true,
+        source: "mcp",
+        expiresAt: atMs + MCP_LINGER_MS,
+      };
+    }
+  }
+  if (Array.isArray(renders) && renders.length > 0) {
+    const job = [...renders].reverse().find((entry) => (
+      (entry?.status === "inProgress" || entry?.status === "queued")
+      && (!projectId || !entry.projectId || entry.projectId === projectId)
+    ));
+    if (job) {
+      const quality = job.quality === "final" ? "Final" : "Draft";
+      const idPart = job.id ? ` ${job.id}` : "";
+      const pct = Math.round(Math.max(0, Math.min(1, Number(job.progress) || 0)) * 100);
+      const headline = job.status === "queued" ? `${quality}${idPart}, queued` : `${quality}${idPart}, ${pct}%`;
+      return { id: "render", tag: "Rendering", headline, active: true, render: true };
+    }
   }
   return null;
 }
