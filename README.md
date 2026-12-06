@@ -3,7 +3,7 @@
 # kino
 
 **An open-source motion design engine that coding agents drive.**<br>
-Claude Code, Codex or any MCP client makes the video. You watch, approve, undo and leave notes.
+Claude Code, Codex, Antigravity or any MCP client makes the video. You watch, approve, undo and leave notes.
 
 [![CI](https://github.com/bayshores/kino/actions/workflows/ci.yml/badge.svg)](https://github.com/bayshores/kino/actions/workflows/ci.yml)
 ![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-FF6B4A?style=flat-square&labelColor=111111)
@@ -40,8 +40,9 @@ made up.
 ## What you get
 
 - **Agents do the editing.** Ten MCP tools, a `kino` command line and a skill file. The whole
-  tool list is capped at 5,800 tokens, and no answer is over about 8,000. kino can also start
-  Claude Code or Codex agents from your own installs, within a budget you set (the crew screen).
+  tool list is capped at 5,800 tokens, and no answer is over about 8,000. Type what you want in
+  the app and kino starts your own Claude Code, Codex or Antigravity (no plugin, no setup); the
+  crew screen starts Claude Code or Codex helpers within a budget you set.
 - **A quality checker.** 28 errors that block a final render and 109 warnings (reading time,
   contrast, flashing, safe zones, timing), each with a fix the agent can apply.
 - **Building blocks.** One `compose` op builds a whole promo from beats and a brand kit: 24
@@ -83,7 +84,14 @@ Projects are saved in `~/Library/Application Support/kino/data` (Mac app) or `.l
 
 ## Connect an agent
 
-Start kino first. Then, in this folder:
+**In the app, with nothing to set up.** Open kino, pick Claude Code, Codex or Antigravity under
+the prompt box and type what you want. kino starts the program you already have installed, signed
+in the way you already are there (your own subscription), with kino's tools for that chat only.
+kino has no login of its own and reads no token. Details and limits:
+[docs/connect-an-agent.md](docs/connect-an-agent.md#in-the-kino-app).
+
+**From the agent's own app** (a plugin or an MCP server entry). Start kino first. Then, in this
+folder:
 
 ```sh
 node bin/kino.mjs setup      # add --dry-run to see the plan without changing anything

@@ -1,11 +1,43 @@
 # Connecting an AI agent
 
-How agents such as Claude Code and Codex drive kino: setup, the ten tools, the quality checker,
-and the `kino` command line.
+How agents such as Claude Code and Codex drive kino: the app's own prompt box, setup for an
+agent's own app, the ten tools, the quality checker, and the `kino` command line.
+
+## In the kino app
+
+Nothing to install or set up: no plugin, no `kino setup`, no terminal.
+
+1. Open kino. With no video yet, the stage holds a prompt box. Under it is one chip for each agent
+   app found on this computer: Claude Code (`claude`), Codex (`codex`), Antigravity (`agy`).
+2. Pick one, type what you want, press Enter. kino starts that program from your own install, one
+   turn at a time (`claude -p`, `codex exec`, `agy acp`), with kino's MCP server for that chat
+   only. Your agent app's own settings files are not changed.
+3. The dashboard follows the project the agent makes. Later messages, notes and Continue go on in
+   the same chat; Stop ends a turn. A project with a video and no agent shows "Start agent".
+
+- **Your subscription, your login.** The program signs itself in the way it always does. kino has
+  no login, never opens a credential file, and asks the app itself whether it is signed in
+  (`claude auth status`, `codex login status`, an empty ACP session for Antigravity). A chip that
+  is not ready says what to run (for example `codex login`).
+- **What the agent may use.** kino's ten tools only, unless the setting "Let that agent read
+  files and the web" is on. kino never gives it a shell. Claude Code runs with
+  `--strict-mcp-config` and no built-in tools; Codex runs in its read-only sandbox with its shell
+  tool off.
+- **Antigravity's limits.** `agy acp` has no switch for its own tools: kino refuses every
+  permission it asks for other than kino's tools (and reads, with the setting on), but what you
+  already allowed in Antigravity's own settings still runs without asking, and your own MCP
+  servers stay available to it. kino's server is named `kino_app` there, so it cannot be mixed up
+  with a `kino` entry of your own.
+- **Settings, agents:** "Agent app kino starts" (Auto is the first one that is ready).
+
+The code: `frontend/dashboard/promptBox.jsx`, `backend/agent/chat.mjs` (the chats),
+`backend/agent/providers/` (each app's command line and what it prints) and
+`backend/agent/ready.mjs` (found, version, signed in).
 
 ## Setup
 
-kino must be running (the Mac app, or `npm run dev`). Then, in this folder:
+For an agent you start yourself, in its own app. kino must be running (the Mac app, or
+`npm run dev`). Then, in this folder:
 
 ```sh
 node bin/kino.mjs setup        # or: npm link, then kino setup
@@ -99,7 +131,8 @@ before or after the verb. The client finds the server through `MOTION_API_URL` (
 
 ## Agents kino starts
 
-kino can start Claude Code (`claude -p`) or Codex (`codex exec`) from your own installs: started
+Besides the chat of the prompt box ("In the kino app" above), kino can start helper agents,
+Claude Code (`claude -p`) or Codex (`codex exec`), from your own installs: started
 by you on the crew screen (F2), by your notes, by a lead agent asking for a helper
 (`notes {action:"helper"}`) or by a timer. Each gets a task, what it may do (everything, or look
 and search only) and a budget (60 calls or 15 minutes unless you change it; past it kino holds the

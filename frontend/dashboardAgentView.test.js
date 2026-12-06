@@ -267,8 +267,9 @@ test("the line under the frame: the call as a sentence, the line before it, and 
   const writing = voiceLine({ ...alone, resume: { possible: true, chat: true, run: chatRun }, chat: { id: "c1", state: "running", words: "Checking the cut.\n\nNow the title" } }, alone.agents[0], NOW);
   assert.deepEqual([writing.state, writing.text], ["working", "Now the title"]);
   // Its turn ended a moment after its last call: what it said is the line at once, not "working" for 20 s more.
-  const done = voiceLine({ ...alone, resume: { possible: true, chat: true, run: { ...chatRun, state: "ended", reply: "Made the title.", endedAt: new Date(NOW).toISOString() } } }, alone.agents[0], NOW);
-  assert.deepEqual([done.state, done.text], ["said", "Made the title."]);
+  const done = voiceLine({ ...alone, resume: { possible: true, chat: true, run: { ...chatRun, state: "ended", reply: "## Done\n\nMade **the title** in `Promo`.", endedAt: new Date(NOW).toISOString() } } }, alone.agents[0], NOW);
+  // The line is plain words: the reply's Markdown marks are not shown.
+  assert.deepEqual([done.state, done.text], ["said", "Made the title in Promo."]);
   // No video yet (the prompt box takes the stage): no project, or a project without layers that no agent has called in.
   const blank = { projectId: "p", record: { document: { scenes: [{ id: "s1", layers: [] }] } }, calls: [], agent: { turns: [] } };
   // Your own New project is not an agent's call: the box stays.
