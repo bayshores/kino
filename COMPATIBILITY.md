@@ -200,6 +200,14 @@ How to read it:
   the line with Reply, and it stays the same agent. Codex is not supported (no session id).
   Evidence: `backend/agent-resume.test.mjs` (stand-in claude), `frontend/dashboardAgentView.test.js`;
   no browser test (the away line needs a restart of the test server).
+- **Agent apps from the kino app (no plugin)**: Verified with stand-in programs; one real 5 s title
+  card each with Claude Code (67 s), Codex (88 s) and Antigravity (105 s) in the desktop app on 2026-12-06. The prompt
+  box on the empty stage starts the person's own `claude -p`, `codex exec` or `agy acp`, one turn at a time, with
+  kino's MCP server for that chat only and kino's tools only (a setting adds reading files and the web; never a shell).
+  kino has no login and reads no token; later messages, notes, Continue and "Start agent" go on in the same chat.
+  Evidence: `backend/agent-chat.test.mjs`, `backend/agent-providers.test.mjs`, `backend/crew-launch.integration.test.mjs`,
+  `frontend/dashboardLive.test.js`, `tests/dashboard-crew-browser.test.mjs`. Gap: Antigravity keeps what the person
+  allowed in its own settings and their own MCP servers ([docs/connect-an-agent.md](docs/connect-an-agent.md#in-the-kino-app)).
 - **Next call**: Verified. Every answer ends with one runnable `next` call; a refused edit's resends it
   fixed and unfilled `<slots>` are refused. Evidence: `backend/next-call.test.mjs`,
   `backend/agent-edit-repair.test.mjs`.

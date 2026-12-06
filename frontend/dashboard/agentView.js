@@ -472,9 +472,11 @@ export function wakeFor(data, since, now = Date.now()) {
   return canWake(data, now) ? "wake" : "wait";
 }
 
-// The last paragraph of what the agent said (its question or its summary), as one line.
+// The last paragraph of what the agent said (its question or its summary), as one plain line:
+// agents write Markdown, and its bold marks, code ticks and heading marks are not shown.
 function lastWords(reply) {
-  const text = String(reply).split(/\n\s*\n/).map((part) => part.replace(/\s+/g, " ").trim()).filter(Boolean).at(-1) ?? "";
+  const last = String(reply).split(/\n\s*\n/).map((part) => part.replace(/\s+/g, " ").trim()).filter(Boolean).at(-1) ?? "";
+  const text = last.replace(/\*\*(.+?)\*\*|`([^`]+)`/g, "$1$2").replace(/^#+ /, "");
   return text.length > 220 ? `${text.slice(0, 219).trimEnd()}…` : text;
 }
 
