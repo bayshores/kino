@@ -104,6 +104,27 @@ function assertAuditClean(audit, label, { checkContrast = true } = {}) {
 
 before(async () => {
   ctx = await startDashboard({ prefix: "kino-ui-guards-", rateCheckMs: 0 });
+  // Allow tests to push deterministic SSE events (such as a long active render) without modifying production code.
+  await ctx.browser.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `(() => {
+      const OrigES = window.EventSource;
+      const streams = new Set();
+      window.EventSource = class TestHookEventSource extends OrigES {
+        constructor(url, init) {
+          super(url, init);
+          if (String(url).includes("/api/dashboard/stream")) streams.add(this);
+        }
+        close() {
+          streams.delete(this);
+          return super.close();
+        }
+      };
+      window.__kinoTestPushEvent = (event) => {
+        const data = JSON.stringify(event);
+        for (const es of streams) es.onmessage?.({ data });
+      };
+    })();`,
+  });
   // Seed two deterministic projects: an empty 1 s project and a rich multi-layer project.
   await agent("project", { action: "create", id: "empty-1s", name: "Empty 1s", width: 1280, height: 720, duration: 1 });
   await agent("project", { action: "create", id: "rich", name: "Launch Reel", width: 1280, height: 720, duration: 6 });
@@ -413,7 +434,15 @@ test("chat-first product coherence and studio discoverability in both dark and l
     await browser.key("Escape");
     await browser.waitFor(`!${q(".project-switcher-menu")}`, { what: "close project switcher" });
 
-    // 2. Chat panel defaults to Chat tab with Message Agent composer, + Studio picker (no viewport clip), and zero stale copy.
+    // 2. Chat panel defaults to Chat tab with External MCP controls, composer placeholder, expanded newest MCP work group, + Studio picker, and zero stale copy.
+    const topMcpBadge = await browser.evaluate(`(() => {
+      const el = document.querySelector(".top-right .mcp-badge");
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 ? el.innerText.replace(/\\s+/g, " ").trim() : null;
+    })()`);
+    assert.equal(topMcpBadge, "Claude Code MCP", `Top bar External MCP chip should read "Claude Code MCP" (${theme})`);
+
     const chatOpen = await browser.evaluate(`document.querySelector(".top-right .history-toggle")?.getAttribute("aria-pressed") === "true"`);
     if (!chatOpen) await fastClick(browser, ".top-right .history-toggle");
     await browser.waitFor(`!!${q("#panel-chat")}`, { what: `Chat panel (${theme})` });
@@ -421,14 +450,30 @@ test("chat-first product coherence and studio discoverability in both dark and l
       const tab = document.querySelector("#tab-chat");
       const input = document.querySelector("#panel-chat #message-text");
       const text = document.querySelector("#panel-chat")?.innerText ?? "";
+      const mcpBadge = document.querySelector("#panel-chat .chat-mcp-badge")?.innerText.replace(/\\s+/g, " ").trim() ?? "";
+      const holdBtn = document.querySelector("#panel-chat .chat-hold-btn")?.innerText.replace(/\\s+/g, " ").trim() ?? "";
+      const workGroups = [...document.querySelectorAll("#panel-chat .chat-work")];
+      const newest = workGroups.at(-1) ?? null;
+      const newestToggle = newest?.querySelector(".chat-work-toggle") ?? null;
+      const newestSteps = newest?.querySelectorAll(".chat-work-steps .chat-step").length ?? 0;
       return {
         selected: tab?.getAttribute("aria-selected"),
         placeholder: input?.getAttribute("placeholder") ?? "",
         stale: /Note for|Not connected/i.test(text),
+        mcpBadge,
+        holdBtn,
+        workGroupCount: workGroups.length,
+        newestOpen: Boolean(newest?.classList.contains("open")) && newestToggle?.getAttribute("aria-expanded") === "true",
+        newestSteps,
       };
     })()`);
     assert.equal(chatState.selected, "true", `Chat tab should be selected by default (${theme})`);
-    assert.equal(chatState.placeholder, "Message Agent", `Chat composer placeholder (${theme})`);
+    assert.equal(chatState.placeholder, "Message Claude Code (MCP)", `Chat composer placeholder for MCP-seeded project (${theme})`);
+    assert.equal(chatState.mcpBadge, "External MCP", `Chat header External MCP badge (${theme})`);
+    assert.equal(chatState.holdBtn, "Pause edits", `Chat header Pause edits button (${theme})`);
+    assert.ok(chatState.workGroupCount >= 1, `Expected at least one MCP work group in Chat (${theme})`);
+    assert.equal(chatState.newestOpen, true, `Newest MCP work group should be expanded by default (${theme})`);
+    assert.ok(chatState.newestSteps >= 1, `Expanded newest MCP work group should show tool steps (${theme})`);
     assert.equal(chatState.stale, false, `Chat panel must have zero stale MCP-first copy (${theme})`);
 
     await fastClick(browser, ".chat-plus-btn");
@@ -514,4 +559,90 @@ test("chat-first product coherence and studio discoverability in both dark and l
     btn.click();
   })()`);
   await browser.waitFor(`document.querySelector("#project-name")?.innerText.includes("Launch Reel")`, { timeout: 5000, what: "switched back to Launch Reel" });
+});
+
+test("active render bar overflow guard with Chat open at 1440x900 and 960x700 in dark and light themes", async () => {
+  const { browser } = ctx;
+  await openScreen(browser, "stage");
+  const chatOpen = await browser.evaluate(`document.querySelector(".top-right .history-toggle")?.getAttribute("aria-pressed") === "true"`);
+  if (!chatOpen) await fastClick(browser, ".top-right .history-toggle");
+  await browser.waitFor(`!!${q("#panel-chat")}`, { what: "Chat panel open for render bar guard" });
+
+  const renderJob = {
+    id: "R9",
+    projectId: "rich",
+    status: "running",
+    quality: "draft",
+    format: "mp4",
+    fps: 30,
+    duration: 8052 / 30,
+    progress: 4159 / 8052,
+    startedAt: new Date(Date.now() - 25_000).toISOString(),
+  };
+
+  try {
+    await browser.evaluate(`window.__kinoTestPushEvent(${JSON.stringify({ type: "render", projectId: "rich", job: renderJob })})`);
+    await browser.waitFor(`(document.querySelector(".voice.is-render .voice-line > span")?.innerText ?? "").includes("Rendering frame 4159 of 8052.")`, {
+      timeout: 5000,
+      what: "active render bar with 4159 of 8052 frame text",
+    });
+
+    for (const theme of ["dark", "light"]) {
+      await browser.setTheme(theme);
+      await browser.setZoom(1);
+      for (const [width, height] of [[1440, 900], [960, 700]]) {
+        await browser.setViewport(width, height);
+        const stillOpen = await browser.evaluate(`document.querySelector(".top-right .history-toggle")?.getAttribute("aria-pressed") === "true"`);
+        if (!stillOpen) await fastClick(browser, ".top-right .history-toggle");
+        await browser.waitFor(`!!${q("#panel-chat")}`, { what: `Chat panel open at ${width}x${height} ${theme}` });
+        const metrics = await browser.evaluate(`(() => {
+          const voice = document.querySelector(".voice.is-render");
+          const lineSpan = voice?.querySelector(".voice-line > span");
+          const cancelBtn = voice?.querySelector(".voice-answers button");
+          if (!voice || !lineSpan || !cancelBtn) return null;
+          const voiceRect = voice.getBoundingClientRect();
+          const cancelRect = cancelBtn.getBoundingClientRect();
+          return {
+            text: lineSpan.innerText.trim(),
+            scrollWidth: lineSpan.scrollWidth,
+            clientWidth: lineSpan.clientWidth,
+            cancelText: cancelBtn.innerText.trim(),
+            cancelRect: { left: cancelRect.left, right: cancelRect.right, top: cancelRect.top, bottom: cancelRect.bottom, height: cancelRect.height },
+            voiceRect: { left: voiceRect.left, right: voiceRect.right, top: voiceRect.top, bottom: voiceRect.bottom },
+            innerWidth: window.innerWidth,
+            hasUsing: Boolean(voice.querySelector(".voice-using")),
+            hasTools: Boolean(voice.querySelector(".voice-tools")),
+          };
+        })()`);
+        assert.ok(metrics, `render bar elements missing at ${width}x${height} ${theme}`);
+        assert.equal(metrics.text, "Rendering frame 4159 of 8052.", `render bar frame text at ${width}x${height} ${theme}`);
+        assert.ok(
+          metrics.scrollWidth <= metrics.clientWidth + 1,
+          `render bar text truncated at ${width}x${height} ${theme}: scrollWidth=${metrics.scrollWidth} > clientWidth=${metrics.clientWidth}`,
+        );
+        assert.equal(metrics.cancelText, "Cancel", `render bar button text at ${width}x${height} ${theme}`);
+        assert.ok(
+          metrics.cancelRect.left >= metrics.voiceRect.left - 1
+            && metrics.cancelRect.right <= metrics.voiceRect.right + 1
+            && metrics.cancelRect.right <= metrics.innerWidth,
+          `Cancel button overflowed at ${width}x${height} ${theme}: ${JSON.stringify({ cancelRect: metrics.cancelRect, voiceRect: metrics.voiceRect, innerWidth: metrics.innerWidth })}`,
+        );
+        assert.ok(metrics.cancelRect.height >= 31.5, `Cancel button shorter than 32 px at ${width}x${height} ${theme}: ${metrics.cancelRect.height}`);
+        assert.equal(metrics.hasUsing, false, `.voice-using must not render during active render (${width}x${height} ${theme})`);
+        assert.equal(metrics.hasTools, false, `.voice-tools must not render during active render (${width}x${height} ${theme})`);
+
+        const audit = await browser.auditGeometry({ checkContrast: true });
+        assertAuditClean(audit, `active render bar with chat ${width}x${height} ${theme}`, { checkContrast: true });
+      }
+    }
+  } finally {
+    await browser.evaluate(`window.__kinoTestPushEvent(${JSON.stringify({
+      type: "render",
+      projectId: "rich",
+      job: { ...renderJob, status: "canceled", finishedAt: new Date().toISOString() },
+    })})`);
+    await browser.waitFor(`!document.querySelector(".voice.is-render")`, { timeout: 3000, what: "active render bar cleared" }).catch(() => {});
+    await browser.setViewport(1440, 900);
+    await browser.setTheme("dark");
+  }
 });

@@ -20,7 +20,7 @@
 }
 /* The earlier lines are open: the frame steps back to the top half and the list takes the rest. */
 .panes.screening.list-open {
-  grid-template-rows: [frame-start] minmax(100px, 0.78fr) [frame-end list-start] minmax(196px, 1.15fr) [list-end voice-start] auto [voice-end controls-start] 40px [controls-end strip-start] auto [strip-end];
+  grid-template-rows: [frame-start] minmax(120px, 0.9fr) [frame-end list-start] minmax(196px, 1fr) [list-end voice-start] auto [voice-end controls-start] 40px [controls-end strip-start] auto [strip-end];
 }
 /* A wide window (Dashboard.jsx, WIDE_QUERY): the history is a column right of the frame, which
    keeps its height. The side gutters narrow so the frame loses little width. The column takes the
