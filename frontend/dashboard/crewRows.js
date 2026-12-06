@@ -2,7 +2,7 @@
 // (frontend/dashboardCrew.test.js, backend/crew.test.mjs). The crew's data (data.crew, from
 // backend/agent/crew.mjs: who started each agent, its task, limits and budget, its calls of the
 // last 10 minutes, held parts, start rules, activity) is turned into the screen's five boxes:
-// crewTable and crewTree (1 crew), crewDetail and crewMood (2 <agent>), crewLaneRows (3 last
+// crewTable and crewTree (1 crew), crewDetail and crewState (2 <agent>), crewLaneRows (3 last
 // 10 min) and crewHolds (4 who holds what); box 5 (who may start agents) edits data.crew.rules
 // directly. Your own
 // answers on your lane come from the dashboard's calls and approvals (yourMarks). Agents the crew
@@ -238,15 +238,17 @@ export function agoWords(iso, now = Date.now()) {
   return `${Math.floor(seconds / 86_400)} d ago`;
 }
 
-// A crew state (crew.mjs STATE_WORDS) as a bot mood (bot.js MOODS).
-const STATE_MOODS = { working: "work", looking: "look", "needs-you": "wait", held: "held", asleep: "sleep", stopped: "idle", done: "done", idle: "idle" };
+// A crew state (crew.mjs STATE_WORDS) as an AgentMark state (agentMark.js AGENT_STATES).
+const STATE_MARKS = { working: "work", looking: "look", "needs-you": "wait", held: "held", asleep: "sleep", stopped: "idle", done: "done", idle: "idle" };
 
-/** The mood of a crew member's bot. The hold of all agent writes holds everyone at work too. */
-export function crewMood(member, holdOn = false) {
+/** The state of a crew member's mark. The hold of all agent writes holds everyone at work too. */
+export function crewState(member, holdOn = false) {
   if (!member) return "idle";
   if (holdOn && ["working", "looking"].includes(member.state)) return "held";
-  return STATE_MOODS[member.state] ?? "idle";
+  return STATE_MARKS[member.state] ?? "idle";
 }
+
+export const crewMood = crewState;
 
 /**
  * The tree lines in front of each name in "1 crew": "├" or "└" for a lead or a timer, and

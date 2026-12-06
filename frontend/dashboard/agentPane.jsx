@@ -1,19 +1,19 @@
 // [2] The agent pane, right of the stage (F1): the agent at work and everything about the
 // session, as views behind one row of tabs.
-//   agent    "activity": its bot, how it is, its last call, follow, its calls (time, verb, what,
+//   agent    "activity": its mark, how it is, its last call, follow, its calls (time, verb, what,
 //            result; see and undo on hover), and what it said (why)
 //            With two or more agents at work it is the crew view instead (crewPane.jsx).
 //   notes    your notes as a conversation, and share-link comments (LogPane's notes tab)
 //   checks   the quality findings (LogPane's checks tab)
 //   seen     the pictures the agent looked at (SeenPane, bare)
 //   session  needs you, agents, brief, stops, plan, media, renders (SessionPane, bare), and
-//   log      the turns (LogPane's log): from ⌘K; their tab shows while one is open
+//   log      the turns (LogPane's log): from Cmd+K; their tab shows while one is open
 // What waits for you is a card on top (NeedsYouCard); with no agent at work for 2 min the pane
 // folds to a slim rail (AgentRail) until something happens. The note box is at the bottom.
 // The facts are plain functions in agentView.js.
 import React, { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Bot } from "./bot.jsx";
-import { moodOfRow } from "./bot.js";
+import { AgentMark } from "./agentMark.jsx";
+import { stateOfRow } from "./agentMark.js";
 import { agentLog, agentSaid, agentTask, crewAgents, isWorking, paneIdle, planStep, railAgents, rowSentence, stepWords, turnWords } from "./agentView.js";
 import { needsYouRows } from "./state.js";
 import { theAgent } from "./agentLabels.js";
@@ -36,7 +36,7 @@ const EXTRA_VIEWS = { log: "Edits", seen: "Looks", notes: "Notes" };
  * One call in the agent's log, as a sentence after its tool's icon; hovering it shows "See" (its
  * pictures) and "Undo" (its edit). A row with facts under it opens on a click.
  */
-function LogRow({ row, still, onSee, onUndo }) {
+function LogRow({ row, still, undoBusy = false, onSee, onUndo }) {
   const [open, setOpen] = useState(false);
   const more = row.details.length > 0;
   return (
@@ -58,7 +58,7 @@ function LogRow({ row, still, onSee, onUndo }) {
             ) : null}
             {row.rev != null ? (
               <Tooltip label="Undo this edit's turn">
-                <button type="button" className="tb tb-box" onClick={() => onUndo(row.rev)}><Glyph name="undo" /> Undo</button>
+                <button type="button" className="tb tb-box" disabled={undoBusy} onClick={() => onUndo(row.rev)}><Glyph name="undo" /> Undo</button>
               </Tooltip>
             ) : null}
           </span>
@@ -75,7 +75,7 @@ function LogRow({ row, still, onSee, onUndo }) {
 }
 
 /** The agent view: who, how it is, follow, the log, why. */
-export function AgentView({ data, agent, still, now, follow = null, onFollow, onSee, onUndo }) {
+export function AgentView({ data, agent, still, now, follow = null, undoBusy = false, onFollow, onSee, onUndo }) {
   const rows = agentLog(data, agent);
   const said = agentSaid(data, agent);
   const logRef = useRef(null);
@@ -92,7 +92,7 @@ export function AgentView({ data, agent, still, now, follow = null, onFollow, on
   return (
     <div className="agent-view">
       <div className="agent-head">
-        <Bot color={agent.color} mood={moodOfRow(data, agent, now)} size={34} still={still} />
+        <AgentMark color={agent.color} state={stateOfRow(data, agent, now)} size={34} still={still} />
         {working ? <span className="agent-working"><Spinner still={still} /></span> : null}
         <div className="agent-what">
           <p className="agent-task">{task}</p>
@@ -109,7 +109,7 @@ export function AgentView({ data, agent, still, now, follow = null, onFollow, on
       {/* A run of the same call takes the wider time column ("22:27–22:30"). */}
       <ol className={`agent-log${rows.some((row) => row.at.includes("–")) ? " has-spans" : ""}`} ref={logRef} role="log" aria-label={`${agent.name}'s calls`} aria-live="polite"
         onScroll={(event) => { const box = event.currentTarget; stick.current = box.scrollTop + box.clientHeight >= box.scrollHeight - 2; }}>
-        {rows.length ? rows.map((row) => <LogRow key={row.key} row={row} still={still} onSee={onSee} onUndo={onUndo} />) : <li className="faint">No calls yet.</li>}
+        {rows.length ? rows.map((row) => <LogRow key={row.key} row={row} still={still} undoBusy={undoBusy} onSee={onSee} onUndo={onUndo} />) : <li className="faint">No calls yet.</li>}
       </ol>
       {said.why ? <p className="agent-why" aria-label={`Why, as ${agent.name} said`}><span className="faint">why</span> {said.why}</p> : null}
     </div>
@@ -154,7 +154,7 @@ function NoteBox({ data, agents, to, onTo, onPoint, onSent, inputRef, dimmed = f
       ) : null}
       <textarea id="message-text" ref={inputRef} rows={1} value={text} maxLength={2000} disabled={dimmed} placeholder="Message Agent" aria-label={`Message ${name}`}
         onChange={(event) => setText(event.target.value)}
-        onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); send(event.metaKey || event.ctrlKey); } }} />
+        onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(event.metaKey || event.ctrlKey); } }} />
       <Tooltip label="Comment on a spot in the frame" shortcut="n" side="top">
         <button type="button" className="tb icon-button note-point" disabled={dimmed} onClick={onPoint} aria-label="Comment on frame" aria-keyshortcuts="n"><Glyph name="point" /></button>
       </Tooltip>
@@ -174,12 +174,18 @@ function NoteBox({ data, agents, to, onTo, onPoint, onSent, inputRef, dimmed = f
  * question's answer) wire its buttons. `underStage` is the stage's history: History on the top
  * line shows and hides it, and the agent's line under the frame takes the answers.
  */
-export const AgentPane = memo(function AgentPane({ data, agent, still, now, view, onView, views, noteLine = null, needs = 0, follow = null, checks = null, onRun, onAnswer, onMaterial, onNoteSent, onSendChat, onStopChat, onSeek, onOpenLibrary, underStage = false, stageNoteOpen = false, closing = false, ...pane }) {
+export const AgentPane = memo(function AgentPane({ data, agent, still, now, view, onView, views, noteLine = null, needs = 0, follow = null, checks = null, onRun, onAnswer, onMaterial, onNoteSent, onSendChat, onStopChat, onSeek, onOpenLibrary, onUndo, onConfirm, onError, underStage = false, stageNoteOpen = false, closing = false, ...pane }) {
   const tabsRef = useRef(null);
   const noteRef = useRef(null);
+  const undoingRef = useRef(false);
+  const crewBusyRef = useRef(null);
   const [only, setOnly] = useState(null);
   const [selected, setSelected] = useState(null);
   const [to, setTo] = useState(null);
+  const [undoBusy, setUndoBusy] = useState(false);
+  const [crewBusyId, setCrewBusyId] = useState(null);
+  const [pendingConfirm, setPendingConfirm] = useState(null);
+  const [paneError, setPaneError] = useState("");
   // The rail: folded while no agent works, unless you opened it (pinned) or something happens.
   const [pinned, setPinned] = useState(false);
   const [folded, setFolded] = useState(false);
@@ -189,6 +195,12 @@ export const AgentPane = memo(function AgentPane({ data, agent, still, now, view
   const railed = !underStage && !pinned && (folded || idle) && !needsYouRows(data).length;
   const wasIdle = useRef(idle);
   useEffect(() => { if (wasIdle.current && !idle) setFolded(false); wasIdle.current = idle; }, [idle]);
+  useEffect(() => { setPendingConfirm(null); setPaneError(""); }, [data.projectId]);
+  useEffect(() => {
+    if (!paneError) return undefined;
+    const timer = setTimeout(() => setPaneError(""), 6000);
+    return () => clearTimeout(timer);
+  }, [paneError]);
   const crew = crewAgents(data, now);
   const crewMode = crew.length >= 2;
   const shownAgent = crewMode ? null : agent;
@@ -198,7 +210,12 @@ export const AgentPane = memo(function AgentPane({ data, agent, still, now, view
   // Count items needing attention for the Chat badge.
   const forYou = notesForYou(data.agent?.notes, data.agent?.stopped);
   const checkCount = (checks?.data?.errors ?? 0) + (checks?.data?.warnings ?? 0);
-  // ← and → move between the tabs (the tab list is one Tab stop).
+  const reportError = (message) => {
+    const text = String(message || "Action failed.");
+    setPaneError(text);
+    onError?.(text);
+  };
+  // ArrowLeft and ArrowRight move between the tabs (the tab list is one Tab stop).
   const onTabKey = (event) => {
     const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
     if (!step) return;
@@ -208,9 +225,100 @@ export const AgentPane = memo(function AgentPane({ data, agent, still, now, view
     onView(next);
     requestAnimationFrame(() => tabsRef.current?.querySelector(`#tab-${next}`)?.focus());
   };
+  const executeUndo = async (turn) => {
+    if (undoingRef.current || !turn || !data.projectId) return;
+    undoingRef.current = true;
+    setUndoBusy(true);
+    setPaneError("");
+    try {
+      const result = await server.undoTurn(data.projectId, turn.id);
+      if (result?.failed) {
+        reportError(`${result.failed.turn} could not be reverted: ${result.failed.reason}`);
+      }
+    } catch (cause) {
+      reportError(cause?.message || `Could not undo ${turn.id}.`);
+    } finally {
+      undoingRef.current = false;
+      setUndoBusy(false);
+    }
+  };
   const undo = async (rev) => {
+    if (undoingRef.current) return;
     const turn = (data.agent?.turns ?? []).find((entry) => (entry.edits ?? []).some((edit) => edit.after === rev));
-    if (turn && data.projectId) await server.undoTurn(data.projectId, turn.id).catch(() => {});
+    if (!turn || !data.projectId) {
+      reportError("Could not find that turn to undo.");
+      return;
+    }
+    if (onUndo) {
+      undoingRef.current = true;
+      setUndoBusy(true);
+      try {
+        await onUndo(turn.id);
+      } catch (cause) {
+        reportError(cause?.message || `Could not undo ${turn.id}.`);
+      } finally {
+        undoingRef.current = false;
+        setUndoBusy(false);
+      }
+      return;
+    }
+    if (onConfirm) {
+      onConfirm({
+        text: `Revert ${turn.id} and any later edits?`,
+        yes: "revert",
+        run: () => executeUndo(turn),
+      });
+      return;
+    }
+    setPendingConfirm({
+      text: `Undo ${turn.id} and any later edits?`,
+      yes: "Undo",
+      run: () => executeUndo(turn),
+    });
+  };
+  const holdMember = async (member, on) => {
+    if (!member || crewBusyRef.current === member.id) return;
+    crewBusyRef.current = member.id;
+    setCrewBusyId(member.id);
+    setPaneError("");
+    try {
+      await server.holdAgent(member.id, on);
+    } catch (cause) {
+      reportError(cause?.message || `Could not ${on ? "hold" : "release"} ${member.name}.`);
+    } finally {
+      crewBusyRef.current = null;
+      setCrewBusyId(null);
+    }
+  };
+  const executeStopMember = async (member) => {
+    if (!member || crewBusyRef.current === member.id) return;
+    crewBusyRef.current = member.id;
+    setCrewBusyId(member.id);
+    setPaneError("");
+    try {
+      await server.stopAgent(member.id);
+    } catch (cause) {
+      reportError(cause?.message || `Could not stop ${member.name}.`);
+    } finally {
+      crewBusyRef.current = null;
+      setCrewBusyId(null);
+    }
+  };
+  const stopMember = (member) => {
+    if (!member || crewBusyRef.current === member.id) return;
+    if (onConfirm) {
+      onConfirm({
+        text: `Stop ${member.name}? Its calls are refused from now on.`,
+        yes: "stop",
+        run: () => executeStopMember(member),
+      });
+      return;
+    }
+    setPendingConfirm({
+      text: `Stop ${member.name}? Its calls are refused from now on.`,
+      yes: "Stop",
+      run: () => executeStopMember(member),
+    });
   };
   if (railed) {
     return (
@@ -234,6 +342,41 @@ export const AgentPane = memo(function AgentPane({ data, agent, still, now, view
       </span>}>
       {/* Under the stage the agent's line (voice.jsx) asks and takes the answers. */}
       {underStage ? null : <NeedsYouCard data={data} still={still} now={now} onAnswer={onAnswer ?? (() => {})} onRun={onRun ?? (() => {})} onMaterial={onMaterial} />}
+      {pendingConfirm ? (
+        <div className="pane-confirm" role="alertdialog" aria-label="Confirm action">
+          <p className="pane-confirm-text">{pendingConfirm.text}</p>
+          <div className="pane-confirm-actions">
+            <button
+              type="button"
+              className="tb tb-box pane-confirm-yes"
+              disabled={undoBusy || Boolean(crewBusyId)}
+              onClick={async () => {
+                const action = pendingConfirm;
+                setPendingConfirm(null);
+                await action.run();
+              }}
+            >
+              {pendingConfirm.yes}
+            </button>
+            <button
+              type="button"
+              className="tb tb-box"
+              disabled={undoBusy || Boolean(crewBusyId)}
+              onClick={() => setPendingConfirm(null)}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {paneError ? (
+        <div className="pane-error" role="alert">
+          <span className="pane-error-text">{paneError}</span>
+          <button type="button" className="tb pane-error-close" onClick={() => setPaneError("")} aria-label="Dismiss error">
+            <Glyph name="close" />
+          </button>
+        </div>
+      ) : null}
       <div className="view-tabs" role="tablist" aria-label="Agent pane views" ref={tabsRef} onKeyDown={onTabKey}>
         {shown.map(([id, word]) => (
           <button key={id} type="button" role="tab" id={`tab-${id}`} aria-controls={`panel-${id}`} aria-selected={activeView === id} tabIndex={activeView === id ? 0 : -1}
@@ -253,6 +396,7 @@ export const AgentPane = memo(function AgentPane({ data, agent, still, now, view
             agent={shownAgent}
             still={still}
             now={now}
+            undoBusy={undoBusy}
             onSendChat={onSendChat}
             onStopChat={onStopChat}
             onNoteSent={onNoteSent}
@@ -266,11 +410,11 @@ export const AgentPane = memo(function AgentPane({ data, agent, still, now, view
         ) : activeView === "agent" ? (
           <div role="tabpanel" id="panel-agent" aria-labelledby="tab-agent" className="panel-agent">
             {crewMode ? (
-              <CrewView data={data} agents={crew} now={now} still={still} only={only} onOnly={setOnly} selected={selected} onSelect={setSelected}
+              <CrewView data={data} agents={crew} now={now} still={still} only={only} onOnly={setOnly} selected={selected} onSelect={setSelected} busyId={crewBusyId}
                 onMessage={(id) => { setTo(id); noteRef.current?.focus(); }} onHoldAll={() => onRun?.("hold")}
-                onHold={(member, on) => server.holdAgent(member.id, on).catch(() => {})} onStop={(member) => server.stopAgent(member.id).catch(() => {})} />
+                onHold={holdMember} onStop={stopMember} />
             ) : (
-              <AgentView data={data} agent={shownAgent} still={still} now={now} follow={follow} onFollow={() => onRun?.("follow")} onSee={() => onView("seen")} onUndo={undo} />
+              <AgentView data={data} agent={shownAgent} still={still} now={now} follow={follow} undoBusy={undoBusy} onFollow={() => onRun?.("follow")} onSee={() => onView("seen")} onUndo={undo} />
             )}
           </div>
         ) : views[activeView]}

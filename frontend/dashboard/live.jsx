@@ -2,8 +2,8 @@
 //   RenderDock    one chip on the frame while a render runs: "Open when done"
 // Each shows only real state (the facts are plain functions in agentView.js). Under reduced
 // motion (`still`) they appear without sliding.
-import React, { useEffect, useState } from "react";
-import { Bot } from "./bot.jsx";
+import React, { useEffect, useRef, useState } from "react";
+import { AgentMark } from "./agentMark.jsx";
 import { needWords, renderDock, renderDoneFacts, specWords } from "./agentView.js";
 import { boardShotUrl, frameUrl, openRender, renderPosterUrl } from "./api.js";
 import { ago } from "./format.js";
@@ -70,16 +70,28 @@ export function RenderDock({ data, still }) {
   const [held, setHeld] = useState(false);
   const [poster, setPoster] = useState(true);
   const [error, setError] = useState("");
+  const [opening, setOpening] = useState(false);
+  const openingRef = useRef(false);
   const open = async (id) => {
-    try { const result = await openRender(id); setError(result?.ok === false ? result.error ?? "It could not be opened." : ""); }
-    catch (cause) { setError(cause.message); }
+    if (openingRef.current) return;
+    openingRef.current = true;
+    setOpening(true);
+    try {
+      const result = await openRender(id);
+      setError(result?.ok === false ? result.error ?? "It could not be opened." : "");
+    } catch (cause) {
+      setError(cause?.message || "It could not be opened.");
+    } finally {
+      openingRef.current = false;
+      setOpening(false);
+    }
   };
-  // When the job ends: its card for a few seconds (and open it when asked to).
+  // When the job ends: its card for a few seconds (stay visible while hovered or showing an error).
   useEffect(() => {
-    if (dock || !ended || held) return undefined;
+    if (dock || !ended || held || error) return undefined;
     const timer = setTimeout(() => setEnded(null), DONE_MS);
     return () => clearTimeout(timer);
-  }, [Boolean(dock), ended, held]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [Boolean(dock), ended, held, error]); // eslint-disable-line react-hooks/exhaustive-deps
   const [last, setLast] = useState(null);
   useEffect(() => { if (dock) setLast(dock.job.id); }, [dock?.job.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -103,10 +115,15 @@ export function RenderDock({ data, still }) {
         <span className="render-done-facts">
           <span className="render-done-mark"><Glyph name="check" /> {ended.quality === "final" ? "Final" : "Draft"}</span>
           {facts.map((fact) => <span key={fact} className="render-done-fact">{fact}</span>)}
+          {error ? <span className="render-done-error" role="alert">{error}</span> : null}
         </span>
-        <button type="button" className="tb render-done-open" onClick={() => open(ended.id)} title={window.kinoDesktop?.revealRender ? "Show it in Finder" : "Open the file"}>
+        <button type="button" className="tb render-done-open" disabled={opening} onClick={() => open(ended.id)} title={window.kinoDesktop?.revealRender ? "Show it in Finder" : "Open the file"}>
           <Glyph name="open" /> Open</button>
-        {error ? <span className="sr-only" role="status">{error}</span> : null}
+        {error ? (
+          <button type="button" className="tb render-done-open" onClick={() => { setError(""); setEnded(null); }} aria-label="Dismiss" title="Dismiss">
+            <Glyph name="close" />
+          </button>
+        ) : null}
       </aside>
     );
   }
@@ -224,7 +241,7 @@ export function AgentRail({ agents, now, notes, still, onOpen, onNotes }) {
         {agents.map((agent) => (
           <li key={agent.id} title={`${agent.name}: last call ${agent.lastAt ? `${ago(agent.lastAt, now)} ago` : "unknown"}`}>
             <button type="button" className="rail-agent" onClick={() => onOpen(agent.id)} aria-label={`${agent.name}, idle, last call ${agent.lastAt ? `${ago(agent.lastAt, now)} ago` : ""}`}>
-              <Bot color={agent.color} mood="idle" size={26} still />
+              <AgentMark color={agent.color} state="idle" size={26} still />
               <span className="faint">{agent.lastAt ? ago(agent.lastAt, now) : ""}</span>
             </button>
           </li>

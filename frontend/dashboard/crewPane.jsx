@@ -3,14 +3,14 @@
 // long it runs) and one feed of every agent's calls, newest first. The selected card has watch,
 // message, and, for an agent kino started (data.crew), hold and stop.
 import React from "react";
-import { Bot } from "./bot.jsx";
-import { moodOfRow } from "./bot.js";
+import { AgentMark } from "./agentMark.jsx";
+import { stateOfRow } from "./agentMark.js";
 import { agentGoal, crewFeed, currentCall, planOwner, planStep } from "./agentView.js";
 import { ago } from "./format.js";
 import { Glyph } from "./live.jsx";
 
 /** One agent's card. */
-function CrewCard({ data, agent, now, still, selected, onSelect, onWatch, onMessage, onHold, onStop, member }) {
+function CrewCard({ data, agent, now, still, selected, busy = false, onSelect, onWatch, onMessage, onHold, onStop, member }) {
   const goal = agentGoal(data, agent);
   const call = currentCall(data, agent);
   const plan = planOwner(data) === agent.id ? (data.agent?.plan?.steps ?? []).map((step) => (typeof step === "string" ? { text: step, done: false } : step)) : [];
@@ -19,7 +19,7 @@ function CrewCard({ data, agent, now, still, selected, onSelect, onWatch, onMess
     <li className={`crew-card${selected ? " selected" : ""}`} style={{ "--who": agent.color ?? "var(--agent)" }}>
       <button type="button" className="crew-card-main" aria-pressed={selected} onClick={() => onSelect(selected ? null : agent.id)} aria-label={`${agent.name}${goal ? `: ${goal}` : ""}`}>
         <span className="crew-card-top">
-          <Bot color={agent.color} mood={moodOfRow(data, agent, now)} size={20} still={still} />
+          <AgentMark color={agent.color} state={stateOfRow(data, agent, now)} size={20} still={still} />
           <span className="who">{agent.name}</span>
           <span className="crew-goal" title={goal}>{goal}</span>
           {step ? <span className="faint">{step.done ? step.count : step.index}/{step.count}</span> : null}
@@ -40,8 +40,8 @@ function CrewCard({ data, agent, now, still, selected, onSelect, onWatch, onMess
           <button type="button" className="tb tb-box" onClick={() => onWatch(agent.id)} title="Show only its calls"><Glyph name="eye" /> watch</button>
           <button type="button" className="tb tb-box" onClick={() => onMessage(agent.id)} title="Write it a note"><Glyph name="message" /> message</button>
           {member ? <>
-            <button type="button" className="tb tb-box" aria-pressed={Boolean(member.heldBy)} onClick={() => onHold(member, !member.heldBy)} title="Refuse its writes until you release it"><Glyph name="hold" /> {member.heldBy ? "release" : "hold"}</button>
-            <button type="button" className="tb tb-box crew-stop" onClick={() => onStop(member)} title="Stop this agent"><Glyph name="stop" /> stop</button>
+            <button type="button" className="tb tb-box" disabled={busy} aria-pressed={Boolean(member.heldBy)} onClick={() => onHold(member, !member.heldBy)} title="Refuse its writes until you release it"><Glyph name="hold" /> {member.heldBy ? "release" : "hold"}</button>
+            <button type="button" className="tb tb-box crew-stop" disabled={busy} onClick={() => onStop(member)} title="Stop this agent"><Glyph name="stop" /> stop</button>
           </> : null}
         </span>
       ) : null}
@@ -53,7 +53,7 @@ function CrewCard({ data, agent, now, still, selected, onSelect, onWatch, onMess
  * The crew view. `agents` work now (two or more); `only` is the filter (null: all); `selected`
  * the card with its buttons open.
  */
-export function CrewView({ data, agents, now, still, only, onOnly, selected, onSelect, onMessage, onHoldAll, onHold, onStop }) {
+export function CrewView({ data, agents, now, still, only, onOnly, selected, onSelect, onMessage, onHoldAll, onHold, onStop, busyId = null }) {
   const feed = crewFeed(data, only);
   const members = new Map((data.crew?.members ?? []).map((member) => [member.id, member]));
   const byId = new Map(agents.map((agent) => [agent.id, agent]));
@@ -73,7 +73,7 @@ export function CrewView({ data, agents, now, still, only, onOnly, selected, onS
       </div>
       <ul className="crew-cards">
         {agents.filter((agent) => !only || agent.id === only).map((agent) => (
-          <CrewCard key={agent.id} data={data} agent={agent} now={now} still={still} selected={selected === agent.id} onSelect={onSelect}
+          <CrewCard key={agent.id} data={data} agent={agent} now={now} still={still} selected={selected === agent.id} busy={busyId === agent.id} onSelect={onSelect}
             onWatch={(id) => onOnly(id)} onMessage={onMessage} onHold={onHold} onStop={onStop} member={["stopped", "done"].includes(members.get(agent.id)?.state) ? null : members.get(agent.id) ?? null} />
         ))}
       </ul>

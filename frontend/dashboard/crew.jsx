@@ -14,11 +14,11 @@ import "./crew.css";
 import { serverNow } from "./presence.js";
 import { isTyping } from "./keys.js";
 import * as server from "./api.js";
-import { Bot } from "./bot.jsx";
+import { AgentMark } from "./agentMark.jsx";
 import { ToolIcon } from "./voice.jsx";
 import { agentCalls, agentLog, asSentence, verbKind, voiceLine } from "./agentView.js";
 import { Btn, Icon, Segmented, Stepper } from "./controls.jsx";
-import { crewCard, crewDetail, crewHolds, crewLaneRows, crewLanesSummary, crewMood, crewTable, planOf, withSavedAgents } from "./crewRows.js";
+import { crewCard, crewDetail, crewHolds, crewLaneRows, crewLanesSummary, crewState, crewTable, planOf, withSavedAgents } from "./crewRows.js";
 
 const KIND_LABELS = { "claude-code": "claude code", codex: "codex", agy: "antigravity" };
 const PROGRAMS = { "claude-code": "claude", codex: "codex", agy: "agy" };
@@ -123,7 +123,7 @@ function lineOf(data, member, now, holdOn, nameOf, note) {
   return { state: "idle", verb: member.role === "timer" ? "history" : "status", text: note ? asSentence(note) : `${capital(member.stateWords ?? member.state)}.` };
 }
 
-/** The cut's poster for an agent that edited it; else the frame it last looked at; else its bot. */
+/** The cut's poster for an agent that edited it; else the frame it last looked at; else its mark. */
 function Thumb({ data, member, holdOn, still }) {
   const calls = agentCalls(data, member.id, 400);
   const look = [...calls].reverse().find((call) => call.verb === "look" && (call.images ?? []).length);
@@ -133,7 +133,7 @@ function Thumb({ data, member, holdOn, still }) {
       : null;
   return (
     <span className="crew-thumb" aria-hidden="true">
-      {src ? <img src={src} alt="" draggable={false} /> : <Bot color={member.color} mood={crewMood(member, holdOn)} size={40} still={still} />}
+      {src ? <img src={src} alt="" draggable={false} /> : <AgentMark color={member.color} state={crewState(member, holdOn)} size={40} still={still} />}
     </span>
   );
 }

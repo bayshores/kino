@@ -45,28 +45,28 @@
   border-image: repeating-linear-gradient(135deg, color-mix(in srgb, var(--who) 60%, transparent) 0 3px, transparent 3px 6px) 1;
 }
 
-/* Each agent's bot on the stage (28 px, presence.jsx): beside its cursor while a call shows, else
+/* Each agent's mark on the stage (28 px, presence.jsx): beside its cursor while a call shows, else
    at rest with its name under it, in the pane's margin (or dimmed over the frame's corner when the
    frame fills the pane). It glides between the two. Nothing here can be clicked (the overlay has
-   pointer-events: none), and a resting bot comes before the note dots, so they draw over it. */
-.dash .stage-bot {
+   pointer-events: none), and a resting mark comes before the note dots, so they draw over it. */
+.dash .stage-agent-mark {
   position: absolute; left: 0; top: 0; width: 28px; height: 28px;
   transition: transform var(--t-panel) var(--ease-move), opacity 300ms linear;
   animation: presence-in var(--t-panel) var(--ease-enter);
 }
-.dash .stage-bot .bot { display: block; }
-.dash .stage-bot.is-riding { z-index: 3; }
-.dash .stage-bot.is-over { opacity: 0.72; }
-.dash .stage-bot-name {
+.dash .stage-agent-mark .agent-mark { display: block; }
+.dash .stage-agent-mark.is-riding { z-index: 3; }
+.dash .stage-agent-mark.is-over { opacity: 0.72; }
+.dash .stage-agent-mark-name {
   position: absolute; top: 30px; left: 50%; max-width: var(--slot, 64px); transform: translateX(-50%);
   padding: 1px 4px; font-size: var(--small); line-height: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   color: var(--who, var(--agent)); background: color-mix(in srgb, var(--bg0) 88%, transparent);
   border: 1px solid color-mix(in srgb, var(--line-soft) 70%, transparent);
   transition: opacity var(--t-ui) linear;
 }
-:root[data-theme="light"] .dash .stage-bot-name { color: color-mix(in srgb, var(--who, var(--agent)) 58%, #000); }
+:root[data-theme="light"] .dash .stage-agent-mark-name { color: color-mix(in srgb, var(--who, var(--agent)) 58%, #000); }
 /* While it rides, the agent's tag above the outline says its name. */
-.dash .stage-bot.is-riding .stage-bot-name { opacity: 0; }
+.dash .stage-agent-mark.is-riding .stage-agent-mark-name { opacity: 0; }
 
 /* ---- the timeline (inside .tl-lines, under the playhead) ------------------------------------- */
 
@@ -97,13 +97,13 @@
 
 /* ---- both ------------------------------------------------------------------------------------- */
 
-/* The agent's bot (bot.jsx) on a dark cell at the start of its timeline chip, so the circle in the
-   agent's color shows against the tag in the same color. */
-.dash .presence-bot {
+/* The agent's mark (agentMark.jsx) on a dark cell at the start of its timeline chip, so the mark in
+   the agent's color shows against the tag in the same color. */
+.dash .presence-agent-mark {
   display: inline-flex; align-items: center; justify-content: center; vertical-align: top;
   width: 16px; height: 16px; margin: 0 0.6ch 0 -0.6ch; background: var(--bg0);
 }
-.dash .presence-chip .presence-bot { width: 14px; height: 14px; margin: 0 0.5ch 0 -0.5ch; }
+.dash .presence-chip .presence-agent-mark { width: 14px; height: 14px; margin: 0 0.5ch 0 -0.5ch; }
 
 /* A marker whose agent has been quiet for 5 s fades out. */
 .dash .presence-leaving { opacity: 0; }
@@ -128,8 +128,8 @@
   .dash .presence-cursor,
   .dash .presence-box,
   .dash .presence-flash,
-  .dash .stage-bot,
-  .dash .stage-bot-name,
+  .dash .stage-agent-mark,
+  .dash .stage-agent-mark-name,
   .dash .presence-span,
   .dash .presence-chip,
   .dash .presence-tl-flash {

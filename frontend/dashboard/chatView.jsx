@@ -281,7 +281,7 @@ export function buildChatTimeline(data, agent) {
 }
 
 /** One collapsible inline work-step group inside the Chat stream. */
-function WorkGroupRow({ group, defaultOpen = false, onSee, onUndo }) {
+function WorkGroupRow({ group, defaultOpen = false, undoBusy = false, onSee, onUndo }) {
   const [open, setOpen] = useState(Boolean(defaultOpen));
   const toggledRef = useRef(false);
   useEffect(() => {
@@ -324,7 +324,7 @@ function WorkGroupRow({ group, defaultOpen = false, onSee, onUndo }) {
                   ) : null}
                   {step.rev != null ? (
                     <Tooltip label="Undo this edit">
-                      <button type="button" className="tb chat-step-btn" onClick={() => onUndo?.(step.rev)}>
+                      <button type="button" className="tb chat-step-btn" disabled={undoBusy} onClick={() => onUndo?.(step.rev)}>
                         <Glyph name="undo" /> Undo
                       </button>
                     </Tooltip>
@@ -348,6 +348,7 @@ export function ChatView({
   agent,
   still = false,
   now,
+  undoBusy = false,
   onSendChat,
   onStopChat,
   onToggleHold,
@@ -595,6 +596,7 @@ export function ChatView({
                 key={item.id}
                 group={item}
                 defaultOpen={mcpLiveMode && index === lastWorkIndex}
+                undoBusy={undoBusy}
                 onSee={onSee}
                 onUndo={onUndo}
               />
