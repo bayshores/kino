@@ -67,6 +67,8 @@ test("BriefScreen omits Using strip on plain projects and renders real studio ca
     assert.match(studioHtml, />3D scene</);
     assert.match(studioHtml, />Hand-drawn</);
     assert.match(studioHtml, />Beat sync</);
+    assert.match(studioHtml, />Message agent</);
+    assert.doesNotMatch(studioHtml, /Note to the agent/);
     assert.doesNotMatch(studioHtml, />Rive animation</, "unused capabilities are not rendered");
   } finally {
     await vite.close();

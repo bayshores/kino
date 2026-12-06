@@ -106,7 +106,8 @@ async function seedProjects(runtime) {
       { op: "add_layer", type: "rectangle", name: "Backdrop", x: 0, y: 0, width: 1280, height: 720, fill: "#12151a" },
       { op: "add_layer", type: "text", name: "Headline", text: "Visual QA Matrix", x: 140, y: 210, width: 1000, height: 140, fontSize: 84, color: "#f4f2ec" },
       { op: "add_layer", type: "text", name: "Subhead", text: "Deterministic Electron capture", x: 140, y: 370, width: 840, height: 80, fontSize: 36, color: "#c9c6be" },
-      { op: "add_layer", type: "rectangle", name: "AccentBar", x: 140, y: 470, width: 320, height: 14, fill: "#f7d417" },
+      { op: "add_layer", type: "rectangle", name: "AccentBar", x: 140, y: 470, width: 320, height: 14, fill: "#f7d417", fillStyle: "crosshatch", hatchGap: 10 },
+      { op: "update_scene", finish: { grain: 0.25, vignette: 0.35 } },
     ],
   });
   await call("notes", { project: "rich", action: "set_plan", steps: ["Build scenes", "Check themes", "Verify motion"] });
@@ -185,7 +186,10 @@ async function navigateScreen(page, screen) {
   }
   if (screen === "brief") {
     await page.click("#project-name");
+    await page.waitForSelector(".project-switcher-menu", { timeout: 10_000 });
+    await page.locator('.project-switcher-menu [role="menuitem"]', { hasText: /Brief/i }).first().click();
     await page.waitForSelector(".screen-wrap.is-brief", { timeout: 10_000 });
+    await page.waitForTimeout(350);
     return;
   }
   if (screen === "projects") {
@@ -211,6 +215,11 @@ async function navigateScreen(page, screen) {
   if (screen === "library") {
     await page.keyboard.press("F4");
     await page.waitForSelector(".screen-wrap.is-library", { timeout: 10_000 });
+    await page.waitForFunction(() => {
+      const imgs = [...document.querySelectorAll(".lib-grid .lib-img")];
+      return imgs.length > 0 && imgs.every((img) => img.complete && img.naturalWidth > 0);
+    }, { timeout: 10_000 }).catch(() => {});
+    await page.waitForTimeout(550);
     return;
   }
   if (screen === "share") {
@@ -371,9 +380,23 @@ async function main() {
       : ["stage", "stage-timeline", "stage-history", "try-pick", "brief", "projects", "settings", "crew", "inspire", "library", "share"];
 
     for (const project of ["rich", "empty-1s"]) {
-      const baseUrl = new URL(`/?project=${project}`, page.url()).href;
-      await page.goto(baseUrl);
+      const targetName = project === "rich" ? "QA Visual Reel" : "Empty 1s";
+      await fetch(`${runtime.origin}/api/agent/project`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Kino-Owner": runtime.ownerToken,
+          "x-kino-session": "qa-visual-agent-1",
+        },
+        body: JSON.stringify({ client: "claude-code", action: "open", id: project }),
+      });
+      await page.reload();
       await page.waitForSelector(".dash", { timeout: 30_000 });
+      await page.waitForFunction(
+        (name) => document.querySelector("#project-name")?.innerText.includes(name),
+        targetName,
+        { timeout: 10_000 },
+      ).catch(() => {});
 
       for (const theme of themes) {
         for (const [w, h] of widths) {
@@ -423,6 +446,52 @@ async function main() {
           await page.keyboard.press("Tab");
           await page.waitForTimeout(80);
           await recordShot(`state-focus-visible-${theme}`);
+
+          // Chat panel + Studio Picker popover capture.
+          await navigateScreen(page, "stage-history");
+          const plusBtn = page.locator(".chat-plus-btn").first();
+          if (await plusBtn.count()) {
+            await plusBtn.click();
+            await page.waitForSelector(".studio-popover", { timeout: 5_000 }).catch(() => {});
+            await page.waitForTimeout(100);
+            await recordShot(`state-chat-studio-picker-${theme}`);
+            await page.keyboard.press("Escape");
+            await page.waitForTimeout(80);
+          }
+
+          // Project Switcher dropdown capture.
+          await page.click("#project-name");
+          await page.waitForSelector(".project-switcher-menu", { timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(100);
+          await recordShot(`state-project-switcher-${theme}`);
+          await page.keyboard.press("Escape");
+          await page.waitForTimeout(80);
+
+          // Settings > Agents expanded external MCP capture (collapsed is already captured by rich-settings-1440x900).
+          await navigateScreen(page, "settings");
+          const extToggle = page.locator("#set-external-toggle").first();
+          if (await extToggle.count()) {
+            await extToggle.click();
+            await page.waitForSelector("#set-external-mcp", { timeout: 5_000 }).catch(() => {});
+            await page.waitForTimeout(100);
+            await recordShot(`state-settings-external-mcp-${theme}`);
+            await extToggle.click();
+            await page.waitForTimeout(80);
+          }
+
+          // Empty PromptBox with studio starter chips via "+ New video" from Project Switcher.
+          await navigateScreen(page, "stage");
+          await page.click("#project-name");
+          await page.waitForSelector(".project-switcher-menu", { timeout: 5_000 });
+          await page.locator('.project-switcher-menu [role="menuitem"]', { hasText: /New video/i }).first().click();
+          await page.waitForSelector(".prompt-box", { timeout: 5_000 });
+          await page.waitForTimeout(450);
+          await recordShot(`state-prompt-box-starters-${theme}`);
+          await page.click("#project-name");
+          await page.waitForSelector(".project-switcher-menu", { timeout: 5_000 });
+          await page.locator('.project-switcher-menu [role="menuitemradio"]', { hasText: /QA Visual Reel/i }).first().click();
+          await page.waitForFunction(() => document.querySelector("#project-name")?.innerText.includes("QA Visual Reel"), { timeout: 10_000 });
+          await setWindowState(app1, page, { width: 1440, height: 900, zoom: 1, theme });
         }
       }
     }
@@ -436,15 +505,20 @@ async function main() {
     const page2 = launched2x.page;
     await page2.waitForSelector(".dash", { timeout: 30_000 });
     await page2.emulateMedia({ colorScheme: "dark" });
-    await page2.goto(new URL("/?project=rich", page2.url()).href);
-    await page2.waitForSelector(".dash", { timeout: 30_000 });
     await page2.keyboard.press("F1");
     await page2.waitForSelector(".panes.screening:not(.dash-offstage)", { timeout: 30_000 });
+    const currentName2 = await page2.locator("#project-name").innerText().catch(() => "");
+    if (!currentName2.includes("QA Visual Reel")) {
+      await page2.click("#project-name");
+      await page2.waitForSelector(".project-switcher-menu", { timeout: 5_000 });
+      await page2.locator('.project-switcher-menu [role="menuitemradio"]', { hasText: /QA Visual Reel/i }).first().click();
+      await page2.waitForFunction(() => document.querySelector("#project-name")?.innerText.includes("QA Visual Reel"), { timeout: 10_000 });
+    }
     await setWindowState(app2, page2, { width: 1440, height: 900, zoom: 1, theme: "dark" });
     await page2.waitForFunction(() => {
       const img = document.querySelector(".stage img");
       return Boolean(img && img.complete && img.naturalWidth > 0);
-    }, { timeout: 10_000 });
+    }, { timeout: 15_000 });
     await page2.waitForTimeout(300);
 
     report.motionStrips.push({

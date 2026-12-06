@@ -243,9 +243,10 @@ test("the dashboard is the default view at /, with real frames from the export r
   // The stage's header says the frame's size, rate, quality and revision; its tooltip says it all.
   assert.match(await browser.evaluate(textOf(".stage-label")), /^\d+×\d+\s+30fps\s+draft\s+rev \d+$/);
   assert.match(await browser.evaluate(`${q(".stage-label")}.title`), /^preview \d+×\d+ · 30fps · draft · rev \d+ · exact frame$/);
-  // The list of calls opens from History on the top line (or a command, or the key 2).
+  // The Chat panel opens from Chat on the top line (or a command, or the key 2) on the Chat tab.
   await browser.click(historyButton);
-  await browser.waitFor(`${q("#tab-agent")}?.getAttribute("aria-selected") === "true" && !!document.querySelector("#panel-agent")`, { what: "the list open on the agent view" });
+  await browser.waitFor(`${q("#tab-chat")}?.getAttribute("aria-selected") === "true" && !!document.querySelector("#panel-chat")`, { what: "the panel open on the chat view" });
+  await showView("agent", { focus: false });
   // The agent view: the agent's call that made the headline, and its plan step as its task.
   await browser.waitFor(pageHas("Added rectangle card", "#panel-agent"), { what: "the edit in the agent's log" });
   // A row shows a sentence; its facts (what it made) show when a click opens the row.
@@ -896,6 +897,8 @@ test("settings by keyboard and by mouse save at once", async () => {
     await browser.waitFor(`!!document.activeElement?.closest('.set-pane[data-pane="5"]')`, { what: "5 to the render pane" });
     // The long settings screen scrolls in its own box: the window itself has nothing to scroll.
     assert.deepEqual(await browser.evaluate(`[document.documentElement.scrollHeight - innerHeight, ${q(".screen-wrap")}.scrollHeight > ${q(".screen-wrap")}.clientHeight]`), [0, true], "only the settings screen scrolls");
+    await browser.click(q("#set-external-toggle"));
+    await browser.waitFor(`!!${q("#set-channels")}`, { what: "external MCP channels switch" });
     await browser.evaluate(`${q("#set-channels")}.focus()`);
     await browser.key(" ");
     await until(async () => (await settings()).channels === true, "channels on");
@@ -1166,8 +1169,8 @@ test("stage zoom: the zoom menu draws the frame at 200% in a box that scrolls, a
 
 test("the status line's check counts are a button that opens the checks view", async () => {
   await open();
-  // On a wide window the history is open, on the activity view.
-  await browser.waitFor(`${q("#tab-agent")}?.getAttribute("aria-selected") === "true"`, { what: "the activity view" });
+  // On a wide window the Chat panel is open on the Chat view by default.
+  await browser.waitFor(`${q("#tab-chat")}?.getAttribute("aria-selected") === "true"`, { what: "the chat view" });
   const counts = q(".statusline .s-checks");
   await browser.waitFor(`/^Checks: \\d+ errors?, \\d+ warnings?$/.test(${counts}?.innerText.trim() ?? "")`, { what: "the check counts" });
   assert.equal(await browser.evaluate(`${counts}.tagName`), "BUTTON");
@@ -1580,7 +1583,7 @@ test("a long project name gives way to the nav; the zoomed lanes follow the play
   assert.equal(renamed.isError, undefined, renamed.text);
   try {
     // The whole name is in the title's tooltip and the project name button's label; the button shows it cut.
-    await browser.waitFor(`${q(".topline .title")}?.title === ${JSON.stringify(`kino: ${long}`)} && ${q("#project-name")}?.getAttribute("aria-label") === ${JSON.stringify(`Project: ${long}. Its brief.`)}`, { what: "the long name in the top line" });
+    await browser.waitFor(`${q(".topline .title")}?.title === ${JSON.stringify(`kino: ${long}`)} && ${q("#project-name")}?.getAttribute("aria-label") === ${JSON.stringify(`Project: ${long}. Switch project or open brief.`)}`, { what: "the long name in the top line" });
     const top = await browser.evaluate(`(() => { const nav = document.querySelector(".topline .top-right").getBoundingClientRect(); const shown = document.querySelector("#project-name"); return { right: nav.right, width: innerWidth, shown: shown.innerText.trim(), scroll: document.documentElement.scrollWidth }; })()`);
     assert.ok(top.right <= top.width + 0.5, `share, settings and render end inside the window (${top.right} of ${top.width})`);
     assert.ok(top.shown.endsWith("…") && top.shown.length < long.length, `the name is cut short: ${top.shown}`);
@@ -1713,8 +1716,8 @@ test("the accessibility tree: landmarks, named panes and controls, a log, live r
   assert.ok(shown.some((node) => role(node) === "log" && name(node).endsWith("'s calls")), "the agent's log of calls");
   assert.ok(shown.some((node) => role(node) === "image" && name(node).startsWith("preview ")) || shown.some((node) => role(node) === "img" && name(node).startsWith("preview ")), "the stage image");
   assert.ok(shown.some((node) => role(node) === "slider" && name(node) === "Playhead"), "the playhead");
-  // The list's views are tabs: All, Edits, Looks, Checks, Notes, Session.
-  assert.equal(shown.filter((node) => role(node) === "tab").length, 6);
+  // The primary pane views are 4 tabs: Chat, Activity, Checks, Session.
+  assert.equal(shown.filter((node) => role(node) === "tab").length, 4);
   assert.ok(nodes.some((node) => live(node) === "polite"), "a polite live region");
   assert.ok(nodes.some((node) => role(node) === "alert" && live(node) === "assertive"), "an assertive alert region");
 });
@@ -1778,13 +1781,15 @@ test("the brief shows read only: you said with the agent's quote, guessed, missi
     // The brief page (the project's name on the top line) says the same as a headline and its
     // reason, then only what exists: no heading over "none yet", one Add files, no second Render.
     await browser.click(q("#project-name"));
+    await browser.waitFor(`!!${q(".project-switcher-menu")}`, { what: "project switcher menu" });
+    await browser.evaluate(`(() => { const item = [...document.querySelectorAll('.project-switcher-menu [role="menuitem"]')].find((el) => /brief/i.test(el.innerText)); item?.click(); })()`);
     await browser.waitFor(`${textOf(".brief-page .brief-headline")} === "No brief"`, { what: "the brief page of a video with no brief" });
     const page = await browser.evaluate(`(() => { const page = document.querySelector(".brief-page"); return {
       why: page.querySelector(".brief-why")?.innerText, buttons: [...page.querySelectorAll("button")].map((each) => each.innerText.trim()),
       empty: [...page.querySelectorAll("h3")].filter((each) => /^(no .* yet\.?|none yet\.?)$/i.test(each.nextElementSibling?.innerText.trim() ?? "")).map((each) => each.innerText),
       over: document.documentElement.scrollWidth > innerWidth }; })()`);
     assert.equal(page.why, "This video was started without one.", "the reason, as a sentence under the headline");
-    assert.deepEqual(page.buttons.filter((words) => ["Add files", "Note to the agent", "Render"].includes(words)), ["Add files", "Note to the agent"], "one Add files and the note; Render is on the top line only");
+    assert.deepEqual(page.buttons.filter((words) => ["Add files", "Message agent", "Render"].includes(words)), ["Add files", "Message agent"], "one Add files and Message agent; Render is on the top line only");
     assert.deepEqual([page.empty, page.over], [[], false], "no heading over an empty part, nothing wider than the window");
     // A page keeps the stage's side margins (at most 48 px), not a narrow column in the middle.
     const side = await browser.evaluate(`parseFloat(getComputedStyle(document.querySelector(".brief-page")).paddingLeft)`);
@@ -3797,7 +3802,7 @@ test("Tab on a stop approves with a note; A and D are off; the approve-with-a-no
   assert.equal(await browser.evaluate(`(() => { ${button("Approve with note", ".stop-card")}.click(); return document.activeElement === ${stopNote}; })()`), true, "the note focused inside the click");
   await browser.waitFor(`document.activeElement === ${stopNote}`, { what: "the note focused by the button" });
   assert.equal(await browser.evaluate(noteLabel), "Note for approve with notes");
-  assert.equal(await browser.evaluate(`${stopNote}.placeholder`), "Note. Enter approves with it");
+  assert.equal(await browser.evaluate(`${stopNote}.placeholder`), "Message. Enter approves with it");
   assert.equal(await browser.evaluate(`${stopNote}.maxLength`), 2000);
   assert.equal((await stopsOf("stops-a")).waiting?.id, "C2", "an empty note sent nothing");
   // By keyboard: from nothing focused, Tab goes to the note; Enter approves with it.
@@ -4596,7 +4601,7 @@ test("storyboard screen: c leaves a note on shot 2 and Enter sends it with the c
   // Tab on the panel goes to the card's note, not back into the shot's.
   await browser.key("Tab");
   await browser.waitFor(`document.activeElement?.id === "stop-note-C1"`, { what: "Esc, then Tab: the card's note" });
-  assert.equal(await browser.evaluate(`document.activeElement.placeholder`), "Note for the agent");
+  assert.equal(await browser.evaluate(`document.activeElement.placeholder`), "Message Agent");
   await panelPictures("shot 2's pictures");
   await browser.shot("board-note-desktop");
   await atPhone(async () => {

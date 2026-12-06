@@ -66,6 +66,12 @@ async function openScreen(browser, name) {
   }
   if (name === "brief") {
     await fastClick(browser, "#project-name");
+    await browser.waitFor(`!!${q(".project-switcher-menu")}`, { what: "project switcher menu" });
+    await browser.evaluate(`(() => {
+      const btn = [...document.querySelectorAll('.project-switcher-menu [role="menuitem"]')].find((el) => /brief/i.test(el.innerText));
+      if (!btn) throw new Error("Brief & files item not found in project switcher");
+      btn.click();
+    })()`);
     await browser.waitFor(`!!${q(".screen-wrap.is-brief")}`, { what: "brief screen" });
     return;
   }
@@ -383,4 +389,129 @@ test("hidden-window quietness and SSE stream disconnect recovery", async () => {
   // Confirm live sync still delivers a new edit to the mounted dashboard.
   await agent("edit", { project: "rich", ops: [{ op: "update_layer", layer: "Subhead", properties: { text: "Recovered live" } }] });
   await browser.waitFor(`(document.querySelector(".statusline")?.innerText ?? "").includes("live")`, { timeout: 5000, what: "status line live after recovery" });
+});
+
+test("chat-first product coherence and studio discoverability in both dark and light themes", async () => {
+  const { browser } = ctx;
+  await browser.setViewport(1440, 900);
+  await browser.setZoom(1);
+
+  for (const theme of ["dark", "light"]) {
+    await browser.setTheme(theme);
+    await openScreen(browser, "stage");
+
+    // 1. Top bar has "Chat" toggle (not "History") and #project-name opens Project Switcher with all 4 actions.
+    const topToggleText = await browser.evaluate(`document.querySelector(".top-right .history-toggle")?.innerText.trim()`);
+    assert.equal(topToggleText, "Chat", `top bar toggle should say Chat in ${theme}, got ${topToggleText}`);
+
+    await fastClick(browser, "#project-name");
+    await browser.waitFor(`!!${q(".project-switcher-menu")}`, { what: `project switcher (${theme})` });
+    const switcherItems = await browser.evaluate(`[...document.querySelectorAll('.project-switcher-menu [role="menuitem"]')].map((el) => el.innerText.replace(/\\s+/g, " ").trim())`);
+    for (const expected of ["New video", "Brief & files", "All projects", "Studio library"]) {
+      assert.ok(switcherItems.some((item) => item.includes(expected)), `Project Switcher missing "${expected}" in ${theme}: ${JSON.stringify(switcherItems)}`);
+    }
+    await browser.key("Escape");
+    await browser.waitFor(`!${q(".project-switcher-menu")}`, { what: "close project switcher" });
+
+    // 2. Chat panel defaults to Chat tab with Message Agent composer, + Studio picker (no viewport clip), and zero stale copy.
+    const chatOpen = await browser.evaluate(`document.querySelector(".top-right .history-toggle")?.getAttribute("aria-pressed") === "true"`);
+    if (!chatOpen) await fastClick(browser, ".top-right .history-toggle");
+    await browser.waitFor(`!!${q("#panel-chat")}`, { what: `Chat panel (${theme})` });
+    const chatState = await browser.evaluate(`(() => {
+      const tab = document.querySelector("#tab-chat");
+      const input = document.querySelector("#panel-chat #message-text");
+      const text = document.querySelector("#panel-chat")?.innerText ?? "";
+      return {
+        selected: tab?.getAttribute("aria-selected"),
+        placeholder: input?.getAttribute("placeholder") ?? "",
+        stale: /Note for|Not connected/i.test(text),
+      };
+    })()`);
+    assert.equal(chatState.selected, "true", `Chat tab should be selected by default (${theme})`);
+    assert.equal(chatState.placeholder, "Message Agent", `Chat composer placeholder (${theme})`);
+    assert.equal(chatState.stale, false, `Chat panel must have zero stale MCP-first copy (${theme})`);
+
+    await fastClick(browser, ".chat-plus-btn");
+    const popoverRect = await browser.waitFor(`(() => {
+      const el = document.querySelector(".studio-popover");
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom, iw: window.innerWidth, ih: window.innerHeight, count: el.querySelectorAll('[role="menuitem"]').length } : null;
+    })()`, { timeout: 3000, what: `+ Studio picker popover (${theme})` });
+    assert.ok(popoverRect.left >= 0 && popoverRect.right <= popoverRect.iw && popoverRect.top >= 0 && popoverRect.bottom <= popoverRect.ih,
+      `+ Studio popover clipped viewport (${theme}): ${JSON.stringify(popoverRect)}`);
+    assert.ok(popoverRect.count >= 8, `+ Studio popover should list studio tools + Library (${theme})`);
+    await browser.key("Escape");
+    await browser.waitFor(`!${q(".studio-popover")}`, { what: "close studio popover" });
+
+    // 3. Settings > Agents shows live installed app status (Recheck) and collapses external MCP by default.
+    await openScreen(browser, "settings");
+    const settingsAgents = await browser.evaluate(`(() => {
+      const recheck = document.querySelector("#set-apps-recheck");
+      const rows = document.querySelectorAll(".set-app-row").length;
+      const toggle = document.querySelector("#set-external-toggle");
+      const body = document.querySelector("#set-external-mcp");
+      return {
+        recheckText: recheck?.innerText.trim() ?? "",
+        rows,
+        expanded: toggle?.getAttribute("aria-expanded"),
+        bodyMounted: Boolean(body),
+      };
+    })()`);
+    assert.ok(/Recheck|Checking/i.test(settingsAgents.recheckText), `Settings > Agents Recheck button missing (${theme}): ${settingsAgents.recheckText}`);
+    assert.ok(settingsAgents.rows >= 3, `Settings > Agents should list installed app rows (${theme})`);
+    assert.equal(settingsAgents.expanded, "false", `external MCP disclosure should start collapsed (${theme})`);
+    assert.equal(settingsAgents.bodyMounted, false, `external MCP body should not mount while collapsed (${theme})`);
+
+    // 4. Library opens on Studio tab by default with loaded stills (noneCount === 0).
+    await openScreen(browser, "library");
+    const libStats = await browser.waitFor(`(() => {
+      const current = document.querySelector('.lib-kinds .lib-pick[aria-current="true"]')?.innerText.trim() ?? "";
+      const cards = document.querySelectorAll(".lib-grid .lib-card").length;
+      const imgs = [...document.querySelectorAll(".lib-grid .lib-img")];
+      const noneCount = document.querySelectorAll(".lib-grid .lib-none").length;
+      if (!cards || imgs.length < cards) return null;
+      if (imgs.some((img) => !img.complete || img.naturalWidth === 0)) return null;
+      return { current, cards, loaded: imgs.length, noneCount };
+    })()`, { timeout: 10_000, what: `Library Studio tab stills (${theme})` });
+    assert.match(libStats.current, /^Studio\b/i, `Library must open on Studio tab by default (${theme})`);
+    assert.equal(libStats.noneCount, 0, `Library Studio tab must have 0 broken/missing stills (${theme})`);
+    assert.ok(libStats.loaded >= 10, `Library Studio tab must load all studio stills (${theme})`);
+  }
+
+  // 5. Clicking "+ New video" in Project Switcher opens empty PromptBox with studio starter chips and zero "kino setup" button in both themes.
+  await openScreen(browser, "stage");
+  await fastClick(browser, "#project-name");
+  await browser.waitFor(`!!${q(".project-switcher-menu")}`, { what: "project switcher for New video" });
+  await browser.evaluate(`(() => {
+    const btn = [...document.querySelectorAll('.project-switcher-menu [role="menuitem"]')].find((el) => /new video/i.test(el.innerText));
+    if (!btn) throw new Error("New video item not found in project switcher");
+    btn.click();
+  })()`);
+  await browser.waitFor(`!!${q(".prompt-box")}`, { timeout: 5000, what: "empty PromptBox after New video" });
+  for (const theme of ["dark", "light"]) {
+    await browser.setTheme(theme);
+    const emptyPrompt = await browser.evaluate(`(() => {
+      const box = document.querySelector(".prompt-box");
+      if (!box) return null;
+      return {
+        starters: [...box.querySelectorAll(".pb-starter")].map((el) => el.innerText.trim()),
+        hasKinoSetup: /kino setup/i.test(box.innerText),
+      };
+    })()`);
+    assert.ok(emptyPrompt, `empty PromptBox should render after New video (${theme})`);
+    assert.ok(emptyPrompt.starters.length >= 4, `PromptBox should render studio starter chips (${theme}): ${JSON.stringify(emptyPrompt.starters)}`);
+    assert.equal(emptyPrompt.hasKinoSetup, false, `PromptBox must not show "kino setup" (${theme})`);
+  }
+
+  // Switch back to rich project via Project Switcher.
+  await browser.setTheme("dark");
+  await fastClick(browser, "#project-name");
+  await browser.waitFor(`!!${q(".project-switcher-menu")}`, { what: "project switcher to return to rich" });
+  await browser.evaluate(`(() => {
+    const btn = [...document.querySelectorAll('.project-switcher-menu [role="menuitemradio"]')].find((el) => /Launch Reel/i.test(el.innerText));
+    if (!btn) throw new Error("Launch Reel not found in project switcher");
+    btn.click();
+  })()`);
+  await browser.waitFor(`document.querySelector("#project-name")?.innerText.includes("Launch Reel")`, { timeout: 5000, what: "switched back to Launch Reel" });
 });

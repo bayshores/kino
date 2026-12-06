@@ -318,3 +318,62 @@ test("dashboard JSX contains no invented agent names in person-facing UI copy", 
   }
   assert.deepEqual(found, [], `Invented agent names found in dashboard JSX (use "Agent" / agentLabels):\n${found.join("\n")}`);
 });
+
+test("primary dashboard JSX stays chat-first with no stale MCP-first primary copy", () => {
+  const PRIMARY_FILES = [
+    "frontend/dashboard/Dashboard.jsx",
+    "frontend/dashboard/agentPane.jsx",
+    "frontend/dashboard/chatView.jsx",
+    "frontend/dashboard/promptBox.jsx",
+    "frontend/dashboard/stops.jsx",
+    "frontend/dashboard/screens.jsx",
+    "frontend/dashboard/tries.jsx",
+    "frontend/dashboard/briefPage.jsx",
+    "frontend/dashboard/live.jsx",
+    "frontend/dashboard/voice.jsx",
+    "frontend/dashboard/panes.jsx",
+  ];
+  const STALE_COPY = /Note for the agent|Note to the agent|Leave a note|Send my notes|Not connected/g;
+  const found = [];
+  for (const file of PRIMARY_FILES) {
+    const clean = stripJsComments(readFileSync(path.join(ROOT, file), "utf8"));
+    const lines = clean.split("\n");
+    lines.forEach((line, index) => {
+      const matches = [...line.matchAll(STALE_COPY)].map((m) => m[0]);
+      if (matches.length) found.push(`${file}:${index + 1}: ${matches.join(", ")} -> ${line.trim().slice(0, 100)}`);
+    });
+  }
+  const promptClean = stripJsComments(readFileSync(path.join(ROOT, "frontend/dashboard/promptBox.jsx"), "utf8"));
+  if (/kino setup/i.test(promptClean)) {
+    found.push("frontend/dashboard/promptBox.jsx: surfaces \"kino setup\" on empty PromptBox");
+  }
+  assert.deepEqual(found, [], `Stale MCP-first copy found in primary dashboard JSX:\n${found.join("\n")}`);
+});
+
+test("studio capabilities lead the Library catalog with playable preview definitions", async () => {
+  const { LIBRARY_KINDS, libraryCatalog, sampleOps } = await import("../backend/agent/library-catalog.mjs");
+  assert.equal(LIBRARY_KINDS[0]?.kind, "studio", "studio must be first in LIBRARY_KINDS");
+  const catalog = libraryCatalog();
+  const studioByName = new Map(
+    catalog.entries.filter((entry) => entry.kind === "studio").map((entry) => [entry.name, entry]),
+  );
+  const CORE_STUDIO = [
+    "3d-scene",
+    "3d-model",
+    "rive-animation",
+    "hand-drawn-pen",
+    "line-art-trace",
+    "subject-cutout",
+    "object-tracking",
+    "screen-recording",
+    "optical-flow",
+    "voice-and-beats",
+  ];
+  for (const name of CORE_STUDIO) {
+    const entry = studioByName.get(name);
+    assert.ok(entry, `studio capability "${name}" missing from libraryCatalog()`);
+    assert.ok(entry.words && entry.line && entry.fits, `studio:${name} missing plain-English copy`);
+    const sample = sampleOps("studio", name);
+    assert.ok(sample && Array.isArray(sample.ops) && sample.ops.length > 0, `studio:${name} missing non-empty sampleOps`);
+  }
+});

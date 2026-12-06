@@ -311,3 +311,64 @@ test("prefers-reduced-motion completes theme switch in <= 2 frames and keeps doc
   const animations = await browser.evaluate(`document.getAnimations().map((a) => ({ name: a.animationName || a.transitionProperty || a.id || "web", state: a.playState }))`);
   assert.deepEqual(animations, [], `expected empty document.getAnimations() under prefers-reduced-motion: reduce`);
 });
+
+test("2x Retina Chat and Stage live-working state reveal animates cleanly and honors prefers-reduced-motion", async () => {
+  const { browser } = ctx;
+  // Restore normal motion first.
+  await browser.send("Emulation.setEmulatedMedia", {
+    features: [
+      { name: "prefers-reduced-motion", value: "no-preference" },
+      { name: "prefers-color-scheme", value: "dark" },
+    ],
+  });
+  await browser.setViewport(1440, 900, { scaleFactor: 2 });
+  await browser.setTheme("dark");
+  await browser.waitFor(`!matchMedia("(prefers-reduced-motion: reduce)").matches`, { timeout: 2000, what: "normal motion restored" });
+
+  // Ensure Chat panel is open on stage.
+  const chatOpen = await browser.evaluate(`document.querySelector(".top-right .history-toggle")?.getAttribute("aria-pressed") === "true"`);
+  if (!chatOpen) {
+    await browser.click(q(".top-right .history-toggle"), "open chat panel");
+    await sleep(300);
+  }
+  await browser.waitFor(`!!${q("#panel-chat")}`, { what: "Chat panel visible" });
+
+  // Open + Studio picker and trigger a live studio edit (hand-drawn pen stroke) while recording 2x Retina frames.
+  const normalFrames = await browser.recordFrames(
+    async () => {
+      await browser.click(q(".chat-plus-btn"), "open studio picker");
+      await browser.waitFor(`!!${q(".studio-popover")}`, { timeout: 2000, what: "studio popover" });
+      await agent("edit", {
+        project: "motion",
+        ops: [{ op: "add_layer", type: "path", name: "InkStroke", penSize: 6, points: [[0, 0], [120, 40]] }],
+      });
+    },
+    { maxFrames: 24, maxMs: 650, settleMs: 320 },
+  );
+  assert.ok(normalFrames.length >= 2, `expected >= 2 presented 2x Retina frames during live Chat + Stage update, got ${normalFrames.length}`);
+  assert.ok(normalFrames[0].width >= 1440 * 1.5, `expected 2x Retina frame width >= 2160, got ${normalFrames[0].width}`);
+
+  let blackCount = 0;
+  for (const frame of normalFrames.slice(0, 8)) {
+    const img = await decodePng(Buffer.from(frame.pngBase64, "base64"));
+    if (isSolidBlack(img)) blackCount += 1;
+  }
+  assert.equal(blackCount, 0, `Chat + Stage live reveal flashed ${blackCount} solid-black frame(s)`);
+
+  await browser.key("Escape");
+  await browser.waitFor(`!${q(".studio-popover")}`, { what: "studio popover closed" });
+
+  // Verify reduced motion suppresses running animations on Studio picker + live edit.
+  await browser.send("Emulation.setEmulatedMedia", {
+    features: [
+      { name: "prefers-reduced-motion", value: "reduce" },
+      { name: "prefers-color-scheme", value: "dark" },
+    ],
+  });
+  await browser.waitFor(`matchMedia("(prefers-reduced-motion: reduce)").matches`, { timeout: 2000, what: "reduced motion enabled" });
+  await browser.click(q(".chat-plus-btn"), "open studio picker under reduced motion");
+  await browser.waitFor(`!!${q(".studio-popover.still")}`, { timeout: 2000, what: "still studio popover" });
+  const runningAnims = await browser.evaluate(`document.getAnimations().filter((a) => a.playState === "running").map((a) => a.animationName || a.transitionProperty || a.id || "web")`);
+  assert.deepEqual(runningAnims, [], `expected zero running animations under prefers-reduced-motion: reduce`);
+  await browser.key("Escape");
+});

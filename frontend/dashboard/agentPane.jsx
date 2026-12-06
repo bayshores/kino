@@ -30,7 +30,7 @@ import { Tooltip } from "./tooltip.jsx";
 /** The primary views, in tab order: [id, word]. Chat is the default view. */
 export const AGENT_VIEWS = [["chat", "Chat"], ["agent", "Activity"], ["checks", "Checks"], ["session", "Session"]];
 // Secondary views reachable from commands or "See" on a work step.
-const EXTRA_VIEWS = { log: "Edits", seen: "Looks" };
+const EXTRA_VIEWS = { log: "Edits", seen: "Looks", notes: "Notes" };
 
 /**
  * One call in the agent's log, as a sentence after its tool's icon; hovering it shows "See" (its
@@ -193,7 +193,7 @@ export const AgentPane = memo(function AgentPane({ data, agent, still, now, view
   const crewMode = crew.length >= 2;
   const shownAgent = crewMode ? null : agent;
   const color = shownAgent?.color ?? undefined;
-  const activeView = view === "notes" ? "chat" : view;
+  const activeView = view;
   const shown = EXTRA_VIEWS[activeView] ? [...AGENT_VIEWS, [activeView, EXTRA_VIEWS[activeView]]] : AGENT_VIEWS;
   // Count items needing attention for the Chat badge.
   const forYou = notesForYou(data.agent?.notes, data.agent?.stopped);

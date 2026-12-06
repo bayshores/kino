@@ -21,17 +21,17 @@ test("projectStudioCapabilities returns empty array for plain scenes and detects
       {
         id: "s1",
         tracks: [{ id: "t1", label: "Mug" }],
-        beats: [0.5, 1.0, 1.5],
-        finish: { look: "film-warm" },
+        markers: [{ name: "song-drop-1", time: 1.5 }],
+        finish: { grain: 0.25, vignette: 0.4 },
         layers: [
-          { id: "l1", type: "script", code: 'import * as THREE from "three"; export default () => {};' },
-          { id: "l2", type: "rive", src: "mascot.riv" },
-          { id: "l3", type: "path", penSize: 4, fillStyle: "crosshatch", poses: [[0, 0], [1, 1]] },
+          { id: "l1", type: "script", script: 'import * as THREE from "three"; export default () => {};' },
+          { id: "l2", type: "script", script: 'import RiveCanvas from "@rive-app/canvas-advanced-single";', values: { rig: "mascot.riv" } },
+          { id: "l3", type: "path", penSize: 4, fillStyle: "crosshatch" },
           { id: "l4", type: "path", traced: true },
-          { id: "l5", type: "video", cutout: true, mediaMotionBlur: true },
-          { id: "l6", type: "recording", recording: true },
-          { id: "l7", type: "audio", voiceIsolated: true },
-          { id: "l8", type: "particles" },
+          { id: "l5", type: "video", cutout: true, mediaMotionBlur: 180 },
+          { id: "l6", type: "video", recording: { frame: { width: 1280, height: 720 }, events: [] } },
+          { id: "l7", type: "audio", name: "Voiceover", voiceCleanup: "apple" },
+          { id: "l8", type: "image", animations: [{ kind: "effect", effect: "embers" }] },
         ],
       },
     ],
@@ -79,8 +79,18 @@ test("studioActivityOfLive maps active studio calls, chat streaming, and recordi
   );
   assert.deepEqual(
     studioActivityOfLive({ recording: { id: "rec-1", startedAt: 1000 } }),
-    { id: "screen-recording", tag: "Recording", headline: "Capturing screen", active: true },
+    { id: "screen-recording", tag: "Recording", headline: "Recording your screen", active: true },
   );
+  // Every vivid headline produced by backend/agent/labels.mjs classifies to its studio tag.
+  assert.equal(classifyStudioCall({ verb: "edit", label: "Drawing hand-made art ink" }).tag, "Hand-drawn");
+  assert.equal(classifyStudioCall({ verb: "edit", label: "Cutting out subject from Logo" }).tag, "Cut-out");
+  assert.equal(classifyStudioCall({ verb: "edit", label: "Isolating voice in Logo" }).tag, "Audio");
+  assert.equal(classifyStudioCall({ verb: "edit", label: "Syncing cuts to music" }).tag, "Beat sync");
+  assert.equal(classifyStudioCall({ verb: "edit", label: "Grading color on Logo" }).tag, "Color");
+  assert.equal(classifyStudioCall({ verb: "edit", label: "Applying film finish" }).tag, "Color");
+  assert.equal(classifyStudioCall({ verb: "edit", label: "Adding light & particles to Logo" }).tag, "Particles");
+  assert.equal(classifyStudioCall({ verb: "edit", label: "Polishing screen recording" }).tag, "Recording");
+  assert.equal(classifyStudioCall({ verb: "project", label: "Recording your screen" }).tag, "Recording");
   assert.deepEqual(
     studioActivityOfLive({ chat: { state: "running", words: "I updated the hero timing." } }),
     { id: "thinking", tag: "Thinking", headline: "Writing reply", active: true },
@@ -145,7 +155,7 @@ test("ChatView merges messages, deduplicates notes, groups inline work steps, an
               id: "s1",
               duration: 6,
               layers: [
-                { id: "l1", type: "script", code: 'import * as THREE from "three";' },
+                { id: "l1", type: "script", script: 'import * as THREE from "three";' },
                 { id: "l2", type: "path", penSize: 3 },
               ],
             },
