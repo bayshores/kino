@@ -62,7 +62,7 @@ import { directionWords } from "./boardRows.js";
 import { QUESTION_HOLD_MS, TryScreen } from "./tries.jsx";
 import { LibraryScreen } from "./library.jsx";
 import { CrewScreen } from "./crew.jsx";
-import { followAtStart, followChange, followOpen } from "./follow.js";
+import { followAtStart, followChange, followOpen, followProject } from "./follow.js";
 import { InspireScreen, ReferenceFrame } from "./inspire.jsx";
 import { JudgeBox } from "./judge.jsx";
 import { PickBox } from "./picks.jsx";
@@ -168,8 +168,9 @@ function useDashboardData() {
   const statusTimer = useRef(null);
   const reloadTimer = useRef(null);
 
-  const load = useCallback(async (projectId = projectRef.current) => {
-    const ticket = {};
+  // `followed`: this load follows an agent to its project (the follow effect may let it go).
+  const load = useCallback(async (projectId = projectRef.current, followed = false) => {
+    const ticket = { followed: followed ? projectId : null };
     loading.current = ticket;
     try {
       const value = await server.snapshot(projectId);
@@ -262,11 +263,13 @@ function useDashboardData() {
     agentOrder.current = { projectId: data?.projectId ?? null, ids: [...(next?.agentLabels?.keys() ?? [])] };
     return next;
   }, [data]);
-  return { data: shown, setData, error, connection, load };
+  // The follow effect's side of a load: the project a followed load is on its way for, and letting it go.
+  const followed = useMemo(() => ({ project: () => loading.current?.followed ?? null, drop: () => { loading.current = null; } }), []);
+  return { data: shown, setData, error, connection, load, followed };
 }
 
 export function Dashboard() {
-  const { data, setData, error, connection, load } = useDashboardData();
+  const { data, setData, error, connection, load, followed } = useDashboardData();
   const phone = useMedia(PHONE_QUERY);
   const wide = useMedia(WIDE_QUERY);
   const still = useMedia(STILL_QUERY);
@@ -474,14 +477,17 @@ export function Dashboard() {
 
   // ---- follow the agent -----------------------------------------------------------------------
   // Only the agent's own moves move the view (follow.js followChange): turning follow on keeps the
-  // view where it is until the agent's next call. A call in another project opens that project;
-  // an edit's focus brings the stage to it.
+  // view where it is until the agent's next call. A call in another project opens that project
+  // (followProject: unless the agent is back before it arrived); an edit's focus brings the stage to it.
   const followedCall = useRef({ seen: null });
   const followedFocus = useRef({ seen: null });
   const agentCallAt = (data?.agents ?? []).reduce((newest, agent) => (agent.lastAt > newest ? agent.lastAt : newest), "");
   useEffect(() => {
     const to = followChange(followedCall.current, data?.current ? `${data.current} ${agentCallAt}` : null, follow);
-    if (to && data.current !== data.projectId) load(data.current);
+    if (!to) return;
+    const move = followProject({ current: data.current, shown: data.projectId, loading: followed.project() });
+    if (move === "load") load(data.current, true);
+    else if (move === "drop") followed.drop();
   }, [data?.current, agentCallAt]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const focus = followChange(followedFocus.current, data?.focus ?? null, follow && !checkpoint && !playing);
