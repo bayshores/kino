@@ -14,7 +14,8 @@ import { createAgentStateStore } from "./agent/state.mjs";
 
 async function setup(t, { settings = { agents: { app: "", tools: "kino" } }, env = {} } = {}) {
   const data = await mkdtemp(path.join(tmpdir(), "kino-chat-"));
-  t.after(() => rm(data, { recursive: true, force: true }));
+  // A chat's last save may still be writing when the test ends: the removal tries again.
+  t.after(() => rm(data, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const started = [];
   const events = [];
   const signals = [];

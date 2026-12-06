@@ -23,6 +23,19 @@ export function followChange(memory, change, follow) {
 }
 
 /**
+ * What an agent's call does to the project shown: "load" opens the project it called in, "drop"
+ * lets go of a followed load that is still on its way, null nothing. `current` is the project of
+ * the call, `shown` the project on screen, `loading` the project a followed load is on its way
+ * for (null for none). The drop: the agent called in another project and came back to the one
+ * shown before that project arrived; landing it then would leave the view in the project the
+ * agent left, until its next call.
+ */
+export function followProject({ current, shown, loading }) {
+  if (current !== shown) return "load";
+  return loading && loading !== current ? "drop" : null;
+}
+
+/**
  * Where the app moves for one such thing, or null to stay. `waiting` is the thing's key while it
  * is on (a sketch round waiting for a pick, a reference being read), else null. From the stage
  * ("main"), while follow is on, it opens `away`; the stage comes back when the thing that opened
