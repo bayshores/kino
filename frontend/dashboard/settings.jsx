@@ -10,6 +10,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import "./settings.css";
 import { cacheUsage, mcpConfig, renderDevices } from "./api.js";
+import { copyText } from "./copyText.js";
 import { ago, bytes } from "./format.js";
 import { isTyping } from "./keys.js";
 import { fpsLabel } from "../../engine/frameRate.js";
@@ -381,7 +382,7 @@ export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRend
   if (!settings) return <Screen title="settings" className="settings"><p className="faint">Loading…</p></Screen>;
   const agents = agentRows(data, now);
   const copy = async (name, text) => {
-    try { await navigator.clipboard.writeText(text); setCopied(name); } catch { setCopied(""); }
+    setCopied((await copyText(text)) ? name : "");
   };
   const called = appsThatCalled(agents);
   const cursorLink = config ? cursorInstallLink(config) : "";

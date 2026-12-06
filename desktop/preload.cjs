@@ -52,6 +52,7 @@ contextBridge.exposeInMainWorld("kinoDesktop", {
   },
   relaunch: () => ipcRenderer.invoke("kino:relaunch"),
   editText: (action) => ipcRenderer.invoke("kino:edit-text", action),
+  copyText: (text) => ipcRenderer.invoke("kino:copy-text", text),
   // Inspire's "o open the source": a YouTube page in the default browser (desktop/open-source.mjs).
   openSource: (url) => ipcRenderer.invoke("kino:open-source", url),
   // A finished render's "Open": shown in Finder by its id (desktop/outside.mjs revealRender).

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, session, shell, utilityProcess } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, session, shell, utilityProcess } from "electron";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { createDesktopSettings } from "./settings.mjs";
 import { isEditorUrl, serviceRequestAllowed } from "./navigation.mjs";
 import { installEditCommands } from "./edit-commands.mjs";
+import { allowClipboardPermission, installClipboard } from "./clipboard.mjs";
 import { installOpenSource } from "./open-source.mjs";
 import { installAgentConnect } from "./agent-connect.mjs";
 import { outsideShell, revealRender, underAutomation } from "./outside.mjs";
@@ -114,6 +115,7 @@ if (!app.requestSingleInstanceLock()) {
       event.senderFrame?.url.startsWith(`${origin}/`);
   }
   installEditCommands({ ipcMain, trustedSender, isClosing: () => stopping || quitting });
+  installClipboard({ ipcMain, clipboard, trustedSender, isClosing: () => stopping || quitting });
   // Under automation (Playwright, a recorder's temporary profile) nothing opens outside the app.
   const outside = outsideShell(shell, underAutomation({ argv: process.argv, env: process.env, hasSwitch: (name) => app.commandLine.hasSwitch(name) }));
   installOpenSource({ ipcMain, shell: outside, trustedSender, isClosing: () => stopping || quitting });
@@ -486,8 +488,12 @@ if (!app.requestSingleInstanceLock()) {
       KINO_MCP_COMMAND: mcp.command, KINO_MCP_ARGS: JSON.stringify(mcp.args), KINO_MCP_ENV: JSON.stringify(mcp.env),
     };
     desktopSession = session.fromPartition(`kino-${instanceId}`);
-    desktopSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-    desktopSession.setPermissionCheckHandler(() => false);
+    desktopSession.setPermissionRequestHandler((contents, permission, callback) => {
+      callback(allowClipboardPermission(permission, contents?.getURL?.() || "", origin));
+    });
+    desktopSession.setPermissionCheckHandler((_contents, permission, requestingOrigin) => (
+      allowClipboardPermission(permission, requestingOrigin || "", origin)
+    ));
     desktopSession.webRequest.onBeforeRequest({ urls: ["<all_urls>"] }, (details, callback) => {
       callback({ cancel: !serviceRequestAllowed(details.url, networkOrigin) });
     });

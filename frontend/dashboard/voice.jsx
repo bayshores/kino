@@ -5,6 +5,7 @@
 import React, { useMemo, useState } from "react";
 import { boxChat, continuing, noVideoYet, undoableTurn, voiceLine } from "./agentView.js";
 import { continueAgent, frameUrl, renderFileUrl, startChatHere, stopContinued } from "./api.js";
+import { copyText } from "./copyText.js";
 import { pickedApp, useAgentApps } from "./promptBox.jsx";
 import { continuePrompt } from "../../engine/continuePrompt.js";
 import { clock } from "./format.js";
@@ -73,7 +74,7 @@ export function Voice({ data, agent, now, scene, time, still, ask = null, chatOp
   const [copied, setCopied] = useState(false);
   const projectName = data.record?.document?.name ?? data.projects?.find((entry) => entry.id === data.projectId)?.name ?? "";
   const reconnect = continuePrompt(projectName, data.projectId);
-  const copyReconnect = async () => { try { await navigator.clipboard.writeText(reconnect); setCopied(true); } catch { setCopied(false); } };
+  const copyReconnect = async () => { setCopied(await copyText(reconnect)); };
   // Continue and its Stop: the run's state comes back as "resume" events (backend/agent/resume.mjs).
   const startAgain = () => { continueAgent(data.projectId).catch(() => {}); };
   const stopAgain = () => { stopContinued(data.projectId).catch(() => {}); };
