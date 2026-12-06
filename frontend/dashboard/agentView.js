@@ -426,6 +426,21 @@ export function asAsk(text) {
   return /[.?!]$/.test(line) ? line : `${line}.`;
 }
 
+/**
+ * True when the shown project has no video yet and no agent has called kino in it (or no project
+ * is open): the stage then holds the prompt box (promptBox.jsx) instead of an empty frame.
+ */
+export function noVideoYet(data) {
+  const scenes = data?.record?.document?.scenes;
+  if (!data?.projectId || !scenes?.length) return true;
+  // Your own calls (New project in the projects screen) are not an agent's.
+  return scenes.every((scene) => !scene.layers?.length) && !(data.calls ?? []).some((call) => call.by !== "you") && !(data.agent?.turns?.length);
+}
+
+/** The chat the prompt box shows: this project's, or with no project open the one that has none yet. */
+export const boxChat = (data) => (data?.projectId ? data.chat : data?.chatNew) ?? null;
+const chatAlive = (chat) => chat?.state === "starting" || chat?.state === "running";
+
 /** True while an agent that Continue started in the background runs (it has no chat window to stop it in). */
 export const continuing = (data) => ["starting", "running"].includes(data?.resume?.run?.state);
 
@@ -440,6 +455,8 @@ export const WAKE_AFTER_MS = 90_000;
  */
 export function canWake(data, now = Date.now()) {
   if (!data?.resume?.possible || continuing(data) || data?.hold?.on) return false;
+  // A chat kino runs itself (backend/agent/chat.mjs): its turn has ended, so nothing is mid-turn.
+  if (data.resume.chat) return true;
   return !(data.agents ?? []).some((agent) => data.live?.latest?.[agent.id]?.phase === "start" || (agent.lastAt && now - Date.parse(agent.lastAt) < WAKE_AFTER_MS));
 }
 
@@ -510,15 +527,22 @@ export function voiceLine(data, agent, now = Date.now(), nameOf = () => null) {
   // A render that just ended, unless the agent is in a call now.
   const ready = last?.current ? null : renderReady(data, now);
   if (ready) return { state: "ready", verb: "check", text: `The ${ready.job.quality === "final" ? "final" : "draft"} is ready.`, facts: ready.facts, before: before(false), ready };
-  if (!agent || !last) return { state: "empty", verb: "plug", text: "Waiting for an agent.", facts: [], before: null };
+  // What the agent of a chat kino runs is writing now, between its calls (backend/agent/chat.mjs).
+  const chat = boxChat(data);
+  const writing = chatAlive(chat) && chat.words ? lastWords(chat.words) : "";
+  // No call yet: the prompt box on the stage has the chat and its Stop, so this line only says it started.
+  if (!agent || !last) return { state: "empty", verb: "plug", text: chatAlive(chat) ? "Starting your agent." : "Waiting for an agent.", facts: [], before: null };
   // A run kino started in the background (Continue, or a note you sent: backend/agent/resume.mjs).
   // Until it calls: "Starting your agent." What it showed last counts until the agent calls again.
   const run = data?.resume?.run;
-  if (run?.state === "starting") return { state: "starting", verb: "plug", text: "Starting your agent.", facts: [], before: before(false) };
+  if (run?.state === "starting") return { state: "starting", verb: "plug", text: writing || "Starting your agent.", facts: [], before: before(false) };
+  if (writing && !last.current) return { state: "working", verb: "notes", text: writing, facts: [], before: before(false) };
   const working = isWorking(data, agent, now);
   const newest = !run?.endedAt || !agent.lastAt || Date.parse(agent.lastAt) <= Date.parse(run.endedAt) + 2000;
   const here = (data?.agents ?? []).some((entry) => entry.id === agent.id);
-  if (run && newest && !(here && working) && !last.current && !run.stopped && (run.state === "failed" || run.state === "ended")) {
+  // A chat kino runs is its agent: once its turn has ended that agent is not working, however new its last call.
+  const over = Boolean(data?.resume?.chat);
+  if (run && newest && (over || !(here && working)) && !last.current && !run.stopped && (run.state === "failed" || run.state === "ended")) {
     // It failed, or ended before it reached kino: one sentence why, and the prompt to copy.
     if (!run.called) return { state: "away", verb: "plug", text: run.error || "Your agent stopped before it reached kino.", facts: [], before: before(false), failed: true };
     // It ended with words for you (often a question): nobody reads a log file, so they are the line.

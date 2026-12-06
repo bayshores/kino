@@ -415,6 +415,13 @@ export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRend
               <span className="faint set-agent-last">{agent.lastVerb} {ago(agent.lastAt, now)}</span>
             </p>
           ))}
+          <SettingRow id="set-agent-app" label="Agent app kino starts" hint="When you type in kino, it runs your own Claude Code, Codex or Antigravity, signed in the way you already are there. Auto: the first one that is ready." choice>
+            <Choice id="set-agent-app" value={settings.agents?.app ?? ""} aria-describedby="set-agent-app-hint"
+              options={[{ value: "", text: "Auto" }, { value: "claude-code", text: "Claude Code" }, { value: "codex", text: "Codex" }, { value: "agy", text: "Antigravity" }]} onChange={(value) => onSave({ agents: { app: value } })} />
+          </SettingRow>
+          <SettingRow id="set-agent-tools" label="Let that agent read files and the web" hint="Off: an agent kino starts has kino's tools only. On: it may also read files and search the web. It never gets a shell from kino.">
+            <Toggle id="set-agent-tools" checked={settings.agents?.tools === "read"} aria-describedby="set-agent-tools-hint" onChange={(event) => onSave({ agents: { tools: event.target.checked ? "read" : "kino" } })} />
+          </SettingRow>
           <SettingRow id="set-setup" label={<AgentName name="Claude Code" called={called.has("claude-code")} />} hint="sets up claude code and codex, asking before each change." choice>
             <button type="button" id="set-setup" className="set-setup set-key" data-key="c" aria-keyshortcuts="c" aria-describedby="set-setup-hint"
               aria-label={copied === "setup" ? "Copied kino setup" : "Copy kino setup"} title="Copy" onClick={() => copy("setup", "kino setup")}>

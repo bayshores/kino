@@ -5,7 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { agentLabels, agentBy, withAgentLabels } from "./dashboard/agentLabels.js";
 import { FILL_MS, fillAt, nextFill } from "./dashboard/renderFill.js";
-import { agentGoal, canWake, wakeFor, agentLog, asAsk, asSentence, agentOfCalls, agentSaid, agentTask, CREW_MS, crewAgents, crewFeed, currentCall, DETAIL_CHARS, leftWords, paneIdle, railAgents, renderDock, renderDoneFacts, minutes, needWords, planStep, shownAgent, specWords, stepWords, turnWords, undoableTurn, usefulDetails, verbKind, voiceLine } from "./dashboard/agentView.js";
+import { agentGoal, canWake, noVideoYet, wakeFor, agentLog, asAsk, asSentence, agentOfCalls, agentSaid, agentTask, CREW_MS, crewAgents, crewFeed, currentCall, DETAIL_CHARS, leftWords, paneIdle, railAgents, renderDock, renderDoneFacts, minutes, needWords, planStep, shownAgent, specWords, stepWords, turnWords, undoableTurn, usefulDetails, verbKind, voiceLine } from "./dashboard/agentView.js";
 
 const NOW = Date.parse("2026-10-26T10:00:30Z");
 const nova = { id: "a1", name: "Nova", kind: "claude-code", color: "#42c0b6", lastAt: "2026-10-26T10:00:20Z" };
@@ -261,6 +261,19 @@ test("the line under the frame: the call as a sentence, the line before it, and 
   // So does an answer (a sketch pick): at once when no agent works, after the quiet 90 s when one called lately, never once an agent called after it.
   assert.deepEqual([wakeFor(quiet, NOW - 5_000, NOW), wakeFor({ ...quiet, agents: alone.agents }, NOW, NOW), wakeFor({ ...quiet, agents: alone.agents }, Date.parse(alone.agents[0].lastAt) - 1, NOW), wakeFor({ ...quiet, resume: { possible: false } }, NOW, NOW)],
     ["wake", "wait", "drop", "drop"]);
+  // A chat kino runs itself (resume.chat): its turn has ended, so a note starts it at once, and what its agent writes between calls is the line.
+  const chatRun = { state: "running", called: true, stopped: false, error: null };
+  assert.deepEqual([canWake({ ...alone, resume: { possible: true, chat: true, run: { ...chatRun, state: "ended" } } }, NOW), canWake({ ...alone, resume: { possible: true, chat: true, run: chatRun } }, NOW)], [true, false]);
+  const writing = voiceLine({ ...alone, resume: { possible: true, chat: true, run: chatRun }, chat: { id: "c1", state: "running", words: "Checking the cut.\n\nNow the title" } }, alone.agents[0], NOW);
+  assert.deepEqual([writing.state, writing.text], ["working", "Now the title"]);
+  // Its turn ended a moment after its last call: what it said is the line at once, not "working" for 20 s more.
+  const done = voiceLine({ ...alone, resume: { possible: true, chat: true, run: { ...chatRun, state: "ended", reply: "Made the title.", endedAt: new Date(NOW).toISOString() } } }, alone.agents[0], NOW);
+  assert.deepEqual([done.state, done.text], ["said", "Made the title."]);
+  // No video yet (the prompt box takes the stage): no project, or a project without layers that no agent has called in.
+  const blank = { projectId: "p", record: { document: { scenes: [{ id: "s1", layers: [] }] } }, calls: [], agent: { turns: [] } };
+  // Your own New project is not an agent's call: the box stays.
+  assert.deepEqual([noVideoYet({}), noVideoYet(blank), noVideoYet({ ...blank, calls: [{ by: "you" }] }), noVideoYet({ ...blank, calls: [{}] }), noVideoYet({ ...blank, record: { document: { scenes: [{ id: "s1", layers: [{}] }] } } })], [true, true, true, false, false]);
+  assert.equal(voiceLine({ projectId: null, chatNew: { id: "c1", state: "starting", words: "" } }, null, NOW).text, "Starting your agent.");
   const two = withAgentLabels(data());
   // Juno was seen first (its last call at 09:00), so Nova is Agent 2.
   assert.equal(voiceLine({ ...two, agents: [] }, two.agents[0], NOW).text, "Agent 2 last worked on this just now. Everything is saved.");

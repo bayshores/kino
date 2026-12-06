@@ -25,7 +25,8 @@ import { thumbnails } from "./thumbnails.js";
 import { NO_PICK, previewPick, readyRuns } from "./previewPick.js";
 import { PreviewVideos } from "./previewCache.jsx";
 import { useGpuFallback } from "./gpuState.js";
-import { minutes, shownAgent } from "./agentView.js";
+import { boxChat, minutes, shownAgent } from "./agentView.js";
+import { PromptBox } from "./promptBox.jsx";
 import { theAgent } from "./agentLabels.js";
 import { noteCursorRows, noteDot, noteGroups, noteNumber, noteStatus, notesForYou, snapNote } from "./noteSpot.js";
 import { addedLayers, hoverLines, newMarks, onScreenRanges, scrollToShow, storyParts } from "./timeline.js";
@@ -155,20 +156,14 @@ export function Mark({ kind, className = "" }) {
  * scrolls.
  */
 /**
- * The stage with no video yet. Before any agent has called kino it shows the one command that
- * connects one, with a copy button; after that, that the agent's first video appears here.
+ * The stage with no video yet: the prompt box (promptBox.jsx). What you type there starts your own
+ * agent app; until an agent has called kino, the command that connects one from a terminal is
+ * offered beside it.
  */
-function FirstRun({ connected }) {
-  const [copied, setCopied] = useState(false);
-  const copy = async () => { try { await navigator.clipboard.writeText("kino setup"); setCopied(true); } catch { setCopied(false); } };
+function FirstRun({ data, connected, onSend, onStop }) {
   return (
     <div className="first-run">
-      {connected ? null : (
-        <button type="button" className="first-run-copy" onClick={copy} aria-label={copied ? "Copied kino setup" : "Copy kino setup"} title="Copy">
-          <code>kino setup</code><ControlIcon name={copied ? "check" : "copy"} />
-        </button>
-      )}
-      <p>{connected ? "No video yet. When your agent makes one, it shows up here." : "Run this in your agent's terminal. Your first video shows up here."}</p>
+      <PromptBox chat={boxChat(data)} setting={data?.settings?.agents?.app ?? ""} setup={!connected} autoFocus onSend={onSend} onStop={onStop} />
     </div>
   );
 }
@@ -664,7 +659,7 @@ function stopLoading(image) {
 
 export function StagePane({ data, scene, time, rev, checkpoint, full, playing, fps, overlays, findings, selectedLayer, onPin, onFrameShown, timeStore, fontVersion, sound, onSoundOn, still, onToggleOutlines,
   onKey, onScene, onZoomPane, onNow, phone, onSeek, need = null, draft = null, previewList = null, soundTime = null,
-  marks = [], onUnmark, onClearMarks, ...pane }) {
+  marks = [], onUnmark, onClearMarks, onChat, onChatStop, ...pane }) {
   const wrapRef = useRef(null);
   const labelRef = useRef(null);
   const gpu = useGpuFallback();
@@ -1059,7 +1054,7 @@ export function StagePane({ data, scene, time, rev, checkpoint, full, playing, f
       <div className={`stage-wrap${scrolls ? " scrolls" : ""}`} ref={wrapRef} style={{ "--stage-aspect": aspect }}
         {...(scrolls ? { tabIndex: 0, role: "region", "aria-label": `The frame at ${zoomLabel}: the arrow keys scroll it`, onKeyDown: pan } : {})}>
         <div className="stage-group" style={scene ? { width: displayWidth } : undefined}>
-          {!scene ? <FirstRun connected={Boolean(data?.agents?.length)} /> : (
+          {!scene ? <FirstRun data={data} connected={Boolean(data?.agents?.length)} onSend={onChat} onStop={onChatStop} /> : (
             <div className="stage" style={{ width: displayWidth, height: displayHeight }}
               role="img" aria-label={`${label}. Click something to write a note about it, or drag a box.`}
               onPointerDown={(event) => { if (event.button !== 0) return; event.currentTarget.setPointerCapture(event.pointerId); const at = toScene(event); setDrag({ from: at, to: at }); }}
