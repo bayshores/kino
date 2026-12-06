@@ -113,7 +113,7 @@ async function seedProjects(runtime) {
   await call("notes", { project: "rich", action: "set_plan", steps: ["Build scenes", "Check themes", "Verify motion"] });
   await call("notes", { project: "rich", action: "add", text: "Check contrast in light theme.", time: 1.5 });
   // Seed an ask/pick question round cleanly so the try-pick flow is reachable without spawning renders.
-  await call("notes", {
+  const askRes = await call("notes", {
     project: "rich",
     action: "ask",
     question: "Which opener pacing reads cleaner?",
@@ -122,6 +122,7 @@ async function seedProjects(runtime) {
       { name: "Measured 0.6s entry", detail: "Slower title fade" },
     ],
   }).catch(() => null);
+  return { askId: askRes?.data?.ids?.[0] ?? null };
 }
 
 async function launchHiddenApp({ dataDir, profileDir, dpr = 1 }) {
@@ -355,9 +356,27 @@ async function main() {
     const launched = await launchHiddenApp({ dataDir, profileDir: profile1x, dpr: 1 });
     app1 = launched.app;
     const page = launched.page;
+    await page.addInitScript(() => {
+      const OrigES = window.EventSource;
+      const streams = new Set();
+      window.EventSource = class TestHookEventSource extends OrigES {
+        constructor(url, init) {
+          super(url, init);
+          if (String(url).includes("/api/dashboard/stream")) streams.add(this);
+        }
+        close() {
+          streams.delete(this);
+          return super.close();
+        }
+      };
+      window.__kinoTestPushEvent = (event) => {
+        const data = JSON.stringify(event);
+        for (const es of streams) es.onmessage?.({ data });
+      };
+    });
     await page.waitForSelector(".dash", { timeout: 30_000 });
     const runtime = await waitForRuntime(profile1x);
-    await seedProjects(runtime);
+    const seeded = await seedProjects(runtime);
 
     const recordShot = async (name) => {
       const file = `${name}.png`;
@@ -490,8 +509,103 @@ async function main() {
           await page.click("#project-name");
           await page.waitForSelector(".project-switcher-menu", { timeout: 5_000 });
           await page.locator('.project-switcher-menu [role="menuitemradio"]', { hasText: /QA Visual Reel/i }).first().click();
-          await page.waitForFunction(() => document.querySelector("#project-name")?.innerText.includes("QA Visual Reel"), { timeout: 10_000 });
+          await page.waitForFunction(() => document.querySelector("#project-name")?.innerText.includes("QA Visual Reel"), undefined, { timeout: 10_000 });
           await setWindowState(app1, page, { width: 1440, height: 900, zoom: 1, theme });
+        }
+      }
+
+      if (project === "rich") {
+        // Answer the seeded ask round after try-pick has been captured in both themes so Voice
+        // renders the live MCP line and the Active Render Bar cleanly without an open question.
+        if (seeded.askId) {
+          await fetch(`${runtime.origin}/api/agent/notes`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Kino-Owner": runtime.ownerToken,
+              "x-kino-session": "qa-visual-agent-1",
+            },
+            body: JSON.stringify({
+              client: "claude-code",
+              project: "rich",
+              action: "ask",
+              id: seeded.askId,
+              pick: "A",
+              words: "Snappy 0.3s entry",
+            }),
+          });
+          await page.waitForFunction(() => !document.querySelector(".voice.is-need"), undefined, { timeout: 5_000 }).catch(() => {});
+        }
+
+        const renderJob = {
+          id: "R9",
+          projectId: "rich",
+          status: "running",
+          quality: "draft",
+          format: "mp4",
+          fps: 30,
+          duration: 8052 / 30,
+          progress: 4159 / 8052,
+          startedAt: new Date(Date.now() - 25_000).toISOString(),
+        };
+
+        for (const theme of themes) {
+          // External MCP driving Stage + Chat (dark & light) at 1440x900 and 960x700.
+          await fetch(`${runtime.origin}/api/agent/edit`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Kino-Owner": runtime.ownerToken,
+              "x-kino-session": "qa-visual-agent-1",
+            },
+            body: JSON.stringify({
+              client: "claude-code",
+              project: "rich",
+              ops: [{ op: "update_layer", layer: "Subhead", properties: { text: `External MCP live (${theme})` } }],
+            }),
+          });
+          await setWindowState(app1, page, { width: 1440, height: 900, zoom: 1, theme });
+          await navigateScreen(page, "stage-history");
+          await page.waitForSelector(".top-right .mcp-badge", { timeout: 5_000 }).catch(() => {});
+          await page.waitForSelector("#panel-chat .chat-mcp-badge", { timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(120);
+          await recordShot(`state-mcp-driving-1440x900-${theme}`);
+          await setWindowState(app1, page, { width: 960, height: 700, zoom: 1, theme });
+          await navigateScreen(page, "stage-history");
+          await page.waitForSelector("#panel-chat", { timeout: 5_000 }).catch(() => {});
+          await page.waitForTimeout(120);
+          await recordShot(`state-mcp-driving-960x700-${theme}`);
+
+          // Active Render Bar with Chat open (dark & light) at 1440x900 and 960x700.
+          try {
+            await setWindowState(app1, page, { width: 1440, height: 900, zoom: 1, theme });
+            await navigateScreen(page, "stage-history");
+            await page.evaluate((job) => {
+              window.__kinoTestPushEvent?.({ type: "render", projectId: "rich", job });
+            }, renderJob);
+            await page.waitForFunction(
+              () => (document.querySelector(".voice.is-render .voice-line > span")?.innerText ?? "").includes("Rendering frame 4159 of 8052."),
+              undefined,
+              { timeout: 5_000 },
+            );
+            await page.waitForTimeout(120);
+            await recordShot(`state-active-render-chat-1440x900-${theme}`);
+            await setWindowState(app1, page, { width: 960, height: 700, zoom: 1, theme });
+            await navigateScreen(page, "stage-history");
+            await page.waitForSelector("#panel-chat", { timeout: 5_000 }).catch(() => {});
+            await page.waitForTimeout(120);
+            await recordShot(`state-active-render-chat-960x700-${theme}`);
+          } finally {
+            await page.evaluate((job) => {
+              window.__kinoTestPushEvent?.({
+                type: "render",
+                projectId: "rich",
+                job: { ...job, status: "canceled", finishedAt: new Date().toISOString() },
+              });
+            }, renderJob);
+            await page.waitForFunction(() => !document.querySelector(".voice.is-render"), undefined, { timeout: 3_000 }).catch(() => {});
+            await setWindowState(app1, page, { width: 1440, height: 900, zoom: 1, theme });
+          }
         }
       }
     }

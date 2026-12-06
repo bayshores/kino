@@ -7,6 +7,7 @@ import {
   studioActivityOfCall,
   studioCapabilityById,
 } from "../../engine/studioCapabilities.js";
+import { waitingFor } from "./state.js";
 
 export {
   STUDIO_CAPABILITIES,
@@ -278,9 +279,15 @@ export function externalMcpSession(data, agent = null, now = Date.now()) {
       : null;
   const classified = sourceCall ? classifyStudioCall(sourceCall) : null;
 
+  const waiting = waitingFor(data);
+  const isWaiting = Boolean(
+    (liveAgent && waiting.has(liveAgent))
+    || (agent && waiting.has(agent))
+    || (targetPresence?.agent && waiting.has(targetPresence.agent))
+  );
   const running = Boolean(targetPresence?.phase === "start");
   const recentCall = lastCallAt != null && now - lastCallAt >= -5000 && now - lastCallAt < MCP_WORKING_MS;
-  const working = Boolean(!paused && (running || recentCall));
+  const working = Boolean(!paused && !isWaiting && (running || recentCall));
 
   return {
     active: true,

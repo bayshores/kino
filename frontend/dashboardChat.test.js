@@ -148,6 +148,15 @@ test("externalMcpSession detects external MCP clients cleanly and studioActivity
   assert.equal(held.paused, true);
   assert.equal(held.working, false);
 
+  // Waiting on a user stop or approval: active = true, working = false (keeps board/stop views still).
+  const waitingStop = externalMcpSession(
+    { ...mcpData, agent: { stops: { waiting: { id: "C1", agentId: "a1" } } } },
+    mcpAgent,
+    T0 + 1000,
+  );
+  assert.equal(waitingStop.active, true);
+  assert.equal(waitingStop.working, false);
+
   // Built-in chat running owns the session: external MCP is inactive.
   const builtIn = externalMcpSession(
     { ...mcpData, chat: { id: "c1", state: "running", label: "Claude Code", messages: [{ id: "m1", from: "you", text: "Hi", at: new Date(T0).toISOString() }] } },
