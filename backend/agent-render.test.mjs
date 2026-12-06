@@ -319,4 +319,40 @@ test("the agent render endpoint exports, reuses, queues, cancels, and recovers r
   assert.match(cutDraft.text, /cuts \(draft R\d+[^)]*, every frame\)/);
   // The cut sits on the frame where the picture changes (0.70 s, frame 21), not one frame late.
   assert.match(cutDraft.text, /per cut: 0\.70 [+-]?\d+ 1[2-4]\d°/);
+
+  // Active render visibility and auto-cancellation of superseded older-revision drafts.
+  const staleA = await agent("render", {
+    project: PROJECT_ID, action: "start", scene: ntscScene, quality: "draft", format: "webm",
+    fps: 30, motionBlur: 1, dither: true,
+  });
+  const staleStatus = await agent("status", { project: PROJECT_ID });
+  assert.match(staleStatus.text, new RegExp(`renders running \\(1\\): ${staleA.data.job} \\(draft rev \\d+ webm`));
+  const queueOne = await agent("render", { project: PROJECT_ID, action: "queue" });
+  assert.equal(queueOne.data.activeCount, 1);
+  assert.match(queueOne.text, new RegExp(`Active renders \\(1\\): ${staleA.data.job}`));
+
+  // A second render on the same revision is kept (queued behind the first) and both are visible.
+  const staleB = await agent("render", {
+    project: PROJECT_ID, action: "start", scene: filmScene, quality: "draft", format: "webm",
+    fps: 30, motionBlur: 1, dither: true,
+  });
+  assert.equal(staleB.data.canceled, undefined, "same-revision render does not cancel another same-revision render");
+  assert.deepEqual(staleB.data.otherActive, [staleA.data.job]);
+  const bStatus = await agent("render", { project: PROJECT_ID, action: "status", job: staleB.data.job });
+  assert.match(bStatus.text, new RegExp(`also active \\(1\\): ${staleA.data.job}`));
+  assert.equal(bStatus.data.otherActive?.[0]?.job, staleA.data.job);
+
+  // Editing the project and starting a new draft automatically cancels superseded older-revision drafts.
+  await agent("edit", { project: PROJECT_ID, ops: [{ op: "update_scene", scene: ntscScene, properties: { background: "#142030" } }] });
+  const freshDraft = await agent("render", {
+    project: PROJECT_ID, action: "start", scene: ntscScene, quality: "draft", format: "webm",
+    fps: 30, motionBlur: 1, dither: true,
+  });
+  assert.deepEqual((freshDraft.data.canceled ?? []).map((entry) => entry.job), [staleA.data.job, staleB.data.job]);
+  assert.match(freshDraft.text, new RegExp(`Canceled superseded 2 renders: ${staleA.data.job}.*${staleB.data.job}`));
+  const afterSuperseded = await agent("render", { project: PROJECT_ID, action: "queue" });
+  assert.equal(afterSuperseded.data.activeCount, 1);
+  assert.equal((await agent("render", { project: PROJECT_ID, action: "status", job: staleA.data.job })).data.status, "canceled");
+  assert.equal((await agent("render", { project: PROJECT_ID, action: "status", job: staleB.data.job })).data.status, "canceled");
+  await agent("render", { project: PROJECT_ID, action: "cancel", job: freshDraft.data.job });
 });

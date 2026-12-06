@@ -4795,10 +4795,12 @@ export function createAgentService(deps) {
     const soundLine = silentCount >= SILENT_MIN ? `sound: ${silentLine(silentCount, refName(focus.id, codes), songMovesOffered(document, focusScene, checkedNow.uses?.[focus.id]))}` : "";
     // The song's sections and its joins off the phrase grid, from its kept .song result (the music map).
     const musicLine = await musicLineFor(document, focusScene).catch(() => "");
-    // What waits for the person: approvals, the questions asked in the app, and a hold on agent writes.
+    // What waits for the person: approvals, the questions asked in the app, active renders, and a hold on agent writes.
     const waiting = deps.approvals?.pending?.(projectId) ?? [];
+    const activeRenders = activeRendersFor(projectId);
     const extra = [
       waiting.length ? `awaiting the person's approval: ${waiting.slice(0, 5).map((entry) => `${entry.id} ${entry.summary}`).join("; ")}` : "",
+      activeRenders.length ? `renders running (${activeRenders.length}): ${activeRenders.map(formatActiveRender).join(", ")}` : "",
       askQueueLine(state),
       deps.hold?.().on ? "HOLD: the person paused agent writes; reads still work." : "",
       // What the person did while watching in the app (reactions.mjs): facts, at most 3 lines.
@@ -9138,6 +9140,44 @@ export function createAgentService(deps) {
     return { snapshot, item, items, terminal: items.length > 0 && items.every(entry => ["completed", "failed", "canceled"].includes(entry.status)) };
   }
 
+  function isRenderActive(job) {
+    if (!job || job.canceled || ["done", "failed", "canceled"].includes(job.status)) return false;
+    const { items, terminal } = renderSummary(job);
+    return items.length > 0 && !terminal;
+  }
+
+  function activeRendersFor(projectId, excludeJobId = null) {
+    return [...renders.values()].filter((entry) => entry.projectId === projectId && entry.id !== excludeJobId && isRenderActive(entry));
+  }
+
+  function formatActiveRender(job) {
+    const data = renderData(job);
+    const pct = data.progress != null ? `, ${Math.round(data.progress * 100)}%` : "";
+    const queued = data.queuePosition ? `, queue ${data.queuePosition}` : "";
+    return `${job.id} (${job.quality} rev ${job.rev} ${job.format}${pct}${queued})`;
+  }
+
+  async function cancelRenderJob(job) {
+    // Cancel and finishRender never overlap: cancel removes the batch folder that finishRender
+    // copies the files out of. A save that already started ends first.
+    while (job.finishing) await job.finishing.catch(() => {});
+    if (["done", "failed", "canceled"].includes(job.status) || renderSummary(job).terminal) {
+      await finishRender(job);
+      return false;
+    }
+    // Still rendering: cancel wins. job.canceled is set before any await, so finishRender
+    // (called when the batch stops, or by wait) never starts copying.
+    job.canceled = true;
+    const batch = batchOf(job);
+    if (batch) {
+      await exportBatches.action(batch, { type: "cancel" }).catch(() => {});
+      await exportBatches.remove(job.batchId).catch(() => {});
+    }
+    job.status = "canceled";
+    await saveRenderState();
+    return true;
+  }
+
   // A restart keeps completed paths and explains interrupted jobs. A new start can
   // reuse completed scene segments; it never pretends an interrupted job succeeded.
   async function loadRenderState() {
@@ -9406,13 +9446,21 @@ export function createAgentService(deps) {
     const action = input.action ?? "start";
     if (action === "queue") {
       const record = await projectFor(input);
-      const jobs = [...renders.values()].filter(job => job.projectId === record.document.id).slice(-20);
+      const projectJobs = [...renders.values()].filter(job => job.projectId === record.document.id);
+      const activeJobs = projectJobs.filter(isRenderActive);
+      const recentFinished = projectJobs.filter(job => !isRenderActive(job)).slice(-Math.max(0, 20 - activeJobs.length));
+      const shownIds = new Set([...activeJobs, ...recentFinished].map(job => job.id));
+      const jobs = projectJobs.filter(job => shownIds.has(job.id));
       for (const job of jobs) await finishRender(job);
-      return done(record.document.id, { text: jobs.map(job => {
+      const stillActive = jobs.filter(isRenderActive);
+      const lines = jobs.map(job => {
         const data = renderData(job);
-        return `${job.id} ${job.quality} ${data.status}${data.queuePosition ? ` · queue ${data.queuePosition}` : ""}${job.files ? ` · ${job.files.length} file(s), ${job.cachedScenes?.length ?? 0} reused` : ""}${data.error ? ` · ${data.error.slice(0, 180)}` : ""}`;
-      }).join("\n") || "No render jobs yet.",
-        data: { jobs: jobs.map(job => { const data = renderData(job); return { job: data.job, status: data.status, stage: data.stage, queuePosition: data.queuePosition, progress: data.progress }; }) } });
+        const pct = isRenderActive(job) && data.progress != null ? ` ${Math.round(data.progress * 100)}%` : "";
+        return `${job.id} ${job.quality} rev ${job.rev} ${job.format} ${data.status}${pct}${data.queuePosition ? ` · queue ${data.queuePosition}` : ""}${job.files ? ` · ${job.files.length} file(s), ${job.cachedScenes?.length ?? 0} reused` : ""}${data.error ? ` · ${data.error.slice(0, 180)}` : ""}`;
+      });
+      const header = stillActive.length ? `Active renders (${stillActive.length}): ${stillActive.map(formatActiveRender).join(", ")}\n` : "";
+      return done(record.document.id, { text: lines.length ? `${header}${lines.join("\n")}` : "No render jobs yet.",
+        data: { activeCount: stillActive.length, jobs: jobs.map(job => { const data = renderData(job); return { job: data.job, rev: job.rev, quality: job.quality, format: job.format, status: data.status, stage: data.stage, queuePosition: data.queuePosition, progress: data.progress }; }) } });
     }
     if (action === "start") {
       const record = await projectFor(input);
@@ -9526,6 +9574,15 @@ export function createAgentService(deps) {
         existing.length ? { kind: "overwrite-export", summary: `overwriting ${existing.join(", ")} with rev ${record.revision}` } : null,
       ], projectId, "render", input, record.revision);
       if (waiting) return waiting;
+      // Starting a newer revision's render cancels superseded older-revision renders on this project
+      // so stale drafts never keep burning CPU/GPU beside the new export.
+      const canceledSuperseded = [];
+      for (const older of activeRendersFor(projectId)) {
+        if (older.rev < record.revision && (older.quality === "draft" || older.quality === quality)) {
+          if (await cancelRenderJob(older)) canceledSuperseded.push({ job: older.id, rev: older.rev, quality: older.quality });
+        }
+      }
+      const remainingActive = activeRendersFor(projectId);
       // A final render's publish line and credits text, read from the files' stored credits (publish.mjs).
       const videoFile = ["mp4", "webm", "mov"].includes(format);
       const sources = await renderSources(record.document, scenes, range);
@@ -9572,6 +9629,8 @@ export function createAgentService(deps) {
         width: job.width, height: job.height, projectId, chromium: scenes.some(sceneNeedsChromium) }).seconds;
       const others = record.document.scenes.filter(entry => !scenes.some(scene => entry.id === scene.id) && !entry.isComponent).length;
       const note = (others ? ` The other ${plural(others, "scene")} ${others === 1 ? "is" : "are"} not in this file; scene:"all" exports each scene as its own file.` : scenes.length > 1 ? " Each scene produces its own file." : "")
+        + (canceledSuperseded.length ? ` Canceled superseded ${plural(canceledSuperseded.length, "render")}: ${canceledSuperseded.map((entry) => `${entry.job} (${entry.quality} rev ${entry.rev})`).join(", ")}.` : "")
+        + (remainingActive.length ? ` Also active on this project: ${remainingActive.map(formatActiveRender).join(", ")}.` : "")
         + (quality === "final" ? (job.publish?.line ? ` ${job.publish.line}` : "") + await waivedNote(record.document) : "")
         + (openNotes.length ? `\nOpen notes (not gates; fix what you agree with and render again): ${openNotes.join(" · ")}.` : "")
         + (versusText ? `\nkino ran look versus for rev ${record.revision} (the reference gate):\n${versusText}` : "");
@@ -9584,7 +9643,7 @@ export function createAgentService(deps) {
         return extra.length ? { ...waited, text: `${waited.text}\n${extra.join(" ")}` } : waited;
       }
       return done(projectId, { text: `${job.id} queued: ${quality} ${format} ${job.width}×${job.height}, ${estimateWords(estimate)}. render {action:"wait", job:"${job.id}"} returns checked files.${note}`,
-        data: { job: job.id, eta_s: estimate, ...(range ? { range } : {}), ...(others ? { otherScenes: others } : {}) } });
+        data: { job: job.id, eta_s: estimate, ...(range ? { range } : {}), ...(others ? { otherScenes: others } : {}), ...(canceledSuperseded.length ? { canceled: canceledSuperseded } : {}), ...(remainingActive.length ? { otherActive: remainingActive.map((entry) => entry.id) } : {}) } });
     }
     // wait blocks up to timeout_s (55 s at most) for the job, or for the person's answer first.
     let waitUntil = null;
@@ -9638,20 +9697,9 @@ export function createAgentService(deps) {
     const job = renders.get(String(input.job ?? [...renders.keys()].at(-1) ?? ""));
     if (!job) throw new AgentError("not_found", input.job ? `No render job ${input.job}.` : "No render jobs yet.", { didYouMean: input.job ? closest(String(input.job), [...renders.keys()]) : [] });
     if (action === "cancel") {
-      // Cancel and finishRender never overlap: cancel removes the batch folder that finishRender
-      // copies the files out of. A save that already started ends first.
-      while (job.finishing) await job.finishing.catch(() => {});
-      // Every scene already ended: the render is saved as it is, and the answer says so.
-      if (["done", "failed", "canceled"].includes(job.status) || renderSummary(job).terminal) {
-        await finishRender(job);
+      if (!(await cancelRenderJob(job))) {
         return done(job.projectId, { text: `Nothing to cancel: ${renderText(job)}`, data: renderData(job) });
       }
-      // Still rendering: cancel wins. job.canceled is set before any await, so finishRender
-      // (called when the batch stops, or by wait) never starts copying.
-      job.canceled = true;
-      const batch = batchOf(job);
-      if (batch) { await exportBatches.action(batch, { type: "cancel" }).catch(() => {}); await exportBatches.remove(job.batchId).catch(() => {}); }
-      job.status = "canceled"; await saveRenderState();
       return { text: `${job.id} canceled.`, data: { job: job.id, status: "canceled" } };
     }
     if (action === "wait") {
@@ -9667,7 +9715,16 @@ export function createAgentService(deps) {
     // video finished, so its log counts in the ranges (step-log.mjs stepRanges).
     const finalDone = job.quality === "final" && renderData(job).status === "done";
     const steps = finalDone ? stepsLine(await stepLogNow(job.projectId)) : "";
-    return done(job.projectId, { text: steps ? `${renderText(job)} · ${steps}` : renderText(job), data: renderData(job) },
+    const otherActive = activeRendersFor(job.projectId, job.id);
+    const otherActiveText = otherActive.length ? ` · also active (${otherActive.length}): ${otherActive.map(formatActiveRender).join(", ")}` : "";
+    const replyData = renderData(job);
+    if (otherActive.length) {
+      replyData.otherActive = otherActive.map((entry) => ({
+        job: entry.id, rev: entry.rev, quality: entry.quality, format: entry.format,
+        status: renderData(entry).status, progress: renderData(entry).progress ?? null,
+      }));
+    }
+    return done(job.projectId, { text: `${steps ? `${renderText(job)} · ${steps}` : renderText(job)}${otherActiveText}`, data: replyData },
       finalDone ? { change(draft) { draft.stepLog = finishLog(draft.stepLog, new Date(now()).toISOString()); } } : undefined);
   }
 

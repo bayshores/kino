@@ -133,7 +133,7 @@ const noteRender = (result) => {
   if (result?.graphics || result?.videoEncoder) lastRender = { at: new Date().toISOString(), graphics: result.graphics ?? null, videoEncoder: result.videoEncoder ?? null };
 };
 const exportBatches = createExportBatches({ mediaRoot, cacheDirectory: path.join(dataRoot, "render-segments"),
-  renderSettings: machineSettings, exportDefaults: videoDefaults, onRendered: noteRender });
+  maxConcurrent: 1, renderSettings: machineSettings, exportDefaults: videoDefaults, onRendered: noteRender });
 const exportProgress = createExportProgressRegistry();
 const host = process.env.MOTION_HOST || "127.0.0.1";
 const port = Number(process.env.MOTION_API_PORT || 4781);
