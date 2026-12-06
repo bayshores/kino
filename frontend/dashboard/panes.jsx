@@ -5,7 +5,7 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ResolveImage } from "./resolve.jsx";
 import { Icon as ControlIcon } from "./controls.jsx";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { tickWhileShown } from "./visibleClock.js";
 import { Tooltip } from "./tooltip.jsx";
 import { ScenePreview } from "../components/ScenePreview.jsx";
@@ -17,6 +17,7 @@ import { heavyLiveEffects, heavyLiveEffectsAt, reducedLayout } from "./liveResol
 import { ago, baseName, bytes, callLine, callSummary, clock, cut, fixWords, imageKind, imageTokens, progressBar, SPINNER, timeOfDay, tokens } from "./format.js";
 import { activeAgents, activeAgentsText, agentRows, briefRows, callAgent, commentRows, dragPoint, rulerSeconds, needsYouRows, noteRows, optionLabel, otherStops, planRows, pointingLine, pointRange, rangeText, seenImages, stepPoint, stopName, stopRows, timelineRows, trafficTokens, turnRows, videoLayers, waitingStopOf } from "./state.js";
 import { StagePresence, TimelinePresence } from "./presence.jsx";
+import { displayAgentName } from "./agentLabels.js";
 import { Bot } from "./bot.jsx";
 import { moodOfRow } from "./bot.js";
 import { buildingIds, serverNow } from "./presence.js";
@@ -57,12 +58,6 @@ export function Status({ status, still }) {
   }[status] ?? ["○", status];
   return <span className={`s-${status}`}>{look[0] ? <span className="cell" aria-hidden="true">{look[0]}</span> : <Spinner still={still} />} {look[1]}</span>;
 }
-
-const displayAgentName = (name) => {
-  const clean = String(name ?? "").trim();
-  if (!clean) return "Agent";
-  return /^agent(?:\s+\d+)?$/i.test(clean) ? capital(clean.toLowerCase()) : clean;
-};
 
 /** An agent's name in its own AA-safe ink color (--who-ink adapts for light mode). */
 export function AgentName({ agent, className = "agent-name", before = "" }) {
@@ -247,7 +242,7 @@ export function Menu({ id, label, ariaLabel, listLabel, title, shortcut = "", va
   );
   return (
     <>
-      {title && !open ? <Tooltip label={title} shortcut={shortcut}>{trigger}</Tooltip> : trigger}
+      <Tooltip label={title || ""} shortcut={shortcut} disabled={!title || open}>{trigger}</Tooltip>
       {open && root ? createPortal(
         <div ref={listRef} className={`menu${place?.below === false ? " is-above" : ""}`} role="menu" aria-label={listLabel ?? ariaLabel} style={menuStyle(place)} onKeyDown={onKeyDown}>
           {options.map((option) => (
@@ -369,9 +364,8 @@ export const SessionPane = memo(function SessionPane({ data, still, cursor, sect
   // Omit empty sections (one-screen-direction.md) and omit duplicate top-bar Render/Share controls.
   const body = (
     <>
-      {needs.length > 0 ? (
-        <Section name="needs-you" label="Needs you" open={open["needs-you"]} onToggle={toggle} count={needs.length} urgent>
-          {needs.map((row, index) => {
+      <Section name="needs-you" label="Needs you" open={open["needs-you"]} onToggle={toggle} count={needs.length} urgent={needs.length > 0}>
+        {needs.length === 0 ? <p className="faint indent">Nothing waits for you.</p> : needs.map((row, index) => {
           // A stop in a project that is not open: open that project to see and answer it.
           if (row.type === "elsewhere") {
             const { round } = row;
@@ -480,8 +474,7 @@ export const SessionPane = memo(function SessionPane({ data, still, cursor, sect
             </div>
           );
         })}
-        </Section>
-      ) : null}
+      </Section>
       {agents.length > 0 ? (
         <Section name="agents" label="Agents" open={open.agents} onToggle={toggle} count={agents.length}>
           {agents.map((agent) => (
@@ -529,7 +522,7 @@ export const SessionPane = memo(function SessionPane({ data, still, cursor, sect
           {renders.map((job) => (
             <div key={job.id} className="row render-row">
               {/* The revision and format drop out (to a hidden second line) when the column is narrow. */}
-              <span className="grow render-name"><span>{capital(job.quality)}</span> <span className="need-id">{job.id} r{job.rev} {job.format}</span></span>
+              <span className="grow render-name" title={`${job.quality} ${job.id} r${job.rev} ${job.format}`}><span>{capital(job.quality)}</span> <span className="need-id">{job.id} r{job.rev} {job.format}</span></span>
               {job.status === "done" ? <>
                 <span className="ui-chip">Done</span>
                 <Tooltip label="Download render">
@@ -745,35 +738,33 @@ export const StagePane = memo(function StagePane({ data, scene, time, rev, check
     return () => { cancelAnimationFrame(frame); clearInterval(timer); };
   }, [playing, fps]);
 
-  // Measure the stage pane safely via requestAnimationFrame (no flushSync re-entrancy inside
-  // ResizeObserver). Ignore 0x0 measurements while the stage is kept mounted off-stage so returning
-  // from Settings/Brief/Projects keeps the exact cached frame with zero black flash.
+  // Measure the stage pane. A resize of the pane itself updates synchronously (flushSync) so a
+  // playing stage never paints one frame cut to a smaller box; label-only height changes defer to
+  // avoid ResizeObserver feedback loops. Ignore 0x0 measurements while the stage is mounted
+  // off-stage so returning from Settings/Brief/Projects keeps the exact cached frame.
   useEffect(() => {
     const element = wrapRef.current;
     const label = labelRef.current;
     if (!element) return undefined;
-    let raf = 0;
-    const measure = () => {
-      cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => {
-        const width = element.clientWidth;
-        const height = Math.max(0, element.clientHeight - (label?.offsetHeight ?? 0));
-        if (width === 0 && height === 0) return;
-        setBox((old) => (old.width === width && old.height === height ? old : { width, height }));
-      });
+    const measure = (entries = []) => {
+      const width = element.clientWidth;
+      const height = Math.max(0, element.clientHeight - (label?.offsetHeight ?? 0));
+      if (width === 0 && height === 0) return;
+      const update = () => setBox((old) => (old.width === width && old.height === height ? old : { width, height }));
+      if (entries.some((entry) => entry.target === element) && !label?.offsetHeight) flushSync(update);
+      else update();
     };
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     if (label) observer.observe(label);
-    measure();
-    return () => { cancelAnimationFrame(raf); observer.disconnect(); };
+    return () => observer.disconnect();
   }, []);
 
   // The frame row's height on the stage grid (--well-h), while the frame fits: on a window too
   // short for the frame to fill the column's width, stage.css narrows the column to the frame's
   // width, so the agent's line, the controls and the timeline keep the frame's two edges.
   const fits = Boolean(scene) && zoom === "fit" && box.height > 0;
-  useLayoutEffect(() => {
+  useEffect(() => {
     const grid = wrapRef.current?.closest(".panes.screening");
     if (!grid || !fits) return undefined;
     grid.style.setProperty("--well-h", `${box.height}px`);

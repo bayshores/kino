@@ -115,9 +115,11 @@ export function Tooltip({ label, shortcut = "", side = "bottom", disabled = fals
     };
   }, [open]);
 
-  if (!label || disabled || !isValidElement(children)) return children;
+  if (!isValidElement(children)) return children;
+  const active = Boolean(label) && !disabled;
 
   const showSoon = () => {
+    if (!active) return;
     clearTimer();
     timerRef.current = setTimeout(() => {
       timerRef.current = null;
@@ -125,6 +127,7 @@ export function Tooltip({ label, shortcut = "", side = "bottom", disabled = fals
     }, HOVER_DELAY_MS);
   };
   const showNow = () => {
+    if (!active) return;
     clearTimer();
     setOpen(true);
   };
@@ -135,7 +138,7 @@ export function Tooltip({ label, shortcut = "", side = "bottom", disabled = fals
 
   const childProps = children.props ?? {};
   const existingDescribedBy = childProps["aria-describedby"];
-  const describedBy = open ? [existingDescribedBy, id].filter(Boolean).join(" ") : existingDescribedBy;
+  const describedBy = active && open ? [existingDescribedBy, id].filter(Boolean).join(" ") : existingDescribedBy;
   const childRef = children.ref;
 
   const trigger = cloneElement(children, {
@@ -146,7 +149,7 @@ export function Tooltip({ label, shortcut = "", side = "bottom", disabled = fals
     "aria-describedby": describedBy || undefined,
     onPointerEnter: (event) => {
       childProps.onPointerEnter?.(event);
-      if (event.pointerType !== "touch") showSoon();
+      if (active && event.pointerType !== "touch") showSoon();
     },
     onPointerLeave: (event) => {
       childProps.onPointerLeave?.(event);
@@ -158,7 +161,7 @@ export function Tooltip({ label, shortcut = "", side = "bottom", disabled = fals
     },
     onFocus: (event) => {
       childProps.onFocus?.(event);
-      if (event.currentTarget?.matches?.(":focus-visible")) showNow();
+      if (active && event.currentTarget?.matches?.(":focus-visible")) showNow();
     },
     onBlur: (event) => {
       childProps.onBlur?.(event);
@@ -174,7 +177,7 @@ export function Tooltip({ label, shortcut = "", side = "bottom", disabled = fals
   return (
     <>
       {trigger}
-      {open && root ? createPortal(
+      {active && open && root ? createPortal(
         <div ref={tipRef} id={id} role="tooltip" data-side={pos?.side ?? side} className={`kino-tip${pos ? " is-shown" : ""}`} style={style}>
           <span className="kino-tip-label">{label}</span>
           {shortcut ? <kbd className="kino-tip-key">{shortcut}</kbd> : null}

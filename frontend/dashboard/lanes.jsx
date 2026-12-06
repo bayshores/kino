@@ -17,6 +17,7 @@ import { spanText } from "./timeline.js";
 import { HoverCard } from "./timeline.jsx";
 import { thumbnails } from "./thumbnails.js";
 import { noteNumber } from "./noteSpot.js";
+import { displayAgentName } from "./agentLabels.js";
 
 // The lanes' heights in px (the grid's rows; TimelinePane adds them up).
 export const LANE_PX = { shots: 44, voice: 16, audio: 16, agent: 22, you: 22 };
@@ -181,8 +182,9 @@ function Wave({ bars }) {
  * (renderFill.js), the percent riding at its end. */
 function LaneRender({ agent, render }) {
   const fill = useRenderFill(render);
+  const label = displayAgentName(agent?.name);
   return (
-    <span className="lane-render" aria-label={`${agent.name} renders ${render.id ?? ""}: ${fill.percent}%`} role="img">
+    <span className="lane-render" aria-label={`${label} renders ${render.id ?? ""}: ${fill.percent}%`} role="img">
       <span className="lane-render-done" style={fill.style} />
       <span className="lane-render-head" style={fill.style}>
         <span className="lane-render-text">{`${render.id ?? "render"} ${fill.percent}%`}</span>
@@ -256,7 +258,7 @@ export const TimelineLanes = memo(function TimelineLanes({ model, data, scene, p
     const block = voice[index];
     if (!block) { setCard(null); return; }
     const change = last?.[block.layerId];
-    const who = change?.who ? `${change.who} changed it ${agoShort(change.at, now)}` : null;
+    const who = change?.who ? `${displayAgentName(change.who)} changed it ${agoShort(change.at, now)}` : null;
     setCard({ lines: [`${block.name}  ${spanText([block.start, block.end], duration)}`, ...(block.text ? [`“${block.text}”`] : []), ...(who ? [who] : [])], place });
   };
   const placeOf = (index) => {
@@ -342,6 +344,7 @@ export const TimelineLanes = memo(function TimelineLanes({ model, data, scene, p
         );
         const lane = agents.find((entry) => entry.agent.id === row.id);
         const { agent } = lane;
+        const agentLabel = displayAgentName(agent?.name);
         const first = lane.marks.length ? Math.min(...lane.marks.map((mark) => mark.at)) : null;
         const lastMark = lane.marks.length ? Math.max(...lane.marks.map((mark) => mark.at)) : null;
         const seenTurns = new Set();
@@ -352,9 +355,9 @@ export const TimelineLanes = memo(function TimelineLanes({ model, data, scene, p
         return (
           <React.Fragment key={`g${row.id}`}>
             <span className="tl-label lane-label agent-lane-label pinned" style={{ height: row.height, color: agent.color ?? undefined, top: pin.top, bottom: pin.bottom }}>
-              <span className="lane-dot" aria-hidden="true" style={{ background: agent.color ?? undefined }} /><span className="lane-name">{agent.name}</span>
+              <span className="lane-dot" aria-hidden="true" style={{ background: agent.color ?? undefined }} /><span className="lane-name">{agentLabel}</span>
             </span>
-            <div className="track lane-agent pinned" style={{ height: row.height, "--who": agent.color ?? undefined, "--under-shots": `${underShots}px`, top: pin.top, bottom: pin.bottom }} role="group" aria-label={`${agent.name}'s edits`} onClick={seek}>
+            <div className="track lane-agent pinned" style={{ height: row.height, "--who": agent.color ?? undefined, "--under-shots": `${underShots}px`, top: pin.top, bottom: pin.bottom }} role="group" aria-label={`${agentLabel}'s edits`} onClick={seek}>
               {first !== null ? <span className="agent-line" style={{ left: percent(first), width: `calc(${percent(lastMark)} - ${percent(first)})` }} aria-hidden="true" /> : null}
               {render ? <LaneRender agent={agent} render={render} /> : null}
               {lane.marks.map((mark, index) => {
@@ -363,13 +366,13 @@ export const TimelineLanes = memo(function TimelineLanes({ model, data, scene, p
                 return (
                   <button key={`${mark.turn}/${index}`} type="button" className={`tb agent-mark${viewTurn === mark.turn ? " current" : ""}`} tabIndex={firstOfTurn ? 0 : -1}
                     style={{ left: percent(mark.at) }} aria-pressed={viewTurn === mark.turn} title={`${mark.turn}, ${spanText([mark.at, mark.end], duration)}`}
-                    aria-label={`${mark.turn}: ${agent.name} changed the scene at ${spanText([mark.at, mark.end], duration)}. Show this checkpoint.`}
+                    aria-label={`${mark.turn}: ${agentLabel} changed the scene at ${spanText([mark.at, mark.end], duration)}. Show this checkpoint.`}
                     onClick={(event) => { event.stopPropagation(); onTurn(mark.turn); }} />
                 );
               })}
               {block ? (
                 <span className="lane-now" style={{ left: percent(block.start), width: `calc(${percent(Math.min(duration, block.end))} - ${percent(block.start)})` }}
-                  title={`${agent.name}: ${block.label}, ${spanText([block.start, block.end], duration)}`} aria-label={`${agent.name} works on ${spanText([block.start, block.end], duration)} now`} role="img">
+                  title={`${agentLabel}: ${block.label}, ${spanText([block.start, block.end], duration)}`} aria-label={`${agentLabel} works on ${spanText([block.start, block.end], duration)} now`} role="img">
                   <span className="lane-now-text">{block.label ? `${block.label}, now` : "now"}</span>
                 </span>
               ) : null}

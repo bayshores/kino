@@ -162,7 +162,7 @@ async function setWindowState(app, page, { width, height, zoom = 1, theme = "dar
 async function navigateScreen(page, screen) {
   if (screen === "stage" || screen === "stage-timeline" || screen === "stage-history") {
     await page.keyboard.press("F1");
-    await page.waitForSelector(".panes.screening", { timeout: 10_000 });
+    await page.waitForSelector(".panes.screening:not(.dash-offstage)", { timeout: 10_000 });
     const wantTimeline = screen === "stage-timeline";
     const wantHistory = screen === "stage-history";
     const tl = page.locator(".top-right .timeline-toggle");
@@ -170,7 +170,7 @@ async function navigateScreen(page, screen) {
       const pressed = await tl.getAttribute("aria-pressed");
       if ((wantTimeline && pressed !== "true") || (!wantTimeline && screen === "stage" && pressed === "true")) {
         await tl.click();
-        await page.waitForTimeout(100);
+        await page.waitForTimeout(300);
       }
     }
     const hist = page.locator(".top-right .history-toggle");
@@ -178,7 +178,7 @@ async function navigateScreen(page, screen) {
       const pressed = await hist.getAttribute("aria-pressed");
       if ((wantHistory && pressed !== "true") || (!wantHistory && screen === "stage" && pressed === "true")) {
         await hist.click();
-        await page.waitForTimeout(120);
+        await page.waitForTimeout(300);
       }
     }
     return;
@@ -223,7 +223,7 @@ async function navigateScreen(page, screen) {
   }
   if (screen === "try-pick") {
     await page.keyboard.press("F1");
-    await page.waitForSelector(".panes.screening", { timeout: 10_000 });
+    await page.waitForSelector(".panes.screening:not(.dash-offstage)", { timeout: 10_000 });
     const tryBtn = page.locator("button:has-text('Pick'), button:has-text('Compare')").first();
     if (await tryBtn.count()) {
       await tryBtn.click();
@@ -435,9 +435,17 @@ async function main() {
     app2 = launched2x.app;
     const page2 = launched2x.page;
     await page2.waitForSelector(".dash", { timeout: 30_000 });
+    await page2.emulateMedia({ colorScheme: "dark" });
     await page2.goto(new URL("/?project=rich", page2.url()).href);
-    await page2.waitForSelector(".panes.screening", { timeout: 30_000 });
+    await page2.waitForSelector(".dash", { timeout: 30_000 });
+    await page2.keyboard.press("F1");
+    await page2.waitForSelector(".panes.screening:not(.dash-offstage)", { timeout: 30_000 });
     await setWindowState(app2, page2, { width: 1440, height: 900, zoom: 1, theme: "dark" });
+    await page2.waitForFunction(() => {
+      const img = document.querySelector(".stage img");
+      return Boolean(img && img.complete && img.naturalWidth > 0);
+    }, { timeout: 10_000 });
+    await page2.waitForTimeout(300);
 
     report.motionStrips.push({
       name: "theme-switch",
@@ -456,8 +464,8 @@ async function main() {
     report.motionStrips.push({
       name: "settings-return",
       ...await captureMotionStrip(app2, async () => {
-        await page2.click(".back-stage");
-        await page2.waitForSelector(".panes.screening", { timeout: 10_000 });
+        await page2.click('.page-foot[data-view="main"]');
+        await page2.waitForSelector(".panes.screening:not(.dash-offstage)", { timeout: 10_000 });
       }, path.join(outDir, "motion-settings-return.png"), { settleMs: 300 }),
     });
   } finally {

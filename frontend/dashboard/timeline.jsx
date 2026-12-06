@@ -6,6 +6,7 @@
 // - HoverCard: a small box about the lane under the pointer (or the focused layer).
 // The facts themselves are plain functions in timeline.js.
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import { turnReview } from "./api.js";
 import { lastChanges, newLayerIds, partAt, readSeenRev, reviewLayerIds, saveSeenRev, turnAuthor, turnsToReview } from "./timeline.js";
 import { labelCall } from "./agentLabels.js";
@@ -179,9 +180,11 @@ export function HoverCard({ id, lines, place, still }) {
     }));
   }, [place?.x, place?.y, contentKey]);
   const style = pos ? { left: pos.left, top: pos.top } : { left: -9999, top: -9999, visibility: "hidden" };
-  return (
+  const node = (
     <div ref={box} id={id} role="tooltip" className={`tl-card${still ? " still" : ""}`} style={style}>
       {lines.map((line, index) => <p key={index} className={line.startsWith("▾") ? "tl-card-new" : index ? "dim" : ""}>{line}</p>)}
     </div>
   );
+  const root = typeof document === "undefined" ? null : document.querySelector(".dash") ?? document.body;
+  return root ? createPortal(node, root) : node;
 }

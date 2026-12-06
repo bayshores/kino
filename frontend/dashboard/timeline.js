@@ -9,6 +9,7 @@ import { mainScene, NONE } from "../../engine/board.js";
 import { mediaPlaybackRange } from "../../engine/playback.js";
 import { hiddenRanges } from "../../engine/visibilityOps.js";
 import { callAgent } from "./state.js";
+import { displayAgentName } from "./agentLabels.js";
 
 // ---- when a layer is on screen ----------------------------------------------------------
 
@@ -192,7 +193,7 @@ export function hoverLines({ name, span, duration, change = null, isNew = false,
   if (change) {
     const when = agoWords(change.at, now);
     const turn = change.turn ? ` · ${change.turn}` : "";
-    lines.push(change.who ? `${change.who} changed it ${when}${turn}` : `changed ${when}${turn}`);
+    lines.push(change.who ? `${displayAgentName(change.who)} changed it ${when}${turn}` : `changed ${when}${turn}`);
   }
   if (isNew) lines.push("▾ new since you looked");
   return lines;

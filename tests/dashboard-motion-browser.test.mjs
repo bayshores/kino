@@ -244,8 +244,8 @@ test("Settings -> Stage return has zero solid-black flash frames", async () => {
 
   const returnFrames = await browser.recordFrames(
     async () => {
-      await browser.click(q(".back-stage"), "return to stage from settings");
-      await browser.waitFor(`!!${q(".panes.screening")}`, { what: "stage after settings" });
+      await browser.click(q('.page-foot[data-view="main"]'), "return to stage from settings");
+      await browser.waitFor(`!!${q(".panes.screening:not(.dash-offstage)")}`, { what: "stage after settings" });
     },
     { maxFrames: 30, maxMs: 700, settleMs: 250 },
   );

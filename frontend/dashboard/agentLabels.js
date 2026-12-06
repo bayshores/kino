@@ -11,6 +11,13 @@
 /** The label of the only agent. */
 export const ONE_AGENT = "Agent";
 
+/** Capitalizes default "agent" / "agent 2" labels consistently across panes and timeline lanes. */
+export function displayAgentName(name) {
+  const clean = String(name ?? "").trim();
+  if (!clean) return ONE_AGENT;
+  return /^agent(?:\s+\d+)?$/i.test(clean) ? `${clean[0].toUpperCase()}${clean.slice(1).toLowerCase()}` : clean;
+}
+
 const isAgentId = (id) => typeof id === "string" && id !== "" && !id.startsWith("legacy-");
 const time = (iso) => {
   const ms = Date.parse(iso ?? "");

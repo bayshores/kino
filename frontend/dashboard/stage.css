@@ -62,7 +62,9 @@
 .dash .screening > .p-stage:focus-visible { outline: none; }
 .dash .screening > .p-stage:focus-visible .stage { outline: var(--focus-ring); outline-offset: 2px; }
 
-.screening .stage-well { grid-row: frame-start / frame-end; grid-column: center; min-height: 0; min-width: 0; view-transition-name: stage-main; }
+.screening .stage-well { grid-row: frame-start / frame-end; grid-column: center; min-height: 0; min-width: 0; }
+/* Allow FLIP transforms on .stage to glide across column boundaries without edge clipping when Fit is active. */
+.screening .stage-wrap:not(.scrolls) { overflow: visible; }
 .screening .stage-well .corner { display: none; }
 .screening .stage { box-shadow: 0 0 0 1px var(--line-soft); }
 :root[data-theme="light"] .screening .stage { box-shadow: 0 0 0 1px var(--line); }
@@ -85,13 +87,7 @@
 /* GPU drawing turned off (gpuState.js): the chip stays in sight until kino restarts. */
 .screening .stage-toolbar:has(.gpu-chip) { opacity: 1; }
 .stage-toolbar .tb-box.gpu-chip, .screening .stage-toolbar .tb-box.gpu-chip { color: var(--err); border-color: var(--err); }
-.screening .stage-toolbar > * { pointer-events: none; }
-.screening .p-stage:hover .stage-toolbar > *,
-.screening .stage-toolbar:focus-within > *,
-.screening .stage-toolbar.menu-open > *,
-.screening .stage-toolbar:has([aria-expanded="true"]) > *,
-.screening.zoomed .stage-toolbar > *,
-.screening .stage-toolbar:has(.gpu-chip) > * { pointer-events: auto; }
+.screening .stage-toolbar > * { pointer-events: auto; }
 .screening .stage-toolbar .toolbar-gap { pointer-events: none !important; min-width: 0; }
 .screening .stage-toolbar .menu-button, .screening .stage-toolbar .scene-name, .screening .stage-toolbar .icon-button, .screening .stage-toolbar .stage-label, .screening .stage-toolbar .tb-box {
   height: 30px; padding: 0 10px; border: 0; background: var(--bg0); color: var(--fg0); display: inline-flex; align-items: center;
@@ -251,7 +247,7 @@
 .screening.strip-open > .p-timeline {
   height: clamp(200px, 24vh, 300px); display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
   margin-top: 8px; border: 1px solid var(--line); box-sizing: border-box;
-  animation: tl-open var(--t-ui) var(--ease-enter) both;
+  animation: tl-open var(--t-ui) var(--ease-enter) backwards;
 }
 @keyframes tl-open { from { opacity: 0.7; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 @media (max-height: 740px) {
@@ -269,13 +265,12 @@
   background: linear-gradient(var(--lane), var(--lane)) no-repeat var(--tl-names) 30px / calc(100% - var(--tl-names)) calc(100% - 30px);
 }
 .screening.strip-open > .p-timeline .tl-scroll { --tl-label: clamp(14.5ch, 12vw, 24ch); }
-.screening.strip-open > .p-timeline .tl-content { padding-right: 0; }
 .screening.strip-open > .p-timeline .tl-label.layers-head { gap: 6px; }
 .screening.strip-open > .p-timeline .tl-layers-count { color: var(--fg1); font-family: var(--mono-ui); font-variant-numeric: tabular-nums; }
 .screening.strip-open > .p-timeline > .pane-body::after {
   content: ""; position: absolute; top: 0; bottom: 0; left: calc(var(--tl-names) - 1px); width: 1px; background: var(--line); pointer-events: none; z-index: 3;
 }
-.screening.strip-open .scrub { display: none; }
+.screening.strip-open .scrub, .screening.zoomed .scrub { display: none; }
 
 /* ---- the history: the agent pane as a list, right of the frame on a wide window (.side) or
    under the stepped-back frame (.list-open). Its tabs, rows and note box keep its two edges. ---- */

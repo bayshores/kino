@@ -42,7 +42,6 @@
   --gutter: clamp(24px, 3vw, 48px);
   --small: 11px;        /* captions, ruler times, chips */
   --focus-ring: 2px solid var(--accent);
-  --who-ink: var(--who, var(--agent));
   /* Unified motion language: fast-start deceleration on enter/hover/move, brisk exit. */
   --t-fast: 120ms;
   --t-ui: 180ms;
@@ -95,7 +94,6 @@
   --bar: #a3a099;
   --lane: #eceae2;
   --shade: rgb(0 0 0 / 0.18);
-  --who-ink: color-mix(in srgb, var(--who, var(--agent)) 58%, #000);
 }
 .dash *, .dash *::before, .dash *::after { box-sizing: border-box; }
 /* :where() keeps this reset at the weight of a plain element selector, so a button's own class
@@ -636,8 +634,14 @@
 .log-call { display: grid; grid-template-columns: 6ch 2ch 7ch minmax(0, 1fr) auto; column-gap: 1ch; color: var(--fg1); }
 .review-call { grid-template-columns: 8ch 1ch 7ch 1fr auto; }
 .log-call .grow, .log-row .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* Each agent's name in its own AA-safe ink color (--who-ink darkens in light mode). */
-.agent-name, .log-agent { color: var(--who-ink, var(--agent)); }
+/* Each agent's name in its own AA-safe ink color (darkened in light mode so --who inherits cleanly). */
+.agent-name, .log-agent { color: var(--who, var(--agent)); }
+:root[data-theme="light"] .dash :is(.agent-name, .log-agent, .p-agent > h2 .pane-name, .p-agent > h2 .agent-name, .p-agent > h2 .pane-number, .call-verb, .note-chip.c-working, .note-reply-who, .tl-content .lane-render-text) {
+  color: color-mix(in srgb, var(--who, var(--agent)) 58%, #000);
+}
+:root[data-theme="light"] .dash .call-verb.v-read {
+  color: color-mix(in srgb, color-mix(in srgb, var(--who, var(--agent)) 58%, #000) 70%, var(--fg0));
+}
 .log-agent { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .filter-line { display: flex; gap: 1ch; }
 .filter-line input, .note-form textarea, .approval-note input, .stop-note textarea, .command-line input {
@@ -853,8 +857,8 @@
 
 /* ---- [2] the agent pane: a box in the agent's color, its views behind one row of tabs ------ */
 .pane.p-agent { --who: var(--agent); border-color: var(--who); }
-.p-agent > h2 .pane-name, .p-agent > h2 .agent-name { color: var(--who-ink, var(--agent)); }
-.p-agent > h2 .pane-number { color: var(--who-ink, var(--agent)); }
+.p-agent > h2 .pane-name, .p-agent > h2 .agent-name { color: var(--who, var(--agent)); }
+.p-agent > h2 .pane-number { color: var(--who, var(--agent)); }
 .p-agent[data-focused="true"] > h2 .pane-number { color: var(--accent); }
 .p-agent > .pane-facts { color: var(--fg1); }
 /* The body is the tabs, the view, then the note line, as rows of the pane body. */
@@ -905,8 +909,8 @@
 .agent-log.has-spans .call-line { grid-template-columns: 11ch 7ch minmax(0, 1fr) auto; }
 .agent-log.has-spans .call-details { padding-left: 20ch; }
 .call-count { color: var(--fg1); }
-.call-verb { color: var(--who-ink, var(--agent)); }
-.call-verb.v-read { color: color-mix(in srgb, var(--who-ink, var(--agent)) 70%, var(--fg0)); }
+.call-verb { color: var(--who, var(--agent)); }
+.call-verb.v-read { color: color-mix(in srgb, var(--who, var(--agent)) 70%, var(--fg0)); }
 .call-verb.v-err { color: var(--err); }
 .call-text { color: var(--fg0); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .call-result { color: var(--fg1); text-align: right; min-width: 3ch; }
@@ -967,11 +971,11 @@
 .note-urgent { color: var(--urgent); font-weight: 600; }
 .note-chip { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border: 1px solid currentColor; border-radius: 0; font-family: var(--mono-ui); font-size: 11px; white-space: nowrap; }
 .note-chip.c-queued { color: var(--fg1); border-color: var(--line); }
-.note-chip.c-working { color: var(--who-ink, var(--agent)); }
+.note-chip.c-working { color: var(--who, var(--agent)); }
 .note-chip.c-fixed { color: var(--accent); }
 .note-chip.c-stopped { color: var(--stop); }
 .note-reply { margin: 2px 0 0; font-size: 13px; color: var(--fg-mid); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.note-reply-who { color: var(--who-ink, var(--agent)); font-weight: 600; margin-right: 0.5ch; }
+.note-reply-who { color: var(--who, var(--agent)); font-weight: 600; margin-right: 0.5ch; }
 .note-actions { margin: 4px 0 0; display: flex; gap: 8px; }
 .note-actions .tb {
   display: inline-flex; align-items: center; height: 32px; min-height: 32px; padding: 0 12px; font-size: 13px; font-weight: 500;
@@ -1278,7 +1282,7 @@ html.mac-titlebar.full-screen .dash .topline { padding-left: var(--gutter); }
 .tl-content .lane-render { position: absolute; left: 0; right: 0; top: 10px; height: 3px; background: var(--line-soft); pointer-events: none; }
 .tl-content .lane-render-done { position: absolute; left: 0; right: 0; top: 0; bottom: 0; background: var(--who, var(--agent)); transform-origin: left; transform: scaleX(var(--fill, 0)); transition: transform var(--fill-ms, 0ms) linear; }
 .tl-content .lane-render-head { position: absolute; left: 0; right: 0; top: -7px; pointer-events: none; transform: translateX(calc(var(--fill, 0) * 100%)); transition: transform var(--fill-ms, 0ms) linear; }
-.tl-content .lane-render-text { display: inline-block; margin-left: 1ch; padding: 0 0.5ch; font-size: var(--small); line-height: 16px; color: var(--who-ink, var(--agent)); background: var(--bg0); white-space: nowrap; }
+.tl-content .lane-render-text { display: inline-block; margin-left: 1ch; padding: 0 0.5ch; font-size: var(--small); line-height: 16px; color: var(--who, var(--agent)); background: var(--bg0); white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) { .tl-content .lane-render-done, .tl-content .lane-render-head { transition: none; } }
 /* The per-lane block above replaces the presence line and name chip over the timeline. */
 .p-timeline .presence-span, .p-timeline .presence-chip { display: none; }

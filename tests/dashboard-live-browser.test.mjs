@@ -96,7 +96,7 @@ async function openNewestTurn(check, what) {
     const rows = [...document.querySelectorAll(".p-log .log-call")].map((row) => {
       const cells = [...row.children].filter((cell) => !cell.classList.contains("sr-only"));
       const agent = row.querySelector(".log-agent");
-      return { time: cells[0].innerText, agent: agent?.innerText, color: agent ? getComputedStyle(agent).color : null, inline: agent?.style.color ?? "", label: row.querySelector(".grow")?.innerText };
+      return { time: cells[0].innerText, agent: agent?.innerText, color: agent ? getComputedStyle(agent).color : null, inline: agent?.style.color || agent?.style.getPropertyValue("--who").trim() || "", label: row.querySelector(".grow")?.innerText };
     });
     return (${check})(rows) ? rows : null;
   })()`, { what });
@@ -110,7 +110,7 @@ test("a log row reads its time, the agent's name in its color and the call's lab
   // The server's label (design F2), with the scene it looked at.
   const sheet = rows.find((row) => row.label.startsWith("look at 1.0–2.0 s"));
   assert.deepEqual([sheet.agent, sheet.color], ["Agent 1", rgb("#42c0b6")], JSON.stringify(rows));
-  assert.equal(sheet.inline, rgb("#42c0b6"), "the color is the agent's own (from the server), not the page's teal");
+  assert.ok(sheet.inline === rgb("#42c0b6") || sheet.inline.toLowerCase() === "#42c0b6", "the color is the agent's own (from the server), not the page's teal");
   assert.match(sheet.time, /^\d\d:\d\d$/, "the time of day");
   // The session pane: "(bot) Nova · claude-code  working", and Juno in its own color. The bot is
   // a circle in the agent's color whose eyes show its mood (Nova just looked: "look").

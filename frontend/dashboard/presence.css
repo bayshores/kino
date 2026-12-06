@@ -5,14 +5,15 @@
    dashboard's own rule (dashboard.css) stops every animation and transition, and presence.jsx
    draws a steady outline instead of the flash. */
 
-.dash .presence-stage, .dash .presence-timeline { position: absolute; inset: 0; pointer-events: none; }
+.dash .presence-stage { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.dash .presence-timeline { position: absolute; inset: 0; pointer-events: none; }
 
 /* ---- the stage ------------------------------------------------------------------------------- */
 
 /* "Agent: look at 1.0–2.0 s", just above the outline it names. It glides to a new spot. */
 .dash .presence-tag {
-  position: absolute; left: 0; top: 0; z-index: 3; max-width: 100%; height: 18px;
-  padding: 0 0.6ch; font-size: 12px; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  position: absolute; left: 0; top: 0; z-index: 3; max-width: 100%; height: 16px;
+  padding: 0 0.6ch; font-size: var(--small); line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   color: var(--on-who); background: var(--who);
   transition: transform var(--t-ui) var(--ease-move), opacity 300ms linear;
   animation: presence-in var(--t-fast) var(--ease-enter);
@@ -50,7 +51,7 @@
    pointer-events: none), and a resting bot comes before the note dots, so they draw over it. */
 .dash .stage-bot {
   position: absolute; left: 0; top: 0; width: 28px; height: 28px;
-  transition: transform 520ms var(--ease-move), opacity 300ms linear;
+  transition: transform var(--t-panel) var(--ease-move), opacity 300ms linear;
   animation: presence-in var(--t-panel) var(--ease-enter);
 }
 .dash .stage-bot .bot { display: block; }
@@ -59,10 +60,11 @@
 .dash .stage-bot-name {
   position: absolute; top: 30px; left: 50%; max-width: var(--slot, 64px); transform: translateX(-50%);
   padding: 1px 4px; font-size: var(--small); line-height: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  color: var(--who-ink, var(--who)); background: color-mix(in srgb, var(--bg0) 88%, transparent);
+  color: var(--who, var(--agent)); background: color-mix(in srgb, var(--bg0) 88%, transparent);
   border: 1px solid color-mix(in srgb, var(--line-soft) 70%, transparent);
   transition: opacity var(--t-ui) linear;
 }
+:root[data-theme="light"] .dash .stage-bot-name { color: color-mix(in srgb, var(--who, var(--agent)) 58%, #000); }
 /* While it rides, the agent's tag above the outline says its name. */
 .dash .stage-bot.is-riding .stage-bot-name { opacity: 0; }
 
