@@ -38,7 +38,7 @@ function parseTimeMs(iso, fallback = 0) {
 
 /**
  * Quiet active agent bar state: active app name ("Claude Code", "Codex", "Antigravity", or "Agent"),
- * plain status ("Ready", "Working", or "Stopped", never "Not connected"), and whether Stop is shown.
+ * plain status ("Ready", "Working", or "Stopped", never disconnected jargon), and whether Stop is shown.
  */
 export function chatAgentStatus(data, agent, apps = null, now = Date.now()) {
   const chat = boxChat(data);

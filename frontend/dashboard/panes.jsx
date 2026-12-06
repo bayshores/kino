@@ -698,8 +698,14 @@ export const StagePane = memo(function StagePane({ data, scene, time, rev, check
     [data.live],
   );
   const liveActivity = useMemo(
-    () => (checkpoint ? null : studioActivityOfLive({ presence: activePresence, chat: boxChat(data), recording: data.recording })),
-    [checkpoint, activePresence, data.chat, data.chatNew, data.projectId, data.recording],
+    () => (checkpoint ? null : studioActivityOfLive({
+      presence: activePresence,
+      chat: boxChat(data),
+      recording: data.recording,
+      document: data.record?.document ?? null,
+      codes: data.agent?.codes ?? null,
+    })),
+    [checkpoint, activePresence, data.chat, data.chatNew, data.projectId, data.recording, data.record?.document, data.agent?.codes],
   );
   const [pillActivity, setPillActivity] = useState(liveActivity);
   useEffect(() => {

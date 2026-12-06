@@ -1,5 +1,5 @@
 // The brief page: what this video is for, in the agent's saved words, as one big sentence; its
-// length, shape and shots, with "Add files" and "Note to the agent" on the same line; then the
+// length, shape and shots, with "Add files" and "Message agent" on the same line; then the
 // brief's lines, the plan and the stops at the left and the renders at the right. A part with
 // nothing in it is not drawn (no heading over "none yet"). Read only, as the session view's
 // brief is: you change the brief by telling your agent. The rows come from the same functions as
@@ -71,7 +71,7 @@ export function BriefScreen({ data, brief, document, onNote, onAddFiles, onReope
           <Btn icon="plus" onClick={() => fileRef.current?.click()} disabled={!data.projectId} title="Add media files to this video (or drop them on the window)">Add files</Btn>
           <input ref={fileRef} type="file" multiple hidden aria-label="Add media files"
             onChange={(event) => { const files = [...event.target.files]; event.target.value = ""; if (files.length) onAddFiles(files); }} />
-          <Btn icon="comment" onClick={onNote} disabled={!first} title="Tell the agent what to change in the brief">Note to the agent</Btn>
+          <Btn icon="comment" onClick={onNote} disabled={!first} title="Tell the agent what to change in the brief">Message agent</Btn>
         </span>
       </div>
       {capabilities.length > 0 ? (

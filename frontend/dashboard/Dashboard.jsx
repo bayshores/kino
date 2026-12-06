@@ -198,11 +198,20 @@ function ProjectSwitcher({ projectName, projectId, projects, currentScreen, stil
       if (!menuRef.current?.contains(event.target) && !buttonRef.current?.contains(event.target)) close(false);
     };
     const shut = () => close(false);
+    const onEscape = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close(true);
+      }
+    };
     window.addEventListener("pointerdown", away, true);
+    window.addEventListener("keydown", onEscape, true);
     window.addEventListener("resize", shut);
     window.addEventListener("blur", shut);
     return () => {
       window.removeEventListener("pointerdown", away, true);
+      window.removeEventListener("keydown", onEscape, true);
       window.removeEventListener("resize", shut);
       window.removeEventListener("blur", shut);
     };
@@ -1660,7 +1669,7 @@ export function Dashboard() {
   // The command list (⌘K): every view, screen and action by name (screens.jsx CommandLine).
   const commandItems = [
     ...[["chat", "chat with your agent and inline work steps"], ["agent", "the agent at work: its task, calls, why and next"], ["session", "needs you, agents, brief, stops, plan, media, renders"], ["log", "the agent's turns"],
-      ["checks", "the quality findings"], ["seen", "the pictures the agent looked at"]]
+      ["checks", "the quality findings"], ["notes", "notes and share-link comments"], ["seen", "the pictures the agent looked at"]]
       .map(([id, hint]) => ({ id: `view-${id}`, words: id, hint, command: { action: "view", value: id } })),
     { id: "crew", words: "crew", hint: "every agent", keys: "F2", command: { action: "crew" } },
     { id: "inspire", words: "inspire", hint: "references", keys: "F3", command: { action: "inspire" } },
