@@ -16,13 +16,16 @@
 // Measured on an M-series Mac: 8 to 18 ms a frame, no download. Vision's
 // confidence falls when the object has little texture (a box on plain dark fabric fell to 0.57),
 // so every frame keeps its confidence and pin's check warns where it is low.
-import { spawn } from "node:child_process";
+import { spawn as nodeSpawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { open, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { endWithService } from "../child-exit.mjs";
 import { ffmpegCommand } from "../media-probe.mjs";
 import { sha256File } from "../voice/model.mjs";
 import { cutoutEngines, cutoutError, cutoutHelperPath, needHelperFeature, probeVideo } from "./cutout.mjs";
+
+const spawn = (...args) => endWithService(nodeSpawn(...args));
 
 const TRACK_FORMAT = 1;
 // Vision's tracker works on small pictures; this keeps a 1080p clip quick and never decodes 4K.

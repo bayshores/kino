@@ -2,13 +2,13 @@
 // (backdrop-flash): one small frame (48 px wide) decoded by FFmpeg, or the picture read as is,
 // then a 24-bin hue histogram weighted by saturation and brightness. Returns {h, s, l} of the
 // strongest bin (h in degrees, s and l 0 to 1), or null when the file cannot be read.
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { mediaFrameState } from "../../engine/playback.js";
 import { runMediaTool } from "../media-probe.mjs";
 import { palette } from "../measure/fingerprint.mjs";
+import { makeTempFolder, removeTempFolder } from "../temp-folders.mjs";
 
 const WIDTH = 48;
 const BINS = 24;
@@ -111,13 +111,13 @@ async function frameData(mediaRoot, layer, time) {
   }
   const size = await savedSize(file);
   if (size && Math.max(size.width, size.height) > DECODE_MOST) return null;
-  const folder = await mkdtemp(path.join(tmpdir(), "kino-hue-"));
+  const folder = await makeTempFolder("kino-hue-");
   try {
     const at = Math.max(0, mediaFrameState(layer, time).sourceTime ?? 0);
     const out = path.join(folder, "frame.png");
     await runMediaTool("ffmpeg", ["-v", "error", "-ss", String(at), "-i", file, "-frames:v", "1", "-vf", `scale=${WIDTH}:-2`, "-y", out], { timeoutMs: 20_000 });
     return imageData(await loadImage(out));
-  } catch { return null; } finally { await rm(folder, { recursive: true, force: true }); }
+  } catch { return null; } finally { await removeTempFolder(folder); }
 }
 
 /**

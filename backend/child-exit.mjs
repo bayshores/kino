@@ -5,7 +5,7 @@ const running = new Set();
 
 /** Remembers `child` until it exits. Returns it. */
 export function endWithService(child) {
-  if (!child?.pid || child.exitCode !== null) return child;
+  if (!child?.pid || child.exitCode !== null || typeof child.once !== "function") return child;
   running.add(child);
   const forget = () => running.delete(child);
   child.once("exit", forget);

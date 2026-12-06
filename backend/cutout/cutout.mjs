@@ -26,18 +26,21 @@
 //
 // Memory stays small for long clips: frames stream through pipes, and only five mattes (about
 // 2 MB each at 1080p) are held at a time.
-import { spawn } from "node:child_process";
+import { spawn as nodeSpawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { endWithService } from "../child-exit.mjs";
 import { ffmpegCommand, parseFrameRate, runMediaTool } from "../media-probe.mjs";
 import { sha256File } from "../voice/model.mjs";
 import { createEdgeRefiner, createPlateBuilder } from "./edges.mjs";
 import { DEFAULT_OPEN_EDGES, DRAWN_HELD, HOLE_SHARE, REFINE_RADIUS, cleanMatte, createSteadier, crispenMatte, extendOpenEdges, fadeOpenEdges, finishMatte, heldShare, lumaFromBgra, refineEdges, softCounts } from "./matte.mjs";
 import { followPicked, followReport, gridLabels, gridStep, keepLabels, pickedLabels } from "./pick.mjs";
+
+const spawn = (...args) => endWithService(nodeSpawn(...args));
 
 export const CUTOUT_ENGINES = Object.freeze(["auto", "subject", "person"]);
 export const CUTOUT_OUTPUTS = Object.freeze(["subject", "matte", "silhouette", "outline"]);

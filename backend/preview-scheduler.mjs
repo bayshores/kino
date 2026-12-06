@@ -22,6 +22,7 @@ export const PREVIEW_IDLE_MS = 3000;
 export const PREVIEW_AHEAD = 2;
 const PRUNE_MS = 10 * 60 * 1000;
 const PLANS_KEPT = 16;
+const FAILED_KEPT = 200;
 const KEY = /^[a-f0-9]{64}$/;
 
 export function previewCacheOn(env = process.env) {
@@ -166,6 +167,13 @@ export function createPreviewScheduler(deps) {
     later(idleMs);
   }
 
+  /** No open dashboard watches the stage: forget the view and stop any segment being drawn. */
+  function clearView() {
+    view = null;
+    clearTimeout(timer);
+    job?.controller.abort();
+  }
+
   function waitLeft() {
     if (activity.running() > 0) return idleMs;
     return Math.max(0, lastBusy + idleMs - now());
@@ -221,7 +229,9 @@ export function createPreviewScheduler(deps) {
       // Stopped for a render, playback or the setting: drawn again later. Anything else: said
       // once, and not tried again.
       if (!controller.signal.aborted) {
+        failed.delete(next.segment.key);
         failed.add(next.segment.key);
+        while (failed.size > FAILED_KEPT) failed.delete(failed.values().next().value);
         warn(`[kino] Preview segment ${next.segment.index + 1} (${next.segment.start}-${next.segment.end} s) could not be drawn: ${error?.message ?? error}`);
       }
     } finally {
@@ -232,10 +242,11 @@ export function createPreviewScheduler(deps) {
 
   function close() {
     closed = true;
+    view = null;
     clearTimeout(timer);
     stopListening();
     job?.controller.abort();
   }
 
-  return { list, file, changed, touch, refresh, prune, close, pump, running: () => job?.key ?? null };
+  return { list, file, changed, touch, clearView, refresh, prune, close, pump, running: () => job?.key ?? null };
 }

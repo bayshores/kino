@@ -103,8 +103,12 @@ const PREPARED_KEPT = 24;
 // about 0.1 s to fetch, and the browser decodes WAV fastest (0.2 s against 0.5 s for FLAC and
 // 1.4 s for Opus, which also changes the sound). COMPATIBILITY.md "Ten-minute scenes".
 const MIX_BYTES_KEPT = 256 * 1024 * 1024;
+const MIX_ENTRIES_KEPT = 128;
 const MIX_KEYS_KEPT = 64;
-const HEARTBEAT_MS = 15_000;
+const MIX_TIMEOUT_MS = 120_000;
+const LOW_QUEUE_MAX = 64;
+const HEARTBEAT_MS = 20_000;
+const SSE_MAX_BUFFERED_BYTES = 2 * 1024 * 1024;
 // A read by the app's window: a same-origin browser request (as review keys are given). The MCP
 // server and the kino command read with fetch from Node, which sends no Sec-Fetch-Site.
 export const fromAppWindow = (req) => req.headers["sec-fetch-site"] === "same-origin";
@@ -146,6 +150,7 @@ export function createDashboardRoutes(deps) {
   const mixes = new Map();
   const mixKeys = new Map();
   const mixing = new Map();
+  let activeAppStreams = 0;
 
   // Who has called kino lately (MCP clients, the command line), for the session pane: one row per
   // agent (agent/live.mjs). A call without one (an older client) is "agent", by its kind. A call
@@ -203,7 +208,7 @@ export function createDashboardRoutes(deps) {
   if (preview) dashboard.onEvent((event) => { if (event.type === "document" && event.projectId) preview.changed(event.projectId); });
 
   async function previewList(url) {
-    if (!preview) throw failure(404, "This kino keeps no preview cache.");
+    if (!preview) throw failure(501, "no_preview_cache");
     const projectId = url.searchParams.get("project");
     const record = await projectRecord(projectId);
     const sceneId = url.searchParams.get("scene");
@@ -399,7 +404,36 @@ export function createDashboardRoutes(deps) {
       "X-Accel-Buffering": "no",
       Connection: "keep-alive",
     });
-    const send = (event) => res.write(`id: ${event.seq ?? ""}\ndata: ${JSON.stringify(event)}\n\n`);
+    let closed = false;
+    let stop = () => {};
+    let heartbeat = null;
+    // The app's own window counts as someone at the app; the MCP server's stream does not.
+    const app = fromAppWindow(req);
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      stop();
+      clearInterval(heartbeat);
+      if (app) {
+        activeAppStreams = Math.max(0, activeAppStreams - 1);
+        agentService.appSeen?.(-1);
+        if (activeAppStreams === 0) preview?.clearView();
+      }
+    };
+    const writeChunk = (chunk) => {
+      if (closed || res.writableEnded || res.destroyed) { cleanup(); return; }
+      if (res.writableLength > SSE_MAX_BUFFERED_BYTES) {
+        cleanup();
+        res.destroy();
+        return;
+      }
+      res.write(chunk);
+    };
+    const send = (event) => writeChunk(`id: ${event.seq ?? ""}\ndata: ${JSON.stringify(event)}\n\n`);
+    if (app) {
+      activeAppStreams += 1;
+      agentService.appSeen?.(1);
+    }
     const since = url.searchParams.has("since") ? Number(url.searchParams.get("since")) : null;
     if (since === null) send({ type: "hello", boot: dashboard.boot, seq: dashboard.seq() });
     else {
@@ -410,13 +444,16 @@ export function createDashboardRoutes(deps) {
         send({ type: "replayed", count: missed.length, boot: dashboard.boot, seq: dashboard.seq() });
       }
     }
-    const stop = dashboard.onEvent(send);
-    // The app's own window counts as someone at the app; the MCP server's stream does not.
-    const app = fromAppWindow(req);
-    if (app) agentService.appSeen?.(1);
-    const heartbeat = setInterval(() => { res.write(": ping\n\n"); if (app) agentService.appSeen?.(); }, HEARTBEAT_MS);
-    heartbeat.unref?.();
-    req.on("close", () => { stop(); clearInterval(heartbeat); if (app) agentService.appSeen?.(-1); });
+    if (!closed) {
+      stop = dashboard.onEvent(send);
+      heartbeat = setInterval(() => {
+        writeChunk("event: ping\ndata: {}\n\n");
+        if (!closed && app) agentService.appSeen?.();
+      }, deps.heartbeatMs ?? HEARTBEAT_MS);
+      heartbeat.unref?.();
+    }
+    req.on("close", cleanup);
+    res.on("close", cleanup);
   }
 
   // The stage's frames come first. A frame asked for with low=1 (the timeline's shot thumbnails)
@@ -428,9 +465,32 @@ export function createDashboardRoutes(deps) {
   const nextLow = () => {
     if (framesDrawing || lowDrawing || !lowWaiting.length) return;
     lowDrawing = true;
-    lowWaiting.shift()();
+    const entry = lowWaiting.shift();
+    entry.start();
   };
-  const lowTurn = () => new Promise((resolve) => { lowWaiting.push(resolve); nextLow(); });
+  const lowTurn = (signal) => {
+    if (signal?.aborted) return Promise.resolve(false);
+    if (!framesDrawing && !lowDrawing && !lowWaiting.length) {
+      lowDrawing = true;
+      return Promise.resolve(true);
+    }
+    if (lowWaiting.length >= LOW_QUEUE_MAX) return Promise.reject(failure(503, "Too many thumbnail requests waiting."));
+    return new Promise((resolve) => {
+      const entry = {
+        start() {
+          signal?.removeEventListener("abort", onAbort);
+          resolve(true);
+        },
+      };
+      const onAbort = () => {
+        const index = lowWaiting.indexOf(entry);
+        if (index >= 0) lowWaiting.splice(index, 1);
+        resolve(false);
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      lowWaiting.push(entry);
+    });
+  };
 
   async function frame(req, res, url) {
     // A frame nobody waits for any more (the stage moved on to another size or time, or the
@@ -448,8 +508,11 @@ export function createDashboardRoutes(deps) {
     if (!Number.isFinite(time) || time < 0) throw failure(400, "t is seconds from the start of the scene.");
     if (!Number.isFinite(width) || width < 64 || width > 1920) throw failure(400, "w is a width from 64 to 1920 pixels.");
     const { rev, revision, document } = await revisionDocument(url, projectId, record, sceneId);
-    if (low) await lowTurn();
-    else framesDrawing += 1;
+    let tookLow = false;
+    if (low) {
+      tookLow = await lowTurn(gone.signal);
+      if (!tookLow) return;
+    } else framesDrawing += 1;
     let result;
     const started = Date.now();
     try {
@@ -462,7 +525,7 @@ export function createDashboardRoutes(deps) {
       if (gone.signal.aborted) return;
       throw error;
     } finally {
-      if (low) lowDrawing = false;
+      if (low) { if (tookLow) lowDrawing = false; }
       else framesDrawing -= 1;
       nextLow();
     }
@@ -589,7 +652,7 @@ export function createDashboardRoutes(deps) {
     let bytes = 0;
     for (const value of mixes.values()) bytes += value?.length ?? 0;
     for (const [oldKey, value] of mixes) {
-      if (bytes <= MIX_BYTES_KEPT || oldKey === key) break;
+      if ((bytes <= MIX_BYTES_KEPT && mixes.size <= MIX_ENTRIES_KEPT) || oldKey === key) break;
       mixes.delete(oldKey);
       bytes -= value?.length ?? 0;
     }
@@ -611,27 +674,64 @@ export function createDashboardRoutes(deps) {
     return createHash("sha256").update(JSON.stringify([duration, parts])).digest("hex").slice(0, 32);
   }
 
+  function joinMix(entry, signal) {
+    if (signal?.aborted) return Promise.reject(Object.assign(new Error("Sound mix was cancelled."), { name: "AbortError" }));
+    const token = Symbol("mix-waiter");
+    entry.waiters.add(token);
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        entry.waiters.delete(token);
+        if (entry.waiters.size === 0) entry.controller.abort();
+        reject(Object.assign(new Error("Sound mix was cancelled."), { name: "AbortError" }));
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      entry.task.then(
+        (value) => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener("abort", onAbort);
+          entry.waiters.delete(token);
+          resolve(value);
+        },
+        (error) => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener("abort", onAbort);
+          entry.waiters.delete(token);
+          reject(error);
+        },
+      );
+    });
+  }
+
   /**
    * The scene's sound at `fps`, mixed exactly as an MP4 export of it mixes (export.mjs
    * sceneSoundClips and soundMixArgs) and as long as that export. Returns { key, wav }; wav is
    * null when nothing is heard.
    */
-  function sceneMix(scene, fps) {
+  function sceneMix(scene, fps, { signal } = {}) {
     const sceneKey = `${scene.key}\n${fps}`;
     const known = mixKeys.get(sceneKey);
     if (known !== undefined && mixes.has(known)) {
       keepMix(known, mixes.get(known));
       return Promise.resolve({ key: known, wav: mixes.get(known) });
     }
-    if (mixing.has(sceneKey)) return mixing.get(sceneKey);
+    if (mixing.has(sceneKey)) return joinMix(mixing.get(sceneKey), signal);
+    const controller = new AbortController();
+    const runSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(deps.mixTimeoutMs ?? MIX_TIMEOUT_MS)]);
+    const waiters = new Set();
     const task = (async () => {
       const duration = soundMixDuration(scene.scene, fps);
       const directory = await makeTempFolder("kino-mix-");
       try {
         let clips;
         try {
-          clips = await sceneSoundClips(scene.scene, { mediaRoot, directory, duration });
+          clips = await sceneSoundClips(scene.scene, { mediaRoot, directory, duration, signal: runSignal });
         } catch (error) {
+          if (runSignal.aborted) throw error;
           // Node's own file errors name paths on this computer, so they are not repeated.
           const reason = error.syscall || error.path ? "a sound file this scene uses could not be read" : error.message.replace(/\.$/, "");
           throw failure(422, `The sound could not be mixed: ${reason}. A render would stop here too.`);
@@ -640,7 +740,7 @@ export function createDashboardRoutes(deps) {
         if (!mixes.has(key)) {
           const output = path.join(directory, "mix.wav");
           const args = soundMixArgs(clips, duration, output);
-          if (args) await runExportProcess(process.env.KINO_FFMPEG ?? process.env.OPEN_MOTION_FFMPEG ?? "ffmpeg", args);
+          if (args) await runExportProcess(process.env.KINO_FFMPEG ?? process.env.OPEN_MOTION_FFMPEG ?? "ffmpeg", args, runSignal);
           keepMix(key, args ? await readFile(output) : null);
         }
         mixKeys.delete(sceneKey);
@@ -652,11 +752,15 @@ export function createDashboardRoutes(deps) {
         await removeTempFolder(directory);
       }
     })();
-    mixing.set(sceneKey, task);
-    return task;
+    task.catch(() => {});
+    const entry = { task, controller, waiters };
+    mixing.set(sceneKey, entry);
+    return joinMix(entry, signal);
   }
 
   async function mix(req, res, url) {
+    const gone = new AbortController();
+    res.on("close", () => { if (!res.writableEnded) gone.abort(); });
     const projectId = url.searchParams.get("project");
     const record = await projectRecord(projectId);
     const sceneId = url.searchParams.get("scene");
@@ -666,9 +770,14 @@ export function createDashboardRoutes(deps) {
     const { revision, document } = await revisionDocument(url, projectId, record, sceneId);
     const started = Date.now();
     const scene = await preparedScene(projectId, revision, document, sceneId);
+    if (gone.signal.aborted || req.destroyed || res.destroyed) return;
     // Playback starts: background renders wait.
     preview?.touch();
-    const { key, wav } = await sceneMix(scene, fps);
+    let result;
+    try { result = await sceneMix(scene, fps, { signal: gone.signal }); }
+    catch (error) { if (gone.signal.aborted) return; throw error; }
+    if (gone.signal.aborted || req.destroyed || res.destroyed) return;
+    const { key, wav } = result;
     const etag = `"${key}"`;
     const headers = {
       ETag: etag,
@@ -786,7 +895,10 @@ export function createDashboardRoutes(deps) {
     if (route === "frame" && ["GET", "HEAD"].includes(method)) return frame(req, res, url);
     if (route === "frame-keys" && method === "GET") return json(res, 200, await frameKeys(url));
     if (route === "mix" && ["GET", "HEAD"].includes(method)) return mix(req, res, url);
-    if (route === "preview" && method === "GET") return json(res, 200, await previewList(url));
+    if (route === "preview" && method === "GET") {
+      if (!preview) return json(res, 501, { error: "no_preview_cache" });
+      return json(res, 200, await previewList(url));
+    }
     if (parts[2] === "preview" && parts.length === 4 && ["GET", "HEAD"].includes(method)) return previewFile(req, res, parts[3]);
     if (route === "board" && ["GET", "HEAD"].includes(method)) return boardPage(req, res, url);
     if (route === "board-data" && ["GET", "HEAD"].includes(method)) return boardData(req, res, url);
@@ -874,14 +986,24 @@ export function createDashboardRoutes(deps) {
       return json(res, 200, { path: job.path });
     }
     if (parts[2] === "renders" && parts.length === 5 && parts[4] === "poster" && ["GET", "HEAD"].includes(method)) {
-      const file = posters ? await posters.render(parts[3]) : null;
+      const gone = new AbortController();
+      res.on("close", () => { if (!res.writableEnded) gone.abort(); });
+      let file;
+      try { file = posters ? await posters.render(parts[3], { signal: gone.signal }) : null; }
+      catch (error) { if (gone.signal.aborted) return; throw error; }
+      if (gone.signal.aborted || res.destroyed) return;
       if (!file) throw failure(404, "That render has no poster.");
       return sendFile(req, res, file, "image/jpeg", true);
     }
     if (route === "project-poster" && ["GET", "HEAD"].includes(method)) {
       const projectId = url.searchParams.get("project") ?? "";
       if (!PROJECT_ID.test(projectId)) throw failure(400, "Choose a project.");
-      const file = posters ? await posters.project(projectId, Number(url.searchParams.get("rev")) || 0) : null;
+      const gone = new AbortController();
+      res.on("close", () => { if (!res.writableEnded) gone.abort(); });
+      let file;
+      try { file = posters ? await posters.project(projectId, Number(url.searchParams.get("rev")) || 0, { signal: gone.signal }) : null; }
+      catch (error) { if (gone.signal.aborted) return; throw error; }
+      if (gone.signal.aborted || res.destroyed) return;
       if (!file) throw failure(404, "That project has no poster yet.");
       return sendFile(req, res, file, "image/jpeg", true);
     }

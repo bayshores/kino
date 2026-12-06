@@ -180,17 +180,31 @@ export function createLiveAgents({ now = Date.now, publish = () => null, boot = 
       .map(({ projectId: _project, ...presence }) => presence);
   }
 
+  function setLru(map, key, value, limit) {
+    map.delete(key);
+    map.set(key, value);
+    while (map.size > limit) map.delete(map.keys().next().value);
+  }
+
   /** The project's turn as the last call saw it. A new turn clears every building mark. */
   function noteTurn(projectId, turn) {
     if (!projectId || !turn) return;
     if (turns.has(projectId) && turns.get(projectId) !== turn) building.delete(projectId);
-    turns.set(projectId, turn);
+    setLru(turns, projectId, turn, LATEST_KEPT);
   }
 
   /** The turn ended (a quiet gap, your undo or note): its marks go. True when there were any. */
   function endTurn(projectId) {
     turns.delete(projectId);
     return building.delete(projectId);
+  }
+
+  /** Drops all live state for a deleted project. */
+  function remove(projectId) {
+    if (!projectId) return;
+    turns.delete(projectId);
+    building.delete(projectId);
+    checked.delete(projectId);
   }
 
   /**
@@ -205,7 +219,7 @@ export function createLiveAgents({ now = Date.now, publish = () => null, boot = 
     const seen = rev == null ? [] : (checked.get(projectId) ?? []).filter((look) => look.rev >= rev);
     const unseen = layers.filter(({ sceneId, layerId }) => !seen.some((look) => look.sceneId === sceneId && look.ids.has(layerId)));
     const at = new Date(now()).toISOString();
-    building.set(projectId, [...kept, ...unseen.map(({ sceneId, layerId }) => ({ sceneId, layerId, agentId, at, rev }))].slice(-BUILDING_KEPT));
+    setLru(building, projectId, [...kept, ...unseen.map(({ sceneId, layerId }) => ({ sceneId, layerId, agentId, at, rev }))].slice(-BUILDING_KEPT), LATEST_KEPT);
   }
 
   /**
@@ -215,13 +229,12 @@ export function createLiveAgents({ now = Date.now, publish = () => null, boot = 
    */
   function looked(projectId, covers, { document, rev = null } = {}) {
     const found = covers.map((cover) => ({ sceneId: cover.sceneId, ids: coveredLayers(document?.scenes?.find((scene) => scene.id === cover.sceneId), cover), rev }));
-    if (rev != null) checked.set(projectId, [...(checked.get(projectId) ?? []), ...found].slice(-CHECKED_KEPT));
-    if (checked.size > LATEST_KEPT) checked.delete(checked.keys().next().value);
+    if (rev != null) setLru(checked, projectId, [...(checked.get(projectId) ?? []), ...found].slice(-CHECKED_KEPT), LATEST_KEPT);
     if (!building.has(projectId)) return;
     const drawn = (entry) => entry.rev == null || rev == null || entry.rev <= rev;
     let list = building.get(projectId);
     for (const { sceneId, ids } of found) list = list.filter((entry) => entry.sceneId !== sceneId || !ids.has(entry.layerId) || !drawn(entry));
-    building.set(projectId, list);
+    setLru(building, projectId, list, LATEST_KEPT);
   }
 
   return {
@@ -237,6 +250,7 @@ export function createLiveAgents({ now = Date.now, publish = () => null, boot = 
     turn: (projectId) => turns.get(projectId) ?? null,
     noteTurn,
     endTurn,
+    remove,
     wrote,
     looked,
   };

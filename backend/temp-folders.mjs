@@ -19,6 +19,7 @@ export const TEMP_FOLDER_PREFIXES = [
   // The server (makeTempFolder).
   "kino-export-", "kino-frames-", "kino-mix-", "kino-heard-", "kino-batch-", "kino-batch-download-", "kino-download-",
   "kino-remux-", "kino-sound-", "kino-speech-", "kino-preview-", "kino-working-copy-", "kino-footage-", "kino-still-raster-",
+  "kino-script-", "kino-brightness-", "kino-facts-", "kino-library-clip-", "kino-hue-", "kino-trace-",
   // The worker files a server pinned when it started (launch-files.mjs); kept while it runs.
   "kino-launch-",
   // Tests and scripts (they remove their own; these are what a stopped run leaves).

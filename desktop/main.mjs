@@ -46,6 +46,7 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   let service;
+  let serviceExit = Promise.resolve();
   let origin;
   let desktopSession;
   let stopping = false;
@@ -199,7 +200,40 @@ if (!app.requestSingleInstanceLock()) {
     windows.add(window);
     // A crashed or frozen page always goes to the log; with KINO_LOG_CONSOLE=1 the page's console
     // warnings and errors do too (for watching the app while it is in alpha).
-    window.webContents.on("render-process-gone", (_event, details) => process.stderr.write(`[kino page] gone: ${details.reason} (exit ${details.exitCode})\n`));
+    let lastCrashAt = 0;
+    let crashReloads = 0;
+    window.webContents.on("render-process-gone", (_event, details) => {
+      process.stderr.write(`[kino page] gone: ${details.reason} (exit ${details.exitCode})\n`);
+      if (stopping || quitting || window.isDestroyed() || details.reason === "clean-exit") return;
+      const now = Date.now();
+      if (now - lastCrashAt > 30_000) crashReloads = 0;
+      lastCrashAt = now;
+      const destination = windowLocations.get(window)?.url || origin;
+      if (crashReloads < 1 && destination) {
+        crashReloads += 1;
+        void window.loadURL(destination).catch(() => {});
+        return;
+      }
+      void dialog.showMessageBox(window, {
+        type: "error",
+        title: "kino window stopped",
+        message: "This kino window closed unexpectedly.",
+        detail: "Your projects are saved on this Mac by the local kino service. Reload the window to try again, or close it.",
+        buttons: ["Reload window", "Close window"],
+        defaultId: 0,
+        cancelId: 1,
+      }).then(({ response }) => {
+        if (window.isDestroyed()) return;
+        if (response === 0 && destination) {
+          crashReloads = 0;
+          lastCrashAt = Date.now();
+          void window.loadURL(destination).catch(() => {});
+        } else {
+          approvedClose.add(window);
+          window.close();
+        }
+      }).catch(() => {});
+    });
     window.on("unresponsive", () => process.stderr.write("[kino page] not responding\n"));
     window.on("responsive", () => process.stderr.write("[kino page] responding again\n"));
     if (process.env.KINO_LOG_CONSOLE === "1") {
@@ -276,6 +310,8 @@ if (!app.requestSingleInstanceLock()) {
       env: { ...serviceEnvironment, MOTION_API_PORT: String(port) },
     });
     service = child;
+    let resolveServiceExit;
+    serviceExit = new Promise((resolve) => { resolveServiceExit = resolve; });
     child.stdout?.on("data", () => {});
     child.stderr?.on("data", (chunk) => process.stderr.write(chunk));
     let ready = false, exited = false;
@@ -298,6 +334,7 @@ if (!app.requestSingleInstanceLock()) {
       });
       child.once("exit", (code) => {
         exited = true;
+        resolveServiceExit();
         clearTimeout(timeout);
         if (!ready) reject(new Error(`The local renderer exited (${code}).`));
         // An exit from View > Restart local service was marked with restartPolicy.personAsked().
@@ -505,6 +542,17 @@ if (!app.requestSingleInstanceLock()) {
   }
   app.on("activate", () => { if (!windows.size && origin && serviceStatus === "ready") openEditor(); });
   app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
+  function stopServiceGracefully(timeoutMs = 2500) {
+    if (!service) return Promise.resolve();
+    const wait = serviceExit;
+    try { service.kill(); } catch { return Promise.resolve(); }
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, timeoutMs);
+      timer.unref?.();
+      wait.finally(() => { clearTimeout(timer); resolve(); });
+    });
+  }
+
   app.on("before-quit", (event) => {
     if (stopping) return;
     event.preventDefault();
@@ -513,6 +561,7 @@ if (!app.requestSingleInstanceLock()) {
     (async () => {
       for (const window of windows) if (!await readyToLeave(window, "quit")) return;
       stopping = true;
+      await stopServiceGracefully(2500);
       app.quit();
     })().finally(() => { quitting = false; });
   });

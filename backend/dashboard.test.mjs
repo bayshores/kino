@@ -13,6 +13,7 @@ import { createAgentClient } from "./agent/client.mjs";
 import { startTestServer } from "./media.test.support.mjs";
 import { createSegmentCache } from "./render-segment-cache.mjs";
 import { createDashboard } from "./agent/dashboard.mjs";
+import { createDashboardRoutes } from "./dashboard-routes.mjs";
 import { RENDER_WATCH_MS, renderReports } from "./render-watch.mjs";
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -548,4 +549,94 @@ test("the library lists every kind with its count, and a sample is built through
   assert.deepEqual(Buffer.from(await still.arrayBuffer()).subarray(0, 8), PNG_SIGNATURE, "a card's still is drawn by the renderer");
   assert.equal((await server.api("/api/dashboard/library-still?kind=format&name=app-demo")).status, 404);
   assert.ok(!(await agent("project", { action: "list" })).text.includes("library-sample"), "a sample is never a project");
+});
+
+test("dashboard routes return 501 no_preview_cache without a preview cache, emit event: ping, and call clearView when last app SSE closes", async (t) => {
+  const { EventEmitter } = await import("node:events");
+  const root = await mkdtemp(path.join(tmpdir(), "kino-dash-routes-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const listeners = new Set();
+  const fakeDashboard = {
+    boot: "boot-1",
+    seq: () => 1,
+    replay: () => [],
+    onEvent: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
+    settings: () => ({ compute: {}, approvals: {}, limits: {} }),
+    approvals: () => [],
+    hold: () => ({ on: false }),
+    pointing: () => null,
+    validReviewKey: () => true,
+  };
+  let statusCode = null;
+  let payload = null;
+  const routesNoPreview = createDashboardRoutes({
+    store: { getProject: async () => null, listProjects: async () => [] },
+    agentService: { appSeen: () => {} },
+    agentState: {},
+    dashboard: fakeDashboard,
+    look: {},
+    frameCache: {},
+    loadFonts: async () => ({}),
+    fontCatalog: {},
+    json: (_res, code, body) => { statusCode = code; payload = body; },
+    body: async () => ({}),
+    sendFile: async () => {},
+    attachmentName: (name) => name,
+    dataDirectory: root,
+    mediaRoot: root,
+    heartbeatMs: 15,
+  });
+  await routesNoPreview.handle({ method: "GET", headers: {} }, {}, new URL("http://127.0.0.1/api/dashboard/preview?project=p1&scene=s1"), ["api", "dashboard", "preview"]);
+  assert.equal(statusCode, 501);
+  assert.deepEqual(payload, { error: "no_preview_cache" });
+
+  // SSE stream emits event: ping on heartbeat and clears preview view when last app stream closes.
+  const previewCache = createSegmentCache({ directory: path.join(root, "preview-cache"), maxBytes: 1024 * 1024 });
+  t.after(() => previewCache.close());
+  const routesWithPreview = createDashboardRoutes({
+    store: { getProject: async () => null, listProjects: async () => [] },
+    agentService: { appSeen: () => {} },
+    agentState: {},
+    dashboard: fakeDashboard,
+    look: {},
+    frameCache: {},
+    loadFonts: async () => ({}),
+    fontCatalog: {},
+    json: () => {},
+    body: async () => ({}),
+    sendFile: async () => {},
+    attachmentName: (name) => name,
+    dataDirectory: root,
+    mediaRoot: root,
+    previewCache,
+    previewEnabled: () => true,
+    heartbeatMs: 15,
+  });
+  t.after(() => routesWithPreview.preview.close());
+  let cleared = 0;
+  const origClear = routesWithPreview.preview.clearView;
+  routesWithPreview.preview.clearView = () => { cleared += 1; origClear(); };
+  const makeStream = () => {
+    const req = Object.assign(new EventEmitter(), { method: "GET", headers: { "sec-fetch-site": "same-origin" } });
+    const chunks = [];
+    const res = Object.assign(new EventEmitter(), {
+      writableEnded: false,
+      destroyed: false,
+      writableLength: 0,
+      writeHead: () => {},
+      write: (chunk) => { chunks.push(chunk); return true; },
+      destroy: () => { res.destroyed = true; },
+    });
+    return { req, res, chunks };
+  };
+  const first = makeStream();
+  const second = makeStream();
+  routesWithPreview.handle(first.req, first.res, new URL("http://127.0.0.1/api/dashboard/stream"), ["api", "dashboard", "stream"]);
+  routesWithPreview.handle(second.req, second.res, new URL("http://127.0.0.1/api/dashboard/stream"), ["api", "dashboard", "stream"]);
+  await new Promise((resolve) => setTimeout(resolve, 45));
+  assert.ok(first.chunks.some((chunk) => chunk === "event: ping\ndata: {}\n\n"), "SSE heartbeat sends event: ping");
+  first.req.emit("close");
+  assert.equal(cleared, 0, "clearView waits until the last app SSE stream closes");
+  second.req.emit("close");
+  assert.equal(cleared, 1, "clearView is called when active app SSE streams reach 0");
 });

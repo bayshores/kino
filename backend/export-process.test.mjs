@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { runExportProcess } from "./export-process.mjs";
+import { runExportProcess, runExportStream } from "./export-process.mjs";
 
 test("export subprocess returns output and preserves encoder failure diagnostics", async () => {
   assert.equal(await runExportProcess(process.execPath, ["-e", "process.stdout.write('ready')"]), "ready");
@@ -27,4 +27,15 @@ test("canceling an encoder that ignores SIGTERM still reaps it before rejecting"
   controller.abort();
   await completion;
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, "process is gone when cancellation completes");
+});
+
+test("runExportStream rejects immediately on spawn ENOENT instead of hanging, and runExportProcess caps stdout at 2 MB", { timeout: 6000 }, async () => {
+  await assert.rejects(
+    runExportStream("/definitely-missing-kino-binary", [], {
+      input: async function* () { yield Buffer.from("frame"); },
+    }),
+    { code: "ENOENT" },
+  );
+  const out = await runExportProcess(process.execPath, ["-e", "process.stdout.write('x'.repeat(2_500_000))"]);
+  assert.equal(out.length, 2 * 1024 * 1024, "stdout is capped at 2 MB");
 });

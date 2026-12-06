@@ -6,6 +6,7 @@ import path from "node:path";
 import { explainStartFailure, launchPath, noteRestartNeeded } from "./launch-files.mjs";
 import { graphicsCacheInput, graphicsLaunch, graphicsNeedsCards, hostPlatform, listGraphics } from "./render-devices.mjs";
 import { lowerIfBackground } from "./render-activity.mjs";
+import { endWithService } from "./child-exit.mjs";
 
 const MAX_ACTIVE_CLIENTS = 2;
 // An export's extra workers (createChromiumRasterizer `workers`) start only while fewer than this
@@ -339,7 +340,7 @@ class ChromiumRasterClient {
     try {
       launch = createLaunch(this.directory, this.dependencies, this.mediaDirectory, this.graphics);
       const spawn = this.dependencies.spawn ?? nodeSpawn;
-      this.child = spawn(launch.executable, launch.args, launch.options);
+      this.child = endWithService(spawn(launch.executable, launch.args, launch.options));
       lowerIfBackground(this.child);
       if (!this.child?.stdin || !this.child.stdout || !this.child.stderr || typeof this.child.on !== "function") {
         throw new Error("Electron did not provide the raster worker streams.");

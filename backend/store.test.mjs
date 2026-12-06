@@ -230,3 +230,18 @@ test("a save turns only the changed project into text, and the file is still pla
   assert.equal((await again.getProject("two")).document.name, "Renamed");
   assert.deepEqual((await again.getProject("one")).document.name, 'Projekt one \u00e9\u{1F3AC} "quoted"');
 });
+
+test("getProjectReadonly returns the frozen document without cloning and reports trashedAt", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "kino-store-ro-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = await openStore(root);
+  await store.createProject(makeDocument("ro1", "Readonly"));
+  const first = await store.getProjectReadonly("ro1");
+  const second = await store.getProjectReadonly("ro1");
+  assert.equal(first.document, second.document, "returns the same frozen document reference without deep cloning");
+  assert.ok(Object.isFrozen(first.document));
+  assert.equal(first.trashedAt, undefined);
+  await store.trashProject("ro1");
+  const trashed = await store.getProjectReadonly("ro1");
+  assert.ok(trashed.trashedAt);
+});

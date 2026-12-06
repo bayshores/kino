@@ -19,12 +19,13 @@
 // {type:"inspire-live", live} about 4 times a second while its motion and text are read: the frame
 // being measured (a small JPEG), its flow arrows and the text Vision read on it. Live frames are
 // only sent, never saved.
-import { spawn } from "node:child_process";
+import { spawn as nodeSpawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { endWithService } from "./child-exit.mjs";
 import { beatFit, beatFitLine } from "./measure/beat-fit.mjs";
 import { readReplay, replayLines } from "./measure/replay-graph.mjs";
 import { ONSCREEN_KINDS, onscreenMoments, onscreenNote, suggestStyleLines, suggestionText, typeNote } from "./measure/suggest.mjs";
@@ -996,6 +997,8 @@ export function cannotPlayReason(line) {
 export function cannotPlayLine(code, reason, next) {
   return `${code} cannot play from here (${reason}). Dropped${next ? `; ${next} is next` : ""}.`;
 }
+
+const spawn = (...args) => endWithService(nodeSpawn(...args));
 
 /** Runs yt-dlp; resolves with its standard output. Rejects with a plain reason. */
 export function runYtDlp(args, { command = ytDlpCommand(), signal, timeoutMs = 60_000 } = {}) {

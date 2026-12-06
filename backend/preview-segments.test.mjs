@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createLayer } from "../engine/model.js";
-import { createPreviewCache, previewSegmentKeys, previewSize, renderPreviewSegment } from "./preview-segments.mjs";
+import { createPreviewCache, hiddenAnswersStats, previewSegmentKeys, previewSize, renderPreviewSegment, stillKeyScene } from "./preview-segments.mjs";
 
 // A 5 s scene: "always" shows throughout; "late" has no opacity until it fades in at 4.2 s.
 function scene() {
@@ -58,4 +58,15 @@ test("a 2 s segment renders to a silent H.264 file in the preview cache, once", 
   assert.equal(probe, "h264,video,64,36,60");
   const again = await renderPreviewSegment(value, segment, { cache, size });
   assert.deepEqual([again.cached, again.path, again.bytes], [true, first.path, first.bytes]);
+});
+
+test("hiddenAnswers keys by 64-char SHA-256 hash and caps inner answers per layer at 128", () => {
+  const bigScene = {
+    id: "s-hidden-cap", name: "Scene", width: 160, height: 90, duration: 100, background: "#101010",
+    layers: [createLayer("rectangle", { id: "rect-big", name: "x".repeat(500), x: 10, y: 10, width: 40, height: 30, fill: "#ff0000" })],
+  };
+  for (let i = 0; i < 180; i += 1) stillKeyScene(bigScene, i * 0.5);
+  const stats = hiddenAnswersStats();
+  assert.equal(stats.maxKeyLength, 64, "keys are 64-char SHA-256 hex digests, not raw layer JSON");
+  assert.ok(stats.maxAnswersPerLayer <= 128, `expected <= 128 cached timestamps per layer, got ${stats.maxAnswersPerLayer}`);
 });

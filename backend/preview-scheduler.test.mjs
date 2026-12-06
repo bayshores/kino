@@ -177,3 +177,20 @@ test("an edit in another project does not take the worker away from the watched 
   assert.ok(drawn.length > 0);
   assert.deepEqual([...new Set(drawn)], ["p1"]);
 });
+
+test("clearView stops an active segment and prevents later edits from rendering", async (t) => {
+  const started = [];
+  let aborted = 0;
+  const { scheduler, state } = await setup(t, (segment, { signal }) => new Promise((_resolve, reject) => {
+    started.push(segment.index);
+    signal.addEventListener("abort", () => { aborted += 1; reject(new Error("stopped")); }, { once: true });
+  }));
+  await scheduler.list("p1", "s1", state);
+  await until(() => scheduler.running());
+  scheduler.clearView();
+  await until(() => !scheduler.running());
+  assert.equal(aborted, 1);
+  scheduler.changed("p1");
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(started.length, 1, "edits after clearView draw nothing");
+});

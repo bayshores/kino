@@ -10,8 +10,8 @@
 // (a video layer's whole source frame with a grid, its crop and subject boxes, beside the result),
 // board (the storyboard, a row per shot: backend/agent/board-look.mjs) and review (the moments
 // that matter at full size, 2×2 a page: backend/agent/review.mjs picks them).
-import { createHash } from "node:crypto";
-import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { GlobalFonts, createCanvas, loadImage } from "@napi-rs/canvas";
@@ -81,6 +81,7 @@ export const REVIEW_THUMB = { width: 48, height: 27 };
 export const reviewColumns = (width) => Math.max(1, Math.floor((REVIEW_PAGE_WIDTH - 2 * REVIEW_MARGIN + REVIEW_GAP) / (width + REVIEW_GAP)));
 const REVIEW_NOTE_LINES = 3;
 const MEMORY_FRAMES = 160;
+const MEMORY_BYTES = 128 * 1024 * 1024;
 const DISK_FRAMES = 4000;
 // The most bytes of answered look pictures kept on disk (trimOutPictures).
 const OUT_PICTURE_BYTES = 512 * 1024 * 1024;
@@ -113,8 +114,9 @@ function ensureLabelFont() {
 
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 
-export function createFrameCache(directory) {
+export function createFrameCache(directory, { maxMemoryBytes = MEMORY_BYTES, maxMemoryFrames = MEMORY_FRAMES } = {}) {
   const memory = new Map();
+  let memoryBytes = 0;
   let writes = 0;
   // The most bytes the disk cache may hold (set from the dashboard's compute settings).
   let maxBytes = Infinity;
@@ -138,14 +140,34 @@ export function createFrameCache(directory) {
   }
 
   function remember(key, buffer) {
+    if (memory.has(key)) {
+      memoryBytes -= memory.get(key)?.length ?? 0;
+      memory.delete(key);
+    }
+    const size = buffer?.length ?? 0;
+    if (size > maxMemoryBytes) return;
     memory.set(key, buffer);
-    while (memory.size > MEMORY_FRAMES) memory.delete(memory.keys().next().value);
+    memoryBytes += size;
+    while (memory.size > maxMemoryFrames || memoryBytes > maxMemoryBytes) {
+      const oldestKey = memory.keys().next().value;
+      if (oldestKey === undefined) break;
+      memoryBytes -= memory.get(oldestKey)?.length ?? 0;
+      memory.delete(oldestKey);
+    }
   }
 
   async function set(key, buffer) {
     remember(key, buffer);
     await mkdir(directory, { recursive: true, mode: 0o700 });
-    await writeFile(file(key), buffer, { mode: 0o600 });
+    const target = file(key);
+    const temporary = `${target}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, buffer, { mode: 0o600 });
+      await rename(temporary, target);
+    } catch (error) {
+      await rm(temporary, { force: true }).catch(() => {});
+      throw error;
+    }
     if (++writes % 200 === 0) await prune().catch(() => {});
   }
 
@@ -184,6 +206,7 @@ export function createFrameCache(directory) {
   // Removes every cached frame (they are made again when needed).
   async function clear() {
     memory.clear();
+    memoryBytes = 0;
     for (const name of await frameFiles()) await rm(path.join(directory, name), { force: true });
   }
 
@@ -193,7 +216,7 @@ export function createFrameCache(directory) {
     await prune();
   }
 
-  return { get, set, prune, usage, clear, limit };
+  return { get, set, prune, usage, clear, limit, memoryUsage: () => ({ frames: memory.size, bytes: memoryBytes }) };
 }
 
 // What a rendered scene depends on besides its JSON: fonts it would draw with a fallback.

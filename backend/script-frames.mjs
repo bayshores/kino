@@ -5,14 +5,14 @@
 // hundreds of frames.
 import { spawn as nodeSpawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { SCRIPT_LIMITS, tooLongMessage } from "../engine/scriptRuntime.js";
+import { endWithService } from "./child-exit.mjs";
 import { resolveExecutable } from "./chromium-raster.mjs";
 import { explainStartFailure, launchPath } from "./launch-files.mjs";
 import { scriptLibrariesFor } from "./script-libraries.mjs";
 import { lowerIfBackground } from "./render-activity.mjs";
+import { makeTempFolder, removeTempFolder } from "./temp-folders.mjs";
 
 const STARTUP_MS = 15_000;
 // The worker times each mount and draw itself and answers "took too long". This process waits
@@ -99,8 +99,9 @@ export function createScriptRenderer(options = {}) {
   let closed = false;
   let nextId = 1;
 
-  async function startWorker() {
-    const folder = await mkdtemp(path.join(options.directory ?? tmpdir(), "kino-script-"));
+  async function startWorker(signal) {
+    if (signal?.aborted) throw abortError(signal);
+    const folder = await makeTempFolder("kino-script-", options.directory ? { root: options.directory } : {});
     const launchEnv = { ...env };
     delete launchEnv.ELECTRON_RUN_AS_NODE;
     const executable = resolveExecutable(launchEnv, { electronExecutable: options.electronExecutable });
@@ -114,7 +115,7 @@ export function createScriptRenderer(options = {}) {
     ];
     // The copy pinned when the server started (launch-files.mjs), not the checkout as it is now.
     if (!packaged) args.unshift(launchPath("desktop/script-worker.cjs"));
-    const child = spawn(executable, args, { env: launchEnv, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    const child = endWithService(spawn(executable, args, { env: launchEnv, stdio: ["pipe", "pipe", "pipe"], windowsHide: true }));
     lowerIfBackground(child);
     const state = { child, folder, pending: new Map(), stderr: "", stopped: null, exited: null };
     state.exited = new Promise((resolve) => child.once("close", resolve));
@@ -128,7 +129,7 @@ export function createScriptRenderer(options = {}) {
       for (const entry of state.pending.values()) { clearTimeout(entry.timer); entry.reject(reason); }
       state.pending.clear();
       try { child.kill("SIGKILL"); } catch { /* already gone */ }
-      void state.exited.then(() => rm(folder, { recursive: true, force: true })).catch(() => {});
+      void state.exited.then(() => removeTempFolder(folder));
     };
     state.stop = stop;
     let buffered = "";
@@ -158,34 +159,58 @@ export function createScriptRenderer(options = {}) {
     child.unref();
     for (const stream of [child.stdin, child.stdout, child.stderr]) stream.unref?.();
     const startTimer = setTimeout(() => stop(new Error("The script worker did not start within 15 seconds.")), STARTUP_MS);
+    const onAbort = () => stop(abortError(signal));
+    signal?.addEventListener("abort", onAbort, { once: true });
     try {
       await ready;
     } catch (error) {
+      if (signal?.aborted) throw abortError(signal);
       throw explainStartFailure(error, "the script worker");
     } finally {
       clearTimeout(startTimer);
+      signal?.removeEventListener("abort", onAbort);
     }
     return state;
   }
 
   // One request to the worker. Past the backstop the worker is stopped and the request answers
   // that the script took too long (the next request starts a new worker).
-  function call(state, request, backstopMs, time) {
+  function call(state, request, backstopMs, time, signal) {
     return new Promise((resolve, reject) => {
+      if (signal?.aborted) { reject(abortError(signal)); return; }
       const id = nextId++;
+      const onAbort = () => {
+        const entry = state.pending.get(id);
+        if (!entry) return;
+        state.pending.delete(id);
+        clearTimeout(entry.timer);
+        const error = abortError(signal);
+        state.stop(error);
+        reject(error);
+      };
       const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
         state.pending.delete(id);
         state.stop(new Error("The script worker did not answer in time."));
         resolve({ ok: false, message: tooLongMessage(time), phase: request.type === "mount" ? "setup" : "draw", reset: true });
       }, backstopMs);
-      state.pending.set(id, { resolve, reject, timer });
+      const finishResolve = (value) => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve(value);
+      };
+      const finishReject = (error) => {
+        signal?.removeEventListener("abort", onAbort);
+        reject(error);
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      state.pending.set(id, { resolve: finishResolve, reject: finishReject, timer });
       state.child.stdin.write(`${JSON.stringify({ ...request, id })}\n`);
     });
   }
 
-  async function ensureWorker() {
+  async function ensureWorker(signal) {
     if (worker && !worker.stopped) return worker;
-    worker = await startWorker();
+    worker = await startWorker(signal);
     mountedKey = null;
     return worker;
   }
@@ -205,13 +230,13 @@ export function createScriptRenderer(options = {}) {
       const time = frame.time;
       let reply;
       try {
-        const state = await ensureWorker();
+        const state = await ensureWorker(signal);
         if (mountedKey !== key) {
           mountedKey = null;
           // The library text goes only to a module that imports it.
           const libraries = await scriptLibrariesFor(script);
           const mounted = await call(state, { type: "mount", script, width, height, pixelRatio, name: name ?? "",
-            images: encode(imageEntries), models: encode(modelEntries), libraries, time }, BACKSTOP_MS.setup, time);
+            images: encode(imageEntries), models: encode(modelEntries), libraries, time }, BACKSTOP_MS.setup, time, signal);
           if (!mounted.ok) {
             // Loading or setup failed: no frame of this call can be drawn.
             const error = errorOf({ ...mounted, phase: mounted.phase === "load" ? "load" : "setup" }, time);
@@ -220,8 +245,9 @@ export function createScriptRenderer(options = {}) {
           }
           mountedKey = key;
         }
-        reply = await call(state, { type: "draw", frame: { ...frame, pixelRatio } }, BACKSTOP_MS.draw, time);
+        reply = await call(state, { type: "draw", frame: { ...frame, pixelRatio } }, BACKSTOP_MS.draw, time, signal);
       } catch (error) {
+        if (error?.name === "AbortError" || signal?.aborted) throw abortError(signal);
         reply = { ok: false, message: error?.message ?? String(error), phase: "draw", reset: true };
       }
       if (reply.reset) mountedKey = null;
@@ -280,7 +306,7 @@ export function createScriptRenderer(options = {}) {
       await state.exited;
       clearTimeout(quit);
       state.stop(new Error("closed"));
-      await rm(state.folder, { recursive: true, force: true }).catch(() => {});
+      await removeTempFolder(state.folder);
     },
   };
 }

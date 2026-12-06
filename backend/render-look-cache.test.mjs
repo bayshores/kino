@@ -6,7 +6,7 @@ import path from "node:path";
 import { Resvg } from "@resvg/resvg-js";
 import { createLayer, createScene } from "../engine/model.js";
 import { FontRegistry } from "../engine/fonts.js";
-import { createLook, RENDERER_VERSION, sceneKey, trimOutPictures } from "./agent/look.mjs";
+import { createFrameCache, createLook, RENDERER_VERSION, sceneKey, trimOutPictures } from "./agent/look.mjs";
 
 const MEDIA_ID = "00000000-0000-4000-8000-000000000042.png";
 const FONT_SOURCE = "/api/fonts/look-cache-face.ttf";
@@ -183,4 +183,20 @@ test("answered look pictures stay within their size limit: the oldest go, never 
   assert.deepEqual([await readdir(path.join(out, "a")), await readdir(path.join(out, "b"))], [["new.png", "recent.png"], []]);
   // Over the limit still, but what is left was written in the last ten minutes or fits.
   assert.equal(await trimOutPictures(out, { maxBytes: 500, keepMs: 45 * 60_000, now }), 0);
+});
+
+test("createFrameCache writes atomically with no leftover .tmp files and enforces in-memory byte cap", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "kino-frame-cache-atomic-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const cache = createFrameCache(dir, { maxMemoryBytes: 100, maxMemoryFrames: 160 });
+  const a = Buffer.alloc(60, 1);
+  const b = Buffer.alloc(60, 2);
+  await cache.set("k1", a);
+  await cache.set("k2", b);
+  const files = await readdir(dir);
+  assert.deepEqual(files.sort(), ["k1.png", "k2.png"], "atomic write leaves no .tmp files behind");
+  assert.equal(cache.memoryUsage().bytes, 60, "oldest entry evicted to stay under maxMemoryBytes");
+  assert.equal(cache.memoryUsage().frames, 1);
+  // k1 is still readable from disk after memory eviction.
+  assert.deepEqual(await cache.get("k1"), a);
 });

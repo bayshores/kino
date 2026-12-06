@@ -16,7 +16,7 @@
 //      two stems added together give back the original.
 //   6. stem.json records how the stems were made. The folder is renamed into place last, so a
 //      half-written result is never found.
-import { spawn } from "node:child_process";
+import { spawn as nodeSpawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, openSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -24,10 +24,13 @@ import { createRequire } from "node:module";
 import { availableParallelism, release } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { endWithService } from "../child-exit.mjs";
 import { launchPath } from "../launch-files.mjs";
 import { ffmpegCommand, runMediaTool } from "../media-probe.mjs";
 import { measureLag } from "./lag.mjs";
 import { DPDFNET_MODEL, ensureVoiceModel, sha256File, voiceModelReady } from "./model.mjs";
+
+const spawn = (...args) => endWithService(nodeSpawn(...args));
 import { readSamples, readWavInfo } from "./wav.mjs";
 
 export const VOICE_ENGINES = Object.freeze(["auto", "dpdfnet", "apple", "rnnoise"]);
