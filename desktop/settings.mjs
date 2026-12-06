@@ -12,7 +12,7 @@ const MAX_INDEX_KEYS = 2048;
 const RECOVERY_PART = "[A-Za-z0-9_.:-]{1,128}";
 const RECOVERY_WINDOW_KEY = new RegExp(`^kino-recovery-window-${RECOVERY_PART}~${RECOVERY_PART}~${RECOVERY_PART}$`);
 const RECOVERY_WINDOW_PREFIX = new RegExp(`^kino-recovery-window-(?:${RECOVERY_PART}(?:~(?:${RECOVERY_PART}(?:~[A-Za-z0-9_.:-]{0,128})?)?)?)?$`);
-const ALLOWED_SETTING_KEY = /^kino-(last-project|name|comment-identity|comment-pins|comment-reads-[A-Za-z0-9_-]+|share-links-[A-Za-z0-9_-]+|recovery-[A-Za-z0-9_.:-]+)$/;
+const ALLOWED_SETTING_KEY = /^kino-(last-project|name|comment-identity|comment-pins|comment-reads-[A-Za-z0-9_-]+|share-links-[A-Za-z0-9_-]+|recovery-[A-Za-z0-9_.:-]+|dashboard\.(?:theme|history|timeline|outlines|sections))$/;
 
 function isRecoveryWindowKey(key) {
   return typeof key === "string" && key.length <= 480 && RECOVERY_WINDOW_KEY.test(key);

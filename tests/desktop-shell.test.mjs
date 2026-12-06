@@ -247,6 +247,7 @@ test("real desktop Electron shell boots isolated, bridges preload copyText and p
           storageGetItem: typeof window.kinoDesktop.storage?.getItem,
           storageSetItem: typeof window.kinoDesktop.storage?.setItem,
           onServiceStatus: typeof window.kinoDesktop.onServiceStatus,
+          restartService: typeof window.kinoDesktop.restartService,
           hasFocus: document.hasFocus(),
           href: location.href,
         };
@@ -258,10 +259,11 @@ test("real desktop Electron shell boots isolated, bridges preload copyText and p
     assert.equal(preloadSurface.storageGetItem, "function");
     assert.equal(preloadSurface.storageSetItem, "function");
     assert.equal(preloadSurface.onServiceStatus, "function");
+    assert.equal(preloadSurface.restartService, "function");
     assert.equal(preloadSurface.hasFocus, false, "hidden test BrowserWindow must never steal focus");
     assert.ok(preloadSurface.href.startsWith(`${runtime.origin}/`));
 
-    // Confirm onServiceStatus reports ready and isolated settings storage enforces its key allowlist.
+    // Confirm onServiceStatus reports ready and isolated settings storage persists theme/prefs while enforcing its allowlist.
     const bridgeRoundtrip = await cdp.evaluate(`(() => {
       let status = null;
       const off = window.kinoDesktop.onServiceStatus((value) => { status = value; });
@@ -269,13 +271,22 @@ test("real desktop Electron shell boots isolated, bridges preload copyText and p
       window.kinoDesktop.storage.setItem("kino-last-project", "smoke-project");
       const readBack = window.kinoDesktop.storage.getItem("kino-last-project");
       window.kinoDesktop.storage.removeItem("kino-last-project");
+      window.kinoDesktop.storage.setItem("kino-dashboard.theme", "light");
+      const themeReadBack = window.kinoDesktop.storage.getItem("kino-dashboard.theme");
+      window.kinoDesktop.storage.setItem("kino-dashboard.history", "closed");
+      const historyReadBack = window.kinoDesktop.storage.getItem("kino-dashboard.history");
+      window.kinoDesktop.storage.removeItem("kino-dashboard.history");
       let disallowedBlocked = false;
       try { window.kinoDesktop.storage.setItem("smoke.disallowed", "nope"); } catch { disallowedBlocked = true; }
-      return { status, readBack, disallowedBlocked };
+      const apiPopup = window.open("/api/health", "_blank");
+      return { status, readBack, themeReadBack, historyReadBack, disallowedBlocked, apiPopupBlocked: apiPopup === null };
     })()`);
     assert.equal(bridgeRoundtrip.status, "ready");
     assert.equal(bridgeRoundtrip.readBack, "smoke-project");
+    assert.equal(bridgeRoundtrip.themeReadBack, "light", "kino-dashboard.theme must persist across IPC bridge");
+    assert.equal(bridgeRoundtrip.historyReadBack, "closed", "dashboard UI prefs must persist across IPC bridge");
     assert.equal(bridgeRoundtrip.disallowedBlocked, true);
+    assert.equal(bridgeRoundtrip.apiPopupBlocked, true, "window.open on /api/... must be denied");
 
     // 4. Prove real IPC copyText -> desktop/main.mjs -> desktop/clipboard.mjs -> temp file sink.
     const smokeShareUrl = "http://127.0.0.1:12345/?project=smoke#share=ok";
@@ -293,11 +304,14 @@ test("real desktop Electron shell boots isolated, bridges preload copyText and p
         try { return (await navigator.permissions.query({ name })).state; }
         catch (error) { return "error:" + error.name; }
       };
+      const notificationRequest = await Notification.requestPermission();
       let readRejected = false;
       try { await navigator.clipboard.readText(); } catch { readRejected = true; }
       return {
         clipboardWrite: await query("clipboard-write"),
         clipboardRead: await query("clipboard-read"),
+        notifications: await query("notifications"),
+        notificationRequest,
         camera: await query("camera"),
         microphone: await query("microphone"),
         geolocation: await query("geolocation"),
@@ -306,6 +320,8 @@ test("real desktop Electron shell boots isolated, bridges preload copyText and p
     })()`, { userGesture: true });
 
     assert.equal(permissions.clipboardWrite, "granted", "local origin must allow clipboard-write");
+    assert.equal(permissions.notifications, "granted", "local origin must allow notifications");
+    assert.equal(permissions.notificationRequest, "granted", "Notification.requestPermission() must resolve granted on local origin");
     assert.equal(permissions.clipboardRead, "denied", "clipboard-read must remain denied");
     assert.equal(permissions.camera, "denied", "camera must remain denied");
     assert.equal(permissions.microphone, "denied", "microphone must remain denied");
