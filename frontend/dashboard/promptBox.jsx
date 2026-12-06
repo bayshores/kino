@@ -5,13 +5,30 @@
 // talk to it.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { agentApps } from "./api.js";
-import { Icon } from "./controls.jsx";
 import "./promptBox.css";
 
 const APPS_KEPT_MS = 60_000;
 const LINES_SHOWN = 4;
 let known = null;
 let asking = null;
+
+/** Clickable studio starters under the prompt input: short labels, direct starter asks. */
+export const STUDIO_STARTERS = Object.freeze([
+  { id: "3d-scene", label: "3D scene", prompt: "Build a 3D scene with lighting and camera motion: " },
+  { id: "hand-drawn", label: "Hand-drawn", prompt: "Animate with hand-drawn boiling outlines and sketched marks: " },
+  { id: "screen-recording", label: "Screen recording", prompt: "Record my screen and add smooth click zooms for: " },
+  { id: "subject-cutout", label: "Subject cut-out", prompt: "Cut out the main subject and layer bold type behind it: " },
+  { id: "rive-animation", label: "Rive animation", prompt: "Build around a rigged Rive animation for: " },
+]);
+
+/** Prefills an empty prompt, swaps an untouched starter, or appends cleanly to existing words. */
+export function applyStarter(current, prompt) {
+  const raw = String(current ?? "");
+  const trimmed = raw.trim();
+  if (!trimmed) return prompt;
+  if (STUDIO_STARTERS.some((starter) => starter.prompt.trim() === trimmed)) return prompt;
+  return `${raw.trimEnd()} ${prompt}`;
+}
 
 /**
  * The agent apps kino can start: [{kind, label, state: "ready"|"signed-out"|"missing"|"unknown",
@@ -40,15 +57,14 @@ const alive = (chat) => chat?.state === "starting" || chat?.state === "running";
 /**
  * `chat` is the chat's view (state.js chat or chatNew) or null. `onSend(text, app)` sends a message
  * (it rejects with the sentence to show), `onStop()` ends the running turn. `setting` is
- * settings.agents.app. `setup`: also offer the command that connects an agent from a terminal.
+ * settings.agents.app. `setup` is kept as a no-op for caller compatibility.
  */
-export function PromptBox({ chat, setting = "", setup = false, autoFocus = false, onSend, onStop }) {
+export function PromptBox({ chat, setting = "", setup: _setup = false, autoFocus = false, onSend, onStop }) {
   const [apps, readApps] = useAgentApps();
   const [text, setText] = useState("");
   const [picked, setPicked] = useState(null);
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState("");
-  const [copied, setCopied] = useState(false);
   const field = useRef(null);
   useEffect(() => { if (autoFocus) field.current?.focus(); }, [autoFocus]);
   const running = alive(chat);
@@ -68,7 +84,16 @@ export function PromptBox({ chat, setting = "", setup = false, autoFocus = false
     setProblem("");
     setPicked(entry.kind);
   };
-  const copy = async () => { try { await navigator.clipboard.writeText("kino setup"); setCopied(true); } catch { setCopied(false); } };
+  const pickStarter = (starter) => {
+    const next = applyStarter(text, starter.prompt);
+    setText(next);
+    const input = field.current;
+    if (!input) return;
+    input.focus();
+    const moveEnd = () => { input.setSelectionRange?.(next.length, next.length); };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(moveEnd);
+    else moveEnd();
+  };
   const lines = (chat?.messages ?? []).slice(-LINES_SHOWN);
   const label = chat?.label ?? "your agent";
   const now = running ? (chat.words || (chat.state === "starting" || !chat.tool ? `Starting ${label}.` : "Working in kino.")) : "";
@@ -79,7 +104,9 @@ export function PromptBox({ chat, setting = "", setup = false, autoFocus = false
         <div className="pb-chat" role="log" aria-live="polite" aria-label="The chat with your agent">
           {lines.map((line) => <p key={line.id} className={`pb-line from-${line.from}`}>{line.text}</p>)}
           {running ? (
-            <p className="pb-line from-agent now"><span>{now}</span>
+            <p className="pb-line from-agent now">
+              <span className="pb-pulse" aria-hidden="true" />
+              <span className="pb-now-text">{now}</span>
               <button type="button" className="pb-stop" onClick={() => onStop()} title="Stop your agent">Stop</button>
             </p>
           ) : null}
@@ -94,6 +121,13 @@ export function PromptBox({ chat, setting = "", setup = false, autoFocus = false
         </button>
       </div>
       {failed ? <p className="pb-problem" role="alert">{failed}</p> : null}
+      <div className="pb-starters" role="group" aria-label="Studio starters">
+        {STUDIO_STARTERS.map((starter, index) => (
+          <button key={starter.id} type="button" className="pb-starter" style={{ "--i": index }} onClick={() => pickStarter(starter)}>
+            {starter.label}
+          </button>
+        ))}
+      </div>
       <div className="pb-apps" role="radiogroup" aria-label="The agent app kino starts">
         {apps === null ? <span className="pb-quiet">Looking for your agent apps</span> : null}
         {none ? <span className="pb-quiet">Install Claude Code, Codex or Antigravity and sign in.</span> : null}
@@ -103,11 +137,6 @@ export function PromptBox({ chat, setting = "", setup = false, autoFocus = false
             <span className="pb-dot" aria-hidden="true" />{entry.label}{entry.state === "signed-out" ? <span className="pb-quiet">sign in</span> : null}
           </button>
         ))}
-        {setup ? (
-          <button type="button" className="pb-setup" onClick={copy} aria-label={copied ? "Copied kino setup" : "Copy kino setup: connects an agent from its terminal"} title="Or connect an agent from its terminal: copy">
-            <code>kino setup</code><Icon name={copied ? "check" : "copy"} />
-          </button>
-        ) : null}
       </div>
     </form>
   );

@@ -18,7 +18,31 @@ import { agentRows, appsThatCalled } from "./state.js";
 import { cursorInstallLink, vscodeInstallLink } from "../../engine/agentLinks.js";
 import { Screen } from "./screens.jsx";
 import { Btn, Icon, Switch } from "./controls.jsx";
+import { useAgentApps } from "./promptBox.jsx";
 import { APPROVAL_KINDS, APPROVAL_WORDS, DRAFT_WIDTHS, EXPORT_FORMATS, EXPORT_FPS, FRAMES_AT_ONCE, VIDEO_ENCODER_WORDS, VIDEO_QUALITY_WORDS } from "./words.js";
+
+// The built-in agent apps kino can launch directly, in display order.
+const KNOWN_AGENT_APPS = Object.freeze([
+  { kind: "claude-code", label: "Claude Code", signIn: "claude auth login" },
+  { kind: "codex", label: "Codex", signIn: "codex login" },
+  { kind: "agy", label: "Antigravity", signIn: "agy" },
+]);
+
+/** Normalizes live agent app status for Settings > Agents (Claude Code, Codex, Antigravity). */
+export function installedAppRows(installedApps) {
+  if (installedApps === null) {
+    return KNOWN_AGENT_APPS.map(({ kind, label }) => ({ kind, label, tone: "checking", status: "Checking…", hint: "" }));
+  }
+  const byKind = new Map((installedApps ?? []).map((entry) => [entry.kind, entry]));
+  return KNOWN_AGENT_APPS.map((base) => {
+    const entry = byKind.get(base.kind);
+    const label = entry?.label || base.label;
+    if (!entry || entry.state === "missing") return { kind: base.kind, label, tone: "missing", status: "Not installed", hint: "" };
+    if (entry.state === "signed-out") return { kind: base.kind, label, tone: "signed-out", status: "Sign in", hint: entry.signIn || base.signIn };
+    if (entry.state === "ready") return { kind: base.kind, label, tone: "ready", status: entry.version ? `Ready ${entry.version}` : "Ready", hint: "" };
+    return { kind: base.kind, label, tone: "unknown", status: entry.version ? `Installed ${entry.version}` : "Installed", hint: "" };
+  });
+}
 
 // The approvals with a limit in their row come first.
 const LIMITED_FIRST = ["final-render", "large-import", ...APPROVAL_KINDS.filter((kind) => kind !== "final-render" && kind !== "large-import")];
@@ -229,7 +253,8 @@ function settingsKeys(event) {
 // The control ↑ and ↓ land on in a row: a choice's chosen chip, else its first control.
 function focusTarget(item) {
   return item?.querySelector(".choice input:checked:not(:disabled)")
-    ?? item?.querySelector(".set-control :is(input, select, button):not(:disabled)") ?? null;
+    ?? item?.querySelector(".set-control :is(input, select, button):not(:disabled)")
+    ?? item?.querySelector(":scope > button:not(:disabled)") ?? null;
 }
 
 // The hints of the rendering settings, from GET /api/dashboard/render/devices (`devices`, null while
@@ -305,6 +330,9 @@ export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRend
   const [limits, setLimits] = useState(() => ({ ...settings?.limits, cache: settings?.compute.frameCacheMegabytes, folder: settings?.exports.folder ?? "",
     keepFree: settings?.compute.keepFreePercent, renderCache: settings?.compute.renderCacheMegabytes, previewCache: settings?.compute.previewCacheMegabytes }));
   const [previewCache, setPreviewCache] = useState(null);
+  const [installedApps, recheckApps] = useAgentApps(true);
+  const [rechecking, setRechecking] = useState(false);
+  const [showExternal, setShowExternal] = useState(false);
   const [showConfig, setShowConfig] = useState(false);
   // The agents pane: the app whose link or extension was just opened (its name, or `<name>-error`
   // with `openError`), and whether the Claude Desktop extension is built (the Mac app tells).
@@ -381,6 +409,11 @@ export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRend
     setDetecting(true);
     try { setDevices(await renderDevices(true)); } catch { /* the rows keep the last answer */ } finally { setDetecting(false); }
   };
+  const recheck = async () => {
+    setRechecking(true);
+    try { await recheckApps(true); } catch { /* keep last known status */ } finally { setRechecking(false); }
+  };
+  const appRows = installedAppRows(installedApps);
   // The video encoders: Auto (named after what it picks here), Software, then every hardware family;
   // one this computer cannot use is listed but cannot be chosen.
   const encoders = devices?.videoEncoders ?? [];
@@ -404,7 +437,7 @@ export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRend
       <SectionNav saved={Boolean(savedAt)} />
       <div className="settings-grid">
         <SettingsPane number="1" name="agents">
-          {agents.length === 0 ? <p className="faint set-line">No agent has called kino yet</p> : agents.map((agent) => (
+          {agents.map((agent) => (
             <p key={agent.id} className="set-agent">
               <span className={`s-${agent.status}`} aria-hidden="true">●</span>
               <span className="agent-name" style={agent.color ? { "--who": agent.color } : undefined}>{agent.name}</span>
@@ -421,53 +454,88 @@ export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRend
           <SettingRow id="set-agent-tools" label="Let that agent read files and the web" hint="Off: an agent kino starts has kino's tools only. On: it may also read files and search the web. It never gets a shell from kino.">
             <Toggle id="set-agent-tools" checked={settings.agents?.tools === "read"} aria-describedby="set-agent-tools-hint" onChange={(event) => onSave({ agents: { tools: event.target.checked ? "read" : "kino" } })} />
           </SettingRow>
-          <SettingRow id="set-setup" label={<AgentName name="Claude Code" called={called.has("claude-code")} />} hint="sets up claude code and codex, asking before each change." choice>
-            <button type="button" id="set-setup" className="set-setup set-key" data-key="c" aria-keyshortcuts="c" aria-describedby="set-setup-hint"
-              aria-label={copied === "setup" ? "Copied kino setup" : "Copy kino setup"} title="Copy" onClick={() => copy("setup", "kino setup")}>
-              <code>kino setup</code><Icon name={copied === "setup" ? "check" : "copy"} />
+          <div className="set-item set-apps-block">
+            <div className="set-row set-apps-head">
+              <span className="set-label">Installed agent apps</span>
+              <span className="set-control">
+                <Btn id="set-apps-recheck" className="set-clear" icon="detect" disabled={rechecking} onClick={recheck}>
+                  {rechecking ? "Checking…" : "Recheck"}
+                </Btn>
+              </span>
+            </div>
+            <ul className="set-apps" aria-label="Installed agent apps">
+              {appRows.map((entry) => (
+                <li key={entry.kind} className={`set-app-row is-${entry.tone}`}>
+                  <span className="set-app-name">{entry.label}</span>
+                  <span className="set-app-state">
+                    <span className="set-app-dot" aria-hidden="true" />
+                    <span className="set-app-status">{entry.status}</span>
+                    {entry.hint ? <code className="set-app-cmd">{entry.hint}</code> : null}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div className="set-item set-external-row">
+            <button type="button" id="set-external-toggle" className="set-disclosure" aria-expanded={showExternal} aria-controls="set-external-mcp"
+              onClick={() => setShowExternal((value) => !value)}>
+              <Icon name="chevron" className="set-disclosure-chevron" />
+              <span>Connect an external agent (MCP)</span>
             </button>
-          </SettingRow>
-          <SettingRow id="set-setup-codex" label={<AgentName name="Codex" called={called.has("codex")} />} choice>
-            <button type="button" id="set-setup-codex" className="set-setup set-key"
-              aria-label={copied === "setup-codex" ? "Copied kino setup for Codex" : "Copy kino setup for Codex"} title="Copy" onClick={() => copy("setup-codex", "kino setup")}>
-              <code>kino setup</code><Icon name={copied === "setup-codex" ? "check" : "copy"} />
-            </button>
-          </SettingRow>
-          <SettingRow id="set-claude-desktop" label={<AgentName name="Claude Desktop" called={called.has("claude-desktop")} />} choice
-            hint={opened === "claude-desktop-error" ? openError : ""} warn>
-            {bundle?.built ? (
-              <Btn id="set-claude-desktop" className="set-clear" icon={opened === "claude-desktop" ? "check" : "folder"} onClick={openBundle}>
-                {opened === "claude-desktop" ? "Opened" : "Open"}<span className="sr-only"> the Claude Desktop extension</span>
-              </Btn>
-            ) : (
-              <button type="button" id="set-claude-desktop" className="set-setup set-key"
-                aria-label={copied === "mcpb" ? "Copied npm run mcpb:pack, which builds the Claude Desktop extension" : "Copy npm run mcpb:pack, which builds the Claude Desktop extension"}
-                title="Copy" onClick={() => copy("mcpb", "npm run mcpb:pack")}>
-                <code>npm run mcpb:pack</code><Icon name={copied === "mcpb" ? "check" : "copy"} />
-              </button>
-            )}
-          </SettingRow>
-          <SettingRow id="set-cursor" label={<AgentName name="Cursor" called={called.has("cursor")} />} choice hint={opened === "cursor-error" ? openError : ""} warn>
-            <Btn id="set-cursor" className="set-clear" icon={opened === "cursor" ? "check" : "link"} disabled={!cursorLink} onClick={() => openLink("cursor", cursorLink)}>
-              {opened === "cursor" ? "Opened" : "Add"}<span className="sr-only"> kino to Cursor</span>
-            </Btn>
-          </SettingRow>
-          <SettingRow id="set-vscode" label={<AgentName name="VS Code" called={called.has("vscode")} />} choice hint={opened === "vscode-error" ? openError : ""} warn>
-            <Btn id="set-vscode" className="set-clear" icon={opened === "vscode" ? "check" : "link"} disabled={!vscodeLink} onClick={() => openLink("vscode", vscodeLink)}>
-              {opened === "vscode" ? "Opened" : "Add"}<span className="sr-only"> kino to VS Code</span>
-            </Btn>
-          </SettingRow>
-          <SettingRow id="set-config-show" label="Other agents" hint="the MCP server to add to other agents" choice>
-            <Btn id="set-config-show" className="set-clear" aria-expanded={showConfig} aria-controls="set-config" aria-describedby="set-config-show-hint" disabled={!config}
-              onClick={() => setShowConfig((value) => !value)}>{showConfig ? "Hide" : "MCP config"}</Btn>
-            <KeyButton k="y" icon={copied === "config" ? "check" : "copy"} disabled={!config} aria-label={copied === "config" ? "Copied the MCP config" : "Copy the MCP config"}
-              onClick={() => copy("config", configText)}>{copied === "config" ? "Copied" : "Copy"}</KeyButton>
-          </SettingRow>
-          {showConfig && config ? <pre id="set-config" className="set-config" aria-label="MCP configuration" title={configText}>{shortPaths(compactConfig(config))}</pre> : null}
+          </div>
+          {showExternal ? (
+            <div id="set-external-mcp" className="set-external-body">
+              <SettingRow id="set-setup" label={<AgentName name="Claude Code" called={called.has("claude-code")} />} hint="sets up claude code and codex, asking before each change." choice>
+                <button type="button" id="set-setup" className="set-setup set-key" data-key="c" aria-keyshortcuts="c" aria-describedby="set-setup-hint"
+                  aria-label={copied === "setup" ? "Copied kino setup" : "Copy kino setup"} title="Copy" onClick={() => copy("setup", "kino setup")}>
+                  <code>kino setup</code><Icon name={copied === "setup" ? "check" : "copy"} />
+                </button>
+              </SettingRow>
+              <SettingRow id="set-setup-codex" label={<AgentName name="Codex" called={called.has("codex")} />} choice>
+                <button type="button" id="set-setup-codex" className="set-setup set-key"
+                  aria-label={copied === "setup-codex" ? "Copied kino setup for Codex" : "Copy kino setup for Codex"} title="Copy" onClick={() => copy("setup-codex", "kino setup")}>
+                  <code>kino setup</code><Icon name={copied === "setup-codex" ? "check" : "copy"} />
+                </button>
+              </SettingRow>
+              <SettingRow id="set-claude-desktop" label={<AgentName name="Claude Desktop" called={called.has("claude-desktop")} />} choice
+                hint={opened === "claude-desktop-error" ? openError : ""} warn>
+                {bundle?.built ? (
+                  <Btn id="set-claude-desktop" className="set-clear" icon={opened === "claude-desktop" ? "check" : "folder"} onClick={openBundle}>
+                    {opened === "claude-desktop" ? "Opened" : "Open"}<span className="sr-only"> the Claude Desktop extension</span>
+                  </Btn>
+                ) : (
+                  <button type="button" id="set-claude-desktop" className="set-setup set-key"
+                    aria-label={copied === "mcpb" ? "Copied npm run mcpb:pack to build the Claude Desktop extension" : "Build extension: copy npm run mcpb:pack"}
+                    title="Copy command: npm run mcpb:pack" onClick={() => copy("mcpb", "npm run mcpb:pack")}>
+                    <span>{copied === "mcpb" ? "Copied" : "Build extension"}</span>
+                    <code>npm run mcpb:pack</code>
+                    <Icon name={copied === "mcpb" ? "check" : "copy"} />
+                  </button>
+                )}
+              </SettingRow>
+              <SettingRow id="set-cursor" label={<AgentName name="Cursor" called={called.has("cursor")} />} choice hint={opened === "cursor-error" ? openError : ""} warn>
+                <Btn id="set-cursor" className="set-clear" icon={opened === "cursor" ? "check" : "link"} disabled={!cursorLink} onClick={() => openLink("cursor", cursorLink)}>
+                  {opened === "cursor" ? "Opened" : "Add"}<span className="sr-only"> kino to Cursor</span>
+                </Btn>
+              </SettingRow>
+              <SettingRow id="set-vscode" label={<AgentName name="VS Code" called={called.has("vscode")} />} choice hint={opened === "vscode-error" ? openError : ""} warn>
+                <Btn id="set-vscode" className="set-clear" icon={opened === "vscode" ? "check" : "link"} disabled={!vscodeLink} onClick={() => openLink("vscode", vscodeLink)}>
+                  {opened === "vscode" ? "Opened" : "Add"}<span className="sr-only"> kino to VS Code</span>
+                </Btn>
+              </SettingRow>
+              <SettingRow id="set-config-show" label="Other agents" hint="the MCP server to add to other agents" choice>
+                <Btn id="set-config-show" className="set-clear" aria-expanded={showConfig} aria-controls="set-config" aria-describedby="set-config-show-hint" disabled={!config}
+                  onClick={() => setShowConfig((value) => !value)}>{showConfig ? "Hide" : "MCP config"}</Btn>
+                <KeyButton k="y" icon={copied === "config" ? "check" : "copy"} disabled={!config} aria-label={copied === "config" ? "Copied the MCP config" : "Copy the MCP config"}
+                  onClick={() => copy("config", configText)}>{copied === "config" ? "Copied" : "Copy"}</KeyButton>
+              </SettingRow>
+              {showConfig && config ? <pre id="set-config" className="set-config" aria-label="MCP configuration" title={configText}>{shortPaths(compactConfig(config))}</pre> : null}
+              <SettingRow id="set-channels" label="Push messages right away (Claude dev channels)" hint="Off by default. Pushes your messages straight into a Claude Code session started with: claude --dangerously-load-development-channels server:kino. Restart the agent's kino MCP server after changing it. Messages always reach the agent through its inbox as well.">
+                <Toggle id="set-channels" checked={settings.channels} aria-describedby="set-channels-hint" onChange={(event) => onSave({ channels: event.target.checked })} />
+              </SettingRow>
+            </div>
+          ) : null}
           <span className="sr-only" role="status">{copied ? "Copied" : opened && !opened.endsWith("-error") ? "Opened" : ""}</span>
-          <SettingRow id="set-channels" label="Send my notes to the agent right away" hint="Off by default. Pushes your notes straight into a Claude Code session started with: claude --dangerously-load-development-channels server:kino. Restart the agent's kino MCP server after changing it. Notes always reach the agent through its inbox as well.">
-            <Toggle id="set-channels" checked={settings.channels} aria-describedby="set-channels-hint" onChange={(event) => onSave({ channels: event.target.checked })} />
-          </SettingRow>
           <SettingRow id="set-sound-search" label="Web search for media" hint="Off by default. When on, agents may also find sounds, songs and video clips on Openverse, the Internet Archive and Wikimedia Commons (its search words go there; no account). YouTube songs need no switch.">
             <Toggle id="set-sound-search" checked={Boolean(settings.sounds?.search)} aria-describedby="set-sound-search-hint"
               onChange={(event) => onSave({ sounds: { search: event.target.checked } })} />

@@ -10,6 +10,10 @@
    hidden input far down a long screen (a chip's radio) cannot make the window itself scroll. */
 .dash .screen-wrap { margin: 0; border: 0; border-radius: 0; position: relative; }
 .dash .screen-wrap > .screen { padding: 20px var(--gutter, clamp(24px, 3vw, 48px)) 28px; }
+.dash .screen-wrap > .screen > *, .dash .screen-enter {
+  animation: screen-enter 220ms var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)) backwards;
+}
+@keyframes screen-enter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 .dash .screen h2 { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.25; margin: 0 0 14px; }
 .dash .screen h3 { font-size: 18px; font-weight: 700; color: var(--fg0); letter-spacing: -0.01em; margin: 28px 0 8px; }
 
@@ -170,6 +174,7 @@
 @keyframes over-fade { from { opacity: 0; } }
 
 @media (prefers-reduced-motion: reduce) {
+  .dash .screen-wrap > .screen > *, .dash .screen-enter,
   .dash .ui-btn, .dash .ui-seg-item, .dash .ui-switch-track, .dash .ui-switch-track > span,
   .page-foot, .dash .command-backdrop, .dash .command-box, .dash .confirm {
     animation: none !important;
