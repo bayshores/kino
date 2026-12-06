@@ -22,14 +22,15 @@ import { notesForYou } from "./noteSpot.js";
 import { ago } from "./format.js";
 import * as server from "./api.js";
 import { AgentRail, Glyph, NeedsYouCard } from "./live.jsx";
+import { ChatView } from "./chatView.jsx";
 import { CrewView } from "./crewPane.jsx";
 import { ToolIcon } from "./voice.jsx";
 import { Tooltip } from "./tooltip.jsx";
 
-/** The views, in tab order: [id, word]. */
-export const AGENT_VIEWS = [["agent", "All"], ["log", "Edits"], ["seen", "Looks"], ["checks", "Checks"], ["notes", "Notes"], ["session", "Session"]];
-// The tabs always shown.
-const TAB_VIEWS = new Set(["agent", "log", "notes", "checks", "seen", "session"]);
+/** The primary views, in tab order: [id, word]. Chat is the default view. */
+export const AGENT_VIEWS = [["chat", "Chat"], ["agent", "Activity"], ["checks", "Checks"], ["session", "Session"]];
+// Secondary views reachable from commands or "See" on a work step.
+const EXTRA_VIEWS = { log: "Edits", seen: "Looks" };
 
 /**
  * One call in the agent's log, as a sentence after its tool's icon; hovering it shows "See" (its
@@ -140,7 +141,7 @@ function NoteBox({ data, agents, to, onTo, onPoint, onSent, inputRef, dimmed = f
   };
   useEffect(() => { if (!state || state === "sending") return undefined; const timer = setTimeout(() => setState(""), 4000); return () => clearTimeout(timer); }, [state]);
   return (
-    <form className={`note-box${dimmed ? " is-dimmed" : ""}`} inert={dimmed || undefined} aria-label={`Note for ${name}`} onSubmit={(event) => { event.preventDefault(); send(); }}>
+    <form className={`note-box${dimmed ? " is-dimmed" : ""}`} inert={dimmed || undefined} aria-label={`Message ${name}`} onSubmit={(event) => { event.preventDefault(); send(); }}>
       {agents.length > 1 ? (
         <label className="note-to" style={{ "--who": target?.color ?? "var(--fg1)" }}>
           <span className="sr-only">to</span>
@@ -151,13 +152,13 @@ function NoteBox({ data, agents, to, onTo, onPoint, onSent, inputRef, dimmed = f
           </select>
         </label>
       ) : null}
-      <textarea id="message-text" ref={inputRef} rows={1} value={text} maxLength={2000} disabled={dimmed} placeholder={agents.length > 1 ? "Note" : `Note for ${name}`} aria-label={`Note for ${name} about the whole video`}
+      <textarea id="message-text" ref={inputRef} rows={1} value={text} maxLength={2000} disabled={dimmed} placeholder="Message Agent" aria-label={`Message ${name}`}
         onChange={(event) => setText(event.target.value)}
         onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); send(event.metaKey || event.ctrlKey); } }} />
-      <Tooltip label="Point at something on the stage" shortcut="n" side="top">
-        <button type="button" className="tb icon-button note-point" disabled={dimmed} onClick={onPoint} aria-label="Point at the stage" aria-keyshortcuts="n"><Glyph name="point" /></button>
+      <Tooltip label="Comment on a spot in the frame" shortcut="n" side="top">
+        <button type="button" className="tb icon-button note-point" disabled={dimmed} onClick={onPoint} aria-label="Comment on frame" aria-keyshortcuts="n"><Glyph name="point" /></button>
       </Tooltip>
-      <Tooltip label="Send note (Cmd+Enter marks urgent)" shortcut="Enter" side="top">
+      <Tooltip label="Send message" shortcut="Enter" side="top">
         <button type="submit" className="tb icon-button note-send" disabled={dimmed || !text.trim() || state === "sending"} aria-label="Send"><Glyph name="send" /></button>
       </Tooltip>
       <span className="sr-only" role="status">{state === "sending" ? "" : state}</span>
@@ -173,7 +174,7 @@ function NoteBox({ data, agents, to, onTo, onPoint, onSent, inputRef, dimmed = f
  * question's answer) wire its buttons. `underStage` is the stage's history: History on the top
  * line shows and hides it, and the agent's line under the frame takes the answers.
  */
-export const AgentPane = memo(function AgentPane({ data, agent, still, now, view, onView, views, noteLine = null, needs = 0, follow = null, checks = null, onRun, onAnswer, onMaterial, onNoteSent, underStage = false, stageNoteOpen = false, closing = false, ...pane }) {
+export const AgentPane = memo(function AgentPane({ data, agent, still, now, view, onView, views, noteLine = null, needs = 0, follow = null, checks = null, onRun, onAnswer, onMaterial, onNoteSent, onSendChat, onStopChat, onSeek, onOpenLibrary, underStage = false, stageNoteOpen = false, closing = false, ...pane }) {
   const tabsRef = useRef(null);
   const noteRef = useRef(null);
   const [only, setOnly] = useState(null);
@@ -184,7 +185,7 @@ export const AgentPane = memo(function AgentPane({ data, agent, still, now, view
   const [folded, setFolded] = useState(false);
   const idle = paneIdle(data, now);
   // Never folded while something waits for you: the pane's card is the one place to answer it.
-  // As the stage's history (`underStage`) it never folds: it is open because you opened it.
+  // As the stage's Chat (`underStage`) it never folds: it is open because you opened it.
   const railed = !underStage && !pinned && (folded || idle) && !needsYouRows(data).length;
   const wasIdle = useRef(idle);
   useEffect(() => { if (wasIdle.current && !idle) setFolded(false); wasIdle.current = idle; }, [idle]);
@@ -192,8 +193,9 @@ export const AgentPane = memo(function AgentPane({ data, agent, still, now, view
   const crewMode = crew.length >= 2;
   const shownAgent = crewMode ? null : agent;
   const color = shownAgent?.color ?? undefined;
-  const shown = AGENT_VIEWS.filter(([id]) => TAB_VIEWS.has(id) || id === view);
-  // The notes tab counts what needs you: fixed notes to look at and stopped edits.
+  const activeView = view === "notes" ? "chat" : view;
+  const shown = EXTRA_VIEWS[activeView] ? [...AGENT_VIEWS, [activeView, EXTRA_VIEWS[activeView]]] : AGENT_VIEWS;
+  // Count items needing attention for the Chat badge.
   const forYou = notesForYou(data.agent?.notes, data.agent?.stopped);
   const checkCount = (checks?.data?.errors ?? 0) + (checks?.data?.warnings ?? 0);
   // ← and → move between the tabs (the tab list is one Tab stop).
@@ -201,7 +203,7 @@ export const AgentPane = memo(function AgentPane({ data, agent, still, now, view
     const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
     if (!step) return;
     event.preventDefault(); event.stopPropagation();
-    const at = shown.findIndex(([id]) => id === view);
+    const at = shown.findIndex(([id]) => id === activeView);
     const next = shown[(at + step + shown.length) % shown.length][0];
     onView(next);
     requestAnimationFrame(() => tabsRef.current?.querySelector(`#tab-${next}`)?.focus());
@@ -214,7 +216,7 @@ export const AgentPane = memo(function AgentPane({ data, agent, still, now, view
     return (
       <section className={`pane p-agent railed${still ? " still" : ""}`} data-pane={2} aria-label="Agents">
         <AgentRail agents={railAgents(data)} now={now} notes={forYou} still={still}
-          onOpen={() => { setPinned(true); setFolded(false); onView("agent"); }} onNotes={() => { setPinned(true); setFolded(false); onView("notes"); }} />
+          onOpen={() => { setPinned(true); setFolded(false); onView("chat"); }} onNotes={() => { setPinned(true); setFolded(false); onView("chat"); }} />
       </section>
     );
   }
@@ -234,17 +236,34 @@ export const AgentPane = memo(function AgentPane({ data, agent, still, now, view
       {underStage ? null : <NeedsYouCard data={data} still={still} now={now} onAnswer={onAnswer ?? (() => {})} onRun={onRun ?? (() => {})} onMaterial={onMaterial} />}
       <div className="view-tabs" role="tablist" aria-label="Agent pane views" ref={tabsRef} onKeyDown={onTabKey}>
         {shown.map(([id, word]) => (
-          <button key={id} type="button" role="tab" id={`tab-${id}`} aria-controls={`panel-${id}`} aria-selected={view === id} tabIndex={view === id ? 0 : -1}
+          <button key={id} type="button" role="tab" id={`tab-${id}`} aria-controls={`panel-${id}`} aria-selected={activeView === id} tabIndex={activeView === id ? 0 : -1}
             className="tb view-tab" onClick={() => onView(id)}>
             {id === "agent" && crewMode ? "Crew" : word}
             {id === "session" && needs ? <span className="tab-count urgent" aria-label={`, ${needs} waiting for you`}>{needs}</span> : null}
-            {id === "notes" && forYou ? <span className="tab-count urgent" aria-label={`, ${forYou} for you`}>{forYou}</span> : null}
+            {id === "chat" && forYou ? <span className="tab-count urgent" aria-label={`, ${forYou} for you`}>{forYou}</span> : null}
             {id === "checks" && checkCount ? <span className="tab-count" aria-label={`, ${checkCount} findings`}>{checkCount}</span> : null}
           </button>
         ))}
       </div>
       <div className="view-body">
-        {view === "agent" ? (
+        {activeView === "chat" ? (
+          <ChatView
+            key={data.projectId ?? ""}
+            data={data}
+            agent={shownAgent}
+            still={still}
+            now={now}
+            onSendChat={onSendChat}
+            onStopChat={onStopChat}
+            onNoteSent={onNoteSent}
+            onPoint={() => onRun?.("note")}
+            onSeek={onSeek}
+            onSee={() => onView("seen")}
+            onUndo={undo}
+            onOpenLibrary={onOpenLibrary}
+            dimmed={stageNoteOpen}
+          />
+        ) : activeView === "agent" ? (
           <div role="tabpanel" id="panel-agent" aria-labelledby="tab-agent" className="panel-agent">
             {crewMode ? (
               <CrewView data={data} agents={crew} now={now} still={still} only={only} onOnly={setOnly} selected={selected} onSelect={setSelected}
@@ -254,9 +273,9 @@ export const AgentPane = memo(function AgentPane({ data, agent, still, now, view
               <AgentView data={data} agent={shownAgent} still={still} now={now} follow={follow} onFollow={() => onRun?.("follow")} onSee={() => onView("seen")} onUndo={undo} />
             )}
           </div>
-        ) : views[view]}
+        ) : views[activeView]}
       </div>
-      {noteLine === false ? null : <NoteBox key={data.projectId ?? ""} data={data} agents={crewMode ? crew : shownAgent ? [shownAgent] : []} to={to} onTo={setTo} onPoint={() => onRun?.("note")} onSent={onNoteSent} inputRef={noteRef} dimmed={stageNoteOpen} />}
+      {activeView === "chat" || noteLine === false ? null : <NoteBox key={data.projectId ?? ""} data={data} agents={crewMode ? crew : shownAgent ? [shownAgent] : []} to={to} onTo={setTo} onPoint={() => onRun?.("note")} onSent={onNoteSent} inputRef={noteRef} dimmed={stageNoteOpen} />}
     </Pane>
   );
 });

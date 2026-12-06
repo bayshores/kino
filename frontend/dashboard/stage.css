@@ -20,7 +20,7 @@
 }
 /* The earlier lines are open: the frame steps back to the top half and the list takes the rest. */
 .panes.screening.list-open {
-  grid-template-rows: [frame-start] minmax(120px, 0.9fr) [frame-end list-start] minmax(0, 1fr) [list-end voice-start] auto [voice-end controls-start] 40px [controls-end strip-start] auto [strip-end];
+  grid-template-rows: [frame-start] minmax(110px, 0.65fr) [frame-end list-start] minmax(215px, 1.4fr) [list-end voice-start] auto [voice-end controls-start] 40px [controls-end strip-start] auto [strip-end];
 }
 /* A wide window (Dashboard.jsx, WIDE_QUERY): the history is a column right of the frame, which
    keeps its height. The side gutters narrow so the frame loses little width. The column takes the
@@ -68,6 +68,121 @@
 .screening .stage-well .corner { display: none; }
 .screening .stage { box-shadow: 0 0 0 1px var(--line-soft); }
 :root[data-theme="light"] .screening .stage { box-shadow: 0 0 0 1px var(--line); }
+.panes.screening.stage-entering {
+  animation: stage-enter 260ms var(--ease-enter) both;
+}
+@keyframes stage-enter {
+  from { opacity: 0; transform: scale(0.992); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ---- live studio working stage overlay (zero fake HUD; strictly inside .stage edges) ---- */
+.stage-work-sweep {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  overflow: hidden;
+  z-index: 4;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--yellow) 18%, transparent);
+}
+.stage-work-sweep-bar {
+  display: block;
+  width: 38%;
+  height: 100%;
+  background: var(--yellow);
+  animation: stage-sweep 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+@keyframes stage-sweep {
+  from { transform: translateX(-105%); }
+  to { transform: translateX(275%); }
+}
+.stage-work-sweep.still .stage-work-sweep-bar {
+  width: 100%;
+  transform: none;
+  animation: none;
+  opacity: 0.78;
+}
+
+.stage-work-pill-anchor {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 10px;
+  display: flex;
+  justify-content: flex-end;
+  padding: 0 10px 0 68px;
+  z-index: 4;
+  pointer-events: none;
+  transition: transform var(--t-fast) var(--ease-enter);
+}
+.screening .p-stage:hover .stage-work-pill-anchor {
+  transform: translateY(-38px);
+}
+.stage-work-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(100%, 420px);
+  min-height: 28px;
+  padding: 0 10px 0 0;
+  background: var(--bg0);
+  border: 1px solid var(--line);
+  box-shadow: 0 4px 14px var(--shade);
+  animation: work-pill-in 220ms var(--ease-enter) both;
+}
+.stage-work-pill.is-leaving {
+  animation: work-pill-out 160ms var(--ease-exit) both;
+}
+.stage-work-pill.still {
+  animation: none !important;
+}
+@keyframes work-pill-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes work-pill-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(6px); }
+}
+.stage-work-tag {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 8px;
+  background: var(--yellow);
+  color: var(--on-yellow);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.stage-work-text {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg0);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+/* Tactile frame-land pulse when an agent edit updates the open project revision. */
+.stage-land-pulse {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  border: 2px solid var(--yellow);
+  animation: stage-land 420ms var(--ease-enter) both;
+}
+@keyframes stage-land {
+  0% { opacity: 0.92; transform: scale(1.003); }
+  100% { opacity: 0; transform: scale(1); }
+}
+
 /* The agent's box on the frame, the check's boxes and your note are the only color on it. */
 .screening .rendering { right: 8px; bottom: 8px; padding: 2px 8px; font-family: var(--mono-ui); font-size: 11px; color: var(--fg1); background: var(--bg0); }
 .screening .stage-mode { font-family: var(--mono-ui); font-size: 11px; padding: 2px 8px; background: var(--bg0); }
@@ -171,13 +286,29 @@
   display: flex; align-items: center; gap: 10px; flex: 0 1 auto; min-width: 0; padding: 2px 10px;
   font-size: 22px; font-weight: 500; line-height: 30px; letter-spacing: -0.01em;
   color: var(--voice); background: var(--voice-bg);
-  animation: voice-in var(--t-panel) var(--ease-enter) both;
+  animation: voice-in 180ms var(--ease-enter) both;
 }
 .voice-line > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .voice-line .tool-icon { width: 20px; height: 20px; stroke-width: 1.5; }
 /* A new sentence rises into place (the old one is replaced at once). */
-@keyframes voice-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes voice-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
 .voice.still .voice-line { animation: none; }
+/* Quiet anchored "Using: ..." capability strip when studio capabilities are used in the video. */
+.voice-using {
+  flex: 0 0 auto;
+  max-width: min(260px, 34%);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--fg1);
+}
+.voice-using-label {
+  color: var(--fg-mid);
+  font-weight: 600;
+}
 /* Not at work: the last line, in the page's text color and without the box. */
 .voice.is-idle .voice-line, .voice.is-empty .voice-line { color: var(--fg-mid); background: none; padding-inline: 0; }
 /* Nothing is happening (the agent rests, or left): the sentence is said quietly, at the size of the
@@ -252,6 +383,23 @@
 @keyframes tl-open { from { opacity: 0.7; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 @media (max-height: 740px) {
   .screening.strip-open > .p-timeline { height: clamp(160px, 22vh, 200px); }
+}
+.panes.screening.list-open.strip-open > .p-timeline {
+  height: clamp(112px, 17vh, 144px);
+}
+.panes.screening.list-open > .p-agent.live-pane .view-tabs {
+  margin-bottom: 4px;
+}
+.panes.screening.list-open .chat-agent-bar {
+  min-height: 30px;
+  padding: 0 0 4px;
+}
+.panes.screening.list-open .chat-composer-wrap {
+  padding-top: 4px;
+}
+.panes.screening.list-open .chat-composer {
+  padding: 6px 6px 4px 8px;
+  gap: 4px;
 }
 .screening > .p-timeline.is-empty { display: none; }
 .screening.strip-open > .p-timeline > .pane-facts {
@@ -598,6 +746,9 @@
 .ref-back:active .ref-back-pill { transform: scale(0.97); }
 .ref-back:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) {
-  .ref-fit, .screening.strip-open > .p-timeline, .screening > .p-agent, .screening > .p-agent.is-closing { animation: none; }
+  .ref-fit, .screening.strip-open > .p-timeline, .screening > .p-agent, .screening > .p-agent.is-closing,
+  .panes.screening.stage-entering, .stage-work-pill, .stage-work-pill.is-leaving, .stage-land-pulse, .voice-line { animation: none !important; }
+  .stage-work-pill-anchor { transition: none !important; }
+  .stage-work-sweep-bar { width: 100%; transform: none; animation: none !important; opacity: 0.78; }
   .screening .stage-well, .ref-frame { view-transition-name: none; }
 }

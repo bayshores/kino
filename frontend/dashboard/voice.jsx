@@ -2,7 +2,7 @@
 // line before it in quiet text above. When something waits for you the sentence is the question
 // and its answers sit beside it; on hold it is "On hold" and Release; while a render runs it is
 // the frame count and Cancel. The words are plain functions in agentView.js (voiceLine).
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { boxChat, continuing, noVideoYet, undoableTurn, voiceLine } from "./agentView.js";
 import { continueAgent, frameUrl, renderFileUrl, startChatHere, stopContinued } from "./api.js";
 import { pickedApp, useAgentApps } from "./promptBox.jsx";
@@ -11,6 +11,7 @@ import { clock } from "./format.js";
 import { MaterialChoices } from "./live.jsx";
 import { useRenderFill } from "./renderFill.js";
 import { Tooltip } from "./tooltip.jsx";
+import { projectStudioCapabilities } from "./studioState.js";
 
 // One line icon per tool (16 px box, 1.4 px lines), so a line says what kind of call it was
 // before it is read.
@@ -63,7 +64,7 @@ function BeforeAfter({ data, scene, time, before, after }) {
  * render, `onStopRecording()` a screen recording, `onShare()` opens the share box (a finished
  * render offers it).
  */
-export function Voice({ data, agent, now, scene, time, still, ask = null, onRun, onAnswer, onMaterial, onCancelRender, onStopRecording, onShare }) {
+export function Voice({ data, agent, now, scene, time, still, ask = null, chatOpen = false, onRun, onAnswer, onMaterial, onCancelRender, onStopRecording, onShare }) {
   const nameOf = (id) => data.agents?.find((entry) => entry.id === id)?.name;
   const live = voiceLine(data, agent, now, nameOf);
   // A running render's meter fills at the render's speed (renderFill.js).
@@ -94,6 +95,11 @@ export function Voice({ data, agent, now, scene, time, still, ask = null, onRun,
   // An edit's line shows the frame before and after it.
   const edit = line.state === "working" || line.state === "idle"
     ? (data.agent?.turns ?? []).flatMap((turn) => turn.edits ?? []).findLast((entry) => entry.after === data.record?.revision && line.verb === "edit") ?? null : null;
+  const capabilities = useMemo(
+    () => projectStudioCapabilities(data?.record?.document),
+    [data?.record?.document],
+  );
+  const usingText = capabilities.length ? capabilities.map((cap) => cap.label).join(", ") : "";
   const who = need?.words.who ?? agent?.name ?? "the agent";
   // On the empty stage the prompt box is what to do next: no "Waiting for an agent." under it.
   if (!ask && live.state === "empty" && noVideoYet(data) && !["starting", "running"].includes(boxChat(data)?.state)) return <section className="voice is-empty" aria-hidden="true" />;
@@ -203,8 +209,8 @@ export function Voice({ data, agent, now, scene, time, still, ask = null, onRun,
             </Tooltip>
           </span>
         ) : null}
-        {/* An agent Continue started has no chat window to stop it in: Stop stays on its line. */}
-        {line.state === "starting" || (continuing(data) && (line.state === "working" || line.state === "idle")) ? (
+        {/* An agent Continue started has no chat window to stop it in: Stop stays on its line (omitted when Chat's own Stop is open). */}
+        {!chatOpen && (line.state === "starting" || (continuing(data) && (line.state === "working" || line.state === "idle"))) ? (
           <span className="voice-answers">
             <Tooltip label="Stop your agent">
               <button type="button" className="voice-button" onClick={stopAgain}>Stop</button>
@@ -215,6 +221,11 @@ export function Voice({ data, agent, now, scene, time, still, ask = null, onRun,
           <span className="voice-answers">
             <a className="voice-button primary" href={renderFileUrl(line.ready.job.id)} target="_blank" rel="noopener noreferrer">Open</a>
             {onShare ? <button type="button" className="voice-button" onClick={onShare}>Make a link</button> : null}
+          </span>
+        ) : null}
+        {usingText && line.state !== "need" && line.state !== "ask" ? (
+          <span className="voice-using" title={`Using: ${usingText}`}>
+            <span className="voice-using-label">Using:</span> {usingText}
           </span>
         ) : null}
         <span className="voice-tools">

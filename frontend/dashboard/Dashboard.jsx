@@ -4,7 +4,7 @@
 //
 // Data flow: api.snapshot() → state.fromSnapshot → stream events → state.applyEvent → panes.
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import "./dashboard.css";
 import "./stage.css";
 import "./page.css";
@@ -159,6 +159,161 @@ function RecordingButton({ startedAt, onStop }) {
         <span className="rec-dot" aria-hidden="true" /><span className="rec-time">{elapsed}</span> Stop
       </button>
     </Tooltip>
+  );
+}
+
+/**
+ * Topbar Project Switcher dropdown (reusing the .menu portal pattern with GPU enter reveal):
+ * lists recent projects (active project marked cleanly with check), plus quick actions:
+ * "+ New video", "Brief & files", "All projects", and "Studio library".
+ */
+function ProjectSwitcher({ projectName, projectId, projects, currentScreen, still, onSelectProject, onNewVideo, onBrief, onAllProjects, onLibrary }) {
+  const [place, setPlace] = useState(null);
+  const buttonRef = useRef(null);
+  const menuRef = useRef(null);
+  const open = Boolean(place);
+
+  const close = useCallback((refocus = false) => {
+    setPlace(null);
+    if (refocus) buttonRef.current?.focus();
+  }, []);
+
+  const toggle = () => {
+    if (open) { close(false); return; }
+    const rect = buttonRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    setPlace({
+      left: Math.max(8, Math.min(rect.left, window.innerWidth - 248)),
+      top: rect.bottom + 4,
+      minWidth: Math.max(rect.width, 232),
+      maxHeight: Math.max(180, window.innerHeight - rect.bottom - 16),
+    });
+  };
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const items = [...(menuRef.current?.querySelectorAll('[role="menuitem"], [role="menuitemradio"]') ?? [])];
+    (items.find((item) => item.getAttribute("aria-checked") === "true") ?? items[0])?.focus();
+    const away = (event) => {
+      if (!menuRef.current?.contains(event.target) && !buttonRef.current?.contains(event.target)) close(false);
+    };
+    const shut = () => close(false);
+    window.addEventListener("pointerdown", away, true);
+    window.addEventListener("resize", shut);
+    window.addEventListener("blur", shut);
+    return () => {
+      window.removeEventListener("pointerdown", away, true);
+      window.removeEventListener("resize", shut);
+      window.removeEventListener("blur", shut);
+    };
+  }, [open, close]);
+
+  const onKeyDown = (event) => {
+    event.stopPropagation();
+    const items = [...(menuRef.current?.querySelectorAll('[role="menuitem"], [role="menuitemradio"]') ?? [])];
+    const at = items.indexOf(window.document.activeElement);
+    const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 }[event.key];
+    if (to !== undefined && items.length) {
+      event.preventDefault();
+      items[(to + items.length) % items.length]?.focus();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      close(true);
+    } else if (event.key === "Tab") {
+      close(true);
+    }
+  };
+
+  const recent = useMemo(() => {
+    const list = Array.isArray(projects) ? [...projects] : [];
+    list.sort((a, b) => String(b.updatedAt ?? b.createdAt ?? "").localeCompare(String(a.updatedAt ?? a.createdAt ?? "")));
+    const top = list.slice(0, 6);
+    if (projectId && !top.some((entry) => entry.id === projectId)) {
+      const active = list.find((entry) => entry.id === projectId);
+      if (active) return [active, ...top.slice(0, 5)];
+    }
+    return top;
+  }, [projects, projectId]);
+
+  const root = buttonRef.current?.closest(".dash") ?? (typeof window !== "undefined" ? window.document.body : null);
+  const displayLabel = projectName ? cut(projectName, 28) : "New video";
+
+  return (
+    <>
+      <Tooltip label="Switch project, brief, or start a new video" disabled={open}>
+        <button
+          ref={buttonRef}
+          type="button"
+          id="project-name"
+          className={`project-name project-switcher-btn${currentScreen === "brief" ? " current" : ""}${open ? " open" : ""}`}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-label={projectName ? `Project: ${projectName}. Switch project or open brief.` : "Switch project or start a new video."}
+          onClick={toggle}
+        >
+          <span className="project-name-text">{displayLabel}</span>
+          <Icon name="down" />
+        </button>
+      </Tooltip>
+      {open && root ? createPortal(
+        <div
+          ref={menuRef}
+          className={`menu project-switcher-menu${still ? " still" : ""}`}
+          role="menu"
+          aria-label="Projects and actions"
+          style={place}
+          onKeyDown={onKeyDown}
+        >
+          {recent.length > 0 ? (
+            <>
+              <p className="project-switcher-head">Recent projects</p>
+              {recent.map((project) => {
+                const active = project.id === projectId;
+                return (
+                  <button
+                    key={project.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={active}
+                    tabIndex={-1}
+                    className={`tb menu-item project-switcher-row${active ? " is-active" : ""}`}
+                    onClick={() => { close(true); if (!active) onSelectProject(project.id); }}
+                  >
+                    <span className="project-switcher-check" aria-hidden="true">{active ? <LineIcon name="check" /> : null}</span>
+                    <span className="project-switcher-name">{cut(project.name || project.id, 30)}</span>
+                  </button>
+                );
+              })}
+              <hr className="menu-sep" />
+            </>
+          ) : null}
+          <button type="button" role="menuitem" tabIndex={-1} className="tb menu-item project-switcher-action is-new"
+            onClick={() => { close(false); onNewVideo(); }}>
+            <span className="project-switcher-icon" aria-hidden="true"><Icon name="plus" /></span>
+            <span>New video</span>
+          </button>
+          {projectId ? (
+            <button type="button" role="menuitem" tabIndex={-1} className="tb menu-item project-switcher-action"
+              onClick={() => { close(false); onBrief(); }}>
+              <span className="project-switcher-icon" aria-hidden="true"><ToolIcon name="status" /></span>
+              <span>Brief &amp; files</span>
+            </button>
+          ) : null}
+          <button type="button" role="menuitem" tabIndex={-1} className="tb menu-item project-switcher-action"
+            onClick={() => { close(false); onAllProjects(); }}>
+            <span className="project-switcher-icon" aria-hidden="true"><ToolIcon name="project" /></span>
+            <span>All projects</span>
+          </button>
+          <button type="button" role="menuitem" tabIndex={-1} className="tb menu-item project-switcher-action"
+            onClick={() => { close(false); onLibrary(); }}>
+            <span className="project-switcher-icon" aria-hidden="true"><ToolIcon name="library" /></span>
+            <span>Studio library</span>
+            <span className="project-switcher-key">F4</span>
+          </button>
+        </div>,
+        root,
+      ) : null}
+    </>
   );
 }
 
@@ -387,7 +542,7 @@ export function Dashboard() {
   // The places j and k move, by list: 1 "needs you" (session view), 3 the pictures (seen view),
   // 4 the turns or the notes (log and notes views), 5 the timeline's layers.
   const [cursors, setCursors] = useState({ 1: 0, 3: 0, 4: 0, 5: 0, projects: 0, variants: 0 });
-  const [agentView, setAgentViewOnly] = useState("agent");
+  const [agentView, setAgentViewOnly] = useState("chat");
   // The history (the agent pane's views: the earlier lines, looks, checks, notes, session). On a
   // wide window it is a column right of the frame, open unless the person closed it (kept in this
   // browser). On a narrower one it opens under the frame, which steps back to make room; picking
@@ -977,6 +1132,14 @@ export function Dashboard() {
     setScreen({ name: "main" });
   }, [data, follow, load, say]);
 
+  const startNewVideo = useCallback(async () => {
+    try {
+      const reply = await server.act("project", { action: "create" });
+      if (reply.isError || !reply.data?.project) throw new Error(reply.data?.reason ?? reply.text ?? "kino could not make a project.");
+      openProject(reply.data.project, { made: true });
+    } catch (cause) { fail(cause); }
+  }, [openProject, fail]);
+
   // A note is about the frame on screen: playing stops there. On the desktop it is written in a
   // bubble on the stage, beside the dot where the person clicked (`extra.point`), about the layer
   // the click snapped to (`extra.layer`, noteSpot.js); from a key it is about the whole frame.
@@ -1496,8 +1659,8 @@ export function Dashboard() {
 
   // The command list (⌘K): every view, screen and action by name (screens.jsx CommandLine).
   const commandItems = [
-    ...[["agent", "the agent at work: its task, calls, why and next"], ["session", "needs you, agents, brief, stops, plan, media, renders"], ["log", "the agent's turns"],
-      ["checks", "the quality findings"], ["notes", "your notes and share-link comments"], ["seen", "the pictures the agent looked at"]]
+    ...[["chat", "chat with your agent and inline work steps"], ["agent", "the agent at work: its task, calls, why and next"], ["session", "needs you, agents, brief, stops, plan, media, renders"], ["log", "the agent's turns"],
+      ["checks", "the quality findings"], ["seen", "the pictures the agent looked at"]]
       .map(([id, hint]) => ({ id: `view-${id}`, words: id, hint, command: { action: "view", value: id } })),
     { id: "crew", words: "crew", hint: "every agent", keys: "F2", command: { action: "crew" } },
     { id: "inspire", words: "inspire", hint: "references", keys: "F3", command: { action: "inspire" } },
@@ -1766,6 +1929,20 @@ export function Dashboard() {
     const layer = scene?.layers.find((entry) => ref === entry.id || ref === codes[entry.id] || ref.startsWith(`${entry.id}.`) || (codes[entry.id] && ref.startsWith(`${codes[entry.id]}.`)));
     return { layerId: layer?.id, severity: finding.severity, text: `${finding.rule} ${finding.message}` };
   }).filter((finding) => finding.layerId), [checks, scene, codes]);
+
+  // Smooth PromptBox -> Stage handoff when a fresh project gets its first video frame.
+  const emptyVideo = Boolean(data) && noVideoYet(data);
+  const wasEmptyVideo = useRef(emptyVideo);
+  const [stageEntering, setStageEntering] = useState(false);
+  useEffect(() => {
+    const prev = wasEmptyVideo.current;
+    wasEmptyVideo.current = emptyVideo;
+    if (!prev || emptyVideo || still) return undefined;
+    setStageEntering(true);
+    const timer = setTimeout(() => setStageEntering(false), 320);
+    return () => clearTimeout(timer);
+  }, [emptyVideo, still]);
+
   if (!data) {
     return (
       <div className="dash">
@@ -1837,16 +2014,16 @@ export function Dashboard() {
     </form>
   ) : null;
 
-  // The message box at the bottom of the agent pane: a note about the whole video.
+  // The message box fallback for non-Chat views on desktop.
   const messageTo = theAgent(shownAgent(data, now)?.name);
   const noteLine = phone ? null : (
-    <form className="message-box" aria-label={`Message to ${messageTo}`} onSubmit={(event) => { event.preventDefault(); sendMessage(); }}>
+    <form className="message-box" aria-label={`Message ${messageTo}`} onSubmit={(event) => { event.preventDefault(); sendMessage(); }}>
       <div className="message-field">
-        <textarea id="message-text" rows={1} value={messageText} maxLength={2000} aria-label={`Message to ${messageTo} about the whole video`}
-          placeholder={`Note for ${messageTo}`}
+        <textarea id="message-text" rows={1} value={messageText} maxLength={2000} aria-label={`Message ${messageTo}`}
+          placeholder="Message Agent"
           onChange={(event) => setMessageText(event.target.value)}
           onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendMessage(event.metaKey || event.ctrlKey); } }} />
-        <Tooltip label="Send note (Cmd+Enter marks urgent)" shortcut="Enter" side="top">
+        <Tooltip label="Send message" shortcut="Enter" side="top">
           <button type="submit" className="tb message-send" aria-label="Send">↵</button>
         </Tooltip>
       </div>
@@ -1906,11 +2083,23 @@ export function Dashboard() {
         <Tooltip label="All projects">
           <button type="button" className="brand" onClick={() => setScreen({ name: "projects" })} aria-label="kino: all projects">kino</button>
         </Tooltip>
-        {projectName ? <><span className="sr-only">, </span>
-          <Tooltip label="Brief, plan, and media for this video">
-            <button type="button" id="project-name" className={`project-name${screen.name === "brief" ? " current" : ""}`} aria-current={screen.name === "brief" ? "page" : undefined}
-              onClick={() => setScreen({ name: "brief" })} aria-label={`Project: ${projectName}. Its brief.`}>{cut(projectName, 28)}</button>
-          </Tooltip></> : null}
+        {projectName || (data.projects?.length ?? 0) > 0 ? (
+          <>
+            <span className="sr-only">, </span>
+            <ProjectSwitcher
+              projectName={projectName}
+              projectId={projectId}
+              projects={data.projects}
+              currentScreen={screen.name}
+              still={still}
+              onSelectProject={(id) => openProject(id)}
+              onNewVideo={startNewVideo}
+              onBrief={() => setScreen({ name: "brief" })}
+              onAllProjects={() => setScreen({ name: "projects" })}
+              onLibrary={() => setScreen({ name: "library" })}
+            />
+          </>
+        ) : null}
         {screen.name !== "main" && !hasPageFoot && screen.name !== "try" ? (
           <Tooltip label="Back to your video" shortcut="F1">
             <button type="button" className="tb top-button back-stage" data-view="main" aria-keyshortcuts="F1" onClick={() => run("stage")}>
@@ -1955,11 +2144,11 @@ export function Dashboard() {
           </Tooltip>
         ) : null}
         {screen.name === "main" && !phone ? (
-          <Tooltip label={refFront ? "History returns after reading reference" : historyShown ? "Hide history" : "Show history, checks, and notes"} shortcut={refFront ? "" : "2"}>
+          <Tooltip label={refFront ? "Chat returns after reading reference" : historyShown ? "Hide chat" : "Show chat"} shortcut={refFront ? "" : "2"}>
             <button type="button" className={`tb top-button history-toggle${historyShown ? " on" : ""}`} aria-pressed={historyShown} aria-keyshortcuts="2" disabled={refFront}
-              aria-label={historyShown ? "History. Hide it" : "History. Show it"}
-              onClick={() => { if (listOpen) { setListOpen(false); focusPane(1); } else { setAgentViewOnly("agent"); focusPane(2); } }}>
-              <ToolIcon name="history" /><span className="tab-word">History</span></button>
+              aria-label={historyShown ? "Chat. Hide it" : "Chat. Show it"}
+              onClick={() => { if (listOpen) { setListOpen(false); focusPane(1); } else { setAgentViewOnly("chat"); focusPane(2); } }}>
+              <ToolIcon name="notes" /><span className="tab-word">Chat</span></button>
           </Tooltip>
         ) : null}
         {/* Follow agent (f): the stage goes where the agent works; a check while on, an empty box while off. */}
@@ -2056,7 +2245,7 @@ export function Dashboard() {
   // Keep desktop Screening stage mounted (visually hidden via .dash-offstage) while secondary
   // screens are open so returning to the stage paints the decoded frame on frame 0 with zero black flash.
   const desktopStage = !phone ? (
-    <main className={`panes screening${screen.name !== "main" ? " dash-offstage" : ""}${refFront ? ` ref-front${reading.kind === "sound" ? " ref-sound" : ""}` : listOpen && !(zoomed && pane !== 2) ? (wide ? " side" : " list-open") : ""}${stripOpen ? " strip-open" : ""}${zoomed ? " zoomed" : ""}${listOpen && agentView === "seen" && enlarged && seenFiles.includes(enlarged) ? " seen-open" : ""}`} aria-label="Dashboard" inert={waiting || screen.name !== "main"} aria-hidden={screen.name !== "main" || undefined}
+    <main className={`panes screening${stageEntering ? " stage-entering" : ""}${screen.name !== "main" ? " dash-offstage" : ""}${refFront ? ` ref-front${reading.kind === "sound" ? " ref-sound" : ""}` : listOpen && !(zoomed && pane !== 2) ? (wide ? " side" : " list-open") : ""}${stripOpen ? " strip-open" : ""}${zoomed ? " zoomed" : ""}${listOpen && agentView === "seen" && enlarged && seenFiles.includes(enlarged) ? " seen-open" : ""}`} aria-label="Dashboard" inert={waiting || screen.name !== "main"} aria-hidden={screen.name !== "main" || undefined}
       style={{ "--stage-aspect": scene?.width && scene?.height ? scene.width / scene.height : 16 / 9 }}>
       {stage}
       {/* A reference being read stands beside the video, the two filling the frame's row; a click on the video brings it back alone. */}
@@ -2068,19 +2257,21 @@ export function Dashboard() {
           </button>
         </Tooltip>
       ) : null}
-      {/* The earlier lines, checks, looks and notes: right of the frame on a wide window, under
+      {/* Chat, activity, checks, and session: right of the frame on a wide window, under
           the frame (once it has stepped back) on a narrower one. Another pane filling the window
-          (+) takes the history's room too. */}
+          (+) takes the chat's room too. */}
       {listOpen && !refFront ? (
-        <PaneBoundary name="History">
-          <AgentPane {...paneProps(2)} data={data} agent={askingAgent ?? agentShown} still={still} now={now} view={agentView} onView={setAgentView} needs={needs.length} follow={follow} checks={checks} onRun={run} onAnswer={answer} onNoteSent={noteSent} onMaterial={answerMaterial}
+        <PaneBoundary name="Chat">
+          <AgentPane {...paneProps(2)} data={data} agent={askingAgent ?? agentShown} still={still} now={now} view={agentView} onView={setAgentView} needs={needs.length} follow={follow} checks={checks} onRun={run} onAnswer={answer} onNoteSent={noteSent} onSendChat={sendChat} onStopChat={stopChat} onMaterial={answerMaterial}
+            onSeek={(t, targetSceneId) => { stopPlaying(); setView((current) => ({ sceneId: targetSceneId ?? current.sceneId, time: t })); }}
+            onOpenLibrary={() => setScreen({ name: "library" })}
             underStage stageNoteOpen={Boolean(draft && !phone)} noteLine={noteLine} views={{
               session, log, checks: log, notes: log,
               seen: <SeenPane data={data} cursor={cursors[3]} enlarged={enlarged} onEnlarge={setEnlarged} still={still} onSelect={pickSeen} bare />,
             }} />
         </PaneBoundary>
       ) : null}
-      {noteField ?? <Voice data={data} agent={askingAgent ?? agentShown} now={now} scene={scene} time={time} still={still}
+      {noteField ?? <Voice data={data} agent={askingAgent ?? agentShown} now={now} scene={scene} time={time} still={still} chatOpen={historyShown && agentView === "chat"}
         onRun={run} onAnswer={answer} onMaterial={answerMaterial} onCancelRender={() => cancelRender()} onStopRecording={stopRecording} ask={inlineAsk} onShare={() => setShareOpen(true)} />}
       <PaneBoundary name="Timeline">
         <TimelinePane {...paneProps(3)} data={data} scene={scene} time={time} cursor={list === 5 ? cursors[5] : -1} selectedLayer={selectedLayer}

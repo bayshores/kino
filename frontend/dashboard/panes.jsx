@@ -38,6 +38,7 @@ import { StopLines } from "./stops.jsx";
 import { APPROVAL_WORDS, STOP_WORDS } from "./words.js";
 import { MaterialChoices, RenderDock } from "./live.jsx";
 import { useRenderFill } from "./renderFill.js";
+import { studioActivityOfLive } from "./studioState.js";
 
 const capital = (text) => String(text ?? "").replace(/^./, (letter) => letter.toUpperCase());
 
@@ -480,7 +481,7 @@ export const SessionPane = memo(function SessionPane({ data, still, cursor, sect
           {agents.map((agent) => (
             <p key={agent.id} className="row agent-row">
               <span className="agent-bot"><Bot color={agent.color} mood={moodOfRow(data, agent, now)} size={14} still={still} /></span>
-              <span className="grow agent-words"><AgentName agent={agent} />{agent.kind && agent.kind !== agent.name ? <span className="dim">{agent.kind}</span> : null}{agent.offline ? <span className="dim">Not connected</span> : null}</span>
+              <span className="grow agent-words"><AgentName agent={agent} />{agent.kind && agent.kind !== agent.name ? <span className="dim">{agent.kind}</span> : null}{agent.offline ? <span className="dim">{agent.status === "idle" ? "Ready" : "Idle"}</span> : null}</span>
               <Status status={agent.status} still={still} />
             </p>
           ))}
@@ -690,6 +691,36 @@ export const StagePane = memo(function StagePane({ data, scene, time, rev, check
   const [sceneMenuOpen, setSceneMenuOpen] = useState(false);
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
   const toolbarMenuOpen = sceneMenuOpen || zoomMenuOpen;
+
+  // Live Studio Activity overlay (real active presence, running chat, or screen recording).
+  const activePresence = useMemo(
+    () => Object.values(data.live?.latest ?? {}).find((entry) => entry?.phase === "start") ?? null,
+    [data.live],
+  );
+  const liveActivity = useMemo(
+    () => (checkpoint ? null : studioActivityOfLive({ presence: activePresence, chat: boxChat(data), recording: data.recording })),
+    [checkpoint, activePresence, data.chat, data.chatNew, data.projectId, data.recording],
+  );
+  const [pillActivity, setPillActivity] = useState(liveActivity);
+  useEffect(() => {
+    if (liveActivity) { setPillActivity(liveActivity); return undefined; }
+    if (still) { setPillActivity(null); return undefined; }
+    const timer = setTimeout(() => setPillActivity(null), 180);
+    return () => clearTimeout(timer);
+  }, [liveActivity, still]);
+
+  // Tactile 420 ms frame-land pulse whenever an agent edit advances the open project's revision.
+  const prevRevRef = useRef({ projectId: data.projectId, rev });
+  const [landRev, setLandRev] = useState(null);
+  useEffect(() => {
+    const prev = prevRevRef.current;
+    prevRevRef.current = { projectId: data.projectId, rev };
+    if (still || checkpoint || !data.projectId || prev.projectId !== data.projectId) return undefined;
+    if (!Number.isFinite(prev.rev) || !Number.isFinite(rev) || rev <= prev.rev) return undefined;
+    setLandRev(rev);
+    const timer = setTimeout(() => setLandRev((cur) => (cur === rev ? null : cur)), 450);
+    return () => clearTimeout(timer);
+  }, [data.projectId, rev, checkpoint, still]);
   // "fit" fits the frame in the pane; a number is scene pixels to screen pixels (1 = 100%).
   const [zoom, setZoom] = useState("fit");
   // The playback clock's time, on the frame grid (the paused time while paused).
@@ -1155,6 +1186,20 @@ export const StagePane = memo(function StagePane({ data, scene, time, rev, check
                 {draftDot ? <div className="note-pin drafting" style={dotStyle(draftDot)} /> : null}
                 {drag ? <div className="drag-box" style={boxStyle({ x: Math.min(drag.from.x, drag.to.x), y: Math.min(drag.from.y, drag.to.y), width: Math.abs(drag.to.x - drag.from.x), height: Math.abs(drag.to.y - drag.from.y) })} /> : null}
               </div>
+              {liveActivity ? (
+                <div className={`stage-work-sweep${still ? " still" : ""}`} aria-hidden="true">
+                  <span className="stage-work-sweep-bar" />
+                </div>
+              ) : null}
+              {pillActivity ? (
+                <div className="stage-work-pill-anchor" aria-hidden="true">
+                  <div className={`stage-work-pill${!liveActivity ? " is-leaving" : ""}${still ? " still" : ""}`} data-studio={pillActivity.id}>
+                    <span className="stage-work-tag">{pillActivity.tag}</span>
+                    <span className="stage-work-text">{pillActivity.headline}</span>
+                  </div>
+                </div>
+              ) : null}
+              {landRev != null ? <div key={`land-${landRev}`} className="stage-land-pulse" aria-hidden="true" /> : null}
               {!playing && wanted && wanted !== shown && !failed ? <span className="rendering" role="status">Rendering</span> : null}
             </div>
           )}
@@ -1230,8 +1275,8 @@ export const StagePane = memo(function StagePane({ data, scene, time, rev, check
             <Tooltip label="Bad moment" shortcut="M">
               <button type="button" className="tb icon-button mark-chip bad" onClick={() => onKey("mark-bad")} aria-label="Bad moment" aria-keyshortcuts="Shift+M"><Icon name="mark-bad" /></button>
             </Tooltip>
-            <Tooltip label="Leave a note here" shortcut="n">
-              <button type="button" className="tb icon-button mark-chip note" onClick={() => onKey("note")} aria-label="Leave a note here" aria-keyshortcuts="n"><Icon name="note" /></button>
+            <Tooltip label="Comment on frame" shortcut="n">
+              <button type="button" className="tb icon-button mark-chip note" onClick={() => onKey("note")} aria-label="Comment on frame" aria-keyshortcuts="n"><Icon name="note" /></button>
             </Tooltip>
             {marks.length ? (
               <Tooltip label="Clear marks and viewing">

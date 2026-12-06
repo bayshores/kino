@@ -160,7 +160,7 @@ export function StagePresence({ live, sceneId, scenes, layerBox, boxStyle, still
         const cursor = cursorByAgent.get(presence.agent.id);
         const overlapsCursor = cursor && cursor.x >= x - 4 && cursor.x <= x + 18 && cursor.y >= y - 4 && cursor.y <= y + 20;
         const tagX = overlapsCursor ? Math.max(x, cursor.x + 20) : x;
-        const shownText = String(text ?? "").replace(/^agent(\s*\d*):/i, (_, n) => `Agent${n}:`);
+        const shownText = String(text ?? "").replace(/^agent(\s*\d*):/i, (_, n) => `Agent${n}:`).replace(/\s*·\s*/g, ", ");
         return (
           <div key={`t:${presence.agent.id}`} className={`presence-tag${edge ? " is-edge" : ""}${leavingClass(gone, presence)}`} data-agent={presence.agent.id}
             style={{ "--who": presence.agent.color, transform: inside(tagX, y, stage.width) }}>{shownText}</div>
