@@ -47,7 +47,10 @@ jobs:
       - name: Install media and headless rendering dependencies
         run: |
           packages="ffmpeg xvfb libgbm1 libasound2t64"
-          if [ "${{ steps.apt.outputs.cache-hit }}" = true ] && sudo dpkg -i ~/apt-packages/*.deb > /dev/null; then
+          # apt-get, not dpkg -i: it puts the saved packages in order when one replaces a
+          # package the image already has, and it changes nothing when they do not fit
+          # (dpkg -i stopped halfway there, and the usual way below then failed too).
+          if [ "${{ steps.apt.outputs.cache-hit }}" = true ] && sudo apt-get install -y ~/apt-packages/*.deb > /dev/null; then
             echo "Installed from the saved packages."
             exit 0
           fi
