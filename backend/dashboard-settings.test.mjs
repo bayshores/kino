@@ -71,6 +71,15 @@ test("each render setting refuses a wrong value with a plain message", () => {
   refused({ rendering: {} }, /^Unknown setting "rendering"\.$/);
 });
 
+test("the agent app settings: which app the prompt box starts and whether its agent may read files and the web", () => {
+  assert.deepEqual(defaultSettings().agents, { app: "", tools: "kino" });
+  assert.deepEqual(mergeSettings(defaultSettings(), { agents: { app: "codex", tools: "read" } }).agents, { app: "codex", tools: "read" });
+  assert.equal(mergeSettings(mergeSettings(defaultSettings(), { agents: { app: "agy" } }), { agents: { app: "" } }).agents.app, "");
+  refused({ agents: { app: "cursor" } }, /^agents\.app is one of claude-code, codex, agy, or "" for the first one that is ready\.$/);
+  refused({ agents: { tools: "shell" } }, /^agents\.tools is kino or read\.$/);
+  assert.deepEqual(loadSettings({ agents: { app: "codex", tools: "everything" } }).settings.agents, { app: "codex", tools: "kino" });
+});
+
 test("reading saved settings keeps every valid field and drops each unknown or invalid one", () => {
   const { settings, dropped } = loadSettings({
     approvals: { "share-link": "allow", "launch-rocket": "allow" },

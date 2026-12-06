@@ -11425,8 +11425,9 @@ export function createAgentService(deps) {
       const codes = state?.codes ?? null;
       const projectId = document?.id ?? null;
       // The agent app's chat this call came from, for the dashboard's Continue (resume.mjs). Your own
-      // calls and the kino command line leave it as it is.
-      if (projectId && !replay && meta.by !== "you" && meta.client !== "cli") deps.resume?.remember(projectId, meta.app ?? null, meta.session ?? null).catch(() => {});
+      // calls and the kino command line leave it as it is, and so do the chats kino runs itself
+      // (chat.mjs): kino continues those, not the agent app's own chat.
+      if (projectId && !replay && meta.by !== "you" && meta.client !== "cli" && !deps.chat?.owns(meta.session)) deps.resume?.remember(projectId, meta.app ?? null, meta.session ?? null).catch(() => {});
       // This call starts a new turn (finishCall): the last turn's marks go before it is shown.
       const newTurn = Boolean(state && turnOver(state, now()));
       if (newTurn) deps.live.endTurn(projectId);
@@ -12104,6 +12105,13 @@ export function createAgentService(deps) {
     }
     if (live) await liveDone(live, { projectId, known, reply, finish, ms: now() - started, outcome }).catch(() => {});
     if (deps.live && meta.by === "you" && !meta.quiet) await liveAfterYou(projectId, known).catch(() => {});
+    // A chat kino runs (chat.mjs) works on the project its agent creates, opens or names. A read of
+    // another project does not move a chat that has one (`moves`).
+    if (deps.chat?.owns(meta.session) && !meta.approved) {
+      const opened = verb === "project" && ["create", "open", "duplicate"].includes(input?.action);
+      const named = !reply.isError && known && !known.trashedAt && (opened || typeof input?.project === "string");
+      await deps.chat.heard(meta.session, named ? known.document.id : null, { moves: opened || Boolean(live?.write) }).catch(() => {});
+    }
     return reply;
   }
 

@@ -6,6 +6,10 @@
 // reports one (Claude Code's JSON `result`, Codex's -o file, ACP message pieces).
 // It never runs a real agent and reads nothing from the home folder.
 //
+// A chat turn (agent/chat.mjs) asks for events as JSON lines (`--output-format stream-json`,
+// `--json`): the stubs then print their app's lines (the chat's id, a piece of a message, the
+// message, the end). A continued chat (`--resume <id>`, `exec resume <id>`) says "again in <id>".
+//
 // `agy acp` speaks the Agent Client Protocol on stdin and stdout (runAcpStub). Two more tasks
 // there need no kino: "ask permission" (asks to run a shell command, a kino tool and a file
 // read, and says what kino answered) and "say hello". ACP_STUB_SIGNED_OUT=1 makes it answer
@@ -16,6 +20,8 @@
 //   make a title      status, then an edit that adds a text layer "stub title"
 //   spend             status four times (a budget of 2 calls holds it at the third)
 //   wait forever      status, then waits until it is stopped
+//   new video         status, project create "stub video", then an edit that adds a text layer
+//   pause             status, then waits 600 ms
 //   anything else     status, then the steps for that task in the JSON file CREW_STUB_PLAN
 //                     names, if set (for a longer, realistic run of the crew screen)
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
@@ -42,26 +48,49 @@ export async function writeStubPrograms(folder) {
 export async function runStub(sdk) {
   const argv = process.argv.slice(2);
   const program = path.basename(process.argv[1]);
+  // The ready checks (agent/ready.mjs): the version, and the app's own "signed in" answer.
+  if (argv[0] === "--version") return void process.stdout.write(`9.9.9 (stub ${program})\n`);
+  if (program === "claude" && argv.join(" ") === "auth status") return void process.stdout.write('{"loggedIn":true}\n');
+  if (program === "codex" && argv.join(" ") === "login status") return void process.stdout.write("Logged in\n");
   if (program === "agy") return runAcpStub(sdk);
   let server;
   let prompt;
   let lastFile = null;
+  let stream = false;
+  let session = null;
   if (program === "claude") {
     prompt = argv[argv.indexOf("-p") + 1];
+    stream = argv[argv.indexOf("--output-format") + 1] === "stream-json";
+    session = argv.includes("--resume") ? argv[argv.indexOf("--resume") + 1] : null;
     server = JSON.parse(await readFile(argv[argv.indexOf("--mcp-config") + 1], "utf8")).mcpServers.kino;
     if (!argv.includes("--strict-mcp-config") || argv[argv.indexOf("--allowedTools") + 1] !== "mcp__kino" || argv[argv.indexOf("--tools") + 1] !== "") throw new Error("kino tools are not the only ones allowed");
   } else {
     prompt = argv.at(-1);
     lastFile = argv[argv.indexOf("-o") + 1];
+    stream = argv.includes("--json");
+    session = argv[1] === "resume" ? argv.at(-2) : null;
     const settings = Object.fromEntries(argv.flatMap((arg, index) => (argv[index - 1] === "-c" ? [arg.split(/=(.*)/s).slice(0, 2)] : [])));
     if (settings["mcp_servers.kino.default_tools_approval_mode"] !== '"approve"') throw new Error("kino tools are not approved");
     if (settings.sandbox_mode !== '"read-only"' || argv[argv.indexOf("--disable") + 1] !== "shell_tool") throw new Error("the shell is not off");
     const env = Object.fromEntries([...String(settings["mcp_servers.kino.env"] ?? "{}").matchAll(/([A-Z_]+)="([^"]*)"/g)].map((match) => [match[1], match[2]]));
     server = { command: JSON.parse(settings["mcp_servers.kino.command"]), args: JSON.parse(settings["mcp_servers.kino.args"]), env };
   }
-  const message = `stub ${program} done\n${(await work(sdk, program === "claude" ? "claude-code" : "codex-mcp-client", server, prompt)).join("\n")}`;
+  const print = (line) => process.stdout.write(`${JSON.stringify(line)}\n`);
+  const chat = session ?? `stub-${program}-1`;
+  if (stream && program === "claude") {
+    print({ type: "system", subtype: "init", session_id: chat });
+    print({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "stub claude " } } });
+  } else if (stream) print({ type: "thread.started", thread_id: chat });
+  const message = `stub ${program} ${session ? `again in ${session}` : "done"}\n${(await work(sdk, program === "claude" ? "claude-code" : "codex-mcp-client", server, prompt)).join("\n")}`;
   if (lastFile) await writeFile(lastFile, message);
-  process.stdout.write(program === "claude" ? `${JSON.stringify({ type: "result", result: message })}\n` : `${message}\n`);
+  if (!stream) process.stdout.write(program === "claude" ? `${JSON.stringify({ type: "result", result: message })}\n` : `${message}\n`);
+  else if (program === "claude") {
+    print({ type: "assistant", message: { content: [{ type: "text", text: message }] } });
+    print({ type: "result", subtype: "success", is_error: false, result: message, session_id: chat });
+  } else {
+    print({ type: "item.completed", item: { type: "agent_message", text: message } });
+    print({ type: "turn.completed" });
+  }
 }
 
 // Does the prompt's task with kino's MCP server `server` {command, args, env}. Answers one line per call.
@@ -86,6 +115,11 @@ async function work(sdk, clientName, server, prompt, { stopped = new Promise(() 
     for (let index = 0; index < 3; index += 1) lines.push(`status: ${(await call("status", {})).split("\n")[0]}`);
   } else if (task === "wait forever") {
     await stopped;
+  } else if (task === "new video") {
+    lines.push(`project: ${(await call("project", { action: "create", name: "stub video", width: 640, height: 360, duration: 4 })).split("\n")[0]}`);
+    lines.push(`edit: ${(await call("edit", { ops: [{ op: "add_layer", layerType: "text", name: "stub title", properties: { text: "hello" } }] })).split("\n")[0]}`);
+  } else if (task === "pause") {
+    await new Promise((resolve) => setTimeout(resolve, 600));
   } else if (process.env.CREW_STUB_PLAN) {
     // A plan file for a longer run (a demo of the crew screen): {"<task>": [steps]}, where a step
     // is {tool, args} (a kino call), {pause: ms}, or {loop: [steps]} (repeats until stopped).
