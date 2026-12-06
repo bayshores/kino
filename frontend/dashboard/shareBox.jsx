@@ -6,6 +6,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { listShares } from "./api.js";
+import { copyText } from "./copyText.js";
 import { Btn, Icon, Segmented } from "./controls.jsx";
 import { ago, cut } from "./format.js";
 import "./shareBox.css";
@@ -49,7 +50,13 @@ export function ShareBox({ data, now, onMake, onRevoke, onClose }) {
     return () => window.removeEventListener("pointerdown", outside, true);
   }, []);
 
-  const copy = async (text) => { try { await navigator.clipboard.writeText(text); setCopied(true); } catch { setCopied(false); } };
+  useEffect(() => {
+    if (!copied) return undefined;
+    const timer = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
+
+  const copy = async (text) => { setCopied(await copyText(text)); };
   async function make(event) {
     event.preventDefault();
     const name = label.trim() || "Shared link";

@@ -57,6 +57,7 @@ import { followStart, newestPresence, serverNow } from "./presence.js";
 import { BriefCard } from "./brief.jsx";
 import { BriefScreen } from "./briefPage.jsx";
 import { ShareBox } from "./shareBox.jsx";
+import { copyText } from "./copyText.js";
 import { ApprovalCard, ApprovalScreen, CommandLine, ConfirmBox, HelpScreen, ProjectsScreen, TranscriptScreen, TurnScreen, VariantsScreen } from "./screens.jsx";
 import { SettingsScreen } from "./settings.jsx";
 import { StopCard, StopDone, StopElsewhere, StopScreen, StopsCard, StopSettings } from "./stops.jsx";
@@ -1461,8 +1462,8 @@ export function Dashboard() {
       const reply = await server.act("project", { action: "share", id: projectId, role: "view", name: "made on the dashboard" });
       if (reply.isError) { say(reply.text, true); return; }
       setShare(reply.data.url);
-      try { await navigator.clipboard.writeText(reply.data.url); say("View link made and copied. Revoke it in the share box."); }
-      catch { say("View link made. Revoke it in the share box."); }
+      const copied = await copyText(reply.data.url);
+      say(copied ? "View link made and copied. Revoke it in the share box." : "View link made. Revoke it in the share box.");
     } catch (cause) { fail(cause); }
   }, [projectId, say, fail]);
 

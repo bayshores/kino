@@ -2183,6 +2183,8 @@ test("the shares screen makes a link and revokes it, and the revoked link stops 
   const url = await browser.waitFor(`${q(".share-made .share-url")}?.innerText`, { what: "the new link" });
   const token = url.split("#share=")[1];
   assert.ok(token, url);
+  await browser.click(q(".share-made button"));
+  await browser.waitFor(`${q(".share-made button")}?.getAttribute("aria-label")?.includes("Copied")`, { what: "copy button confirms copied" });
   const made = await until(async () => (await (await server.api("/api/projects/orbit/shares")).json()).shares.find((entry) => entry.label === "for Bo"), "the link on the server");
   assert.equal(made.role, "comment");
   await browser.waitFor(`[...document.querySelectorAll(".share-list li")].some((row) => row.innerText.includes("for Bo") && row.innerText.includes("Comment") && !row.classList.contains("revoked"))`, { what: "the row" });
