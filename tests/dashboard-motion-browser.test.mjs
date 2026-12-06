@@ -85,6 +85,7 @@ before(async () => {
       { op: "add_layer", type: "text", name: "Title", text: "Retina Motion Guard", x: 240, y: 300, width: 800, height: 100, fontSize: 64, color: "#f4f2ec" },
     ],
   });
+  await ctx.browser.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
   await ctx.open(`${ctx.appUrl}?project=motion`);
   await ctx.browser.setViewport(1440, 900, { scaleFactor: 2 });
   await ctx.browser.setTheme("dark");
@@ -108,6 +109,9 @@ test("2x Retina theme switch expands smoothly from button origin past 50% and co
       async () => { await browser.click(q(".theme-switch"), `theme switch to ${target}`); },
       { maxFrames: 60, maxMs: 1400, settleMs: 750 },
     );
+
+    const afterTheme = await browser.evaluate(`document.documentElement.dataset.theme`);
+    assert.equal(afterTheme, target, `clicking .theme-switch should land on ${target}, got ${afterTheme}`);
 
     const afterShot = await browser.send("capture", {}, 5000);
     assert.ok(!afterShot.empty && afterShot.data, `settled capture after -> ${target} should not be empty`);
@@ -172,11 +176,10 @@ test("2x Retina theme switch expands smoothly from button origin past 50% and co
     }
 
     // (a) Early partial frame switches pixels closer to the .theme-switch button origin first.
-    // Skip <= 0.05 pre-transition frames (hover/cursor noise) and allow up to 0.96 for slow xvfb captures.
-    const early = stats.find((s) => s.ratio >= 0.05 && s.ratio <= 0.96);
+    const early = stats.find((s) => s.ratio >= 0.02 && s.ratio <= 0.92);
     assert.ok(early, `expected an early partial transition frame for -> ${target}; ratios=${stats.map((s) => s.ratio.toFixed(2)).join(",")}`);
     assert.ok(early.avgSwitchedDist < early.avgUnswitchedDist,
-      `early transition pixels for -> ${target} should be closer to button origin (${Math.round(early.avgSwitchedDist)} < ${Math.round(early.avgUnswitchedDist)})`);
+      `early transition pixels for -> ${target} (r=${early.ratio.toFixed(2)}, n=${flipping.length}) should be closer to button origin (${Math.round(early.avgSwitchedDist)} < ${Math.round(early.avgUnswitchedDist)})`);
 
     // (b) Mid-transition frame expands past 50% width and height (catches 2x half-size circle bug).
     const mid = stats.find((s) => s.ratio >= 0.35 && s.ratio < 0.98 && s.spanW > 0.5 && s.spanH > 0.5);
