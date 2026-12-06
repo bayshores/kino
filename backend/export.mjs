@@ -2267,20 +2267,21 @@ function frameSampleTimes(scene, time, options, dimensions, fonts, design = fals
   return motionSampleTimes(time, options.duration ?? scene.duration, options.fps ?? 30, options.motionBlur, frameMotionSamples(scene, time, options, dimensions, fonts));
 }
 
-// Script layers drawn a batch of output frames at a time, before those frames: each script layer
-// mounts once a batch, not once a frame. The script renderer holds one module at a time, so a scene
-// with two or more script layers drawn one frame at a time mounted each of them every frame (a draft
-// export with three of them drew 1.3 frames a second, 3.2 in batches; measured 2026-11-23). Each
-// frame's own prepare then finds its pictures drawn (script-layer-frames.mjs). `timesOf(index)`: the
-// scene times frame `index` draws. Gives ready(index, signal), a promise of that frame's batch's
-// failures by scene time (prepareEach). SCRIPT_BATCH frames: with three layers, two batches held
-// are 48 pictures, under the 64 a scene holds anyway. Exported for tests.
+// Script layers drawn a batch of output frames at a time, before those frames: each batch prepares
+// all script layers concurrently across the affinity-routed LRU worker pool (script-layer-frames.mjs,
+// script-frames.mjs), so each script mounts once and stays warm across the export. `timesOf(index)`:
+// the scene times frame `index` draws. Gives ready(index, signal), a promise of that frame's batch's
+// failures by scene time (prepareEach). When `prefetch` is true (movie exports), once a batch finishes
+// the next batch starts immediately while this batch's frames rasterize and encode, bounded to one
+// batch ahead so peak memory stays within two batches. Exported for tests.
 const SCRIPT_BATCH = 8;
-export function scriptBatches(scripts, count, timesOf, size = SCRIPT_BATCH) {
+export function scriptBatches(scripts, count, timesOf, size = SCRIPT_BATCH, { prefetch = false } = {}) {
   if (!scripts) return null;
   const started = new Map();
-  return (index, signal) => {
-    const batch = Math.floor(index / size);
+  const armed = new Set();
+  let requested = -1;
+  const launch = (batch, signal) => {
+    if (batch * size >= count) return null;
     if (!started.has(batch)) {
       const times = [];
       for (let at = batch * size; at < Math.min(count, (batch + 1) * size); at += 1) times.push(...timesOf(at));
@@ -2289,8 +2290,21 @@ export function scriptBatches(scripts, count, timesOf, size = SCRIPT_BATCH) {
       started.set(batch, job);
       // Frames are drawn a few at a time in order: a batch two back is done.
       started.delete(batch - 2);
+      armed.delete(batch - 2);
     }
     return started.get(batch);
+  };
+  return (index, signal) => {
+    const batch = Math.floor(index / size);
+    if (batch > requested) requested = batch;
+    const job = launch(batch, signal);
+    if (prefetch && !armed.has(batch) && (batch + 1) * size < count) {
+      armed.add(batch);
+      void job.then(() => {
+        if (!signal?.aborted && batch <= requested) launch(batch + 1, signal);
+      }, () => {});
+    }
+    return job;
   };
 }
 
@@ -4303,7 +4317,7 @@ async function exportSceneNow(
     // opaque, so its pixels are the ones its PNG held (see straightAlpha for the others).
     const rawFrames = !useFiles && (Boolean(rasterizer) || backgroundIsOpaque(scene));
     let renderedBytes = 0;
-    const scriptsReady = scriptBatches(media.scripts, frameCount, (index) => frameSampleTimes(scene, frameTimes[index], { ...options, fps, duration }, dimensions, fonts, design));
+    const scriptsReady = scriptBatches(media.scripts, frameCount, (index) => frameSampleTimes(scene, frameTimes[index], { ...options, fps, duration }, dimensions, fonts, design), SCRIPT_BATCH, { prefetch: true });
     const frames = producerSignal => orderedFrames(frameTimes, async (time, index) => {
       // A windowed export draws each frame with its window's video pictures, and says when it is
       // drawn so the window can be deleted.

@@ -357,3 +357,166 @@ test("aborting a script render mid-draw stops the stuck worker immediately and u
   const [frame] = await second;
   assert.ok(frame.png, "queued render completes on a fresh worker");
 });
+
+test("alternating between 5 scripts across 3 batches mounts each script once with strict isolation", { skip }, async (t) => {
+  const multi = createScriptRenderer({ workers: 1, maxSlots: 6 });
+  t.after(() => multi.close());
+  const palette = [
+    ["a", "#ff0000", [255, 0, 0, 255]],
+    ["b", "#00ff00", [0, 255, 0, 255]],
+    ["c", "#0000ff", [0, 0, 255, 255]],
+    ["d", "#ffff00", [255, 255, 0, 255]],
+    ["e", "#00ffff", [0, 255, 255, 255]],
+  ];
+  const makeScript = (id, hex) => `export default function setup(layer) {
+    globalThis.__kinoSlotTag = "${id}";
+    const ctx = layer.canvas.getContext("2d");
+    return (frame) => {
+      if (globalThis.__kinoSlotTag !== "${id}") throw new Error("cross-slot state leak: " + globalThis.__kinoSlotTag);
+      ctx.fillStyle = "${hex}";
+      ctx.fillRect(0, 0, Math.max(4, frame.width * frame.progress), frame.height);
+    };
+  }`;
+  const scripts = palette.map(([id, hex, rgba]) => ({ id, rgba, script: makeScript(id, hex) }));
+  for (const batchTimes of [[0.2, 0.4], [0.8, 1.0], [1.4, 1.6]]) {
+    for (const item of scripts) {
+      const results = await multi.render({ script: item.script, width: 40, height: 20, name: item.id, frames: batchTimes.map((time) => frameAt(time)) });
+      for (const result of results) {
+        assert.ok(result.png, result.error?.message);
+        const pic = await pixels(result.png);
+        assert.deepEqual(pic.at(1, 10), item.rgba, `script ${item.id} drew its own isolated color`);
+      }
+    }
+  }
+  const stats = multi.stats();
+  assert.equal(stats.workersSpawned, 1, "single-worker pool spawns once");
+  assert.equal(stats.mounts, 5, "each of the 5 scripts mounted once across 3 batches");
+  assert.equal(stats.draws, 30, "5 scripts x 6 frames drawn");
+  assert.equal(stats.evictions, 0, "no evictions under maxSlots");
+});
+
+test("LRU eviction unmounts the oldest slot past maxSlots and remounts cleanly later", { skip }, async (t) => {
+  const lru = createScriptRenderer({ workers: 1, maxSlots: 3 });
+  t.after(() => lru.close());
+  const solid = (hex) => `export default function setup(layer) {
+    const ctx = layer.canvas.getContext("2d");
+    return () => { ctx.fillStyle = "${hex}"; ctx.fillRect(0, 0, 40, 20); };
+  }`;
+  const A = solid("#ff0000"), B = solid("#00ff00"), C = solid("#0000ff"), D = solid("#ffff00");
+  const drawOne = async (script, expected) => {
+    const [res] = await lru.render({ script, width: 40, height: 20, frames: [frameAt(0.5)] });
+    assert.ok(res.png, res.error?.message);
+    assert.deepEqual((await pixels(res.png)).at(10, 10), expected);
+  };
+  await drawOne(A, [255, 0, 0, 255]);
+  await drawOne(B, [0, 255, 0, 255]);
+  await drawOne(C, [0, 0, 255, 255]);
+  assert.equal(lru.stats().mounts, 3);
+  assert.equal(lru.stats().evictions, 0);
+  // Touch A so B becomes the least-recently-used slot.
+  await drawOne(A, [255, 0, 0, 255]);
+  assert.equal(lru.stats().mounts, 3, "touching A is a cache hit");
+  // Mounting D exceeds maxSlots=3 and evicts B.
+  await drawOne(D, [255, 255, 0, 255]);
+  assert.equal(lru.stats().mounts, 4);
+  assert.equal(lru.stats().evictions, 1);
+  assert.equal(lru.stats().cachedSlots, 3);
+  // C and A are still cached (zero extra mounts).
+  await drawOne(C, [0, 0, 255, 255]);
+  await drawOne(A, [255, 0, 0, 255]);
+  assert.equal(lru.stats().mounts, 4, "C and A stayed warm after B was evicted");
+  // B was evicted, so requesting B remounts cleanly (evicting D).
+  await drawOne(B, [0, 255, 0, 255]);
+  assert.equal(lru.stats().mounts, 5);
+  assert.equal(lru.stats().evictions, 2);
+  assert.equal(lru.stats().cachedSlots, 3);
+});
+
+test("distinct scripts run in parallel across affinity-routed workers while single-script usage spawns only 1 worker", async (t) => {
+  const { EventEmitter } = await import("node:events");
+  const { PassThrough } = await import("node:stream");
+  const png4x4 = createCanvas(4, 4).toBuffer("image/png").toString("base64");
+  const makeFakePool = () => {
+    let spawned = 0, closedCount = 0, inFlight = 0, maxInFlight = 0;
+    const drawWorkerBySlot = new Map();
+    const spawn = () => {
+      spawned += 1;
+      const workerNum = spawned;
+      let exited = false;
+      const child = Object.assign(new EventEmitter(), {
+        pid: 200000 + workerNum,
+        exitCode: null,
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        unref() {},
+        kill() {
+          if (exited) return;
+          exited = true;
+          closedCount += 1;
+          this.exitCode = 0;
+          this.emit("exit", 0, null);
+          this.emit("close", 0, null);
+        },
+      });
+      child.stdin.on("end", () => child.kill());
+      queueMicrotask(() => child.stdout.write(`${JSON.stringify({ type: "ready" })}\n`));
+      let buf = "";
+      child.stdin.setEncoding("utf8");
+      child.stdin.on("data", (chunk) => {
+        buf += chunk;
+        let idx;
+        while ((idx = buf.indexOf("\n")) !== -1) {
+          const msg = JSON.parse(buf.slice(0, idx));
+          buf = buf.slice(idx + 1);
+          if (msg.type === "mount") {
+            child.stdout.write(`${JSON.stringify({ id: msg.id, ok: true })}\n`);
+          } else if (msg.type === "draw") {
+            inFlight += 1;
+            if (inFlight > maxInFlight) maxInFlight = inFlight;
+            if (!drawWorkerBySlot.has(msg.slot)) drawWorkerBySlot.set(msg.slot, new Set());
+            drawWorkerBySlot.get(msg.slot).add(workerNum);
+            setTimeout(() => {
+              inFlight -= 1;
+              if (!exited) child.stdout.write(`${JSON.stringify({ id: msg.id, ok: true, png: png4x4, empty: false })}\n`);
+            }, 35);
+          }
+        }
+      });
+      return child;
+    };
+    return { spawn, getSpawned: () => spawned, getClosed: () => closedCount, getMaxInFlight: () => maxInFlight, drawWorkerBySlot };
+  };
+
+  // Single script lazily spawns only 1 worker even when called concurrently.
+  const singleEnv = makeFakePool();
+  const single = createScriptRenderer({ spawn: singleEnv.spawn, electronExecutable: process.execPath, workers: 4 });
+  t.after(() => single.close());
+  const oneScript = "export default () => () => {};";
+  await Promise.all([
+    single.render({ script: oneScript, width: 4, height: 4, frames: [frameAt(0)] }),
+    single.render({ script: oneScript, width: 4, height: 4, frames: [frameAt(0.5)] }),
+  ]);
+  assert.equal(single.stats().workersSpawned, 1, "single script spawns only 1 worker");
+  assert.equal(single.stats().mounts, 1, "single script mounts once");
+  await single.close();
+  assert.equal(singleEnv.getClosed(), 1, "single worker exited cleanly on close");
+
+  // 3 distinct scripts run concurrently across 3 workers and stick to their affinity workers on batch 2.
+  const multiEnv = makeFakePool();
+  const pool = createScriptRenderer({ spawn: multiEnv.spawn, electronExecutable: process.execPath, workers: 3 });
+  t.after(() => pool.close());
+  const scripts = [0, 1, 2].map((i) => `export default () => () => { /* s${i} */ };`);
+  await Promise.all(scripts.map((script) => pool.render({ script, width: 4, height: 4, frames: [frameAt(0)] })));
+  assert.equal(pool.stats().workersSpawned, 3, "3 concurrent scripts grow the pool to 3 workers");
+  assert.ok(multiEnv.getMaxInFlight() >= 2, `distinct scripts ran in parallel (maxInFlight=${multiEnv.getMaxInFlight()})`);
+  assert.equal(pool.stats().mounts, 3);
+  await Promise.all(scripts.map((script) => pool.render({ script, width: 4, height: 4, frames: [frameAt(0.5)] })));
+  assert.equal(pool.stats().mounts, 3, "batch 2 hit cached slots on each script's affinity worker");
+  for (const workers of multiEnv.drawWorkerBySlot.values()) {
+    assert.equal(workers.size, 1, "each script always routed to the same affinity worker");
+  }
+  await pool.close();
+  assert.equal(multiEnv.getClosed(), 3, "all 3 workers exited cleanly with zero leaks");
+  assert.equal(pool.stats().activeWorkers, 0);
+});

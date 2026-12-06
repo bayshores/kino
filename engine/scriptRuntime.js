@@ -232,11 +232,26 @@ function scriptRuntime(inWorker) {
     return decoded;
   }
 
+  function unmount() {
+    stopTimers();
+    if (mounted) {
+      for (const bitmap of Object.values(mounted.images)) bitmap?.close?.();
+      if (mounted.kind === "webgl" || mounted.kind === "webgl2") {
+        try { mounted.context?.getExtension?.("WEBGL_lose_context")?.loseContext(); } catch { /* already lost */ }
+      }
+      try { mounted.canvas.width = 0; mounted.canvas.height = 0; } catch { /* ignore */ }
+      try { if (mounted.fitted) { mounted.fitted.canvas.width = 0; mounted.fitted.canvas.height = 0; } } catch { /* ignore */ }
+      try { if (mounted.scratch) { mounted.scratch.canvas.width = 0; mounted.scratch.canvas.height = 0; } } catch { /* ignore */ }
+      mounted = null;
+    }
+    if (moduleUrl) { URL.revokeObjectURL(moduleUrl); moduleUrl = ""; }
+    for (const url of libraryUrls) URL.revokeObjectURL(url);
+    libraryUrls = [];
+  }
+
   async function mount(message) {
     const { id, script, width, height, pixelRatio, name } = message;
-    stopTimers();
-    if (mounted) for (const bitmap of Object.values(mounted.images)) bitmap?.close?.();
-    mounted = null;
+    unmount();
     clock = 0;
     restartRandom();
     let images;
@@ -381,6 +396,7 @@ function scriptRuntime(inWorker) {
     if (!message || message.kino !== "script") return;
     if (message.type === "mount") void mount(message);
     else if (message.type === "draw") void draw(message);
+    else if (message.type === "unmount") unmount();
   });
   post({ type: "ready" });
 }

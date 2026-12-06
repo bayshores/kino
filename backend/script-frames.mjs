@@ -1,10 +1,12 @@
-// Draws the frames of a script layer: the agent's drawing module runs in its own Electron process
-// (desktop/script-worker.cjs), in a sandboxed frame with no network (engine/scriptRuntime.js), and
-// each frame comes back as a PNG. One process stays open between calls, and a module stays mounted
-// while its script, size, pixel ratio and images are the same, because an export asks for
-// hundreds of frames.
+// Draws the frames of script layers: each drawing module runs in an Electron script worker
+// (desktop/script-worker.cjs), in its own sandboxed iframe with no network (engine/scriptRuntime.js),
+// and each frame comes back as a PNG. Workers keep up to `maxSlots` (default 12) modules mounted in
+// a bounded LRU cache so multi-script exports mount each layer once instead of remounting every
+// batch. Distinct scripts running concurrently are affinity-routed across a lazy, bounded pool of
+// workers (single-script work still starts only one worker).
 import { spawn as nodeSpawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { cpus } from "node:os";
 import path from "node:path";
 import { SCRIPT_LIMITS, tooLongMessage } from "../engine/scriptRuntime.js";
 import { endWithService } from "./child-exit.mjs";
@@ -27,6 +29,19 @@ const MAX_IMAGE_BYTES = 48 * 1024 * 1024;
 // 0.9 MB) the request stays under the worker's 96 MB line limit.
 const MAX_INPUT_BYTES = 68 * 1024 * 1024;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const DEFAULT_MAX_SLOTS = 12;
+const MAX_SLOTS_CAP = 16;
+const MAX_WORKERS_CAP = 8;
+
+function defaultWorkerCount() {
+  return Math.min(4, Math.max(1, Math.floor(cpus().length / 4)));
+}
+
+function clampWhole(value, fallback, maximum) {
+  if (value === undefined) return fallback;
+  if (!Number.isSafeInteger(value) || value < 1) throw new RangeError(`Expected a whole number of at least 1, got ${value}.`);
+  return Math.min(maximum, value);
+}
 
 function abortError(signal) {
   const error = new Error("Script frames were cancelled.");
@@ -84,22 +99,90 @@ function errorOf(reply, time) {
   return error;
 }
 
+function sortedEntries(map) {
+  return Object.entries(map ?? {}).sort(([a], [b]) => (a < b ? -1 : 1));
+}
+
+function mountKeyOf({ script, width, height, pixelRatio, name }, imageEntries, modelEntries) {
+  const hash = createHash("sha256").update(JSON.stringify([script, width, height, pixelRatio, name ?? ""]));
+  for (const [key, bytes] of imageEntries) hash.update(`\n${key}:${bytes?.length ?? -1}:`).update(bytes ?? Buffer.alloc(0));
+  for (const [key, bytes] of modelEntries) hash.update(`\nmodel ${key}:${bytes?.length ?? -1}:`).update(bytes ?? Buffer.alloc(0));
+  return hash.digest("hex");
+}
+
 /**
- * Starts nothing until the first render. `options.directory`: where the worker's private profile
+ * Starts nothing until the first render. `options.directory`: where each worker's private profile
  * folder goes (the system's temporary folder by default). `options.electronExecutable` and
  * `options.env` (KINO_ELECTRON_EXECUTABLE, KINO_ELECTRON_PACKAGED) choose the Electron to run, as
- * for the raster workers.
+ * for the raster workers. `options.workers` caps the lazy affinity-routed worker pool (default up
+ * to 4 on multi-core machines); `options.maxSlots` caps the LRU script cache per worker (default 12).
  */
 export function createScriptRenderer(options = {}) {
   const env = options.env ?? process.env;
   const spawn = options.spawn ?? nodeSpawn;
-  let worker = null;
-  let mountedKey = null;
-  let queue = Promise.resolve();
+  const maxWorkers = clampWhole(options.workers, defaultWorkerCount(), MAX_WORKERS_CAP);
+  const maxSlots = clampWhole(options.maxSlots, DEFAULT_MAX_SLOTS, MAX_SLOTS_CAP);
+  // Bounded pool of worker slots, created lazily as concurrent distinct scripts need them.
+  const pool = [];
+  // Sticky routing from mountKey -> pool slot; cleaned on eviction or reset so size stays bounded.
+  const affinity = new Map();
   let closed = false;
   let nextId = 1;
+  let workersSpawned = 0;
+  let mounts = 0;
+  let draws = 0;
+  let evictions = 0;
 
-  async function startWorker(signal) {
+  function clearSlotCache(slot) {
+    for (const key of slot.mountedKeys) {
+      if (affinity.get(key) === slot && !slot.inFlightKeys.has(key)) affinity.delete(key);
+    }
+    slot.mountedKeys.clear();
+  }
+
+  function touchSlotKey(slot, key) {
+    slot.mountedKeys.delete(key);
+    slot.mountedKeys.add(key);
+  }
+
+  function evictOldestIfFull(slot) {
+    while (slot.mountedKeys.size > maxSlots) {
+      const oldest = slot.mountedKeys.values().next().value;
+      slot.mountedKeys.delete(oldest);
+      evictions += 1;
+      if (affinity.get(oldest) === slot && !slot.inFlightKeys.has(oldest)) affinity.delete(oldest);
+    }
+  }
+
+  function chooseWorker(key) {
+    const pinned = affinity.get(key);
+    if (pinned && pool.includes(pinned)) return pinned;
+    // Reuse an idle worker with free cache room so single-script or sequential work spawns only 1 worker.
+    const idleWithRoom = pool.find((slot) => slot.active === 0 && slot.mountedKeys.size < maxSlots);
+    if (idleWithRoom) {
+      affinity.set(key, idleWithRoom);
+      return idleWithRoom;
+    }
+    // Grow lazily when distinct scripts overlap concurrently (or existing workers' LRU caches are full).
+    if (pool.length < maxWorkers) {
+      const created = { id: pool.length, state: null, queue: Promise.resolve(), active: 0, mountedKeys: new Set(), inFlightKeys: new Map() };
+      pool.push(created);
+      affinity.set(key, created);
+      return created;
+    }
+    // Pool is at capacity: pick the least-loaded worker, breaking ties by fewest cached scripts.
+    let best = pool[0];
+    for (let index = 1; index < pool.length; index += 1) {
+      const candidate = pool[index];
+      if (candidate.active < best.active || (candidate.active === best.active && candidate.mountedKeys.size < best.mountedKeys.size)) {
+        best = candidate;
+      }
+    }
+    affinity.set(key, best);
+    return best;
+  }
+
+  async function startWorker(slot, signal) {
     if (signal?.aborted) throw abortError(signal);
     const folder = await makeTempFolder("kino-script-", options.directory ? { root: options.directory } : {});
     const launchEnv = { ...env };
@@ -109,12 +192,14 @@ export function createScriptRenderer(options = {}) {
     const args = [
       "--kino-script-worker",
       `--kino-script-directory=${folder}`,
+      `--kino-script-max-slots=${maxSlots}`,
       `--user-data-dir=${path.join(folder, "profile")}`,
       `--disk-cache-dir=${path.join(folder, "profile", "cache")}`,
       `--crash-dumps-dir=${path.join(folder, "crashes")}`,
     ];
     // The copy pinned when the server started (launch-files.mjs), not the checkout as it is now.
     if (!packaged) args.unshift(launchPath("desktop/script-worker.cjs"));
+    workersSpawned += 1;
     const child = endWithService(spawn(executable, args, { env: launchEnv, stdio: ["pipe", "pipe", "pipe"], windowsHide: true }));
     lowerIfBackground(child);
     const state = { child, folder, pending: new Map(), stderr: "", stopped: null, exited: null };
@@ -124,7 +209,10 @@ export function createScriptRenderer(options = {}) {
     const stop = (reason) => {
       if (state.stopped) return;
       state.stopped = reason;
-      if (worker === state) { worker = null; mountedKey = null; }
+      if (slot.state === state) {
+        slot.state = null;
+        clearSlotCache(slot);
+      }
       rejectReady(reason);
       for (const entry of state.pending.values()) { clearTimeout(entry.timer); entry.reject(reason); }
       state.pending.clear();
@@ -153,7 +241,7 @@ export function createScriptRenderer(options = {}) {
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk) => { state.stderr = (state.stderr + chunk).slice(-2000); });
     child.on("error", (error) => stop(new Error(error?.code === "ENOENT" ? "The Electron runtime for script layers was not found. Run npm ci or use the kino Mac app." : `The script worker could not start: ${error?.message}`)));
-    child.on("exit", (code, signal) => stop(new Error(`The script worker stopped (${signal ?? `exit code ${code}`}). ${state.stderr.replace(/\s+/g, " ").trim().slice(-300)}`.trim())));
+    child.on("exit", (code, signalName) => stop(new Error(`The script worker stopped (${signalName ?? `exit code ${code}`}). ${state.stderr.replace(/\s+/g, " ").trim().slice(-300)}`.trim())));
     child.stdin.on("error", () => stop(new Error("The script worker stopped taking requests.")));
     // An idle worker never keeps this process running; a request in hand keeps its timer.
     child.unref();
@@ -173,7 +261,7 @@ export function createScriptRenderer(options = {}) {
     return state;
   }
 
-  // One request to the worker. Past the backstop the worker is stopped and the request answers
+  // One request to a worker. Past the backstop the worker is stopped and the request answers
   // that the script took too long (the next request starts a new worker).
   function call(state, request, backstopMs, time, signal) {
     return new Promise((resolve, reject) => {
@@ -192,7 +280,7 @@ export function createScriptRenderer(options = {}) {
         signal?.removeEventListener("abort", onAbort);
         state.pending.delete(id);
         state.stop(new Error("The script worker did not answer in time."));
-        resolve({ ok: false, message: tooLongMessage(time), phase: request.type === "mount" ? "setup" : "draw", reset: true });
+        resolve({ ok: false, message: tooLongMessage(time), phase: request.type === "mount" ? "setup" : "draw", reset: true, resetAll: true });
       }, backstopMs);
       const finishResolve = (value) => {
         signal?.removeEventListener("abort", onAbort);
@@ -208,20 +296,14 @@ export function createScriptRenderer(options = {}) {
     });
   }
 
-  async function ensureWorker(signal) {
-    if (worker && !worker.stopped) return worker;
-    worker = await startWorker(signal);
-    mountedKey = null;
-    return worker;
+  async function ensureWorker(slot, signal) {
+    if (slot.state && !slot.state.stopped) return slot.state;
+    slot.state = await startWorker(slot, signal);
+    clearSlotCache(slot);
+    return slot.state;
   }
 
-  async function renderNow({ script, width, height, pixelRatio, frames, images, models, signal, name }, { pixelWidth, pixelHeight }) {
-    const sorted = (map) => Object.entries(map ?? {}).sort(([a], [b]) => (a < b ? -1 : 1));
-    const imageEntries = sorted(images), modelEntries = sorted(models);
-    const hash = createHash("sha256").update(JSON.stringify([script, width, height, pixelRatio, name ?? ""]));
-    for (const [key, bytes] of imageEntries) hash.update(`\n${key}:${bytes?.length ?? -1}:`).update(bytes ?? Buffer.alloc(0));
-    for (const [key, bytes] of modelEntries) hash.update(`\nmodel ${key}:${bytes?.length ?? -1}:`).update(bytes ?? Buffer.alloc(0));
-    const key = hash.digest("hex");
+  async function renderNow(slot, { script, width, height, pixelRatio, frames, signal, name }, { pixelWidth, pixelHeight }, key, imageEntries, modelEntries) {
     const encode = (entries) => Object.fromEntries(entries.map(([entry, bytes]) => [entry, bytes ? Buffer.from(bytes).toString("base64") : null]));
     const results = [];
     for (let index = 0; index < frames.length; index += 1) {
@@ -230,27 +312,43 @@ export function createScriptRenderer(options = {}) {
       const time = frame.time;
       let reply;
       try {
-        const state = await ensureWorker(signal);
-        if (mountedKey !== key) {
-          mountedKey = null;
+        const state = await ensureWorker(slot, signal);
+        if (!slot.mountedKeys.has(key)) {
           // The library text goes only to a module that imports it.
           const libraries = await scriptLibrariesFor(script);
-          const mounted = await call(state, { type: "mount", script, width, height, pixelRatio, name: name ?? "",
+          const mounted = await call(state, { type: "mount", slot: key, script, width, height, pixelRatio, name: name ?? "",
             images: encode(imageEntries), models: encode(modelEntries), libraries, time }, BACKSTOP_MS.setup, time, signal);
+          if (mounted.evicted) {
+            slot.mountedKeys.delete(mounted.evicted);
+            evictions += 1;
+            if (affinity.get(mounted.evicted) === slot && !slot.inFlightKeys.has(mounted.evicted)) affinity.delete(mounted.evicted);
+          }
+          if (mounted.resetAll) clearSlotCache(slot);
           if (!mounted.ok) {
             // Loading or setup failed: no frame of this call can be drawn.
             const error = errorOf({ ...mounted, phase: mounted.phase === "load" ? "load" : "setup" }, time);
             while (results.length < frames.length) results.push({ error });
             return results;
           }
-          mountedKey = key;
+          mounts += 1;
+          touchSlotKey(slot, key);
+          affinity.set(key, slot);
+          evictOldestIfFull(slot);
         }
-        reply = await call(state, { type: "draw", frame: { ...frame, pixelRatio } }, BACKSTOP_MS.draw, time, signal);
+        draws += 1;
+        reply = await call(state, { type: "draw", slot: key, frame: { ...frame, pixelRatio } }, BACKSTOP_MS.draw, time, signal);
       } catch (error) {
         if (error?.name === "AbortError" || signal?.aborted) throw abortError(signal);
-        reply = { ok: false, message: error?.message ?? String(error), phase: "draw", reset: true };
+        reply = { ok: false, message: error?.message ?? String(error), phase: "draw", reset: true, resetAll: true };
       }
-      if (reply.reset) mountedKey = null;
+      if (reply.resetAll) {
+        clearSlotCache(slot);
+      } else if (reply.reset) {
+        slot.mountedKeys.delete(key);
+        if (affinity.get(key) === slot && !slot.inFlightKeys.has(key)) affinity.delete(key);
+      } else if (slot.mountedKeys.has(key)) {
+        touchSlotKey(slot, key);
+      }
       if (reply.ok) {
         const { png, problem } = checkedPng(reply.png, pixelWidth, pixelHeight);
         results.push(png ? { png, empty: reply.empty === true } : { error: { message: `The script's frame came back as ${problem}.`, phase: "draw", time } });
@@ -283,30 +381,67 @@ export function createScriptRenderer(options = {}) {
       let sizes;
       try { sizes = validate(given); } catch (error) { return Promise.reject(error); }
       if (given.signal?.aborted) return Promise.reject(abortError(given.signal));
-      const run = queue.then(() => renderNow(given, sizes));
-      queue = run.catch(() => {});
+      const imageEntries = sortedEntries(given.images);
+      const modelEntries = sortedEntries(given.models);
+      const key = mountKeyOf(given, imageEntries, modelEntries);
+      const slot = chooseWorker(key);
+      slot.active += 1;
+      slot.inFlightKeys.set(key, (slot.inFlightKeys.get(key) ?? 0) + 1);
+      const run = slot.queue.then(async () => {
+        if (given.signal?.aborted) throw abortError(given.signal);
+        return renderNow(slot, given, sizes, key, imageEntries, modelEntries);
+      }).finally(() => {
+        slot.active -= 1;
+        const left = (slot.inFlightKeys.get(key) ?? 1) - 1;
+        if (left <= 0) {
+          slot.inFlightKeys.delete(key);
+          if (!slot.mountedKeys.has(key) && affinity.get(key) === slot) affinity.delete(key);
+        } else {
+          slot.inFlightKeys.set(key, left);
+        }
+      });
+      slot.queue = run.catch(() => {});
       return run;
     },
-    /** What the worker's session saw since the last call: {allowed:[url], cancelled:[url]}. */
+    /** What the workers' sessions saw since the last call: {allowed:[url], cancelled:[url]}. */
     async networkLog() {
-      await queue;
-      if (!worker || worker.stopped) return { allowed: [], cancelled: [] };
-      const reply = await call(worker, { type: "requests" }, 5000, 0);
-      return { allowed: reply.allowed ?? [], cancelled: reply.cancelled ?? [] };
+      await Promise.all(pool.map((slot) => slot.queue));
+      const allowed = [], cancelled = [];
+      for (const slot of pool) {
+        if (!slot.state || slot.state.stopped) continue;
+        const reply = await call(slot.state, { type: "requests" }, 5000, 0);
+        allowed.push(...(reply.allowed ?? []));
+        cancelled.push(...(reply.cancelled ?? []));
+      }
+      return { allowed, cancelled };
     },
-    /** Stops the worker and deletes its profile folder. */
+    /** Pool and cache counters (tests and benchmarks). */
+    stats() {
+      let cachedSlots = 0, activeWorkers = 0;
+      for (const slot of pool) {
+        if (slot.state && !slot.state.stopped) activeWorkers += 1;
+        cachedSlots += slot.mountedKeys.size;
+      }
+      return { workersSpawned, activeWorkers, maxWorkers, maxSlots, cachedSlots, mounts, draws, evictions };
+    },
+    /** Stops all workers and deletes their profile folders. */
     async close() {
       closed = true;
-      await queue;
-      const state = worker;
-      worker = null;
-      if (!state) return;
-      try { state.child.stdin.end(); } catch { /* already closed */ }
-      const quit = setTimeout(() => state.stop(new Error("closed")), 3000);
-      await state.exited;
-      clearTimeout(quit);
-      state.stop(new Error("closed"));
-      await removeTempFolder(state.folder);
+      await Promise.all(pool.map((slot) => slot.queue));
+      const running = pool.splice(0);
+      affinity.clear();
+      await Promise.all(running.map(async (slot) => {
+        const state = slot.state;
+        slot.state = null;
+        slot.mountedKeys.clear();
+        if (!state) return;
+        try { state.child.stdin.end(); } catch { /* already closed */ }
+        const quit = setTimeout(() => state.stop(new Error("closed")), 3000);
+        await state.exited;
+        clearTimeout(quit);
+        state.stop(new Error("closed"));
+        await removeTempFolder(state.folder);
+      }));
     },
   };
 }
