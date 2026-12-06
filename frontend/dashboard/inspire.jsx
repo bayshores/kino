@@ -13,7 +13,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "./inspire.css";
 import { act, referenceClipUrl } from "./api.js";
-import { Bot } from "./bot.jsx";
+import { AgentMark } from "./agentMark.jsx";
 import { agentBy, theAgent } from "./agentLabels.js";
 import { ResolveImage } from "./resolve.jsx";
 import { asciiCells } from "./resolveCells.js";
@@ -121,11 +121,11 @@ function LiveMarks({ live }) {
   );
 }
 
-/** The agent's bot and two lines: what it does, and why. */
-function Head({ agent, title, sub, still, mood }) {
+/** The agent's mark and two lines: what it does, and why. */
+function Head({ agent, title, sub, still, state, mood }) {
   return (
     <header className="iv-head">
-      {agent.color ? <Bot color={agent.color} mood={mood} size={44} still={still} /> : null}
+      {agent.color ? <AgentMark color={agent.color} state={state ?? mood} size={44} still={still} /> : null}
       <span className="iv-head-words">
         <h2 className="iv-title">{title}</h2>
         <span className="iv-sub">{sub}</span>
@@ -267,7 +267,7 @@ function WatchView({ data, ref_: ref, live, onBack, onFull, still }) {
     return (
       <section ref={sectionRef} className="screen inspire iv iv-sound" tabIndex={-1} aria-labelledby="iv-watch-title" onKeyDown={onKeyDown}>
         <div className="iv-body">
-          <Head agent={agent} still={still} mood="look" title={<span id="iv-watch-title">{agent.label ?? agent.name} is listening to "{ref.title}"</span>}
+          <Head agent={agent} still={still} state="look" title={<span id="iv-watch-title">{agent.label ?? agent.name} is listening to "{ref.title}"</span>}
             sub={words ? `found for "${words}", measuring its waveform and loudness for your video` : "measuring its waveform, peak and loudness for your video"} />
           <ol className="iv-steps" aria-label="steps">
             {steps.map((step, index) => (
@@ -321,7 +321,7 @@ function WatchView({ data, ref_: ref, live, onBack, onFull, still }) {
   return (
     <section ref={sectionRef} className="screen inspire iv" tabIndex={-1} aria-labelledby="iv-watch-title" onKeyDown={onKeyDown}>
       <div className="iv-body">
-        <Head agent={agent} still={still} mood="look" title={<span id="iv-watch-title">{agent.label ?? agent.name} is watching "{ref.title}"</span>} sub="to learn how it is edited, so your video can borrow the style" />
+        <Head agent={agent} still={still} state="look" title={<span id="iv-watch-title">{agent.label ?? agent.name} is watching "{ref.title}"</span>} sub="to learn how it is edited, so your video can borrow the style" />
         <ol className="iv-steps" aria-label="steps">
           {steps.map((step, index) => (
             <li key={step.name} className={`iv-step ${step.state}`} aria-current={step.state === "now" ? "step" : undefined}>
@@ -367,6 +367,7 @@ function IdeasView({ data, ideas, projectId, onBack, onFull, say, keysRef }) {
 
   const act_ = async (input, done) => {
     if (busy) return;
+    if (!projectId) { say("Open or start a video first.", true); return; }
     setBusy(true);
     try {
       const reply = await act("library", { project: projectId, topic: "inspire", ...input });
@@ -396,7 +397,7 @@ function IdeasView({ data, ideas, projectId, onBack, onFull, say, keysRef }) {
   return (
     <section ref={sectionRef} className="screen inspire iv ii" tabIndex={-1} aria-labelledby="ii-title" onKeyDown={onKeyDown}>
       <div className="iv-body ii-body">
-        <Head agent={agent} mood={open ? "wait" : "idle"} title={<span id="ii-title">{agent.name} found {ideas.take.length} idea{ideas.take.length === 1 ? "" : "s"} in "{ideas.title}". which should it use?</span>}
+        <Head agent={agent} state={open ? "wait" : "idle"} title={<span id="ii-title">{agent.name} found {ideas.take.length} idea{ideas.take.length === 1 ? "" : "s"} in "{ideas.title}". which should it use?</span>}
           sub={open ? <>The <span className="ii-orange">marked</span> parts of their video are the ideas. Turn each one on or off, then allow.</>
             : <>The <span className="ii-orange">marked</span> parts of their video are the ideas you {ideas.status === "allowed" ? "allowed" : "held"}.</>} />
 
@@ -604,9 +605,18 @@ function Menu({ label, value, options, onChange, icon }) {
  * projects. A measured song plays its preview in the page's one player (nothing plays until
  * you press play); the curve shows the playhead and a click on it plays from there.
  */
-function Soundtrack({ rows, projectId, say, player, onPlay }) {
-  if (!rows.length) return <p className="insp-none">No songs yet.</p>;
+function Soundtrack({ rows, projectId, say, player, onPlay, onBack }) {
+  if (!rows.length) {
+    return (
+      <div className="insp-empty">
+        <p className="insp-empty-title">No songs yet</p>
+        <p className="insp-empty-sub">{projectId ? "Ask Agent to find and measure music for your video." : "Start or open a video to search references, music, and sounds."}</p>
+        {!projectId && onBack ? <button type="button" className="insp-btn" onClick={onBack}>Back to stage</button> : null}
+      </div>
+    );
+  }
   const use = async (row, word = "use") => {
+    if (!projectId) { say("Open or start a video first.", true); return; }
     try {
       const reply = await act("library", { project: projectId, topic: "soundtrack", name: `${word} ${row.id}` });
       say(reply?.text ?? "Sent.", Boolean(reply?.isError));
@@ -646,8 +656,8 @@ function Soundtrack({ rows, projectId, say, player, onPlay }) {
               {head != null ? <line x1={head} x2={head} y1="0" y2="24" className="insp-curve-head" /> : null}
             </svg>
             <span className="insp-row-acts">
-              <button type="button" className={`insp-btn${row.picked ? " on" : ""}`} onClick={() => use(row)} aria-pressed={row.picked}>{row.picked ? "Picked" : "Use"}</button>
-              <button type="button" className={`insp-btn${row.rejected ? " on" : ""}`} onClick={() => use(row, "no")} aria-pressed={row.rejected} aria-label={`no to ${row.title}`}>No</button>
+              <button type="button" className={`insp-btn${row.picked ? " on" : ""}`} disabled={!projectId} onClick={() => use(row)} aria-pressed={row.picked}>{row.picked ? "Picked" : "Use"}</button>
+              <button type="button" className={`insp-btn${row.rejected ? " on" : ""}`} disabled={!projectId} onClick={() => use(row, "no")} aria-pressed={row.rejected} aria-label={`no to ${row.title}`}>No</button>
             </span>
           </li>
         );
@@ -657,7 +667,7 @@ function Soundtrack({ rows, projectId, say, player, onPlay }) {
 }
 
 /** One video tile: pick it by clicking; save and open on hover; try again when it failed. */
-function Tile({ entry, picked, saved, looking, onPick, onSave, onRetry }) {
+function Tile({ entry, picked, saved, looking, hasProject = true, onPick, onSave, onRetry }) {
   if (!entry.id) return <li className="insp-tile s-searching" aria-hidden="true"><Thumb tile={entry} /></li>;
   const ref = entry.ref ?? {};
   const failed = entry.state === "failed";
@@ -667,7 +677,7 @@ function Tile({ entry, picked, saved, looking, onPick, onSave, onRetry }) {
       <button type="button" className="insp-pick" aria-pressed={picked} aria-label={tileLabel(entry)} title={ref.title ?? entry.id} onClick={onPick}>
         <span className="insp-frame" style={looking?.color ? { "--looker": looking.color } : undefined}>
           <Thumb tile={entry} />
-          {looking ? <span className="insp-looking" aria-hidden="true"><span className="insp-brackets" /><Bot color={looking.color} mood="look" size={16} /></span> : null}
+          {looking ? <span className="insp-looking" aria-hidden="true"><span className="insp-brackets" /><AgentMark color={looking.color} state="look" size={16} /></span> : null}
         </span>
         <Ticks numbers={ref.numbers} />
         <span className="insp-words">
@@ -677,9 +687,9 @@ function Tile({ entry, picked, saved, looking, onPick, onSave, onRetry }) {
         </span>
       </button>
       <span className={`insp-over${saved ? " has-saved" : ""}`}>
-        <button type="button" className={`insp-ibtn${saved ? " on" : ""}`} onClick={onSave} aria-pressed={saved} aria-label={saved ? "saved" : "save"} title={saved ? "Saved" : "Save"}><Icon name="star" filled={saved} /></button>
+        <button type="button" className={`insp-ibtn${saved ? " on" : ""}`} disabled={!hasProject} onClick={onSave} aria-pressed={saved} aria-label={saved ? "saved" : "save"} title={hasProject ? (saved ? "Saved" : "Save") : "Start a video first"}><Icon name="star" filled={saved} /></button>
       </span>
-      {failed ? <button type="button" className="insp-retry" onClick={onRetry}><Icon name="retry" /> Try again</button> : null}
+      {failed ? <button type="button" className="insp-retry" disabled={!hasProject} onClick={onRetry}><Icon name="retry" /> Try again</button> : null}
     </li>
   );
 }
@@ -722,6 +732,9 @@ function Breakdown({ data, projectId, onBack, say, onSimple }) {
   const list = useMemo(() => arrange(boardTiles(inspire, board, tabKind), { show, sort, saved }), [inspire, board, tabKind, show, sort, saved]);
   const rows = list.filter((entry) => entry.id);
   const all = useMemo(() => [...tiles(inspire, "videos"), ...tiles(inspire, "sounds")].filter((entry) => entry.id), [inspire]);
+  const songs = useMemo(() => soundtrackRows(soundtrack), [soundtrack]);
+  const hasProject = Boolean(projectId);
+  const isEmpty = all.length === 0 && songs.length === 0;
   // With nothing picked, the detail shows the first tile on screen (the newest shelf leads in shelves view).
   const firstShown = kind === "videos" && board === "all" && view === "shelves" ? shelves(inspire, "videos")[0]?.tiles.find((entry) => entry.id) : rows[0];
   const tile = closed ? null : all.find((entry) => entry.id === picked) ?? (kind === "music" ? null : firstShown ?? null);
@@ -730,6 +743,7 @@ function Breakdown({ data, projectId, onBack, say, onSimple }) {
 
   const run = async (label, verb, input, done) => {
     if (busy) return;
+    if (!projectId) { say("Open or start a video first.", true); return; }
     setBusy(label);
     try {
       const reply = await act(verb, { project: projectId, ...input });
@@ -743,6 +757,7 @@ function Breakdown({ data, projectId, onBack, say, onSimple }) {
     (reply) => `${reply.data?.results?.length ?? 0} found for ${words}.`);
   const search = (event) => {
     event?.preventDefault();
+    if (!projectId) { say("Open or start a video first.", true); return; }
     const words = query.trim();
     if (!words) { say("Type what to look for.", true); searchRef.current?.focus(); return; }
     setQuery("");
@@ -803,7 +818,6 @@ function Breakdown({ data, projectId, onBack, say, onSimple }) {
     start();
   };
   const playSound = (id) => play(id, soundUrl(id));
-  const songs = useMemo(() => soundtrackRows(soundtrack), [soundtrack]);
   const playSong = (row, at = null) => play(songPlayerId(row), songUrl(row.key), at);
   const playerSong = player.id?.startsWith("song:") ? songs.find((row) => songPlayerId(row) === player.id) ?? null : null;
   const playerRef = player.id ? inspire?.refs?.[player.id] ?? null : null;
@@ -818,7 +832,7 @@ function Breakdown({ data, projectId, onBack, say, onSimple }) {
   const busyNow = inspire?.queue?.running || (inspire?.searches ?? []).some((row) => row.state === "searching");
   const lookingAt = (id) => (inspire?.looking?.id === id && inspire.looking.by?.id ? inspire.looking.by : null);
   const tileProps = (entry) => ({
-    entry, picked: entry.id === tile?.id, saved: savedSet.has(entry.id), looking: lookingAt(entry.id),
+    entry, picked: entry.id === tile?.id, saved: savedSet.has(entry.id), looking: lookingAt(entry.id), hasProject,
     onPick: () => pick(entry.id), onSave: () => toggleSave(entry.id, entry.ref?.title), onRetry: () => measure(entry.id, entry.ref?.title),
   });
   // A board is a chip: its name, its count for the two pinned ones; a search's chip forgets it on hover.
@@ -829,7 +843,7 @@ function Breakdown({ data, projectId, onBack, say, onSimple }) {
         <span className="insp-board-name">{row.name}</span>
         {row.state === "searching" ? <span className="insp-spin" aria-label="searching" /> : !row.n ? <span className="insp-board-n">{row.count}</span> : null}
       </button>
-      {row.n ? <button type="button" className="insp-ibtn insp-forget" onClick={() => forget(row)} aria-label={`forget ${row.name}`} title="Forget this search"><Icon name="x" /></button> : null}
+      {row.n ? <button type="button" className="insp-ibtn insp-forget" disabled={!hasProject} onClick={() => forget(row)} aria-label={`forget ${row.name}`} title="Forget this search"><Icon name="x" /></button> : null}
     </li>
   );
 
@@ -838,25 +852,27 @@ function Breakdown({ data, projectId, onBack, say, onSimple }) {
   ) : null;
 
   let found;
-  if (kind === "music") found = <Soundtrack rows={musicOrder(songs)} projectId={projectId} say={say} player={player} onPlay={playSong} />;
+  if (kind === "music") found = <Soundtrack rows={musicOrder(songs)} projectId={projectId} say={say} player={player} onPlay={playSong} onBack={onBack} />;
   else if (kind === "sounds") {
     const played = (id) => (player.id === id && player.d ? player.t / player.d : 0);
     found = (
       <>
-        <ul className="insp-cats" aria-label="sound categories">
-          {SOUND_CATEGORIES.map((word) => {
-            const stem = word.replace(/e?s$/, "");
-            const match = boards.find((row) => row.kind === "sounds" && row.name.toLowerCase().includes(stem));
-            return (
-              <li key={word}>
-                <button type="button" className={`insp-cat${match && board === match.key ? " on" : ""}`} aria-pressed={Boolean(match && board === match.key)} onClick={() => category(word)}>
-                  <Wave peaks={categoryPeaks(word)} played={match && board === match.key ? 1 : 0} />
-                  <span className="insp-cat-words"><span>{word[0].toUpperCase() + word.slice(1)}</span><span className="insp-n">{match ? match.count : ""}</span></span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
+        {hasProject || rows.length > 0 ? (
+          <ul className="insp-cats" aria-label="sound categories">
+            {SOUND_CATEGORIES.map((word) => {
+              const stem = word.replace(/e?s$/, "");
+              const match = boards.find((row) => row.kind === "sounds" && row.name.toLowerCase().includes(stem));
+              return (
+                <li key={word}>
+                  <button type="button" className={`insp-cat${match && board === match.key ? " on" : ""}`} disabled={!hasProject && !match} aria-pressed={Boolean(match && board === match.key)} onClick={() => category(word)}>
+                    <Wave peaks={categoryPeaks(word)} played={match && board === match.key ? 1 : 0} />
+                    <span className="insp-cat-words"><span>{word[0].toUpperCase() + word.slice(1)}</span><span className="insp-n">{match ? match.count : ""}</span></span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
         {boardHead}
         {rows.length ? (
           <ul className="insp-rowlist" aria-label="sounds">
@@ -879,19 +895,35 @@ function Breakdown({ data, projectId, onBack, say, onSimple }) {
                   <Wave peaks={row.peaks} played={played(entry.id)} />
                   <span className="insp-row-len">{row.length}</span>
                   <span className="insp-row-acts">
-                    <button type="button" className={`insp-ibtn${row.saved ? " on" : ""}`} onClick={(event) => { event.stopPropagation(); toggleSave(entry.id, row.title); }} aria-pressed={row.saved}
+                    <button type="button" className={`insp-ibtn${row.saved ? " on" : ""}`} disabled={!hasProject} onClick={(event) => { event.stopPropagation(); toggleSave(entry.id, row.title); }} aria-pressed={row.saved}
                       aria-label={row.saved ? "saved" : "save"} title={row.saved ? "Saved" : "Save"}><Icon name="star" filled={row.saved} /></button>
-                    {entry.ref?.sound ? <button type="button" className="insp-btn hover-only" onClick={(event) => { event.stopPropagation(); markSound(entry.id, "use"); }}>Use</button> : null}
-                    {entry.ref?.sound ? <button type="button" className="insp-btn hover-only" onClick={(event) => { event.stopPropagation(); markSound(entry.id, "no"); }} aria-label={`no to ${row.title}`}>No</button> : null}
-                    <button type="button" className="insp-ibtn hover-only" onClick={(event) => { event.stopPropagation(); sendSound(entry.ref ?? { id: entry.id, title: row.title }); }}
+                    {entry.ref?.sound ? <button type="button" className="insp-btn hover-only" disabled={!hasProject} onClick={(event) => { event.stopPropagation(); markSound(entry.id, "use"); }}>Use</button> : null}
+                    {entry.ref?.sound ? <button type="button" className="insp-btn hover-only" disabled={!hasProject} onClick={(event) => { event.stopPropagation(); markSound(entry.id, "no"); }} aria-label={`no to ${row.title}`}>No</button> : null}
+                    <button type="button" className="insp-ibtn hover-only" disabled={!hasProject} onClick={(event) => { event.stopPropagation(); sendSound(entry.ref ?? { id: entry.id, title: row.title }); }}
                       aria-label={`send to ${agentName}`} title={`Send to ${agentName}`}><Icon name="send" /></button>
                   </span>
                 </li>
               );
             })}
           </ul>
-        ) : <p className="insp-none">{busyNow ? "Searching" : "No sounds yet."}</p>}
+        ) : busyNow ? (
+          <p className="insp-none">Searching</p>
+        ) : (
+          <div className="insp-empty">
+            <p className="insp-empty-title">No sounds yet</p>
+            <p className="insp-empty-sub">{hasProject ? "Pick a category above or search for a sound." : "Start or open a video to search references, music, and sounds."}</p>
+            {!hasProject ? <button type="button" className="insp-btn" onClick={onBack}>Back to stage</button> : null}
+          </div>
+        )}
       </>
+    );
+  } else if (isEmpty && !busyNow) {
+    found = (
+      <div className="insp-empty">
+        <p className="insp-empty-title">No references yet</p>
+        <p className="insp-empty-sub">{hasProject ? "Search above or ask Agent to study edits and sounds." : "Start or open a video to search references, music, and sounds."}</p>
+        {!hasProject ? <button type="button" className="insp-btn" onClick={onBack}>Back to stage</button> : null}
+      </div>
     );
   } else if (board === "all" && view === "shelves" && show === "all" && sort === "match") {
     const groups = shelves(inspire, "videos", 6);
@@ -956,18 +988,18 @@ function Breakdown({ data, projectId, onBack, say, onSimple }) {
             </>
           ) : (
             <p className="insp-status">{tileWords(tile).left || "Not read"}
-              {tile.state === "failed" || tile.state === "found" ? <button type="button" className="insp-btn" onClick={() => measure(tile.id, ref?.title)}><Icon name="retry" /> Try again</button> : null}</p>
+              {tile.state === "failed" || tile.state === "found" ? <button type="button" className="insp-btn" disabled={!hasProject} onClick={() => measure(tile.id, ref?.title)}><Icon name="retry" /> Try again</button> : null}</p>
           )}
           <div className="insp-actions">
             {isSoundRef ? (
-              <button type="button" className="insp-btn primary" onClick={() => sendSound(ref)}><Icon name="send" /> Send to {agentName}</button>
+              <button type="button" className="insp-btn primary" disabled={!hasProject} onClick={() => sendSound(ref)}><Icon name="send" /> Send to {agentName}</button>
             ) : (
-              <button type="button" className="insp-btn primary" onClick={() => borrow(false)} disabled={busy === "borrow" || !ref?.numbers} title="Its cuts as cue marks"><Icon name="arrow" /> Borrow its rhythm</button>
+              <button type="button" className="insp-btn primary" onClick={() => borrow(false)} disabled={!hasProject || busy === "borrow" || !ref?.numbers} title={hasProject ? "Its cuts as cue marks" : "Start a video first"}><Icon name="arrow" /> Borrow its rhythm</button>
             )}
-            <button type="button" className={`insp-btn${isSaved ? " starred" : ""}`} onClick={() => toggleSave(tile.id, ref?.title)} aria-pressed={isSaved}>
+            <button type="button" className={`insp-btn${isSaved ? " starred" : ""}`} disabled={!hasProject} onClick={() => toggleSave(tile.id, ref?.title)} aria-pressed={isSaved}>
               <Icon name="star" filled={isSaved} /> {isSaved ? "Saved" : "Save"}</button>
             <span className="insp-actions-end">
-              {!isSoundRef && ref?.numbers ? <button type="button" className="insp-ibtn" onClick={() => borrow(true)} disabled={busy === "borrow"} aria-label="borrow its rhythm, fit to the scene" title="Borrow, fit to the scene"><Icon name="fit" /></button> : null}
+              {!isSoundRef && ref?.numbers ? <button type="button" className="insp-ibtn" onClick={() => borrow(true)} disabled={!hasProject || busy === "borrow"} aria-label="borrow its rhythm, fit to the scene" title="Borrow, fit to the scene"><Icon name="fit" /></button> : null}
               {isSoundRef ? <button type="button" className="insp-ibtn" onClick={() => openSource(ref)} aria-label="open the source" title="Open the source"><Icon name="open" /></button> : null}
               <button type="button" className="insp-ibtn" onClick={() => setClosed(true)} aria-label="close" title="Close"><Icon name="x" /></button>
             </span>
@@ -988,10 +1020,10 @@ function Breakdown({ data, projectId, onBack, say, onSimple }) {
         <form className="insp-searchbar" onSubmit={search} role="search">
           <label className="insp-field">
             <Icon name="search" /><span className="sr-only">{kind === "sounds" ? "search sounds" : "search YouTube"}</span>
-            <input ref={searchRef} value={query} maxLength={120} onChange={(event) => setQuery(event.target.value)}
-              placeholder={kind === "sounds" ? "soft whoosh for a cut" : shorts && kind === "videos" ? "app launch animation" : "walking tour edit"} autoComplete="off" spellCheck={false} />
+            <input ref={searchRef} value={query} maxLength={120} disabled={!hasProject} onChange={(event) => setQuery(event.target.value)}
+              placeholder={!hasProject ? "Start a video to search references" : kind === "sounds" ? "soft whoosh for a cut" : shorts && kind === "videos" ? "app launch animation" : "walking tour edit"} autoComplete="off" spellCheck={false} />
             {query ? <button type="button" className="insp-ibtn" onClick={() => { setQuery(""); searchRef.current?.focus(); }} aria-label="clear" title="Clear"><Icon name="x" /></button> : null}
-            <button type="submit" className="insp-ibtn insp-go" disabled={busy === "search" || !query.trim()} aria-label="search" title="Search"><Icon name="arrow" /></button>
+            <button type="submit" className="insp-ibtn insp-go" disabled={!hasProject || busy === "search" || !query.trim()} aria-label="search" title={hasProject ? "Search" : "Start a video first"}><Icon name="arrow" /></button>
           </label>
         </form>
         <span className="insp-kinds">
@@ -1010,36 +1042,38 @@ function Breakdown({ data, projectId, onBack, say, onSimple }) {
         </span>
       </div>
       {hero}
-      <div className="insp-bar">
-        {kind !== "music" ? (
-          <ul className="insp-boards" aria-label="boards">
-            {pinned.map(boardChip)}
-            {shown.map(boardChip)}
-            {more ? <li><button type="button" className="insp-more" onClick={() => setAllBoards(true)}>{more} more</button></li>
-              : allBoards ? <li><button type="button" className="insp-more" onClick={() => setAllBoards(false)}>Fewer</button></li> : null}
-            {boards.length - 2 > BOARD_LIMIT ? (
-              <li><label className="insp-field small">
-                <Icon name="search" /><span className="sr-only">filter boards</span>
-                <input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Filter" autoComplete="off" spellCheck={false} />
-              </label></li>
+      {!isEmpty || busyNow || onSimple ? (
+        <div className="insp-bar">
+          {!isEmpty && kind !== "music" ? (
+            <ul className="insp-boards" aria-label="boards">
+              {pinned.map(boardChip)}
+              {shown.map(boardChip)}
+              {more ? <li><button type="button" className="insp-more" onClick={() => setAllBoards(true)}>{more} more</button></li>
+                : allBoards ? <li><button type="button" className="insp-more" onClick={() => setAllBoards(false)}>Fewer</button></li> : null}
+              {boards.length - 2 > BOARD_LIMIT ? (
+                <li><label className="insp-field small">
+                  <Icon name="search" /><span className="sr-only">filter boards</span>
+                  <input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Filter" autoComplete="off" spellCheck={false} />
+                </label></li>
+              ) : null}
+            </ul>
+          ) : <span />}
+          <span className="insp-bar-end">
+            {busyNow ? <button type="button" className="insp-btn quiet" onClick={stop} title="Stop reading">Reading<span className="insp-spin" aria-hidden="true" /> Stop</button> : null}
+            {onSimple ? <button type="button" className="insp-btn quiet" onClick={onSimple}>Live view</button> : null}
+            {!isEmpty && kind !== "music" ? <>
+              <Menu label="show" icon="eye" value={show} options={SHOW_OPTIONS[tabKind]} onChange={setShow} />
+              <Menu label="sort" icon="sort" value={sort} options={SORT_OPTIONS} onChange={setSort} />
+            </> : null}
+            {!isEmpty && kind === "videos" ? (
+              <span className="insp-toggle" role="group" aria-label="view">
+                <button type="button" className={`insp-ibtn${view === "grid" ? " on" : ""}`} aria-pressed={view === "grid"} onClick={() => setView("grid")} aria-label="grid" title="Grid"><Icon name="grid" /></button>
+                <button type="button" className={`insp-ibtn${view === "shelves" ? " on" : ""}`} aria-pressed={view === "shelves"} onClick={() => setView("shelves")} aria-label="shelves" title="Shelves"><Icon name="rows" /></button>
+              </span>
             ) : null}
-          </ul>
-        ) : <span />}
-        <span className="insp-bar-end">
-          {busyNow ? <button type="button" className="insp-btn quiet" onClick={stop} title="Stop reading">Reading<span className="insp-spin" aria-hidden="true" /> Stop</button> : null}
-          {onSimple ? <button type="button" className="insp-btn quiet" onClick={onSimple}>Live view</button> : null}
-          {kind !== "music" ? <>
-            <Menu label="show" icon="eye" value={show} options={SHOW_OPTIONS[tabKind]} onChange={setShow} />
-            <Menu label="sort" icon="sort" value={sort} options={SORT_OPTIONS} onChange={setSort} />
-          </> : null}
-          {kind === "videos" ? (
-            <span className="insp-toggle" role="group" aria-label="view">
-              <button type="button" className={`insp-ibtn${view === "grid" ? " on" : ""}`} aria-pressed={view === "grid"} onClick={() => setView("grid")} aria-label="grid" title="Grid"><Icon name="grid" /></button>
-              <button type="button" className={`insp-ibtn${view === "shelves" ? " on" : ""}`} aria-pressed={view === "shelves"} onClick={() => setView("shelves")} aria-label="shelves" title="Shelves"><Icon name="rows" /></button>
-            </span>
-          ) : null}
-        </span>
-      </div>
+          </span>
+        </div>
+      ) : null}
       <div className="insp-found">{found}</div>
       {kind === "music" && playerSong ? (
         <div className="insp-player" role="group" aria-label="player">

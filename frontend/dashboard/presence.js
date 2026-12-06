@@ -116,7 +116,7 @@ export function spotOf(presence) {
 
 // A tag's width in px, guessed from its text: the dashboard's font is monospaced, 12 px tags are
 // about 7.3 px a character plus 0.6 character of padding each side (presence.css). The agent's
-// bot is not in the tag on the stage: it is the big stage bot beside the cursor.
+// mark is not in the tag on the stage: it is the 28 px stage agent mark beside the cursor.
 const TAG_CHAR_PX = 7.3;
 const tagWidth = (text) => (String(text).length + 1.2) * TAG_CHAR_PX;
 
@@ -209,20 +209,21 @@ export function cursorPlaces(places, { width, height, last }) {
   });
 }
 
-// ---- the stage bots ---------------------------------------------------------------------------
-// Every agent seen in the last 10 min keeps one bot (bot.jsx) on the stage. While its call shows
-// (isShown) and is about something on this stage, the bot rides beside the agent's cursor; else
-// it rests with the others in the pane's empty margin, or over a corner of the frame (dimmed)
+// ---- the stage agent marks --------------------------------------------------------------------
+// Every agent seen in the last 10 min keeps one mark (agentMark.jsx) on the stage. While its call
+// shows (isShown) and is about something on this stage, the mark rides beside the agent's cursor;
+// else it rests with the others in the pane's empty margin, or over a corner of the frame (dimmed)
 // when the frame fills the pane.
 
-/** A stage bot is 28 px wide; at rest its name sits under it, in a slot 64 px wide and 46 px high. */
-export const STAGE_BOT_PX = 28;
+/** A stage agent mark is 28 px wide; at rest its name sits under it, in a slot 64 px wide and 46 px high. */
+export const STAGE_MARK_PX = 28;
+export const STAGE_BOT_PX = STAGE_MARK_PX;
 export const REST_SLOT_PX = 64;
 export const REST_ROW_PX = 46;
 // The gap between a resting row and the pane's edge.
 const REST_GAP_PX = 6;
 
-/** The agents with a bot on the stage: each one seen in the last 10 min, in a steady order (a1, a2, ...), 8 at most. */
+/** The agents with a mark on the stage: each one seen in the last 10 min, in a steady order (a1, a2, ...), 8 at most. */
 export function stageCrew(live, now) {
   return Object.values(live?.latest ?? {})
     .filter((presence) => presence?.agent && ageOf(presence, now) < START_MS)
@@ -231,15 +232,15 @@ export function stageCrew(live, now) {
 }
 
 /**
- * Where `count` resting bots go, in px from the frame's top left corner (`width` x `height`).
+ * Where `count` resting agent marks go, in px from the frame's top left corner (`width` x `height`).
  * `room` is the empty space around the frame inside the pane, { left, right, top, bottom } in px.
  * In the bottom margin when it is tall enough, side by side from the pane's left edge; else in the
- * left margin when a bot fits there (slots as wide as the margin allows, up to 64 px), side by
+ * left margin when a mark fits there (slots as wide as the margin allows, up to 64 px), side by
  * side and in rows upward from the pane's bottom, clear of the frame's corner mark; else over the
  * frame's bottom left corner, `over` (drawn dimmed so it never hides the picture). Each place is
- * the bot's top left corner, in the middle of its slot; `slot` is the slot's width in px (the
- * name under the bot is cut to it).
- * → { over: boolean, slot: number, places: [{ x, y }] }
+ * the mark's top left corner, in the middle of its slot; `slot` is the slot's width in px (the
+ * name under the mark is cut to it).
+ * -> { over: boolean, slot: number, places: [{ x, y }] }
  */
 export function restPlaces(count, { width, height, room = null }) {
   const { left = 0, right = 0, bottom = 0 } = room ?? {};
@@ -252,7 +253,7 @@ export function restPlaces(count, { width, height, room = null }) {
   let over = false;
   if (bottom >= REST_ROW_PX + REST_GAP_PX) {
     [start, floor, across] = [-left + REST_GAP_PX, height + bottom - REST_GAP_PX, left + width + right - REST_GAP_PX * 2];
-  } else if (left >= STAGE_BOT_PX) {
+  } else if (left >= STAGE_MARK_PX) {
     slot = Math.min(REST_SLOT_PX, left);
     const perRow = Math.max(1, Math.floor(left / slot));
     // The frame's corner mark reaches 6 px into the margin's bottom right: rows stand above it.
@@ -261,7 +262,7 @@ export function restPlaces(count, { width, height, room = null }) {
     [start, floor, across, over] = [REST_GAP_PX, height - REST_GAP_PX, width - REST_GAP_PX * 2, true];
   }
   const perRow = Math.max(1, Math.floor(across / slot));
-  const inset = (slot - STAGE_BOT_PX) / 2;
+  const inset = (slot - STAGE_MARK_PX) / 2;
   const places = Array.from({ length: count }, (_, index) => ({
     x: Math.round(start + (index % perRow) * slot + inset),
     y: Math.round(floor - REST_ROW_PX * (Math.floor(index / perRow) + 1)),
@@ -270,12 +271,12 @@ export function restPlaces(count, { width, height, room = null }) {
 }
 
 /**
- * Where a riding bot goes: just under and right of its cursor's tip (`x`, `y`), so the arrow
- * points out of the bot's top left; kept inside the frame (`width` x `height`).
+ * Where a riding agent mark goes: just under and right of its cursor's tip (`x`, `y`), so the arrow
+ * points out of the mark's top left; kept inside the frame (`width` x `height`).
  */
 export function ridePlace({ x, y }, { width, height }) {
-  const left = Math.max(0, Math.min(x + 10, width - STAGE_BOT_PX));
-  const top = Math.max(0, Math.min(y + 16, height - STAGE_BOT_PX));
+  const left = Math.max(0, Math.min(x + 10, width - STAGE_MARK_PX));
+  const top = Math.max(0, Math.min(y + 16, height - STAGE_MARK_PX));
   return { x: Math.round(left), y: Math.round(top) };
 }
 
@@ -309,7 +310,7 @@ export function timelineMarks(presences, { sceneId, duration, trackWidth }) {
 
 /** The name chips over the timeline marks, stacked 15 px apart where they meet. */
 export function chipPlaces(marks) {
-  // A chip is the agent's bot (14 px) and a name, at most about 78 px wide.
+  // A chip is the agent's mark (14 px) and a name, at most about 78 px wide.
   return stack(marks.map((mark) => ({ presence: mark.presence, text: mark.presence.agent?.name || "Agent", x: mark.x, y: 0 })), () => 78, 15);
 }
 

@@ -1,0 +1,95 @@
+/* kino's bespoke geometric agent mark (agentMark.jsx). Square 16x16 hairline film-frame mark,
+   pure SVG + CSS-only work pulse (zero RAF loop). Also carries shared inline confirm/error bars
+   for AgentPane and RenderDock. */
+.agent-mark {
+  display: inline-block;
+  flex: none;
+  vertical-align: -0.15em;
+  color: var(--who, #42c0b6);
+}
+:root[data-theme="light"] .agent-mark {
+  color: color-mix(in srgb, var(--who, #42c0b6) 72%, #000);
+}
+.agent-mark[data-state="held"] { opacity: 0.6; }
+.agent-mark[data-state="sleep"] { opacity: 0.45; }
+.agent-mark[data-state="work"]:not(.is-still) .agent-mark-core {
+  animation: agent-mark-pulse 1.8s ease-in-out infinite;
+}
+.still .agent-mark .agent-mark-core,
+.presence-still .agent-mark .agent-mark-core {
+  animation: none;
+}
+
+/* Inline row cells (SessionPane, StatusLine, headers). */
+.agent-mark-cell { display: inline-flex; align-items: center; justify-content: center; width: 2ch; flex: none; }
+.agent-mark.status-agent-mark { margin-right: 0.7ch; }
+.agent-head .agent-mark { flex: none; }
+
+/* Inline confirmation and error banners inside AgentPane and RenderDock. */
+.pane-confirm {
+  margin: 8px 10px 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--urgent);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--urgent) 8%, var(--bg0));
+  display: grid;
+  gap: 8px;
+}
+.pane-confirm-text { margin: 0; font-size: 12px; color: var(--fg0); line-height: 1.4; }
+.pane-confirm-actions { display: flex; gap: 6px; }
+.pane-confirm-actions .tb-box {
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6ch;
+  padding: 0 10px;
+  color: var(--fg-mid);
+}
+.pane-confirm-actions .pane-confirm-yes {
+  background: var(--urgent);
+  border-color: var(--urgent);
+  color: var(--on-accent);
+  font-weight: 700;
+}
+
+.pane-error {
+  margin: 8px 10px 4px;
+  padding: 6px 10px;
+  border: 1px solid var(--err);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--err) 10%, var(--bg0));
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--fg0);
+}
+.pane-error-text { flex: 1; min-width: 0; }
+.pane-error-close {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: inline-grid;
+  place-items: center;
+  color: var(--fg1);
+}
+
+.render-done-error {
+  grid-column: 1 / -1;
+  font-size: 11px;
+  color: var(--err);
+  white-space: normal;
+  max-width: 28ch;
+}
+
+@keyframes agent-mark-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-mark .agent-mark-core {
+    animation: none !important;
+  }
+}

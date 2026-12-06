@@ -1,28 +1,27 @@
 // The agents' live markers (milestone LIVE, parts 1 and 3), drawn from data.live; presence.js has
-// the rules. On the stage: a tag "Nova · look at 1.0–2.0 s" in the agent's color with an outline
+// the rules. On the stage: a tag "Nova: look at 1.0-2.0 s" in the agent's color with an outline
 // around what its latest call reads or writes, a short flash on what a write changed, and a quiet
 // striped outline on each layer changed this turn that no look has covered since ("building"), and
 // a cursor in the agent's color that glides to what each call is about, and
-// each agent's bot (28 px): it rides beside its cursor while a call shows, and otherwise rests with
-// the other agents' bots in the pane's empty margin, idle and then asleep (presence.js stageCrew).
+// each agent's mark (28 px): it rides beside its cursor while a call shows, and otherwise rests with
+// the other agents' marks in the pane's empty margin, idle and then asleep (presence.js stageCrew).
 // On the timeline: a line at the call's time or a tint over its range, with the agent's name. One
 // polite screen-reader line says what the agents do, at most once every 4 s.
 //
 // Light to draw: only transform and opacity animate, and one timer per component wakes it for the
-// next change (a fade, the end of a flash, a bot's next mood); no animation-frame loop here. The
-// only layout reads are the frame's place in its pane, when either one changes size. While the
-// stage plays the bots are quiet (bot.jsx useQuietBots). Under reduced
-// motion (`still`) nothing moves: tags jump, and a write gets a steady outline for 1.5 s instead
-// of the flash. panes.jsx mounts StagePresence in the stage's overlay and TimelinePresence over
-// the lanes, and Dashboard.jsx mounts PresenceAnnouncer once. Nothing here can be clicked: the
-// person watches; the agent edits.
+// next change (a fade, the end of a flash, an agent mark's next state); no animation-frame loop
+// here. The only layout reads are the frame's place in its pane, when either one changes size.
+// Under reduced motion (`still`) nothing moves: tags jump, and a write gets a steady outline for
+// 1.5 s instead of the flash. panes.jsx mounts StagePresence in the stage's overlay and
+// TimelinePresence over the lanes, and Dashboard.jsx mounts PresenceAnnouncer once. Nothing here
+// can be clicked: the person watches; the agent edits.
 import React, { useEffect, useRef, useState } from "react";
 import "./presence.css";
-import { Bot, useQuietBots } from "./bot.jsx";
+import { AgentMark } from "./agentMark.jsx";
 import { displayAgentName } from "./agentLabels.js";
-import { botMood, moodTimes } from "./bot.js";
+import { agentState, stateTimes } from "./agentMark.js";
 import {
-  FLASH_MS, MCP_FLASH_MS, START_MS, STAGE_BOT_PX, agentColor, announceText, changeMarks, chipPlaces, createAnnouncer, cursorPlaces, isShown, leavingPresence,
+  FLASH_MS, MCP_FLASH_MS, START_MS, STAGE_MARK_PX, agentColor, announceText, changeMarks, chipPlaces, createAnnouncer, cursorPlaces, isShown, leavingPresence,
   newestPresence, nextChangeAt, noteFirstSeen, restPlaces, ridePlace, serverNow, shownPresence, spotOf, stageBuilding, stageCrew,
   tagPlaces, timelineMarks, timelineSpan,
 } from "./presence.js";
@@ -30,18 +29,22 @@ import {
 // The longest a timer may wait (setTimeout's limit is about 24.8 days).
 const LONGEST_WAIT = 2_000_000_000;
 
-/** When a stage bot next changes by itself: its mood (work, done, asleep), or it leaves after 10 min. */
+/** When a stage agent mark next changes by itself: its state (work, done, sleep), or it leaves after 10 min. */
 function crewChangeAt(live, now) {
-  const times = Object.values(live?.latest ?? {}).flatMap((presence) => {
-    const at = typeof presence?.at === "number" ? presence.at : Date.parse(presence?.at);
-    return Number.isFinite(at) ? [...moodTimes(at), at + START_MS] : [];
-  }).filter((time) => time > now);
+  const list = Object.values(live?.latest ?? {});
+  const times = [
+    ...stateTimes(list, now),
+    ...list.map((presence) => {
+      const at = typeof presence?.at === "number" ? presence.at : Date.parse(presence?.at);
+      return Number.isFinite(at) ? at + START_MS : NaN;
+    }).filter((time) => Number.isFinite(time) && time > now),
+  ];
   return times.length ? Math.min(...times) : null;
 }
 
 /**
  * The server's time now, what this view has seen of each call, and a re-render at the next
- * change (with `crew`, also at each stage bot's next mood).
+ * change (with `crew`, also at each stage agent mark's next state).
  */
 function usePresenceClock(live, { crew = false, flashMs = FLASH_MS } = {}) {
   const [, setTick] = useState(0);
@@ -49,8 +52,8 @@ function usePresenceClock(live, { crew = false, flashMs = FLASH_MS } = {}) {
   const now = serverNow(live);
   noteFirstSeen(seen, Object.values(live?.latest ?? {}), now);
   const marks = nextChangeAt(live, now, { flashMs });
-  const bots = crew ? crewChangeAt(live, now) : null;
-  const next = marks == null ? bots : bots == null ? marks : Math.min(marks, bots);
+  const crewNext = crew ? crewChangeAt(live, now) : null;
+  const next = marks == null ? crewNext : crewNext == null ? marks : Math.min(marks, crewNext);
   useEffect(() => {
     if (next == null) return undefined;
     const timer = setTimeout(() => setTick((count) => count + 1), Math.min(LONGEST_WAIT, Math.max(0, next - serverNow(live))) + 5);
@@ -109,8 +112,7 @@ export function StagePresence({ live, sceneId, scenes, layerBox, boxStyle, still
   const flashMs = singleExternalMcp ? MCP_FLASH_MS : FLASH_MS;
   const { now, seen } = usePresenceClock(live, { crew: true, flashMs });
   const [lastPoints] = useState(() => new Map());
-  const [roomRef, room] = useStageRoom();
-  useQuietBots(playing);
+  const [roomRef] = useStageRoom();
   const scene = (scenes ?? []).find((entry) => entry.id === sceneId);
   if (!live || !scene) return <div ref={roomRef} hidden />;
   const stage = boxStyle({ x: 0, y: 0, width: scene.width, height: scene.height });
@@ -126,7 +128,7 @@ export function StagePresence({ live, sceneId, scenes, layerBox, boxStyle, still
   const changes = marks ? changeMarks(shown, now, { still, seen, flashMs }).filter((mark) => (mark.presence.changed.sceneId ?? sceneId) === sceneId) : [];
   const building = marks ? stageBuilding(live, sceneId, now, { playing }) : [];
   const cursors = cursorPlaces(tags, { width: stage.width, height: stage.height, last: lastPoints });
-  // Each agent's bot: beside its cursor while its call shows and is about something here (a
+  // Each agent's mark: beside its cursor while its call shows and is about something here (a
   // layer, or another scene at the stage's edge), else anchored cleanly inside the frame's
   // bottom-left corner (never floating in side margins or clipped below the stage well).
   const crew = stageCrew(live, now);
@@ -180,23 +182,15 @@ export function StagePresence({ live, sceneId, scenes, layerBox, boxStyle, still
         const spot = ride ?? rest.places[index];
         const where = ride ? " is-riding" : rest.over ? " is-over" : "";
         return (
-          <div key={`r:${presence.agent.id}`} className={`stage-bot${where}`} data-agent={presence.agent.id}
+          <div key={`r:${presence.agent.id}`} className={`stage-agent-mark${where}`} data-agent={presence.agent.id}
             style={{ "--who": presence.agent.color, "--slot": `${rest.slot}px`, transform: `translate(${spot.x}px, ${spot.y}px)` }}>
-            <Bot color={presence.agent.color} mood={botMood({ presence, hold, now })} size={STAGE_BOT_PX} still={still}
-              gaze={ride ? gazeAt(ride.box, ride.x, ride.y) : null} />
-            <span className="stage-bot-name">{displayAgentName(presence.agent.name)}</span>
+            <AgentMark color={presence.agent.color} state={agentState({ presence, hold, now })} size={STAGE_MARK_PX} still={still || playing} />
+            <span className="stage-agent-mark-name">{displayAgentName(presence.agent.name)}</span>
           </div>
         );
       })}
     </div>
   );
-}
-
-/** Where a riding bot (its top left corner at `x`, `y`) looks: toward the middle of `box`, or null. */
-function gazeAt(box, x, y) {
-  if (!box) return null;
-  const middle = STAGE_BOT_PX / 2;
-  return { x: (box.left + box.width / 2 - (x + middle)) / 120, y: (box.top + box.height / 2 - (y + middle)) / 120 };
 }
 
 /** Over the timeline's lanes (in `.tl-lines`, which is `trackWidth` px wide). */
@@ -224,7 +218,7 @@ export function TimelinePresence({ live, sceneId, duration, trackWidth, still, h
       {chipPlaces(marks).map(({ presence, text, x, y }) => (
         <span key={`c:${presence.agent.id}`} className={`presence-chip${leavingClass(gone, presence)}`} data-agent={presence.agent.id}
           style={{ "--who": presence.agent.color, transform: inside(x, y, trackWidth) }}>
-          <span className="presence-bot"><Bot color={presence.agent.color} mood={botMood({ presence, hold, now })} size={12} still={still} /></span>{text}
+          <span className="presence-agent-mark"><AgentMark color={presence.agent.color} state={agentState({ presence, hold, now })} size={12} still={still} /></span>{text}
         </span>
       ))}
     </div>
