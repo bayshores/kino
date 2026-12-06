@@ -106,7 +106,7 @@ function StopAnswer({ round, board, question, note, onNote, onPress, noteRef, fo
   const typed = String(note?.text ?? "").trim();
   const count = chips.length + nos.length + (typed ? 1 : 0);
   const changes = `${count} change${count === 1 ? "" : "s"}`;
-  const placeholder = board ? "Note for the agent" : mode === "redo" ? "What to redo. Enter sends it" : "Note. Enter approves with it";
+  const placeholder = board ? "Message Agent" : mode === "redo" ? "What to redo. Enter sends it" : "Message. Enter approves with it";
   return (
     <div className={board ? "stop-answer" : "stop-answer stop-answer-plain"}>
       <div className="stop-ask-row">

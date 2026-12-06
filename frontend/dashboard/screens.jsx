@@ -280,7 +280,7 @@ export function ApprovalCard({ approval, onAnswer, note, onNote, noteRef, compac
       <p className="approval-who">{capital(approval.client ?? "an agent")} asked {ago(approval.createdAt, now)} ago{approval.verb ? ` with ${approval.verb}` : ""}.{also ? ` Also needs: ${also}.` : ""}</p>
       {pending ? <>
         <label className="ui-field approval-note"><span className="sr-only">Note</span>
-          <input id={`approval-note-${approval.id}`} ref={noteRef} value={note} onChange={(event) => onNote(event.target.value)} placeholder="Add a note for the agent" maxLength={500} />
+          <input id={`approval-note-${approval.id}`} ref={noteRef} value={note} onChange={(event) => onNote(event.target.value)} placeholder="Add a message for Agent" maxLength={500} />
         </label>
         <div className="actions">
           <Btn kind="primary" icon="check" keys="a" onClick={() => onAnswer(approval.id, "allow", false)} aria-label="Allow once">Allow</Btn>

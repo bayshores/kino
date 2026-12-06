@@ -100,7 +100,7 @@ function Ask({ round, open, answer, sent, note, onNote, onChoose }) {
     <div className={`try-ask${open ? "" : " answered"}`}>
       <p className="voice-line" role="status"><ToolIcon name={open ? "ask" : "check"} /><span>{open || !answer ? round.question : `You picked ${answer}.`}</span></p>
       {open ? (
-        <label className="try-note"><span className="sr-only">Note for your agent, sent with your answer</span>
+        <label className="try-note"><span className="sr-only">Message for Agent, sent with your answer</span>
           <input value={note} onChange={(event) => onNote(event.target.value)} placeholder="Add a note" maxLength={NOTE_MOST} />
         </label>
       ) : null}
