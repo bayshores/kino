@@ -53,5 +53,5 @@
 .pb-setup code { font-family: var(--mono-ui); font-size: 13px; }
 .pb-setup .ui-icon { width: 14px; height: 14px; }
 .pb-setup:hover { color: var(--fg0); background: var(--bg1); }
-.pb-stop:focus-visible, .pb-send:focus-visible, .pb-app:focus-visible, .pb-setup:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.pb-stop:focus-visible, .pb-send:focus-visible, .pb-app:focus-visible, .pb-setup:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { .pb-send, .pb-app, .pb-stop, .pb-setup, .pb-field { transition: none; } }
