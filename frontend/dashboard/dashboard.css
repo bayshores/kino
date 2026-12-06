@@ -688,6 +688,7 @@
 /* Only a zoomed timeline scrolls sideways: at 100% a stray pixel of width must not draw a bar,
    which takes 8 px of height the whole-lane rounding above did not count (a lane cut in half). */
 .tl-scroll:not(.wide) { overflow-x: hidden; }
+.tl-scroll:not(.wide) .tl-content { width: 100%; }
 .tl-scroll.wide { --tl-bar: 8px; }
 .tl-scroll, .p-log .pane-body > [role="tabpanel"] { scrollbar-color: auto; scrollbar-width: auto; }
 .tl-scroll::-webkit-scrollbar, .p-log [role="tabpanel"]::-webkit-scrollbar { width: 8px; height: 8px; }
@@ -798,7 +799,7 @@
 .dash .tl-chips .chip:focus-visible { outline: var(--focus-ring); outline-offset: -2px; z-index: 2; }
 
 /* One playhead line over every lane. */
-.tl-lines { position: absolute; top: 36px; bottom: 0; left: var(--tl-label); width: var(--tl-track, calc(100% - var(--tl-label))); pointer-events: none; z-index: 1; }
+.tl-lines { position: absolute; top: 36px; bottom: 0; left: var(--tl-label); width: var(--tl-track, calc(100% - var(--tl-label) - var(--tl-pad))); pointer-events: none; z-index: 1; }
 /* Under the lanes: the selected layer's values, and what the agent sees you point at. */
 .tl-foot { flex: none; padding: 4px var(--inset); border-top: 1px solid var(--line-soft); max-height: 5lh; overflow: auto; }
 .layer-values { color: var(--fg1); white-space: pre-wrap; }

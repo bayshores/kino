@@ -37,7 +37,7 @@
   grid-template-columns: [full-start] var(--edge) [center-start] var(--center) [center-end] var(--side-gap) [side-start] var(--side) [side-end] var(--edge) [full-end];
   grid-template-rows: [frame-start] minmax(0, calc((100vw - 2 * var(--gutter) - var(--side-gap) - var(--side)) / var(--stage-aspect, 1.7778))) [frame-end list-start list-end voice-start] auto [voice-end controls-start] 40px [controls-end strip-start] auto [strip-end] minmax(0, 1fr) [page-end];
 }
-.panes.screening.side.strip-open { --chrome: calc(200px + clamp(170px, 24vh, 300px)); }
+.panes.screening.side.strip-open { --chrome: calc(200px + clamp(200px, 28vh, 350px)); }
 /* A pane filling the window (+) takes the whole middle: fixed gutters, so the middle is the only
    flexible column (with flexible sides too, the three shared the width and the frame got smaller). */
 .panes.screening.zoomed { --edge: var(--gutter); --center: minmax(0, 1fr); }
@@ -245,7 +245,7 @@
 /* The whole timeline is open: integrated header row + ruler/lanes/layers inside one crisp hairline border.
    When no scene exists (.is-empty), hide the ghost empty wireframe box cleanly. */
 .screening.strip-open > .p-timeline {
-  height: clamp(220px, 25vh, 320px); display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
+  height: clamp(250px, 28vh, 350px); display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
   margin-top: 8px; border: 1px solid var(--line); box-sizing: border-box;
   animation: tl-open var(--t-ui) var(--ease-enter) backwards;
 }

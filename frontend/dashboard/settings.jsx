@@ -407,7 +407,7 @@ export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRend
           {agents.length === 0 ? <p className="faint set-line">No agent has called kino yet</p> : agents.map((agent) => (
             <p key={agent.id} className="set-agent">
               <span className={`s-${agent.status}`} aria-hidden="true">●</span>
-              <span className="agent-name" style={agent.color ? { color: agent.color } : undefined}>{agent.name}</span>
+              <span className="agent-name" style={agent.color ? { "--who": agent.color } : undefined}>{agent.name}</span>
               {agent.kind && agent.kind !== agent.name ? <span className="faint">{agent.kind}</span> : null}
               <span className="grow" />
               <span className={`s-${agent.status}`}>{agent.status}</span>

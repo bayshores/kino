@@ -2148,7 +2148,7 @@ export const TimelinePane = memo(function TimelinePane({ data, scene, time, curs
     <Pane {...pane} number={3} name="timeline" className={`p-timeline${strip ? " strip" : ""}${!scene ? " is-empty" : ""}`} labelId="pane-3-title" facts={facts}>
       {!scene ? <p className="tl-none"><span className="sr-only">No video yet.</span></p> : (
         <div className={`tl-scroll${zoom > 1 ? " wide" : ""}${story ? " has-story" : ""}`} ref={scrollRef} style={{ "--tl-head": `${headPx}px` }}>
-          <div className="tl-content" style={{ ...(trackWidth ? { "--tl-track": `${trackWidth}px` } : {}), gridTemplateRows: headRows.map((value) => `${value}px`).join(" ") }}>
+          <div className="tl-content" style={{ ...(zoom > 1 && trackWidth ? { "--tl-track": `${trackWidth}px` } : {}), gridTemplateRows: headRows.map((value) => `${value}px`).join(" ") }}>
             <span className="tl-label tl-corner" ref={labelRef} aria-hidden="true" />
             <div className="track ruler" {...rulerPointer} onClick={(event) => { if (dragged.current) { dragged.current = false; return; } seek(event); }}
               role="slider" tabIndex={0} aria-label="Playhead" aria-keyshortcuts="Shift+ArrowRight Shift+ArrowLeft" aria-describedby={line ? "pointing-line" : undefined} aria-valuemin={0} aria-valuemax={duration} aria-valuenow={Math.round(time * 100) / 100}
