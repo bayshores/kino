@@ -24,9 +24,11 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createLocks, LOCK_QUIET_MS } from "./crew-locks.mjs";
 import { NAMES, PALETTE } from "./live.mjs";
+import { PROVIDER_KINDS, PROVIDERS } from "./providers/index.mjs";
 
-export const LAUNCH_KINDS = Object.freeze(["claude-code", "codex"]);
-export const KIND_WORDS = Object.freeze({ "claude-code": "claude code", codex: "codex", other: "agent" });
+export const LAUNCH_KINDS = PROVIDER_KINDS;
+const KIND_LIST = `${LAUNCH_KINDS.slice(0, -1).join(", ")} or ${LAUNCH_KINDS.at(-1)}`;
+export const KIND_WORDS = Object.freeze({ "claude-code": "claude code", codex: "codex", agy: "antigravity", other: "agent" });
 export const MAY_WORDS = Object.freeze({ all: "everything", look: "look and search only; no edits" });
 export const STATE_WORDS = Object.freeze({
   working: "editing", looking: "looking", "needs-you": "needs you", held: "held", asleep: "asleep", stopped: "stopped", done: "done", idle: "idle",
@@ -99,7 +101,7 @@ export function mergeRules(current, change) {
   if (change.atOnce !== undefined) next.atOnce = whole(change.atOnce, LIMITS.atOnce, "atOnce");
   if (change.budget !== undefined) next.budget = budgetFrom(change.budget, next.budget);
   if (change.kind !== undefined) {
-    if (!LAUNCH_KINDS.includes(change.kind)) throw bad(`kind is ${LAUNCH_KINDS.join(" or ")}.`);
+    if (!LAUNCH_KINDS.includes(change.kind)) throw bad(`kind is ${KIND_LIST}.`);
     next.kind = change.kind;
   }
   return next;
@@ -115,11 +117,12 @@ function loadRules(stored) {
   return rules;
 }
 
-/** The kind of agent from its client name: claude-code, codex or other. */
+/** The kind of agent from its client name: claude-code, codex, agy or other. */
 export function crewKind(kind) {
   const text = String(kind ?? "").toLowerCase();
   if (text.includes("claude")) return "claude-code";
   if (text.includes("codex")) return "codex";
+  if (text.includes("antigravity") || text === "agy") return "agy";
   return "other";
 }
 
@@ -454,7 +457,7 @@ export async function createCrew({ directory, now = Date.now, publish = () => nu
       member.may === "look" ? "You may look and search only (status, look, inspect, check, library, notes list): kino refuses edits, renders and imports from you."
         : "You may use every kino tool.",
       member.budget ? `Budget: ${member.budget.calls} kino calls and ${member.budget.minutes} minutes; past it kino holds you and asks the person.` : "",
-      "Use only the kino tools (mcp__kino__*). Start with status. Other agents may hold parts of the project: an edit that answers {waiting, holder} saved nothing; work on another part or wait.",
+      `Use only the kino tools (${PROVIDERS[member.kind]?.tools ?? "mcp__kino__*"}). Start with status. Other agents may hold parts of the project: an edit that answers {waiting, holder} saved nothing; work on another part or wait.`,
       `When you are done, end with one short final message saying what you did and found: kino hands it to ${handTo}.`,
     ].filter(Boolean).join("\n");
   }
@@ -465,7 +468,7 @@ export async function createCrew({ directory, now = Date.now, publish = () => nu
    */
   async function start({ kind, task, may = "all", projectId = null, budget, by = { type: "you" }, leadId = null, timer = null }) {
     const chosen = kind ?? rules.kind;
-    if (!LAUNCH_KINDS.includes(chosen)) throw bad(`kind is ${LAUNCH_KINDS.join(" or ")}.`);
+    if (!LAUNCH_KINDS.includes(chosen)) throw bad(`kind is ${KIND_LIST}.`);
     const words = String(task ?? "").trim();
     if (!words || words.length > TASK_LIMIT) throw bad(`The task is 1 to ${TASK_LIMIT} characters.`);
     if (!Object.hasOwn(MAY_WORDS, may)) throw bad('may is "all" or "look" (look and search only).');
@@ -479,7 +482,7 @@ export async function createCrew({ directory, now = Date.now, publish = () => nu
     if (atWorkCount() >= rules.atOnce) throw new CrewError("at_limit", `${atWorkCount()} agents are at work, the most at once the person's rules allow (${rules.atOnce}).`);
     if (!launcher) throw new CrewError("unavailable", "This kino cannot start agents.", 503);
     const binary = await launcher.find(chosen);
-    if (!binary) throw new CrewError("not_installed", `${chosen === "codex" ? "codex" : "claude"} was not found on this computer's PATH. Install ${KIND_WORDS[chosen]} or start the agent yourself.`, 424);
+    if (!binary) throw new CrewError("not_installed", `${PROVIDERS[chosen].program} was not found on this computer's PATH. Install ${KIND_WORDS[chosen]} or start the agent yourself.`, 424);
     let member = timer;
     if (!member) {
       const { name, color } = newIdentity();
@@ -568,7 +571,7 @@ export async function createCrew({ directory, now = Date.now, publish = () => nu
   /** Adds a timer: an agent that sleeps and runs `task` on its schedule. */
   function addTimer({ kind, task, may = "all", projectId = null, schedule, budget, name }) {
     const chosen = kind ?? rules.kind;
-    if (!LAUNCH_KINDS.includes(chosen)) throw bad(`kind is ${LAUNCH_KINDS.join(" or ")}.`);
+    if (!LAUNCH_KINDS.includes(chosen)) throw bad(`kind is ${KIND_LIST}.`);
     const words = String(task ?? "").trim();
     if (!words || words.length > TASK_LIMIT) throw bad(`The task is 1 to ${TASK_LIMIT} characters.`);
     if (!Object.hasOwn(MAY_WORDS, may)) throw bad('may is "all" or "look" (look and search only).');

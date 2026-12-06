@@ -1,7 +1,7 @@
 // kino starting agents itself (plan section C): a real kino server with a temporary data folder
-// and a temporary home, and stub `claude` and `codex` programs on its PATH
+// and a temporary home, and stub `claude`, `codex` and `agy` programs on its PATH
 // (crew-stub-agent.test.support.mjs) that start kino's MCP server the way the real programs
-// would and make real tool calls. Never the real claude or codex, never the real home folder.
+// would and make real tool calls. Never the real claude, codex or agy, never the real home folder.
 // Covers: the person starting an agent from the dashboard, look-only refusals, a lead's helper
 // whose final message reaches only that lead's inbox, held parts between two agents, stop
 // ending the process, a budget that holds the agent and asks the person, and a note that
@@ -60,7 +60,7 @@ async function until(read, check, what) {
 
 test("the person starts a look-only Claude Code agent: its edit is refused and its final message is kept", async () => {
   const before = await crewView();
-  assert.deepEqual(before.canStart, { "claude-code": true, codex: true });
+  assert.deepEqual(before.canStart, { "claude-code": true, codex: true, agy: true });
   const { status, body } = await dashboard("crew/start", { body: { kind: "claude-code", task: "look only check", may: "look", project: "crew-test" } });
   assert.equal(status, 200, JSON.stringify(body));
   const id = body.member.id;
@@ -81,6 +81,26 @@ test("the person starts a look-only Claude Code agent: its edit is refused and i
   // The log route shows what it printed.
   const log = await dashboard(`crew/${id}/log`, { method: "GET" });
   assert.match(log.body.out, /"result"/);
+});
+
+test("the person starts an Antigravity agent: it works through kino's own MCP server, hands back, and stop ends it", async () => {
+  const { status, body } = await dashboard("crew/start", { body: { kind: "agy", task: "make a title", project: "crew-test" } });
+  assert.equal(status, 200, JSON.stringify(body));
+  const id = body.member.id;
+  const done = await until(() => memberOf(id), (member) => member?.state === "done", "the agent to finish");
+  assert.equal(done.process.exitCode, 0);
+  assert.match(done.handedBack.text, /^stub agy done status: .* edit: \{"rev"/);
+  const calls = (await dashboard("snapshot?project=crew-test", { method: "GET" })).body.events.filter((event) => event.agent?.id === id);
+  assert.deepEqual(calls.map((call) => [call.verb, call.isError ?? false]), [["status", false], ["edit", false]]);
+  // What it printed is kino's turn events, one JSON line each.
+  assert.match((await dashboard(`crew/${id}/log`, { method: "GET" })).body.out, /"type":"tool","name":"mcp_kino_app_status"/);
+
+  const waiting = (await dashboard("crew/start", { body: { kind: "agy", task: "wait forever", project: "crew-test" } })).body.member;
+  const working = await until(() => memberOf(waiting.id), (member) => member?.spent.calls >= 1, "the agent's first call");
+  const pid = working.process.pid;
+  await dashboard(`crew/${waiting.id}/stop`);
+  await until(() => memberOf(waiting.id), (member) => member?.process?.running === false, "the process to end");
+  assert.throws(() => process.kill(pid, 0), "the process is gone");
 });
 
 test("a lead asks for a Codex helper; the hand-back reaches that lead only", async () => {

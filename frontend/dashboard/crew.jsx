@@ -20,8 +20,8 @@ import { agentCalls, agentLog, asSentence, verbKind, voiceLine } from "./agentVi
 import { Btn, Icon, Segmented, Stepper } from "./controls.jsx";
 import { crewCard, crewDetail, crewHolds, crewLaneRows, crewLanesSummary, crewMood, crewTable, planOf, withSavedAgents } from "./crewRows.js";
 
-const KIND_LABELS = { "claude-code": "claude code", codex: "codex" };
-const PROGRAMS = { "claude-code": "claude", codex: "codex" };
+const KIND_LABELS = { "claude-code": "claude code", codex: "codex", agy: "antigravity" };
+const PROGRAMS = { "claude-code": "claude", codex: "codex", agy: "agy" };
 const capital = (words) => String(words ?? "").charAt(0).toUpperCase() + String(words ?? "").slice(1);
 const ENDED = ["stopped", "done"];
 
@@ -39,7 +39,7 @@ function Check({ checked, disabled = false, onChange, children, title }) {
 function cannotStart(canStart, kind) {
   if (!canStart) return "This kino cannot start agents.";
   if (canStart[kind]) return "";
-  return `${PROGRAMS[kind]} was not found on this computer: install ${KIND_LABELS[kind]}, or pick the other one.`;
+  return `${PROGRAMS[kind]} was not found on this computer: install ${KIND_LABELS[kind]}, or pick another.`;
 }
 
 /** The form to start an agent or add a timer, under the hairline. */
@@ -348,7 +348,7 @@ export function CrewScreen({ data, now, hold, still = false, onHold, onWatch, on
             </div>
           ) : null}
         </div>
-        {!startable ? <p id="crew-cannot-start" className="crew-reason">No claude or codex on this computer.</p> : null}
+        {!startable ? <p id="crew-cannot-start" className="crew-reason">No claude, codex or agy on this computer.</p> : null}
 
         {form && rules ? (
           <StartForm key={form} timer={form === "timer"} rules={rules} canStart={canStart} projectId={projectId} say={say} fail={fail}

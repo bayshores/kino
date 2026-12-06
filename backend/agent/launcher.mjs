@@ -1,37 +1,39 @@
-// Starts Claude Code (`claude -p`) or Codex (`codex exec`) for the crew (crew.mjs), from the
-// person's own installs, with kino's MCP server configured for that agent's identity.
+// Starts an agent app for the crew (crew.mjs) from the person's own install, with the person's
+// own login, and with kino's MCP server configured for that agent's identity. The apps and their
+// command lines are in providers/ (Claude Code `claude -p`, Codex `codex exec`, Antigravity
+// `agy acp` through providers/acp-run.mjs).
 //
 // - Each agent gets a folder <data>/agent/crew/<id>/: `work/` is its working folder, `agent.json`
 //   (private) tells its kino MCP server where kino is and which session it is (crew-mcp.mjs reads
 //   it, so no secret goes on a command line), `out.log` and `err.log` hold what it printed, and
-//   `last.txt` its final message (Codex writes it there).
-// - Claude Code: `claude -p <prompt> --mcp-config <folder>/mcp.json --strict-mcp-config
-//   --allowedTools mcp__kino --output-format json`: only kino's tools load and are allowed (it
-//   cannot ask for permission in print mode); its final message is the JSON answer's `result`.
-// - Codex: `codex exec --skip-git-repo-check -C <work> -o <folder>/last.txt -c mcp_servers.kino…
-//   <prompt>`, with kino's tools approved (`codex exec` cannot ask either).
+//   `last.txt` its final message (Codex and Antigravity write it there; Claude Code's is the
+//   `result` of its JSON answer).
+// - Only kino's tools load and are allowed: the agent cannot ask for permission in a run nobody
+//   watches.
 // - The agent runs with the person's environment and home (their own login), minus kino's own
 //   variables (the owner token never reaches it), in its own process group, so stop ends it and
 //   everything it started.
-// - Where the programs are: KINO_CLAUDE / KINO_CODEX when set, else the PATH, then the usual
-//   install folders (an app opened from the Finder has a short PATH).
+// - Where the programs are: KINO_CLAUDE / KINO_CODEX / KINO_AGY when set, else the PATH, the
+//   login shell's PATH when ready.mjs has read it (KINO_LOGIN_PATH), then the usual install
+//   folders (an app opened from the Finder has a short PATH).
 import { spawn, execFileSync } from "node:child_process";
 import { accessSync, constants, closeSync, existsSync, openSync, statSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { PROVIDERS, turnCommand } from "./providers/index.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 export const CREW_MCP = path.join(root, "backend", "crew-mcp.mjs");
-const PROGRAMS = Object.freeze({ "claude-code": { name: "claude", variable: "KINO_CLAUDE" }, codex: { name: "codex", variable: "KINO_CODEX" } });
+const PROGRAMS = Object.freeze(Object.fromEntries(Object.values(PROVIDERS).map((provider) => [provider.kind, { name: provider.program, variable: provider.variable }])));
 const FOUND_FOR_MS = 30_000;
 const STOP_GRACE_MS = 3000;
 const MESSAGE_LIMIT = 4000;
 
 /** The usual folders an agent's program is installed in, after the PATH. */
 export function searchFolders(env = process.env, home = env.HOME || homedir()) {
-  const listed = String(env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  const listed = [env.PATH, env.KINO_LOGIN_PATH].flatMap((list) => String(list ?? "").split(path.delimiter)).filter(Boolean);
   const usual = [path.join(home, ".local/bin"), path.join(home, ".claude/local"), path.join(home, ".npm-global/bin"), path.join(home, ".bun/bin"),
     path.join(home, ".volta/bin"), "/opt/homebrew/bin", "/usr/local/bin"];
   return [...new Set([...listed, ...usual])];
@@ -45,7 +47,7 @@ function executable(file) {
   } catch { return false; }
 }
 
-/** The program for a kind ("claude-code" or "codex") on this computer, or null. */
+/** The program for a kind ("claude-code", "codex" or "agy") on this computer, or null. */
 export function findProgram(kind, env = process.env) {
   const program = PROGRAMS[kind];
   if (!program) return null;
@@ -66,26 +68,21 @@ export function agentEnvironment(env = process.env) {
   return kept;
 }
 
-const tomlString = (text) => JSON.stringify(String(text));
-const tomlTable = (values) => `{${Object.entries(values).map(([key, value]) => `${key}=${tomlString(value)}`).join(",")}}`;
+/** The command line for an agent: providers/index.mjs turnCommand, under the name the crew's tests use. */
+export const agentCommand = turnCommand;
 
-/** The command line for an agent (kind, program, the files in its folder, kino's MCP server). */
-export function agentCommand(kind, { program, prompt, folder, mcp }) {
-  if (kind === "claude-code") {
-    return { program, args: ["-p", prompt, "--mcp-config", path.join(folder, "mcp.json"), "--strict-mcp-config", "--allowedTools", "mcp__kino", "--output-format", "json"] };
-  }
-  const settings = [
-    `mcp_servers.kino.command=${tomlString(mcp.command)}`,
-    `mcp_servers.kino.args=[${mcp.args.map(tomlString).join(",")}]`,
-    ...(Object.keys(mcp.env).length ? [`mcp_servers.kino.env=${tomlTable(mcp.env)}`] : []),
-    'mcp_servers.kino.default_tools_approval_mode="approve"',
-  ];
-  return { program, args: ["exec", "--skip-git-repo-check", "-C", path.join(folder, "work"), "-o", path.join(folder, "last.txt"), ...settings.flatMap((setting) => ["-c", setting]), prompt] };
+/**
+ * The program that runs a kino script (kino's MCP server, the ACP runner): the same one the app's
+ * own agent connection uses, Electron in node mode in the desktop app and node otherwise.
+ */
+export function nodeProgram(env = process.env) {
+  const extra = env.KINO_MCP_ENV ? JSON.parse(env.KINO_MCP_ENV) : {};
+  return { command: env.KINO_MCP_COMMAND || process.execPath, env: extra.ELECTRON_RUN_AS_NODE ? { ELECTRON_RUN_AS_NODE: "1" } : {} };
 }
 
 /**
- * The agent's final message: Codex's last.txt, else the `result` of Claude Code's JSON answer,
- * else the end of what it printed.
+ * The agent's final message: last.txt (Codex, Antigravity), else the `result` of Claude Code's
+ * JSON answer, else the end of what it printed.
  */
 export async function finalMessage(folder) {
   const last = await readFile(path.join(folder, "last.txt"), "utf8").catch(() => "");
@@ -108,12 +105,15 @@ export function createLauncher({ directory, connection, onExit = () => {}, env =
   const children = new Map();
   let found = null;
   let foundAt = 0;
+  let foundWith = null;
 
-  /** Which kinds of agents this computer can start now: {"claude-code": bool, codex: bool}. */
+  /** Which kinds of agents this computer can start now: {"claude-code": bool, codex: bool, agy: bool}. */
   function available() {
-    if (!found || now() - foundAt > FOUND_FOR_MS) {
+    // Looked up again every 30 s, and at once when the login shell's PATH becomes known (ready.mjs).
+    if (!found || now() - foundAt > FOUND_FOR_MS || foundWith !== env.KINO_LOGIN_PATH) {
       found = Object.fromEntries(Object.keys(PROGRAMS).map((kind) => [kind, Boolean(findProgram(kind, env))]));
       foundAt = now();
+      foundWith = env.KINO_LOGIN_PATH;
     }
     return { ...found };
   }
@@ -121,16 +121,12 @@ export function createLauncher({ directory, connection, onExit = () => {}, env =
   // kino's MCP server for the agent: the same program the app's own agent connection uses
   // (Electron in node mode in the desktop app, node otherwise), running crew-mcp.mjs.
   function mcpServer(agentFile) {
-    const extra = env.KINO_MCP_ENV ? JSON.parse(env.KINO_MCP_ENV) : {};
-    return {
-      command: env.KINO_MCP_COMMAND || process.execPath,
-      args: [CREW_MCP, agentFile],
-      env: extra.ELECTRON_RUN_AS_NODE ? { ELECTRON_RUN_AS_NODE: "1" } : {},
-    };
+    const node = nodeProgram(env);
+    return { command: node.command, args: [CREW_MCP, agentFile], env: node.env };
   }
 
   /** Starts the agent `member` with `prompt`. Returns its process facts {pid, folder, …}. */
-  async function start(member, { binary, prompt }) {
+  async function start(member, { binary, prompt, tools = "kino" }) {
     const folder = path.join(directory, member.id);
     await mkdir(path.join(folder, "work"), { recursive: true, mode: 0o700 });
     const { url, ownerToken } = connection();
@@ -139,12 +135,14 @@ export function createLauncher({ directory, connection, onExit = () => {}, env =
     const mcp = mcpServer(agentFile);
     await writeFile(path.join(folder, "mcp.json"), JSON.stringify({ mcpServers: { kino: mcp } }), { mode: 0o600 });
     await writeFile(path.join(folder, "last.txt"), "", { mode: 0o600 });
-    const { program, args } = agentCommand(member.kind, { program: binary, prompt, folder, mcp });
+    const command = turnCommand(member.kind, { program: binary, prompt, folder, mcp, node: nodeProgram(env), tools });
+    for (const file of command.files) await writeFile(path.join(folder, file.name), file.text, { mode: 0o600 });
+    const { program, args } = command;
     const out = openSync(path.join(folder, "out.log"), "w", 0o600);
     const err = openSync(path.join(folder, "err.log"), "w", 0o600);
     let child;
     try {
-      child = spawnProcess(program, args, { cwd: path.join(folder, "work"), env: agentEnvironment(env), detached: true, stdio: ["ignore", out, err] });
+      child = spawnProcess(program, args, { cwd: path.join(folder, "work"), env: { ...agentEnvironment(env), ...command.env }, detached: true, stdio: ["ignore", out, err] });
     } finally {
       closeSync(out);
       closeSync(err);

@@ -253,10 +253,13 @@ export async function startTestServer({ ownerToken = "kino-test-owner", allow = 
     MOTION_HOST: "127.0.0.1",
     MOTION_API_PORT: String(port),
     KINO_OWNER_TOKEN: ownerToken,
-    // A test never starts the real claude or codex (AGENTS.md): kino's crew looks for them here,
-    // where nothing is, unless a test passes its own stub programs.
+    // A test never starts the real claude, codex or agy (AGENTS.md): kino looks for them here,
+    // where nothing is, unless a test passes its own stub programs. Nor does it run the person's
+    // login shell to find them (agent/ready.mjs asks it only when this is not set).
     KINO_CLAUDE: path.join(dataDirectory, "no-claude"),
     KINO_CODEX: path.join(dataDirectory, "no-codex"),
+    KINO_AGY: path.join(dataDirectory, "no-agy"),
+    KINO_LOGIN_PATH: path.join(dataDirectory, "no-login-path"),
     // Nor the real whisper model (check's speech_cut transcribes heard sound): a test that needs
     // transcripts passes tests/fake-whisper-cli.mjs.
     KINO_WHISPER_MODEL: path.join(dataDirectory, "no-whisper-model.bin"),
