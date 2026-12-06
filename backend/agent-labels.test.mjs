@@ -122,3 +122,29 @@ test("the words for what a call is about name layers and times for screen reader
   assert.equal(callTarget(document, codes, { sceneId: "s1" }).text, "S1");
   assert.equal(callTarget(document, codes, {}).text, "the video");
 });
+
+test("studio calls produce vivid plain-English labels while keeping standard labels intact", () => {
+  const { document, codes } = sample();
+  const label = (verb, input) => callLabel(verb, input, { document, codes });
+  assert.equal(
+    label("edit", { ops: [{ op: "add_layer", layerType: "script", name: "arena", properties: { script: 'import * as THREE from "three";' } }] }),
+    "Building 3D scene arena",
+  );
+  assert.equal(
+    label("edit", { ops: [{ op: "add_layer", layerType: "script", name: "mascot", properties: { script: 'import RiveCanvas from "@rive-app/canvas-advanced-single";' } }] }),
+    "Adding Rive animation mascot",
+  );
+  assert.equal(
+    label("edit", { ops: [{ op: "add_layer", layerType: "path", name: "ink", properties: { penSize: 8 } }] }),
+    "Drawing hand-made art ink",
+  );
+  assert.equal(label("edit", { ops: [{ op: "trace_image", layer: "logo" }] }), "Tracing line art from Logo");
+  assert.equal(label("edit", { ops: [{ op: "cut_out", layer: "logo" }] }), "Cutting out subject from Logo");
+  assert.equal(label("edit", { ops: [{ op: "track", layer: "logo" }] }), "Tracking object in Logo");
+  assert.equal(label("edit", { ops: [{ op: "stabilize", layer: "logo" }] }), "Stabilizing footage Logo");
+  assert.equal(label("edit", { ops: [{ op: "isolate_voice", layer: "logo" }] }), "Isolating voice in Logo");
+  assert.equal(label("edit", { ops: [{ op: "fit_music", layer: "music" }] }), "Syncing cuts to music");
+  assert.equal(label("project", { action: "record" }), "Recording your screen");
+  assert.equal(label("project", { action: "import", file: "/Users/someone/models/hero.glb" }), "Importing 3D model hero.glb");
+  assert.equal(label("project", { action: "import", file: "/Users/someone/rigs/bot.riv" }), "Importing Rive animation bot.riv");
+});
