@@ -1,12 +1,15 @@
 // Chrome Loop Centerpiece: kino's first-open canvas when there is no visual video yet
-// (0 projects or an empty 0-layer project). Floats the sculptural 35mm chrome Mobius film loop
-// under a quiet overhead projector beam with pure GPU-composited idle motion, centered display
-// typography, a single self-contained prompt composer, and a quiet bottom MCP / drop cue.
-import React, { useEffect, useRef, useState } from "react";
-import kinoLoopUrl from "./kino-loop.png";
-import { boxChat } from "./agentView.js";
+// (0 projects or an empty 0-layer project). Mounts the real-time 3D chrome Mobius film loop
+// under a quiet overhead studio light, centered display typography, and one self-contained
+// prompt composer with inline Attach, Agent, Format, and FPS controls.
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { ChromeLoop3D } from "./ChromeLoop3D.jsx";
+import { boxChat, hasVisualScene } from "./agentView.js";
 import { PromptBox } from "./promptBox.jsx";
-import { fpsLabel } from "../../engine/frameRate.js";
+import { dimensionsForFormat, matchFormatPreset } from "../../engine/blocks/formats.js";
+import { projectFps } from "../../engine/frameRate.js";
+
+const DEFAULT_PROJECT_NAMES = new Set(["", "new file", "new video", "untitled"]);
 
 function useDocumentHidden() {
   const [hidden, setHidden] = useState(() => (typeof document !== "undefined" ? Boolean(document.hidden) : false));
@@ -21,7 +24,6 @@ function useDocumentHidden() {
 
 /**
  * Chrome Loop Centerpiece: the first-open canvas when no visual scene exists yet.
- * Keeps all idle motion on GPU transform/opacity (paused when hidden or reduced motion).
  */
 export function FirstOpenCanvas({
   data,
@@ -34,23 +36,45 @@ export function FirstOpenCanvas({
   onAttachFiles,
   onRemoveMedia,
   onOpenMcpSettings,
+  onChangeVideoSpec,
   onSend,
   onStop,
 }) {
   const [activeStarter, setActiveStarter] = useState(null);
   const rootRef = useRef(null);
+  const pointerRef = useRef({ x: 0, y: 0 });
   const hidden = useDocumentHidden();
   const chat = boxChat(data);
   const running = chat?.state === "starting" || chat?.state === "running";
-  const rawName = data?.record?.document?.name ?? data?.projects?.find((entry) => entry.id === data?.projectId)?.name ?? "";
-  const heading = rawName && rawName !== "New file" ? rawName : "Direct your next cut.";
-  const fps = data?.settings?.exports?.fps ?? 30;
-  const mediaCount = stagedMedia.length;
-  const specBadge = [
-    mediaCount > 0 ? `${mediaCount} ${mediaCount === 1 ? "file" : "files"}` : "",
-    "16:9",
-    `${fpsLabel(fps)}fps`,
-  ].filter(Boolean).join(" · ");
+  const firstOpen = !data?.projectId || !hasVisualScene(data);
+
+  const rawName = String(
+    data?.record?.document?.name ?? data?.projects?.find((entry) => entry.id === data?.projectId)?.name ?? "",
+  ).trim();
+  const heading = rawName && !DEFAULT_PROJECT_NAMES.has(rawName.toLowerCase()) ? rawName : "Direct your next cut.";
+
+  const videoSpec = useMemo(() => {
+    const saved = data?.settings?.exports ?? {};
+    const savedAspect = saved.aspect ?? "16:9";
+    const savedResolution = saved.resolution ?? "1080p";
+    const savedFps = saved.fps ?? 30;
+    if (data?.projectId && data?.record?.document) {
+      const firstScene = data.record.document.scenes?.[0] ?? null;
+      const matched = firstScene
+        ? matchFormatPreset(firstScene.width, firstScene.height)
+        : { aspect: savedAspect, resolution: savedResolution, ...dimensionsForFormat(savedAspect, savedResolution), custom: false };
+      return { ...matched, fps: projectFps(data.record.document) };
+    }
+    const dims = dimensionsForFormat(savedAspect, savedResolution);
+    return {
+      aspect: savedAspect,
+      resolution: savedResolution,
+      width: dims.width,
+      height: dims.height,
+      custom: false,
+      fps: savedFps,
+    };
+  }, [data?.projectId, data?.record?.document, data?.settings?.exports]);
 
   const onPointerMove = (event) => {
     if (still || hidden) return;
@@ -58,17 +82,13 @@ export function FirstOpenCanvas({
     if (!node) return;
     const rect = node.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
-    const nx = ((event.clientX - rect.left) / rect.width - 0.5) * 2;
-    const ny = ((event.clientY - rect.top) / rect.height - 0.5) * 2;
-    node.style.setProperty("--mx", nx.toFixed(3));
-    node.style.setProperty("--my", ny.toFixed(3));
+    pointerRef.current.x = Math.max(-1, Math.min(1, ((event.clientX - rect.left) / rect.width - 0.5) * 2));
+    pointerRef.current.y = Math.max(-1, Math.min(1, ((event.clientY - rect.top) / rect.height - 0.5) * 2));
   };
 
   const onPointerLeave = () => {
-    const node = rootRef.current;
-    if (!node) return;
-    node.style.setProperty("--mx", "0");
-    node.style.setProperty("--my", "0");
+    pointerRef.current.x = 0;
+    pointerRef.current.y = 0;
   };
 
   const rootClass = [
@@ -91,35 +111,21 @@ export function FirstOpenCanvas({
     >
       <div className="chrome-backdrop" aria-hidden="true">
         <div className="chrome-projector-cone" />
-        <div className="chrome-horizon-rule">
-          <span className="chrome-horizon-glint" />
-        </div>
+        <div className="chrome-horizon-rule" />
       </div>
 
       <div className="first-open-column">
         <div className="projection-gate chrome-centerpiece">
           <div className="chrome-loop-stage" aria-hidden="true">
             <div className="chrome-loop-halo" />
-            <div className="chrome-loop-orbit" />
-            <div className="chrome-loop-tilt">
-              <div className="chrome-loop-float">
-                <img
-                  className="chrome-loop-img"
-                  src={kinoLoopUrl}
-                  width={220}
-                  height={220}
-                  alt=""
-                  draggable={false}
-                />
-                <span
-                  className="chrome-loop-sheen"
-                  style={{
-                    WebkitMaskImage: `url(${kinoLoopUrl})`,
-                    maskImage: `url(${kinoLoopUrl})`,
-                  }}
-                />
-              </div>
-            </div>
+            <ChromeLoop3D
+              still={still}
+              hidden={hidden}
+              active={Boolean(activeStarter)}
+              running={running}
+              dragging={dragging}
+              pointerRef={pointerRef}
+            />
           </div>
           <h1 className="gate-title">{heading}</h1>
         </div>
@@ -128,8 +134,11 @@ export function FirstOpenCanvas({
           chat={chat}
           setting={data?.settings?.agents?.app ?? ""}
           setup={!connected}
-          autoFocus={!data?.projectId}
-          specBadge={specBadge}
+          still={still}
+          autoFocus={!data?.projectId || firstOpen}
+          focusKey={data?.projectId ?? "__empty__"}
+          videoSpec={videoSpec}
+          onChangeVideoSpec={onChangeVideoSpec}
           initialPrompt={initialPrompt}
           onInitialPromptConsumed={onInitialPromptConsumed}
           stagedMedia={stagedMedia}
@@ -140,18 +149,6 @@ export function FirstOpenCanvas({
           onSend={onSend}
           onStop={onStop}
         />
-      </div>
-
-      <div className="first-open-foot">
-        <span className="first-open-drop-hint">Drop footage anywhere</span>
-        {onOpenMcpSettings ? (
-          <>
-            <span className="first-open-sep" aria-hidden="true">·</span>
-            <button type="button" className="pb-mcp-link" onClick={onOpenMcpSettings}>
-              or drive via MCP
-            </button>
-          </>
-        ) : null}
       </div>
     </div>
   );

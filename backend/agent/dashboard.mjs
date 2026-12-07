@@ -18,6 +18,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { documentChanges } from "../../engine/documentChanges.js";
+import { VIDEO_ASPECT_IDS, VIDEO_RESOLUTION_IDS } from "../../engine/blocks/formats.js";
 import { fpsLabel, parseFps } from "../../engine/frameRate.js";
 import { animationTreeEntries } from "../../engine/animationTree.js";
 import { hideShareSecrets, sameSecret } from "../shares.mjs";
@@ -49,6 +50,8 @@ const SKIP_SECONDS = { min: 0, max: 3600 };
 export const EXPORT_FORMATS = Object.freeze(["mp4", "webm", "mov", "gif"]);
 // 23.976 and 29.97 are kept as frames a second (24000/1001, 30000/1001: engine/frameRate.js).
 export const EXPORT_FPS = Object.freeze([24000 / 1001, 24, 25, 30000 / 1001, 30, 50, 60]);
+export const EXPORT_ASPECTS = VIDEO_ASPECT_IDS;
+export const EXPORT_RESOLUTIONS = VIDEO_RESOLUTION_IDS;
 export const DRAFT_WIDTHS = Object.freeze([480, 640, 960]);
 // Render settings (MP4 only for the encoder and quality). "software" is libx264; the others are
 // a hardware encoder family, used only where this computer has it.
@@ -57,7 +60,7 @@ export const VIDEO_QUALITIES = Object.freeze(["small", "standard", "high"]);
 // The sections and the fields inside each one. A saved file may only hold these.
 const SETTING_FIELDS = Object.freeze({
   limits: ["finalRenderFrames", "importMegabytes", ...Object.keys(SKIP_UNDER)],
-  exports: ["format", "fps", "folder", "videoEncoder", "videoQuality"],
+  exports: ["format", "fps", "aspect", "resolution", "folder", "videoEncoder", "videoQuality"],
   compute: ["draftWidth", "frameCacheMegabytes", "graphics", "framesAtOnce", "keepFreePercent", "renderCacheMegabytes", "previewCache", "previewCacheMegabytes"],
   notify: ["quiet"],
   sounds: ["search", "freesoundKey"],
@@ -83,7 +86,7 @@ export function defaultSettings() {
     approvals: Object.fromEntries([...Object.keys(APPROVAL_KINDS), ...Object.keys(STOP_APPROVAL_KINDS)].map((kind) => [kind, "ask"])),
     // The stops ask for videos of 15 s or more; the storyboard (footage only) from 8 s.
     limits: { finalRenderFrames: 600, importMegabytes: 200, skipBoardUnder: 8, skipRoughUnder: 15, skipColorUnder: 15, skipSoundUnder: 15 },
-    exports: { format: "mp4", fps: 30, folder: "", videoEncoder: "auto", videoQuality: "standard" },
+    exports: { format: "mp4", fps: 30, aspect: "16:9", resolution: "1080p", folder: "", videoEncoder: "auto", videoQuality: "standard" },
     // graphics: "auto", "processor" (no graphics card) or a card's name. framesAtOnce: how many
     // raster workers draw at once (1 to 8, or "auto"). keepFreePercent: the memory a render
     // leaves free. renderCacheMegabytes: the most the render cache (finished segments) holds.
@@ -159,7 +162,7 @@ export function mergeSettings(current, change) {
     }
   }
   if (change.exports) {
-    const { format, fps, folder, videoEncoder, videoQuality } = change.exports;
+    const { format, fps, aspect, resolution, folder, videoEncoder, videoQuality } = change.exports;
     if (format !== undefined) {
       if (!EXPORT_FORMATS.includes(format)) throw settingsError(`The export format is one of ${EXPORT_FORMATS.join(", ")}.`);
       next.exports.format = format;
@@ -168,6 +171,15 @@ export function mergeSettings(current, change) {
       const rate = parseFps(fps);
       if (!EXPORT_FPS.includes(rate)) throw settingsError(`The export frame rate is one of ${EXPORT_FPS.map(fpsLabel).join(", ")}.`);
       next.exports.fps = rate;
+    }
+    if (aspect !== undefined) {
+      if (!EXPORT_ASPECTS.includes(aspect)) throw settingsError(`The aspect ratio is one of ${EXPORT_ASPECTS.join(", ")}.`);
+      next.exports.aspect = aspect;
+    }
+    if (resolution !== undefined) {
+      const res = typeof resolution === "string" ? resolution.trim().toLowerCase() : resolution;
+      if (!EXPORT_RESOLUTIONS.includes(res)) throw settingsError(`The resolution is one of ${EXPORT_RESOLUTIONS.join(", ")}.`);
+      next.exports.resolution = res;
     }
     if (folder !== undefined) {
       if (typeof folder !== "string" || folder.length > 1024 || /[\u0000-\u001f]/.test(folder) || (folder && !path.isAbsolute(folder)))

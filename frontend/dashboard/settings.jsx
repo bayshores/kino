@@ -14,6 +14,7 @@ import { copyText } from "./copyText.js";
 import { ago, bytes } from "./format.js";
 import { isTyping } from "./keys.js";
 import { fpsLabel } from "../../engine/frameRate.js";
+import { VIDEO_ASPECTS, VIDEO_RESOLUTIONS } from "../../engine/blocks/formats.js";
 import { notificationsAllowed } from "./notify.js";
 import { agentRows, appsThatCalled } from "./state.js";
 import { cursorInstallLink, vscodeInstallLink } from "../../engine/agentLinks.js";
@@ -578,12 +579,12 @@ export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRend
             <Toggle id="set-sound-search" checked={Boolean(settings.sounds?.search)} aria-describedby="set-sound-search-hint"
               onChange={(event) => onSave({ sounds: { search: event.target.checked } })} />
           </SettingRow>
+          <p className="set-note">Sound search made using Openverse. Not endorsed or certified by Openverse.</p>
           <SettingRow id="set-freesound-key" label="Freesound key" hint="Optional. A free Freesound API key adds Freesound to sound search (previews only, no sign-in here). Empty: Openverse alone.">
             <input id="set-freesound-key" className="set-text" type="password" autoComplete="off" spellCheck={false} placeholder="None" aria-describedby="set-freesound-key-hint"
               defaultValue={settings.sounds?.freesoundKey ?? ""} key={settings.sounds?.freesoundKey ?? ""}
               onBlur={(event) => { const value = event.target.value.trim(); if (value !== (settings.sounds?.freesoundKey ?? "")) onSave({ sounds: { freesoundKey: value } }); }} />
           </SettingRow>
-          <p className="set-note">Sound search made using Openverse. Not endorsed or certified by Openverse.</p>
         </SettingsPane>
 
         {stops}
@@ -614,6 +615,16 @@ export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRend
           <SettingRow id="set-format" label="Format" hint="used when the agent does not name one" choice>
             <Choice id="set-format" value={settings.exports.format} aria-describedby="set-format-hint" options={EXPORT_FORMATS.map((value) => ({ value, text: FORMAT_TEXT[value] ?? value }))}
               onChange={(value) => onSave({ exports: { format: value } })} />
+          </SettingRow>
+          <SettingRow id="set-aspect" label="Aspect ratio" hint="default frame shape for new videos" choice>
+            <Choice id="set-aspect" value={settings.exports.aspect ?? "16:9"} aria-describedby="set-aspect-hint"
+              options={VIDEO_ASPECTS.map((entry) => ({ value: entry.id, text: entry.id }))}
+              onChange={(value) => onSave({ exports: { aspect: value } })} />
+          </SettingRow>
+          <SettingRow id="set-resolution" label="Resolution" hint="default pixel resolution for new videos" choice>
+            <Choice id="set-resolution" value={settings.exports.resolution ?? "1080p"} aria-describedby="set-resolution-hint"
+              options={VIDEO_RESOLUTIONS.map((entry) => ({ value: entry.id, text: entry.label }))}
+              onChange={(value) => onSave({ exports: { resolution: value } })} />
           </SettingRow>
           <SettingRow id="set-fps" label="Frame rate" hint="frames per second" choice>
             <Choice id="set-fps" value={settings.exports.fps} aria-describedby="set-fps-hint" options={EXPORT_FPS.map((value) => ({ value, text: fpsLabel(value) }))}
