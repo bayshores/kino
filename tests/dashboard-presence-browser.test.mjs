@@ -157,20 +157,20 @@ test("a look puts the agent's named, colored tag over what it looks at, and the 
   await browser.shot("presence-look");
 });
 
-test("each agent keeps one bot on the stage: beside its cursor during a call, then at rest off the picture; it takes no click and stays quiet while the stage plays", async () => {
+test("each agent keeps one geometric mark on the stage: beside its cursor during a call, then at rest off the picture; it takes no click and stays quiet while the stage plays", async () => {
   await agent("inspect", { targets: ["card"] }, JUNO.session);
-  const bot = q(`.stage-bot[data-agent="${JUNO.id}"]`);
-  // While the call shows, Juno's bot (28 px) rides just under and right of Juno's cursor tip.
+  const mark = q(`.stage-agent-mark[data-agent="${JUNO.id}"]`);
+  // While the call shows, Juno's mark (28 px) rides just under and right of Juno's cursor tip.
   await browser.waitFor(`(() => {
-    const at = ${bot}?.classList.contains("is-riding") && ${bot}.getBoundingClientRect();
+    const at = ${mark}?.classList.contains("is-riding") && ${mark}.getBoundingClientRect();
     const tip = ${q(`.presence-cursor[data-agent="${JUNO.id}"]`)}?.getBoundingClientRect();
     if (!at || !tip) return null;
     return Math.abs(at.left - tip.left - 10) <= 2 && Math.abs(at.top - tip.top - 16) <= 2 && Math.round(at.width) === 28;
-  })()`, { what: "Juno's bot beside its cursor" });
+  })()`, { what: "Juno's mark beside its cursor" });
   // 5 s after the call it glides back to rest, with its name under it, outside the picture (or
   // dimmed over its corner when the frame fills the pane).
   const rest = await browser.waitFor(`(() => {
-    const element = ${bot};
+    const element = ${mark};
     if (!element || element.classList.contains("is-riding") || element.getAnimations().length) return null;
     const at = element.getBoundingClientRect();
     const frame = ${q(".stage")}.getBoundingClientRect();
@@ -178,24 +178,32 @@ test("each agent keeps one bot on the stage: beside its cursor during a call, th
     const overFrame = at.left < frame.right && frame.left < at.right && at.top < frame.bottom && frame.top < at.bottom;
     return {
       inPane: at.left >= pane.left - 0.5 && at.right <= pane.right + 0.5 && at.top >= pane.top - 0.5 && at.bottom <= pane.bottom + 0.5,
-      overFrame, dimmed: Number(getComputedStyle(element).opacity) < 1, name: element.querySelector(".stage-bot-name").innerText,
+      overFrame, dimmed: Number(getComputedStyle(element).opacity) < 1, name: element.querySelector(".stage-agent-mark-name").innerText,
       clicks: getComputedStyle(element).pointerEvents, hidden: element.closest("[aria-hidden=true]") !== null,
+      state: element.querySelector("svg.agent-mark")?.dataset.state ?? "",
     };
-  })()`, { timeout: 9000, what: "Juno's bot at rest" });
+  })()`, { timeout: 9000, what: "Juno's mark at rest" });
   assert.equal(rest.inPane, true, JSON.stringify(rest));
-  assert.ok(!rest.overFrame || rest.dimmed, `a resting bot over the picture is dimmed: ${JSON.stringify(rest)}`);
+  assert.ok(!rest.overFrame || rest.dimmed, `a resting mark over the picture is dimmed: ${JSON.stringify(rest)}`);
   assert.equal(rest.name, "Agent 2");
   assert.equal(rest.clicks, "none", "a click goes through to the stage, its notes and findings");
   assert.equal(rest.hidden, true, "decoration: the live line and the panes name the agents");
-  // One bot per agent seen in the last 10 min, whatever it did last.
-  const ids = await browser.evaluate(`[...document.querySelectorAll(".stage-bot")].map((element) => element.dataset.agent)`);
+  assert.ok(rest.state.length > 0, "stage AgentMark exposes data-state");
+  // One mark per agent seen in the last 10 min, whatever it did last.
+  const ids = await browser.evaluate(`[...document.querySelectorAll(".stage-agent-mark")].map((element) => element.dataset.agent)`);
   assert.ok(ids.includes(NOVA.id) && ids.includes(JUNO.id) && new Set(ids).size === ids.length, ids.join(", "));
-  // While the stage plays, the bots ask for no animation frames.
+  // While the stage plays, AgentMarks go still (zero legacy RAF loop, zero legacy svg.bot).
   await browser.click(q(".play-button"), "Play");
   await sleep(400);
-  const frames = await browser.evaluate(`(async () => { const before = window.kinoBotLoop.frames; await new Promise((done) => setTimeout(done, 1200)); return window.kinoBotLoop.frames - before; })()`);
+  const playback = await browser.evaluate(`({
+    hasLegacyLoop: "kinoBotLoop" in window,
+    legacyBots: document.querySelectorAll("svg.bot").length,
+    marksStill: [...document.querySelectorAll(".stage-agent-mark svg.agent-mark")].every((svg) => svg.classList.contains("is-still")),
+  })`);
   await browser.click(q(".play-button"), "Pause");
-  assert.equal(frames, 0, "no bot frames during playback");
+  assert.equal(playback.hasLegacyLoop, false, "no legacy RAF loop on window");
+  assert.equal(playback.legacyBots, 0, "no legacy robot SVGs");
+  assert.equal(playback.marksStill, true, "stage AgentMarks are still during playback");
   await quiet();
 });
 

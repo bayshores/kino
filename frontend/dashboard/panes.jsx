@@ -19,8 +19,8 @@ import { ago, baseName, bytes, callLine, callSummary, clock, cut, fixWords, imag
 import { activeAgents, activeAgentsText, agentRows, briefRows, callAgent, commentRows, dragPoint, rulerSeconds, needsYouRows, noteRows, optionLabel, otherStops, planRows, pointingLine, pointRange, rangeText, seenImages, stepPoint, stopName, stopRows, timelineRows, trafficTokens, turnRows, videoLayers, waitingStopOf } from "./state.js";
 import { StagePresence, TimelinePresence } from "./presence.jsx";
 import { displayAgentName } from "./agentLabels.js";
-import { Bot } from "./bot.jsx";
-import { moodOfRow } from "./bot.js";
+import { AgentMark } from "./agentMark.jsx";
+import { stateOfRow } from "./agentMark.js";
 import { buildingIds, newestPresence, serverNow } from "./presence.js";
 import { HoverCard, NewButton, NewMarks, StoryRow, useTimelineChanges } from "./timeline.jsx";
 import { LANE_PX, TimelineLanes, useLanes } from "./lanes.jsx";
@@ -495,7 +495,7 @@ export const SessionPane = memo(function SessionPane({ data, still, cursor, sect
         <Section name="agents" label="Agents" open={open.agents} onToggle={toggle} count={agents.length}>
           {agents.map((agent) => (
             <p key={agent.id} className="row agent-row">
-              <span className="agent-bot"><Bot color={agent.color} mood={moodOfRow(data, agent, now)} size={14} still={still} /></span>
+              <span className="agent-mark-cell"><AgentMark color={agent.color} state={stateOfRow(data, agent, now)} size={14} still={still} /></span>
               <span className="grow agent-words"><AgentName agent={agent} />{agent.kind && agent.kind !== agent.name ? <span className="dim">{agent.kind}</span> : null}{agent.offline ? <span className="dim">{agent.status === "idle" ? "Ready" : "Idle"}</span> : null}</span>
               <Status status={agent.status} still={still} />
             </p>
@@ -543,10 +543,10 @@ export const SessionPane = memo(function SessionPane({ data, still, cursor, sect
                 <span className="grow render-name" title={`${job.quality} ${job.id} r${job.rev} ${job.format}`}><span>{capital(job.quality)}</span> <span className="need-id">{job.id} r{job.rev} {job.format}</span></span>
                 {job.status === "done" ? <>
                   <span className="ui-chip">Done</span>
-                  {inElectron || onOpenRender ? (
-                    <Tooltip label={inElectron ? "Reveal render in Finder" : "Open render"}>
+                  {inElectron ? (
+                    <Tooltip label="Reveal render in Finder">
                       <button type="button" className="ui-btn quiet icon-only" onClick={() => (onOpenRender ? onOpenRender(job.id) : openRender(job.id))} aria-label={`Reveal the ${job.quality} render ${job.id}`}>
-                        <ControlIcon name={inElectron ? "folder" : "download"} />
+                        <ControlIcon name="folder" />
                       </button>
                     </Tooltip>
                   ) : (
@@ -2404,10 +2404,10 @@ export const StatusLine = memo(function StatusLine({ data, scene, time, playing,
         // The spinner only while one of them works; an agent that waits for you or failed says so.
         <span className="status-agents" title={many}>
           {active.some((entry) => entry.status === "working") ? <><Spinner still={still} /> </> : null}{active.length} agents{active.map((entry) => (
-            <React.Fragment key={entry.id}>, <Bot className="status-bot" color={entry.color} mood={moodOfRow(data, entry, now)} size={14} still={still} /><AgentName agent={entry} />{entry.status === "working" ? null : <> <Status status={entry.status} still={still} /></>}</React.Fragment>
+            <React.Fragment key={entry.id}>, <AgentMark className="status-agent-mark" color={entry.color} state={stateOfRow(data, entry, now)} size={14} still={still} /><AgentName agent={entry} />{entry.status === "working" ? null : <> <Status status={entry.status} still={still} /></>}</React.Fragment>
           ))}
         </span>
-      ) : <span>{agent ? <><Bot className="status-bot" color={agent.color} mood={moodOfRow(data, agent, now)} size={14} still={still} /><Status status={agent.status} still={still} /> <AgentName agent={agent} before=" " /></> : <span className="s-idle">○ no agent yet</span>}</span>}
+      ) : <span>{agent ? <><AgentMark className="status-agent-mark" color={agent.color} state={stateOfRow(data, agent, now)} size={14} still={still} /><Status status={agent.status} still={still} /> <AgentName agent={agent} before=" " /></> : <span className="s-idle">○ no agent yet</span>}</span>}
       {stop && !compact ? <span className="s-needs-you"><span aria-hidden="true">◉</span> {stopName(stop)} waits for you, asked {timeOfDay(stop.askedAt)}</span> : null}
       {other && !compact ? <span className="s-needs-you"><span aria-hidden="true">◉</span> {stopName(other.round)} waits for you in {other.name}, asked {timeOfDay(other.round.askedAt)}</span> : null}
       {compact ? null : <>

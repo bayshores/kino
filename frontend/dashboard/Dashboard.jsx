@@ -52,7 +52,7 @@ import { AgentPane } from "./agentPane.jsx";
 import { agentOfCalls, boxChat, canWake, firstOpenMode, formatStagedMediaPrompt, hasVisualScene, needWords, renderStageInfo, renderTooltip, shownAgent, undoableTurn, wakeFor } from "./agentView.js";
 import { theAgent, withAgentLabels } from "./agentLabels.js";
 import { noteCursorRows, noteGroups, noteReader, readerLine } from "./noteSpot.js";
-import { Bot } from "./bot.jsx";
+import { AgentMark } from "./agentMark.jsx";
 import { markTimelineSeen } from "./timeline.jsx";
 import { PresenceAnnouncer } from "./presence.jsx";
 import { followStart, newestPresence, serverNow } from "./presence.js";
@@ -2249,7 +2249,7 @@ export function Dashboard() {
     else if (value === "final" || value === "draft") exportScene({ quality: value, format: "mp4" });
     else exportScene({ quality: "final", format: value });
   };
-  const minimalTopbar = firstOpen && !externalMcp.active && !data.recording && !rendering;
+  const minimalTopbar = firstOpen && !data.recording && !rendering;
   const showRecovery = connection.state === "failed" || reconnectingLong;
   const openMcpSettings = () => setScreen({ name: "settings", externalMcp: true });
   const startWithPrompt = (promptText) => {
@@ -2274,7 +2274,7 @@ export function Dashboard() {
   // A reference being read has the frame (the stage only, never on a phone or under a pane that
   // fills the window), and the history waits until the video is back.
   const refFront = screen.name === "main" && !phone && front === "reference" && Boolean(reading) && !zoomed;
-  const showAgentPane = listOpen && !refFront && !(firstOpen && screen.name === "main");
+  const showAgentPane = listOpen && !refFront && !(firstOpen && screen.name === "main" && agentView === "chat");
   const historyShown = showAgentPane && !(zoomed && pane !== 2);
   const hasPageFoot = !phone && screen.name !== "main" && screen.name !== "try" && Boolean(projectId && doc && visualScene);
   const topline = (
@@ -2315,7 +2315,7 @@ export function Dashboard() {
         ) : asking ? (
           // Something waits for you: one chip says who asks and what, and its answer button.
           <span className="needs-chip" role="status">
-            {askingAgent ? <Bot color={askingAgent.color} mood="wait" size={14} still={still} /> : <span className="chip-dot" aria-hidden="true" />}
+            {askingAgent ? <AgentMark color={askingAgent.color} state="wait" size={14} still={still} /> : <span className="chip-dot" aria-hidden="true" />}
             <strong>{asking.who} needs you</strong> <span className="asking-what">{need?.todo ?? asking.what}{asking.more ? `, ${asking.more} more` : ""}</span>
             {asking.keys.length ? (
               <Tooltip label={asking.keys[0][1]} shortcut="a">
@@ -2393,7 +2393,7 @@ export function Dashboard() {
           </Tooltip>
         ) : null}
         {data.recording ? <RecordingButton startedAt={data.recording.startedAt} onStop={stopRecording} /> : null}
-        {!minimalTopbar ? (
+        {!minimalTopbar || data.hold?.on || (externalMcp.active && Boolean(projectId)) ? (
           <Tooltip label={data.hold?.on ? "Release: agent writes work again" : "Hold: pause agent writes"} shortcut="h">
             <button type="button" className={`tb top-button${data.hold?.on ? " held" : ""}`} disabled={busy.hold} onClick={() => toggleHold()} aria-keyshortcuts="h" aria-pressed={Boolean(data.hold?.on)}>
               <Icon name="hold" /><span className="tab-word">{data.hold?.on ? "Release" : screen.name === "crew" ? "Hold all" : "Hold"}</span></button>

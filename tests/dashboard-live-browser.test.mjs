@@ -124,17 +124,24 @@ test("a log row reads its time, the agent's name in its color and the call's lab
   assert.deepEqual([sheet.agent, sheet.color], ["Agent 1", novaInk], JSON.stringify(rows));
   assert.ok(sheet.inline === rgb("#42c0b6") || sheet.inline.toLowerCase() === "#42c0b6", "the color is the agent's own (from the server), not the page's teal");
   assert.match(sheet.time, /^\d\d:\d\d$/, "the time of day");
-  // The session pane: "(bot) Nova · claude-code  working", and Juno in its own color. The bot is
-  // a circle in the agent's color whose eyes show its mood (Nova just looked: "look").
+  // The session pane: "(mark) Agent 1 claude-code Working", and Agent 2 in its own color. The mark
+  // is a geometric film-frame SVG in the agent's color whose data-state shows its state (Nova just looked: "look").
   // The session view opens from the command list (⌘K): it has no tab of its own.
   await openFromCommands("session");
   const agents = await browser.waitFor(`(() => {
-    const rows = [...document.querySelectorAll("#section-agents .row")].map((row) => ({ text: row.innerText.replace(/\\s+/g, " ").trim(), color: getComputedStyle(row.querySelector(".agent-name")).color, bot: row.querySelector("svg.bot circle")?.getAttribute("fill"), mood: row.querySelector("svg.bot")?.dataset.mood, hidden: row.querySelector("svg.bot")?.getAttribute("aria-hidden") }));
+    const rows = [...document.querySelectorAll("#section-agents .row")].map((row) => ({
+      text: row.innerText.replace(/\\s+/g, " ").trim(),
+      color: getComputedStyle(row.querySelector(".agent-name")).color,
+      mark: row.querySelector("svg.agent-mark")?.style.getPropertyValue("--who").trim(),
+      state: row.querySelector("svg.agent-mark")?.dataset.state,
+      hidden: row.querySelector("svg.agent-mark")?.getAttribute("aria-hidden"),
+    }));
     return rows.length >= 2 ? rows : null;
   })()`, { what: "the agents in the session pane" });
-  assert.ok(agents.some((row) => /^Agent 1 claude-code .*Working$/.test(row.text) && row.color === novaInk && row.bot === "#42c0b6" && row.mood === "look"), JSON.stringify(agents));
-  assert.ok(agents.some((row) => /^Agent 2 claude-code .*(Working|Idle)$/.test(row.text) && row.color === junoInk && row.bot === "#6cb6ff"), JSON.stringify(agents));
-  assert.ok(agents.every((row) => row.hidden === "true"), "the bots are decoration: the name is the text");
+  assert.ok(agents.some((row) => /^Agent 1 claude-code .*Working$/.test(row.text) && row.color === novaInk && row.mark === "#42c0b6" && row.state === "look"), JSON.stringify(agents));
+  assert.ok(agents.some((row) => /^Agent 2 claude-code .*(Working|Idle)$/.test(row.text) && row.color === junoInk && row.mark === "#6cb6ff"), JSON.stringify(agents));
+  assert.ok(agents.every((row) => row.hidden === "true"), "the marks are decoration: the name is the text");
+  assert.equal(await browser.evaluate(`document.querySelectorAll("svg.bot").length`), 0, "zero legacy robot avatars");
   await browser.shot("live-log");
 });
 

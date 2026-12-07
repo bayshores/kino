@@ -22,6 +22,28 @@ const WIDTHS = [
 ];
 
 let ctx;
+let projectsSeeded = false;
+
+async function ensureSeeded() {
+  if (projectsSeeded) return;
+  projectsSeeded = true;
+  // Seed two deterministic projects: an empty 1 s project and a rich multi-layer project.
+  await agent("project", { action: "create", id: "empty-1s", name: "Empty 1s", width: 1280, height: 720, duration: 1 });
+  await agent("project", { action: "create", id: "rich", name: "Launch Reel", width: 1280, height: 720, duration: 6 });
+  await agent("edit", {
+    project: "rich",
+    ops: [
+      { op: "add_layer", type: "rectangle", name: "Backdrop", x: 0, y: 0, width: 1280, height: 720, fill: "#12151a" },
+      { op: "add_layer", type: "text", name: "Headline", text: "Motion That Moves", x: 140, y: 220, width: 1000, height: 140, fontSize: 84, color: "#f4f2ec" },
+      { op: "add_layer", type: "text", name: "Subhead", text: "Built by agent calls", x: 140, y: 380, width: 800, height: 80, fontSize: 38, color: "#c9c6be" },
+      { op: "add_layer", type: "rectangle", name: "AccentBar", x: 140, y: 490, width: 320, height: 14, fill: "#f7d417" },
+    ],
+  });
+  await agent("notes", { project: "rich", action: "set_plan", steps: ["Set structure", "Animate title", "Check frames"] });
+  await agent("notes", { project: "rich", action: "add", text: "Tighten the title entrance.", time: 1.5 });
+  await ctx.open(`${ctx.appUrl}?project=rich`);
+  await showLanes(ctx.browser);
+}
 
 async function agent(verb, body = {}, session = AGENT_SESSION) {
   const response = await ctx.server.api(`/api/agent/${verb}`, {
@@ -125,29 +147,174 @@ before(async () => {
       };
     })();`,
   });
-  // Seed two deterministic projects: an empty 1 s project and a rich multi-layer project.
-  await agent("project", { action: "create", id: "empty-1s", name: "Empty 1s", width: 1280, height: 720, duration: 1 });
-  await agent("project", { action: "create", id: "rich", name: "Launch Reel", width: 1280, height: 720, duration: 6 });
-  await agent("edit", {
-    project: "rich",
-    ops: [
-      { op: "add_layer", type: "rectangle", name: "Backdrop", x: 0, y: 0, width: 1280, height: 720, fill: "#12151a" },
-      { op: "add_layer", type: "text", name: "Headline", text: "Motion That Moves", x: 140, y: 220, width: 1000, height: 140, fontSize: 84, color: "#f4f2ec" },
-      { op: "add_layer", type: "text", name: "Subhead", text: "Built by agent calls", x: 140, y: 380, width: 800, height: 80, fontSize: 38, color: "#c9c6be" },
-      { op: "add_layer", type: "rectangle", name: "AccentBar", x: 140, y: 490, width: 320, height: 14, fill: "#f7d417" },
-    ],
-  });
-  await agent("notes", { project: "rich", action: "set_plan", steps: ["Set structure", "Animate title", "Check frames"] });
-  await agent("notes", { project: "rich", action: "add", text: "Tighten the title entrance.", time: 1.5 });
-  await ctx.open(`${ctx.appUrl}?project=rich`);
-  await showLanes(ctx.browser);
+  // Start at 0 projects so the first test guards true 0-project cold start (Projection Gate).
+  await ctx.open(ctx.appUrl);
 });
 
 after(async () => {
   await ctx?.stop();
 });
 
+test("0-project cold start Projection Gate, onboarding readiness, and pre-project media staging", async () => {
+  const { browser } = ctx;
+  await browser.waitFor(`!!${q(".first-open-canvas .projection-gate")}`, { timeout: 6000, what: "Projection Gate on 0-project cold start" });
+
+  // 1. Dark + light theme canvas colors, hidden timeline, minimal topbar (no disabled Render/Hold),
+  //    zero window scroll across 1440x900, 960x700, 760x560.
+  for (const theme of ["dark", "light"]) {
+    await browser.setTheme(theme);
+    const expectedBg = theme === "dark" ? "rgb(10, 10, 10)" : "rgb(244, 242, 236)";
+    for (const [width, height] of [[1440, 900], [960, 700], [760, 560]]) {
+      await browser.setViewport(width, height);
+      await browser.setZoom(1);
+      const state = await browser.evaluate(`(() => {
+        const bg = getComputedStyle(document.body).backgroundColor;
+        const gate = document.querySelector(".first-open-canvas .projection-gate");
+        const tl = document.querySelector(".p-timeline");
+        const tlVisible = Boolean(tl && getComputedStyle(tl).display !== "none" && tl.getBoundingClientRect().height > 1);
+        const topRender = document.querySelector(".topline .top-render");
+        const topButtons = [...document.querySelectorAll(".topline button")].map((b) => b.innerText.trim());
+        return {
+          bg,
+          hasGate: Boolean(gate && gate.getBoundingClientRect().height > 40),
+          tlVisible,
+          hasRender: Boolean(topRender),
+          hasHold: topButtons.some((t) => /^Hold$|^Release$/i.test(t)),
+          scrollX: Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
+          scrollY: Math.max(0, document.documentElement.scrollHeight - window.innerHeight),
+          hasLegacyBot: document.querySelectorAll("svg.bot").length > 0 || "kinoBotLoop" in window,
+        };
+      })()`);
+      assert.equal(state.bg, expectedBg, `0-project canvas background in ${theme} ${width}x${height}`);
+      assert.equal(state.hasGate, true, `Projection Gate visible in ${theme} ${width}x${height}`);
+      assert.equal(state.tlVisible, false, `TimelinePane must be hidden in 0-project mode (${theme} ${width}x${height})`);
+      assert.equal(state.hasRender, false, `Render button must not clutter 0-project topbar (${theme} ${width}x${height})`);
+      assert.equal(state.hasHold, false, `Hold button must not clutter 0-project topbar (${theme} ${width}x${height})`);
+      assert.ok(state.scrollX <= 1 && state.scrollY <= 1, `0-project Projection Gate must not scroll (${theme} ${width}x${height}): ${JSON.stringify(state)}`);
+      assert.equal(state.hasLegacyBot, false, `0-project Projection Gate must have zero legacy bots (${theme} ${width}x${height})`);
+    }
+  }
+
+  // 2. No-agent & all-signed-out onboarding via /api/dashboard/agents mock + Recheck.
+  await browser.setViewport(1440, 900);
+  await browser.setTheme("dark");
+  await browser.evaluate(`(() => {
+    window.__origFetchGuard = window.fetch.bind(window);
+    window.__mockAgentsReply = { agents: [], tools: { ffmpeg: { ok: true } } };
+    window.__capturedChatBodies = [];
+    window.fetch = async (input, init = {}) => {
+      const url = typeof input === "string" ? input : input?.url ?? "";
+      if (url.includes("/api/dashboard/agents") && window.__mockAgentsReply) {
+        return new Response(JSON.stringify(window.__mockAgentsReply), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.includes("/api/dashboard/chat") && (init?.method || "GET").toUpperCase() === "POST" && window.__captureChat) {
+        window.__capturedChatBodies.push(JSON.parse(String(init.body || "{}")));
+        return new Response(JSON.stringify({ chat: { id: "c-staged-guard", state: "done", messages: [] } }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return window.__origFetchGuard(input, init);
+    };
+  })()`);
+
+  try {
+    // Trigger 0 installed agents by reloading cached probe via an injected Recheck or fresh PromptBox state:
+    // If PromptBox already has Recheck or radio buttons, toggle via a quick Settings -> Stage roundtrip or direct click.
+    await openScreen(browser, "settings");
+    await fastClick(browser, "#set-apps-recheck");
+    await browser.waitFor(`(document.querySelector(".settings")?.innerText ?? "").includes("Not installed")`, { timeout: 4000, what: "settings saw 0 agents" });
+    await openScreen(browser, "stage");
+    const noAgentState = await browser.waitFor(`(() => {
+      const ready = document.querySelector(".prompt-box .pb-ready");
+      if (!ready) return null;
+      const text = ready.innerText;
+      const buttons = [...ready.querySelectorAll("button")].map((b) => b.innerText.trim());
+      const sendDisabled = Boolean(document.querySelector(".prompt-box .pb-send")?.disabled);
+      return text.includes("No agent app found") ? { text, buttons, sendDisabled } : null;
+    })()`, { timeout: 5000, what: "0-agent onboarding strip" });
+    assert.ok(noAgentState.buttons.some((b) => /MCP/i.test(b)), `expected MCP link button: ${JSON.stringify(noAgentState.buttons)}`);
+    assert.ok(noAgentState.buttons.some((b) => /Recheck/i.test(b)), `expected Recheck button: ${JSON.stringify(noAgentState.buttons)}`);
+    assert.equal(noAgentState.sendDisabled, true, "Send must be disabled when 0 agents are installed");
+
+    // Switch mock to all installed agents signedOut and click Recheck inside PromptBox.
+    await browser.evaluate(`(() => {
+      window.__mockAgentsReply = {
+        agents: [{ kind: "claude-code", label: "Claude Code", state: "signed-out", signIn: "claude login" }],
+        tools: { ffmpeg: { ok: true } },
+      };
+    })()`);
+    await browser.evaluate(`(() => {
+      const btn = [...document.querySelectorAll(".prompt-box .pb-action")].find((b) => /Recheck/i.test(b.innerText));
+      btn?.click();
+    })()`);
+    const signedOutState = await browser.waitFor(`(() => {
+      const bar = document.querySelector(".prompt-box .pb-signin");
+      if (!bar) return null;
+      const code = bar.querySelector("code")?.innerText.trim() ?? "";
+      const hasRecheck = [...bar.querySelectorAll("button")].some((b) => /Recheck/i.test(b.innerText));
+      const sendDisabled = Boolean(document.querySelector(".prompt-box .pb-send")?.disabled);
+      return code ? { code, hasRecheck, sendDisabled } : null;
+    })()`, { timeout: 5000, what: "signed-out onboarding strip" });
+    assert.equal(signedOutState.code, "claude login", "signed-out strip shows sign-in command");
+    assert.equal(signedOutState.hasRecheck, true, "signed-out strip shows Recheck button");
+    assert.equal(signedOutState.sendDisabled, true, "Send must stay disabled when all agents are signed out");
+
+    // 3. Pre-project file attach staging: switch mock to ready agent, attach a valid 1x1 PNG,
+    //    verify .pb-media-chip renders, submit, and confirm mediaIds is forwarded to /api/dashboard/chat.
+    await browser.evaluate(`(() => {
+      window.__mockAgentsReply = {
+        agents: [{ kind: "claude-code", label: "Claude Code", state: "ready" }],
+        tools: { ffmpeg: { ok: true } },
+      };
+      window.__captureChat = true;
+      const btn = [...document.querySelectorAll(".prompt-box .pb-signin .pb-action")].find((b) => /Recheck/i.test(b.innerText));
+      btn?.click();
+    })()`);
+    await browser.waitFor(`!document.querySelector(".prompt-box .pb-signin") && !!document.querySelector(".prompt-box .pb-app.is-ready")`, { timeout: 5000, what: "ready agent app chip" });
+
+    // Attach a valid 1x1 PNG via PromptBox's hidden file input before any project exists.
+    const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2d8AAAAASUVORK5CYII=";
+    await browser.evaluate(`(() => {
+      const bin = atob(${JSON.stringify(pngBase64)});
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      const file = new File([bytes], "storyboard.png", { type: "image/png" });
+      const input = document.querySelector('.prompt-box input[type="file"]');
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      input.files = dt.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+
+    const chip = await browser.waitFor(`(() => {
+      const el = document.querySelector(".prompt-box .pb-media-chip:not(.is-uploading):not(.is-error)");
+      if (!el) return null;
+      return {
+        name: el.querySelector(".pb-media-name")?.innerText.trim() ?? "",
+        hasThumb: Boolean(el.querySelector("img.pb-media-thumb")),
+        sendDisabled: Boolean(document.querySelector(".prompt-box .pb-send")?.disabled),
+      };
+    })()`, { timeout: 6000, what: "staged media chip in PromptBox" });
+    assert.equal(chip.name, "storyboard.png");
+    assert.equal(chip.hasThumb, true, "staged image shows thumbnail preview");
+    assert.equal(chip.sendDisabled, false, "Send enables once media is staged");
+
+    await fastClick(browser, ".prompt-box .pb-send");
+    const sent = await browser.waitFor(`window.__capturedChatBodies.length > 0 ? window.__capturedChatBodies[0] : null`, { timeout: 5000, what: "chat submit payload with mediaIds" });
+    assert.ok(Array.isArray(sent.mediaIds) && sent.mediaIds.length === 1, `expected mediaIds in chat submit: ${JSON.stringify(sent)}`);
+    assert.match(sent.text, /storyboard\.png/, `expected staged media filename in prompt text: ${JSON.stringify(sent)}`);
+  } finally {
+    await browser.evaluate(`(() => {
+      if (window.__origFetchGuard) window.fetch = window.__origFetchGuard;
+      delete window.__mockAgentsReply;
+      delete window.__captureChat;
+      delete window.__capturedChatBodies;
+    })()`);
+  }
+
+  await ensureSeeded();
+});
+
 test("dual-theme rendered WCAG AA contrast on Stage, .lane-now, Voice banner and Settings", async () => {
+  await ensureSeeded();
   const { browser } = ctx;
   await browser.setViewport(1440, 900);
   await browser.setZoom(1);
@@ -178,6 +345,7 @@ test("dual-theme rendered WCAG AA contrast on Stage, .lane-now, Voice banner and
 });
 
 test("multi-width and 125% zoom geometry sweep across reachable screens on rich and empty-1s projects", async () => {
+  await ensureSeeded();
   const { browser } = ctx;
   const screens = ["stage", "brief", "projects", "settings", "crew", "inspire", "library"];
   const problems = [];
@@ -238,6 +406,7 @@ test("multi-width and 125% zoom geometry sweep across reachable screens on rich 
 });
 
 test("hover states, 4-edge tooltip clamping, focus-visible rings and shortcut labels", async () => {
+  await ensureSeeded();
   const { browser } = ctx;
   await browser.setViewport(1440, 900);
   await browser.setZoom(1);
@@ -320,12 +489,13 @@ test("hover states, 4-edge tooltip clamping, focus-visible rings and shortcut la
 });
 
 test("hidden-window quietness and SSE stream disconnect recovery", async () => {
+  await ensureSeeded();
   const { browser } = ctx;
   await browser.setTheme("dark");
   await openScreen(browser, "stage");
 
   // 1. Spoof hidden window (both visibilityState="hidden" and hidden=true, as the browser sets
-  //    them together) and measure RAF + bot-loop churn over 400 ms while idle.
+  //    them together) and measure RAF churn over 400 ms while idle (zero legacy bot loop).
   const quiet = await browser.evaluate(`(async () => {
     const visDesc = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
     const hidDesc = Object.getOwnPropertyDescriptor(Document.prototype, "hidden");
@@ -333,14 +503,11 @@ test("hidden-window quietness and SSE stream disconnect recovery", async () => {
     Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
     document.dispatchEvent(new Event("visibilitychange"));
     await new Promise((resolve) => setTimeout(resolve, 100));
-    const botBefore = { frames: window.kinoBotLoop?.frames ?? 0, timers: window.kinoBotLoop?.timers ?? 0 };
-    let botAfter = botBefore;
     let rafCalls = 0;
     const origRaf = window.requestAnimationFrame;
     window.requestAnimationFrame = function patchedRaf(cb) { rafCalls += 1; return origRaf.call(window, cb); };
     try {
       await new Promise((resolve) => setTimeout(resolve, 400));
-      botAfter = { frames: window.kinoBotLoop?.frames ?? 0, timers: window.kinoBotLoop?.timers ?? 0 };
     } finally {
       window.requestAnimationFrame = origRaf;
       if (visDesc) Object.defineProperty(document, "visibilityState", visDesc);
@@ -349,11 +516,11 @@ test("hidden-window quietness and SSE stream disconnect recovery", async () => {
       else delete document.hidden;
       document.dispatchEvent(new Event("visibilitychange"));
     }
-    return { rafCalls, botFrames: botAfter.frames - botBefore.frames, botTimers: botAfter.timers - botBefore.timers };
+    return { rafCalls, hasLegacyLoop: "kinoBotLoop" in window, legacyBots: document.querySelectorAll("svg.bot").length };
   })()`);
   assert.equal(quiet.rafCalls, 0, `hidden window scheduled ${quiet.rafCalls} requestAnimationFrame calls while idle`);
-  assert.equal(quiet.botFrames, 0, `hidden window ran ${quiet.botFrames} bot loop frames while idle`);
-  assert.equal(quiet.botTimers, 0, `hidden window ran ${quiet.botTimers} bot loop timers while idle`);
+  assert.equal(quiet.hasLegacyLoop, false, "legacy window.kinoBotLoop must not exist");
+  assert.equal(quiet.legacyBots, 0, "legacy svg.bot elements must not exist");
 
   // 2. Interrupt SSE /api/dashboard/stream via CDP Fetch interception? Even cleaner: reload with an
   // EventSource hook that forces one clean disconnect and verifies automatic reconnect + live sync.
@@ -413,6 +580,7 @@ test("hidden-window quietness and SSE stream disconnect recovery", async () => {
 });
 
 test("chat-first product coherence and studio discoverability in both dark and light themes", async () => {
+  await ensureSeeded();
   const { browser } = ctx;
   await browser.setViewport(1440, 900);
   await browser.setZoom(1);
@@ -562,6 +730,7 @@ test("chat-first product coherence and studio discoverability in both dark and l
 });
 
 test("active render bar overflow guard with Chat open at 1440x900 and 960x700 in dark and light themes", async () => {
+  await ensureSeeded();
   const { browser } = ctx;
   await openScreen(browser, "stage");
   const chatOpen = await browser.evaluate(`document.querySelector(".top-right .history-toggle")?.getAttribute("aria-pressed") === "true"`);
@@ -645,4 +814,249 @@ test("active render bar overflow guard with Chat open at 1440x900 and 960x700 in
     await browser.setViewport(1440, 900);
     await browser.setTheme("dark");
   }
+});
+
+test("double-click Render/Share guard and Chat Undo confirmation with typing safety", async () => {
+  await ensureSeeded();
+  const { browser } = ctx;
+  await browser.setViewport(1440, 900);
+  await browser.setTheme("dark");
+  await openScreen(browser, "stage");
+
+  // 1. Rapid double-click on Render sends at most ONE POST /api/dashboard/renders.
+  await browser.evaluate(`(() => {
+    window.__origFetchDbl = window.fetch.bind(window);
+    window.__dblCounts = { renders: 0, shares: 0 };
+    window.fetch = async (input, init = {}) => {
+      const url = typeof input === "string" ? input : input?.url ?? "";
+      const method = (init?.method || "GET").toUpperCase();
+      if (method === "POST" && (url.includes("/api/dashboard/act/render") || url.includes("/api/dashboard/renders"))) {
+        window.__dblCounts.renders += 1;
+        await new Promise((r) => setTimeout(r, 150));
+        return new Response(JSON.stringify({ isError: true, text: "guard-short-circuit" }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (method === "POST" && (url.includes("/api/dashboard/act/project") || url.includes("/api/dashboard/shares"))) {
+        const bodyText = String(init?.body || "");
+        if (url.includes("/shares") || bodyText.includes('"share"')) {
+          window.__dblCounts.shares += 1;
+          await new Promise((r) => setTimeout(r, 150));
+          return new Response(JSON.stringify({ isError: true, text: "guard-short-circuit" }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+      }
+      return window.__origFetchDbl(input, init);
+    };
+  })()`);
+  try {
+    await browser.evaluate(`(() => {
+      const btn = document.querySelector(".top-render");
+      btn.click();
+      btn.click();
+    })()`);
+    await sleep(220);
+    const countsAfterRender = await browser.evaluate(`window.__dblCounts`);
+    assert.equal(countsAfterRender.renders, 1, `rapid double-click on Render should send at most 1 POST, got ${countsAfterRender.renders}`);
+
+    // Rapid double-click on Share link creation sends at most ONE POST /api/dashboard/shares.
+    await fastClick(browser, "#share-button");
+    await browser.waitFor(`!!${q("#share-box")}`, { timeout: 4000, what: "ShareBox open" });
+    const hasMakeBtn = await browser.evaluate(`(() => {
+      const btn = [...document.querySelectorAll("#share-box button")].find((b) => /create|make|new link|copy link/i.test(b.innerText));
+      if (!btn) return false;
+      btn.click();
+      btn.click();
+      return true;
+    })()`);
+    if (hasMakeBtn) {
+      await sleep(220);
+      const countsAfterShare = await browser.evaluate(`window.__dblCounts`);
+      assert.ok(countsAfterShare.shares <= 1, `rapid double-click on Share should send at most 1 POST, got ${countsAfterShare.shares}`);
+    }
+    await fastClick(browser, "#share-button");
+    await browser.waitFor(`!${q("#share-box")}`, { timeout: 3000, what: "ShareBox closed" });
+  } finally {
+    await browser.evaluate(`(() => {
+      if (window.__origFetchDbl) window.fetch = window.__origFetchDbl;
+      delete window.__dblCounts;
+    })()`);
+  }
+
+  // 2. Chat Undo requires confirmation; typing "yes no" in Chat input does NOT trigger Undo.
+  const chatOpen = await browser.evaluate(`document.querySelector(".top-right .history-toggle")?.getAttribute("aria-pressed") === "true"`);
+  if (!chatOpen) await fastClick(browser, ".top-right .history-toggle");
+  await browser.waitFor(`!!${q("#panel-chat")}`, { what: "Chat panel open for Undo guard" });
+  const revBefore = (await (await ctx.server.api("/api/dashboard/snapshot?project=rich")).json()).record.revision;
+
+  await browser.waitFor(`!![...document.querySelectorAll("#panel-chat .chat-step-btn")].find((b) => /Undo/i.test(b.innerText))`, { timeout: 4000, what: "Undo button in Chat work group" });
+  await browser.evaluate(`(() => {
+    const btn = [...document.querySelectorAll("#panel-chat .chat-step-btn")].find((b) => /Undo/i.test(b.innerText));
+    btn?.click();
+  })()`);
+  await browser.waitFor(`!!document.querySelector(".voice.is-ask")`, { timeout: 4000, what: "inline Undo confirmation in Voice" });
+  const revAfterClick = (await (await ctx.server.api("/api/dashboard/snapshot?project=rich")).json()).record.revision;
+  assert.equal(revAfterClick, revBefore, "clicking Undo in Chat must not revert before confirmation");
+
+  // Type "yes no" into Chat input while inline Undo confirmation is visible.
+  await browser.evaluate(`document.querySelector("#panel-chat #message-text")?.focus()`);
+  for (const ch of ["y", "e", "s", " ", "n", "o"]) await browser.key(ch);
+  await sleep(120);
+  const afterTyping = await browser.evaluate(`({
+    askVisible: Boolean(document.querySelector(".voice.is-ask")),
+    inputValue: document.querySelector("#panel-chat #message-text")?.value ?? "",
+  })`);
+  assert.equal(afterTyping.askVisible, true, 'typing "yes no" in Chat input must NOT trigger or dismiss inline Undo');
+  assert.equal(afterTyping.inputValue, "yes no", 'Chat input must receive "yes no"');
+  const revAfterTyping = (await (await ctx.server.api("/api/dashboard/snapshot?project=rich")).json()).record.revision;
+  assert.equal(revAfterTyping, revBefore, 'typing "yes no" in Chat input must NOT revert the project');
+
+  // Dismiss inline Undo confirmation cleanly via its "Keep" button and clear chat draft.
+  await browser.evaluate(`(() => {
+    const keep = [...document.querySelectorAll(".voice.is-ask button")].find((b) => /keep/i.test(b.innerText));
+    keep?.click();
+    const input = document.querySelector("#panel-chat #message-text");
+    if (input) {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
+      setter.call(input, "");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  })()`);
+  await browser.waitFor(`!document.querySelector(".voice.is-ask")`, { timeout: 3000, what: "inline Undo confirmation dismissed" });
+});
+
+test("render stage labels, anti-flicker voice-line stability, and zero robot avatars", async () => {
+  await ensureSeeded();
+  const { browser } = ctx;
+  await browser.setViewport(1440, 900);
+  await browser.setTheme("dark");
+  await openScreen(browser, "stage");
+
+  // Open Session view inside AgentPane so Renders list + Agents section (<AgentMark />) are both visible.
+  await browser.evaluate(`document.activeElement?.blur()`);
+  await browser.key(":");
+  await browser.waitFor(`!!document.querySelector("#command-input")`, { timeout: 5000, what: "command list for session" });
+  await browser.click(`[...document.querySelectorAll("#command-list [role=option]")].find((el) => el.querySelector(".command-words")?.textContent === "session")`, "session command");
+  await browser.waitFor(`!!document.querySelector("#panel-session")`, { timeout: 4000, what: "SessionPane mounted" });
+
+  // Verify AgentMark presence and zero legacy robot avatars anywhere in DOM.
+  const markCheck = await browser.evaluate(`({
+    marks: document.querySelectorAll("svg.agent-mark[data-state]").length,
+    legacyBots: document.querySelectorAll("svg.bot, .stage-bot, .presence-bot, .agent-bot").length,
+    hasLegacyLoop: "kinoBotLoop" in window,
+  })`);
+  assert.ok(markCheck.marks >= 1, `expected at least one svg.agent-mark[data-state], got ${JSON.stringify(markCheck)}`);
+  assert.equal(markCheck.legacyBots, 0, `expected zero legacy robot avatar nodes, got ${markCheck.legacyBots}`);
+  assert.equal(markCheck.hasLegacyLoop, false, "expected zero window.kinoBotLoop");
+
+  const baseJob = {
+    id: "R42",
+    projectId: "rich",
+    status: "running",
+    stage: "render",
+    quality: "final",
+    format: "mp4",
+    rev: 2,
+    fps: 30,
+    duration: 100 / 30,
+    progress: 10 / 100,
+    startedAt: new Date(Date.now() - 4_000).toISOString(),
+  };
+
+  try {
+    // 1. Frame increments during rendering must NOT remount .voice-line (anti-flicker guard).
+    await browser.evaluate(`window.__kinoTestPushEvent(${JSON.stringify({ type: "render", projectId: "rich", job: baseJob })})`);
+    await browser.waitFor(`!!document.querySelector(".voice.is-render .voice-line")`, { timeout: 4000, what: "voice-line during render" });
+    await browser.evaluate(`window.__voiceLineNode = document.querySelector(".voice.is-render .voice-line"); true`);
+    for (const done of [25, 40]) {
+      await browser.evaluate(`window.__kinoTestPushEvent(${JSON.stringify({ type: "render", projectId: "rich", job: { ...baseJob, progress: done / 100 } })})`);
+      await sleep(60);
+      const sameNode = await browser.evaluate(`document.querySelector(".voice.is-render .voice-line") === window.__voiceLineNode`);
+      assert.equal(sameNode, true, `.voice-line must not remount on frame increment (frame ${done})`);
+    }
+
+    // 2. Stages encode / verify / saving show human stage words (NOT 0%) in SessionPane Renders list,
+    //    sync with topbar, and hide Cancel (×) during saving.
+    for (const [stage, label, cancelable] of [
+      ["encode", "Encoding", true],
+      ["verify", "Verifying", true],
+      ["saving", "Saving", false],
+    ]) {
+      await browser.evaluate(`window.__kinoTestPushEvent(${JSON.stringify({
+        type: "render",
+        projectId: "rich",
+        job: { ...baseJob, stage, progress: 0 },
+      })})`);
+      const stageState = await browser.waitFor(`(() => {
+        const row = document.querySelector("#panel-session .render-row");
+        const top = document.querySelector(".top-render");
+        if (!row || !top) return null;
+        const rowText = row.innerText.replace(/\\s+/g, " ").trim();
+        const topText = top.innerText.replace(/\\s+/g, " ").trim();
+        if (!rowText.includes(${JSON.stringify(label)})) return null;
+        const sessionCancel = Boolean(row.querySelector('button[aria-label*="Cancel"]'));
+        const voiceCancel = [...document.querySelectorAll(".voice.is-render button")].some((b) => /Cancel/i.test(b.innerText));
+        return { rowText, topText, sessionCancel, voiceCancel };
+      })()`, { timeout: 4000, what: `render stage ${stage} (${label}) in SessionPane` });
+      assert.ok(!stageState.rowText.includes("0%"), `SessionPane must not show 0% during ${stage}: ${stageState.rowText}`);
+      assert.ok(stageState.topText.includes(label), `topbar must sync stage ${label}: ${stageState.topText}`);
+      assert.equal(stageState.sessionCancel, cancelable, `SessionPane Cancel visibility during ${stage}`);
+      assert.equal(stageState.voiceCancel, cancelable, `Voice Cancel visibility during ${stage}`);
+    }
+  } finally {
+    await browser.evaluate(`(() => {
+      delete window.__voiceLineNode;
+      window.__kinoTestPushEvent(${JSON.stringify({ type: "render", projectId: "rich", job: { ...baseJob, status: "canceled", finishedAt: new Date().toISOString() } })});
+    })()`);
+    await browser.waitFor(`!document.querySelector(".voice.is-render")`, { timeout: 3000, what: "render cleared" }).catch(() => {});
+  }
+});
+
+test("archiving last project recovers cleanly and Delete on Trash tab does not delete active projects", async () => {
+  await ensureSeeded();
+  const { browser } = ctx;
+  await browser.setViewport(1440, 900);
+  await browser.setTheme("dark");
+  await openScreen(browser, "projects");
+
+  // 1. Archive empty-1s first so Trash is non-empty while rich remains active.
+  await fastClick(browser, 'button[aria-label="Move empty-1s to Trash"]');
+  await browser.waitFor(`!!document.querySelector(".confirm")`, { timeout: 3000, what: "archive confirm for empty-1s" });
+  await browser.key("y");
+  await browser.waitFor(`!document.querySelector('button[aria-label="Move empty-1s to Trash"]')`, { timeout: 5000, what: "empty-1s archived" });
+
+  // 2. Switch to Trash tab and press Delete & Backspace: must NOT archive hidden active project "rich".
+  await browser.evaluate(`(() => {
+    const tab = [...document.querySelectorAll(".projects2 .ui-seg-item")].find((el) => /^Trash\\b/i.test(el.innerText.trim()));
+    tab?.click();
+  })()`);
+  await browser.waitFor(`!!document.querySelector('ul[aria-label="Trash"] .proj-row')`, { timeout: 5000, what: "Trash list showing empty-1s" });
+  await browser.evaluate(`document.activeElement?.blur()`);
+  await browser.key("Delete");
+  await browser.key("Backspace");
+  await sleep(150);
+  const confirmOnTrash = await browser.evaluate(`Boolean(document.querySelector(".confirm"))`);
+  assert.equal(confirmOnTrash, false, "Delete/Backspace on Trash tab must not open archive confirm for hidden active project");
+  const snapAfterTrashDelete = await (await ctx.server.api("/api/dashboard/snapshot")).json();
+  assert.ok(snapAfterTrashDelete.projects.some((p) => p.id === "rich"), "rich project must stay active after pressing Delete on Trash tab");
+
+  // 3. Switch back to Mine tab and archive the LAST active project ("rich"): must recover cleanly to Projection Gate.
+  await browser.evaluate(`(() => {
+    const tab = [...document.querySelectorAll(".projects2 .ui-seg-item")].find((el) => /^Mine\\b/i.test(el.innerText.trim()));
+    tab?.click();
+  })()`);
+  await browser.waitFor(`!!document.querySelector('button[aria-label="Move rich to Trash"]')`, { timeout: 5000, what: "Mine list showing rich" });
+  await fastClick(browser, 'button[aria-label="Move rich to Trash"]');
+  await browser.waitFor(`!!document.querySelector(".confirm")`, { timeout: 3000, what: "archive confirm for rich" });
+  await browser.key("y");
+  await browser.waitFor(`!document.querySelector('button[aria-label="Move rich to Trash"]')`, { timeout: 5000, what: "rich archived" });
+
+  // Returning to Stage must cleanly show the 0-project Projection Gate with no stuck dead stage.
+  await browser.key("F1");
+  await browser.waitFor(`!!document.querySelector(".first-open-canvas .projection-gate")`, { timeout: 6000, what: "Projection Gate after archiving last project" });
+  const recovered = await browser.evaluate(`({
+    hasGate: Boolean(document.querySelector(".first-open-canvas .projection-gate")),
+    tlVisible: Boolean(document.querySelector(".p-timeline") && getComputedStyle(document.querySelector(".p-timeline")).display !== "none"),
+    hasRender: Boolean(document.querySelector(".topline .top-render")),
+  })`);
+  assert.equal(recovered.hasGate, true, "Projection Gate renders cleanly after archiving last project");
+  assert.equal(recovered.tlVisible, false, "TimelinePane stays hidden after archiving last project");
+  assert.equal(recovered.hasRender, false, "Render button stays hidden after archiving last project");
 });

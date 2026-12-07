@@ -279,7 +279,8 @@ test("real desktop Electron shell boots isolated, bridges preload copyText and p
       let disallowedBlocked = false;
       try { window.kinoDesktop.storage.setItem("smoke.disallowed", "nope"); } catch { disallowedBlocked = true; }
       const apiPopup = window.open("/api/health", "_blank");
-      return { status, readBack, themeReadBack, historyReadBack, disallowedBlocked, apiPopupBlocked: apiPopup === null };
+      const renderFilePopup = window.open("/api/dashboard/renders/R1/file", "_blank");
+      return { status, readBack, themeReadBack, historyReadBack, disallowedBlocked, apiPopupBlocked: apiPopup === null, renderFilePopupBlocked: renderFilePopup === null };
     })()`);
     assert.equal(bridgeRoundtrip.status, "ready");
     assert.equal(bridgeRoundtrip.readBack, "smoke-project");
@@ -287,6 +288,7 @@ test("real desktop Electron shell boots isolated, bridges preload copyText and p
     assert.equal(bridgeRoundtrip.historyReadBack, "closed", "dashboard UI prefs must persist across IPC bridge");
     assert.equal(bridgeRoundtrip.disallowedBlocked, true);
     assert.equal(bridgeRoundtrip.apiPopupBlocked, true, "window.open on /api/... must be denied");
+    assert.equal(bridgeRoundtrip.renderFilePopupBlocked, true, "window.open on finished render /api/.../file must be denied");
 
     // 4. Prove real IPC copyText -> desktop/main.mjs -> desktop/clipboard.mjs -> temp file sink.
     const smokeShareUrl = "http://127.0.0.1:12345/?project=smoke#share=ok";

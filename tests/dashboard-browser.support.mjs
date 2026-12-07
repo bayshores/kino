@@ -431,11 +431,11 @@ export async function startDashboard({ prefix = "kino-dashboard-browser-", env, 
     await browser.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: scaleFactor, mobile: false });
     if (slowdown > 1) await browser.send("Emulation.setCPUThrottlingRate", { rate: slowdown });
 
-    /** Loads the dashboard fresh and waits for its first real stage frame. */
+    /** Loads the dashboard fresh and waits for its first real stage frame or Projection Gate. */
     const open = async (url = appUrl) => {
       await browser.send("Page.navigate", { url });
-      await browser.waitFor(`(() => { const image = document.querySelector(".stage img"); return !!(image && image.complete && image.naturalWidth); })() || !!document.querySelector(".phone-stack .stage img")`,
-        { timeout: 30_000, what: "the dashboard's first stage frame" });
+      await browser.waitFor(`(() => { const image = document.querySelector(".stage img"); return !!(image && image.complete && image.naturalWidth); })() || !!document.querySelector(".phone-stack .stage img") || !!document.querySelector(".first-open-canvas .projection-gate")`,
+        { timeout: 30_000, what: "the dashboard's first stage frame or Projection Gate" });
     };
     const reviewKey = async () => {
       const response = await server.api("/api/dashboard/review-key", { method: "POST", headers: { "sec-fetch-site": "same-origin", origin: server.baseUrl } });

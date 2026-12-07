@@ -295,7 +295,7 @@
 .needs-chip { color: var(--fg0); --who: var(--yellow); overflow: hidden; }
 .needs-chip strong { font-weight: 700; flex: none; }
 .needs-chip .asking-what { overflow: hidden; text-overflow: ellipsis; min-width: 0; color: var(--fg-mid); }
-.needs-chip .bot { flex: none; }
+.needs-chip .agent-mark { flex: none; }
 .needs-chip .chip-answer { flex: none; height: 26px; padding: 0 12px; background: var(--yellow); color: var(--on-yellow); font-weight: 700; }
 .needs-chip .chip-answer:hover { background: color-mix(in srgb, var(--yellow) 86%, #fff); }
 .top-right { display: flex; align-items: center; gap: 4px; flex: none; }
@@ -977,17 +977,17 @@
 .beat-line.bar-line { background: color-mix(in srgb, var(--fg0) 55%, transparent); }
 /* An agent's lane: a line from its first edit to its last, a tick at each edit. */
 .agent-lane-label { display: flex; align-items: center; gap: 1ch; }
-.agent-lane-label .bot { flex: none; }
+.agent-lane-label .agent-mark { flex: none; }
 .agent-lane-label .lane-name { overflow: hidden; text-overflow: ellipsis; }
 /* Pinned (lanes.jsx sets top and bottom): the agents' lanes stay in view while the layers under
    them scroll, over the layers, with the playhead (.tl-lines, z-index 1, later) still on top. */
 .tl-content .tl-label.agent-lane-label.pinned, .tl-content .tl-label.lane-label.pinned { z-index: 3; }
 .tl-content .track.lane-agent.pinned, .tl-content .track.lane-audio.pinned { position: sticky; z-index: 1; background: var(--bg0); }
 .agent-line { position: absolute; top: 10px; height: 1px; background: var(--who, var(--agent)); opacity: 0.7; pointer-events: none; }
-.tl-content .agent-mark { position: absolute; top: 4px; width: 7px; height: 13px; margin-left: -3px; padding: 0; border-radius: 0; background: none; }
-.tl-content .agent-mark::before { content: ""; position: absolute; left: 3px; top: 0; bottom: 0; width: 1px; background: var(--who, var(--agent)); }
-.tl-content .agent-mark:hover::before, .tl-content .agent-mark.current::before { width: 3px; left: 2px; }
-.tl-content .agent-mark.current { background: none; }
+.tl-content .lane-agent .agent-mark { position: absolute; top: 4px; width: 7px; height: 13px; margin-left: -3px; padding: 0; border-radius: 0; background: none; }
+.tl-content .lane-agent .agent-mark::before { content: ""; position: absolute; left: 3px; top: 0; bottom: 0; width: 1px; background: var(--who, var(--agent)); }
+.tl-content .lane-agent .agent-mark:hover::before, .tl-content .lane-agent .agent-mark.current::before { width: 3px; left: 2px; }
+.tl-content .lane-agent .agent-mark.current { background: none; }
 /* "layers": the scene's layers under the lanes. */
 .tl-label.layers-head { color: var(--fg2); font-size: var(--small); height: 16px; align-items: end; }
 .tl-content .track.layers-head { background: none; border: 0; font-size: var(--small); cursor: default; }
@@ -1034,11 +1034,11 @@
    (.p-log [role="tabpanel"]::-webkit-scrollbar). */
 .p-log.view-panel > [role="tabpanel"] { position: relative; min-height: 0; overflow: auto; align-self: start; max-height: round(down, 100%, 19.5px); scrollbar-color: auto; scrollbar-width: auto; }
 
-/* The agent view: bot and task, the log of calls, then why and next. */
+/* The agent view: mark and task, the log of calls, then why and next. */
 .panel-agent { min-height: 0; display: grid; }
 .agent-view { min-height: 0; display: grid; grid-template-rows: auto minmax(0, max-content) auto; align-content: start; padding: 10px 0 0; }
 .agent-head { display: flex; align-items: center; gap: 1.5ch; padding: 0 12px 12px; border-bottom: 1px solid var(--line-soft); }
-.agent-head .bot { flex: none; }
+.agent-head .agent-mark { flex: none; }
 .agent-what { min-width: 0; }
 .agent-task { color: var(--fg0); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agent-step { font-size: 12px; }
@@ -1393,7 +1393,7 @@
 @keyframes log-rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 @keyframes log-edge { from { box-shadow: inset 2px 0 var(--agent); } to { box-shadow: inset 2px 0 transparent; } }
 
-/* Medium widths (760 to 1099 px): tighten gaps while preserving Timeline, History, and Hold labels. */
+/* Medium widths (900 to 1099 px): tighten gaps while preserving Timeline, Chat, and Hold labels. */
 @media (max-width: 1099px) {
   .topline { gap: 6px; }
   .top-right .top-button { padding: 0 8px; gap: 6px; }
@@ -1402,8 +1402,8 @@
   .render-split { margin-left: 6px; }
   .topbar .agent-chips, .topbar .idle-line { display: none; }
 }
-/* Very narrow windows (under 760 px): collapse tab words to icon-only so Render stays on the line. */
-@media (max-width: 759px) {
+/* Compact desktop windows (under 900 px): collapse tab words to icon-only so MCP and Render/Encoding stay unclipped. */
+@media (max-width: 899px) {
   .topline { padding: 0 16px; gap: 4px; }
   .topline .tab-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .top-right .top-button:has(.tab-word) { width: 36px; padding: 0; justify-content: center; }
