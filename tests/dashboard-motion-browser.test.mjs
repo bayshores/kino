@@ -200,7 +200,7 @@ after(async () => {
   await ctx?.stop();
 });
 
-test("2x Retina First-Open 3D chrome loop renders live pixel motion and freezes under hidden/reduced-motion", async () => {
+test("2x Retina First-Open 3D chrome loop renders live pixel motion and freezes under hidden/reduced-motion", async (t) => {
   const { browser } = ctx;
   await browser.setViewport(1440, 900, { scaleFactor: 2 });
   await browser.setTheme("dark");
@@ -210,8 +210,33 @@ test("2x Retina First-Open 3D chrome loop renders live pixel motion and freezes 
       { name: "prefers-color-scheme", value: "dark" },
     ],
   });
-  await browser.waitFor(`!!document.querySelector(".chrome-loop-stage .chrome-loop-3d canvas, .chrome-loop-stage .chrome-loop-3d video")`,
-    { timeout: 8000, what: "First-Open .chrome-loop-3d live canvas or video" });
+  await browser.waitFor(`!!document.querySelector(".chrome-loop-stage .chrome-loop-3d")`,
+    { timeout: 8000, what: "First-Open .chrome-loop-3d container" });
+
+  const hasWebgl = await browser.evaluate(`(() => {
+    try {
+      const probe = document.createElement("canvas");
+      const gl = probe.getContext("webgl2") || probe.getContext("webgl");
+      if (!gl) return false;
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+      return true;
+    } catch {
+      return false;
+    }
+  })()`);
+
+  if (hasWebgl) {
+    // Wait for Three.js lazy load, studio PMREM build, and first live WebGL draw before recording.
+    await browser.waitFor(`document.querySelector(".chrome-loop-stage .chrome-loop-3d")?.getAttribute("data-chrome-state") === "live"`,
+      { timeout: 10000, what: "First-Open .chrome-loop-3d live WebGL render" });
+  } else {
+    await browser.waitFor(`(() => {
+      const root = document.querySelector(".chrome-loop-stage .chrome-loop-3d");
+      const img = root?.querySelector("img.chrome-loop-3d-fallback");
+      return root?.getAttribute("data-chrome-state") === "fallback" && Boolean(img?.complete && img.naturalWidth >= 100);
+    })()`, { timeout: 6000, what: "First-Open .chrome-loop-3d static fallback image" });
+    t.diagnostic("webgl is not available in this window; verified static fallback and 0-RAF guards");
+  }
   // Let initial mount animation settle so .pb-field is completely steady during capture.
   await sleep(250);
 
@@ -226,25 +251,33 @@ test("2x Retina First-Open 3D chrome loop renders live pixel motion and freezes 
   })()`);
   assert.ok(rects && rects.stage.width >= 160 && rects.field.width >= 600, `expected sized First-Open rects: ${JSON.stringify(rects)}`);
 
-  // 1. Live 2x Retina motion over 750 ms: shift-invariant internal pixel diff >= 3%, composer stable < 0.5%.
-  const frames = await browser.recordFrames(null, { maxFrames: 60, maxMs: 900, settleMs: 750 });
-  assert.ok(frames.length >= 6, `expected >= 6 presented 2x frames over 750 ms on First-Open, got ${frames.length}`);
-  assert.ok(frames[0].width >= 1440 * 1.5, `expected 2x Retina frame width >= 2160, got ${frames[0].width}`);
+  if (hasWebgl) {
+    // 1. Live 2x Retina motion over 750 ms: shift-invariant internal pixel diff >= 3%, composer stable < 0.5%.
+    const frames = await browser.recordFrames(null, { maxFrames: 60, maxMs: 900, settleMs: 750 });
+    assert.ok(frames.length >= 6, `expected >= 6 presented 2x frames over 750 ms on First-Open, got ${frames.length}`);
+    assert.ok(frames[0].width >= 1440 * 1.5, `expected 2x Retina frame width >= 2160, got ${frames[0].width}`);
 
-  const startImg = await decodePng(Buffer.from(frames[0].pngBase64, "base64"));
-  const midImg = await decodePng(Buffer.from(frames[Math.floor(frames.length / 2)].pngBase64, "base64"));
-  const endImg = await decodePng(Buffer.from(frames.at(-1).pngBase64, "base64"));
+    const startImg = await decodePng(Buffer.from(frames[0].pngBase64, "base64"));
+    const midImg = await decodePng(Buffer.from(frames[Math.floor(frames.length / 2)].pngBase64, "base64"));
+    const endImg = await decodePng(Buffer.from(frames.at(-1).pngBase64, "base64"));
 
-  const diffStartEnd = shiftInvariantRectDiff(startImg, endImg, rects.stage, { step: 4, maxShift: 12 });
-  const diffStartMid = shiftInvariantRectDiff(startImg, midImg, rects.stage, { step: 4, maxShift: 12 });
-  const diffMidEnd = shiftInvariantRectDiff(midImg, endImg, rects.stage, { step: 4, maxShift: 12 });
-  const bestShiftInvariant = Math.max(diffStartEnd.minRatio, diffStartMid.minRatio, diffMidEnd.minRatio);
-  assert.ok(diffStartEnd.nonBgCount > 100, `expected rendered non-background 3D chrome loop pixels, got ${diffStartEnd.nonBgCount}`);
-  assert.ok(bestShiftInvariant >= 0.03,
-    `First-Open 3D chrome loop shift-invariant pixel diff too low (${(bestShiftInvariant * 100).toFixed(2)}%, need >= 3%; start->end=${(diffStartEnd.minRatio * 100).toFixed(2)}%, start->mid=${(diffStartMid.minRatio * 100).toFixed(2)}%, mid->end=${(diffMidEnd.minRatio * 100).toFixed(2)}%)`);
+    const diffStartEnd = shiftInvariantRectDiff(startImg, endImg, rects.stage, { step: 4, maxShift: 12 });
+    const diffStartMid = shiftInvariantRectDiff(startImg, midImg, rects.stage, { step: 4, maxShift: 12 });
+    const diffMidEnd = shiftInvariantRectDiff(midImg, endImg, rects.stage, { step: 4, maxShift: 12 });
+    const bestShiftInvariant = Math.max(diffStartEnd.minRatio, diffStartMid.minRatio, diffMidEnd.minRatio);
+    assert.ok(diffStartEnd.nonBgCount > 100, `expected rendered non-background 3D chrome loop pixels, got ${diffStartEnd.nonBgCount}`);
+    assert.ok(bestShiftInvariant >= 0.03,
+      `First-Open 3D chrome loop shift-invariant pixel diff too low (${(bestShiftInvariant * 100).toFixed(2)}%, need >= 3%; start->end=${(diffStartEnd.minRatio * 100).toFixed(2)}%, start->mid=${(diffStartMid.minRatio * 100).toFixed(2)}%, mid->end=${(diffMidEnd.minRatio * 100).toFixed(2)}%)`);
 
-  const fieldDiff = rawRectDiff(startImg, endImg, rects.field, { step: 4 });
-  assert.ok(fieldDiff < 0.005, `First-Open .pb-field flickered during idle 3D loop (${(fieldDiff * 100).toFixed(2)}% changed, need < 0.5%)`);
+    const fieldDiff = rawRectDiff(startImg, endImg, rects.field, { step: 4 });
+    assert.ok(fieldDiff < 0.005, `First-Open .pb-field flickered during idle 3D loop (${(fieldDiff * 100).toFixed(2)}% changed, need < 0.5%)`);
+  } else {
+    const shot = await browser.send("capture", {}, 5000);
+    assert.ok(!shot.empty && shot.data, "expected non-empty First-Open fallback capture");
+    const shotImg = await decodePng(Buffer.from(shot.data, "base64"));
+    const fallbackStats = shiftInvariantRectDiff(shotImg, shotImg, rects.stage, { step: 4, maxShift: 0 });
+    assert.ok(fallbackStats.nonBgCount > 100, `expected visible fallback chrome loop pixels, got ${fallbackStats.nonBgCount}`);
+  }
 
   // 2. Reduced motion: centerpiece pixel diff <= 0.1% over 400 ms and 0 RAF calls.
   await browser.send("Emulation.setEmulatedMedia", {
