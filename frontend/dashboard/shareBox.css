@@ -1,8 +1,17 @@
 /* The share box under the Share button of the top line (shareBox.jsx). Colors come from .dash. */
+#share-button { anchor-name: --share-trigger; }
 .share-box {
-  position: fixed; top: 58px; right: var(--gutter, clamp(24px, 3vw, 48px)); z-index: 60; width: 340px; max-width: calc(100vw - 32px); box-sizing: border-box;
+  position: fixed; top: 58px; right: max(16px, min(calc(var(--gutter, clamp(24px, 3vw, 48px)) + 190px), calc(100vw - 356px))); z-index: 60; width: 340px; max-width: calc(100vw - 32px); box-sizing: border-box;
   padding: 16px; background: var(--bg0); border: 1px solid var(--line); box-shadow: 0 18px 48px rgba(0, 0, 0, 0.28);
   transform-origin: top right; animation: share-box-in var(--t-panel, 260ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
+}
+@supports (anchor-name: --share-trigger) {
+  .share-box {
+    position-anchor: --share-trigger;
+    top: calc(anchor(bottom) + 8px);
+    left: max(16px, min(calc(anchor(right) - 340px), calc(100vw - 356px)));
+    right: auto;
+  }
 }
 @keyframes share-box-in { from { opacity: 0; transform: translateY(-6px) scale(0.98); } }
 .share-box :focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }

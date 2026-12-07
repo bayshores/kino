@@ -17,6 +17,7 @@ export function clampTooltipRect({
   anchor,
   tip,
   viewport,
+  bounds = null,
   margin = 8,
   gap = 6,
   preferred = "bottom",
@@ -24,6 +25,10 @@ export function clampTooltipRect({
 }) {
   const vw = Math.max(0, Number(viewport?.width) || 0);
   const vh = Math.max(0, Number(viewport?.height) || 0);
+  const boundLeft = bounds && Number.isFinite(bounds.left) ? bounds.left : 0;
+  const boundRight = bounds && Number.isFinite(bounds.right) ? bounds.right : vw;
+  const minX = Math.max(margin, boundLeft + margin);
+  const maxRight = Math.min(vw - margin, boundRight - margin);
   const tw = Math.max(0, Number(tip?.width) || 0);
   const th = Math.max(0, Number(tip?.height) || 0);
   const al = Number(anchor?.left) || 0;
@@ -32,8 +37,9 @@ export function clampTooltipRect({
   const ah = Math.max(0, Number(anchor?.height) || 0);
 
   const rawLeft = align === "start" ? al : al + aw / 2 - tw / 2;
-  const maxLeft = Math.max(margin, vw - margin - tw);
-  const left = Math.round(Math.max(margin, Math.min(rawLeft, maxLeft)));
+  const maxLeft = Math.max(margin, maxRight - tw);
+  const clampedMinX = Math.min(minX, maxLeft);
+  const left = Math.round(Math.max(clampedMinX, Math.min(rawLeft, maxLeft)));
 
   const aboveTop = at - gap - th;
   const belowTop = at + ah + gap;
@@ -93,10 +99,21 @@ export function Tooltip({ label, shortcut = "", side = "bottom", disabled = fals
     }
     const anchor = anchorRef.current.getBoundingClientRect();
     const tip = tipRef.current.getBoundingClientRect();
+    const stagePane = anchorRef.current.closest?.(".p-stage");
+    const stageContainer = stagePane
+      ? (anchorRef.current.closest?.(".stage-toolbar, .transport-view")
+        ? (stagePane.querySelector(".stage") ?? stagePane.querySelector(".stage-well") ?? stagePane)
+        : (stagePane.querySelector(".stage-well") ?? stagePane))
+      : null;
+    const stageRect = stageContainer?.getBoundingClientRect?.();
+    const bounds = stageRect && stageRect.width > 0
+      ? { left: Math.max(0, stageRect.left), right: Math.min(window.innerWidth, stageRect.right) }
+      : null;
     setPos(clampTooltipRect({
       anchor: { left: anchor.left, top: anchor.top, width: anchor.width, height: anchor.height },
       tip: { width: tip.width, height: tip.height },
       viewport: { width: window.innerWidth, height: window.innerHeight },
+      bounds,
       preferred: side,
     }));
   }, [open, label, shortcut, side]);

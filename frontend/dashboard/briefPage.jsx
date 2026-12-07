@@ -56,6 +56,7 @@ export function BriefScreen({ data, brief, document, onNote, onAddFiles, onReope
   // (state.js writes them as one line, "no brief: this video was started without one").
   const [none, why = ""] = String(brief.empty ?? "no brief yet").split(/:\s*/);
   const left = rest.length > 0 || plan.length > 0 || stops.length > 0;
+  const hasFacts = facts.length > 0 || Boolean(brief.replies);
   // Two columns only when both sides have something; else one column, and the buttons end at its
   // edge. With nothing under the facts ("bare") the buttons follow the facts instead.
   const two = left && renders.length > 0;
@@ -66,10 +67,12 @@ export function BriefScreen({ data, brief, document, onNote, onAddFiles, onReope
       </h2>
       {!headline && why ? <p className="brief-why">{capital(why)}.</p> : null}
       <div className="brief-bar">
-        <ul className="brief-facts" aria-label="This video">
-          {facts.map(([icon, words]) => <li key={icon}><Icon name={icon} />{words}</li>)}
-          {brief.replies ? <li className={brief.confirmed ? "ok" : undefined}><Icon name={brief.confirmed ? "check" : "comment"} />{brief.confirmed ? "Confirmed in chat" : brief.noPlayback ? "Not played back" : "Not confirmed yet"}</li> : null}
-        </ul>
+        {hasFacts ? (
+          <ul className="brief-facts" aria-label="This video">
+            {facts.map(([icon, words]) => <li key={icon}><Icon name={icon} />{words}</li>)}
+            {brief.replies ? <li className={brief.confirmed ? "ok" : undefined}><Icon name={brief.confirmed ? "check" : "comment"} />{brief.confirmed ? "Confirmed in chat" : brief.noPlayback ? "Not played back" : "Not confirmed yet"}</li> : null}
+          </ul>
+        ) : null}
         <span className="brief-actions">
           <Btn icon="plus" onClick={() => fileRef.current?.click()} disabled={!data.projectId} title="Add media files to this video (or drop them on the window)">Add files</Btn>
           <input ref={fileRef} type="file" multiple hidden aria-label="Add media files"
@@ -132,7 +135,7 @@ export function BriefScreen({ data, brief, document, onNote, onAddFiles, onReope
                 return (
                   <li key={job.id}>
                     <span className="brief-render-name">{capital(job.quality)} {job.format}</span>
-                    <span className="brief-render-rev">rev {job.rev}</span>
+                    {job.rev != null ? <span className="brief-render-rev">rev {job.rev}</span> : null}
                     {job.status === "done" ? (
                       inElectron || onOpenRender ? (
                         <Btn icon={inElectron ? "folder" : "download"} onClick={() => (onOpenRender ? onOpenRender(job.id) : openRender(job.id))}>

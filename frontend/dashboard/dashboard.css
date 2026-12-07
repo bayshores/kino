@@ -186,7 +186,7 @@
   position: relative; display: flex; align-items: center; height: 52px; gap: 10px; padding: 0 var(--gutter);
   white-space: nowrap; overflow: hidden; background: var(--bg0);
 }
-.topline .title { display: flex; align-items: center; gap: 14px; flex: 0 1 auto; min-width: 0; max-width: 48%; }
+.topline .title { display: flex; align-items: center; gap: 14px; flex: 0 1 auto; min-width: 112px; max-width: none; }
 .topline:has(.topbar:empty) .title { max-width: none; }
 .topline .brand {
   all: unset; flex: none; cursor: pointer; color: var(--fg0);
@@ -195,11 +195,11 @@
 .topline .brand:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 /* The project's name opens the Project Switcher dropdown menu. */
 .topline .project-name {
-  all: unset; box-sizing: border-box; height: 34px; padding: 0 8px; display: inline-flex; align-items: center; gap: 6px; line-height: 34px; color: var(--fg1); min-width: 0; max-width: 100%;
+  all: unset; box-sizing: border-box; height: 34px; padding: 0 8px; display: inline-flex; align-items: center; gap: 6px; line-height: 34px; color: var(--fg1); min-width: 98px; max-width: 100%;
   cursor: pointer; -webkit-app-region: no-drag;
   transition: color var(--t-fast) var(--ease-enter), background-color var(--t-fast) var(--ease-enter);
 }
-.topline .project-name .project-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.topline .project-name .project-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 64px; }
 .topline .project-name .icon { width: 12px; height: 12px; flex: none; color: var(--fg2); transition: transform var(--t-fast) var(--ease-enter), color var(--t-fast) var(--ease-enter); }
 .topline .project-name:hover, .topline .project-name.current, .topline .project-name.open { color: var(--fg0); background: var(--bg1); }
 .topline .project-name:hover .icon, .topline .project-name.open .icon { color: var(--fg0); }
@@ -279,6 +279,7 @@
 }
 /* The middle of the line: who is at work, or who asks, and the last message. */
 .topbar { position: relative; flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 0 6px; }
+.dash:not(.phone) .topbar:empty { display: none; }
 .agent-chips { display: inline-flex; align-items: center; gap: 14px; min-width: 0; overflow: hidden; }
 .agent-chip, .needs-chip {
   display: inline-flex; align-items: center; gap: 7px; height: 30px; min-width: 0; flex: 0 1 auto; color: var(--fg1);
@@ -298,7 +299,7 @@
 .needs-chip .agent-mark { flex: none; }
 .needs-chip .chip-answer { flex: none; height: 26px; padding: 0 12px; background: var(--yellow); color: var(--on-yellow); font-weight: 700; }
 .needs-chip .chip-answer:hover { background: color-mix(in srgb, var(--yellow) 86%, #fff); }
-.top-right { display: flex; align-items: center; gap: 4px; flex: none; }
+.top-right { display: flex; align-items: center; gap: 4px; flex: none; margin-left: auto; }
 .top-right .top-button {
   display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; color: var(--fg-mid); font-weight: 500;
   transition: color var(--t-fast) var(--ease-enter), background-color var(--t-fast) var(--ease-enter), transform var(--t-fast) var(--ease-enter);
@@ -982,7 +983,7 @@
 /* Pinned (lanes.jsx sets top and bottom): the agents' lanes stay in view while the layers under
    them scroll, over the layers, with the playhead (.tl-lines, z-index 1, later) still on top. */
 .tl-content .tl-label.agent-lane-label.pinned, .tl-content .tl-label.lane-label.pinned { z-index: 3; }
-.tl-content .track.lane-agent.pinned, .tl-content .track.lane-audio.pinned { position: sticky; z-index: 1; background: var(--bg0); }
+.tl-content .track.lane-agent.pinned, .tl-content .track.lane-audio.pinned { position: sticky; z-index: 1; background: var(--lane); }
 .agent-line { position: absolute; top: 10px; height: 1px; background: var(--who, var(--agent)); opacity: 0.7; pointer-events: none; }
 .tl-content .lane-agent .agent-mark { position: absolute; top: 4px; width: 7px; height: 13px; margin-left: -3px; padding: 0; border-radius: 0; background: none; }
 .tl-content .lane-agent .agent-mark::before { content: ""; position: absolute; left: 3px; top: 0; bottom: 0; width: 1px; background: var(--who, var(--agent)); }
@@ -1022,6 +1023,8 @@
 .view-panel.p-session { padding: 0; }
 .session-facts { color: var(--fg1); padding: 4px 9px 0; }
 .session-facts:empty { display: none; }
+.session-toggle-all { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--fg1); }
+.session-toggle-all .icon { width: 12px; height: 12px; }
 /* The seen view: the facts, then the full-size picture (when open) above the strip. */
 .p-seen.view-panel { display: flex; flex-direction: column; overflow: hidden auto; }
 .p-seen.view-panel > * { flex: none; }
@@ -1393,20 +1396,34 @@
 @keyframes log-rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 @keyframes log-edge { from { box-shadow: inset 2px 0 var(--agent); } to { box-shadow: inset 2px 0 transparent; } }
 
-/* Medium widths (900 to 1099 px): tighten gaps while preserving Timeline, Chat, and Hold labels. */
+/* Medium widths (900 to 1099 px): tighten gaps while preserving project title, Timeline, Chat, and Hold labels. */
 @media (max-width: 1099px) {
-  .topline { gap: 6px; }
-  .top-right .top-button { padding: 0 8px; gap: 6px; }
-  .top-right .top-button.mcp-badge { padding: 0 8px; gap: 6px; }
-  .top-right .mcp-app-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .render-split { margin-left: 6px; }
+  .dash:not(.phone) .topline { gap: 6px; }
+  .dash:not(.phone) .topline .title { gap: 10px; }
+  .dash:not(.phone) .top-right { gap: 3px; }
+  .dash:not(.phone) .top-right .top-button { padding: 0 7px; gap: 5px; }
+  .dash:not(.phone) .top-right .top-button.icon-only { width: 34px; padding: 0; }
+  .dash:not(.phone) .top-right .top-button.mcp-badge { padding: 0 8px; gap: 5px; }
+  .dash:not(.phone) .top-right .mcp-app-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .dash:not(.phone) .render-split { margin-left: 4px; }
+  .dash:not(.phone) .render-split .top-render { padding: 0 4px 0 12px; min-width: 56px; }
+  .dash:not(.phone) .render-split .render-more { padding: 0 7px 0 4px; }
   .topbar .agent-chips, .topbar .idle-line { display: none; }
 }
-/* Compact desktop windows (under 900 px): collapse tab words to icon-only so MCP and Render/Encoding stay unclipped. */
+/* Compact desktop windows (under 900 px): collapse tab words to icon-only so project title, MCP, Follow, and Render/Encoding stay readable and unclipped. */
 @media (max-width: 899px) {
-  .topline { padding: 0 16px; gap: 4px; }
-  .topline .tab-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .top-right .top-button:has(.tab-word) { width: 36px; padding: 0; justify-content: center; }
+  .dash:not(.phone) .topline { padding: 0 14px; gap: 6px; }
+  .dash:not(.phone) .topline .title { gap: 8px; }
+  .dash:not(.phone) .topline .project-name { padding: 0 6px; gap: 4px; }
+  .dash:not(.phone) .top-right { gap: 2px; }
+  .dash:not(.phone) .top-right .top-button.icon-only { width: 32px; padding: 0; }
+  .dash:not(.phone) .top-right .top-button.mcp-badge { padding: 0 7px; gap: 5px; font-size: 12px; }
+  .dash:not(.phone) .top-right .top-button.follow { padding: 0 7px; gap: 5px; font-size: 12px; }
+  .dash:not(.phone) .topline .tab-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .dash:not(.phone) .top-right .top-button:has(.tab-word) { width: 32px; padding: 0; justify-content: center; }
+  .dash:not(.phone) .render-split { margin-left: 4px; }
+  .dash:not(.phone) .render-split .top-render { padding: 0 4px 0 10px; min-width: 50px; font-size: 13px; }
+  .dash:not(.phone) .render-split .render-more { padding: 0 6px 0 4px; }
   .phone .topline .tab-word { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
 }
 
@@ -1428,6 +1445,9 @@
    starts after them, and drags the window; its buttons stay clickable. Full screen hides the
    lights, so the room goes too. The loading and error screens keep the same room. */
 html.mac-titlebar .dash .topline { padding-left: 90px; -webkit-app-region: drag; }
+@media (max-width: 899px) {
+  html.mac-titlebar .dash:not(.phone) .topline { padding-left: 84px; padding-right: 14px; }
+}
 html.mac-titlebar .dash.phone .topline { min-height: 52px; }
 html.mac-titlebar .dash .topline :is(button, a, input, select, textarea, [role="button"], [tabindex]) { -webkit-app-region: no-drag; }
 html.mac-titlebar .dash > main.screen:first-child { padding-top: 52px; }

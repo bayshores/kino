@@ -161,7 +161,7 @@ export function Mark({ kind, className = "" }) {
 /**
  * The stage with no visual video yet: Projection Gate (FirstOpenCanvas.jsx).
  */
-function FirstRun({ data, connected, still, dragging, stagedMedia, initialPrompt, onInitialPromptConsumed, onAttachFiles, onRemoveMedia, onOpenMcpSettings, onSend, onStop }) {
+function FirstRun({ data, connected, still, dragging, stagedMedia, initialPrompt, onInitialPromptConsumed, onAttachFiles, onRemoveMedia, onOpenMcpSettings, onChangeVideoSpec, onSend, onStop }) {
   return (
     <FirstOpenCanvas
       data={data}
@@ -174,6 +174,7 @@ function FirstRun({ data, connected, still, dragging, stagedMedia, initialPrompt
       onAttachFiles={onAttachFiles}
       onRemoveMedia={onRemoveMedia}
       onOpenMcpSettings={onOpenMcpSettings}
+      onChangeVideoSpec={onChangeVideoSpec}
       onSend={onSend}
       onStop={onStop}
     />
@@ -370,8 +371,9 @@ export const SessionPane = memo(function SessionPane({ data, still, cursor, sect
   const renders = [...(data.renders ?? [])].reverse().slice(0, 6);
   const facts = (
     <Tooltip label={anyOpen ? "Close all sections" : "Open all sections"}>
-      <button type="button" className="tb icon-button" aria-expanded={anyOpen} onClick={() => setOpen(Object.fromEntries(Object.keys(SECTIONS).map((name) => [name, !anyOpen])))}
+      <button type="button" className="tb session-toggle-all" aria-expanded={anyOpen} onClick={() => setOpen(Object.fromEntries(Object.keys(SECTIONS).map((name) => [name, !anyOpen])))}
         aria-label={anyOpen ? "Close the needs you, agents, brief, stops and plan sections" : "Open the needs you, agents, brief, stops and plan sections"}>
+        <span>{anyOpen ? "Collapse all" : "Expand all"}</span>
         <Icon name={anyOpen ? "up" : "down"} />
       </button>
     </Tooltip>
@@ -537,10 +539,11 @@ export const SessionPane = memo(function SessionPane({ data, still, cursor, sect
           {share ? <p className="agent" style={{ wordBreak: "break-all", whiteSpace: "normal" }}>{share}</p> : null}
           {renders.map((job) => {
             const stageInfo = renderStageInfo(job);
+            const meta = [job.id, job.rev != null ? `r${job.rev}` : null, job.format].filter(Boolean).join(" ");
             return (
               <div key={job.id} className="row render-row">
                 {/* The revision and format drop out (to a hidden second line) when the column is narrow. */}
-                <span className="grow render-name" title={`${job.quality} ${job.id} r${job.rev} ${job.format}`}><span>{capital(job.quality)}</span> <span className="need-id">{job.id} r{job.rev} {job.format}</span></span>
+                <span className="grow render-name" title={[job.quality, meta].filter(Boolean).join(" ")}><span>{capital(job.quality)}</span> <span className="need-id">{meta}</span></span>
                 {job.status === "done" ? <>
                   <span className="ui-chip">Done</span>
                   {inElectron ? (
@@ -707,7 +710,7 @@ function stopLoading(image) {
 
 export const StagePane = memo(function StagePane({ data, scene, time, rev, checkpoint, full, playing, fps, overlays, findings, selectedLayer, onPin, onFrameShown, timeStore, fontVersion, sound, onSoundOn, still, onToggleOutlines,
   onKey, onScene, onZoomPane, onNow, phone, onSeek, need = null, draft = null, previewList = null, soundTime = null,
-  marks = [], onUnmark, onClearMarks, onChat, onChatStop, dragging = false, stagedMedia = [], initialPrompt = "", onInitialPromptConsumed, onAttachFiles, onRemoveMedia, onOpenMcpSettings, ...pane }) {
+  marks = [], onUnmark, onClearMarks, onChat, onChatStop, dragging = false, stagedMedia = [], initialPrompt = "", onInitialPromptConsumed, onAttachFiles, onRemoveMedia, onOpenMcpSettings, onChangeVideoSpec, ...pane }) {
   const wrapRef = useRef(null);
   const labelRef = useRef(null);
   const gpu = useGpuFallback();
@@ -1119,7 +1122,9 @@ export const StagePane = memo(function StagePane({ data, scene, time, rev, check
         value={scene.id} options={scenes.map((entry) => ({ value: entry.id, label: cut(entry.name || entry.id, 24) }))} onPick={onScene} onOpenChange={setSceneMenuOpen} className="scene-menu" />
         : <span className="scene-name">{sceneName}</span>}
       {/* Each fact is its own word group: no dots between them. */}
-      <span className="stage-label" title={label}>{String(facts).split(" · ").map((fact, index) => <span key={index}>{fact}</span>)}</span>
+      <span className="stage-label" title={label}>{String(facts).split(" · ").map((fact, index) => (
+        <React.Fragment key={index}>{index > 0 ? " " : null}<span>{fact}</span></React.Fragment>
+      ))}</span>
       {checkpoint ? (
         <Tooltip label="Back to now" shortcut="Esc">
           <button type="button" className="tb tb-box" aria-label={`Back to now from the ${checkpoint} checkpoint (Esc)`}
@@ -1177,6 +1182,7 @@ export const StagePane = memo(function StagePane({ data, scene, time, rev, check
               onAttachFiles={onAttachFiles}
               onRemoveMedia={onRemoveMedia}
               onOpenMcpSettings={onOpenMcpSettings}
+              onChangeVideoSpec={onChangeVideoSpec}
               onSend={onChat}
               onStop={onChatStop}
             />
@@ -1270,6 +1276,7 @@ export const StagePane = memo(function StagePane({ data, scene, time, rev, check
               ) : null}
               {landRev != null ? <div key={`land-${landRev}`} className="stage-land-pulse" aria-hidden="true" /> : null}
               {!playing && wanted && wanted !== shown && !failed ? <span className="rendering" role="status">Rendering</span> : null}
+              {!phone ? <RenderDock data={data} still={still} /> : null}
             </div>
           )}
           <div ref={labelRef}>
@@ -1288,7 +1295,6 @@ export const StagePane = memo(function StagePane({ data, scene, time, rev, check
           </div>
         </div>
       </div>
-      {scene && !phone ? <RenderDock data={data} still={still} /> : null}
       </div>
       {/* The playback controls stay while something waits for you: its answers are in the agent pane. */}
       {scene ? (
@@ -2371,7 +2377,7 @@ function layerValues(layer) {
 // screen readers hear "playing" or "paused" after the time, and data-state says the same.
 function PlayTime({ timeStore, playing, time, duration }) {
   const shown = useShownTime(timeStore, playing, time);
-  return <span className="play-time" data-state={playing ? "playing" : "paused"}>{clock(shown)}<span className="play-total">/{clock(duration)}</span><span className="sr-only">{playing ? ", playing" : ", paused"}</span></span>;
+  return <span className="play-time" data-state={playing ? "playing" : "paused"}>{clock(shown)}<span className="play-total"><span className="play-slash">/</span>{clock(duration)}</span><span className="sr-only">{playing ? ", playing" : ", paused"}</span></span>;
 }
 
 /**
