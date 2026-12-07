@@ -114,7 +114,7 @@ function lineOf(data, member, now, holdOn, nameOf, note) {
     const asker = line.need?.row.approval?.agent?.id;
     return line.state === "need" && (!asker || asker === member.id) ? line : { state: "need", verb: "ask", text: "Needs you." };
   }
-  const waitsFor = member.waitingFor?.[0];
+  const waitsFor = (member.waitingFor ?? []).find((part) => !data?.projectId || !part.projectId || part.projectId === data.projectId);
   if (waitsFor) return { state: "idle", verb: "history", text: `Waiting for ${nameOf(waitsFor.holder) ?? waitsFor.label}.` };
   const working = ["working", "looking"].includes(member.state);
   const last = ENDED.includes(member.state) || member.state === "asleep" ? null : agentLog(data, member, 12).at(-1);
@@ -163,7 +163,9 @@ function AgentRow({ data, row, member, plan, lane, nameOf, selected, holdOn, sti
   const ended = ENDED.includes(member.state);
   const holdable = !ended && !member.fromCalls && (member.role !== "timer" || Boolean(member.process?.running));
   const line = lineOf(data, member, now, holdOn, nameOf, lane?.note);
-  const holding = (member.holding ?? []).map((part) => part.label);
+  const holding = (member.holding ?? [])
+    .filter((part) => !data?.projectId || !part.projectId || part.projectId === data.projectId)
+    .map((part) => part.label);
   const role = member.role === "lead" ? "Lead" : member.role === "timer" ? capital(detail.started) : `Started by ${row.startedBy || "you"}`;
   const about = [capital(KIND_LABELS[member.kind] ?? member.kindWords ?? member.kind), detail.because, detail.title].filter(Boolean).join("\n");
   const facts = [
@@ -184,7 +186,11 @@ function AgentRow({ data, row, member, plan, lane, nameOf, selected, holdOn, sti
         <p className="voice-line" key={line.text}><ToolIcon name={line.verb} /><span title={line.text}>{line.text}</span></p>
         <p className="crew-card-facts">
           {facts.map((fact) => <span key={fact}>{fact}</span>)}
-          {holding.length ? <span className="crew-holds-chip" title="Holds"><Icon name="lock" />{holding.join(", ")}</span> : null}
+          {holding.length ? (
+            <span className="crew-holds-chip" title={`Holds: ${holding.join(", ")}`}>
+              <Icon name="lock" />{holding.length === 1 ? holding[0] : `${holding.length} held parts`}
+            </span>
+          ) : null}
         </p>
         <Lane lane={lane} />
       </div>

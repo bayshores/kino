@@ -41,7 +41,8 @@ export function changedParts(before, after) {
     const old = oldScenes.get(id);
     const next = newScenes.get(id);
     const sceneName = (next ?? old)?.name || id;
-    if (!old || !next || withoutLayers(old) !== withoutLayers(next)) add({ key: `scene:${id}`, label: `scene ${sceneName}` });
+    const sceneLabel = /^scene\b/i.test(String(sceneName)) ? String(sceneName) : `scene ${sceneName}`;
+    if (!old || !next || withoutLayers(old) !== withoutLayers(next)) add({ key: `scene:${id}`, label: sceneLabel });
     if (!old || !next) continue;
     const oldLayers = new Map((old.layers ?? []).map((layer) => [layer.id, layer]));
     const newLayers = new Map((next.layers ?? []).map((layer) => [layer.id, layer]));

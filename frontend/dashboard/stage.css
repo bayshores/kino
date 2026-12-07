@@ -27,7 +27,61 @@
 }
 /* The earlier lines are open: the frame steps back to the top half and the list takes the rest. */
 .panes.screening.list-open {
-  grid-template-rows: [frame-start] minmax(120px, 0.9fr) [frame-end list-start] minmax(196px, 1fr) [list-end voice-start] auto [voice-end controls-start] 40px [controls-end strip-start] auto [strip-end];
+  --center: clamp(min(520px, 100% - 2 * var(--gutter)), var(--well-h, 100vh) * var(--stage-aspect, 1.7778), 100% - 2 * var(--gutter));
+  grid-template-rows: [frame-start] minmax(150px, 0.9fr) [frame-end list-start] minmax(160px, 1fr) [list-end voice-start] auto [voice-end controls-start] 36px [controls-end strip-start] auto [strip-end];
+}
+.panes.screening.list-open.strip-open {
+  grid-template-rows: [frame-start] minmax(112px, 0.85fr) [frame-end list-start] minmax(124px, 1fr) [list-end voice-start] auto [voice-end controls-start] 36px [controls-end strip-start] auto [strip-end];
+}
+.panes.screening.list-open > .voice {
+  min-height: 40px;
+  padding: 2px 0;
+}
+.panes.screening.list-open .voice.is-render .voice-row {
+  flex-wrap: nowrap;
+  gap: 8px;
+  min-height: 36px;
+}
+.panes.screening.list-open .voice.is-render .voice-line {
+  font-size: 14px;
+  line-height: 22px;
+  padding: 2px 8px;
+  gap: 6px;
+}
+.panes.screening.list-open .voice.is-render .voice-facts {
+  gap: 6px;
+  font-size: 12px;
+}
+.panes.screening.list-open .voice.is-render .voice-meter {
+  flex: 1 1 36px;
+  width: auto;
+  min-width: 24px;
+  max-width: 90px;
+}
+.panes.screening.list-open .voice.is-render .voice-button {
+  height: 32px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+.panes.screening.list-open > .p-agent {
+  margin-top: 4px;
+}
+.panes.screening.list-open > .p-agent .view-body {
+  padding-bottom: 8px;
+  scrollbar-gutter: stable;
+}
+.panes.screening.list-open > .p-agent.live-pane .view-tabs {
+  height: 28px;
+  margin-bottom: 4px;
+}
+.panes.screening.list-open .note-box {
+  margin: 6px 0 4px;
+}
+.panes.screening.list-open .p-session .session-facts {
+  padding: 0 0 2px;
+}
+.panes.screening.list-open .p-session .session-facts .session-toggle-all {
+  height: 22px;
 }
 /* A wide window (Dashboard.jsx, WIDE_QUERY): the history is a column right of the frame, which
    keeps its height. The side gutters narrow so the frame loses little width. The column takes the
@@ -115,17 +169,41 @@
 
 .stage-work-pill-anchor {
   position: absolute;
-  left: 0;
-  right: 0;
+  right: 10px;
   bottom: 10px;
+  max-width: calc(100% - 20px);
   display: flex;
   justify-content: flex-end;
-  padding: 0 10px;
   z-index: 4;
   pointer-events: none;
   transition: transform var(--t-fast) var(--ease-enter);
 }
-.screening .p-stage:hover .stage-work-pill-anchor {
+.screening .stage:has(.stage-agent-mark:not(.is-riding)) .stage-work-pill-anchor {
+  max-width: calc(100% - 88px);
+}
+.screening .stage:has(.rendering) .stage-work-pill-anchor {
+  bottom: 38px;
+}
+.screening .stage:has(.live-dock.in, .render-dock.in) .stage-work-pill-anchor {
+  bottom: 44px;
+}
+.screening .stage:has(.live-dock.render-done, .render-dock.render-done) .rendering {
+  bottom: 70px;
+}
+.screening .stage:has(.live-dock.render-done, .render-dock.render-done) .stage-work-pill-anchor {
+  bottom: 70px;
+}
+.screening .stage:has(.live-dock.render-done, .render-dock.render-done):has(.rendering) .stage-work-pill-anchor {
+  bottom: 98px;
+}
+.screening .stage:has(.live-dock.in, .render-dock.in) .stage-agent-mark:not(.is-riding) {
+  translate: 0 -38px;
+}
+.screening .stage:has(.live-dock.render-done, .render-dock.render-done) .stage-agent-mark:not(.is-riding) {
+  translate: 0 -64px;
+}
+.screening .p-stage:hover .stage-work-pill-anchor,
+.screening .p-stage:hover .rendering {
   transform: translateY(-38px);
 }
 .stage-work-pill {
@@ -140,8 +218,23 @@
   box-shadow: 0 4px 14px var(--shade);
   animation: work-pill-in 220ms var(--ease-enter) both;
 }
-.panes.screening.list-open .stage-well:has(.render-dock) .stage-work-pill-anchor {
+.panes.screening.list-open .stage-work-pill-anchor {
+  right: 8px;
+  bottom: 8px;
+  max-width: calc(100% - 16px);
+}
+.panes.screening.list-open .stage:has(.stage-agent-mark:not(.is-riding)) .stage-work-pill-anchor {
+  max-width: calc(100% - 84px);
+}
+.panes.screening.list-open .stage:has(.rendering) .stage-work-pill-anchor {
+  bottom: 34px;
+}
+.panes.screening.list-open .stage:has(.live-dock.in, .render-dock.in) .stage-work-pill-anchor {
   bottom: 40px;
+}
+.panes.screening.list-open .rendering {
+  right: 8px;
+  bottom: 8px;
 }
 .panes.screening.list-open .stage-work-pill {
   min-height: 24px;
@@ -241,7 +334,11 @@
 }
 
 /* The agent's box on the frame, the check's boxes and your note are the only color on it. */
-.screening .rendering { right: 8px; bottom: 8px; padding: 2px 8px; font-family: var(--mono-ui); font-size: 11px; color: var(--fg1); background: var(--bg0); }
+.screening .rendering {
+  right: 10px; bottom: 10px; z-index: 4; padding: 2px 8px; line-height: 16px;
+  border: 1px solid var(--line-soft); font-family: var(--mono-ui); font-size: 11px; color: var(--fg1); background: var(--bg0);
+  transition: transform var(--t-fast) var(--ease-enter);
+}
 .screening .stage-mode { font-family: var(--mono-ui); font-size: 11px; padding: 2px 8px; background: var(--bg0); }
 
 /* The scene, its facts, the zoom and full screen: over the frame's top edge, shown while the
@@ -265,7 +362,10 @@
   height: 30px; padding: 0 10px; border: 0; background: var(--bg0); color: var(--fg0); display: inline-flex; align-items: center;
   transition: background-color var(--t-fast) var(--ease-enter), color var(--t-fast) var(--ease-enter);
 }
-.screening .stage-toolbar .stage-label { font-family: var(--mono-ui); font-size: 11px; color: var(--fg1); flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.screening .stage-toolbar .stage-label {
+  display: block; line-height: 30px; font-family: var(--mono-ui); font-size: 11px; color: var(--fg1);
+  flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .screening .stage-toolbar .icon-button { width: 30px; padding: 0; justify-content: center; flex: none; }
 .screening .stage-toolbar .menu-button:hover, .screening .stage-toolbar .icon-button:hover { background: var(--bg2); }
 
@@ -290,7 +390,8 @@
 .screening .transport-buttons .play-button:active { transform: scale(0.92); }
 .screening .transport-time { order: -1; margin: 0 8px 0 8px; width: auto; }
 .screening .play-time { display: block; font-family: var(--mono-ui); font-size: 14px; line-height: 18px; color: var(--fg0); font-variant-numeric: tabular-nums; }
-.screening .play-time .play-total { display: inline; margin-left: 4px; font-size: 12px; color: var(--fg2); }
+.screening .play-time .play-total { display: inline; margin-left: 5px; font-size: 12px; color: var(--fg2); }
+.screening .play-time .play-slash { margin-right: 5px; }
 /* The scrub bar lies over the strip's top row: it draws your notes and marks there. A press goes
    through it to the strip (which seeks and points); its marks are buttons. */
 .screening .scrub {
@@ -411,7 +512,7 @@
 .screening .p-timeline.strip .lane-off { visibility: hidden; overflow: hidden; }
 /* The top row: the strip's slider. Its ticks and times are not drawn; your marks are. */
 .screening .p-timeline.strip .ruler { background: none; overflow: visible; }
-.screening .p-timeline.strip .ruler .tick, .screening .p-timeline.strip .ruler .cue, .screening .p-timeline.strip .playhead-marker, .screening .p-timeline.strip .playhead-time { display: none; }
+.screening .p-timeline.strip .ruler .tick, .screening .p-timeline.strip .ruler .cue, .screening .p-timeline.strip .ruler .playhead, .screening .p-timeline.strip .playhead-marker, .screening .p-timeline.strip .playhead-time { display: none; }
 .screening .p-timeline.strip .lane-shots { background: var(--bg1); overflow: hidden; }
 .screening .p-timeline.strip .shot-tile { top: 0; bottom: 0; height: auto; border: 0; border-radius: 0; }
 .screening .p-timeline.strip .shot-tile img { width: 100%; height: 100%; object-fit: cover; display: block; animation: fade-in var(--t-ui) var(--ease-enter) both; }
@@ -432,7 +533,7 @@
 .screening .p-timeline.strip .lane-render { top: calc(3px - var(--under-shots, 0px)); height: 3px; }
 .screening .p-timeline.strip .lane-render-head, .screening .p-timeline.strip .lane-render-text { display: none; }
 .screening .p-timeline.strip .lane-render-done { background: var(--yellow); }
-.screening .p-timeline.strip .tl-lines .playhead { width: 2px; background: var(--fg0); top: -10px; bottom: -2px; }
+.screening .p-timeline.strip .tl-lines .playhead { width: 2px; background: var(--fg0); top: 0; bottom: 0; }
 .screening .p-timeline.strip .tl-range { background: color-mix(in srgb, var(--yellow) 22%, transparent); }
 .screening .p-timeline.strip .tl-foot { position: absolute; left: 0; right: 0; top: 100%; font-size: 11px; color: var(--fg1); }
 /* The whole timeline is open: integrated header row + ruler/lanes/layers inside one crisp hairline border.
@@ -444,10 +545,13 @@
 }
 @keyframes tl-open { from { opacity: 0.7; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 @media (max-height: 740px) {
-  .screening.strip-open > .p-timeline { height: clamp(160px, 22vh, 200px); }
+  .screening.strip-open > .p-timeline { height: clamp(220px, 31vh, 250px); }
+}
+@media (max-height: 620px) {
+  .screening.strip-open > .p-timeline { height: clamp(180px, 30vh, 210px); }
 }
 .panes.screening.list-open.strip-open > .p-timeline {
-  height: clamp(112px, 17vh, 144px);
+  height: clamp(134px, 20vh, 168px);
 }
 .panes.screening.list-open > .p-agent.live-pane .view-tabs {
   margin-bottom: 4px;
@@ -469,10 +573,12 @@
 }
 .screening > .p-timeline.is-empty { display: none; }
 .screening.strip-open > .p-timeline > .pane-facts {
-  display: flex; position: static; margin: 0; height: 30px; max-width: none; justify-self: stretch;
-  justify-content: flex-end; align-items: center; padding: 0 8px; gap: 8px;
+  display: flex; position: static; margin: 0; height: 26px; max-width: none; justify-self: stretch;
+  justify-content: flex-end; align-items: center; padding: 0 6px; gap: 8px;
   background: var(--bg0); border-bottom: 1px solid var(--line-soft); z-index: 4;
 }
+.screening.strip-open > .p-timeline .zoom-group { height: 22px; }
+.screening.strip-open > .p-timeline .zoom-group .tb { height: 20px; line-height: 18px; }
 .screening.strip-open > .p-timeline > .pane-body {
   grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto;
   overflow: hidden; --tl-names: clamp(14.5ch, 12vw, 24ch); position: relative;
@@ -615,17 +721,19 @@
   box-shadow: none;
 }
 .screening .stage-group:has(> .first-run) {
-  width: 100%; height: 100%; max-height: 100%; min-height: 0; display: grid; place-items: stretch; overflow: hidden;
+  width: 100%; height: 100%; max-height: 100%; min-height: 0; margin: 0; flex: 1 1 auto;
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);
+  place-items: stretch; overflow: hidden;
 }
 .first-run {
-  box-sizing: border-box; width: min(760px, 100%); display: grid; place-content: center; justify-items: stretch; gap: 16px;
+  box-sizing: border-box; width: min(760px, 100%); display: grid; grid-template-columns: minmax(0, 1fr); place-content: center; justify-items: stretch; gap: 16px;
   padding: 16px 0; text-align: left;
 }
 .first-run p { margin: 0; max-width: 64ch; color: var(--fg1); font-size: 15px; line-height: 22px; }
 .screening .p-timeline .tl-none { margin: 0; height: 0; }
 .dash .bottomline { justify-content: flex-end; }
-.screening .stage-toolbar .stage-label { display: inline-flex; gap: 12px; }
 .screening .stage-toolbar .stage-label > span { white-space: nowrap; }
+.screening .stage-toolbar .stage-label > span + span { margin-left: 6px; }
 
 /* ---- the session list under the frame (panes.jsx SessionPane): sections on hairlines ---- */
 .dash .p-session .session-facts { display: none; }
@@ -749,11 +857,19 @@
 .panes.screening.zoomed > .p-timeline.is-zoomed { grid-area: frame-start / center-start / list-end / center-end; height: auto; margin-top: 0; }
 .panes.screening.side.zoomed > .p-agent.is-zoomed { grid-area: frame-start / center-start / page-end / side-end; }
 
-/* The session list's one button (open or close every section) sits at its top right. */
-.dash .screening .p-session .session-facts { display: block; position: relative; z-index: 1; height: 0; padding: 0; margin: 0; }
-.dash .screening .p-session .session-facts .icon-button { position: absolute; right: 0; top: 8px; }
-.dash .screening .p-session .session-facts .icon-button { width: 28px; height: 28px; border: 0; color: var(--fg1); }
-.dash .screening .p-session .session-facts .icon-button:hover { color: var(--fg0); background: var(--bg1); }
+/* The session list's collapse/expand all control sits in its own quiet right-aligned row above the sections. */
+.dash .screening .p-session .session-facts {
+  display: flex; justify-content: flex-end; align-items: center;
+  height: auto; padding: 0 0 6px; margin: 0; border-bottom: 1px solid var(--line-soft);
+}
+.dash .screening .p-session .session-facts .session-toggle-all {
+  display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px;
+  border: 0; font-size: 12px; font-weight: 500; color: var(--fg1);
+  transition: color var(--t-fast) var(--ease-enter), background-color var(--t-fast) var(--ease-enter);
+}
+.dash .screening .p-session .session-facts .session-toggle-all .icon { width: 12px; height: 12px; }
+.dash .screening .p-session .session-facts .session-toggle-all:hover { color: var(--fg0); background: var(--bg1); }
+.dash .screening .p-session .session-facts + .session-section { padding-top: 10px; }
 
 /* ---- a look at full size: the looks take the frame's room too. The picture fills it, and the
    pictures are one row under it. ---- */
@@ -828,7 +944,7 @@
 @media (prefers-reduced-motion: reduce) {
   .ref-fit, .screening.strip-open > .p-timeline, .screening > .p-agent, .screening > .p-agent.is-closing,
   .panes.screening.stage-entering, .stage-work-pill, .stage-work-pill.is-leaving, .stage-land-pulse, .voice-line { animation: none !important; }
-  .stage-work-pill-anchor { transition: none !important; }
+  .stage-work-pill-anchor, .screening .rendering, .dash .screening .p-session .session-facts .session-toggle-all { transition: none !important; }
   .stage-work-sweep-bar { width: 100%; transform: none; animation: none !important; opacity: 0.78; }
   .screening .stage-well, .ref-frame { view-transition-name: none; }
 }
