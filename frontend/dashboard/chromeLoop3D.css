@@ -1,0 +1,45 @@
+/* Sculptural 35mm chrome Mobius loop stage (ChromeLoop3D.jsx).
+   Fills 100% of its parent container with zero outer ring, zero border, and zero CSS sheen bar. */
+.chrome-loop-3d {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  user-select: none;
+}
+
+.chrome-loop-3d-canvas,
+.chrome-loop-3d-fallback {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  transition: opacity 160ms var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+.chrome-loop-3d-canvas {
+  opacity: 0;
+}
+
+.chrome-loop-3d-fallback {
+  object-fit: contain;
+  transform: scale(0.81);
+  opacity: 1;
+}
+
+.chrome-loop-3d.is-ready .chrome-loop-3d-canvas {
+  opacity: 1;
+}
+
+.chrome-loop-3d.is-ready .chrome-loop-3d-fallback {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chrome-loop-3d-canvas,
+  .chrome-loop-3d-fallback {
+    transition: none;
+  }
+}
