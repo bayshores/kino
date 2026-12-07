@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { hasMediaTools, startTestServer } from "./media.test.support.mjs";
 import { createDashboardRoutes } from "./dashboard-routes.mjs";
+import { makeGlb } from "./glb.test.support.mjs";
 import { autoGraphics } from "./render-devices.mjs";
 
 let server;
@@ -49,6 +50,8 @@ test("render/devices lists this computer's cards and video encoders, without a r
 });
 
 test("the six rendering settings save, read back, and refuse what they cannot be", async () => {
+  const initial = (await dashboard("settings", { method: "GET", review: false })).body.settings;
+  assert.equal(initial.compute.framesAtOnce, "auto", "framesAtOnce defaults to auto");
   const change = { exports: { videoEncoder: "software", videoQuality: "high" },
     compute: { graphics: "A card that is not here", framesAtOnce: "auto", keepFreePercent: 30, renderCacheMegabytes: 256 } };
   const saved = await dashboard("settings", { method: "PUT", body: change });
@@ -81,8 +84,47 @@ test("the six rendering settings save, read back, and refuse what they cannot be
     assert.match(refused.body.error, message);
   }
   const restored = await dashboard("settings", { method: "PUT", body: { exports: { videoEncoder: "auto", videoQuality: "standard" },
-    compute: { graphics: "auto", framesAtOnce: 1, keepFreePercent: 20, renderCacheMegabytes: 512 } } });
+    compute: { graphics: "auto", framesAtOnce: "auto", keepFreePercent: 20, renderCacheMegabytes: 512 } } });
   assert.equal(restored.status, 200);
+});
+
+test("dashboard/agents and readiness expose agent apps and cached tool readiness, and /api/media falls back by extension", async () => {
+  const agents = await dashboard("agents", { method: "GET", review: false });
+  assert.equal(agents.status, 200);
+  assert.ok(Array.isArray(agents.body.agents));
+  assert.equal(typeof agents.body.tools?.ffmpeg?.ok, "boolean");
+  assert.equal(typeof agents.body.tools?.ffprobe?.ok, "boolean");
+  assert.equal(typeof agents.body.tools?.gifski?.ok, "boolean");
+  assert.equal(typeof agents.body.tools?.recorder?.supported, "boolean");
+  assert.equal(typeof agents.body.tools?.recorder?.helper, "boolean");
+
+  const readiness = await dashboard("readiness?fresh=1", { method: "GET", review: false });
+  assert.equal(readiness.status, 200);
+  assert.deepEqual(Object.keys(readiness.body.tools).sort(), ["ffmpeg", "ffprobe", "gifski", "recorder"]);
+
+  const cube = await server.api("/api/media", {
+    method: "POST",
+    headers: { "content-type": "application/octet-stream", "x-file-name": "grade.cube" },
+    body: Buffer.from("LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n"),
+  });
+  assert.equal(cube.status, 201);
+  assert.equal((await cube.json()).mime, "application/x-cube-lut");
+
+  const glb = await server.api("/api/media", {
+    method: "POST",
+    headers: { "content-type": "application/octet-stream", "x-file-name": "mesh.glb" },
+    body: makeGlb(),
+  });
+  assert.equal(glb.status, 201);
+  assert.equal((await glb.json()).mime, "model/gltf-binary");
+
+  const riv = await server.api("/api/media", {
+    method: "POST",
+    headers: { "content-type": "application/octet-stream", "x-file-name": "anim.riv" },
+    body: Buffer.from([0x52, 0x49, 0x56, 0x45, 7, 0, 1, 0]),
+  });
+  assert.equal(riv.status, 201);
+  assert.equal((await riv.json()).mime, "application/x-rive");
 });
 
 test("on macOS and Windows a saved card's name is found but acts as Auto, since renders there cannot choose a card", async () => {

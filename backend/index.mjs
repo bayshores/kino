@@ -15,6 +15,7 @@ import { openStore, ConflictError } from "./store.mjs";
 import { COMMENT_KEY_HEADER, commentInboxLine, commentKeyHash } from "./comments.mjs";
 import { exportScene, renderSceneFrames } from "./export.mjs";
 import { closeScriptRenderer } from "./script-layer-frames.mjs";
+import { stopStillWorkers } from "./still-raster.mjs";
 import { parseExportDocument } from "./export-document.mjs";
 import { getMp4Encoders } from "./mp4-encoders.mjs";
 import { createExportBatches, exportFileName, withVideoDefaults } from "./export-batches.mjs";
@@ -75,7 +76,7 @@ import { RIVE_MIME, checkRiveFile } from "./rive-file.mjs";
 import { createSoundSearch } from "./sound-search.mjs";
 import { createSoundLibrary } from "./sound-library.mjs";
 import { createSoundKit } from "./sound-kit.mjs";
-import { createRecorder } from "./recorder/recorder.mjs";
+import { createRecorder, recorderHelperPath } from "./recorder/recorder.mjs";
 import { createSoundtrack } from "./soundtrack.mjs";
 import { createSongTaste } from "./songTaste.mjs";
 import { createMusicEmbed } from "./music-embed.mjs";
@@ -198,13 +199,29 @@ const resumer = createResumer({ agentState, directory: path.join(agentDirectory,
   projectName: async (id) => (await store.getProject(id))?.document?.name ?? "" });
 // The agent apps on this computer (agent/ready.mjs) and the chats kino runs with them
 // (agent/chat.mjs): the person types in the app, no plugin or setup needed.
-const agentReady = createReady({ directory: path.join(agentDirectory, "ready") });
+let recorder = null;
+const agentReady = createReady({
+  directory: path.join(agentDirectory, "ready"),
+  async checkRecorder() {
+    const supported = process.platform === "darwin" || Boolean(process.env.KINO_RECORDER_HELPER);
+    if (!supported) return { supported: false, helper: false, screenPermission: null };
+    const helper = await recorderHelperPath({ build: false }).catch(() => null);
+    if (!helper) return { supported: true, helper: false, screenPermission: null };
+    try {
+      const permissions = await recorder?.step({ step: "permissions" });
+      return { supported: true, helper: true, screenPermission: typeof permissions?.screen === "boolean" ? permissions.screen : null };
+    } catch {
+      return { supported: true, helper: true, screenPermission: null };
+    }
+  },
+});
 const chats = createChats({
   directory: path.join(agentDirectory, "chat"), agentState, ready: agentReady,
   connection: () => ({ url: `http://127.0.0.1:${server.address().port}`, ownerToken }),
   publish: (event, options) => dashboard.publish(event, options),
   settings: () => dashboard.settings(),
   projectName: async (id) => (await store.getProject(id))?.document?.name ?? "",
+  noteMediaUse: (projectId, ids) => noteMediaUse(projectId, ids),
 });
 process.on("exit", () => { crewLauncher.stopAll(); resumer.stopAll(); chats.stopAll(); stopChildren(); });
 const frameCache = createFrameCache(path.join(agentDirectory, "frames"));
@@ -290,7 +307,7 @@ const footageFinder = createFootageFinder({
 });
 // Screen recordings agents make (project {action:"record"}): folders in <data>/recordings while
 // recording, then the video joins the media library. The dashboard shows one while it runs.
-const recorder = createRecorder({ dataRoot, mediaRoot, addMedia: (...args) => addGeneratedMedia(...args),
+recorder = createRecorder({ dataRoot, mediaRoot, addMedia: (...args) => addGeneratedMedia(...args),
   onChange: (recording) => dashboard.publish({ type: "recording", recording }) });
 // Pieces saved in the workspace (<data>/pieces); their media files stay in the shared media folder.
 const pieces = createPieces({ directory: path.join(dataRoot, "pieces"), mediaRoot, workDirectory: path.join(agentDirectory, "tmp"), importMedia: (files) => importPieceMedia(files) });
@@ -387,6 +404,7 @@ const agentService = createAgentService({
   async archiveProject(id) {
     const release = await acquireFileMutation();
     try {
+      await agentService.cancelProjectRenders(id).catch(() => {});
       const result = await store.trashProject(id);
       projectUnavailable(id, "trashed");
       return result;
@@ -413,7 +431,10 @@ const agentService = createAgentService({
     const release = await acquireFileMutation();
     try {
       const result = await store.deleteFolder(id);
-      for (const projectId of result.trashedProjectIds) projectUnavailable(projectId, "trashed");
+      for (const projectId of result.trashedProjectIds) {
+        await agentService.cancelProjectRenders(projectId).catch(() => {});
+        projectUnavailable(projectId, "trashed");
+      }
       return result;
     } finally { release(); }
   },
@@ -440,6 +461,7 @@ const agentService = createAgentService({
       const fonts = await loadProjectFonts({ catalog: fontCatalog, mediaRoot });
       const references = [...await store.projectMediaReferences(fonts), ...await pieces.mediaReferences()];
       for (const grant of await shares.list(id)) if (!grant.revokedAt) await shares.revoke(id, grant.id);
+      await agentService.cancelProjectRenders(id).catch(() => {});
       const result = await store.deleteProjectForever(id);
       // Its agent state goes too: the brief holds the person's quoted words and replies.
       await agentState.remove(id);
@@ -485,6 +507,7 @@ const agentService = createAgentService({
     const { exports, compute } = dashboard.settings();
     return { format: exports.format, fps: exports.fps, folder: exports.folder || null, draftWidth: compute.draftWidth };
   },
+  onRenderChange() { kickWatchRenders(0); },
   async createShare(projectId, { role, label }) {
     const { grant, token } = await shares.create(projectId, { role, label });
     const origin = publicOrigin ?? `http://${host}:${server.address().port}`;
@@ -562,6 +585,8 @@ const mediaTypes = {
   "audio/mp4": "m4a",
   "audio/ogg": "ogg",
   "audio/webm": "webm",
+  "audio/flac": "flac",
+  "audio/aac": "aac",
   "font/ttf": "ttf",
   "font/otf": "otf",
   "font/woff": "woff",
@@ -572,6 +597,31 @@ const mediaTypes = {
   [MODEL_MIME]: "glb",
   // A Rive animation for a script layer's rive input, checked by rive-file.mjs.
   [RIVE_MIME]: "riv",
+};
+const uploadExtensionMimes = {
+  ".cube": LUT_MIME,
+  ".glb": MODEL_MIME,
+  ".riv": RIVE_MIME,
+  ".ttf": "font/ttf",
+  ".otf": "font/otf",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".m4v": "video/x-m4v",
+  ".mp4": "video/mp4",
+  ".mov": "video/quicktime",
+  ".webm": "video/webm",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".ogg": "audio/ogg",
+  ".m4a": "audio/mp4",
+  ".flac": "audio/flac",
+  ".aac": "audio/aac",
 };
 const mimeTypes = {
   ".html": "text/html",
@@ -1563,6 +1613,7 @@ const server = http.createServer(async (req, res) => {
           const fonts = await loadProjectFonts({catalog: fontCatalog,  mediaRoot });
           const references = [...await store.projectMediaReferences(fonts), ...await pieces.mediaReferences()];
           for (const grant of await shares.list(id)) if (!grant.revokedAt) await shares.revoke(id, grant.id);
+          await agentService.cancelProjectRenders(id).catch(() => {});
           const result = await store.deleteProjectForever(id);
           // Its agent state goes too: the brief holds the person's quoted words and replies.
           await agentState.remove(id);
@@ -1651,6 +1702,7 @@ const server = http.createServer(async (req, res) => {
         }
         if (parts.length === 3 && method === "DELETE") {
           requireOwner(access);
+          await agentService.cancelProjectRenders(id).catch(() => {});
           const result = await store.trashProject(id);
           projectUnavailable(id, "trashed");
           return json(res, 200, result);
@@ -1713,7 +1765,10 @@ const server = http.createServer(async (req, res) => {
         );
       if (parts[1] === "folders" && parts.length === 3 && method === "DELETE") {
         const result = await store.deleteFolder(parts[2]);
-        for (const id of result.trashedProjectIds) projectUnavailable(id, "trashed");
+        for (const id of result.trashedProjectIds) {
+          await agentService.cancelProjectRenders(id).catch(() => {});
+          projectUnavailable(id, "trashed");
+        }
         return json(res, 200, result);
       }
       if (parts[1] === "fonts" && parts[2] === "ensure" && parts.length === 3 && method === "POST") {
@@ -1749,7 +1804,13 @@ const server = http.createServer(async (req, res) => {
           if (!project) { const error = new Error("Upload project was not found."); error.status = 404; throw error; }
           if (project.trashedAt) { const error = new Error("Restore this file from Trash before uploading media."); error.status = 410; throw error; }
         }
-        let mime = req.headers["content-type"]?.split(";")[0];
+        let mime = req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() ?? "";
+        if (!mime || mime === "application/octet-stream") {
+          let rawName = String(req.headers["x-file-name"] || "");
+          try { rawName = decodeURIComponent(rawName); } catch { /* keep literal */ }
+          const ext = path.extname(rawName).toLowerCase();
+          if (uploadExtensionMimes[ext]) mime = uploadExtensionMimes[ext];
+        }
         // A .mov or .m4v (an iPhone video) is kept as an MP4 with the same picture (media-remux.mjs).
         const remux = REMUX_MIMES.has(mime);
         const extension = remux ? "mp4" : mediaTypes[mime];
@@ -2215,6 +2276,14 @@ server.listen(port, host, () => {
       if (line) console.log(line);
     }).catch(() => {});
   }
+  // Warm agent and tool readiness lazily after listen without blocking startup.
+  if (!process.env.NODE_TEST_CONTEXT) {
+    const warmReady = setTimeout(() => {
+      agentReady.all().catch(() => {});
+      agentReady.tools?.().catch(() => {});
+    }, 250);
+    warmReady.unref?.();
+  }
 });
 // A server a test started (node --test sets NODE_TEST_CONTEXT in its test processes, and
 // startTestServer sets KINO_EXIT_WITH_PARENT) stops once that process is gone, so a killed test
@@ -2227,32 +2296,39 @@ if (process.env.KINO_EXIT_WITH_PARENT === "1" || process.env.NODE_TEST_CONTEXT) 
     if (!alive) process.kill(process.pid, "SIGTERM");
   }, 1000).unref();
 }
-process.on("SIGTERM", async () => {
-  // The steps below wait for the crew file, running exports and a recording. If one of them never
+let shuttingDown = false;
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  // The steps below wait for exports, workers, recording and settings flush. If one of them never
   // ends, the service still exits, so no kino server is left running after its app or test quit.
   setTimeout(() => process.exit(0), 30_000).unref();
   clearTimeout(renderWatchTimer);
   clearInterval(presenceExpiry);
   presenceExpiry = null;
-  // whisper and FFmpeg runs end now, not minutes after kino quit.
-  stopChildren();
   // The agents kino started end with it (their crew rows read "kino restarted" next time).
   crewLauncher.stopAll();
   resumer.stopAll();
   chats.stopAll();
-  await crew.flush().catch(() => {});
   for (const controller of activeExports) controller.abort();
   exportProgress.clear();
   dashboardRoutes.preview?.close();
-  await exportBatches.close();
+  await exportBatches.close().catch(() => {});
+  await stopStillWorkers().catch(() => {});
   // The script layers' hidden drawing window ends with the server.
-  await closeScriptRenderer();
+  await closeScriptRenderer().catch(() => {});
   // A recording running now is finished and kept (its helper closes the files first).
   await recorder.close().catch(() => {});
+  // Any remaining whisper or FFmpeg runs end now, not minutes after kino quit.
+  stopChildren();
+  await crew.flush().catch(() => {});
+  await dashboard.flush().catch(() => {});
   for (const socket of clients.keys()) socket.close();
   server.close(() => process.exit(0));
   // An open dashboard keeps a live connection (and keep-alive sockets) that server.close waits
   // for forever, so a restart under node --watch hung on "Waiting for graceful termination".
   server.closeAllConnections();
   setTimeout(() => process.exit(0), 2000).unref();
-});
+}
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);

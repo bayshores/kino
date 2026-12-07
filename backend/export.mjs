@@ -568,8 +568,10 @@ function videoStretches(sortedTimes) {
 const UNCOMPRESSED_FROM_PIXELS = 640 * 360;
 
 async function extractVideoFrames(layer, videoPath, { folder, fps, sceneTimes, design = false, width, height, decoderArgs, signal, warnings, limits = VIDEO_LIMITS, flowCacheDir, shared = {}, allNeeded, checkCache = null, clocks = [], shown = true, proxy = false }) {
+  aborted(signal);
   const needed = videoSourceTimes(layer, sceneTimes, design, clocks, shown);
   if (!needed.length) return null;
+  aborted(signal);
   await mkdir(folder, { mode: 0o700 });
   const label = `Video layer “${layer.name ?? layer.id}”`;
   const remapped = isRemapped(layer) || mediaInterpolationOf(layer) !== "nearest" || mediaMotionBlurOf(layer) > 0;
@@ -1161,7 +1163,7 @@ async function prepareMedia(
   scene,
   options,
   mediaRoot,
-  { directory, format, fps, frameTimes, samples = frameTimes, soundDuration = frameTimes.length / fps, soundStart = 0, design = false, dimensions, signal, warnings, gifSlots, videoLimits, flowCacheDir, windowFrames = 0, silent = false, checkCache = null, morph = true, proxy = false } = {},
+  { directory, format, fps, frameTimes, samples = frameTimes, soundDuration = frameTimes.length / fps, soundStart = 0, design = false, dimensions, signal, warnings, gifSlots, videoLimits, flowCacheDir, windowFrames = 0, silent = false, checkCache = null, morph = true, proxy = false, scriptLane = "default" } = {},
 ) {
   const frameCount = frameTimes.length;
   // Video layers whose pictures a long export extracts a window at a time (`windowFrames` > 0):
@@ -1411,6 +1413,7 @@ async function prepareMedia(
   // Script layers draw their frames as each output frame is made (renderPng, renderQualityFrame),
   // so a long export never holds them all (script-layer-frames.mjs).
   const scripts = format === "lottie" ? null : sceneScriptFrames(scene, { dimensions, warnings, final: options.renderQuality === "final",
+    lane: scriptLane, directory,
     readImage: (src, label) => readMediaSource(src, mediaRoot, label) });
   return { images, imageSources, imageFrames, videos, videoPlans, audio, lottieVideoIds, lottieVideoLayerIds, luts, lineArt, levels, directory, morphs, scripts };
 }
@@ -2005,6 +2008,23 @@ export function linkedFilesKey(svg) {
 // `mediaTime` is the output frame whose footage pictures are shown (motion blur draws a frame at
 // nearby times but keeps its own footage picture; render.js mediaClock).
 // `previewBlur` (look frames) smears fast layers as a final render's motion blur would (previewBlur.js).
+function scriptFramesForMedia(media, rasterizer) {
+  const scripts = media.scripts?.frames;
+  if (!scripts || (!rasterizer?.mediaUrl && !resvgLinks)) return scripts;
+  const mapped = new Map();
+  for (const [id, readFrame] of scripts) {
+    mapped.set(id, (arg) => {
+      const value = readFrame(arg);
+      if (value && typeof value === "object" && value.file) {
+        const link = chromiumLink(rasterizer, value.file) ?? (rasterizer ? null : resvgLink(value.file));
+        if (link) return link;
+      }
+      return value;
+    });
+  }
+  return mapped;
+}
+
 function frameSvg(scene, time, media, fonts, dimensions, { design = false, rasterizer, mediaTime = time, draft = false, previewBlur = false } = {}) {
   const { imageFrames, videoFrames } = chromiumFrameMaps(media, rasterizer);
   const svg = renderSceneSvg(scene, time, {
@@ -2017,7 +2037,7 @@ function frameSvg(scene, time, media, fonts, dimensions, { design = false, raste
     embedMedia: media.images,
     imageFrames,
     videoFrames,
-    scriptFrames: media.scripts?.frames,
+    scriptFrames: scriptFramesForMedia(media, rasterizer),
     fonts,
     luts: media.luts,
     lineArt: media.lineArt,
@@ -2174,7 +2194,7 @@ async function batchedCheckFrames(scene, times, media, fonts, dimensions, { rast
 // `draft` (check and look frames): tilted layers get a coarser grid with only on-screen triangles
 // (render.js triangleTiltTag) and, in Chromium, a smaller shared bitmap.
 // `scriptProblems` (a list) collects the sentences of script layer frames that failed.
-async function renderPng(scene, time, media, fonts, dimensions, { design = false, raw = false, rasterizer, signal, mediaTime = time, svg, label, draft = false, previewBlur = false, scriptProblems } = {}) {
+async function renderPng(scene, time, media, fonts, dimensions, { design = false, raw = false, rasterizer, signal, mediaTime = time, svg, label, draft = false, previewBlur = false, scriptProblems, cache = true } = {}) {
   aborted(signal);
   if (!svg && media.scripts) {
     const failed = await media.scripts.prepare([time], signal);
@@ -2183,8 +2203,8 @@ async function renderPng(scene, time, media, fonts, dimensions, { design = false
   if (!rasterizer) await resvgReadsFiles();
   svg ??= frameSvg(scene, time, media, fonts, dimensions, { design, rasterizer, mediaTime, draft, previewBlur });
   const rendererOptions = makeRendererOptions(scene, fonts, dimensions);
-  const key = frameCacheKey(svg, rendererOptions, { raw, rasterizer, draft, scene });
-  const cached = renderFrameCache.get(key);
+  const key = cache ? frameCacheKey(svg, rendererOptions, { raw, rasterizer, draft, scene }) : null;
+  const cached = key ? renderFrameCache.get(key) : null;
   if (cached) return cached;
   let result;
   if (rasterizer) {
@@ -2197,7 +2217,7 @@ async function renderPng(scene, time, media, fonts, dimensions, { design = false
       .catch((error) => { throw resvgCrashError(error, scene, time); });
   }
   aborted(signal);
-  renderFrameCache.set(key, result);
+  if (key) renderFrameCache.set(key, result);
   return result;
 }
 
@@ -2357,14 +2377,37 @@ async function renderQualityFrame(scene, time, media, fonts, dimensions, options
     return result;
   }
   const blend = createSampleBlend(dimensions.width, dimensions.height);
-  let picture, pictureSvg;
-  for (let index = 0; index < svgs.length; index += 1) {
-    // Samples next to each other are often the same picture (a move that starts mid-shutter).
-    if (svgs[index] !== pictureSvg)
-      picture = await renderPng(scene, times[index], media, fonts, dimensions, { ...context, raw: true, mediaTime: time, svg: svgs[index],
-        label: `${context.label ?? `the frame at ${time.toFixed(3)} s`}, shutter sample ${index + 1} of ${svgs.length}` });
-    pictureSvg = svgs[index];
-    blend.add({ ...picture, premultiplied: true });
+  if (svgs.length > 1 && context.rasterizer.workers > 1) {
+    const unique = [];
+    const seen = new Map();
+    for (let index = 0; index < svgs.length; index += 1) {
+      const svg = svgs[index];
+      if (!seen.has(svg)) {
+        const entry = { svg, index, time: times[index] };
+        seen.set(svg, entry);
+        unique.push(entry);
+      }
+    }
+    const drawn = await Promise.all(unique.map((entry) =>
+      renderPng(scene, entry.time, media, fonts, dimensions, {
+        ...context, raw: true, mediaTime: time, svg: entry.svg,
+        label: `${context.label ?? `the frame at ${time.toFixed(3)} s`}, shutter sample ${entry.index + 1} of ${svgs.length}`,
+      }),
+    ));
+    const pictures = new Map(unique.map((entry, idx) => [entry.svg, drawn[idx]]));
+    for (let index = 0; index < svgs.length; index += 1) {
+      blend.add({ ...pictures.get(svgs[index]), premultiplied: true });
+    }
+  } else {
+    let picture, pictureSvg;
+    for (let index = 0; index < svgs.length; index += 1) {
+      // Samples next to each other are often the same picture (a move that starts mid-shutter).
+      if (svgs[index] !== pictureSvg)
+        picture = await renderPng(scene, times[index], media, fonts, dimensions, { ...context, raw: true, mediaTime: time, svg: svgs[index],
+          label: `${context.label ?? `the frame at ${time.toFixed(3)} s`}, shutter sample ${index + 1} of ${svgs.length}` });
+      pictureSvg = svgs[index];
+      blend.add({ ...picture, premultiplied: true });
+    }
   }
   const blended = blend.finish(options);
   if (context.pixels) return { ...blended, reference: frameReference(blended.pixels, dimensions.width, dimensions.height) };
@@ -4222,6 +4265,7 @@ async function exportSceneNow(
       flowCacheDir,
       windowFrames: windowed ? limits.windowFrames : 0,
       silent,
+      scriptLane: "export",
       // A look's single frame keeps its video pictures for the next one (check-pictures.mjs).
       ...(still && checkCache ? { checkCache } : {}),
     });
@@ -4239,7 +4283,7 @@ async function exportSceneNow(
         const rasterWarnings = [];
         const rasterMedia = await prepareMedia(scene, options, mediaRoot, {
           directory: rasterDirectory, format: "png-sequence", fps, frameTimes: lottieTimes.slice(0, -1),
-          design: false, dimensions, signal, warnings: rasterWarnings, gifSlots, videoLimits, flowCacheDir,
+          design: false, dimensions, signal, warnings: rasterWarnings, gifSlots, videoLimits, flowCacheDir, scriptLane: "export",
         });
         for (const warning of rasterWarnings) if (!warnings.some((known) => known.code === warning.code &&
           known.layerId === warning.layerId && known.source === warning.source && known.message === warning.message)) warnings.push(warning);
@@ -4325,7 +4369,7 @@ async function exportSceneNow(
       try {
         await scriptsReady?.(index, producerSignal);
         return await renderQualityFrame(scene, time, frameMedia, fonts, dimensions, { ...options, fps, duration },
-          { rasterizer, signal: producerSignal, pixels: rawFrames, label: `frame ${index + 1} of ${frameCount} at ${time.toFixed(3)} s`, previewBlur, draft });
+          { rasterizer, signal: producerSignal, pixels: rawFrames, cache: !rawFrames, label: `frame ${index + 1} of ${frameCount} at ${time.toFixed(3)} s`, previewBlur, draft });
       } finally { pictureWindows?.done(index); }
     // With video windows, never more frames at once than a window holds (at most two on disk).
     }, producerSignal, Math.min(rasterizer ? 1 + rasterizer.workers : RENDER_POOL_SIZE, pictureWindows ? Math.max(2, limits.windowFrames) : Infinity));
@@ -4359,7 +4403,7 @@ async function exportSceneNow(
       ({ limiterCeiling, loudnessFilter } = fitted);
       if (fitted.loudness) exportFacts.loudness = fitted.loudness;
     }
-    report({ stage: "encode", completed: 0, total: 1 });
+    report(useFiles ? { stage: "encode", completed: 0, total: 1 } : { stage: "render", completed: 0, total: frameCount });
     const ffmpeg = process.env.KINO_FFMPEG ?? process.env.OPEN_MOTION_FFMPEG ?? "ffmpeg";
     if (format === "png-sequence") {
       await archivePngSequence(directory, frameCount, output, { signal });

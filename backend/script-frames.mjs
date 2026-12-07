@@ -122,10 +122,16 @@ export function createScriptRenderer(options = {}) {
   const spawn = options.spawn ?? nodeSpawn;
   const maxWorkers = clampWhole(options.workers, defaultWorkerCount(), MAX_WORKERS_CAP);
   const maxSlots = clampWhole(options.maxSlots, DEFAULT_MAX_SLOTS, MAX_SLOTS_CAP);
-  // Bounded pool of worker slots, created lazily as concurrent distinct scripts need them.
-  const pool = [];
-  // Sticky routing from mountKey -> pool slot; cleaned on eviction or reset so size stays bounded.
-  const affinity = new Map();
+  // Bounded pools of worker slots partitioned by lane (e.g. "export" vs "default"), created lazily
+  // so background check/preview aborts never stop or clear an active export's mounted script slots.
+  const lanes = new Map();
+  function laneOf(name) {
+    const laneName = typeof name === "string" && name ? name : "default";
+    let lane = lanes.get(laneName);
+    if (!lane) lanes.set(laneName, lane = { name: laneName, pool: [], affinity: new Map() });
+    return lane;
+  }
+  const allSlots = () => [...lanes.values()].flatMap((lane) => lane.pool);
   let closed = false;
   let nextId = 1;
   let workersSpawned = 0;
@@ -133,9 +139,9 @@ export function createScriptRenderer(options = {}) {
   let draws = 0;
   let evictions = 0;
 
-  function clearSlotCache(slot) {
+  function clearSlotCache(lane, slot) {
     for (const key of slot.mountedKeys) {
-      if (affinity.get(key) === slot && !slot.inFlightKeys.has(key)) affinity.delete(key);
+      if (lane.affinity.get(key) === slot && !slot.inFlightKeys.has(key)) lane.affinity.delete(key);
     }
     slot.mountedKeys.clear();
   }
@@ -145,40 +151,40 @@ export function createScriptRenderer(options = {}) {
     slot.mountedKeys.add(key);
   }
 
-  function evictOldestIfFull(slot) {
+  function evictOldestIfFull(lane, slot) {
     while (slot.mountedKeys.size > maxSlots) {
       const oldest = slot.mountedKeys.values().next().value;
       slot.mountedKeys.delete(oldest);
       evictions += 1;
-      if (affinity.get(oldest) === slot && !slot.inFlightKeys.has(oldest)) affinity.delete(oldest);
+      if (lane.affinity.get(oldest) === slot && !slot.inFlightKeys.has(oldest)) lane.affinity.delete(oldest);
     }
   }
 
-  function chooseWorker(key) {
-    const pinned = affinity.get(key);
-    if (pinned && pool.includes(pinned)) return pinned;
+  function chooseWorker(lane, key) {
+    const pinned = lane.affinity.get(key);
+    if (pinned && lane.pool.includes(pinned)) return pinned;
     // Reuse an idle worker with free cache room so single-script or sequential work spawns only 1 worker.
-    const idleWithRoom = pool.find((slot) => slot.active === 0 && slot.mountedKeys.size < maxSlots);
+    const idleWithRoom = lane.pool.find((slot) => slot.active === 0 && slot.mountedKeys.size < maxSlots);
     if (idleWithRoom) {
-      affinity.set(key, idleWithRoom);
+      lane.affinity.set(key, idleWithRoom);
       return idleWithRoom;
     }
     // Grow lazily when distinct scripts overlap concurrently (or existing workers' LRU caches are full).
-    if (pool.length < maxWorkers) {
-      const created = { id: pool.length, state: null, queue: Promise.resolve(), active: 0, mountedKeys: new Set(), inFlightKeys: new Map() };
-      pool.push(created);
-      affinity.set(key, created);
+    if (lane.pool.length < maxWorkers) {
+      const created = { id: lane.pool.length, lane, state: null, queue: Promise.resolve(), active: 0, mountedKeys: new Set(), inFlightKeys: new Map() };
+      lane.pool.push(created);
+      lane.affinity.set(key, created);
       return created;
     }
     // Pool is at capacity: pick the least-loaded worker, breaking ties by fewest cached scripts.
-    let best = pool[0];
-    for (let index = 1; index < pool.length; index += 1) {
-      const candidate = pool[index];
+    let best = lane.pool[0];
+    for (let index = 1; index < lane.pool.length; index += 1) {
+      const candidate = lane.pool[index];
       if (candidate.active < best.active || (candidate.active === best.active && candidate.mountedKeys.size < best.mountedKeys.size)) {
         best = candidate;
       }
     }
-    affinity.set(key, best);
+    lane.affinity.set(key, best);
     return best;
   }
 
@@ -211,13 +217,23 @@ export function createScriptRenderer(options = {}) {
       state.stopped = reason;
       if (slot.state === state) {
         slot.state = null;
-        clearSlotCache(slot);
+        clearSlotCache(slot.lane, slot);
       }
       rejectReady(reason);
       for (const entry of state.pending.values()) { clearTimeout(entry.timer); entry.reject(reason); }
       state.pending.clear();
-      try { child.kill("SIGKILL"); } catch { /* already gone */ }
-      void state.exited.then(() => removeTempFolder(folder));
+      let killTimer = null;
+      try {
+        child.kill("SIGTERM");
+        killTimer = setTimeout(() => {
+          try { child.kill("SIGKILL"); } catch { /* already gone */ }
+        }, 1000);
+        killTimer.unref?.();
+      } catch { /* already gone */ }
+      void state.exited.then(() => {
+        if (killTimer) clearTimeout(killTimer);
+        return removeTempFolder(folder);
+      });
     };
     state.stop = stop;
     let buffered = "";
@@ -266,6 +282,7 @@ export function createScriptRenderer(options = {}) {
   function call(state, request, backstopMs, time, signal) {
     return new Promise((resolve, reject) => {
       if (signal?.aborted) { reject(abortError(signal)); return; }
+      if (state.stopped) { reject(state.stopped); return; }
       const id = nextId++;
       const onAbort = () => {
         const entry = state.pending.get(id);
@@ -299,11 +316,12 @@ export function createScriptRenderer(options = {}) {
   async function ensureWorker(slot, signal) {
     if (slot.state && !slot.state.stopped) return slot.state;
     slot.state = await startWorker(slot, signal);
-    clearSlotCache(slot);
+    clearSlotCache(slot.lane, slot);
     return slot.state;
   }
 
   async function renderNow(slot, { script, width, height, pixelRatio, frames, signal, name }, { pixelWidth, pixelHeight }, key, imageEntries, modelEntries) {
+    const lane = slot.lane;
     const encode = (entries) => Object.fromEntries(entries.map(([entry, bytes]) => [entry, bytes ? Buffer.from(bytes).toString("base64") : null]));
     const results = [];
     for (let index = 0; index < frames.length; index += 1) {
@@ -321,9 +339,9 @@ export function createScriptRenderer(options = {}) {
           if (mounted.evicted) {
             slot.mountedKeys.delete(mounted.evicted);
             evictions += 1;
-            if (affinity.get(mounted.evicted) === slot && !slot.inFlightKeys.has(mounted.evicted)) affinity.delete(mounted.evicted);
+            if (lane.affinity.get(mounted.evicted) === slot && !slot.inFlightKeys.has(mounted.evicted)) lane.affinity.delete(mounted.evicted);
           }
-          if (mounted.resetAll) clearSlotCache(slot);
+          if (mounted.resetAll) clearSlotCache(lane, slot);
           if (!mounted.ok) {
             // Loading or setup failed: no frame of this call can be drawn.
             const error = errorOf({ ...mounted, phase: mounted.phase === "load" ? "load" : "setup" }, time);
@@ -332,8 +350,8 @@ export function createScriptRenderer(options = {}) {
           }
           mounts += 1;
           touchSlotKey(slot, key);
-          affinity.set(key, slot);
-          evictOldestIfFull(slot);
+          lane.affinity.set(key, slot);
+          evictOldestIfFull(lane, slot);
         }
         draws += 1;
         reply = await call(state, { type: "draw", slot: key, frame: { ...frame, pixelRatio } }, BACKSTOP_MS.draw, time, signal);
@@ -342,10 +360,10 @@ export function createScriptRenderer(options = {}) {
         reply = { ok: false, message: error?.message ?? String(error), phase: "draw", reset: true, resetAll: true };
       }
       if (reply.resetAll) {
-        clearSlotCache(slot);
+        clearSlotCache(lane, slot);
       } else if (reply.reset) {
         slot.mountedKeys.delete(key);
-        if (affinity.get(key) === slot && !slot.inFlightKeys.has(key)) affinity.delete(key);
+        if (lane.affinity.get(key) === slot && !slot.inFlightKeys.has(key)) lane.affinity.delete(key);
       } else if (slot.mountedKeys.has(key)) {
         touchSlotKey(slot, key);
       }
@@ -384,7 +402,8 @@ export function createScriptRenderer(options = {}) {
       const imageEntries = sortedEntries(given.images);
       const modelEntries = sortedEntries(given.models);
       const key = mountKeyOf(given, imageEntries, modelEntries);
-      const slot = chooseWorker(key);
+      const lane = laneOf(given.lane);
+      const slot = chooseWorker(lane, key);
       slot.active += 1;
       slot.inFlightKeys.set(key, (slot.inFlightKeys.get(key) ?? 0) + 1);
       const run = slot.queue.then(async () => {
@@ -395,7 +414,7 @@ export function createScriptRenderer(options = {}) {
         const left = (slot.inFlightKeys.get(key) ?? 1) - 1;
         if (left <= 0) {
           slot.inFlightKeys.delete(key);
-          if (!slot.mountedKeys.has(key) && affinity.get(key) === slot) affinity.delete(key);
+          if (!slot.mountedKeys.has(key) && lane.affinity.get(key) === slot) lane.affinity.delete(key);
         } else {
           slot.inFlightKeys.set(key, left);
         }
@@ -405,9 +424,10 @@ export function createScriptRenderer(options = {}) {
     },
     /** What the workers' sessions saw since the last call: {allowed:[url], cancelled:[url]}. */
     async networkLog() {
-      await Promise.all(pool.map((slot) => slot.queue));
+      const slots = allSlots();
+      await Promise.all(slots.map((slot) => slot.queue));
       const allowed = [], cancelled = [];
-      for (const slot of pool) {
+      for (const slot of slots) {
         if (!slot.state || slot.state.stopped) continue;
         const reply = await call(slot.state, { type: "requests" }, 5000, 0);
         allowed.push(...(reply.allowed ?? []));
@@ -418,7 +438,7 @@ export function createScriptRenderer(options = {}) {
     /** Pool and cache counters (tests and benchmarks). */
     stats() {
       let cachedSlots = 0, activeWorkers = 0;
-      for (const slot of pool) {
+      for (const slot of allSlots()) {
         if (slot.state && !slot.state.stopped) activeWorkers += 1;
         cachedSlots += slot.mountedKeys.size;
       }
@@ -427,10 +447,10 @@ export function createScriptRenderer(options = {}) {
     /** Stops all workers and deletes their profile folders. */
     async close() {
       closed = true;
-      await Promise.all(pool.map((slot) => slot.queue));
-      const running = pool.splice(0);
-      affinity.clear();
-      await Promise.all(running.map(async (slot) => {
+      const slots = allSlots();
+      await Promise.all(slots.map((slot) => slot.queue));
+      lanes.clear();
+      await Promise.all(slots.map(async (slot) => {
         const state = slot.state;
         slot.state = null;
         slot.mountedKeys.clear();

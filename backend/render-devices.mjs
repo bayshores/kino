@@ -305,7 +305,7 @@ export function rendererIsProcessor(renderer) {
 export function renderSettings(render = {}) {
   if (render == null) render = {};
   if (typeof render !== "object" || Array.isArray(render)) throw new TypeError("The render settings must be an object.");
-  const { graphics = "auto", framesAtOnce = 1, keepFreePercent = 20 } = render;
+  const { graphics = "auto", framesAtOnce = "auto", keepFreePercent = 20 } = render;
   if (typeof graphics !== "string" || !graphics.trim() || graphics.length > MAX_NAME_LENGTH || /[\u0000-\u001f\u007f]/.test(graphics))
     throw new TypeError("The graphics setting must be \"auto\", \"processor\" or a card's name of 1 to 120 characters.");
   if (framesAtOnce !== "auto" && !(Number.isSafeInteger(framesAtOnce) && framesAtOnce >= 1 && framesAtOnce <= 8))

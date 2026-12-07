@@ -10,6 +10,8 @@
 //   -> frameSvg(... scriptFrames)      renderSceneSvg asks frames.get(id)({layer, time})
 //   -> the PNG goes into the SVG as an <image>, like a video frame.
 import { createHash } from "node:crypto";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { heldSceneTime, layerClocks } from "../engine/render.js";
 import { evaluateLayer } from "../engine/animation.js";
@@ -137,12 +139,44 @@ const hashOf = (bytes) => createHash("sha256").update(bytes).digest("hex").slice
  * - `final`: a final render, which a failing frame stops with the warning sentence.
  * Returns {frames, prepare(times, signal) -> [sentences of this call's failures]}.
  */
-export function sceneScriptFrames(scene, { dimensions, readImage, warnings = [], final = false, renderer, only } = {}) {
+export function sceneScriptFrames(scene, { dimensions, readImage, warnings = [], final = false, renderer, only, lane = "default", directory = null } = {}) {
   const layers = shownScriptLayers(scene).filter((layer) => !only || only.includes(layer.id));
   if (!layers.length) return null;
   const sceneDuration = scene.duration;
   const plans = new Map();
   const failed = new Map();
+  // When an export temp directory is given, each drawn script PNG is written once asynchronously
+  // so frameSvg can link to it directly without base64 round-trips or main-thread sync I/O.
+  const SCRIPT_DISK_BYTES = 256 * 1024 * 1024;
+  const written = new Map();
+  let scriptFolderReady = null;
+  let writtenBytes = 0;
+  let nextFile = 0;
+  async function writeFrameFile(key, png) {
+    if (!directory || !png?.length) return null;
+    const existing = written.get(key);
+    if (existing) {
+      written.delete(key);
+      written.set(key, existing);
+      return existing.file;
+    }
+    const folder = path.join(directory, "script-frames");
+    scriptFolderReady ??= mkdir(folder, { recursive: true, mode: 0o700 });
+    await scriptFolderReady;
+    const file = path.join(folder, `script-${nextFile++}.png`);
+    await writeFile(file, png, { mode: 0o600 });
+    const record = { file, bytes: png.length };
+    written.set(key, record);
+    writtenBytes += png.length;
+    const minKeep = Math.max(64, holdLimit);
+    for (const [oldKey, old] of written) {
+      if (writtenBytes <= SCRIPT_DISK_BYTES || written.size <= minKeep) break;
+      written.delete(oldKey);
+      writtenBytes -= old.bytes;
+      void rm(old.file, { force: true }).catch(() => {});
+    }
+    return file;
+  }
   // What the latest prepare calls found, by layer then scene time: {kind:"error", error} for a
   // frame that failed, {kind:"empty"} for a visible frame with no pixel drawn (issuesAt, testDraw).
   const outcomes = new Map();
@@ -237,6 +271,7 @@ export function sceneScriptFrames(scene, { dimensions, readImage, warnings = [],
           const known = recall(key);
           if (known) {
             hold(key, known);
+            if (directory && known.png && !known.empty && !written.has(key)) await writeFrameFile(key, known.png);
             if (known.empty && seen) note(layer, sceneTime, { kind: "empty" });
             continue;
           }
@@ -252,7 +287,8 @@ export function sceneScriptFrames(scene, { dimensions, readImage, warnings = [],
           const { width, height } = entries[0].frame;
           if (!(width > 0 && height > 0)) continue;
           const results = await activeRenderer.render({ script: layer.script, width, height, pixelRatio: plan.pixelRatio,
-            frames: entries.map((entry) => entry.frame), images: plan.images, models: plan.models, signal, name: layer.name ?? "" });
+            frames: entries.map((entry) => entry.frame), images: plan.images, models: plan.models, signal, name: layer.name ?? "", lane });
+          const fileWrites = [];
           results.forEach((result, index) => {
             const shown = entries[index].at;
             if (result.error) {
@@ -260,9 +296,11 @@ export function sceneScriptFrames(scene, { dimensions, readImage, warnings = [],
             } else {
               remember(keys[index], result);
               hold(keys[index], result);
+              if (directory && result.png && !result.empty) fileWrites.push(writeFrameFile(keys[index], result.png));
               if (result.empty) for (const { sceneTime, seen } of shown) if (seen) note(layer, sceneTime, { kind: "empty" });
             }
           });
+          if (fileWrites.length) await Promise.all(fileWrites);
         }
         return { layer, failures };
       }));
@@ -295,7 +333,8 @@ export function sceneScriptFrames(scene, { dimensions, readImage, warnings = [],
     const key = frameKey(plan, frameFor(shown, time, { sceneDuration }));
     const entry = held.get(key) ?? recall(key);
     if (!entry?.png || entry.empty) return "";
-    return { buffer: entry.png, mimeType: "image/png" };
+    const file = written.get(key)?.file;
+    return file ? { buffer: entry.png, mimeType: "image/png", file } : { buffer: entry.png, mimeType: "image/png" };
   }]));
 
   // The problems prepare found at one scene time: [{layerId, kind: "error"|"empty", message?}]

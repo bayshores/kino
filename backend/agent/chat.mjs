@@ -83,14 +83,36 @@ function signalGroup(pid, signal) {
  * stream; `ready` the ready checks (ready.mjs); `settings()` the person's settings (agents.app,
  * agents.tools); `projectName(id)` a project's name. Tests give `spawnProcess` and `signal`.
  */
-export function createChats({ directory, agentState, connection, publish = () => {}, ready = null, settings = () => ({}), projectName = async () => "", env = process.env, spawnProcess = spawn, signal = signalGroup, now = Date.now }) {
+export function createChats({ directory, agentState, connection, publish = () => {}, ready = null, settings = () => ({}), projectName = async () => "", noteMediaUse = null, env = process.env, spawnProcess = spawn, signal = signalGroup, now = Date.now }) {
   const chats = new Map();
   const bySession = new Map();
   const ofProject = new Map();
+  const pendingKeys = new Map();
   let newest = null;
   const iso = () => new Date(now()).toISOString();
   const alive = (chat) => chat?.run?.state === "starting" || chat?.run?.state === "running";
   const folderOf = (id) => path.join(directory, id);
+
+  function serializeKey(key, fn) {
+    const k = String(key);
+    const result = (pendingKeys.get(k) ?? Promise.resolve()).then(fn);
+    const ended = result.catch(() => {});
+    pendingKeys.set(k, ended);
+    ended.then(() => { if (pendingKeys.get(k) === ended) pendingKeys.delete(k); });
+    return result;
+  }
+
+  function cleanMediaIds(mediaIds) {
+    if (!Array.isArray(mediaIds)) return [];
+    const unique = new Set();
+    for (const id of mediaIds) {
+      if (typeof id === "string" && /^[A-Za-z0-9_.-]{1,128}$/.test(id)) {
+        unique.add(id);
+        if (unique.size >= 50) break;
+      }
+    }
+    return [...unique];
+  }
 
   // ---- the chat on disk ----
 
@@ -128,7 +150,7 @@ export function createChats({ directory, agentState, connection, publish = () =>
     if (saved?.version !== 1 || saved.id !== id || !PROVIDERS[saved.app] || typeof saved.agent !== "string") return null;
     return keep({ id, app: saved.app, session: typeof saved.session === "string" ? saved.session : null, agent: saved.agent,
       projectId: PROJECT.test(saved.projectId ?? "") ? saved.projectId : null, createdAt: saved.createdAt ?? iso(), touchedAt: Date.parse(saved.at) || 0,
-      messages: Array.isArray(saved.messages) ? saved.messages.filter((message) => message && typeof message.text === "string").slice(-MESSAGES_KEPT) : [], run: null, waiting: [],
+      messages: Array.isArray(saved.messages) ? saved.messages.filter((message) => message && typeof message.text === "string").slice(-MESSAGES_KEPT) : [], run: null, waiting: [], pendingMediaIds: new Set(),
       nextMessage: 1 + Math.max(0, ...(Array.isArray(saved.messages) ? saved.messages : []).map((message) => Number(String(message?.id ?? "").slice(1)) || 0)) });
   }
 
@@ -149,7 +171,7 @@ export function createChats({ directory, agentState, connection, publish = () =>
   async function create(app) {
     const id = randomBytes(6).toString("hex");
     await mkdir(path.join(folderOf(id), "work"), { recursive: true, mode: 0o700 });
-    const chat = keep({ id, app, session: null, agent: randomBytes(18).toString("base64url"), projectId: null, createdAt: iso(), touchedAt: now(), messages: [], run: null, waiting: [], nextMessage: 1 });
+    const chat = keep({ id, app, session: null, agent: randomBytes(18).toString("base64url"), projectId: null, createdAt: iso(), touchedAt: now(), messages: [], run: null, waiting: [], pendingMediaIds: new Set(), nextMessage: 1 });
     await save(chat);
     trimFolders().catch(() => {});
     return chat;
@@ -177,6 +199,11 @@ export function createChats({ directory, agentState, connection, publish = () =>
       ofProject.set(projectId, chat.id);
       // kino continues this chat itself, so the agent app's own chat kept for Continue goes.
       await agentState.update(projectId, (state) => { state.chat = { id: chat.id, at: iso() }; state.appSession = null; });
+    }
+    if (chat.pendingMediaIds?.size) {
+      const ids = [...chat.pendingMediaIds];
+      chat.pendingMediaIds.clear();
+      await Promise.resolve(noteMediaUse?.(projectId, ids)).catch(() => {});
     }
     if (moved) { save(chat); tell(chat); }
   }
@@ -250,6 +277,7 @@ export function createChats({ directory, agentState, connection, publish = () =>
     const program = findProgram(chat.app, env);
     const folder = folderOf(chat.id);
     const failed = (error) => {
+      chat.waiting = [];
       Object.assign(run, { state: "failed", error, endedAt: iso(), child: null });
       tell(chat);
     };
@@ -271,7 +299,10 @@ export function createChats({ directory, agentState, connection, publish = () =>
       // Stopped before its process began.
       if (run.stopped) {
         Object.assign(run, { state: "ended", endedAt: iso() });
-        return tell(chat);
+        tell(chat);
+        // A message typed after stop() arrived while this run was still starting: drain it cleanly.
+        if (chat.waiting.length) nextTurn(chat).catch(() => {});
+        return;
       }
       child = spawnProcess(command.program, command.args, { cwd: path.join(folder, "work"), env: childEnv, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     } catch (error) {
@@ -312,10 +343,12 @@ export function createChats({ directory, agentState, connection, publish = () =>
       // The agent app no longer has this chat: the next message starts a new one there.
       if (!ok && /could not find this chat/.test(event.error ?? "")) chat.session = null;
       if (!ok) ready?.one(chat.app, { fresh: true }).catch(() => {});
+      if (!ok) chat.waiting = [];
       save(chat);
       tell(chat, message);
       // What the person typed while this turn ran is the next turn.
       if (ok && !run.stopped && chat.waiting.length) nextTurn(chat).catch(() => {});
+      else if (run.stopped && chat.waiting.length) nextTurn(chat).catch(() => {});
     }
   }
 
@@ -351,27 +384,35 @@ export function createChats({ directory, agentState, connection, publish = () =>
    * picked (null: the chat's own, else their setting), `fresh` starts a new chat. Answers the
    * chat's view.
    */
-  async function send({ project = null, chat: seen = null, text, app = null, fresh = false } = {}) {
+  async function send({ project = null, chat: seen = null, text, app = null, fresh = false, mediaIds = null } = {}) {
     const words = String(text ?? "").trim();
     if (!words) throw new ChatError("empty", "Type what you want first.");
     if (words.length > MESSAGE_LIMIT) throw new ChatError("too_long", `A message is at most ${MESSAGE_LIMIT} characters.`);
     if (project != null && !PROJECT.test(String(project))) throw new ChatError("bad_project", "That is not a project id.");
     if (app != null && !PROVIDERS[app]) throw new ChatError("unknown_app", `kino starts ${PROVIDER_KINDS.join(", ")}.`);
-    let chat = fresh ? null : project ? await chatOf(project) : (await load(seen)) ?? (newest && !newest.projectId && (alive(newest) || now() - newest.touchedAt < SAME_CHAT_MS) ? newest : null);
-    // Another agent app cannot go on with this one's chat: it starts its own.
-    if (chat && app && chat.app !== app && !alive(chat)) chat = null;
-    if (!chat) {
-      chat = await create(await pickApp(app));
-      if (project) await attach(chat, project);
-      else newest = chat;
-    }
-    keep(chat);
-    const message = addMessage(chat, "you", words);
-    save(chat);
-    chat.waiting.push({ text: words, projectId: project ?? chat.projectId });
-    tell(chat, message);
-    if (!alive(chat)) await nextTurn(chat);
-    return shown(chat);
+    const attachedMedia = cleanMediaIds(mediaIds);
+    const key = project ?? seen ?? "__new__";
+    return serializeKey(key, async () => {
+      let chat = fresh ? null : project ? await chatOf(project) : (await load(seen)) ?? (newest && !newest.projectId && (alive(newest) || now() - newest.touchedAt < SAME_CHAT_MS) ? newest : null);
+      // Another agent app cannot go on with this one's chat: it starts its own.
+      if (chat && app && chat.app !== app && !alive(chat)) chat = null;
+      if (!chat) {
+        chat = await create(await pickApp(app));
+        if (project) await attach(chat, project);
+        else newest = chat;
+      }
+      keep(chat);
+      if (attachedMedia.length) {
+        if (chat.projectId) await Promise.resolve(noteMediaUse?.(chat.projectId, attachedMedia)).catch(() => {});
+        else for (const id of attachedMedia) chat.pendingMediaIds.add(id);
+      }
+      const message = addMessage(chat, "you", words);
+      save(chat);
+      chat.waiting.push({ text: words, projectId: project ?? chat.projectId });
+      tell(chat, message);
+      if (!alive(chat)) await nextTurn(chat);
+      return shown(chat);
+    });
   }
 
   /**
@@ -380,17 +421,20 @@ export function createChats({ directory, agentState, connection, publish = () =>
    * Answers resumeView.
    */
   async function again(projectId, { start = false } = {}) {
-    let chat = await chatOf(projectId);
-    if (!chat && start && PROJECT.test(String(projectId ?? ""))) {
-      chat = await create(await pickApp(null));
-      await attach(chat, projectId);
-    }
-    if (!chat) throw new ChatError("no_chat", "No chat of kino's works on this project.", 404);
-    if (!alive(chat)) {
-      keep(chat);
-      await startTurn(chat, newRun(chat), projectName(projectId).catch(() => "").then((name) => promptFor(chat, continuePrompt(name, projectId), projectId)));
-    }
-    return resumeView(projectId);
+    const key = projectId ?? "__new__";
+    return serializeKey(key, async () => {
+      let chat = await chatOf(projectId);
+      if (!chat && start && PROJECT.test(String(projectId ?? ""))) {
+        chat = await create(await pickApp(null));
+        await attach(chat, projectId);
+      }
+      if (!chat) throw new ChatError("no_chat", "No chat of kino's works on this project.", 404);
+      if (!alive(chat)) {
+        keep(chat);
+        await startTurn(chat, newRun(chat), projectName(projectId).catch(() => "").then((name) => promptFor(chat, continuePrompt(name, projectId), projectId)));
+      }
+      return resumeView(projectId);
+    });
   }
 
   /** Stops the running turn of the project's chat (or of the chat `seen`, or the one with no project). Answers its view. */
@@ -398,16 +442,23 @@ export function createChats({ directory, agentState, connection, publish = () =>
     const chat = projectId ? await chatOf(projectId) : (await load(seen)) ?? newest;
     const run = chat?.run;
     if (!chat || !alive(chat)) return shown(chat);
+    if (run.stopping) {
+      await run.stopping;
+      return shown(chat);
+    }
     run.stopped = true;
     chat.waiting = [];
     // Its process has not begun: startTurn ends the turn instead of starting it.
     if (!run.child) return shown(chat);
     const child = run.child;
-    const closed = new Promise((resolve) => child.once("close", resolve));
-    signal(child.pid, "SIGTERM");
-    const timer = setTimeout(() => signal(child.pid, "SIGKILL"), STOP_GRACE_MS);
-    await closed;
-    clearTimeout(timer);
+    run.stopping = (async () => {
+      const closed = new Promise((resolve) => child.once("close", resolve));
+      signal(child.pid, "SIGTERM");
+      const timer = setTimeout(() => signal(child.pid, "SIGKILL"), STOP_GRACE_MS);
+      timer.unref?.();
+      try { await closed; } finally { clearTimeout(timer); }
+    })();
+    await run.stopping;
     return shown(chat);
   }
 

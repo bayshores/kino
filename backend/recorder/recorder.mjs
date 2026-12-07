@@ -21,6 +21,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { compactRecording } from "../../engine/recording.js";
+import { endWithService } from "../child-exit.mjs";
 import { launchPath } from "../launch-files.mjs";
 import { runMediaTool } from "../media-probe.mjs";
 
@@ -74,7 +75,7 @@ function buildFromSource() {
 
 /** The helper in serve mode: call(method, params) resolves to its result or rejects with its error. */
 export function helperProcess(helper, { onEvent } = {}) {
-  const child = spawn(helper, ["serve"], { stdio: ["pipe", "pipe", "pipe"] });
+  const child = endWithService(spawn(helper, ["serve"], { stdio: ["pipe", "pipe", "pipe"] }));
   const waiting = new Map();
   let next = 1, pending = "", stderr = "", closed = false, notReady = () => {};
   const ready = new Promise((resolve, reject) => {
@@ -167,24 +168,31 @@ async function oneSoundTrack(file) {
 export function createRecorder({ dataRoot, mediaRoot, addMedia, onChange = () => {}, helperPath = recorderHelperPath }) {
   const folderRoot = path.join(dataRoot, "recordings");
   let helper = null;
+  let connecting = null;
   let active = null; // {id, folder, name, project, startedAt}
+  let starting = null;
+  let stopping = null;
   let finishing = null;
   let recovered = false;
   // The last recording a stop rule finished, answered to the stop or status that comes after.
   let lastDone = null;
 
-  async function connect() {
-    if (helper && !helper.closed) return helper;
-    if (process.platform !== "darwin" && helperPath === recorderHelperPath && !process.env.KINO_RECORDER_HELPER) throw new Error("Screen recording is only on macOS.");
-    const binary = await helperPath();
-    if (!binary) throw new Error("The kino-recorder helper is not built: install the Xcode command line tools (xcode-select --install), or run npm run desktop:tools.");
-    helper = helperProcess(binary, {
-      onEvent(message) {
-        if (message.event === "stopped" && active) finish(message.summary).catch(() => {});
-        if (message.event === "exit" && active) finish({ state: "stopped", stopped: "error", error: "the recorder stopped" }).catch(() => {});
-      },
-    });
-    return helper;
+  function connect() {
+    if (helper && !helper.closed) return Promise.resolve(helper);
+    if (connecting) return connecting;
+    connecting = (async () => {
+      if (process.platform !== "darwin" && helperPath === recorderHelperPath && !process.env.KINO_RECORDER_HELPER) throw new Error("Screen recording is only on macOS.");
+      const binary = await helperPath();
+      if (!binary) throw new Error("The kino-recorder helper is not built: install the Xcode command line tools (xcode-select --install), or run npm run desktop:tools.");
+      helper = helperProcess(binary, {
+        onEvent(message) {
+          if (message.event === "stopped" && active) finish(message.summary).catch(() => {});
+          if (message.event === "exit" && active) finish({ state: "stopped", stopped: "error", error: "the recorder stopped" }).catch(() => {});
+        },
+      });
+      return helper;
+    })().finally(() => { connecting = null; });
+    return connecting;
   }
 
   // Adds a finished folder to the media library and deletes the folder.
@@ -267,29 +275,40 @@ export function createRecorder({ dataRoot, mediaRoot, addMedia, onChange = () =>
       return { ...found, text: lines.length ? `${lines.join("\n")}\nrecord one with options:{step:"start", target:{window:<id>}} or target:{app:"<name>"}` : "no windows to record" };
     }
     if (name === "start") {
-      if (active) throw new Error(`A recording is already running (${active.id}); stop it first: project {action:"record", options:{step:"stop"}}.`);
-      const found = await recover();
-      const recorder = await connect();
-      const permissions = await recorder.call("permissions");
-      if (!permissions.screen) {
-        await recorder.call("requestPermissions", { permissions: ["screen"] });
-        throw Object.assign(new Error("kino needs Screen Recording permission. macOS has asked the person: System Settings > Privacy & Security > Screen Recording, turn kino on (macOS may ask to reopen kino), then start again."), { code: "permission" });
-      }
-      const id = `rec-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "")}-${randomUUID().slice(0, 4)}`;
-      await mkdir(folderRoot, { recursive: true });
-      const folder = path.join(folderRoot, `${id}.kinorec`);
-      const params = { folder };
-      for (const key of START_FIELDS) if (options[key] !== undefined) params[key] = options[key];
-      if (options.keys !== undefined && options.keys !== "off" && !permissions.inputMonitoring && !permissions.accessibility)
-        await recorder.call("requestPermissions", { permissions: ["inputMonitoring"] });
-      const status = await recorder.call("start", params);
-      active = { id, folder, name: String(options.name ?? id).slice(0, 120), project, startedAt: Date.now() };
-      onChange({ id, target: status.target, startedAt: active.startedAt, project });
-      const missing = status.events === "polling" ? " Clicks are seen without telling an agent's from a person's (no Input Monitoring permission)." : "";
-      const rules = [`stops itself after ${seconds(params.maxSeconds ?? 600)}`, ...(params.idleSeconds ? [`or ${seconds(params.idleSeconds)} without input`] : [])].join(" ");
-      return { ...status, id, recovered: found.length,
-        text: `recording ${id}: ${describeTarget(status.target)} (${rules}).${missing} Mark each step with project {action:"record", options:{step:"mark", label:"<what happens>"}}; stop with options:{step:"stop"}.` };
+      if (active || starting) throw new Error(`A recording is already running (${active?.id ?? "starting"}); stop it first: project {action:"record", options:{step:"stop"}}.`);
+      starting = (async () => {
+        if (stopping) await stopping.catch(() => {});
+        if (active) throw new Error(`A recording is already running (${active.id}); stop it first: project {action:"record", options:{step:"stop"}}.`);
+        const found = await recover();
+        const recorder = await connect();
+        const permissions = await recorder.call("permissions");
+        if (!permissions.screen) {
+          await recorder.call("requestPermissions", { permissions: ["screen"] });
+          throw Object.assign(new Error("kino needs Screen Recording permission. macOS has asked the person: System Settings > Privacy & Security > Screen Recording, turn kino on (macOS may ask to reopen kino), then start again."), { code: "permission" });
+        }
+        const id = `rec-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "")}-${randomUUID().slice(0, 4)}`;
+        await mkdir(folderRoot, { recursive: true });
+        const folder = path.join(folderRoot, `${id}.kinorec`);
+        const params = { folder };
+        for (const key of START_FIELDS) if (options[key] !== undefined) params[key] = options[key];
+        if (options.keys !== undefined && options.keys !== "off" && !permissions.inputMonitoring && !permissions.accessibility)
+          await recorder.call("requestPermissions", { permissions: ["inputMonitoring"] });
+        const status = await recorder.call("start", params);
+        active = { id, folder, name: String(options.name ?? id).slice(0, 120), project, startedAt: Date.now() };
+        onChange({ id, target: status.target, startedAt: active.startedAt, project });
+        const missing = status.events === "polling" ? " Clicks are seen without telling an agent's from a person's (no Input Monitoring permission)." : "";
+        const rules = [`stops itself after ${seconds(params.maxSeconds ?? 600)}`, ...(params.idleSeconds ? [`or ${seconds(params.idleSeconds)} without input`] : [])].join(" ");
+        return { ...status, id, recovered: found.length,
+          text: `recording ${id}: ${describeTarget(status.target)} (${rules}).${missing} Mark each step with project {action:"record", options:{step:"mark", label:"<what happens>"}}; stop with options:{step:"stop"}.` };
+      })().finally(() => { starting = null; });
+      return starting;
     }
+    if (name === "stop" && stopping) {
+      const done = await stopping;
+      if (options.by !== "person" && lastDone && done && lastDone.id === done.id) lastDone = null;
+      return describeDone(done);
+    }
+    if (name === "stop" && starting) await starting.catch(() => {});
     if (!active && finishing) await finishing;
     if (!active && (name === "stop" || name === "status") && lastDone) {
       const done = lastDone;
@@ -314,8 +333,11 @@ export function createRecorder({ dataRoot, mediaRoot, addMedia, onChange = () =>
       return { ...status, text: `${status.state} ${seconds(status.seconds ?? 0)}: ${status.clicks ?? 0} clicks, ${status.marks ?? 0} marks` };
     }
     // stop
-    const summary = await recorder.call("stop", { reason: options.by === "person" ? "person" : "agent" });
-    const done = await finish(summary);
+    stopping = (async () => {
+      const summary = await recorder.call("stop", { reason: options.by === "person" ? "person" : "agent" });
+      return finish(summary);
+    })().finally(() => { stopping = null; });
+    const done = await stopping;
     // A person's stop is told to the agent at its next status or stop.
     if (options.by !== "person") lastDone = null;
     return describeDone(done);
@@ -337,7 +359,7 @@ export function createRecorder({ dataRoot, mediaRoot, addMedia, onChange = () =>
     recover,
     // The dashboard's Stop button.
     // The dashboard's Stop button: the agent's next status or stop answers what was kept.
-    async stopByPerson() { return active ? step({ step: "stop", by: "person" }) : null; },
+    async stopByPerson() { return (active || starting || stopping) ? step({ step: "stop", by: "person" }) : null; },
     active: () => (active ? { id: active.id, startedAt: active.startedAt, project: active.project } : null),
     // kino is quitting: closing the helper's stdin makes it finish the files; kino keeps the
     // recording when the helper says it stopped (at most 5 s).

@@ -1006,9 +1006,26 @@ export function createAgentService(deps) {
     }
   } });
   const renders = new Map();
+  const reservedRenderIds = new Set();
+  const renderStartLines = new Map();
   const RENDERS_KEPT = deps.rendersKept ?? 100;
   let renderStateLoaded, nextRenderId = 1;
   let renderStateWrite = Promise.resolve();
+  function allocateRenderId() {
+    while (renders.has(`R${nextRenderId}`) || reservedRenderIds.has(`R${nextRenderId}`)) nextRenderId += 1;
+    const id = `R${nextRenderId}`;
+    nextRenderId += 1;
+    reservedRenderIds.add(id);
+    return id;
+  }
+  function serializeRenderStart(projectId, run) {
+    const key = String(projectId);
+    const result = (renderStartLines.get(key) ?? Promise.resolve()).then(run);
+    const ended = result.catch(() => {});
+    renderStartLines.set(key, ended);
+    ended.then(() => { if (renderStartLines.get(key) === ended) renderStartLines.delete(key); });
+    return result;
+  }
   // Draft renders in kino's own folder have a size limit, checked at most once a minute after a
   // render finishes (render-prune.mjs).
   const DRAFT_LIMIT = deps.renderDraftLimit ?? DRAFT_LIMIT_BYTES;
@@ -1971,11 +1988,13 @@ export function createAgentService(deps) {
       return saved;
     };
     if (meta.reviewed || meta.approved) {
-      const saved = noteSave(await deps.saveDocument(projectId, ...rest));
-      // Your write (an undo, a restore) or one you approved can change the work a waiting stop
-      // showed: it closes now, so the dashboard never shows a stop kino would refuse to take.
-      await settleStop(projectId);
-      return saved;
+      return oneAtATime(projectId, async () => {
+        const saved = noteSave(await deps.saveDocument(projectId, ...rest));
+        // Your write (an undo, a restore) or one you approved can change the work a waiting stop
+        // showed: it closes now, so the dashboard never shows a stop kino would refuse to take.
+        await settleStopUnlocked(projectId);
+        return saved;
+      });
     }
     return oneAtATime(projectId, async () => {
       const round = waitingStop(await agentState.read(projectId)) ? await liveStop(await store.getProject(projectId)) : null;
@@ -2076,11 +2095,15 @@ export function createAgentService(deps) {
 
   // Closes this project's waiting stop when it no longer stands (liveStop), after your write or a
   // change to your stop settings. Returns the new stops summary when it closed one, else null.
-  async function settleStop(projectId) {
+  async function settleStopUnlocked(projectId) {
     if (!waitingStop(await agentState.read(projectId))) return null;
     const known = await store.getProject(projectId).catch(() => null);
     if (!known || known.trashedAt || await liveStop(known)) return null;
     return stopsSummary(await agentState.read(projectId));
+  }
+
+  function settleStop(projectId) {
+    return oneAtATime(projectId, () => settleStopUnlocked(projectId));
   }
 
   // The person answers a waiting stop on the dashboard, or reopens an answer (POST
@@ -9175,7 +9198,18 @@ export function createAgentService(deps) {
     }
     job.status = "canceled";
     await saveRenderState();
+    deps.onRenderChange?.("cancel", job);
     return true;
+  }
+
+  async function cancelProjectRenders(projectId) {
+    await loadRenderState();
+    const active = activeRendersFor(String(projectId));
+    let canceled = 0;
+    for (const job of active) {
+      if (await cancelRenderJob(job).catch(() => false)) canceled += 1;
+    }
+    return canceled;
   }
 
   // A restart keeps completed paths and explains interrupted jobs. A new start can
@@ -9208,7 +9242,7 @@ export function createAgentService(deps) {
   }
 
   function saveRenderState() {
-    const jobs = [...renders.values()].slice(-RENDERS_KEPT).map(({ finishing, ...job }) => job);
+    const jobs = [...renders.values()].slice(-RENDERS_KEPT).map(({ finishing, startKey, ...job }) => job);
     const serialized = JSON.stringify({ jobs });
     renderStateWrite = renderStateWrite.catch(() => {}).then(async () => {
       await mkdir(agentDirectory, { recursive: true, mode: 0o700 });
@@ -9260,86 +9294,101 @@ export function createAgentService(deps) {
     // A job that cancel took over saves nothing: cancel removes its batch folder (render cancel).
     if (job.canceled) return;
     const { items, terminal } = renderSummary(job);
-    if (job.status === "done" || !terminal) return;
+    if (["done", "failed", "canceled"].includes(job.status) || !terminal) return;
     job.finishing = (async () => {
-      const batch = batchOf(job);
-      const directory = job.out ?? path.join(agentDirectory, "renders", encodeURIComponent(job.projectId));
-      await mkdir(directory, { recursive: true, mode: 0o700 });
-      const files = [];
-      for (const item of items.filter(entry => entry.status === "completed")) {
-        const file = exportBatches.file(batch, item.id);
-        const suffix = items.length > 1 ? `-${files.length + 1}` : "";
-        const target = path.join(directory, `${job.projectId}-r${job.rev}-${job.quality}-${job.id}${suffix}.${file.extension}`);
-        const temporary = `${target}.${randomUUID()}.tmp`;
-        await copyFile(file.path, temporary); await rename(temporary, target);
-        files.push({ scene: item.sceneId, path: target, size: item.size, width: item.width, height: item.height,
-          fps: item.fps ?? job.fps, cached: Boolean(item.cached), renderedFrames: item.cached ? 0 : file.renderedFrames,
-          // An MP4 drawn in segments: how many of its 2 s segments were reused (export-segments.mjs).
-          ...(!item.cached && file.segments ? { segments: file.segments } : {}),
-          validation: compactValidation(item.validation ?? file.validation),
-          ...(file.outputAudit ? { outputAudit: compactValidation(file.outputAudit) } : {}),
-          ...(file.graphics ? { graphics: file.graphics } : {}), ...(file.videoEncoder ? { videoEncoder: file.videoEncoder } : {}),
-          ...(file.loudness ? { loudness: file.loudness } : {}),
-          ...(file.motion ? { motion: { stills: file.motion.stills, jumps: file.motion.jumps } } : {}), warnings: item.warnings ?? [] });
-        const saved = files.at(-1);
-        // Brightness and hue at each cut of the rendered file, beside the saved references' (cutLines).
-        if (file.motion?.luma?.length && file.motion.cuts?.length) {
-          try { const facts = await renderedCutFacts(job, item, saved.fps, file.motion); if (facts) saved.cutFacts = facts; }
-          catch { /* a file without these facts renders and answers as before */ }
+      try {
+        const batch = batchOf(job);
+        const directory = job.out ?? path.join(agentDirectory, "renders", encodeURIComponent(job.projectId));
+        await mkdir(directory, { recursive: true, mode: 0o700 });
+        const files = [];
+        for (const item of items.filter(entry => entry.status === "completed")) {
+          const file = exportBatches.file(batch, item.id);
+          const suffix = items.length > 1 ? `-${files.length + 1}` : "";
+          const target = path.join(directory, `${job.projectId}-r${job.rev}-${job.quality}-${job.id}${suffix}.${file.extension}`);
+          const temporary = `${target}.${randomUUID()}.tmp`;
+          await copyFile(file.path, temporary); await rename(temporary, target);
+          files.push({ scene: item.sceneId, path: target, size: item.size, width: item.width, height: item.height,
+            fps: item.fps ?? job.fps, cached: Boolean(item.cached), renderedFrames: item.cached ? 0 : file.renderedFrames,
+            // An MP4 drawn in segments: how many of its 2 s segments were reused (export-segments.mjs).
+            ...(!item.cached && file.segments ? { segments: file.segments } : {}),
+            validation: compactValidation(item.validation ?? file.validation),
+            ...(file.outputAudit ? { outputAudit: compactValidation(file.outputAudit) } : {}),
+            ...(file.graphics ? { graphics: file.graphics } : {}), ...(file.videoEncoder ? { videoEncoder: file.videoEncoder } : {}),
+            ...(file.loudness ? { loudness: file.loudness } : {}),
+            ...(file.motion ? { motion: { stills: file.motion.stills, jumps: file.motion.jumps } } : {}), warnings: item.warnings ?? [] });
+          const saved = files.at(-1);
+          // Brightness and hue at each cut of the rendered file, beside the saved references' (cutLines).
+          if (file.motion?.luma?.length && file.motion.cuts?.length) {
+            try { const facts = await renderedCutFacts(job, item, saved.fps, file.motion); if (facts) saved.cutFacts = facts; }
+            catch { /* a file without these facts renders and answers as before */ }
+          }
+          // Captions in the video also go into .srt and .vtt files beside it (caption-export.mjs).
+          const captions = job.captions?.[item.sceneId];
+          if (captions?.length) {
+            try { saved.captionFiles = await writeCaptionFiles(target, captions); }
+            catch (error) { saved.warnings = [...saved.warnings, `caption files not written: ${error.message}`]; }
+          }
+          // A final video's credits: a ready-to-paste description block beside it (publish.mjs creditsText).
+          if (job.publish?.credits) {
+            try {
+              const creditsFile = `${target.replace(/\.[a-z0-9]+$/i, "")}.credits.txt`;
+              await writeFile(creditsFile, job.publish.credits, { mode: 0o600 });
+              saved.creditsFile = creditsFile;
+            } catch (error) { saved.warnings = [...saved.warnings, `credits file not written: ${error.message}`]; }
+          }
+          // The same credits as data, per file: project import of this file reads them (publish.mjs).
+          const creditsJson = job.publish?.creditsJson?.[item.sceneId];
+          if (creditsJson) {
+            try {
+              const file = `${target.replace(/\.[a-z0-9]+$/i, "")}.credits.json`;
+              await writeFile(file, JSON.stringify({ ...creditsJson, size: item.size }), { mode: 0o600 });
+              saved.creditsJson = { path: file, count: creditsJson.credits.length };
+            } catch (error) { saved.warnings = [...saved.warnings, `credits.json not written: ${error.message}`]; }
+          } else await rm(`${target.replace(/\.[a-z0-9]+$/i, "")}.credits.json`, { force: true }).catch(() => {}); // a render with no credits leaves none from an older file of the same name
+          // After a final render with sound: are the picture and the sound in step (ITU-R BT.1359)?
+          if (job.quality === "final" && ["mp4", "webm", "mov"].includes(job.format)) {
+            try { const finding = await avOffsetFinding(target); if (finding) saved.avOffset = finding; }
+            catch (error) { saved.avOffset = { severity: "warn", rule: "av_offset", message: `The sound sync could not be measured: ${error.message}` }; }
+          }
         }
-        // Captions in the video also go into .srt and .vtt files beside it (caption-export.mjs).
-        const captions = job.captions?.[item.sceneId];
-        if (captions?.length) {
-          try { saved.captionFiles = await writeCaptionFiles(target, captions); }
-          catch (error) { saved.warnings = [...saved.warnings, `caption files not written: ${error.message}`]; }
-        }
-        // A final video's credits: a ready-to-paste description block beside it (publish.mjs creditsText).
-        if (job.publish?.credits) {
-          try {
-            const creditsFile = `${target.replace(/\.[a-z0-9]+$/i, "")}.credits.txt`;
-            await writeFile(creditsFile, job.publish.credits, { mode: 0o600 });
-            saved.creditsFile = creditsFile;
-          } catch (error) { saved.warnings = [...saved.warnings, `credits file not written: ${error.message}`]; }
-        }
-        // The same credits as data, per file: project import of this file reads them (publish.mjs).
-        const creditsJson = job.publish?.creditsJson?.[item.sceneId];
-        if (creditsJson) {
-          try {
-            const file = `${target.replace(/\.[a-z0-9]+$/i, "")}.credits.json`;
-            await writeFile(file, JSON.stringify({ ...creditsJson, size: item.size }), { mode: 0o600 });
-            saved.creditsJson = { path: file, count: creditsJson.credits.length };
-          } catch (error) { saved.warnings = [...saved.warnings, `credits.json not written: ${error.message}`]; }
-        } else await rm(`${target.replace(/\.[a-z0-9]+$/i, "")}.credits.json`, { force: true }).catch(() => {}); // a render with no credits leaves none from an older file of the same name
-        // After a final render with sound: are the picture and the sound in step (ITU-R BT.1359)?
-        if (job.quality === "final" && ["mp4", "webm", "mov"].includes(job.format)) {
-          try { const finding = await avOffsetFinding(target); if (finding) saved.avOffset = finding; }
-          catch (error) { saved.avOffset = { severity: "warn", rule: "av_offset", message: `The sound sync could not be measured: ${error.message}` }; }
-        }
+        if (job.publish) delete job.publish.creditsJson; // written beside each file; not kept in the saved job list
+        job.files = files; job.path = files.length === 1 ? files[0].path : undefined;
+        job.size = files.reduce((sum, file) => sum + file.size, 0);
+        job.warnings = [...files.flatMap(file => file.warnings), ...(job.captionWarnings ?? [])];
+        job.cachedScenes = files.filter(file => file.cached).map(file => file.scene);
+        job.redrawnScenes = files.filter(file => !file.cached).map(file => file.scene);
+        job.status = items.some(item => item.status === "failed") ? "failed" : items.some(item => item.status === "canceled") ? "canceled" : "done";
+        job.error = items.filter(item => item.error).map(item => item.error).join("; ");
+        // What the next estimate learns from: how long this took and how much video it drew.
+        job.finishedAt = now(); job.drawnSeconds = Math.round(drawnSeconds(files) * 100) / 100;
+        await pruneOldDrafts(job);
+        await saveRenderState();
+        if (job.status === "done") await rememberRender(job);
+      } catch (error) {
+        job.status = "failed";
+        job.error = `Could not save the rendered files: ${error?.message ?? String(error)}`;
+        job.finishedAt ??= now();
+        await saveRenderState().catch(() => {});
+      } finally {
+        if (job.batchId) await exportBatches.remove(job.batchId).catch(() => {});
+        deps.onRenderChange?.("finish", job);
       }
-      if (job.publish) delete job.publish.creditsJson; // written beside each file; not kept in the saved job list
-      job.files = files; job.path = files.length === 1 ? files[0].path : undefined;
-      job.size = files.reduce((sum, file) => sum + file.size, 0);
-      job.warnings = [...files.flatMap(file => file.warnings), ...(job.captionWarnings ?? [])];
-      job.cachedScenes = files.filter(file => file.cached).map(file => file.scene);
-      job.redrawnScenes = files.filter(file => !file.cached).map(file => file.scene);
-      job.status = items.some(item => item.status === "failed") ? "failed" : items.some(item => item.status === "canceled") ? "canceled" : "done";
-      job.error = items.filter(item => item.error).map(item => item.error).join("; ");
-      // What the next estimate learns from: how long this took and how much video it drew.
-      job.finishedAt = now(); job.drawnSeconds = Math.round(drawnSeconds(files) * 100) / 100;
-      await pruneOldDrafts(job);
-      await saveRenderState();
-      if (job.status === "done") await rememberRender(job);
-      await exportBatches.remove(job.batchId);
     })();
     try { await job.finishing; } finally { delete job.finishing; }
   }
 
   function renderData(job) {
     const { item, items } = renderSummary(job);
-    return { job: job.id, status: ["done", "failed", "canceled"].includes(job.status) ? job.status : item?.status ?? "gone",
-      stage: item?.stage, queuePosition: item?.queuePosition, progress: item?.progress,
+    const ended = ["done", "failed", "canceled"].includes(job.status);
+    const rawStatus = ended ? job.status : item?.status ?? "gone";
+    const saving = !ended && rawStatus === "completed";
+    const status = saving ? "saving" : rawStatus;
+    const stage = ended ? undefined : saving ? "saving" : item?.stage;
+    const queuePosition = ended || saving ? undefined : item?.queuePosition;
+    return { job: job.id, status,
+      stage, queuePosition, progress: saving ? 1 : item?.progress,
       // Measured on this render: its frames drawn per second so far (render-estimate.mjs secondsLeft).
-      ...(item?.secondsLeft != null && !["done", "failed", "canceled"].includes(job.status) ? { secondsLeft: item.secondsLeft } : {}),
+      ...(item?.secondsLeft != null && !ended && !saving ? { secondsLeft: item.secondsLeft } : {}),
       ...(job.range ? { range: job.range } : {}),
       ...(job.path ? { path: job.path, size: job.size } : {}), ...(job.files ? { files: job.files, cachedScenes: job.cachedScenes, redrawnScenes: job.redrawnScenes } : {}),
       ...(job.files?.length === 1 && job.files[0].captionFiles ? { captionFiles: job.files[0].captionFiles } : {}),
@@ -9358,7 +9407,8 @@ export function createAgentService(deps) {
       list.push({ id: job.id, projectId: job.projectId, quality: job.quality, format: job.format, rev: job.rev, width: job.width, height: job.height,
         fps: job.fps, duration: job.duration, startedAt: new Date(job.startedAt).toISOString(), finishedAt: job.finishedAt ? new Date(job.finishedAt).toISOString() : null,
         by: job.by ?? "agent", client: job.client ?? null,
-        status: data.status, progress: data.status === "done" ? 1 : data.progress ?? null, secondsLeft: data.secondsLeft ?? null,
+        status: data.status, stage: data.stage ?? null, queuePosition: data.queuePosition ?? null,
+        progress: data.status === "done" || data.status === "saving" ? 1 : data.progress ?? null, secondsLeft: data.secondsLeft ?? null,
         path: job.path ?? job.files?.[0]?.path ?? null, size: job.size ?? null, files: (job.files ?? []).map(file => ({ scene: file.scene, path: file.path, size: file.size })),
         error: data.error ?? null, avOffset: job.files?.find(file => file.avOffset)?.avOffset ?? null });
     }
@@ -9463,177 +9513,217 @@ export function createAgentService(deps) {
         data: { activeCount: stillActive.length, jobs: jobs.map(job => { const data = renderData(job); return { job: data.job, rev: job.rev, quality: job.quality, format: job.format, status: data.status, stage: data.stage, queuePosition: data.queuePosition, progress: data.progress }; }) } });
     }
     if (action === "start") {
-      const record = await projectFor(input);
-      const projectId = record.document.id;
-      const codes = await syncCodes(projectId, record.document);
-      const scenes = input.scene === "all" ? record.document.scenes.filter(scene => !scene.isComponent) : [sceneFor(record.document, codes, input.scene)];
-      if (!scenes.length || scenes.length > 20) throw new AgentError("bad_input", "Render between 1 and 20 scenes at a time.");
-      const scene = scenes[0];
-      const quality = input.quality ?? "draft";
-      if (!["draft", "final"].includes(quality)) throw new AgentError("bad_input", "quality is draft or final.");
-      if (input.options != null && (typeof input.options !== "object" || Array.isArray(input.options)))
-        throw new AgentError("bad_input", "options must be an export-settings object.");
-      checkOutFolder(input.out);
-      // Your export defaults from the dashboard settings fill in what the agent leaves out.
-      const defaults = deps.renderDefaults?.() ?? {};
-      let fast;
-      try { fast = fastPreviewOptions(input, defaults); }
-      catch (error) { throw new AgentError("bad_input", error.message); }
-      const format = input.options?.profile ? exportProfile(input.options.profile).format : input.format ?? input.options?.format ?? defaults.format ?? "mp4";
-      if (!["mp4", "webm", "mov", "gif", "png", "jpeg", "apng", "png-sequence", "lottie"].includes(format)) throw new AgentError("bad_input", "Use mp4, webm, mov, gif, png, jpeg, apng, png-sequence or lottie.");
-      const fonts = await fontsFor(record.document);
-      // Ordinary drafts retain motion fidelity. An explicit fast review trades that for a
-      // 15fps cap; source timing stays unchanged. fps may be fractional (frameRate.js).
-      // The project's own rate comes before the person's export default: a 20 fps edit drafts at
-      // 20, not 30 (recreate GAPS item 3); render's own fps still wins.
-      const asked = readFps(input.fps ?? input.options?.fps ?? (input.preview === "fast" ? 15 : record.document.fps ?? defaults.fps ?? 30), (message) => new AgentError("bad_input", message));
-      const fps = quality === "draft" ? Math.min(input.preview === "fast" ? 15 : 30, asked) : asked;
-      // width, height or size given beside quality (`kino render quality=draft width=1920`) is read
-      // as options gives it: a draft renders at that size (export-batches.mjs askedDraftScale).
-      // loudness beside quality is options.loudness too (it was ignored, so the render used "auto").
-      const sized = Object.fromEntries(["width", "height", "size", "loudness"].filter((key) => input[key] !== undefined && input.options?.[key] === undefined).map((key) => [key, input[key]]));
-      const options = { ...input.options, ...sized, format, renderQuality: quality, fps, ...(format === "png-sequence" ? { sequenceArchive: true } : {}),
-        ...(quality === "draft" && defaults.draftWidth && input.options?.draftWidth === undefined ? { draftWidth: defaults.draftWidth } : {}),
-        ...(quality === "draft" ? { draftFps: fps } : {}),
-        ...(input.motionBlur !== undefined ? { motionBlur: input.motionBlur } : {}), ...(input.dither !== undefined ? { dither: input.dither } : {}),
-        ...fast, ...(input.preview === "fast" ? { shutterAngle: 0 } : {}),
-        ...(input.from !== undefined ? { from: input.from } : {}), ...(input.to !== undefined ? { to: input.to } : {}) };
-      // Loudness "auto" (the default) follows the saved references' measured LUFS (export.mjs planMasterLimiter).
-      delete options.referenceLoudness;
-      if ((options.loudness ?? "auto") === "auto") {
-        const references = await referenceLoudness(projectId);
-        if (references.length) options.referenceLoudness = references;
-      }
-      let range;
-      try {
-        range = renderRange(scene, options);
-        if (range && scenes.length !== 1) throw new Error("Choose one scene for a render range.");
-      } catch (error) { throw new AgentError("bad_input", error.message); }
-      // A draft waits for the storyboard too (never asked), for the agent's calls only.
-      if (quality === "draft") await refuseDraftBeforeBoard(record);
-      // The final render's gates, in the order they refuse. A refusal keeps its code and next call
-      // and names every gate still open, in finalGates' order, so the agent plans them at once.
-      let versusText = "";
-      // What a final render no longer waits on, said on its receipt: taste warnings, the review,
-      // viewer and critic passes still open, and critic lines about something deleted since.
-      const openNotes = [];
-      const fold = async (step) => {
-        try { await step(); } catch (error) {
-          if (!(error instanceof AgentError) || !FOLDED_GATES.includes(error.code)) throw error;
-          openNotes.push(`${error.code.replace(/_(needed|open)$/, "")}: ${String(error.message).split(/(?<=\.)\s/)[0].replace(/\.$/, "").slice(0, 200)}`);
-        }
-      };
-      if (quality === "final") try {
-        // The direction lock comes before the stops: they are judged against the locked story.
-        await refuseWithoutLock(record, { format });
-        await refuseFinalWhileStopsOpen(record);
-        // The final-render gate: no final render while an error is open (not fixed, not waived with
-        // a reason), nor in a real edit a warning. Advice (info) does not hold it. A still (one PNG
-        // frame) is held as a sketch is: the video's motion warnings are not in it.
-        const real = !isStillFormat(format) && await isRealEdit(record.document);
-        for (const scene of scenes) {
-          const { findings } = await findingsFor(record.document, { fonts, codes, sceneId: scene.id, pixels: true, outputFps: fps });
-          const blocking = findings.filter((finding) => blocksFinal(finding, real));
-          if (blocking.length)
-            throw new AgentError("check_failed", `${plural(blocking.length, "open finding")} in ${refName(scene.id, codes)} block a final render (fix each):\n${openFindingLines(blocking).map((line) => `  ${line}`).join("\n")}`, {
-              next: 'check {fix:"auto"} applies the safe fixes; fix the rest with edit. A draft render is allowed now.',
-            });
-          const taste = tasteNotes(findings);
-          if (taste) openNotes.push(`taste: ${taste}`);
-        }
-        // The review, viewer and critic passes fold into the final render (run 8: they held it with
-        // the clock running out; run 8 trace, critic notes): what they still ask is on the receipt.
-        await fold(() => refuseUnreviewed(record, scenes, { fonts, codes, format, options }));
-        await fold(() => refuseWithoutViewer(record, scenes, { codes, format, options }));
-        await fold(() => refuseOpenCritique(record, scenes, { codes, format, options }));
-        openNotes.push(...(await staleCriticNotes(record, scenes)));
-        // The needs gate: every need answered and done (notes needs).
-        await refuseWithoutNeeds(record, scenes, { format, options });
-        // The reference gate, last: your frames beside the saved references. When this revision
-        // was not seen beside them, kino runs look versus here and the answer carries its lines.
-        versusText = (await refuseWithoutReference(record, scenes, { format, options })) ?? "";
-      } catch (error) {
-        throw await withOpenGates(error, record, scenes, options);
-      }
-      // Your approval (D3): a final render above the frame limit, or one that overwrites a file.
-      const outFolder = input.out ?? (defaults.folder || null);
-      const directory = outFolder ? path.resolve(String(outFolder)) : path.join(agentDirectory, "renders", encodeURIComponent(projectId));
-      const id = `R${nextRenderId}`;
-      const extension = { "png-sequence": "zip", lottie: "json", jpeg: "jpg" }[format] ?? format;
-      // The same names finishRender gives the files.
-      const targets = scenes.map((entry, index) => path.join(directory, `${projectId}-r${record.revision}-${quality}-${id}${scenes.length > 1 ? `-${index + 1}` : ""}.${extension}`));
-      // The frames the exporter will draw, with options.duration and playback direction.
-      const frames = quality === "final" ? scenes.reduce((sum, entry) => sum + plannedFrameCount(entry, options), 0) : 0;
-      const frameLimit = deps.approvals?.limits?.().finalRenderFrames ?? Infinity;
-      const existing = [];
-      for (const target of targets) if (await access(target).then(() => true, () => false)) existing.push(target);
-      const waiting = await approvalFor([
-        quality === "final" && frames > frameLimit ? { kind: "final-render", summary: `a final ${format} of ${scenes.length > 1 ? plural(scenes.length, "scene") : refName(scene.id, codes)} at rev ${record.revision} (${frames} frames, over ${frameLimit})`,
-          // What the dashboard's action strip says about the render it asks for ("02:50 1080p60 mp4").
-          spec: { seconds: Math.round((frames / fps) * 100) / 100, frames, fps, format, width: scenes[0].width, height: scenes[0].height, scenes: scenes.length } } : null,
-        existing.length ? { kind: "overwrite-export", summary: `overwriting ${existing.join(", ")} with rev ${record.revision}` } : null,
-      ], projectId, "render", input, record.revision);
-      if (waiting) return waiting;
-      // Starting a newer revision's render cancels superseded older-revision renders on this project
-      // so stale drafts never keep burning CPU/GPU beside the new export.
-      const canceledSuperseded = [];
-      for (const older of activeRendersFor(projectId)) {
-        if (older.rev < record.revision && (older.quality === "draft" || older.quality === quality)) {
-          if (await cancelRenderJob(older)) canceledSuperseded.push({ job: older.id, rev: older.rev, quality: older.quality });
-        }
-      }
-      const remainingActive = activeRendersFor(projectId);
-      // A final render's publish line and credits text, read from the files' stored credits (publish.mjs).
-      const videoFile = ["mp4", "webm", "mov"].includes(format);
-      const sources = await renderSources(record.document, scenes, range);
-      const publish = quality === "final" ? await finalSources(record.document, sources.all, videoFile ? `${path.basename(targets[0]).replace(/\.[a-z0-9]+$/i, "")}.credits.txt` : "") : null;
-      // Every render of one picture or video file (a draft too) lists the credits of what it plays in a .credits.json beside it
-      // (publish.mjs renderCreditsFile): importing the file into another project brings them along.
-      const creditsJson = {};
-      if (["mp4", "webm", "mov", "gif", "apng", "png", "jpeg"].includes(format)) for (const entry of scenes) if (sources.byScene[entry.id].sources.length)
-        creditsJson[entry.id] = renderCreditsFile(sources.byScene[entry.id], { project: projectId, rev: record.revision, render: id });
-      const batch = await exportBatches.create({ document: record.document, sceneIds: scenes.map(scene => scene.id), options, fonts, grantId: null });
-      const snapshot = exportBatches.snapshot(batch).jobs[0];
-      nextRenderId += 1;
-      const job = { id, batchId: batch.id, projectId, rev: record.revision, quality, format, startedAt: now(), status: "queued",
-        width: snapshot.width, height: snapshot.height, fps: snapshot.fps ?? fps, duration: snapshot.duration, ...(range ? { range } : {}), out: outFolder ? directory : null,
-        by: caller.getStore()?.by === "you" ? "you" : "agent", client: caller.getStore()?.client ?? null,
-        ...(publish || Object.keys(creditsJson).length ? { publish: { ...(publish ? { line: publish.line } : {}), ...(publish && videoFile ? { credits: publish.credits } : {}), ...(Object.keys(creditsJson).length ? { creditsJson } : {}) } } : {}) };
-      // Captions in each scene also go into .srt and .vtt files beside its video (caption-export.mjs),
-      // cut at options.duration. Only videos get them: a still, GIF, APNG or Lottie file has no
-      // caption track, and a reversed or boomerang GIF does not follow the scene's clock.
-      const writesCaptions = ["mp4", "webm", "mov"].includes(format) && (options.playbackDirection ?? "normal") === "normal";
-      if (writesCaptions) for (const entry of scenes) {
+      const initialRecord = await projectFor(input);
+      const projectId = initialRecord.document.id;
+      const started = await serializeRenderStart(projectId, async () => {
+        const record = await projectFor({ project: projectId });
+        const codes = await syncCodes(projectId, record.document);
+        const scenes = input.scene === "all" ? record.document.scenes.filter(scene => !scene.isComponent) : [sceneFor(record.document, codes, input.scene)];
+        if (!scenes.length || scenes.length > 20) throw new AgentError("bad_input", "Render between 1 and 20 scenes at a time.");
+        const scene = scenes[0];
+        const quality = input.quality ?? "draft";
+        if (!["draft", "final"].includes(quality)) throw new AgentError("bad_input", "quality is draft or final.");
+        if (input.options != null && (typeof input.options !== "object" || Array.isArray(input.options)))
+          throw new AgentError("bad_input", "options must be an export-settings object.");
+        checkOutFolder(input.out);
+        // Your export defaults from the dashboard settings fill in what the agent leaves out.
+        const defaults = deps.renderDefaults?.() ?? {};
+        let fast;
+        try { fast = fastPreviewOptions(input, defaults); }
+        catch (error) { throw new AgentError("bad_input", error.message); }
+        const format = input.options?.profile ? exportProfile(input.options.profile).format : input.format ?? input.options?.format ?? defaults.format ?? "mp4";
+        if (!["mp4", "webm", "mov", "gif", "png", "jpeg", "apng", "png-sequence", "lottie"].includes(format)) throw new AgentError("bad_input", "Use mp4, webm, mov, gif, png, jpeg, apng, png-sequence or lottie.");
+        // Ordinary drafts retain motion fidelity. An explicit fast review trades that for a
+        // 15fps cap; source timing stays unchanged. fps may be fractional (frameRate.js).
+        // The project's own rate comes before the person's export default: a 20 fps edit drafts at
+        // 20, not 30 (recreate GAPS item 3); render's own fps still wins.
+        const asked = readFps(input.fps ?? input.options?.fps ?? (input.preview === "fast" ? 15 : record.document.fps ?? defaults.fps ?? 30), (message) => new AgentError("bad_input", message));
+        const fps = quality === "draft" ? Math.min(input.preview === "fast" ? 15 : 30, asked) : asked;
+        // width, height or size given beside quality (`kino render quality=draft width=1920`) is read
+        // as options gives it: a draft renders at that size (export-batches.mjs askedDraftScale).
+        // loudness beside quality is options.loudness too (it was ignored, so the render used "auto").
+        const sized = Object.fromEntries(["width", "height", "size", "loudness"].filter((key) => input[key] !== undefined && input.options?.[key] === undefined).map((key) => [key, input[key]]));
+        const options = { ...input.options, ...sized, format, renderQuality: quality, fps, ...(format === "png-sequence" ? { sequenceArchive: true } : {}),
+          ...(quality === "draft" && defaults.draftWidth && input.options?.draftWidth === undefined ? { draftWidth: defaults.draftWidth } : {}),
+          ...(quality === "draft" ? { draftFps: fps } : {}),
+          ...(input.motionBlur !== undefined ? { motionBlur: input.motionBlur } : {}), ...(input.dither !== undefined ? { dither: input.dither } : {}),
+          ...fast, ...(input.preview === "fast" ? { shutterAngle: 0 } : {}),
+          ...(input.from !== undefined ? { from: input.from } : {}), ...(input.to !== undefined ? { to: input.to } : {}) };
+        let range;
         try {
-          const captions = rangeCaptions(captionEvents(record.document, entry.id, { fonts, fps, duration: range?.to ?? options.duration }), range);
-          if (captions.length) (job.captions ??= {})[entry.id] = captions;
-        } catch (error) { (job.captionWarnings ??= []).push(`caption files not made for ${refName(entry.id, codes)}: ${error.message}`); }
-      }
-      // The song's turn (board pace facts), for the cut facts' brightness ranges before and after it.
-      // A frame range moves the file's clock off the scene's, so such a render has none.
-      if (["mp4", "webm", "mov"].includes(format) && !range) {
-        const turn = (await boardPaceFor(record.document).catch(() => null))?.turn;
-        if (turn) job.turn = { at: turn.at, scene: mainScene(record.document)?.id };
-      }
-      renders.set(job.id, job);
-      forgetOldRenders();
-      await saveRenderState();
-      // Save finished files even when the client disconnects before calling wait.
-      void Promise.resolve(batch.running).then(() => finishRender(job)).catch(async error => {
-        job.status = "failed"; job.error = `Could not save the rendered files: ${error.message}`;
-        await saveRenderState().catch(() => {});
+          range = renderRange(scene, options);
+          if (range && scenes.length !== 1) throw new Error("Choose one scene for a render range.");
+        } catch (error) { throw new AgentError("bad_input", error.message); }
+        const outFolder = input.out ?? (defaults.folder || null);
+        const directory = outFolder ? path.resolve(String(outFolder)) : path.join(agentDirectory, "renders", encodeURIComponent(projectId));
+        const startKey = JSON.stringify([projectId, record.revision, quality, format, scenes.map((entry) => entry.id), range ?? null, fps, directory]);
+        const activeMatch = activeRendersFor(projectId).find((entry) => entry.startKey === startKey);
+        if (activeMatch) return { existing: activeMatch };
+        const fonts = await fontsFor(record.document);
+        // Loudness "auto" (the default) follows the saved references' measured LUFS (export.mjs planMasterLimiter).
+        delete options.referenceLoudness;
+        if ((options.loudness ?? "auto") === "auto") {
+          const references = await referenceLoudness(projectId);
+          if (references.length) options.referenceLoudness = references;
+        }
+        // A draft waits for the storyboard too (never asked), for the agent's calls only.
+        if (quality === "draft") await refuseDraftBeforeBoard(record);
+        // The final render's gates, in the order they refuse. A refusal keeps its code and next call
+        // and names every gate still open, in finalGates' order, so the agent plans them at once.
+        let versusText = "";
+        // What a final render no longer waits on, said on its receipt: taste warnings, the review,
+        // viewer and critic passes still open, and critic lines about something deleted since.
+        const openNotes = [];
+        const fold = async (step) => {
+          try { await step(); } catch (error) {
+            if (!(error instanceof AgentError) || !FOLDED_GATES.includes(error.code)) throw error;
+            openNotes.push(`${error.code.replace(/_(needed|open)$/, "")}: ${String(error.message).split(/(?<=\.)\s/)[0].replace(/\.$/, "").slice(0, 200)}`);
+          }
+        };
+        if (quality === "final") try {
+          // The direction lock comes before the stops: they are judged against the locked story.
+          await refuseWithoutLock(record, { format });
+          await refuseFinalWhileStopsOpen(record);
+          // The final-render gate: no final render while an error is open (not fixed, not waived with
+          // a reason), nor in a real edit a warning. Advice (info) does not hold it. A still (one PNG
+          // frame) is held as a sketch is: the video's motion warnings are not in it.
+          const real = !isStillFormat(format) && await isRealEdit(record.document);
+          for (const scene of scenes) {
+            const { findings } = await findingsFor(record.document, { fonts, codes, sceneId: scene.id, pixels: true, outputFps: fps });
+            const blocking = findings.filter((finding) => blocksFinal(finding, real));
+            if (blocking.length)
+              throw new AgentError("check_failed", `${plural(blocking.length, "open finding")} in ${refName(scene.id, codes)} block a final render (fix each):\n${openFindingLines(blocking).map((line) => `  ${line}`).join("\n")}`, {
+                next: 'check {fix:"auto"} applies the safe fixes; fix the rest with edit. A draft render is allowed now.',
+              });
+            const taste = tasteNotes(findings);
+            if (taste) openNotes.push(`taste: ${taste}`);
+          }
+          // The review, viewer and critic passes fold into the final render (run 8: they held it with
+          // the clock running out; run 8 trace, critic notes): what they still ask is on the receipt.
+          await fold(() => refuseUnreviewed(record, scenes, { fonts, codes, format, options }));
+          await fold(() => refuseWithoutViewer(record, scenes, { codes, format, options }));
+          await fold(() => refuseOpenCritique(record, scenes, { codes, format, options }));
+          openNotes.push(...(await staleCriticNotes(record, scenes)));
+          // The needs gate: every need answered and done (notes needs).
+          await refuseWithoutNeeds(record, scenes, { format, options });
+          // The reference gate, last: your frames beside the saved references. When this revision
+          // was not seen beside them, kino runs look versus here and the answer carries its lines.
+          versusText = (await refuseWithoutReference(record, scenes, { format, options })) ?? "";
+        } catch (error) {
+          throw await withOpenGates(error, record, scenes, options);
+        }
+        // Your approval (D3): a final render above the frame limit, or one that overwrites a file.
+        const id = allocateRenderId();
+        try {
+          const extension = { "png-sequence": "zip", lottie: "json", jpeg: "jpg" }[format] ?? format;
+          // The same names finishRender gives the files.
+          const targets = scenes.map((entry, index) => path.join(directory, `${projectId}-r${record.revision}-${quality}-${id}${scenes.length > 1 ? `-${index + 1}` : ""}.${extension}`));
+          // The frames the exporter will draw, with options.duration and playback direction.
+          const frames = quality === "final" ? scenes.reduce((sum, entry) => sum + plannedFrameCount(entry, options), 0) : 0;
+          const frameLimit = deps.approvals?.limits?.().finalRenderFrames ?? Infinity;
+          const existing = [];
+          for (const target of targets) if (await access(target).then(() => true, () => false)) existing.push(target);
+          const waiting = await approvalFor([
+            quality === "final" && frames > frameLimit ? { kind: "final-render", summary: `a final ${format} of ${scenes.length > 1 ? plural(scenes.length, "scene") : refName(scene.id, codes)} at rev ${record.revision} (${frames} frames, over ${frameLimit})`,
+              // What the dashboard's action strip says about the render it asks for ("02:50 1080p60 mp4").
+              spec: { seconds: Math.round((frames / fps) * 100) / 100, frames, fps, format, width: scenes[0].width, height: scenes[0].height, scenes: scenes.length } } : null,
+            existing.length ? { kind: "overwrite-export", summary: `overwriting ${existing.join(", ")} with rev ${record.revision}` } : null,
+          ], projectId, "render", input, record.revision);
+          if (waiting) return { waiting };
+          // Starting a newer revision's render cancels superseded older-revision renders on this project
+          // so stale drafts never keep burning CPU/GPU beside the new export.
+          const canceledSuperseded = [];
+          for (const older of activeRendersFor(projectId)) {
+            if (older.rev < record.revision && (older.quality === "draft" || older.quality === quality)) {
+              if (await cancelRenderJob(older)) canceledSuperseded.push({ job: older.id, rev: older.rev, quality: older.quality });
+            }
+          }
+          const remainingActive = activeRendersFor(projectId);
+          // A final render's publish line and credits text, read from the files' stored credits (publish.mjs).
+          const videoFile = ["mp4", "webm", "mov"].includes(format);
+          const sources = await renderSources(record.document, scenes, range);
+          const publish = quality === "final" ? await finalSources(record.document, sources.all, videoFile ? `${path.basename(targets[0]).replace(/\.[a-z0-9]+$/i, "")}.credits.txt` : "") : null;
+          // Every render of one picture or video file (a draft too) lists the credits of what it plays in a .credits.json beside it
+          // (publish.mjs renderCreditsFile): importing the file into another project brings them along.
+          const creditsJson = {};
+          if (["mp4", "webm", "mov", "gif", "apng", "png", "jpeg"].includes(format)) for (const entry of scenes) if (sources.byScene[entry.id].sources.length)
+            creditsJson[entry.id] = renderCreditsFile(sources.byScene[entry.id], { project: projectId, rev: record.revision, render: id });
+          // Captions in each scene also go into .srt and .vtt files beside its video (caption-export.mjs),
+          // cut at options.duration. Only videos get them: a still, GIF, APNG or Lottie file has no
+          // caption track, and a reversed or boomerang GIF does not follow the scene's clock.
+          const writesCaptions = ["mp4", "webm", "mov"].includes(format) && (options.playbackDirection ?? "normal") === "normal";
+          let captions = null;
+          const captionWarnings = [];
+          if (writesCaptions) for (const entry of scenes) {
+            try {
+              const events = rangeCaptions(captionEvents(record.document, entry.id, { fonts, fps, duration: range?.to ?? options.duration }), range);
+              if (events.length) (captions ??= {})[entry.id] = events;
+            } catch (error) { captionWarnings.push(`caption files not made for ${refName(entry.id, codes)}: ${error.message}`); }
+          }
+          // The song's turn (board pace facts), for the cut facts' brightness ranges before and after it.
+          // Read before exportBatches.create so zero awaits sit between batch creation and renders.set.
+          let turn = null;
+          if (["mp4", "webm", "mov"].includes(format) && !range) {
+            const foundTurn = (await boardPaceFor(record.document).catch(() => null))?.turn;
+            if (foundTurn) turn = { at: foundTurn.at, scene: mainScene(record.document)?.id };
+          }
+          const batch = await exportBatches.create({ document: record.document, sceneIds: scenes.map(scene => scene.id), options, fonts, grantId: null });
+          let job;
+          try {
+            const snapshot = exportBatches.snapshot(batch).jobs[0];
+            job = { id, batchId: batch.id, projectId, rev: record.revision, quality, format, startedAt: now(), status: "queued",
+              width: snapshot.width, height: snapshot.height, fps: snapshot.fps ?? fps, duration: snapshot.duration, ...(range ? { range } : {}), out: outFolder ? directory : null,
+              by: caller.getStore()?.by === "you" ? "you" : "agent", client: caller.getStore()?.client ?? null,
+              ...(publish || Object.keys(creditsJson).length ? { publish: { ...(publish ? { line: publish.line } : {}), ...(publish && videoFile ? { credits: publish.credits } : {}), ...(Object.keys(creditsJson).length ? { creditsJson } : {}) } } : {}),
+              ...(captions ? { captions } : {}),
+              ...(captionWarnings.length ? { captionWarnings } : {}),
+              ...(turn ? { turn } : {}),
+              startKey };
+            renders.set(job.id, job);
+            reservedRenderIds.delete(job.id);
+            forgetOldRenders();
+          } catch (error) {
+            await exportBatches.action(batch, { type: "cancel" }).catch(() => {});
+            await exportBatches.remove(batch.id).catch(() => {});
+            throw error;
+          }
+          deps.onRenderChange?.("start", job);
+          await saveRenderState();
+          // Save finished files even when the client disconnects before calling wait.
+          void Promise.resolve(batch.running).then(() => finishRender(job)).catch(async error => {
+            job.status = "failed"; job.error = `Could not save the rendered files: ${error.message}`;
+            await saveRenderState().catch(() => {});
+          });
+          // Learned from this computer's last finished renders of this project, else of renders drawn
+          // the same way (render-estimate.mjs); wait then says the time left from this render's own speed.
+          const estimate = renderEstimate([...renders.values()], { quality, seconds: scenes.reduce((sum, scene) => sum + scene.duration, 0), fps: job.fps,
+            width: job.width, height: job.height, projectId, chromium: scenes.some(sceneNeedsChromium) }).seconds;
+          const others = record.document.scenes.filter(entry => !scenes.some(scene => entry.id === scene.id) && !entry.isComponent).length;
+          const note = (others ? ` The other ${plural(others, "scene")} ${others === 1 ? "is" : "are"} not in this file; scene:"all" exports each scene as its own file.` : scenes.length > 1 ? " Each scene produces its own file." : "")
+            + (canceledSuperseded.length ? ` Canceled superseded ${plural(canceledSuperseded.length, "render")}: ${canceledSuperseded.map((entry) => `${entry.job} (${entry.quality} rev ${entry.rev})`).join(", ")}.` : "")
+            + (remainingActive.length ? ` Also active on this project: ${remainingActive.map(formatActiveRender).join(", ")}.` : "")
+            + (quality === "final" ? (job.publish?.line ? ` ${job.publish.line}` : "") + await waivedNote(record.document) : "")
+            + (openNotes.length ? `\nOpen notes (not gates; fix what you agree with and render again): ${openNotes.join(" · ")}.` : "")
+            + (versusText ? `\nkino ran look versus for rev ${record.revision} (the reference gate):\n${versusText}` : "");
+          return { job, quality, format, estimate, range, others, canceledSuperseded, remainingActive, note };
+        } finally {
+          reservedRenderIds.delete(id);
+        }
       });
-      // Learned from this computer's last finished renders of this project, else of renders drawn
-      // the same way (render-estimate.mjs); wait then says the time left from this render's own speed.
-      const estimate = renderEstimate([...renders.values()], { quality, seconds: scenes.reduce((sum, scene) => sum + scene.duration, 0), fps: job.fps,
-        width: job.width, height: job.height, projectId, chromium: scenes.some(sceneNeedsChromium) }).seconds;
-      const others = record.document.scenes.filter(entry => !scenes.some(scene => entry.id === scene.id) && !entry.isComponent).length;
-      const note = (others ? ` The other ${plural(others, "scene")} ${others === 1 ? "is" : "are"} not in this file; scene:"all" exports each scene as its own file.` : scenes.length > 1 ? " Each scene produces its own file." : "")
-        + (canceledSuperseded.length ? ` Canceled superseded ${plural(canceledSuperseded.length, "render")}: ${canceledSuperseded.map((entry) => `${entry.job} (${entry.quality} rev ${entry.rev})`).join(", ")}.` : "")
-        + (remainingActive.length ? ` Also active on this project: ${remainingActive.map(formatActiveRender).join(", ")}.` : "")
-        + (quality === "final" ? (job.publish?.line ? ` ${job.publish.line}` : "") + await waivedNote(record.document) : "")
-        + (openNotes.length ? `\nOpen notes (not gates; fix what you agree with and render again): ${openNotes.join(" · ")}.` : "")
-        + (versusText ? `\nkino ran look versus for rev ${record.revision} (the reference gate):\n${versusText}` : "");
+      if (started.waiting) return started.waiting;
+      if (started.existing) {
+        const existing = started.existing;
+        if (input.wait === true) {
+          const waited = await render({ ...input, action: "wait", job: existing.id });
+          return { ...waited, data: { ...waited.data, alreadyRunning: true } };
+        }
+        const data = renderData(existing);
+        return done(projectId, {
+          text: `${existing.id} is already running: ${renderText(existing)}. render {action:"wait", job:"${existing.id}"} returns checked files.`,
+          data: { job: existing.id, alreadyRunning: true, status: data.status, ...(data.stage ? { stage: data.stage } : {}), ...(data.queuePosition != null ? { queuePosition: data.queuePosition } : {}), ...(existing.range ? { range: existing.range } : {}) },
+        });
+      }
+      const { job, quality, format, estimate, range, others, canceledSuperseded, remainingActive, note } = started;
       // wait:true: one call starts the render and answers like wait (up to 55 s); a render that is
       // still running then says so, and render {action:"wait", job} picks it up.
       if (input.wait === true) {
@@ -11233,6 +11323,7 @@ export function createAgentService(deps) {
       const record = await projectFor({ project: input.id ?? input.project }, { open: false });
       const waiting = await approvalFor([{ kind: "delete-project", summary: `archiving ${record.document.id} ('${record.document.name}')` }], record.document.id, "project", input);
       if (waiting) return waiting;
+      await cancelProjectRenders(record.document.id);
       await deps.archiveProject(record.document.id);
       if (current === record.document.id) { current = null; await setCurrent(null); }
       return { text: `${record.document.id} moved to Trash; restore it with project {action:"manage", options:{resource:"trash", action:"restore", id:"${record.document.id}"}}, or the person can on the dashboard's projects screen.`, data: { archived: record.document.id } };
@@ -12216,7 +12307,7 @@ export function createAgentService(deps) {
     return { rev: record.revision, sceneId, shots, voice: await voiceSentences(scene, record.document) };
   }
 
-  return { call, verbs: VERBS, prepareImported, prepareOpened, appSeen, appSeenWithin, listeningTo: (projectId) => tries.listening(projectId), renderJobs, picks, lanes, librarySample, libraryStill, libraryWarm, soundtrackMeasuring: (projectId) => exploring.get(projectId) ?? Promise.resolve(), answerStop, reopenStop, afterYourStop, boardPage, boardData, boardShot, settleStop, currentProject: readCurrent, finalRefused };
+  return { call, verbs: VERBS, prepareImported, prepareOpened, appSeen, appSeenWithin, listeningTo: (projectId) => tries.listening(projectId), renderJobs, cancelProjectRenders, picks, lanes, librarySample, libraryStill, libraryWarm, soundtrackMeasuring: (projectId) => exploring.get(projectId) ?? Promise.resolve(), answerStop, reopenStop, afterYourStop, boardPage, boardData, boardShot, settleStop, currentProject: readCurrent, finalRefused };
 }
 
 /**

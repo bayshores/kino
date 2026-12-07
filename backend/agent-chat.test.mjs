@@ -12,7 +12,7 @@ import test from "node:test";
 import { ChatError, createChats } from "./agent/chat.mjs";
 import { createAgentStateStore } from "./agent/state.mjs";
 
-async function setup(t, { settings = { agents: { app: "", tools: "kino" } }, env = {} } = {}) {
+async function setup(t, { settings = { agents: { app: "", tools: "kino" } }, env = {}, noteMediaUse = null } = {}) {
   const data = await mkdtemp(path.join(tmpdir(), "kino-chat-"));
   // A chat's last save may still be writing when the test ends: the removal tries again.
   t.after(() => rm(data, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
@@ -35,7 +35,7 @@ async function setup(t, { settings = { agents: { app: "", tools: "kino" } }, env
   const agentState = createAgentStateStore(data);
   const chats = createChats({
     directory: path.join(data, "agent", "chat"), agentState, connection: () => ({ url: "http://127.0.0.1:1", ownerToken: "owner" }),
-    publish: (event) => events.push(event), settings: () => settings, projectName: async () => "Promo", spawnProcess, signal,
+    publish: (event) => events.push(event), settings: () => settings, projectName: async () => "Promo", noteMediaUse, spawnProcess, signal,
     env: { PATH: "", HOME: data, KINO_CLAUDE: process.execPath, KINO_CODEX: process.execPath, KINO_AGY: path.join(data, "no-agy"), KINO_LOGIN_PATH: path.join(data, "none"), CLAUDECODE: "1", ...env },
   });
   const until = async (check, what) => {
@@ -149,4 +149,31 @@ test("a turn that fails says why in one sentence, and a message without an agent
 
   const none = await setup(t, { env: { KINO_CLAUDE: "/no/claude", KINO_CODEX: "/no/codex" } });
   await assert.rejects(none.chats.send({ text: "hi" }), (error) => error.code === "no_agent_app" && error.status === 424 && /Install Claude Code, Codex or Antigravity/.test(error.message));
+});
+
+test("concurrent send and again calls serialize chat creation to one chat and one process, and mediaIds attach on heard", async (t) => {
+  const noted = [];
+  const { data, chats, started } = await setup(t, {
+    noteMediaUse: async (projectId, ids) => noted.push({ projectId, ids }),
+  });
+  const [a, b] = await Promise.all([
+    chats.send({ text: "first message", mediaIds: ["abc-123.mp4", "def-456.png"] }),
+    chats.send({ text: "second message" }),
+  ]);
+  assert.equal(a.id, b.id, "concurrent sends share one newly created chat");
+  assert.equal(started.length, 1, "only one agent process is spawned");
+  assert.equal(b.waiting, 1, "second message queues behind the active turn");
+  assert.deepEqual(noted, [], "mediaIds wait until the chat attaches to a project");
+
+  const { session } = JSON.parse(await readFile(path.join(data, "agent", "chat", a.id, "agent.json"), "utf8"));
+  await chats.heard(session, "p-attached");
+  assert.deepEqual(noted, [{ projectId: "p-attached", ids: ["abc-123.mp4", "def-456.png"] }], "mediaIds attach once heard names a project");
+
+  const [r1, r2] = await Promise.all([
+    chats.again("p-concurrent", { start: true }),
+    chats.again("p-concurrent", { start: true }),
+  ]);
+  assert.equal(r1.chat, true);
+  assert.equal(r2.chat, true);
+  assert.equal(started.length, 2, "concurrent again({start:true}) spawns only one chat process");
 });

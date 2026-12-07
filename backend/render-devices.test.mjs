@@ -265,8 +265,8 @@ test("a card's maker comes from its name", () => {
 });
 
 test("the machine settings are checked, with defaults", () => {
-  assert.deepEqual(renderSettings(), { graphics: "auto", framesAtOnce: 1, keepFreePercent: 20 });
-  assert.deepEqual(renderSettings(null), { graphics: "auto", framesAtOnce: 1, keepFreePercent: 20 });
+  assert.deepEqual(renderSettings(), { graphics: "auto", framesAtOnce: "auto", keepFreePercent: 20 });
+  assert.deepEqual(renderSettings(null), { graphics: "auto", framesAtOnce: "auto", keepFreePercent: 20 });
   assert.deepEqual(renderSettings({ graphics: "NVIDIA GeForce RTX 4090", framesAtOnce: "auto", keepFreePercent: 35 }),
     { graphics: "NVIDIA GeForce RTX 4090", framesAtOnce: "auto", keepFreePercent: 35 });
   for (const render of [{ graphics: "" }, { graphics: "x".repeat(121) }, { graphics: "a\nb" }, { graphics: 3 }, { framesAtOnce: 0 },
