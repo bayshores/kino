@@ -1057,12 +1057,16 @@ async function main() {
         report.crops.push({ name: `crop-2x-first-open-composer-${theme}`, ...crop, metrics: m });
       }
 
-      // Crisp 2x native crop with Format picker open.
+      // Crisp 2x native crop with Format picker open + live contrast/bounds audit.
       const fmtBtn = page2.locator(".pb-format-trigger").first();
       if (await fmtBtn.count()) {
         await fmtBtn.click();
         await page2.waitForSelector(".pb-picker-menu", { timeout: 4_000 }).catch(() => {});
         await waitAnimationsSettled(page2, 300);
+        const openAudit = await page2.evaluate(auditPageGeometry, { checkContrast: true });
+        report.summary.total += 1;
+        if (openAudit.ok) report.summary.auditPassed += 1;
+        else report.summary.auditFailed += 1;
         const openRect = await page2.evaluate(() => {
           const a = document.querySelector(".pb-field")?.getBoundingClientRect();
           const b = document.querySelector(".pb-picker-menu")?.getBoundingClientRect();
@@ -1076,10 +1080,11 @@ async function main() {
         const openPng = await capturePagePng(app2);
         if (openPng && openRect) {
           const crop = await saveNativeCrop(openPng, openRect, path.join(outDir, `crop-2x-first-open-pickers-open-${theme}.png`), { padCss: 20 });
-          report.crops.push({ name: `crop-2x-first-open-pickers-open-${theme}`, ...crop });
+          report.crops.push({ name: `crop-2x-first-open-pickers-open-${theme}`, ...crop, auditOk: openAudit.ok, contrastFailures: openAudit.contrastFailures });
         }
         await page2.keyboard.press("Escape");
         await page2.waitForTimeout(80);
+        await page2.evaluate(() => { document.querySelector(".prompt-box textarea")?.focus(); }).catch(() => {});
       }
     }
 

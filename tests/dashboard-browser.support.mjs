@@ -306,7 +306,7 @@ export class Browser {
   async setViewport(width, height, { scaleFactor = this.scaleFactor } = {}) {
     await this.send("setSize", { width, height });
     await this.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scaleFactor, mobile: false });
-    await this.evaluate(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`);
+    await this.evaluate(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))))`);
   }
 
   /**
@@ -678,7 +678,9 @@ export function auditPageGeometry(options = {}) {
             bounds: { left: Math.round(bounds.left), top: Math.round(bounds.top), right: Math.round(bounds.right), bottom: Math.round(bounds.bottom) },
           });
         }
-        hudItems.push({ el, rect });
+        // Riding marks follow an arbitrary edited layer's cursor on the video canvas (like
+        // .presence-cursor), so they must stay contained in .stage above but are not corner HUD.
+        if (!el.classList.contains("is-riding")) hudItems.push({ el, rect });
       }
       for (let i = 0; i < hudItems.length; i += 1) {
         for (let j = i + 1; j < hudItems.length; j += 1) {

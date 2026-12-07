@@ -15,7 +15,7 @@
 // 1.5 s instead of the flash. panes.jsx mounts StagePresence in the stage's overlay and
 // TimelinePresence over the lanes, and Dashboard.jsx mounts PresenceAnnouncer once. Nothing here
 // can be clicked: the person watches; the agent edits.
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import "./presence.css";
 import { AgentMark } from "./agentMark.jsx";
 import { displayAgentName } from "./agentLabels.js";
@@ -113,9 +113,25 @@ export function StagePresence({ live, sceneId, scenes, layerBox, boxStyle, still
   const { now, seen } = usePresenceClock(live, { crew: true, flashMs });
   const [lastPoints] = useState(() => new Map());
   const [roomRef] = useStageRoom();
+  const prevStageRef = useRef(null);
   const scene = (scenes ?? []).find((entry) => entry.id === sceneId);
+  const stage = live && scene ? boxStyle({ x: 0, y: 0, width: scene.width, height: scene.height }) : null;
+  const stageW = stage ? Math.round(stage.width) : 0;
+  const stageH = stage ? Math.round(stage.height) : 0;
+  // Snap markers immediately when the stage frame changes size (window resize or Chat/Timeline toggle)
+  // so marks never lag outside the resized frame while gliding from stale pixel coordinates.
+  useLayoutEffect(() => {
+    const prev = prevStageRef.current;
+    prevStageRef.current = stageW > 0 && stageH > 0 ? { width: stageW, height: stageH } : null;
+    if (!prev || !stageW || !stageH) return;
+    if (Math.abs(stageW - prev.width) <= 12 && Math.abs(stageH - prev.height) <= 12) return;
+    const node = roomRef.current;
+    if (!node) return;
+    node.classList.add("presence-resizing");
+    void node.offsetHeight;
+    node.classList.remove("presence-resizing");
+  }, [stageW, stageH, roomRef]);
   if (!live || !scene) return <div ref={roomRef} hidden />;
-  const stage = boxStyle({ x: 0, y: 0, width: scene.width, height: scene.height });
   const boxOf = (layerIds) => {
     const area = layerBox(layerIds);
     return area ? boxStyle(area) : null;
