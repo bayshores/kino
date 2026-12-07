@@ -23,6 +23,12 @@ export function mediaSignatureMatches(mime, bytes) {
       return header.subarray(0, 4).toString("ascii") === "RIFF" && header.subarray(8, 12).toString("ascii") === "WAVE";
     case "audio/ogg":
       return header.subarray(0, 4).toString("ascii") === "OggS";
+    case "audio/flac":
+      return header.subarray(0, 4).toString("ascii") === "fLaC";
+    case "audio/aac":
+      return (header[0] === 0xff && (header[1] & 0xf6) === 0xf0)
+        || header.subarray(0, 4).toString("ascii") === "ADIF"
+        || header.subarray(4, 8).toString("ascii") === "ftyp";
     default:
       return false;
   }

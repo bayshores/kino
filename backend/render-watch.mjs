@@ -18,7 +18,7 @@ export function renderReports(states, jobs) {
   let running = false;
   for (const job of jobs) {
     if (!ENDED.has(job.status)) running = true;
-    const kind = JSON.stringify([job.status, job.path ?? null]);
+    const kind = JSON.stringify([job.status, job.stage ?? null, job.queuePosition ?? null, job.path ?? null]);
     const progress = job.progress ?? null;
     const last = states.get(job.id);
     if (last && last.kind === kind && last.progress === progress) continue;

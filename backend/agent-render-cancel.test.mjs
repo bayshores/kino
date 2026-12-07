@@ -14,7 +14,9 @@ import { test } from "node:test";
 import { createDocument, createScene } from "../engine/model.js";
 import { createAgentService } from "./agent/service.mjs";
 import { createAgentStateStore } from "./agent/state.mjs";
+import { progressForStage } from "./export-batches.mjs";
 import { loadBundledFonts } from "./fonts.mjs";
+import { renderReports } from "./render-watch.mjs";
 import { openStore } from "./store.mjs";
 
 const ENDED = ["completed", "failed", "canceled"];
@@ -43,6 +45,8 @@ function fakeExportBatches(directory) {
     },
     // The batch the service is rendering with (one at a time in these tests).
     only: () => [...batches.values()].at(-1),
+    all: () => [...batches.values()],
+    size: () => batches.size,
     async complete(batch, index) {
       const job = batch.jobs[index];
       job.file = path.join(batch.directory, `${job.id}.mp4`);
@@ -83,10 +87,11 @@ async function setup(t, sceneCount, extra = {}) {
   const fonts = await loadBundledFonts();
   const service = createAgentService({
     store, agentState: createAgentStateStore(dataRoot), agentDirectory, mediaRoot: path.join(dataRoot, "media"),
-    exportBatches, fontCatalog: { async loadInto() {} }, loadFonts: async () => fonts, ...extra,
+    exportBatches, fontCatalog: { async loadInto() {} }, loadFonts: async () => fonts,
+    archiveProject: async (id) => store.trashProject(id), ...extra,
   });
   const renders = path.join(agentDirectory, "renders", "cancel-race");
-  return { service, exportBatches, renders };
+  return { service, store, exportBatches, renders };
 }
 
 test("a cancel after every scene finished, before the files are saved, saves them and says nothing was canceled", async (t) => {
@@ -167,4 +172,91 @@ test("draft renders over the size limit lose the oldest first with their side fi
     assert.ok(left.includes(name), `${name} stays`);
   assert.deepEqual(await readdir(other), ["other-r1-draft-R93.mp4"], "another project's only draft stays");
   assert.match(waited.text, /pruned 1 old draft \(1 KB\)/);
+});
+
+test("concurrent identical render starts deduplicate to one job and one batch with zero orphans", async (t) => {
+  const { service, exportBatches } = await setup(t, 1);
+  const [first, second] = await Promise.all([
+    service.call("render", { project: "cancel-race", action: "start" }),
+    service.call("render", { project: "cancel-race", action: "start" }),
+  ]);
+  assert.equal(first.isError, undefined, first.text);
+  assert.equal(second.isError, undefined, second.text);
+  assert.equal(first.data.job, second.data.job, "both calls share the same render job id");
+  assert.equal([first, second].filter((entry) => entry.data.alreadyRunning === true).length, 1, "one call starts and the concurrent duplicate reports alreadyRunning");
+  assert.equal(exportBatches.size(), 1, "only one export batch was created");
+
+  const canceled = await service.call("render", { action: "cancel", job: first.data.job });
+  assert.equal(canceled.data.status, "canceled");
+  assert.equal(exportBatches.size(), 0, "canceling leaves zero orphan batches");
+});
+
+test("concurrent distinct render starts get distinct IDs with zero overwrites and cancel cleanly", async (t) => {
+  const { service, exportBatches } = await setup(t, 2);
+  const [first, second] = await Promise.all([
+    service.call("render", { project: "cancel-race", action: "start", format: "mp4" }),
+    service.call("render", { project: "cancel-race", action: "start", format: "gif" }),
+  ]);
+  assert.equal(first.isError, undefined, first.text);
+  assert.equal(second.isError, undefined, second.text);
+  assert.notEqual(first.data.job, second.data.job, "distinct starts get distinct R-ids");
+  assert.equal(exportBatches.size(), 2, "two distinct batches exist");
+
+  const jobs = await service.renderJobs();
+  assert.equal(jobs.length, 2);
+  assert.equal(jobs[0].stage, "render");
+  assert.equal(jobs[0].queuePosition, null);
+
+  await service.call("render", { action: "cancel", job: first.data.job });
+  await service.call("render", { action: "cancel", job: second.data.job });
+  assert.equal(exportBatches.size(), 0, "all batches stopped and removed");
+});
+
+test("archiving a project cancels its active renders and removes its batches", async (t) => {
+  const { service, exportBatches } = await setup(t, 1);
+  const started = await service.call("render", { project: "cancel-race", action: "start" });
+  assert.equal(exportBatches.size(), 1);
+  const archived = await service.call("project", { action: "archive", id: "cancel-race" }, { by: "you", reviewed: true });
+  assert.equal(archived.isError, undefined, archived.text);
+  assert.equal(exportBatches.size(), 0, "archiving canceled and removed the active batch");
+  const status = await service.call("render", { action: "status", job: started.data.job });
+  assert.equal(status.data.status, "canceled");
+});
+
+test("finishRender marks the job failed and removes its batch when copying fails", async (t) => {
+  const { service, exportBatches } = await setup(t, 1);
+  const started = await service.call("render", { project: "cancel-race", action: "start" });
+  const batch = exportBatches.only();
+  await exportBatches.complete(batch, 0);
+  // Remove the finished file before finishRender runs so copyFile throws ENOENT.
+  await rm(batch.jobs[0].file, { force: true });
+  batch.end();
+  const jobs = await service.renderJobs();
+  const job = jobs.find((entry) => entry.id === started.data.job);
+  assert.equal(job.status, "failed");
+  assert.match(job.error, /Could not save the rendered files/);
+  assert.equal(exportBatches.size(), 0, "failed finishRender still removes its batch");
+});
+
+test("renderReports detects stage and queuePosition changes and export-batches keeps progress at 1 during encode and verify", async (t) => {
+  const states = new Map();
+  const first = renderReports(states, [{ id: "R1", status: "queued", stage: "queue", queuePosition: 2, progress: null, path: null }]);
+  assert.equal(first.reports.length, 1);
+  assert.equal(first.reports[0].keep, true);
+  const moved = renderReports(states, [{ id: "R1", status: "queued", stage: "queue", queuePosition: 1, progress: null, path: null }]);
+  assert.equal(moved.reports.length, 1, "queuePosition change emits a report");
+  assert.equal(moved.reports[0].keep, true);
+  const encoding = renderReports(states, [{ id: "R1", status: "inProgress", stage: "encode", queuePosition: null, progress: 1, path: null }]);
+  assert.equal(encoding.reports.length, 1, "stage change to encode emits a report");
+  const verifying = renderReports(states, [{ id: "R1", status: "inProgress", stage: "verify", queuePosition: null, progress: 1, path: null }]);
+  assert.equal(verifying.reports.length, 1, "stage change to verify emits a report");
+
+  // Verify export-batches keeps progress at 1 when transitioning from render to encode, verify, and saving.
+  assert.equal(progressForStage({ stage: "queue" }), null);
+  assert.equal(progressForStage({ stage: "prepare" }), null);
+  assert.equal(progressForStage({ stage: "render", completed: 5, total: 10 }), 0.5);
+  assert.equal(progressForStage({ stage: "render", completed: 10, total: 10 }), 1);
+  assert.equal(progressForStage({ stage: "encode", completed: 0, total: 1 }), 1);
+  assert.equal(progressForStage({ stage: "verify", completed: 0, total: 1 }), 1);
+  assert.equal(progressForStage({ stage: "saving", completed: 0, total: 1 }), 1);
 });

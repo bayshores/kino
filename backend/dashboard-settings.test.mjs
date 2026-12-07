@@ -15,7 +15,7 @@ const refused = (change, message) => assert.throws(() => mergeSettings(defaultSe
 test("the six render settings have their defaults", () => {
   const settings = defaultSettings();
   assert.deepEqual(settings.exports, { format: "mp4", fps: 30, folder: "", videoEncoder: "auto", videoQuality: "standard" });
-  assert.deepEqual(settings.compute, { draftWidth: 960, frameCacheMegabytes: 1024, graphics: "auto", framesAtOnce: 1, keepFreePercent: 20, renderCacheMegabytes: 512,
+  assert.deepEqual(settings.compute, { draftWidth: 960, frameCacheMegabytes: 1024, graphics: "auto", framesAtOnce: "auto", keepFreePercent: 20, renderCacheMegabytes: 512,
     previewCache: true, previewCacheMegabytes: 2048 });
 });
 
@@ -90,7 +90,7 @@ test("reading saved settings keeps every valid field and drops each unknown or i
   });
   assert.equal(settings.approvals["share-link"], "allow");
   assert.deepEqual(settings.exports, { format: "webm", fps: 30, folder: "", videoEncoder: "nvenc", videoQuality: "standard" });
-  assert.deepEqual(settings.compute, { draftWidth: 960, frameCacheMegabytes: 1024, graphics: "processor", framesAtOnce: 1, keepFreePercent: 30, renderCacheMegabytes: 2048, previewCache: true, previewCacheMegabytes: 2048 });
+  assert.deepEqual(settings.compute, { draftWidth: 960, frameCacheMegabytes: 1024, graphics: "processor", framesAtOnce: "auto", keepFreePercent: 30, renderCacheMegabytes: 2048, previewCache: true, previewCacheMegabytes: 2048 });
   assert.equal(settings.channels, false);
   assert.deepEqual(dropped.map((entry) => entry.split(":")[0]).sort(),
     ["approvals.launch-rocket", "channels", "compute.framesAtOnce", "exports.sharpen", "exports.videoQuality", "theme"]);
@@ -142,7 +142,7 @@ test("a dashboard.json from an older kino (no render settings) keeps everything 
   const settings = dashboard.settings();
   assert.deepEqual(settings.limits, { ...older.limits, skipBoardUnder: 8, skipRoughUnder: 15, skipColorUnder: 15, skipSoundUnder: 15 });
   assert.deepEqual(settings.exports, { format: "gif", fps: 24, folder: "", videoEncoder: "auto", videoQuality: "standard" });
-  assert.deepEqual(settings.compute, { draftWidth: 640, frameCacheMegabytes: 256, graphics: "auto", framesAtOnce: 1, keepFreePercent: 20, renderCacheMegabytes: 512, previewCache: true, previewCacheMegabytes: 2048 });
+  assert.deepEqual(settings.compute, { draftWidth: 640, frameCacheMegabytes: 256, graphics: "auto", framesAtOnce: "auto", keepFreePercent: 20, renderCacheMegabytes: 512, previewCache: true, previewCacheMegabytes: 2048 });
   assert.equal(settings.approvals["share-link"], "allow");
   assert.equal(settings.channels, true);
 });
@@ -187,7 +187,7 @@ test("a dashboard.json with one invalid field drops only that field", async (t) 
   assert.match(warnings[0], /compute\.framesAtOnce: Frames at once is a whole number from 1 to 8, or "auto"$/);
   const settings = dashboard.settings();
   assert.deepEqual(settings.exports, stored.exports);
-  assert.deepEqual(settings.compute, { ...stored.compute, framesAtOnce: 1, previewCache: true, previewCacheMegabytes: 2048 });
+  assert.deepEqual(settings.compute, { ...stored.compute, framesAtOnce: "auto", previewCache: true, previewCacheMegabytes: 2048 });
   assert.equal(settings.approvals["share-link"], "allow");
   assert.equal(settings.channels, true);
 });
@@ -206,4 +206,16 @@ test("a change through updateSettings stays strict and leaves the saved settings
   const changed = await dashboard.updateSettings({ compute: { renderCacheMegabytes: 128, graphics: "processor" } });
   assert.equal(changed.compute.renderCacheMegabytes, 128);
   assert.equal(changed.compute.graphics, "processor");
+});
+
+test("boot recovers persisted allowed approvals stuck with result null and preserves resend approvals", async (t) => {
+  const stranded = [
+    { id: "Q1", kind: "final-render", kinds: ["final-render"], projectId: "p1", verb: "render", input: {}, match: "[]", status: "allowed", summary: "final render", resend: false, createdAt: "2026-10-19T10:00:00.000Z", answeredAt: "2026-10-19T10:01:00.000Z", note: "", result: null },
+    { id: "Q2", kind: "large-import", kinds: ["large-import"], projectId: "p1", verb: "project", input: { action: "import" }, match: "[]", status: "allowed", summary: "large import", resend: true, createdAt: "2026-10-19T10:02:00.000Z", answeredAt: "2026-10-19T10:03:00.000Z", note: "", result: null },
+  ];
+  const { dashboard } = await load(t, { settings: {}, approvals: stranded, nextApproval: 3, hold: { on: false } });
+  const q1 = dashboard.approval("Q1");
+  const q2 = dashboard.approval("Q2");
+  assert.deepEqual(q1.result, { text: "The app stopped before the approved action finished.", isError: true, job: null });
+  assert.equal(q2.result, null, "resend approvals keep result null until resent");
 });

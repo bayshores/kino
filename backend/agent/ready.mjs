@@ -84,9 +84,11 @@ const SIGNED_IN = {
  * server's environment; a login PATH found here is put in env.KINO_LOGIN_PATH, which the launcher
  * searches too.
  */
-export function createReady({ directory, env = process.env, run = runProgram, acp = acpSignedIn, now = Date.now }) {
+export function createReady({ directory, env = process.env, run = runProgram, acp = acpSignedIn, checkRecorder = null, now = Date.now }) {
   const kept = new Map();
   const running = new Map();
+  let toolsKept = null;
+  let toolsRunning = null;
   let shell = null;
 
   // The login shell's PATH, read once for this kino (every check that misses a program waits for the same read).
@@ -125,8 +127,47 @@ export function createReady({ directory, env = process.env, run = runProgram, ac
     return running.get(kind);
   }
 
+  async function probeTool(command, args) {
+    const toolEnv = env.KINO_LOGIN_PATH
+      ? { ...env, PATH: [env.PATH, env.KINO_LOGIN_PATH].filter(Boolean).join(path.delimiter) }
+      : env;
+    const { code } = await run(command, args, { env: toolEnv, timeout: 3000 }).catch(() => ({ code: null }));
+    return { ok: code === 0 };
+  }
+
+  async function probeTools() {
+    const ffmpegCmd = env.KINO_FFMPEG ?? env.OPEN_MOTION_FFMPEG ?? "ffmpeg";
+    const ffprobeCmd = env.KINO_FFPROBE ?? env.OPEN_MOTION_FFPROBE ?? "ffprobe";
+    const gifskiCmd = env.KINO_GIFSKI ?? "gifski";
+    const defaultRecorder = async () => ({
+      supported: process.platform === "darwin" || Boolean(env.KINO_RECORDER_HELPER),
+      helper: false,
+      screenPermission: null,
+    });
+    const [ffmpeg, ffprobe, gifski, recorder] = await Promise.all([
+      probeTool(ffmpegCmd, ["-version"]),
+      probeTool(ffprobeCmd, ["-version"]),
+      probeTool(gifskiCmd, ["--version"]),
+      Promise.resolve((checkRecorder ?? defaultRecorder)()).catch(() => ({
+        supported: process.platform === "darwin" || Boolean(env.KINO_RECORDER_HELPER),
+        helper: false,
+        screenPermission: null,
+      })),
+    ]);
+    return { ffmpeg, ffprobe, gifski, recorder };
+  }
+
+  /** Fast cached tool readiness: { ffmpeg: { ok }, ffprobe: { ok }, gifski: { ok }, recorder: { supported, helper, screenPermission } }. */
+  function tools({ fresh = false } = {}) {
+    if (!fresh && toolsKept && now() - toolsKept.at < KEPT_MS) return Promise.resolve(toolsKept.value);
+    if (!toolsRunning) {
+      toolsRunning = probeTools().then((value) => { toolsKept = { at: now(), value }; return value; }).finally(() => { toolsRunning = null; });
+    }
+    return toolsRunning;
+  }
+
   /** Every app's state, in the order kino lists them. */
   const all = (options) => Promise.all(PROVIDER_KINDS.map((kind) => one(kind, options)));
 
-  return { one, all };
+  return { one, all, tools };
 }

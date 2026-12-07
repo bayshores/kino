@@ -41,8 +41,14 @@ export function videoWindows({ directory, frameCount, windowFrames, extract }) {
     // window at a time and the first frames do not wait for the second window.
     const before = windows.get(number - 1)?.ready;
     const ready = Promise.allSettled([...removals, ...(before ? [before] : [])])
-      .then(() => mkdir(folder, { mode: 0o700 }))
-      .then(() => extract(first, end, folder));
+      .then(() => {
+        if (closed) throw Object.assign(new Error("Video windows closed."), { name: "AbortError" });
+        return mkdir(folder, { mode: 0o700 });
+      })
+      .then(() => {
+        if (closed) throw Object.assign(new Error("Video windows closed."), { name: "AbortError" });
+        return extract(first, end, folder);
+      });
     // A failure is reported to the frame that waits for this window, not as an unhandled rejection.
     ready.catch(() => {});
     windows.set(number, { ready, left: end - first, folder });

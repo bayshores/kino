@@ -1033,7 +1033,11 @@ function createPool(first, options, dependencies) {
 
   add(first.client, first.handle);
   if (signal) signal.addEventListener("abort", onAbort, { once: true });
-  for (let number = 1; number < count; number += 1) start(false);
+  if (signal?.aborted) {
+    onAbort();
+  } else {
+    for (let number = 1; number < count; number += 1) start(false);
+  }
 
   const render = (pixels) => (svg, width, height, { label, draft } = {}) => {
     if (closing) return Promise.reject(new Error("Chromium rasterizer is closed."));
@@ -1135,6 +1139,10 @@ export async function createChromiumRasterizer(options = {}) {
     let ready;
     ({ client, ready } = startClient({ directory, signal, mediaDirectory, graphics, claim }, dependencies));
     handle = await ready;
+    if (signal?.aborted) {
+      await client.close().catch(() => {});
+      throw abortError(signal.reason);
+    }
     // Extra workers give back their places in the claim as they start or give up (createPool).
     if (workers === 1) claim?.(Infinity);
     return createPool({ client, handle }, { directory, signal, mediaDirectory, graphics, graphicsKey,

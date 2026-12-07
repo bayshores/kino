@@ -89,7 +89,7 @@ export function defaultSettings() {
     // leaves free. renderCacheMegabytes: the most the render cache (finished segments) holds.
     // previewCache: draw draft segments while idle for smooth playback (backend/preview-scheduler.mjs);
     // previewCacheMegabytes: the most they hold on disk.
-    compute: { draftWidth: 960, frameCacheMegabytes: 1024, graphics: "auto", framesAtOnce: 1, keepFreePercent: 20, renderCacheMegabytes: 512,
+    compute: { draftWidth: 960, frameCacheMegabytes: 1024, graphics: "auto", framesAtOnce: "auto", keepFreePercent: 20, renderCacheMegabytes: 512,
       previewCache: true, previewCacheMegabytes: 2048 },
     // D5: push notes into a Claude Code session started with the channel flag. Off by default.
     channels: false,
@@ -317,6 +317,7 @@ function pointedRange(value) {
 export async function createDashboard({ agentDirectory, agentState, now = Date.now }) {
   const file = path.join(agentDirectory, "dashboard.json");
   let saved = { settings: defaultSettings(), approvals: [], nextApproval: 1, hold: { on: false, since: null, note: "" } };
+  let recoveredApprovals = false;
   try {
     const stored = JSON.parse(await readFile(file, "utf8"));
     // Settings are read field by field, so one bad or unknown field never costs the approvals,
@@ -324,6 +325,12 @@ export async function createDashboard({ agentDirectory, agentState, now = Date.n
     const { settings, dropped } = loadSettings(stored?.settings);
     if (dropped.length) console.warn(`[kino] Some saved dashboard settings were not used, so their defaults apply: ${dropped.join("; ")}`);
     const approvals = Array.isArray(stored?.approvals) ? stored.approvals : [];
+    for (const entry of approvals) {
+      if (entry && entry.status === "allowed" && !entry.resend && entry.result === null) {
+        entry.result = { text: "The app stopped before the approved action finished.", isError: true, job: null };
+        recoveredApprovals = true;
+      }
+    }
     // The next approval number never reuses one already in the list.
     const highest = Math.max(0, ...approvals.map((entry) => Number(/^Q(\d+)$/.exec(entry?.id ?? "")?.[1] ?? 0)));
     saved = {
@@ -346,6 +353,7 @@ export async function createDashboard({ agentDirectory, agentState, now = Date.n
     });
     return writing;
   }
+  if (recoveredApprovals) await persist().catch(() => {});
 
   // ---- the event stream -------------------------------------------------------------------
   const boot = randomUUID().slice(0, 8);
@@ -543,9 +551,10 @@ export async function createDashboard({ agentDirectory, agentState, now = Date.n
     publish({ type: "hold", hold: { ...saved.hold } });
     // The agent's held writes said "try again after the hold is released": tell it when.
     if (wasOn && !on) {
-      for (const projectId of heldProjects)
-        await agentState.update(projectId, (state) => { state.inbox.push({ kind: "hold", text: "hold released: agent writes work again" }); }).catch(() => {});
+      const list = [...heldProjects];
       heldProjects.clear();
+      for (const projectId of list)
+        await agentState.update(projectId, (state) => { state.inbox.push({ kind: "hold", text: "hold released: agent writes work again" }); }).catch(() => {});
     }
     return { ...saved.hold };
   }

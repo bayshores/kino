@@ -815,22 +815,35 @@ export function createDashboardRoutes(deps) {
     return { turn, before, after, current: record.revision, changes, calls: events };
   }
 
+  const undoQueues = new Map();
+  function serializeUndo(projectId, fn) {
+    const key = String(projectId);
+    const run = (undoQueues.get(key) ?? Promise.resolve()).then(fn);
+    const done = run.catch(() => {});
+    undoQueues.set(key, done);
+    done.then(() => { if (undoQueues.get(key) === done) undoQueues.delete(key); });
+    return run;
+  }
+
   async function undo(input) {
     const projectId = input?.project;
     await projectRecord(projectId);
-    const state = await agentState.read(projectId);
-    const index = state.turns.findIndex((entry) => entry.id === input?.turn);
-    if (index < 0) throw failure(404, "No such turn.");
-    // That turn and every later one with edits, newest first.
-    const targets = state.turns.slice(index).filter((entry) => entry.edits.length && !entry.reverted).reverse();
-    if (!targets.length) throw failure(400, `${input.turn} has nothing left to revert.`);
-    const reverted = [];
-    for (const turn of targets) {
-      const reply = await agentService.call("history", { project: projectId, action: "revert", turn: turn.id }, { by: "you", client: "dashboard", reviewed: true, keepCurrent: true });
-      if (reply.isError) return { reverted, failed: { turn: turn.id, reason: reply.data?.reason ?? reply.text } };
-      reverted.push({ turn: turn.id, rev: reply.data?.rev });
-    }
-    return { reverted };
+    return serializeUndo(projectId, async () => {
+      await projectRecord(projectId);
+      const state = await agentState.read(projectId);
+      const index = state.turns.findIndex((entry) => entry.id === input?.turn);
+      if (index < 0) throw failure(404, "No such turn.");
+      // That turn and every later one with edits, newest first.
+      const targets = state.turns.slice(index).filter((entry) => entry.edits.length && !entry.reverted).reverse();
+      if (!targets.length) throw failure(400, `${input.turn} has nothing left to revert.`);
+      const reverted = [];
+      for (const turn of targets) {
+        const reply = await agentService.call("history", { project: projectId, action: "revert", turn: turn.id }, { by: "you", client: "dashboard", reviewed: true, keepCurrent: true });
+        if (reply.isError) return { reverted, failed: { turn: turn.id, reason: reply.data?.reason ?? reply.text } };
+        reverted.push({ turn: turn.id, rev: reply.data?.rev });
+      }
+      return { reverted };
+    });
   }
 
   // GET render/devices: what the dashboard's rendering settings can choose here.
@@ -1023,11 +1036,20 @@ export function createDashboardRoutes(deps) {
     if (route === "cache" && method === "GET") return json(res, 200, { cache: await frameCache.usage(), renderCache: await renderCacheUsage(),
       previewCache: deps.previewCache ? await deps.previewCache.usage() : null });
     if (route === "render/devices" && method === "GET") return json(res, 200, await renderDevices(url.searchParams.get("refresh") === "1"));
-    // GET agents: the agent apps kino can start and whether each is ready (agent/ready.mjs):
-    // [{kind, label, state: "ready"|"signed-out"|"missing"|"unknown", version, signIn}]. ?fresh=1 looks again.
-    if (route === "agents" && method === "GET" && deps.ready) {
-      const apps = await deps.ready.all({ fresh: url.searchParams.get("fresh") === "1" });
-      return json(res, 200, { agents: apps.map(({ kind, label, state, version, signIn }) => ({ kind, label, state, version, signIn })) });
+    // GET agents (and readiness): the agent apps kino can start and whether each is ready (agent/ready.mjs):
+    // agents: [{kind, label, state: "ready"|"signed-out"|"missing"|"unknown", version, signIn}],
+    // tools: { ffmpeg: { ok }, ffprobe: { ok }, gifski: { ok }, recorder: { supported, helper, screenPermission } }.
+    // ?fresh=1 looks again.
+    if ((route === "agents" || route === "readiness") && method === "GET" && deps.ready) {
+      const fresh = url.searchParams.get("fresh") === "1";
+      const [apps, tools] = await Promise.all([
+        deps.ready.all({ fresh }),
+        deps.ready.tools ? deps.ready.tools({ fresh }) : Promise.resolve(null),
+      ]);
+      return json(res, 200, {
+        agents: apps.map(({ kind, label, state, version, signIn }) => ({ kind, label, state, version, signIn })),
+        ...(tools ? { tools } : {}),
+      });
     }
     if (route === "channel-sent" && method === "POST") {
       const input = await body(req, 4 * 1024);
@@ -1102,7 +1124,8 @@ export function createDashboardRoutes(deps) {
       const input = (await body(req, 32 * 1024)) ?? {};
       const id = input.project == null ? null : (await projectRecord(input.project)).document.id;
       if (route === "chat/stop") return json(res, 200, { chat: await deps.chat.stop(id, input.chat ?? null) });
-      return json(res, 200, { chat: await chatCall(() => deps.chat.send({ project: id, chat: input.chat ?? null, text: input.text, app: input.app ?? null, fresh: input.fresh === true })) });
+      const mediaIds = Array.isArray(input.mediaIds) ? input.mediaIds.filter((entry) => typeof entry === "string").slice(0, 50) : null;
+      return json(res, 200, { chat: await chatCall(() => deps.chat.send({ project: id, chat: input.chat ?? null, text: input.text, app: input.app ?? null, fresh: input.fresh === true, ...(mediaIds?.length ? { mediaIds } : {}) })) });
     }
     if (parts[2] === "crew") return crewRoute(req, res, parts.slice(2).join("/"), method);
     if (route === "settings" && method === "PUT") {

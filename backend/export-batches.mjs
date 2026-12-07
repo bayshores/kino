@@ -258,9 +258,9 @@ function validationOptions(job, output) {
     ...size,
     ...(isStillFormat(format) ? {} : { fps, frameCount, duration: frameCount / fps }),
     ...(typeof output.hasAudio === "boolean" ? { hasAudio: output.hasAudio } : {}),
-    // A draft MP4's motion read (export.mjs inspectMotion) decoded every frame of this file, so the
-    // check counts its packets instead of decoding them again. A final keeps its full decode.
-    ...(format === "mp4" && job.options.renderQuality === "draft" && Array.isArray(output.motion?.luma)
+    // Both draft (inspectMotion) and final (inspectRenderedOutput) MP4s already decoded every frame
+    // of this file, so validateRenderFile counts its packets instead of decoding the whole file again.
+    ...(format === "mp4" && Array.isArray(output.motion?.luma)
       ? { decodedFrames: output.motion.luma.length } : {}),
     // The sound's loudness target, so the file check warns when the encoded master misses it.
     // The target the export used (a song-led mix's is the song's own, not in LOUDNESS_TARGETS).
@@ -400,6 +400,12 @@ function cacheWarning(error) {
 // `cacheMaxBytes` is the render cache size (the dashboard's compute.renderCacheMegabytes); the
 // returned `renderCache` ({usage, clear, limit}, or null without a cacheDirectory) reports,
 // empties and resizes it while the server runs.
+export function progressForStage(event) {
+  if (event?.stage === "render" && event.total > 0) return event.completed / event.total;
+  if (["encode", "verify", "saving"].includes(event?.stage)) return 1;
+  return null;
+}
+
 export function createExportBatches({ mediaRoot, lifetime = 60 * 60 * 1000, maxBatches = 16, cacheDirectory, cacheMaxBytes, maxConcurrent = 2,
   renderSettings, exportDefaults, onRendered } = {}) {
   if (!Number.isSafeInteger(maxConcurrent) || maxConcurrent < 1) throw new RangeError("maxConcurrent must be a positive integer.");
@@ -554,7 +560,7 @@ export function createExportBatches({ mediaRoot, lifetime = 60 * 60 * 1000, maxB
             ...(frames ? { sequenceDirectory: frames } : {}),
             onProgress(event) {
               job.stage = event.stage;
-              job.progress = event.stage === "render" && event.total > 0 ? event.completed / event.total : null;
+              job.progress = progressForStage(event);
               batch.touchedAt = Date.now();
               // The time left, from the frames drawn per second since drawing began (render-estimate.mjs).
               if (event.stage === "render" && Number.isInteger(event.completed)) {
