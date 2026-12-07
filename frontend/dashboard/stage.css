@@ -601,9 +601,20 @@
 .voice-button.rec:hover { background: color-mix(in srgb, var(--rec) 86%, #000); box-shadow: none; }
 @media (prefers-reduced-motion: reduce) { .note-field-box { animation: none; } }
 
-/* ---- no video yet: Projection Gate fills the stage center cleanly without clipping ---- */
+/* ---- no video yet: Chrome Loop Centerpiece fills the stage viewport edge-to-edge without clipping ---- */
+.panes.screening.first-open {
+  padding-top: 0;
+  padding-bottom: 0;
+}
+.panes.screening.first-open .stage-well {
+  grid-column: full-start / full-end;
+  padding: 0;
+}
+.panes.screening.first-open .stage {
+  box-shadow: none;
+}
 .screening .stage-group:has(> .first-run) {
-  width: 100%; height: 100%; max-height: 100%; min-height: 0; display: grid; place-items: center; overflow: hidden;
+  width: 100%; height: 100%; max-height: 100%; min-height: 0; display: grid; place-items: stretch; overflow: hidden;
 }
 .first-run {
   box-sizing: border-box; width: min(760px, 100%); display: grid; place-content: center; justify-items: stretch; gap: 16px;

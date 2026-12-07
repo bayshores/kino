@@ -1,7 +1,7 @@
 // The prompt box: where you type what you want while there is no visual video yet.
-// kino starts your own agent app with it, in a chat kino runs (backend/agent/chat.mjs): the chips
-// are the agent apps found on this computer (GET agents), the lines above the box the chat so far.
-// Once frame 1 lands, the stage takes over and notes / chat are how you talk to it.
+// kino starts your own agent app with it, in a chat kino runs (backend/agent/chat.mjs): the inline
+// agent picker inside the composer footer shows the installed agent apps (GET agents), and the
+// lines above the box show the chat so far. Once frame 1 lands, the stage takes over.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { agentApps } from "./api.js";
 import { copyText } from "./copyText.js";
@@ -145,6 +145,7 @@ export function PromptBox({
   setting = "",
   setup: _setup = false,
   autoFocus = false,
+  specBadge = "",
   initialPrompt = "",
   onInitialPromptConsumed,
   stagedMedia = [],
@@ -162,6 +163,7 @@ export function PromptBox({
   const tools = initialTools !== undefined ? initialTools : liveTools;
   const [text, setText] = useState("");
   const [picked, setPicked] = useState(null);
+  const [agentMenuOpen, setAgentMenuOpen] = useState(false);
   const [signedOutPrompt, setSignedOutPrompt] = useState(null);
   const [selectedStarter, setSelectedStarter] = useState(null);
   const [sending, setSending] = useState(false);
@@ -170,6 +172,7 @@ export function PromptBox({
   const [problem, setProblem] = useState("");
   const field = useRef(null);
   const fileRef = useRef(null);
+  const agentMenuRef = useRef(null);
   const sendingRef = useRef(false);
 
   useEffect(() => { if (autoFocus) field.current?.focus(); }, [autoFocus]);
@@ -192,11 +195,30 @@ export function PromptBox({
     return () => clearTimeout(timer);
   }, [copiedCmd]);
 
+  useEffect(() => {
+    if (!agentMenuOpen) return undefined;
+    const onPointerDown = (event) => {
+      if (!agentMenuRef.current?.contains(event.target)) setAgentMenuOpen(false);
+    };
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setAgentMenuOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [agentMenuOpen]);
+
   const running = alive(chat);
   const readiness = readinessState(apps, { picked, chat, setting });
   const { found, app } = readiness;
-  const none = readiness.kind === "none";
   const allSignedOut = readiness.kind === "signed-out";
+  const activeEntry = found.find((entry) => entry.kind === app) ?? readiness.signInTarget ?? found[0] ?? null;
   const uploadingMedia = stagedMedia.some((item) => item.uploading);
   const readyMedia = stagedMedia.filter((item) => item.src && !item.uploading && !item.error);
   const canSend = (Boolean(text.trim()) || readyMedia.length > 0) && !sending && !uploadingMedia && readiness.kind === "ready";
@@ -234,6 +256,7 @@ export function PromptBox({
   };
 
   const pick = (entry) => {
+    setAgentMenuOpen(false);
     if (entry.state === "signed-out") {
       setSignedOutPrompt(entry);
       setProblem("");
@@ -286,6 +309,7 @@ export function PromptBox({
           ) : null}
         </div>
       ) : null}
+
       <div className="pb-field">
         {stagedMedia.length > 0 ? (
           <ul className="pb-media-row" aria-label="Attached media">
@@ -305,6 +329,7 @@ export function PromptBox({
             })}
           </ul>
         ) : null}
+
         <textarea
           ref={field}
           value={text}
@@ -315,33 +340,90 @@ export function PromptBox({
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) send(event); }}
         />
+
         <div className="pb-field-rail">
-          <button
-            type="button"
-            className="pb-attach"
-            disabled={!onAttachFiles}
-            onClick={() => fileRef.current?.click()}
-            title="Attach video, audio, images, fonts, or 3D models"
-          >
-            <svg className="ui-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 3v10M3 8h10" /></svg>
-            <span>Attach</span>
-          </button>
-          <input
-            ref={fileRef}
-            type="file"
-            multiple
-            accept={ATTACH_ACCEPT}
-            hidden
-            aria-label="Attach media files"
-            onChange={(event) => {
-              const files = [...(event.target.files ?? [])];
-              event.target.value = "";
-              if (files.length) onAttachFiles?.(files);
-            }}
-          />
+          <div className="pb-rail-left">
+            <button
+              type="button"
+              className="pb-attach"
+              disabled={!onAttachFiles}
+              onClick={() => fileRef.current?.click()}
+              title="Attach video, audio, images, fonts, or 3D models"
+            >
+              <svg className="ui-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 3v10M3 8h10" /></svg>
+              <span>Attach</span>
+            </button>
+            <input
+              ref={fileRef}
+              type="file"
+              multiple
+              accept={ATTACH_ACCEPT}
+              hidden
+              aria-label="Attach media files"
+              onChange={(event) => {
+                const files = [...(event.target.files ?? [])];
+                event.target.value = "";
+                if (files.length) onAttachFiles?.(files);
+              }}
+            />
+
+            {readiness.kind === "checking" ? (
+              <span className="pb-agent-checking">Checking agents...</span>
+            ) : activeEntry ? (
+              <div className="pb-agent-wrap" ref={agentMenuRef}>
+                <button
+                  type="button"
+                  className={`pb-app pb-agent-trigger is-${activeEntry.state}${activeEntry.kind === app ? " on" : ""}`}
+                  aria-haspopup={found.length > 1 ? "menu" : undefined}
+                  aria-expanded={found.length > 1 ? agentMenuOpen : undefined}
+                  disabled={running}
+                  title={activeEntry.state === "signed-out" ? activeEntry.signIn : `kino runs your ${activeEntry.label}`}
+                  onClick={() => {
+                    if (found.length > 1) setAgentMenuOpen((open) => !open);
+                    else pick(activeEntry);
+                  }}
+                >
+                  <span className="pb-dot" aria-hidden="true" />
+                  <span>{activeEntry.label}</span>
+                  {activeEntry.state === "signed-out" ? <span className="pb-tag-note">sign in</span> : null}
+                  {found.length > 1 ? (
+                    <svg className={`ui-icon pb-chevron${agentMenuOpen ? " open" : ""}`} viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                      <path d="M4.5 6.5L8 10l3.5-3.5" />
+                    </svg>
+                  ) : null}
+                </button>
+                {agentMenuOpen && found.length > 1 ? (
+                  <div className="pb-agent-menu" role="menu" aria-label="The agent app kino starts">
+                    {found.map((entry) => (
+                      <button
+                        key={entry.kind}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={entry.kind === app}
+                        className={`pb-agent-option is-${entry.state}${entry.kind === app ? " on" : ""}`}
+                        onClick={() => pick(entry)}
+                      >
+                        <span className="pb-dot" aria-hidden="true" />
+                        <span className="pb-agent-option-name">{entry.label}</span>
+                        {entry.state === "signed-out" ? <span className="pb-tag-note">sign in</span> : null}
+                        {entry.kind === app ? (
+                          <svg className="ui-icon pb-check" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                            <path d="M3.5 8.5L6.5 11.5L12.5 4.5" />
+                          </svg>
+                        ) : null}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {specBadge ? <span className="pb-spec">{specBadge}</span> : null}
+          </div>
+
           <button
             type="submit"
-            className="pb-send"
+            className={`pb-send${canSend ? " is-ready" : ""}`}
             disabled={!canSend}
             aria-label="Send"
             title={uploadingMedia ? "Waiting for upload" : allSignedOut ? "Sign in to an agent app first" : "Send (Enter)"}
@@ -350,7 +432,9 @@ export function PromptBox({
           </button>
         </div>
       </div>
+
       {failed ? <p className="pb-problem" role="alert">{failed}</p> : null}
+
       <div className="pb-starters" role="group" aria-label="Studio starters">
         {STUDIO_STARTERS.map((starter, index) => (
           <button
@@ -381,32 +465,7 @@ export function PromptBox({
             </button>
           </span>
         </div>
-      ) : (
-        <div className="pb-apps" role="radiogroup" aria-label="The agent app kino starts">
-          {apps === null ? <span className="pb-quiet">Checking agent apps...</span> : null}
-          {found.map((entry) => (
-            <button
-              key={entry.kind}
-              type="button"
-              role="radio"
-              aria-checked={entry.kind === app}
-              disabled={running && entry.kind !== app}
-              className={`pb-app is-${entry.state}${entry.kind === app ? " on" : ""}`}
-              title={entry.state === "signed-out" ? entry.signIn : `kino runs your ${entry.label}`}
-              onClick={() => pick(entry)}
-            >
-              <span className="pb-dot" aria-hidden="true" />
-              {entry.label}
-              {entry.state === "signed-out" ? <span className="pb-quiet">sign in</span> : null}
-            </button>
-          ))}
-          {readiness.kind === "ready" && onOpenMcpSettings ? (
-            <button type="button" className="pb-mcp-link" onClick={onOpenMcpSettings}>
-              or drive from Claude Code / Codex via MCP
-            </button>
-          ) : null}
-        </div>
-      )}
+      ) : null}
 
       {signInRow ? (
         <div className="pb-ready pb-signin" role="status">
