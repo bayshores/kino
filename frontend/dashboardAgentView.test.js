@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { agentLabels, agentBy, withAgentLabels } from "./dashboard/agentLabels.js";
 import { FILL_MS, fillAt, nextFill } from "./dashboard/renderFill.js";
 import { agentGoal, canWake, firstOpenMode, formatStagedMediaPrompt, hasVisualScene, noVideoYet, renderStageInfo, renderTooltip, wakeFor, agentLog, asAsk, asSentence, agentOfCalls, agentSaid, agentTask, CREW_MS, crewAgents, crewFeed, currentCall, DETAIL_CHARS, leftWords, paneIdle, railAgents, renderDock, renderDoneFacts, minutes, needWords, planStep, shownAgent, specWords, stepWords, turnWords, undoableTurn, usefulDetails, verbKind, voiceLine } from "./dashboard/agentView.js";
+import { VIDEO_ASPECTS, VIDEO_RESOLUTIONS, dimensionsForFormat, matchFormatPreset } from "../engine/blocks/formats.js";
 
 const NOW = Date.parse("2026-10-26T10:00:30Z");
 const nova = { id: "a1", name: "Nova", kind: "claude-code", color: "#42c0b6", lastAt: "2026-10-26T10:00:20Z" };
@@ -319,4 +320,47 @@ test("hasVisualScene, firstOpenMode, renderTooltip, renderStageInfo, and formatS
     ]),
     'Cut a teaser\n\nAttached media:\n- "clip.mp4" (video/mp4 1920x1080 12.4s): src /api/media/m1',
   );
+});
+
+test("video format presets map aspect ratios and resolutions to even dimensions and round-trip matchFormatPreset", () => {
+  const idsOf = (collection) => (Array.isArray(collection)
+    ? collection.map((entry) => (typeof entry === "string" ? entry : entry.id ?? entry.value ?? entry.key))
+    : Object.keys(collection));
+  assert.deepEqual(idsOf(VIDEO_ASPECTS), ["16:9", "9:16", "1:1", "4:5"]);
+  assert.deepEqual(idsOf(VIDEO_RESOLUTIONS), ["720p", "1080p", "4k"]);
+
+  const expected = [
+    ["16:9", "720p", 1280, 720],
+    ["16:9", "1080p", 1920, 1080],
+    ["16:9", "4k", 3840, 2160],
+    ["9:16", "720p", 720, 1280],
+    ["9:16", "1080p", 1080, 1920],
+    ["9:16", "4k", 2160, 3840],
+    ["1:1", "720p", 720, 720],
+    ["1:1", "1080p", 1080, 1080],
+    ["1:1", "4k", 2160, 2160],
+    ["4:5", "720p", 720, 900],
+    ["4:5", "1080p", 1080, 1350],
+    ["4:5", "4k", 2160, 2700],
+  ];
+
+  for (const [aspect, resolution, width, height] of expected) {
+    const dim = dimensionsForFormat(aspect, resolution);
+    assert.equal(dim.width, width, `${aspect} ${resolution} width`);
+    assert.equal(dim.height, height, `${aspect} ${resolution} height`);
+    assert.equal(dim.width % 2, 0, `${aspect} ${resolution} width must be even`);
+    assert.equal(dim.height % 2, 0, `${aspect} ${resolution} height must be even`);
+
+    const matched = matchFormatPreset(width, height);
+    assert.equal(matched.aspect, aspect, `matchFormatPreset(${width}, ${height}).aspect`);
+    assert.equal(matched.resolution, resolution, `matchFormatPreset(${width}, ${height}).resolution`);
+    assert.equal(matched.width, width, `matchFormatPreset(${width}, ${height}).width`);
+    assert.equal(matched.height, height, `matchFormatPreset(${width}, ${height}).height`);
+    assert.equal(matched.custom, false, `matchFormatPreset(${width}, ${height}).custom`);
+  }
+
+  const custom = matchFormatPreset(1000, 500);
+  assert.equal(custom.width, 1000);
+  assert.equal(custom.height, 500);
+  assert.equal(custom.custom, true);
 });

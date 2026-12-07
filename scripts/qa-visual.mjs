@@ -151,7 +151,33 @@ async function launchHiddenApp({ dataDir, profileDir, dpr = 1 }) {
   return { app, page };
 }
 
+async function waitAnimationsSettled(page, maxWaitMs = 450) {
+  await page.evaluate(async (limit) => {
+    const deadline = performance.now() + limit;
+    while (performance.now() < deadline) {
+      const finiteRunning = document.getAnimations().filter((anim) => {
+        if (anim.playState !== "running") return false;
+        const timing = anim.effect?.getComputedTiming?.();
+        return timing && timing.iterations !== Infinity;
+      });
+      if (!finiteRunning.length) break;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  }, maxWaitMs).catch(() => {});
+}
+
+async function capturePagePng(app) {
+  const b64 = await app.evaluate(async ({ BrowserWindow }) => {
+    const w = BrowserWindow.getAllWindows()[0];
+    const image = await w.webContents.capturePage(undefined, { stayHidden: true });
+    return image.isEmpty() ? "" : image.toPNG().toString("base64");
+  });
+  return b64 ? Buffer.from(b64, "base64") : null;
+}
+
 async function setWindowState(app, page, { width, height, zoom = 1, theme = "dark" }) {
+  await page.mouse.move(4, 4).catch(() => {});
   await app.evaluate(({ BrowserWindow }, opts) => {
     for (const w of BrowserWindow.getAllWindows()) {
       w.setContentSize(opts.width, opts.height);
@@ -164,9 +190,11 @@ async function setWindowState(app, page, { width, height, zoom = 1, theme = "dar
     document.documentElement.dataset.theme = value;
   }, theme);
   await page.waitForTimeout(80);
+  await waitAnimationsSettled(page, 350);
 }
 
 async function navigateScreen(page, screen) {
+  await page.mouse.move(4, 4).catch(() => {});
   if (screen === "stage" || screen === "stage-timeline" || screen === "stage-history") {
     await page.keyboard.press("F1");
     await page.waitForSelector(".panes.screening:not(.dash-offstage)", { timeout: 10_000 });
@@ -188,6 +216,7 @@ async function navigateScreen(page, screen) {
         await page.waitForTimeout(300);
       }
     }
+    await waitAnimationsSettled(page, 350);
     return;
   }
   if (screen === "brief") {
@@ -195,27 +224,32 @@ async function navigateScreen(page, screen) {
     await page.waitForSelector(".project-switcher-menu", { timeout: 10_000 });
     await page.locator('.project-switcher-menu [role="menuitem"]', { hasText: /Brief/i }).first().click();
     await page.waitForSelector(".screen-wrap.is-brief", { timeout: 10_000 });
-    await page.waitForTimeout(350);
+    await waitAnimationsSettled(page, 450);
     return;
   }
   if (screen === "projects") {
     await page.click(".topline .brand");
     await page.waitForSelector(".screen-wrap.is-projects", { timeout: 10_000 });
+    await waitAnimationsSettled(page, 450);
     return;
   }
   if (screen === "settings") {
     await page.click('.topline button[aria-label="Settings"]');
     await page.waitForSelector(".screen-wrap.is-settings", { timeout: 10_000 });
+    await page.mouse.move(4, 4).catch(() => {});
+    await waitAnimationsSettled(page, 450);
     return;
   }
   if (screen === "crew") {
     await page.keyboard.press("F2");
     await page.waitForSelector(".screen-wrap.is-crew", { timeout: 10_000 });
+    await waitAnimationsSettled(page, 450);
     return;
   }
   if (screen === "inspire") {
     await page.keyboard.press("F3");
     await page.waitForSelector(".screen-wrap.is-inspire", { timeout: 10_000 });
+    await waitAnimationsSettled(page, 450);
     return;
   }
   if (screen === "library") {
@@ -225,7 +259,8 @@ async function navigateScreen(page, screen) {
       const imgs = [...document.querySelectorAll(".lib-grid .lib-img")];
       return imgs.length > 0 && imgs.every((img) => img.complete && img.naturalWidth > 0);
     }, { timeout: 10_000 }).catch(() => {});
-    await page.waitForTimeout(550);
+    await page.waitForTimeout(350);
+    await waitAnimationsSettled(page, 450);
     return;
   }
   if (screen === "share") {
@@ -234,21 +269,89 @@ async function navigateScreen(page, screen) {
     const open = await page.locator("#share-box").count();
     if (!open) await page.click("#share-button");
     await page.waitForSelector("#share-box", { timeout: 10_000 });
+    await waitAnimationsSettled(page, 450);
     return;
   }
   if (screen === "try-pick") {
     await page.keyboard.press("F1");
     await page.waitForSelector(".panes.screening:not(.dash-offstage)", { timeout: 10_000 });
-    const tryBtn = page.locator("button:has-text('Pick'), button:has-text('Compare')").first();
+    const tryBtn = page.locator(
+      "button:has-text('Answer it'), button:has-text('See the options'), button:has-text('See the sketches'), button:has-text('Pick'), button:has-text('Compare')"
+    ).first();
     if (await tryBtn.count()) {
       await tryBtn.click();
-      await page.waitForTimeout(150);
+      await page.waitForSelector(".screen-wrap.is-try", { timeout: 4_000 }).catch(() => {});
+      await waitAnimationsSettled(page, 450);
     }
   }
 }
 
+function shiftInvariantDiffRgba(imgA, imgB, pxRect, { step = 4, maxShift = 12, channelThreshold = 12 } = {}) {
+  if (imgA.width !== imgB.width || imgA.height !== imgB.height) return 0;
+  const x0 = Math.max(0, Math.floor(pxRect.x));
+  const y0 = Math.max(0, Math.floor(pxRect.y));
+  const x1 = Math.min(imgA.width, Math.ceil(pxRect.x + pxRect.w));
+  const y1 = Math.min(imgA.height, Math.ceil(pxRect.y + pxRect.h));
+  if (x1 - x0 <= step * 2 || y1 - y0 <= maxShift * 2 + step * 2) return 0;
+
+  const corners = [[x0 + 2, y0 + 2], [x1 - 3, y0 + 2], [x0 + 2, y1 - 3], [x1 - 3, y1 - 3]];
+  let bgR = 0; let bgG = 0; let bgB = 0;
+  for (const [cx, cy] of corners) {
+    const idx = (cy * imgA.width + cx) * 4;
+    bgR += imgA.data[idx]; bgG += imgA.data[idx + 1]; bgB += imgA.data[idx + 2];
+  }
+  bgR /= 4; bgG /= 4; bgB /= 4;
+
+  let minRatio = Infinity;
+  for (let dy = -maxShift; dy <= maxShift; dy += 1) {
+    let nonBg = 0;
+    let changed = 0;
+    for (let y = y0 + maxShift; y < y1 - maxShift; y += step) {
+      const yB = y + dy;
+      for (let x = x0; x < x1; x += step) {
+        const iA = (y * imgA.width + x) * 4;
+        const iB = (yB * imgB.width + x) * 4;
+        const dA = Math.abs(imgA.data[iA] - bgR) + Math.abs(imgA.data[iA + 1] - bgG) + Math.abs(imgA.data[iA + 2] - bgB);
+        const dB = Math.abs(imgB.data[iB] - bgR) + Math.abs(imgB.data[iB + 1] - bgG) + Math.abs(imgB.data[iB + 2] - bgB);
+        if (dA <= 24 && dB <= 24) continue;
+        nonBg += 1;
+        const mean = (Math.abs(imgA.data[iA] - imgB.data[iB]) + Math.abs(imgA.data[iA + 1] - imgB.data[iB + 1]) + Math.abs(imgA.data[iA + 2] - imgB.data[iB + 2])) / 3;
+        if (mean > channelThreshold) changed += 1;
+      }
+    }
+    const ratio = nonBg ? changed / nonBg : 0;
+    if (ratio < minRatio) minRatio = ratio;
+  }
+  return Number.isFinite(minRatio) ? minRatio : 0;
+}
+
+function rawDiffRatioRgba(imgA, imgB, { step = 12, channelThreshold = 12 } = {}) {
+  if (imgA.width !== imgB.width || imgA.height !== imgB.height) return 1;
+  let total = 0;
+  let changed = 0;
+  for (let y = 0; y < imgA.height; y += step) {
+    for (let x = 0; x < imgA.width; x += step) {
+      const idx = (y * imgA.width + x) * 4;
+      const mean = (Math.abs(imgA.data[idx] - imgB.data[idx]) + Math.abs(imgA.data[idx + 1] - imgB.data[idx + 1]) + Math.abs(imgA.data[idx + 2] - imgB.data[idx + 2])) / 3;
+      total += 1;
+      if (mean > channelThreshold) changed += 1;
+    }
+  }
+  return total ? changed / total : 0;
+}
+
 /** Records presented frames via Electron webContents.beginFrameSubscription(false, cb) and tiles them into a PNG contact sheet. */
-async function captureMotionStrip(app, action, outPath, { maxFrames = 36, settleMs = 700 } = {}) {
+async function captureMotionStrip(app, action, outPath, {
+  maxFrames = 48,
+  settleMs = 700,
+  pickCount = 12,
+  cropRect = null,
+  logicalViewport = { width: 1440, height: 900 },
+  nativeSize = false,
+  minFrames = 2,
+  minShiftInvariantDelta = 0,
+  minPixelDelta = 0.005,
+} = {}) {
   await app.evaluate(({ BrowserWindow }, limit) => {
     const w = BrowserWindow.getAllWindows()[0];
     globalThis.__qaStrip = { raw: [], t0: Date.now() };
@@ -263,7 +366,7 @@ async function captureMotionStrip(app, action, outPath, { maxFrames = 36, settle
 
   let frames = [];
   try {
-    await action();
+    if (typeof action === "function") await action();
     await new Promise((resolve) => setTimeout(resolve, settleMs));
   } finally {
     frames = await app.evaluate(({ BrowserWindow }) => {
@@ -275,19 +378,46 @@ async function captureMotionStrip(app, action, outPath, { maxFrames = 36, settle
     });
   }
 
-  if (!frames.length) return { file: outPath, frames: 0 };
+  if (!frames.length) return { file: outPath, frames: 0, tiled: 0, ok: false, reason: "no frames recorded" };
 
-  // Tile up to 12 evenly spaced frames into a 4-column PNG contact sheet.
-  const pickCount = Math.min(12, frames.length);
+  const count = Math.min(pickCount, frames.length);
   const picked = [];
-  for (let i = 0; i < pickCount; i += 1) {
-    const idx = pickCount === 1 ? 0 : Math.round((i * (frames.length - 1)) / (pickCount - 1));
+  for (let i = 0; i < count; i += 1) {
+    const idx = count === 1 ? 0 : Math.round((i * (frames.length - 1)) / (count - 1));
     picked.push(frames[idx]);
   }
-  const tileW = 480;
-  const tileH = 300;
-  const gap = 8;
-  const cols = Math.min(4, picked.length);
+
+  const firstDecoded = await decodePng(Buffer.from(picked[0].png, "base64"));
+  const midDecoded = await decodePng(Buffer.from(picked[Math.floor(picked.length / 2)].png, "base64"));
+  const lastDecoded = await decodePng(Buffer.from(picked.at(-1).png, "base64"));
+  const scaleX = firstDecoded.width / logicalViewport.width;
+  const scaleY = firstDecoded.height / logicalViewport.height;
+
+  let srcCrop = null;
+  if (cropRect) {
+    const x = Math.max(0, Math.floor(cropRect.left * scaleX));
+    const y = Math.max(0, Math.floor(cropRect.top * scaleY));
+    const w = Math.min(firstDecoded.width - x, Math.ceil(cropRect.width * scaleX));
+    const h = Math.min(firstDecoded.height - y, Math.ceil(cropRect.height * scaleY));
+    if (w > 8 && h > 8) srcCrop = { x, y, w, h };
+  }
+
+  const pixelDelta = Math.max(
+    rawDiffRatioRgba(firstDecoded, lastDecoded),
+    rawDiffRatioRgba(firstDecoded, midDecoded),
+  );
+  const shiftInvariantDelta = srcCrop
+    ? Math.max(
+        shiftInvariantDiffRgba(firstDecoded, lastDecoded, srcCrop),
+        shiftInvariantDiffRgba(firstDecoded, midDecoded, srcCrop),
+        shiftInvariantDiffRgba(midDecoded, lastDecoded, srcCrop),
+      )
+    : null;
+
+  const tileW = nativeSize && srcCrop ? srcCrop.w : 480;
+  const tileH = nativeSize && srcCrop ? srcCrop.h : 300;
+  const gap = 10;
+  const cols = Math.min(nativeSize ? 3 : 4, picked.length);
   const rows = Math.ceil(picked.length / cols);
   const canvas = createCanvas(cols * tileW + (cols + 1) * gap, rows * tileH + (rows + 1) * gap);
   const ctx = canvas.getContext("2d");
@@ -298,15 +428,102 @@ async function captureMotionStrip(app, action, outPath, { maxFrames = 36, settle
     const img = await loadImage(Buffer.from(picked[i].png, "base64"));
     const x = gap + (i % cols) * (tileW + gap);
     const y = gap + Math.floor(i / cols) * (tileH + gap);
-    ctx.drawImage(img, x, y, tileW, tileH);
-    ctx.fillStyle = "rgba(0, 0, 0, 0.72)";
-    ctx.fillRect(x, y + tileH - 22, 110, 22);
+    if (srcCrop) {
+      ctx.drawImage(img, srcCrop.x, srcCrop.y, srcCrop.w, srcCrop.h, x, y, tileW, tileH);
+    } else {
+      ctx.drawImage(img, x, y, tileW, tileH);
+    }
+    ctx.fillStyle = "rgba(0, 0, 0, 0.78)";
+    ctx.fillRect(x, y + tileH - 24, 130, 24);
     ctx.fillStyle = "#f4f2ec";
-    ctx.font = "13px sans-serif";
-    ctx.fillText(`#${i + 1} +${picked[i].dt}ms`, x + 6, y + tileH - 6);
+    ctx.font = "14px sans-serif";
+    ctx.fillText(`#${i + 1} +${picked[i].dt}ms`, x + 8, y + tileH - 7);
   }
   await writeFile(outPath, await canvas.encode("png"));
-  return { file: outPath, frames: frames.length, tiled: picked.length };
+
+  const ok = frames.length >= minFrames
+    && (minShiftInvariantDelta > 0
+      ? (shiftInvariantDelta ?? 0) >= minShiftInvariantDelta
+      : pixelDelta >= minPixelDelta);
+  return {
+    file: outPath,
+    frames: frames.length,
+    tiled: picked.length,
+    pixelDelta: Math.round(pixelDelta * 10000) / 10000,
+    ...(shiftInvariantDelta !== null ? { shiftInvariantDelta: Math.round(shiftInvariantDelta * 10000) / 10000 } : {}),
+    ok,
+  };
+}
+
+/** Saves a crisp 1:1 native-pixel crop of a CSS rect from a full 2x PNG buffer, with optional bottom telemetry strip. */
+async function saveNativeCrop(pngBuf, cssRect, outPath, {
+  logicalViewport = { width: 1440, height: 900 },
+  padCss = 24,
+  telemetry = null,
+} = {}) {
+  const img = await loadImage(pngBuf);
+  const sx = img.width / logicalViewport.width;
+  const sy = img.height / logicalViewport.height;
+  const x = Math.max(0, Math.floor((cssRect.left - padCss) * sx));
+  const y = Math.max(0, Math.floor((cssRect.top - padCss) * sy));
+  const x1 = Math.min(img.width, Math.ceil((cssRect.left + cssRect.width + padCss) * sx));
+  const y1 = Math.min(img.height, Math.ceil((cssRect.top + cssRect.height + padCss) * sy));
+  const w = Math.max(2, x1 - x);
+  const h = Math.max(2, y1 - y);
+  const footerH = telemetry ? 56 : 0;
+  const canvas = createCanvas(w, h + footerH);
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(img, x, y, w, h, 0, 0, w, h);
+  if (telemetry) {
+    ctx.fillStyle = "#141416";
+    ctx.fillRect(0, h, w, footerH);
+    ctx.fillStyle = "#2f2e2a";
+    ctx.fillRect(0, h, w, 2);
+    ctx.fillStyle = "#f4f2ec";
+    ctx.font = "20px monospace";
+    ctx.fillText(telemetry, 18, h + 35);
+  }
+  await writeFile(outPath, await canvas.encode("png"));
+  return { file: outPath, width: w, height: h + footerH };
+}
+
+/** Saves a crisp stacked 2x crop of two bands (e.g. topbar + voice/transport) at 1:1 native pixels. */
+async function saveStackedNativeCrops(pngBuf, bands, outPath, { logicalViewport = { width: 1440, height: 900 } } = {}) {
+  const img = await loadImage(pngBuf);
+  const sx = img.width / logicalViewport.width;
+  const sy = img.height / logicalViewport.height;
+  const slices = bands
+    .filter((b) => b.rect && b.rect.width > 0 && b.rect.height > 0)
+    .map((b) => {
+      const pad = b.padCss ?? 12;
+      const x = Math.max(0, Math.floor((b.rect.left - pad) * sx));
+      const y = Math.max(0, Math.floor((b.rect.top - pad) * sy));
+      const x1 = Math.min(img.width, Math.ceil((b.rect.left + b.rect.width + pad) * sx));
+      const y1 = Math.min(img.height, Math.ceil((b.rect.top + b.rect.height + pad) * sy));
+      return { label: b.label, x, y, w: Math.max(2, x1 - x), h: Math.max(2, y1 - y) };
+    });
+  if (!slices.length) return null;
+  const headerH = 34;
+  const gap = 12;
+  const totalW = Math.max(...slices.map((s) => s.w));
+  const totalH = slices.reduce((sum, s) => sum + headerH + s.h + gap, gap);
+  const canvas = createCanvas(totalW, totalH);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#161618";
+  ctx.fillRect(0, 0, totalW, totalH);
+  let cursorY = gap;
+  for (const s of slices) {
+    ctx.fillStyle = "#222226";
+    ctx.fillRect(0, cursorY, totalW, headerH);
+    ctx.fillStyle = "#f4f2ec";
+    ctx.font = "18px monospace";
+    ctx.fillText(s.label, 14, cursorY + 23);
+    cursorY += headerH;
+    ctx.drawImage(img, s.x, s.y, s.w, s.h, 0, cursorY, s.w, s.h);
+    cursorY += s.h + gap;
+  }
+  await writeFile(outPath, await canvas.encode("png"));
+  return { file: outPath, width: totalW, height: totalH };
 }
 
 async function diffAgainstBaseline(name, pngPath, baselineDir, diffDir) {
@@ -341,6 +558,7 @@ async function main() {
   await mkdir(outDir, { recursive: true });
 
   const dataDir = await mkdtemp(path.join(tmpdir(), "kino-qa-visual-data-"));
+  const dataDir2 = await mkdtemp(path.join(tmpdir(), "kino-qa-visual-data2-"));
   const profile1x = await mkdtemp(path.join(tmpdir(), "kino-qa-visual-p1-"));
   const profile2x = await mkdtemp(path.join(tmpdir(), "kino-qa-visual-p2-"));
 
@@ -350,8 +568,9 @@ async function main() {
     quick: opts.quick,
     baseline: opts.baseline,
     captures: [],
+    crops: [],
     motionStrips: [],
-    summary: { total: 0, auditPassed: 0, auditFailed: 0, pixelDiffs: 0 },
+    summary: { total: 0, auditPassed: 0, auditFailed: 0, motionFailed: 0, pixelDiffs: 0 },
   };
 
   let app1;
@@ -382,11 +601,18 @@ async function main() {
     await page.waitForSelector(".dash", { timeout: 30_000 });
     const runtime = await waitForRuntime(profile1x);
 
-    const recordShot = async (name) => {
+    const recordShot = async (name, { useCapturePage = false } = {}) => {
       const file = `${name}.png`;
       const pngPath = path.join(outDir, file);
+      await waitAnimationsSettled(page, 350);
       const audit = await page.evaluate(auditPageGeometry, { checkContrast: true });
-      await page.screenshot({ path: pngPath });
+      if (useCapturePage) {
+        const buf = await capturePagePng(app1);
+        if (buf) await writeFile(pngPath, buf);
+        else await page.screenshot({ path: pngPath });
+      } else {
+        await page.screenshot({ path: pngPath });
+      }
       const diff = await diffAgainstBaseline(file, pngPath, opts.baseline, diffDir);
       report.captures.push({ name, file, audit, ...(diff ? { diff } : {}) });
       report.summary.total += 1;
@@ -401,8 +627,8 @@ async function main() {
     //   - first-open-0-projects
     //   - first-open-staged-media (attached media chip + hovered starter preview)
     //   - first-open-no-agent & first-open-signed-out (actionable readiness strip)
-    await page.waitForSelector(".first-open-canvas .projection-gate", { timeout: 15_000 });
-    await page.waitForSelector(".prompt-box .pb-app, .prompt-box .pb-ready", { timeout: 6_000 }).catch(() => {});
+    await page.waitForSelector(".first-open-canvas .chrome-loop-stage", { timeout: 15_000 });
+    await page.waitForSelector(".prompt-box .pb-agent-trigger, .prompt-box .pb-app, .prompt-box .pb-ready", { timeout: 6_000 }).catch(() => {});
     for (const theme of themes) {
       for (const [w, h] of FIRST_OPEN_WIDTHS) {
         await setWindowState(app1, page, { width: w, height: h, zoom: 1, theme });
@@ -533,9 +759,9 @@ async function main() {
           for (const zoom of zooms) {
             await setWindowState(app1, page, { width: 1440, height: 900, zoom, theme });
             await navigateScreen(page, "stage-timeline");
-            await recordShot(`${project}-stage-zoom${Math.round(zoom * 100)}-${theme}`);
+            await recordShot(`${project}-stage-zoom${Math.round(zoom * 100)}-${theme}`, { useCapturePage: true });
             await navigateScreen(page, "settings");
-            await recordShot(`${project}-settings-zoom${Math.round(zoom * 100)}-${theme}`);
+            await recordShot(`${project}-settings-zoom${Math.round(zoom * 100)}-${theme}`, { useCapturePage: true });
           }
           await setWindowState(app1, page, { width: 1440, height: 900, zoom: 1, theme });
 
@@ -760,63 +986,187 @@ async function main() {
     await app1.close();
     app1 = null;
 
-    // Pass 2: 2x Retina beginFrameSubscription tiled motion contact sheets.
-    const launched2x = await launchHiddenApp({ dataDir, profileDir: profile2x, dpr: 2 });
+    // Pass 2: 2x Retina First-Open live motion strips + 2x native crops BEFORE seeding projects,
+    // followed by 2x Stage crops and Stage motion strips.
+    const launched2x = await launchHiddenApp({ dataDir: dataDir2, profileDir: profile2x, dpr: 2 });
     app2 = launched2x.app;
     const page2 = launched2x.page;
     await page2.waitForSelector(".dash", { timeout: 30_000 });
-    await page2.emulateMedia({ colorScheme: "dark" });
+    const runtime2 = await waitForRuntime(profile2x);
+    await page2.waitForSelector(".first-open-canvas .chrome-loop-stage", { timeout: 15_000 });
+    await page2.waitForSelector(".chrome-loop-3d canvas, .chrome-loop-3d video, .chrome-loop-3d img", { timeout: 8_000 }).catch(() => {});
+
+    const recordMotion = (name, result) => {
+      report.motionStrips.push({ name, ...result });
+      if (!result.ok) report.summary.motionFailed += 1;
+    };
+
+    for (const theme of themes) {
+      await setWindowState(app2, page2, { width: 1440, height: 900, zoom: 1, theme });
+      await page2.waitForTimeout(200);
+      const audit2 = await page2.evaluate(auditPageGeometry, { checkContrast: true });
+      const rects2 = await page2.evaluate(() => {
+        const box = (sel) => {
+          const el = document.querySelector(sel);
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 ? { left: r.left, top: r.top, width: r.width, height: r.height } : null;
+        };
+        const field = box(".pb-field");
+        const starters = box(".pb-starters");
+        let composer = field;
+        if (field && starters) {
+          const left = Math.min(field.left, starters.left);
+          const top = Math.min(field.top, starters.top);
+          const right = Math.max(field.left + field.width, starters.left + starters.width);
+          const bottom = Math.max(field.top + field.height, starters.top + starters.height);
+          composer = { left, top, width: right - left, height: bottom - top };
+        }
+        return { stage: box(".chrome-loop-stage"), composer, field };
+      });
+
+      // Native-res First-Open centerpiece live motion strip (6 frames over 1200ms) with shift-invariant delta check.
+      if (rects2.stage) {
+        const strip = await captureMotionStrip(
+          app2,
+          null,
+          path.join(outDir, `motion-first-open-centerpiece-${theme}.png`),
+          {
+            maxFrames: 60,
+            settleMs: 1200,
+            pickCount: 6,
+            cropRect: rects2.stage,
+            nativeSize: true,
+            minFrames: 4,
+            minShiftInvariantDelta: 0.02,
+          },
+        );
+        recordMotion(`first-open-centerpiece-${theme}`, strip);
+      }
+
+      // Crisp 2x native crops of centerpiece and composer (with telemetry strip).
+      const full2x = await capturePagePng(app2);
+      if (full2x && rects2.stage) {
+        const crop = await saveNativeCrop(full2x, rects2.stage, path.join(outDir, `crop-2x-first-open-centerpiece-${theme}.png`), { padCss: 32 });
+        report.crops.push({ name: `crop-2x-first-open-centerpiece-${theme}`, ...crop });
+      }
+      if (full2x && rects2.composer) {
+        const m = audit2.metrics ?? {};
+        const telemetry = `w:${m.composerWidth ?? "?"}px  off:${m.composerCenterOffsetPx ?? "?"}px  border:${m.composerBorderWidth ?? "?"}px  minBtn:${m.minButtonHeight ?? "?"}px  minC:${m.minContrastRatio ?? "?"}:1  ${theme}`;
+        const crop = await saveNativeCrop(full2x, rects2.composer, path.join(outDir, `crop-2x-first-open-composer-${theme}.png`), { padCss: 24, telemetry });
+        report.crops.push({ name: `crop-2x-first-open-composer-${theme}`, ...crop, metrics: m });
+      }
+
+      // Crisp 2x native crop with Format picker open.
+      const fmtBtn = page2.locator(".pb-format-trigger").first();
+      if (await fmtBtn.count()) {
+        await fmtBtn.click();
+        await page2.waitForSelector(".pb-picker-menu", { timeout: 4_000 }).catch(() => {});
+        await waitAnimationsSettled(page2, 300);
+        const openRect = await page2.evaluate(() => {
+          const a = document.querySelector(".pb-field")?.getBoundingClientRect();
+          const b = document.querySelector(".pb-picker-menu")?.getBoundingClientRect();
+          if (!a || !b) return null;
+          const left = Math.min(a.left, b.left);
+          const top = Math.min(a.top, b.top);
+          const right = Math.max(a.right, b.right);
+          const bottom = Math.max(a.bottom, b.bottom);
+          return { left, top, width: right - left, height: bottom - top };
+        });
+        const openPng = await capturePagePng(app2);
+        if (openPng && openRect) {
+          const crop = await saveNativeCrop(openPng, openRect, path.join(outDir, `crop-2x-first-open-pickers-open-${theme}.png`), { padCss: 20 });
+          report.crops.push({ name: `crop-2x-first-open-pickers-open-${theme}`, ...crop });
+        }
+        await page2.keyboard.press("Escape");
+        await page2.waitForTimeout(80);
+      }
+    }
+
+    // Seed projects in Pass 2 for 2x Stage crops and Stage motion strips.
+    await seedProjects(runtime2);
+    await fetch(`${runtime2.origin}/api/agent/project`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Kino-Owner": runtime2.ownerToken,
+        "x-kino-session": "qa-visual-agent-1",
+      },
+      body: JSON.stringify({ client: "claude-code", action: "open", id: "rich" }),
+    });
+    await page2.reload();
+    await page2.waitForSelector(".dash", { timeout: 30_000 });
     await page2.keyboard.press("F1");
     await page2.waitForSelector(".panes.screening:not(.dash-offstage)", { timeout: 30_000 });
-    const currentName2 = await page2.locator("#project-name").innerText().catch(() => "");
-    if (!currentName2.includes("QA Visual Reel")) {
-      await page2.click("#project-name");
-      await page2.waitForSelector(".project-switcher-menu", { timeout: 5_000 });
-      await page2.locator('.project-switcher-menu [role="menuitemradio"]', { hasText: /QA Visual Reel/i }).first().click();
-      await page2.waitForFunction(() => document.querySelector("#project-name")?.innerText.includes("QA Visual Reel"), { timeout: 10_000 });
-    }
-    await setWindowState(app2, page2, { width: 1440, height: 900, zoom: 1, theme: "dark" });
     await page2.waitForFunction(() => {
       const img = document.querySelector(".stage img");
       return Boolean(img && img.complete && img.naturalWidth > 0);
     }, { timeout: 15_000 });
-    await page2.waitForTimeout(300);
 
-    report.motionStrips.push({
-      name: "theme-switch",
-      ...await captureMotionStrip(app2, () => page2.click(".theme-switch"), path.join(outDir, "motion-theme-switch.png"), { settleMs: 700 }),
-    });
-    report.motionStrips.push({
-      name: "history-toggle",
-      ...await captureMotionStrip(app2, () => page2.click(".history-toggle"), path.join(outDir, "motion-history-toggle.png"), { settleMs: 360 }),
-    });
-    report.motionStrips.push({
-      name: "timeline-toggle",
-      ...await captureMotionStrip(app2, () => page2.click(".timeline-toggle"), path.join(outDir, "motion-timeline-toggle.png"), { settleMs: 360 }),
-    });
+    for (const theme of themes) {
+      await setWindowState(app2, page2, { width: 1440, height: 900, zoom: 1, theme });
+      await page2.waitForTimeout(150);
+      const stageBands = await page2.evaluate(() => {
+        const box = (sel) => {
+          const el = document.querySelector(sel);
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 ? { left: r.left, top: r.top, width: r.width, height: r.height } : null;
+        };
+        const voice = box(".voice");
+        const tb = box(".transport-buttons");
+        const tm = box(".transport-marks");
+        const voiceParts = [voice, tb, tm].filter(Boolean);
+        let voiceUnion = null;
+        if (voiceParts.length) {
+          const left = Math.min(...voiceParts.map((r) => r.left));
+          const top = Math.min(...voiceParts.map((r) => r.top));
+          const right = Math.max(...voiceParts.map((r) => r.left + r.width));
+          const bottom = Math.max(...voiceParts.map((r) => r.top + r.height));
+          voiceUnion = { left, top, width: right - left, height: bottom - top };
+        }
+        return { topbar: box(".topline"), voiceUnion };
+      });
+      const stagePng = await capturePagePng(app2);
+      if (stagePng) {
+        const crop = await saveStackedNativeCrops(stagePng, [
+          { label: `TOPBAR 2x (${theme})`, rect: stageBands.topbar, padCss: 0 },
+          { label: `VOICE & TRANSPORT 2x (${theme})`, rect: stageBands.voiceUnion, padCss: 12 },
+        ], path.join(outDir, `crop-2x-stage-topbar-and-voice-${theme}.png`));
+        if (crop) report.crops.push({ name: `crop-2x-stage-topbar-and-voice-${theme}`, ...crop });
+      }
+    }
+
+    await setWindowState(app2, page2, { width: 1440, height: 900, zoom: 1, theme: "dark" });
+    await page2.waitForTimeout(200);
+
+    recordMotion("theme-switch", await captureMotionStrip(app2, () => page2.click(".theme-switch"), path.join(outDir, "motion-theme-switch.png"), { settleMs: 700, minFrames: 3 }));
+    recordMotion("history-toggle", await captureMotionStrip(app2, () => page2.click(".history-toggle"), path.join(outDir, "motion-history-toggle.png"), { settleMs: 360, minFrames: 2 }));
+    recordMotion("timeline-toggle", await captureMotionStrip(app2, () => page2.click(".timeline-toggle"), path.join(outDir, "motion-timeline-toggle.png"), { settleMs: 360, minFrames: 2 }));
     await page2.click('.topline button[aria-label="Settings"]');
     await page2.waitForSelector(".screen-wrap.is-settings", { timeout: 10_000 });
-    report.motionStrips.push({
-      name: "settings-return",
-      ...await captureMotionStrip(app2, async () => {
-        await page2.click('.page-foot[data-view="main"]');
-        await page2.waitForSelector(".panes.screening:not(.dash-offstage)", { timeout: 10_000 });
-      }, path.join(outDir, "motion-settings-return.png"), { settleMs: 300 }),
-    });
+    recordMotion("settings-return", await captureMotionStrip(app2, async () => {
+      await page2.click('.page-foot[data-view="main"]');
+      await page2.waitForSelector(".panes.screening:not(.dash-offstage)", { timeout: 10_000 });
+    }, path.join(outDir, "motion-settings-return.png"), { settleMs: 300, minFrames: 2 }));
   } finally {
     await app1?.close().catch(() => {});
     await app2?.close().catch(() => {});
     await rm(profile1x, { recursive: true, force: true });
     await rm(profile2x, { recursive: true, force: true });
     await rm(dataDir, { recursive: true, force: true });
+    await rm(dataDir2, { recursive: true, force: true });
   }
 
   report.durationMs = Date.now() - started;
   await writeFile(path.join(outDir, "report.json"), JSON.stringify(report, null, 2));
   const pruned = opts.out ? [] : await pruneOldRuns(QA_BASE, KEEP_RUNS);
   console.log(`qa:visual finished in ${(report.durationMs / 1000).toFixed(1)} s -> ${outDir}`);
-  console.log(`captures: ${report.summary.total} (audit passed: ${report.summary.auditPassed}, audit failed: ${report.summary.auditFailed}, pixel diffs: ${report.summary.pixelDiffs}); motion strips: ${report.motionStrips.length}`);
+  console.log(`captures: ${report.summary.total} (audit passed: ${report.summary.auditPassed}, audit failed: ${report.summary.auditFailed}, pixel diffs: ${report.summary.pixelDiffs}); motion strips: ${report.motionStrips.length} (motion failed: ${report.summary.motionFailed}); 2x crops: ${report.crops.length}`);
   if (pruned.length) console.log(`pruned old runs: ${pruned.join(", ")}`);
+  if (report.summary.auditFailed > 0 || report.summary.motionFailed > 0 || report.summary.pixelDiffs > 0) {
+    process.exitCode = 1;
+  }
 }
 
 await main();

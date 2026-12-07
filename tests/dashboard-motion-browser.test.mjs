@@ -9,6 +9,29 @@ import { q, sleep, startDashboard } from "./dashboard-browser.support.mjs";
 const AGENT_SESSION = "motion-guards-agent-1";
 
 let ctx;
+let seeded = false;
+
+async function ensureSeeded() {
+  if (seeded) return;
+  seeded = true;
+  await agent("project", { action: "create", id: "motion", name: "Motion Check", width: 1280, height: 720, duration: 4 });
+  await agent("edit", {
+    project: "motion",
+    ops: [
+      { op: "add_layer", type: "rectangle", name: "Card", x: 180, y: 120, width: 920, height: 480, fill: "#2a4f6e" },
+      { op: "add_layer", type: "text", name: "Title", text: "Retina Motion Guard", x: 240, y: 300, width: 800, height: 100, fontSize: 64, color: "#f4f2ec" },
+    ],
+  });
+  await ctx.browser.send("Emulation.setEmulatedMedia", {
+    features: [
+      { name: "prefers-reduced-motion", value: "no-preference" },
+      { name: "prefers-color-scheme", value: "dark" },
+    ],
+  });
+  await ctx.open(`${ctx.appUrl}?project=motion`);
+  await ctx.browser.setViewport(1440, 900, { scaleFactor: 2 });
+  await ctx.browser.setTheme("dark");
+}
 
 async function agent(verb, body = {}) {
   const response = await ctx.server.api(`/api/agent/${verb}`, {
@@ -75,18 +98,100 @@ function isSolidBlack(img) {
   return dark / pts.length > 0.95;
 }
 
+/** Maps a CSS rect into physical image pixel bounds. */
+function rectToPixels(img, rect, logicalW = 1440, logicalH = 900) {
+  const sx = img.width / logicalW;
+  const sy = img.height / logicalH;
+  return {
+    x0: Math.max(0, Math.floor(rect.left * sx)),
+    y0: Math.max(0, Math.floor(rect.top * sy)),
+    x1: Math.min(img.width, Math.ceil((rect.left + rect.width) * sx)),
+    y1: Math.min(img.height, Math.ceil((rect.top + rect.height) * sy)),
+  };
+}
+
+/**
+ * Shift-invariant non-background pixel diff inside a CSS rect across vertical shifts dy in [-maxShift..+maxShift].
+ * A rigid vertically bobbing 2D image aligns at some dy -> ~0% diff; genuine 3D rotation / sprocket motion stays >= 3%.
+ */
+function shiftInvariantRectDiff(imgA, imgB, rect, { step = 4, maxShift = 12, channelThreshold = 12 } = {}) {
+  if (imgA.width !== imgB.width || imgA.height !== imgB.height) return { minRatio: 0, nonBgCount: 0 };
+  const { x0, y0, x1, y1 } = rectToPixels(imgA, rect);
+  if (x1 - x0 <= step * 2 || y1 - y0 <= maxShift * 2 + step * 2) return { minRatio: 0, nonBgCount: 0 };
+
+  // Estimate background color from the 4 corners of the rect.
+  const corners = [
+    [x0 + 2, y0 + 2],
+    [x1 - 3, y0 + 2],
+    [x0 + 2, y1 - 3],
+    [x1 - 3, y1 - 3],
+  ];
+  let bgR = 0; let bgG = 0; let bgB = 0;
+  for (const [cx, cy] of corners) {
+    const idx = (cy * imgA.width + cx) * 4;
+    bgR += imgA.data[idx];
+    bgG += imgA.data[idx + 1];
+    bgB += imgA.data[idx + 2];
+  }
+  bgR /= corners.length;
+  bgG /= corners.length;
+  bgB /= corners.length;
+
+  let minRatio = Infinity;
+  let bestNonBg = 0;
+  for (let dy = -maxShift; dy <= maxShift; dy += 1) {
+    let nonBg = 0;
+    let changed = 0;
+    for (let y = y0 + maxShift; y < y1 - maxShift; y += step) {
+      const yB = y + dy;
+      for (let x = x0; x < x1; x += step) {
+        const idxA = (y * imgA.width + x) * 4;
+        const idxB = (yB * imgB.width + x) * 4;
+        const rA = imgA.data[idxA]; const gA = imgA.data[idxA + 1]; const bA = imgA.data[idxA + 2];
+        const rB = imgB.data[idxB]; const gB = imgB.data[idxB + 1]; const bB = imgB.data[idxB + 2];
+        const bgDistA = Math.abs(rA - bgR) + Math.abs(gA - bgG) + Math.abs(bA - bgB);
+        const bgDistB = Math.abs(rB - bgR) + Math.abs(gB - bgG) + Math.abs(bB - bgB);
+        if (bgDistA <= 24 && bgDistB <= 24) continue;
+        nonBg += 1;
+        const meanDelta = (Math.abs(rA - rB) + Math.abs(gA - gB) + Math.abs(bA - bB)) / 3;
+        if (meanDelta > channelThreshold) changed += 1;
+      }
+    }
+    const ratio = nonBg ? changed / nonBg : 0;
+    if (ratio < minRatio) {
+      minRatio = ratio;
+      bestNonBg = nonBg;
+    }
+  }
+  return { minRatio: Number.isFinite(minRatio) ? minRatio : 0, nonBgCount: bestNonBg };
+}
+
+/** Raw pixel change fraction inside a CSS rect (no shift allowance). */
+function rawRectDiff(imgA, imgB, rect, { step = 4, channelThreshold = 12 } = {}) {
+  if (imgA.width !== imgB.width || imgA.height !== imgB.height) return 1;
+  const { x0, y0, x1, y1 } = rectToPixels(imgA, rect);
+  let total = 0;
+  let changed = 0;
+  for (let y = y0; y < y1; y += step) {
+    for (let x = x0; x < x1; x += step) {
+      const idx = (y * imgA.width + x) * 4;
+      const meanDelta = (
+        Math.abs(imgA.data[idx] - imgB.data[idx])
+        + Math.abs(imgA.data[idx + 1] - imgB.data[idx + 1])
+        + Math.abs(imgA.data[idx + 2] - imgB.data[idx + 2])
+      ) / 3;
+      total += 1;
+      if (meanDelta > channelThreshold) changed += 1;
+    }
+  }
+  return total ? changed / total : 0;
+}
+
 before(async () => {
+  // Start cleanly at 0 projects to guard First-Open 3D motion first; stage tests lazily call ensureSeeded().
   ctx = await startDashboard({ prefix: "kino-motion-guards-", scaleFactor: 2, rateCheckMs: 0 });
-  await agent("project", { action: "create", id: "motion", name: "Motion Check", width: 1280, height: 720, duration: 4 });
-  await agent("edit", {
-    project: "motion",
-    ops: [
-      { op: "add_layer", type: "rectangle", name: "Card", x: 180, y: 120, width: 920, height: 480, fill: "#2a4f6e" },
-      { op: "add_layer", type: "text", name: "Title", text: "Retina Motion Guard", x: 240, y: 300, width: 800, height: 100, fontSize: 64, color: "#f4f2ec" },
-    ],
-  });
   await ctx.browser.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
-  await ctx.open(`${ctx.appUrl}?project=motion`);
+  await ctx.open(ctx.appUrl);
   await ctx.browser.setViewport(1440, 900, { scaleFactor: 2 });
   await ctx.browser.setTheme("dark");
 });
@@ -95,7 +200,118 @@ after(async () => {
   await ctx?.stop();
 });
 
+test("2x Retina First-Open 3D chrome loop renders live pixel motion and freezes under hidden/reduced-motion", async () => {
+  const { browser } = ctx;
+  await browser.setViewport(1440, 900, { scaleFactor: 2 });
+  await browser.setTheme("dark");
+  await browser.send("Emulation.setEmulatedMedia", {
+    features: [
+      { name: "prefers-reduced-motion", value: "no-preference" },
+      { name: "prefers-color-scheme", value: "dark" },
+    ],
+  });
+  await browser.waitFor(`!!document.querySelector(".chrome-loop-stage .chrome-loop-3d canvas, .chrome-loop-stage .chrome-loop-3d video")`,
+    { timeout: 8000, what: "First-Open .chrome-loop-3d live canvas or video" });
+  // Let initial mount animation settle so .pb-field is completely steady during capture.
+  await sleep(250);
+
+  const rects = await browser.evaluate(`(() => {
+    const stage = document.querySelector(".chrome-loop-stage")?.getBoundingClientRect();
+    const field = document.querySelector(".pb-field")?.getBoundingClientRect();
+    if (!stage || !field) return null;
+    return {
+      stage: { left: stage.left, top: stage.top, width: stage.width, height: stage.height },
+      field: { left: field.left, top: field.top, width: field.width, height: field.height },
+    };
+  })()`);
+  assert.ok(rects && rects.stage.width >= 160 && rects.field.width >= 600, `expected sized First-Open rects: ${JSON.stringify(rects)}`);
+
+  // 1. Live 2x Retina motion over 750 ms: shift-invariant internal pixel diff >= 3%, composer stable < 0.5%.
+  const frames = await browser.recordFrames(null, { maxFrames: 60, maxMs: 900, settleMs: 750 });
+  assert.ok(frames.length >= 6, `expected >= 6 presented 2x frames over 750 ms on First-Open, got ${frames.length}`);
+  assert.ok(frames[0].width >= 1440 * 1.5, `expected 2x Retina frame width >= 2160, got ${frames[0].width}`);
+
+  const startImg = await decodePng(Buffer.from(frames[0].pngBase64, "base64"));
+  const midImg = await decodePng(Buffer.from(frames[Math.floor(frames.length / 2)].pngBase64, "base64"));
+  const endImg = await decodePng(Buffer.from(frames.at(-1).pngBase64, "base64"));
+
+  const diffStartEnd = shiftInvariantRectDiff(startImg, endImg, rects.stage, { step: 4, maxShift: 12 });
+  const diffStartMid = shiftInvariantRectDiff(startImg, midImg, rects.stage, { step: 4, maxShift: 12 });
+  const diffMidEnd = shiftInvariantRectDiff(midImg, endImg, rects.stage, { step: 4, maxShift: 12 });
+  const bestShiftInvariant = Math.max(diffStartEnd.minRatio, diffStartMid.minRatio, diffMidEnd.minRatio);
+  assert.ok(diffStartEnd.nonBgCount > 100, `expected rendered non-background 3D chrome loop pixels, got ${diffStartEnd.nonBgCount}`);
+  assert.ok(bestShiftInvariant >= 0.03,
+    `First-Open 3D chrome loop shift-invariant pixel diff too low (${(bestShiftInvariant * 100).toFixed(2)}%, need >= 3%; start->end=${(diffStartEnd.minRatio * 100).toFixed(2)}%, start->mid=${(diffStartMid.minRatio * 100).toFixed(2)}%, mid->end=${(diffMidEnd.minRatio * 100).toFixed(2)}%)`);
+
+  const fieldDiff = rawRectDiff(startImg, endImg, rects.field, { step: 4 });
+  assert.ok(fieldDiff < 0.005, `First-Open .pb-field flickered during idle 3D loop (${(fieldDiff * 100).toFixed(2)}% changed, need < 0.5%)`);
+
+  // 2. Reduced motion: centerpiece pixel diff <= 0.1% over 400 ms and 0 RAF calls.
+  await browser.send("Emulation.setEmulatedMedia", {
+    features: [
+      { name: "prefers-reduced-motion", value: "reduce" },
+      { name: "prefers-color-scheme", value: "dark" },
+    ],
+  });
+  try {
+    await browser.waitFor(`matchMedia("(prefers-reduced-motion: reduce)").matches`, { timeout: 2000, what: "reduced motion enabled" });
+    await sleep(120);
+    const rmBefore = await browser.send("capture", {}, 5000);
+    const rmRaf = await browser.evaluate(`(async () => {
+      let rafCalls = 0;
+      const origRaf = window.requestAnimationFrame;
+      window.requestAnimationFrame = function patchedRaf(cb) { rafCalls += 1; return origRaf.call(window, cb); };
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      } finally {
+        window.requestAnimationFrame = origRaf;
+      }
+      return rafCalls;
+    })()`);
+    const rmAfter = await browser.send("capture", {}, 5000);
+    const rmBeforeImg = await decodePng(Buffer.from(rmBefore.data, "base64"));
+    const rmAfterImg = await decodePng(Buffer.from(rmAfter.data, "base64"));
+    const rmDiff = rawRectDiff(rmBeforeImg, rmAfterImg, rects.stage, { step: 4 });
+    assert.ok(rmDiff <= 0.001, `centerpiece moved under prefers-reduced-motion: reduce (${(rmDiff * 100).toFixed(3)}% changed, need <= 0.1%)`);
+    assert.equal(rmRaf, 0, `First-Open scheduled ${rmRaf} requestAnimationFrame calls under prefers-reduced-motion: reduce`);
+  } finally {
+    await browser.send("Emulation.setEmulatedMedia", {
+      features: [
+        { name: "prefers-reduced-motion", value: "no-preference" },
+        { name: "prefers-color-scheme", value: "dark" },
+      ],
+    });
+  }
+  await browser.waitFor(`!matchMedia("(prefers-reduced-motion: reduce)").matches`, { timeout: 2000, what: "normal motion restored" });
+
+  // 3. Hidden window: spoof document.hidden = true + visibilitychange, count RAF over 400 ms -> assert 0.
+  const hiddenRaf = await browser.evaluate(`(async () => {
+    const visDesc = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
+    const hidDesc = Object.getOwnPropertyDescriptor(Document.prototype, "hidden");
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    let rafCalls = 0;
+    const origRaf = window.requestAnimationFrame;
+    window.requestAnimationFrame = function patchedRaf(cb) { rafCalls += 1; return origRaf.call(window, cb); };
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    } finally {
+      window.requestAnimationFrame = origRaf;
+      if (visDesc) Object.defineProperty(document, "visibilityState", visDesc);
+      else delete document.visibilityState;
+      if (hidDesc) Object.defineProperty(document, "hidden", hidDesc);
+      else delete document.hidden;
+      document.dispatchEvent(new Event("visibilitychange"));
+    }
+    return rafCalls;
+  })()`);
+  assert.equal(hiddenRaf, 0, `First-Open 3D chrome loop scheduled ${hiddenRaf} requestAnimationFrame calls while document.hidden=true`);
+});
+
 test("2x Retina theme switch expands smoothly from button origin past 50% and completes across all 4 corners", async () => {
+  await ensureSeeded();
   const { browser } = ctx;
   await browser.setTheme("dark");
   // Let transient seed-edit presence markers and the lingering [MCP] Stage pill settle so
@@ -198,6 +414,7 @@ test("2x Retina theme switch expands smoothly from button origin past 50% and co
 });
 
 test("History toggle at 1440px produces smooth FLIP motion (not a 1-frame teleport)", async () => {
+  await ensureSeeded();
   const { browser } = ctx;
   await browser.setViewport(1440, 900, { scaleFactor: 2 });
   await browser.setTheme("light");
@@ -244,6 +461,7 @@ test("History toggle at 1440px produces smooth FLIP motion (not a 1-frame telepo
 });
 
 test("Settings -> Stage return has zero solid-black flash frames", async () => {
+  await ensureSeeded();
   const { browser } = ctx;
   await browser.setViewport(1440, 900, { scaleFactor: 2 });
   await browser.setTheme("light");
@@ -269,6 +487,7 @@ test("Settings -> Stage return has zero solid-black flash frames", async () => {
 });
 
 test("prefers-reduced-motion completes theme switch in <= 2 frames and keeps document.getAnimations() empty", async () => {
+  await ensureSeeded();
   const { browser } = ctx;
   await browser.setTheme("dark");
   await browser.send("Emulation.setEmulatedMedia", {
@@ -319,6 +538,7 @@ test("prefers-reduced-motion completes theme switch in <= 2 frames and keeps doc
 });
 
 test("2x Retina Chat and Stage live-working state reveal animates cleanly and honors prefers-reduced-motion", async () => {
+  await ensureSeeded();
   const { browser } = ctx;
   // Restore normal motion first.
   await browser.send("Emulation.setEmulatedMedia", {

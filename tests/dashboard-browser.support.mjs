@@ -431,11 +431,11 @@ export async function startDashboard({ prefix = "kino-dashboard-browser-", env, 
     await browser.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: scaleFactor, mobile: false });
     if (slowdown > 1) await browser.send("Emulation.setCPUThrottlingRate", { rate: slowdown });
 
-    /** Loads the dashboard fresh and waits for its first real stage frame or Projection Gate. */
+    /** Loads the dashboard fresh and waits for its first real stage frame or First-Open canvas. */
     const open = async (url = appUrl) => {
       await browser.send("Page.navigate", { url });
-      await browser.waitFor(`(() => { const image = document.querySelector(".stage img"); return !!(image && image.complete && image.naturalWidth); })() || !!document.querySelector(".phone-stack .stage img") || !!document.querySelector(".first-open-canvas .projection-gate")`,
-        { timeout: 30_000, what: "the dashboard's first stage frame or Projection Gate" });
+      await browser.waitFor(`(() => { const image = document.querySelector(".stage img"); return !!(image && image.complete && image.naturalWidth); })() || !!document.querySelector(".phone-stack .stage img") || !!document.querySelector(".first-open-canvas .projection-gate, .first-open-canvas .chrome-loop-stage")`,
+        { timeout: 30_000, what: "the dashboard's first stage frame or First-Open canvas" });
     };
     const reviewKey = async () => {
       const response = await server.api("/api/dashboard/review-key", { method: "POST", headers: { "sec-fetch-site": "same-origin", origin: server.baseUrl } });
@@ -501,12 +501,35 @@ export function auditPageGeometry(options = {}) {
   };
   const isVisible = (el) => {
     if (!el || el.closest("[inert]")) return false;
-    const style = getComputedStyle(el);
-    if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity) < 0.05) return false;
+    for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
+      const st = getComputedStyle(node);
+      if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity) < 0.05) return false;
+      if (node === document.body) break;
+    }
     const rect = el.getBoundingClientRect();
     if (rect.width < 2 || rect.height < 2) return false;
     if (rect.bottom < 0 || rect.top > window.innerHeight || rect.right < 0 || rect.left > window.innerWidth) return false;
     return true;
+  };
+  const round1 = (value) => Math.round(value * 10) / 10;
+  const rectInfo = (el) => {
+    if (!el || !isVisible(el)) return null;
+    const r = el.getBoundingClientRect();
+    return {
+      left: round1(r.left),
+      top: round1(r.top),
+      right: round1(r.right),
+      bottom: round1(r.bottom),
+      width: round1(r.width),
+      height: round1(r.height),
+      centerX: round1(r.left + r.width / 2),
+      centerY: round1(r.top + r.height / 2),
+    };
+  };
+  const overlapArea = (a, b) => {
+    const ox = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+    const oy = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+    return ox * oy;
   };
   const visibleText = (el) => {
     let text = "";
@@ -573,18 +596,41 @@ export function auditPageGeometry(options = {}) {
     }
   }
 
-  // Primary and top button minimum height (>= 32 px).
+  // Primary, top-bar, voice, composer and menu button minimum height (>= 31.5 px).
   const smallButtons = [];
-  for (const el of document.querySelectorAll(".topline .top-button, .topline .top-render, .voice-button, .ui-btn.primary")) {
+  let minButtonHeight = null;
+  for (const el of document.querySelectorAll(
+    ".topline button:not(.brand):not(.message-undo), .voice button, .ui-btn.primary, .prompt-box button:not(.pb-media-remove), .pb-agent-menu button, .pb-picker-menu button, .project-switcher-menu [role='menuitem'], .project-switcher-menu [role='menuitemradio'], .studio-popover [role='menuitem'], [role='menu']:not(.menu) [role='menuitem'], [role='menu']:not(.menu) [role='menuitemradio'], [role='listbox']:not(#command-list) [role='option']:not(.voice-block)"
+  )) {
     if (!isVisible(el) || el.disabled) continue;
     const rect = el.getBoundingClientRect();
+    const h = round1(rect.height);
+    if (minButtonHeight === null || h < minButtonHeight) minButtonHeight = h;
     if (rect.height < 31.5) {
-      smallButtons.push({ element: describeEl(el), height: Math.round(rect.height * 10) / 10 });
+      smallButtons.push({ element: describeEl(el), height: h });
+    }
+  }
+
+  // Zero-width topbar label collapse: visible project switcher button whose label collapsed < 24 px.
+  const collapsedLabels = [];
+  for (const labelEl of document.querySelectorAll(".topline .project-name-text")) {
+    const owner = labelEl.closest(".project-name") || labelEl.parentElement;
+    if (!owner || !isVisible(owner)) continue;
+    if (getComputedStyle(labelEl).display === "none") continue;
+    if (!(labelEl.textContent || "").trim()) continue;
+    const rect = labelEl.getBoundingClientRect();
+    if (rect.width < 24) {
+      collapsedLabels.push({
+        element: describeEl(labelEl),
+        text: (labelEl.textContent || "").trim().slice(0, 40),
+        width: round1(rect.width),
+      });
     }
   }
 
   // Stage controls must stay aligned with the stage center column (no side-margin leaks).
   const marginLeaks = [];
+  const stageHudIssues = [];
   const screening = document.querySelector(".panes.screening");
   const well = screening?.querySelector(".stage-well");
   if (screening && well && !document.querySelector(".dash.phone") && isVisible(well)) {
@@ -595,6 +641,183 @@ export function auditPageGeometry(options = {}) {
       const rect = el.getBoundingClientRect();
       if (rect.left < wellRect.left - 16 || rect.right > wellRect.right + 16 || rect.left < -1 || rect.right > innerWidth + 1) {
         marginLeaks.push({ element: sel, rect: { left: Math.round(rect.left), right: Math.round(rect.right) }, well: { left: Math.round(wellRect.left), right: Math.round(wellRect.right) } });
+      }
+    }
+
+    // Stage HUD containment inside .stage and pairwise collision checks across .stage-well overlays.
+    const stageEl = well.querySelector(".stage");
+    if (stageEl && isVisible(stageEl)) {
+      const stageRect = stageEl.getBoundingClientRect();
+      const hudItems = [];
+      for (const el of well.querySelectorAll(".live-dock, .stage-work-pill-anchor, .rendering, .stage-agent-mark")) {
+        if (!isVisible(el)) continue;
+        let rect = el.getBoundingClientRect();
+        // Include visible agent-mark name tag below the 28x28 mark for collision detection.
+        if (el.classList.contains("stage-agent-mark")) {
+          const nameEl = el.querySelector(".stage-agent-mark-name");
+          if (nameEl && isVisible(nameEl)) {
+            const nr = nameEl.getBoundingClientRect();
+            rect = {
+              left: Math.min(rect.left, nr.left),
+              top: Math.min(rect.top, nr.top),
+              right: Math.max(rect.right, nr.right),
+              bottom: Math.max(rect.bottom, nr.bottom),
+            };
+          }
+        }
+        const isMarginRestMark = el.classList.contains("stage-agent-mark")
+          && !el.classList.contains("is-over")
+          && !el.classList.contains("is-riding");
+        const bounds = isMarginRestMark ? wellRect : stageRect;
+        const tol = 2;
+        if (rect.left < bounds.left - tol || rect.right > bounds.right + tol || rect.top < bounds.top - tol || rect.bottom > bounds.bottom + tol) {
+          stageHudIssues.push({
+            kind: isMarginRestMark ? "well-overflow" : "stage-overflow",
+            element: describeEl(el),
+            rect: { left: Math.round(rect.left), top: Math.round(rect.top), right: Math.round(rect.right), bottom: Math.round(rect.bottom) },
+            bounds: { left: Math.round(bounds.left), top: Math.round(bounds.top), right: Math.round(bounds.right), bottom: Math.round(bounds.bottom) },
+          });
+        }
+        hudItems.push({ el, rect });
+      }
+      for (let i = 0; i < hudItems.length; i += 1) {
+        for (let j = i + 1; j < hudItems.length; j += 1) {
+          const a = hudItems[i];
+          const b = hudItems[j];
+          if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+          const area = overlapArea(a.rect, b.rect);
+          if (area > 2) {
+            stageHudIssues.push({
+              kind: "hud-overlap",
+              a: describeEl(a.el),
+              b: describeEl(b.el),
+              area: Math.round(area),
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // Open popover clamping (viewport + overflow ancestors), trigger non-overlap, and item truncation.
+  const popoverIssues = [];
+  const openMenuEls = [];
+  const popoverCandidates = new Set(document.querySelectorAll(
+    ".pb-agent-menu, .pb-picker-menu, [role='menu'], .studio-popover, .project-switcher-menu, .menu"
+  ));
+  for (const lb of document.querySelectorAll("[role='listbox']")) {
+    const pos = getComputedStyle(lb).position;
+    if (pos === "fixed" || pos === "absolute") popoverCandidates.add(lb);
+  }
+  const expandedTriggers = [...document.querySelectorAll(
+    "button[aria-expanded='true'][aria-haspopup], .pb-agent-trigger[aria-expanded='true'], .pb-format-trigger[aria-expanded='true'], .pb-fps-trigger[aria-expanded='true'], #project-name[aria-expanded='true'], .chat-plus-btn[aria-expanded='true'], .menu-button[aria-expanded='true']"
+  )].filter((el) => isVisible(el));
+
+  for (const pop of popoverCandidates) {
+    if (!isVisible(pop)) continue;
+    const r = pop.getBoundingClientRect();
+    openMenuEls.push(pop);
+    if (r.left < -1 || r.right > innerWidth + 1 || r.top < -1 || r.bottom > innerHeight + 1) {
+      popoverIssues.push({
+        kind: "viewport-clip",
+        element: describeEl(pop),
+        rect: { left: Math.round(r.left), top: Math.round(r.top), right: Math.round(r.right), bottom: Math.round(r.bottom) },
+        viewport: { innerWidth, innerHeight },
+      });
+    }
+    const popPos = getComputedStyle(pop).position;
+    for (let anc = pop.parentElement; anc && anc !== document.documentElement; anc = anc.parentElement) {
+      const ast = getComputedStyle(anc);
+      const clips = /(hidden|auto|clip|scroll)/.test(ast.overflowX) || /(hidden|auto|clip|scroll)/.test(ast.overflowY);
+      if (!clips) continue;
+      if (popPos === "fixed") {
+        const createsContainingBlock = ast.transform !== "none" || ast.perspective !== "none" || ast.filter !== "none";
+        if (!createsContainingBlock) continue;
+      }
+      const ar = anc.getBoundingClientRect();
+      if (r.left < ar.left - 1 || r.right > ar.right + 1 || r.top < ar.top - 1 || r.bottom > ar.bottom + 1) {
+        popoverIssues.push({
+          kind: "ancestor-clip",
+          element: describeEl(pop),
+          ancestor: describeEl(anc),
+          rect: { left: Math.round(r.left), top: Math.round(r.top), right: Math.round(r.right), bottom: Math.round(r.bottom) },
+          ancestorRect: { left: Math.round(ar.left), top: Math.round(ar.top), right: Math.round(ar.right), bottom: Math.round(ar.bottom) },
+        });
+        break;
+      }
+    }
+    for (const trig of expandedTriggers) {
+      if (pop.contains(trig) || trig.contains(pop)) continue;
+      const tr = trig.getBoundingClientRect();
+      const area = overlapArea(r, tr);
+      if (area > 2) {
+        popoverIssues.push({
+          kind: "trigger-overlap",
+          element: describeEl(pop),
+          trigger: describeEl(trig),
+          area: Math.round(area),
+        });
+      }
+    }
+    for (const item of pop.querySelectorAll("button, [role='menuitem'], [role='menuitemradio'], [role='option']")) {
+      if (!isVisible(item)) continue;
+      if (item.scrollWidth > item.clientWidth + 1) {
+        popoverIssues.push({
+          kind: "text-truncation",
+          element: describeEl(item),
+          scrollWidth: item.scrollWidth,
+          clientWidth: item.clientWidth,
+        });
+      }
+    }
+  }
+
+  // Horizontal rail baseline alignment (vertical center within <= 2.5 px) and zero overlap.
+  const railMisalignments = [];
+  for (const railSel of [".pb-rail-left", ".pb-starters", ".top-right"]) {
+    const rail = document.querySelector(railSel);
+    if (!rail || !isVisible(rail)) continue;
+    const rawChildren = [];
+    for (const child of rail.children) {
+      if (getComputedStyle(child).display === "contents") {
+        for (const sub of child.children) rawChildren.push(sub);
+      } else {
+        rawChildren.push(child);
+      }
+    }
+    const items = rawChildren
+      .map((el) => {
+        const target = el.matches("button, a, [role='button']") ? el : (el.querySelector(":scope > button") || el);
+        return target;
+      })
+      .filter((el) => isVisible(el))
+      .map((el) => ({ el, rect: el.getBoundingClientRect() }));
+    for (let i = 0; i < items.length; i += 1) {
+      for (let j = i + 1; j < items.length; j += 1) {
+        const a = items[i];
+        const b = items[j];
+        if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+        if (Math.abs(a.rect.top - b.rect.top) >= 12) continue;
+        const cyDiff = Math.abs((a.rect.top + a.rect.height / 2) - (b.rect.top + b.rect.height / 2));
+        if (cyDiff > 2.5) {
+          railMisalignments.push({
+            kind: "baseline",
+            rail: railSel,
+            a: describeEl(a.el),
+            b: describeEl(b.el),
+            centerYDiff: round1(cyDiff),
+          });
+        }
+        const area = overlapArea(a.rect, b.rect);
+        if (area > 2) {
+          railMisalignments.push({
+            kind: "overlap",
+            rail: railSel,
+            a: describeEl(a.el),
+            b: describeEl(b.el),
+            area: Math.round(area),
+          });
+        }
       }
     }
   }
@@ -611,11 +834,12 @@ export function auditPageGeometry(options = {}) {
     rawVoiceErrors.push(voiceText.slice(0, 160));
   }
 
-  // Rendered WCAG contrast check across visible controls, chips, labels and banners.
+  // Rendered WCAG contrast check across visible controls, chips, labels, First-Open, menus and icon-only buttons.
   const contrastFailures = [];
+  let minContrastRatio = null;
   if (checkContrast) {
     const targets = document.querySelectorAll(
-      ".topline button, .voice-line, .voice-button, .voice-facts > span, .tl-label, .tl-content .lane-now, .tl-content .lane-render-text, .presence-tag, .chip, .set-label, .set-nav-item, .set-note, .ui-btn, .view-tab, .statusline, .statusline button, .note-chip, .agent-chip, .needs-chip"
+      ".topline button, .voice-line, .voice-button, .voice-facts > span, .tl-label, .tl-content .lane-now, .tl-content .lane-render-text, .presence-tag, .chip, .set-label, .set-nav-item, .set-note, .ui-btn, .view-tab, .statusline, .statusline button, .note-chip, .agent-chip, .needs-chip, .first-open-canvas, .prompt-box, .pb-field, .pb-starters, [role='menu'], [role='listbox'], .pb-agent-menu, .pb-picker-menu, .studio-popover"
     );
     const seen = new Set();
     for (const rootEl of targets) {
@@ -636,6 +860,8 @@ export function auditPageGeometry(options = {}) {
         const bg = effectiveBg(el);
         const fg = blend(fgRaw, bg);
         const ratio = contrast(fg, bg);
+        const rounded = Math.round(ratio * 100) / 100;
+        if (minContrastRatio === null || rounded < minContrastRatio) minContrastRatio = rounded;
         const fontSize = parseFloat(style.fontSize) || 14;
         const fontWeight = parseInt(style.fontWeight, 10) || 400;
         const isLarge = fontSize >= 24 || (fontSize >= 18.66 && fontWeight >= 700) || Boolean(el.closest(".recording, .rec"));
@@ -643,7 +869,7 @@ export function auditPageGeometry(options = {}) {
         if (ratio < min) {
           contrastFailures.push({
             element: describeEl(el),
-            ratio: Math.round(ratio * 100) / 100,
+            ratio: rounded,
             min,
             fg: style.color,
             bg: `rgb(${Math.round(bg[0])}, ${Math.round(bg[1])}, ${Math.round(bg[2])})`,
@@ -651,7 +877,87 @@ export function auditPageGeometry(options = {}) {
         }
       }
     }
+
+    // SVG icon-only enabled buttons (e.g. .pb-send): foreground stroke/fill/color vs button bg >= 3.0:1.
+    for (const btn of document.querySelectorAll("button:not(:disabled)")) {
+      if (btn.getAttribute("aria-disabled") === "true" || !isVisible(btn)) continue;
+      if (visibleText(btn).length > 0) continue;
+      const svg = btn.querySelector("svg");
+      if (!svg || !isVisible(svg)) continue;
+      const btnBg = effectiveBg(btn);
+      const btnStyle = getComputedStyle(btn);
+      const svgStyle = getComputedStyle(svg);
+      const pickColor = (...values) => {
+        for (const raw of values) {
+          if (!raw || raw === "none" || raw === "transparent") continue;
+          const parsed = parseColor(raw);
+          if (parsed && parsed[3] > 0.05) return { raw, parsed };
+        }
+        return null;
+      };
+      let picked = null;
+      for (const graphic of svg.querySelectorAll("path, line, polyline, polygon, rect, circle, ellipse")) {
+        const gStyle = getComputedStyle(graphic);
+        picked = pickColor(gStyle.stroke, gStyle.fill);
+        if (picked) break;
+      }
+      if (!picked) picked = pickColor(svgStyle.stroke, svgStyle.fill, svgStyle.color, btnStyle.color);
+      if (!picked) continue;
+      const factorOpacity = !btn.closest(".transport-buttons");
+      const op = factorOpacity ? Math.min(parseFloat(btnStyle.opacity) || 1, parseFloat(svgStyle.opacity) || 1) : 1;
+      const fgRaw = [picked.parsed[0], picked.parsed[1], picked.parsed[2], picked.parsed[3] * op];
+      const fg = blend(fgRaw, btnBg);
+      const ratio = contrast(fg, btnBg);
+      const rounded = Math.round(ratio * 100) / 100;
+      if (minContrastRatio === null || rounded < minContrastRatio) minContrastRatio = rounded;
+      if (ratio < minLargeContrast) {
+        contrastFailures.push({
+          element: `${describeEl(btn)} [svg-icon]`,
+          ratio: rounded,
+          min: minLargeContrast,
+          fg: picked.raw,
+          bg: `rgb(${Math.round(btnBg[0])}, ${Math.round(btnBg[1])}, ${Math.round(btnBg[2])})`,
+        });
+      }
+    }
   }
+
+  // Structured geometry telemetry for automated assertions and qa:visual reports.
+  const canvasEl = document.querySelector(".first-open-canvas");
+  const canvasRect = canvasEl && isVisible(canvasEl) ? canvasEl.getBoundingClientRect() : null;
+  const fieldEl = document.querySelector(".pb-field");
+  const fieldRect = fieldEl && isVisible(fieldEl) ? fieldEl.getBoundingClientRect() : null;
+  const fieldStyle = fieldEl ? getComputedStyle(fieldEl) : null;
+  const composerBorders = fieldStyle ? {
+    top: round1(parseFloat(fieldStyle.borderTopWidth) || 0),
+    right: round1(parseFloat(fieldStyle.borderRightWidth) || 0),
+    bottom: round1(parseFloat(fieldStyle.borderBottomWidth) || 0),
+    left: round1(parseFloat(fieldStyle.borderLeftWidth) || 0),
+  } : null;
+  const composerBorderWidth = composerBorders
+    ? Math.min(composerBorders.top, composerBorders.right, composerBorders.bottom, composerBorders.left)
+    : null;
+  const centerRefX = canvasRect ? canvasRect.left + canvasRect.width / 2 : innerWidth / 2;
+  const composerCenterOffsetPx = fieldRect ? round1(Math.abs((fieldRect.left + fieldRect.width / 2) - centerRefX)) : null;
+
+  const metrics = {
+    composerWidth: fieldRect ? round1(fieldRect.width) : null,
+    composerCenterOffsetPx,
+    composerBorderWidth,
+    composerBorders,
+    centerpieceRect: rectInfo(document.querySelector(".chrome-loop-stage")),
+    headlineRect: rectInfo(document.querySelector(".first-open-canvas .gate-title")),
+    railButtons: [...document.querySelectorAll(".pb-field-rail button")]
+      .filter((el) => isVisible(el))
+      .map((el) => ({ element: describeEl(el), text: visibleText(el), ...rectInfo(el) })),
+    openMenus: openMenuEls.map((pop) => ({
+      element: describeEl(pop),
+      rect: rectInfo(pop),
+      itemCount: pop.querySelectorAll("button, [role='menuitem'], [role='menuitemradio'], [role='option']").length,
+    })),
+    minButtonHeight,
+    minContrastRatio,
+  };
 
   const ok = scrollOverflow.x <= 1
     && scrollOverflow.y <= 1
@@ -661,7 +967,11 @@ export function auditPageGeometry(options = {}) {
     && marginLeaks.length === 0
     && leakedNames.length === 0
     && rawVoiceErrors.length === 0
-    && contrastFailures.length === 0;
+    && contrastFailures.length === 0
+    && popoverIssues.length === 0
+    && collapsedLabels.length === 0
+    && stageHudIssues.length === 0
+    && railMisalignments.length === 0;
 
   return {
     ok,
@@ -674,5 +984,10 @@ export function auditPageGeometry(options = {}) {
     leakedNames,
     rawVoiceErrors,
     contrastFailures,
+    popoverIssues,
+    collapsedLabels,
+    stageHudIssues,
+    railMisalignments,
+    metrics,
   };
 }

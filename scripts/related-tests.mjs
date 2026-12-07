@@ -9,7 +9,7 @@ import path from "node:path";
 import { ROOT, listTestFiles } from "./test-times.mjs";
 
 const IMPORT = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)["'](\.{1,2}\/[^"']+)["']/g;
-const UI_GUARD_SOURCES = /^(?:frontend\/dashboard\/[^/]+\.(?:css|jsx)|frontend\/base\.css|frontend\/Viewer(?:\.css|\.jsx|\.js)?)$/;
+const UI_GUARD_SOURCES = /^(?:frontend\/dashboard\/[^/]+\.(?:css|jsx|js)|frontend\/base\.css|frontend\/Viewer(?:\.css|\.jsx|\.js)?)$/;
 const UI_GUARD_TESTS = new Set([
   "tests/repo-rules.test.mjs",
   "tests/dashboard-ui-guards-browser.test.mjs",

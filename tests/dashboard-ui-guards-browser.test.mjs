@@ -115,10 +115,14 @@ function assertAuditClean(audit, label, { checkContrast = true } = {}) {
     `${label}: whole-window scroll overflow x=${audit.scrollOverflow.x} y=${audit.scrollOverflow.y} (${audit.scrollOverflow.scrollWidth}x${audit.scrollOverflow.scrollHeight} in ${audit.scrollOverflow.innerWidth}x${audit.scrollOverflow.innerHeight})`);
   assert.deepEqual(audit.topBarClips, [], `${label}: top-bar clipped items`);
   assert.deepEqual(audit.topBarOverlaps, [], `${label}: top-bar overlapping items`);
-  assert.deepEqual(audit.smallButtons, [], `${label}: primary/top buttons shorter than 32 px`);
+  assert.deepEqual(audit.smallButtons, [], `${label}: primary/top/composer/menu buttons shorter than 31.5 px`);
   assert.deepEqual(audit.marginLeaks, [], `${label}: stage controls leaked into side margins`);
   assert.deepEqual(audit.leakedNames, [], `${label}: invented agent names leaked into visible UI`);
   assert.deepEqual(audit.rawVoiceErrors, [], `${label}: raw JSON or stack error shown in Voice banner`);
+  assert.deepEqual(audit.popoverIssues ?? [], [], `${label}: open popover clipping, overlap or truncation`);
+  assert.deepEqual(audit.collapsedLabels ?? [], [], `${label}: top-bar project label collapsed under 24 px`);
+  assert.deepEqual(audit.stageHudIssues ?? [], [], `${label}: stage HUD containment or pairwise collision`);
+  assert.deepEqual(audit.railMisalignments ?? [], [], `${label}: horizontal control rail misalignment or overlap`);
   if (checkContrast) {
     assert.deepEqual(audit.contrastFailures, [], `${label}: rendered WCAG AA contrast failures`);
   }
@@ -155,56 +159,103 @@ after(async () => {
   await ctx?.stop();
 });
 
-test("0-project cold start Projection Gate, onboarding readiness, and pre-project media staging", async () => {
+test("0-project cold start First-Open proportions, contrast, banned chrome and onboarding readiness", async () => {
   const { browser } = ctx;
-  await browser.waitFor(`!!${q(".first-open-canvas .projection-gate")}`, { timeout: 6000, what: "Projection Gate on 0-project cold start" });
+  await browser.waitFor(`!!${q(".first-open-canvas .chrome-loop-stage")}`, { timeout: 6000, what: "First-Open centerpiece on 0-project cold start" });
 
-  // 1. Dark + light theme canvas colors, hidden timeline, minimal topbar (no disabled Render/Hold),
-  //    zero window scroll across 1440x900, 960x700, 760x560.
+  // 1. Dark + light theme canvas colors, auditGeometry (with WCAG AA + SVG contrast),
+  //    exact composer width/centering/border, 3D centerpiece sizing, tactile starter buttons,
+  //    zero banned legacy chrome (.chrome-loop-orbit, .chrome-loop-sheen, .pb-spec, .first-open-foot),
+  //    hidden timeline, minimal topbar, zero window scroll across 1440x900, 960x700, 760x560.
   for (const theme of ["dark", "light"]) {
     await browser.setTheme(theme);
     const expectedBg = theme === "dark" ? "rgb(10, 10, 10)" : "rgb(244, 242, 236)";
     for (const [width, height] of [[1440, 900], [960, 700], [760, 560]]) {
       await browser.setViewport(width, height);
       await browser.setZoom(1);
+      const audit = await browser.auditGeometry({ checkContrast: true });
+      assertAuditClean(audit, `0-project First-Open ${theme} ${width}x${height}`, { checkContrast: true });
+
       const state = await browser.evaluate(`(() => {
         const bg = getComputedStyle(document.body).backgroundColor;
-        const gate = document.querySelector(".first-open-canvas .projection-gate");
-        const loopImg = document.querySelector(".first-open-canvas img.chrome-loop-img");
-        const loopRect = loopImg?.getBoundingClientRect();
-        const floatAnim = document.querySelector(".chrome-loop-float") ? getComputedStyle(document.querySelector(".chrome-loop-float")).animationName : "none";
-        const orbitAnim = document.querySelector(".chrome-loop-orbit") ? getComputedStyle(document.querySelector(".chrome-loop-orbit")).animationName : "none";
-        const glintAnim = document.querySelector(".chrome-horizon-glint") ? getComputedStyle(document.querySelector(".chrome-horizon-glint")).animationName : "none";
-        const coneAnim = document.querySelector(".chrome-projector-cone") ? getComputedStyle(document.querySelector(".chrome-projector-cone")).animationName : "none";
-        const horizonRect = document.querySelector(".chrome-horizon-rule")?.getBoundingClientRect() ?? { width: 0 };
+        const stage = document.querySelector(".first-open-canvas .chrome-loop-stage");
+        const stageRect = stage?.getBoundingClientRect();
+        const loop3d = stage?.querySelector(".chrome-loop-3d");
+        const hasRenderTarget = Boolean(loop3d?.querySelector("canvas, img"));
+        const field = document.querySelector(".prompt-box .pb-field");
+        const fieldStyle = field ? getComputedStyle(field) : null;
+        const fieldRect = field?.getBoundingClientRect();
+        const starters = [...document.querySelectorAll(".pb-starters .pb-starter")].map((el) => {
+          const r = el.getBoundingClientRect();
+          const st = getComputedStyle(el);
+          const bw = parseFloat(st.borderTopWidth) || 0;
+          const borderVisible = bw >= 0.75 && st.borderTopStyle !== "none" && st.borderTopColor !== "rgba(0, 0, 0, 0)" && st.borderTopColor !== "transparent" && st.borderTopColor !== bg;
+          const fillVisible = st.backgroundColor !== "rgba(0, 0, 0, 0)" && st.backgroundColor !== "transparent" && st.backgroundColor !== bg;
+          return { text: el.innerText.trim(), height: Math.round(r.height * 10) / 10, tactile: borderVisible || fillVisible };
+        });
         const tl = document.querySelector(".p-timeline");
         const tlVisible = Boolean(tl && getComputedStyle(tl).display !== "none" && tl.getBoundingClientRect().height > 1);
         const topRender = document.querySelector(".topline .top-render");
         const topButtons = [...document.querySelectorAll(".topline button")].map((b) => b.innerText.trim());
         return {
           bg,
-          hasGate: Boolean(gate && gate.getBoundingClientRect().height > 40),
-          loopLoaded: Boolean(loopImg && loopImg.complete && loopImg.naturalWidth > 0 && loopRect.width >= 80 && loopRect.height >= 80),
-          hasIdleMotion: floatAnim !== "none" && orbitAnim !== "none" && glintAnim !== "none" && coneAnim !== "none",
-          fullBleedHorizon: horizonRect.width >= window.innerWidth - 2,
+          stageWidth: stageRect ? Math.round(stageRect.width * 10) / 10 : 0,
+          stageHeight: stageRect ? Math.round(stageRect.height * 10) / 10 : 0,
+          hasLoop3d: Boolean(loop3d && hasRenderTarget),
+          hasOrbit: Boolean(document.querySelector(".chrome-loop-orbit")),
+          hasSheen: Boolean(document.querySelector(".chrome-loop-sheen")),
+          hasDeadSpec: Boolean(document.querySelector(".pb-spec")),
+          hasOldFoot: Boolean(document.querySelector(".first-open-foot")),
+          hasFormatTrigger: Boolean(document.querySelector(".pb-format-trigger")),
+          hasFpsTrigger: Boolean(document.querySelector(".pb-fps-trigger")),
+          fieldWidth: fieldRect ? Math.round(fieldRect.width * 10) / 10 : 0,
+          borderTopWidth: fieldStyle ? parseFloat(fieldStyle.borderTopWidth) || 0 : 0,
+          borderLeftWidth: fieldStyle ? parseFloat(fieldStyle.borderLeftWidth) || 0 : 0,
+          starters,
           tlVisible,
           hasRender: Boolean(topRender),
           hasHold: topButtons.some((t) => /^Hold$|^Release$/i.test(t)),
-          scrollX: Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
-          scrollY: Math.max(0, document.documentElement.scrollHeight - window.innerHeight),
           hasLegacyBot: document.querySelectorAll("svg.bot").length > 0 || "kinoBotLoop" in window,
         };
       })()`);
+
       assert.equal(state.bg, expectedBg, `0-project canvas background in ${theme} ${width}x${height}`);
-      assert.equal(state.hasGate, true, `Chrome Loop Centerpiece visible in ${theme} ${width}x${height}`);
-      assert.equal(state.loopLoaded, true, `Chrome loop image loaded and sized cleanly in ${theme} ${width}x${height}`);
-      assert.equal(state.hasIdleMotion, true, `Idle chrome loop + orbit + spotlight + horizon motion active in ${theme} ${width}x${height}`);
-      assert.equal(state.fullBleedHorizon, true, `Horizon rule spans full viewport width in ${theme} ${width}x${height}`);
+      assert.equal(state.hasLoop3d, true, `.chrome-loop-stage must mount .chrome-loop-3d canvas/fallback in ${theme} ${width}x${height}`);
+      const minCenterpiece = width >= 1440 ? 160 : 100;
+      assert.ok(state.stageWidth >= minCenterpiece && state.stageHeight >= minCenterpiece,
+        `.chrome-loop-stage must be >= ${minCenterpiece}px in ${theme} ${width}x${height}, got ${state.stageWidth}x${state.stageHeight}`);
+      assert.equal(state.hasOrbit, false, `.chrome-loop-orbit must not exist (${theme} ${width}x${height})`);
+      assert.equal(state.hasSheen, false, `.chrome-loop-sheen must not exist (${theme} ${width}x${height})`);
+      assert.equal(state.hasDeadSpec, false, `dead .pb-spec span must not exist (${theme} ${width}x${height})`);
+      assert.equal(state.hasOldFoot, false, `.first-open-foot must not exist (${theme} ${width}x${height})`);
+      assert.equal(state.hasFormatTrigger, true, `.pb-format-trigger must render (${theme} ${width}x${height})`);
+      assert.equal(state.hasFpsTrigger, true, `.pb-fps-trigger must render (${theme} ${width}x${height})`);
+
+      if (width === 1440) {
+        assert.ok(audit.metrics.composerWidth >= 680 && audit.metrics.composerWidth <= 760,
+          `.pb-field width at 1440x900 ${theme} must be 680..760 px, got ${audit.metrics.composerWidth}`);
+        assert.ok(audit.metrics.composerCenterOffsetPx <= 2,
+          `.pb-field must be centered within <= 2px at 1440x900 ${theme}, got offset ${audit.metrics.composerCenterOffsetPx}px`);
+      } else if (width === 960) {
+        assert.ok(audit.metrics.composerWidth >= 640,
+          `.pb-field width at 960x700 ${theme} must be >= 640 px, got ${audit.metrics.composerWidth}`);
+      } else if (width === 760) {
+        assert.ok(audit.metrics.composerWidth >= 600,
+          `.pb-field width at 760x560 ${theme} must be >= 600 px, got ${audit.metrics.composerWidth}`);
+      }
+      assert.ok(state.borderTopWidth >= 1 && state.borderLeftWidth >= 1,
+        `.pb-field must render >= 1px border in ${theme} ${width}x${height}, got top=${state.borderTopWidth} left=${state.borderLeftWidth}`);
+
+      assert.ok(state.starters.length >= 4, `expected >= 4 starter pills (${theme} ${width}x${height})`);
+      for (const starter of state.starters) {
+        assert.ok(starter.height >= 31.5, `starter "${starter.text}" shorter than 31.5px (${theme} ${width}x${height}): ${starter.height}`);
+        assert.equal(starter.tactile, true, `starter "${starter.text}" must have visible border or fill distinct from canvas (${theme} ${width}x${height})`);
+      }
+
       assert.equal(state.tlVisible, false, `TimelinePane must be hidden in 0-project mode (${theme} ${width}x${height})`);
       assert.equal(state.hasRender, false, `Render button must not clutter 0-project topbar (${theme} ${width}x${height})`);
       assert.equal(state.hasHold, false, `Hold button must not clutter 0-project topbar (${theme} ${width}x${height})`);
-      assert.ok(state.scrollX <= 1 && state.scrollY <= 1, `0-project Projection Gate must not scroll (${theme} ${width}x${height}): ${JSON.stringify(state)}`);
-      assert.equal(state.hasLegacyBot, false, `0-project Projection Gate must have zero legacy bots (${theme} ${width}x${height})`);
+      assert.equal(state.hasLegacyBot, false, `0-project First-Open must have zero legacy bots (${theme} ${width}x${height})`);
     }
   }
 
@@ -214,23 +265,16 @@ test("0-project cold start Projection Gate, onboarding readiness, and pre-projec
   await browser.evaluate(`(() => {
     window.__origFetchGuard = window.fetch.bind(window);
     window.__mockAgentsReply = { agents: [], tools: { ffmpeg: { ok: true } } };
-    window.__capturedChatBodies = [];
     window.fetch = async (input, init = {}) => {
       const url = typeof input === "string" ? input : input?.url ?? "";
       if (url.includes("/api/dashboard/agents") && window.__mockAgentsReply) {
         return new Response(JSON.stringify(window.__mockAgentsReply), { status: 200, headers: { "Content-Type": "application/json" } });
-      }
-      if (url.includes("/api/dashboard/chat") && (init?.method || "GET").toUpperCase() === "POST" && window.__captureChat) {
-        window.__capturedChatBodies.push(JSON.parse(String(init.body || "{}")));
-        return new Response(JSON.stringify({ chat: { id: "c-staged-guard", state: "done", messages: [] } }), { status: 200, headers: { "Content-Type": "application/json" } });
       }
       return window.__origFetchGuard(input, init);
     };
   })()`);
 
   try {
-    // Trigger 0 installed agents by reloading cached probe via an injected Recheck or fresh PromptBox state:
-    // If PromptBox already has Recheck or radio buttons, toggle via a quick Settings -> Stage roundtrip or direct click.
     await openScreen(browser, "settings");
     await fastClick(browser, "#set-apps-recheck");
     await browser.waitFor(`(document.querySelector(".settings")?.innerText ?? "").includes("Not installed")`, { timeout: 4000, what: "settings saw 0 agents" });
@@ -269,30 +313,162 @@ test("0-project cold start Projection Gate, onboarding readiness, and pre-projec
     assert.equal(signedOutState.code, "claude login", "signed-out strip shows sign-in command");
     assert.equal(signedOutState.hasRecheck, true, "signed-out strip shows Recheck button");
     assert.equal(signedOutState.sendDisabled, true, "Send must stay disabled when all agents are signed out");
-
-    // 3. Inline agent picker + pre-project file attach staging: switch mock to 2 ready agents,
-    //    verify inline .pb-agent-trigger switches agents via .pb-agent-menu, attach a 1x1 PNG,
-    //    verify .pb-media-chip renders, submit, and confirm mediaIds is forwarded to /api/dashboard/chat.
+  } finally {
     await browser.evaluate(`(() => {
-      window.__mockAgentsReply = {
-        agents: [
-          { kind: "claude-code", label: "Claude Code", state: "ready" },
-          { kind: "codex", label: "Codex", state: "ready" },
-        ],
-        tools: { ffmpeg: { ok: true } },
-      };
-      window.__captureChat = true;
-      const btn = [...document.querySelectorAll(".prompt-box .pb-signin .pb-action")].find((b) => /Recheck/i.test(b.innerText));
-      btn?.click();
+      if (window.__origFetchGuard) window.fetch = window.__origFetchGuard;
+      delete window.__mockAgentsReply;
     })()`);
+  }
+});
+
+test("First-Open interactive Format, FPS, Agent pickers, starters, attach and chat send spec payload", async () => {
+  const { browser } = ctx;
+  await browser.waitFor(`!!${q(".first-open-canvas .prompt-box")}`, { timeout: 6000, what: "First-Open PromptBox" });
+
+  await browser.evaluate(`(() => {
+    window.__origFetchPickers = window.fetch.bind(window);
+    window.__capturedSettingsPuts = [];
+    window.__capturedChatBodies = [];
+    window.__mockAgentsReady = {
+      agents: [
+        { kind: "claude-code", label: "Claude Code", state: "ready" },
+        { kind: "codex", label: "Codex", state: "ready" },
+      ],
+      tools: { ffmpeg: { ok: true } },
+    };
+    window.fetch = async (input, init = {}) => {
+      const url = typeof input === "string" ? input : input?.url ?? "";
+      const method = (init?.method || "GET").toUpperCase();
+      if (url.includes("/api/dashboard/agents")) {
+        return new Response(JSON.stringify(window.__mockAgentsReady), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.includes("/api/dashboard/settings") && method === "PUT") {
+        try { window.__capturedSettingsPuts.push(JSON.parse(String(init.body || "{}"))); } catch {}
+        return window.__origFetchPickers(input, init);
+      }
+      if (url.includes("/api/dashboard/chat") && method === "POST") {
+        window.__capturedChatBodies.push(JSON.parse(String(init.body || "{}")));
+        return new Response(JSON.stringify({ chat: { id: "c-staged-guard", state: "done", messages: [] } }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return window.__origFetchPickers(input, init);
+    };
+  })()`);
+
+  try {
+    // Refresh agent probe cleanly via PromptBox Recheck (if shown) or Settings Recheck.
+    const hasSigninRecheck = await browser.evaluate(`Boolean([...document.querySelectorAll(".prompt-box .pb-action")].find((b) => /Recheck/i.test(b.innerText)))`);
+    if (hasSigninRecheck) {
+      await browser.evaluate(`[...document.querySelectorAll(".prompt-box .pb-action")].find((b) => /Recheck/i.test(b.innerText))?.click()`);
+    } else {
+      await openScreen(browser, "settings");
+      await fastClick(browser, "#set-apps-recheck");
+      await browser.waitFor(`(document.querySelector(".settings")?.innerText ?? "").includes("Ready")`, { timeout: 4000, what: "settings saw ready agents" });
+      await openScreen(browser, "stage");
+    }
     await browser.waitFor(`!document.querySelector(".prompt-box .pb-signin") && !!document.querySelector(".prompt-box .pb-agent-trigger.is-ready")`, { timeout: 5000, what: "ready inline agent picker" });
-    await fastClick(browser, ".prompt-box .pb-agent-trigger");
-    await browser.waitFor(`document.querySelectorAll(".prompt-box .pb-agent-option").length === 2`, { timeout: 4000, what: "agent picker menu with 2 options" });
+
+    // 1. Audit all three portaled menus open across 1440x900 and 760x560 in both dark & light themes.
+    for (const theme of ["dark", "light"]) {
+      await browser.setTheme(theme);
+      for (const [width, height] of [[1440, 900], [760, 560]]) {
+        await browser.setViewport(width, height);
+        await browser.setZoom(1);
+
+        // Format picker menu
+        await fastClick(browser, ".pb-format-trigger");
+        await browser.waitFor(`!!document.querySelector(".pb-picker-menu")`, { timeout: 4000, what: `Format menu (${theme} ${width}x${height})` });
+        assertAuditClean(await browser.auditGeometry({ checkContrast: true }), `First-Open Format menu ${theme} ${width}x${height}`, { checkContrast: true });
+        await browser.key("Escape");
+        await browser.waitFor(`!document.querySelector(".pb-picker-menu")`, { timeout: 3000, what: "Format menu closed" });
+
+        // FPS picker menu
+        await fastClick(browser, ".pb-fps-trigger");
+        await browser.waitFor(`!!document.querySelector(".pb-picker-menu")`, { timeout: 4000, what: `FPS menu (${theme} ${width}x${height})` });
+        assertAuditClean(await browser.auditGeometry({ checkContrast: true }), `First-Open FPS menu ${theme} ${width}x${height}`, { checkContrast: true });
+        await browser.key("Escape");
+        await browser.waitFor(`!document.querySelector(".pb-picker-menu")`, { timeout: 3000, what: "FPS menu closed" });
+
+        // Agent picker menu (must contain Connect external agent (MCP))
+        await fastClick(browser, ".pb-agent-trigger");
+        await browser.waitFor(`!!document.querySelector(".pb-agent-menu")`, { timeout: 4000, what: `Agent menu (${theme} ${width}x${height})` });
+        const agentMenuText = await browser.evaluate(`document.querySelector(".pb-agent-menu")?.innerText ?? ""`);
+        assert.ok(agentMenuText.includes("Connect external agent (MCP)"), `Agent menu must include Connect external agent (MCP) (${theme} ${width}x${height}): ${agentMenuText}`);
+        assertAuditClean(await browser.auditGeometry({ checkContrast: true }), `First-Open Agent menu ${theme} ${width}x${height}`, { checkContrast: true });
+        await browser.key("Escape");
+        await browser.waitFor(`!document.querySelector(".pb-agent-menu")`, { timeout: 3000, what: "Agent menu closed" });
+      }
+    }
+
+    // 2. Switch Format to 9:16 + 4K, FPS to 60 fps, Agent to Codex, click starter, attach PNG, verify contrast & send payload.
+    await browser.setViewport(1440, 900);
+    await browser.setTheme("light");
+
+    await fastClick(browser, ".pb-format-trigger");
+    await browser.waitFor(`!!document.querySelector(".pb-picker-menu")`, { timeout: 4000, what: "Format menu for 9:16" });
     await browser.evaluate(`(() => {
-      const opt = [...document.querySelectorAll(".prompt-box .pb-agent-option")].find((el) => /Codex/i.test(el.innerText));
+      const btn = [...document.querySelectorAll(".pb-picker-menu button")].find((el) => /9:16/.test(el.innerText));
+      if (!btn) throw new Error("9:16 button not found in Format menu");
+      btn.click();
+    })()`);
+    const menuStillOpen = await browser.evaluate(`Boolean(document.querySelector(".pb-picker-menu"))`);
+    if (!menuStillOpen) {
+      await fastClick(browser, ".pb-format-trigger");
+      await browser.waitFor(`!!document.querySelector(".pb-picker-menu")`, { timeout: 4000, what: "Format menu for 4K" });
+    }
+    await browser.evaluate(`(() => {
+      const btn = [...document.querySelectorAll(".pb-picker-menu button")].find((el) => /\\b4K\\b/i.test(el.innerText));
+      if (!btn) throw new Error("4K button not found in Format menu");
+      btn.click();
+    })()`);
+    if (await browser.evaluate(`Boolean(document.querySelector(".pb-picker-menu"))`)) {
+      await browser.key("Escape");
+      await browser.waitFor(`!document.querySelector(".pb-picker-menu")`, { timeout: 3000, what: "Format menu closed after 4K" });
+    }
+    await browser.waitFor(`/9:16/.test(document.querySelector(".pb-format-trigger")?.innerText ?? "") && /4K/i.test(document.querySelector(".pb-format-trigger")?.innerText ?? "")`,
+      { timeout: 4000, what: "Format trigger updated to 9:16 4K" });
+
+    await fastClick(browser, ".pb-fps-trigger");
+    await browser.waitFor(`!!document.querySelector(".pb-picker-menu")`, { timeout: 4000, what: "FPS menu for 60 fps" });
+    await browser.evaluate(`(() => {
+      const btn = [...document.querySelectorAll(".pb-picker-menu button, .pb-picker-menu [role='menuitemradio']")].find((el) => /^\\s*60(?:\\s*fps)?\\s*$/i.test(el.innerText));
+      if (!btn) throw new Error("60 fps option not found in FPS menu");
+      btn.click();
+    })()`);
+    await browser.waitFor(`!document.querySelector(".pb-picker-menu") && /60\\s*fps/i.test(document.querySelector(".pb-fps-trigger")?.innerText ?? "")`,
+      { timeout: 4000, what: "FPS trigger updated to 60 fps" });
+
+    const savedSettings = await browser.waitFor(`window.__capturedSettingsPuts.some((p) => p?.exports?.fps === 60) ? window.__capturedSettingsPuts : null`,
+      { timeout: 4000, what: "settings save fired for FPS/format change" });
+    assert.ok(savedSettings.some((p) => p?.exports?.aspect === "9:16"), `expected settings PUT with aspect 9:16, got ${JSON.stringify(savedSettings)}`);
+    assert.ok(savedSettings.some((p) => p?.exports?.resolution === "4k"), `expected settings PUT with resolution 4k, got ${JSON.stringify(savedSettings)}`);
+    assert.ok(savedSettings.some((p) => p?.exports?.fps === 60), `expected settings PUT with fps 60, got ${JSON.stringify(savedSettings)}`);
+
+    // Switch agent to Codex via portaled .pb-agent-menu.
+    await fastClick(browser, ".pb-agent-trigger");
+    await browser.waitFor(`document.querySelectorAll('.pb-agent-menu [role="menuitemradio"]').length === 2`, { timeout: 4000, what: "agent picker menu with 2 options" });
+    await browser.evaluate(`(() => {
+      const opt = [...document.querySelectorAll('.pb-agent-menu [role="menuitemradio"]')].find((el) => /Codex/i.test(el.innerText));
       opt?.click();
     })()`);
-    await browser.waitFor(`!document.querySelector(".prompt-box .pb-agent-menu") && /Codex/i.test(document.querySelector(".prompt-box .pb-agent-trigger")?.innerText ?? "")`, { timeout: 4000, what: "inline agent picker switched to Codex" });
+    await browser.waitFor(`!document.querySelector(".pb-agent-menu") && /Codex/i.test(document.querySelector(".pb-agent-trigger")?.innerText ?? "")`,
+      { timeout: 4000, what: "inline agent picker switched to Codex" });
+
+    // Click first starter pill, verify prefill + focus, then swap cleanly to second starter pill.
+    const firstStarterText = await browser.evaluate(`(() => {
+      const btns = [...document.querySelectorAll(".pb-starters .pb-starter")];
+      btns[0]?.click();
+      return { value: document.querySelector(".prompt-box textarea")?.value ?? "", focused: document.activeElement === document.querySelector(".prompt-box textarea") };
+    })()`);
+    assert.ok(firstStarterText.value.trim().length > 10, `clicking starter must prefill textarea: ${JSON.stringify(firstStarterText)}`);
+    assert.equal(firstStarterText.focused, true, "clicking starter must focus textarea");
+
+    const swappedText = await browser.evaluate(`(() => {
+      const btns = [...document.querySelectorAll(".pb-starters .pb-starter")];
+      btns[1]?.click();
+      return document.querySelector(".prompt-box textarea")?.value ?? "";
+    })()`);
+    assert.ok(swappedText.trim().length > 10 && swappedText !== firstStarterText.value,
+      `clicking second starter must swap prompt cleanly (${firstStarterText.value} -> ${swappedText})`);
 
     // Attach a valid 1x1 PNG via PromptBox's hidden file input before any project exists.
     const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2d8AAAAASUVORK5CYII=";
@@ -314,24 +490,43 @@ test("0-project cold start Projection Gate, onboarding readiness, and pre-projec
       return {
         name: el.querySelector(".pb-media-name")?.innerText.trim() ?? "",
         hasThumb: Boolean(el.querySelector("img.pb-media-thumb")),
-        sendDisabled: Boolean(document.querySelector(".prompt-box .pb-send")?.disabled),
+        sendReady: Boolean(document.querySelector(".prompt-box .pb-send.is-ready:not(:disabled)")),
       };
-    })()`, { timeout: 6000, what: "staged media chip in PromptBox" });
+    })()`, { timeout: 6000, what: "staged media chip and ready Send button" });
     assert.equal(chip.name, "storyboard.png");
     assert.equal(chip.hasThumb, true, "staged image shows thumbnail preview");
-    assert.equal(chip.sendDisabled, false, "Send enables once media is staged");
+    assert.equal(chip.sendReady, true, "Send enables with .is-ready once prompt and media are staged");
+
+    // Audit enabled .pb-send.is-ready in light mode (catches invisible 1.05:1 light-mode Send arrow!).
+    assertAuditClean(await browser.auditGeometry({ checkContrast: true }), "First-Open ready-to-send light", { checkContrast: true });
 
     await fastClick(browser, ".prompt-box .pb-send");
-    const sent = await browser.waitFor(`window.__capturedChatBodies.length > 0 ? window.__capturedChatBodies[0] : null`, { timeout: 5000, what: "chat submit payload with mediaIds" });
+    const sent = await browser.waitFor(`window.__capturedChatBodies.length > 0 ? window.__capturedChatBodies[0] : null`,
+      { timeout: 5000, what: "chat submit payload with spec and mediaIds" });
+    assert.equal(sent.app, "codex", `expected app="codex" in chat submit: ${JSON.stringify(sent)}`);
     assert.ok(Array.isArray(sent.mediaIds) && sent.mediaIds.length === 1, `expected mediaIds in chat submit: ${JSON.stringify(sent)}`);
     assert.match(sent.text, /storyboard\.png/, `expected staged media filename in prompt text: ${JSON.stringify(sent)}`);
+    assert.equal(sent.spec?.aspect, "9:16", `expected spec.aspect="9:16" in chat submit: ${JSON.stringify(sent)}`);
+    assert.equal(sent.spec?.resolution, "4k", `expected spec.resolution="4k" in chat submit: ${JSON.stringify(sent)}`);
+    assert.equal(sent.spec?.width, 2160, `expected spec.width=2160 in chat submit: ${JSON.stringify(sent)}`);
+    assert.equal(sent.spec?.height, 3840, `expected spec.height=3840 in chat submit: ${JSON.stringify(sent)}`);
+    assert.equal(sent.spec?.fps, 60, `expected spec.fps=60 in chat submit: ${JSON.stringify(sent)}`);
   } finally {
     await browser.evaluate(`(() => {
-      if (window.__origFetchGuard) window.fetch = window.__origFetchGuard;
-      delete window.__mockAgentsReply;
-      delete window.__captureChat;
+      if (window.__origFetchPickers) window.fetch = window.__origFetchPickers;
+      delete window.__mockAgentsReady;
+      delete window.__capturedSettingsPuts;
       delete window.__capturedChatBodies;
     })()`);
+    // Restore default export settings so seeded project tests see standard 16:9 1080p 30fps.
+    const key = await ctx.reviewKey();
+    await ctx.server.api("/api/dashboard/settings", {
+      method: "PUT",
+      headers: { "x-kino-review": key },
+      body: { exports: { aspect: "16:9", resolution: "1080p", fps: 30 } },
+    });
+    await browser.setViewport(1440, 900);
+    await browser.setTheme("dark");
   }
 
   await ensureSeeded();
@@ -1072,15 +1267,15 @@ test("archiving last project recovers cleanly and Delete on Trash tab does not d
   await browser.key("y");
   await browser.waitFor(`!document.querySelector('button[aria-label="Move rich to Trash"]')`, { timeout: 5000, what: "rich archived" });
 
-  // Returning to Stage must cleanly show the 0-project Projection Gate with no stuck dead stage.
+  // Returning to Stage must cleanly show the 0-project First-Open canvas with no stuck dead stage.
   await browser.key("F1");
-  await browser.waitFor(`!!document.querySelector(".first-open-canvas .projection-gate")`, { timeout: 6000, what: "Projection Gate after archiving last project" });
+  await browser.waitFor(`!!document.querySelector(".first-open-canvas .chrome-loop-stage")`, { timeout: 6000, what: "First-Open centerpiece after archiving last project" });
   const recovered = await browser.evaluate(`({
-    hasGate: Boolean(document.querySelector(".first-open-canvas .projection-gate")),
+    hasGate: Boolean(document.querySelector(".first-open-canvas .chrome-loop-stage")),
     tlVisible: Boolean(document.querySelector(".p-timeline") && getComputedStyle(document.querySelector(".p-timeline")).display !== "none"),
     hasRender: Boolean(document.querySelector(".topline .top-render")),
   })`);
-  assert.equal(recovered.hasGate, true, "Projection Gate renders cleanly after archiving last project");
+  assert.equal(recovered.hasGate, true, "First-Open centerpiece renders cleanly after archiving last project");
   assert.equal(recovered.tlVisible, false, "TimelinePane stays hidden after archiving last project");
   assert.equal(recovered.hasRender, false, "Render button stays hidden after archiving last project");
 });
