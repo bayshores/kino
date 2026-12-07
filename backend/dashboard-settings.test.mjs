@@ -14,7 +14,7 @@ const refused = (change, message) => assert.throws(() => mergeSettings(defaultSe
 
 test("the six render settings have their defaults", () => {
   const settings = defaultSettings();
-  assert.deepEqual(settings.exports, { format: "mp4", fps: 30, folder: "", videoEncoder: "auto", videoQuality: "standard" });
+  assert.deepEqual(settings.exports, { format: "mp4", fps: 30, aspect: "16:9", resolution: "1080p", folder: "", videoEncoder: "auto", videoQuality: "standard" });
   assert.deepEqual(settings.compute, { draftWidth: 960, frameCacheMegabytes: 1024, graphics: "auto", framesAtOnce: "auto", keepFreePercent: 20, renderCacheMegabytes: 512,
     previewCache: true, previewCacheMegabytes: 2048 });
 });
@@ -89,7 +89,7 @@ test("reading saved settings keeps every valid field and drops each unknown or i
     theme: "dark",
   });
   assert.equal(settings.approvals["share-link"], "allow");
-  assert.deepEqual(settings.exports, { format: "webm", fps: 30, folder: "", videoEncoder: "nvenc", videoQuality: "standard" });
+  assert.deepEqual(settings.exports, { format: "webm", fps: 30, aspect: "16:9", resolution: "1080p", folder: "", videoEncoder: "nvenc", videoQuality: "standard" });
   assert.deepEqual(settings.compute, { draftWidth: 960, frameCacheMegabytes: 1024, graphics: "processor", framesAtOnce: "auto", keepFreePercent: 30, renderCacheMegabytes: 2048, previewCache: true, previewCacheMegabytes: 2048 });
   assert.equal(settings.channels, false);
   assert.deepEqual(dropped.map((entry) => entry.split(":")[0]).sort(),
@@ -141,7 +141,7 @@ test("a dashboard.json from an older kino (no render settings) keeps everything 
   assertKept(dashboard);
   const settings = dashboard.settings();
   assert.deepEqual(settings.limits, { ...older.limits, skipBoardUnder: 8, skipRoughUnder: 15, skipColorUnder: 15, skipSoundUnder: 15 });
-  assert.deepEqual(settings.exports, { format: "gif", fps: 24, folder: "", videoEncoder: "auto", videoQuality: "standard" });
+  assert.deepEqual(settings.exports, { format: "gif", fps: 24, aspect: "16:9", resolution: "1080p", folder: "", videoEncoder: "auto", videoQuality: "standard" });
   assert.deepEqual(settings.compute, { draftWidth: 640, frameCacheMegabytes: 256, graphics: "auto", framesAtOnce: "auto", keepFreePercent: 20, renderCacheMegabytes: 512, previewCache: true, previewCacheMegabytes: 2048 });
   assert.equal(settings.approvals["share-link"], "allow");
   assert.equal(settings.channels, true);
@@ -161,7 +161,7 @@ test("a dashboard.json from a newer kino (unknown fields) keeps everything it kn
   assert.match(warnings[0], /^\[kino\] Some saved dashboard settings were not used, so their defaults apply: /);
   for (const name of ["approvals.publish-site", "exports.tenBit", "compute.renderFarm", "sound"]) assert.ok(warnings[0].includes(name), name);
   const settings = dashboard.settings();
-  assert.deepEqual(settings.exports, { format: "mp4", fps: 60, folder: "", videoEncoder: "videotoolbox", videoQuality: "high" });
+  assert.deepEqual(settings.exports, { format: "mp4", fps: 60, aspect: "16:9", resolution: "1080p", folder: "", videoEncoder: "videotoolbox", videoQuality: "high" });
   assert.deepEqual(settings.compute, { draftWidth: 480, frameCacheMegabytes: 2048, graphics: "Apple M2 Max", framesAtOnce: "auto", keepFreePercent: 10, renderCacheMegabytes: 4096, previewCache: true, previewCacheMegabytes: 2048 });
   assert.equal(settings.approvals["share-link"], "deny");
   assert.equal(Object.hasOwn(settings.approvals, "publish-site"), false);
@@ -186,7 +186,7 @@ test("a dashboard.json with one invalid field drops only that field", async (t) 
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /compute\.framesAtOnce: Frames at once is a whole number from 1 to 8, or "auto"$/);
   const settings = dashboard.settings();
-  assert.deepEqual(settings.exports, stored.exports);
+  assert.deepEqual(settings.exports, { ...stored.exports, aspect: "16:9", resolution: "1080p" });
   assert.deepEqual(settings.compute, { ...stored.compute, framesAtOnce: "auto", previewCache: true, previewCacheMegabytes: 2048 });
   assert.equal(settings.approvals["share-link"], "allow");
   assert.equal(settings.channels, true);

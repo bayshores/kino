@@ -60,7 +60,7 @@
 /* You: your own marks on the same time line, under the agents. */
 .dash .crew2 .crew-you-card {
   display: grid; grid-template-columns: var(--thumb) minmax(0, 1fr) auto; column-gap: var(--col-gap); align-items: end;
-  padding: 0; border: 0; cursor: pointer; flex: none; margin-top: -6px;
+  min-height: 32px; padding: 8px 0; border: 0; cursor: pointer; flex: none; margin-top: -14px;
 }
 .dash .crew2 .crew-you-name { display: inline-flex; align-items: center; gap: 8px; color: var(--fg1); font-size: 13px; justify-self: end; line-height: 1; }
 .dash .crew2 .crew-you-mark { display: inline-block; width: 9px; height: 9px; background: var(--fg1); }

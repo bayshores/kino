@@ -108,6 +108,7 @@
 /* A marker whose agent has been quiet for 5 s fades out. */
 .dash .presence-leaving { opacity: 0; }
 .dash .presence-still, .dash .presence-still * { transition: none !important; animation: none !important; }
+.dash .presence-resizing, .dash .presence-resizing * { transition: none !important; }
 
 /* The screen reader's line: read, not drawn. */
 .presence-sr {

@@ -458,7 +458,7 @@ test("settings are checked, saved, and fill in the agent's render defaults", asy
   assert.equal(relative.status, 400);
   const changed = await dashboard("settings", { method: "PUT", body: { exports: { format: "webm", fps: 25 }, compute: { draftWidth: 480, frameCacheMegabytes: 128 }, channels: true } });
   assert.equal(changed.status, 200);
-  assert.deepEqual(changed.body.settings.exports, { format: "webm", fps: 25, folder: "", videoEncoder: "auto", videoQuality: "standard" });
+  assert.deepEqual(changed.body.settings.exports, { format: "webm", fps: 25, aspect: "16:9", resolution: "1080p", folder: "", videoEncoder: "auto", videoQuality: "standard" });
   assert.equal(changed.body.settings.channels, true);
   assert.equal((await dashboard("cache", { method: "GET", review: false })).body.cache.limitBytes, 128 * 1024 * 1024);
   await dashboard("settings", { method: "PUT", body: { exports: { format: "mp4", fps: 30 }, compute: { draftWidth: 640, frameCacheMegabytes: 1024 }, channels: false } });

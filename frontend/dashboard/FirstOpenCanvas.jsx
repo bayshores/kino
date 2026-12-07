@@ -4,7 +4,7 @@
 // prompt composer with inline Attach, Agent, Format, and FPS controls.
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ChromeLoop3D } from "./ChromeLoop3D.jsx";
-import { boxChat, hasVisualScene } from "./agentView.js";
+import { boxChat } from "./agentView.js";
 import { PromptBox } from "./promptBox.jsx";
 import { dimensionsForFormat, matchFormatPreset } from "../../engine/blocks/formats.js";
 import { projectFps } from "../../engine/frameRate.js";
@@ -46,7 +46,6 @@ export function FirstOpenCanvas({
   const hidden = useDocumentHidden();
   const chat = boxChat(data);
   const running = chat?.state === "starting" || chat?.state === "running";
-  const firstOpen = !data?.projectId || !hasVisualScene(data);
 
   const rawName = String(
     data?.record?.document?.name ?? data?.projects?.find((entry) => entry.id === data?.projectId)?.name ?? "",
@@ -135,7 +134,7 @@ export function FirstOpenCanvas({
           setting={data?.settings?.agents?.app ?? ""}
           setup={!connected}
           still={still}
-          autoFocus={!data?.projectId || firstOpen}
+          autoFocus={!data?.projectId}
           focusKey={data?.projectId ?? "__empty__"}
           videoSpec={videoSpec}
           onChangeVideoSpec={onChangeVideoSpec}

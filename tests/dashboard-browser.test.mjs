@@ -1429,7 +1429,7 @@ test("the focus never falls to the page: − and + at their last level, now, and
   // Wait for both focus transfer (from SSE) AND the first answer's HTTP response to release withBusy("approval")
   // before pressing Enter on the second request; on slow runners SSE can move focus while busyRef.approval is still true.
   await browser.waitFor(
-    `${active(allow(second))} && !document.querySelector(".voice.is-need .voice-button.primary")?.disabled && (document.querySelector('[aria-live="polite"]')?.textContent ?? "").includes(${JSON.stringify(`${first} allowed`)})`,
+    `${active(allow(second))} && !document.querySelector(".voice.is-need .voice-button.primary")?.disabled && (document.querySelector('[aria-live="polite"][aria-atomic="true"]')?.textContent ?? "").includes(${JSON.stringify(`${first} allowed`)})`,
     { what: "the focus on the next request's allow button after the first answer settles" },
   );
   await browser.key("Enter");

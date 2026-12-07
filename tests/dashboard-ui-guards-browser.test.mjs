@@ -374,26 +374,32 @@ test("First-Open interactive Format, FPS, Agent pickers, starters, attach and ch
         await browser.setViewport(width, height);
         await browser.setZoom(1);
 
-        // Format picker menu
+        // Format picker menu (wait until enter animation settles to opacity >= 0.99 so contrast & bounds audit runs)
         await fastClick(browser, ".pb-format-trigger");
-        await browser.waitFor(`!!document.querySelector(".pb-picker-menu")`, { timeout: 4000, what: `Format menu (${theme} ${width}x${height})` });
-        assertAuditClean(await browser.auditGeometry({ checkContrast: true }), `First-Open Format menu ${theme} ${width}x${height}`, { checkContrast: true });
+        await browser.waitFor(`(() => { const el = document.querySelector(".pb-picker-menu"); return Boolean(el && parseFloat(getComputedStyle(el).opacity) >= 0.99); })()`, { timeout: 4000, what: `Format menu visible (${theme} ${width}x${height})` });
+        const fmtAudit = await browser.auditGeometry({ checkContrast: true });
+        assert.ok((fmtAudit.metrics?.openMenus?.length ?? 0) >= 1, `Format menu must be audited (${theme} ${width}x${height})`);
+        assertAuditClean(fmtAudit, `First-Open Format menu ${theme} ${width}x${height}`, { checkContrast: true });
         await browser.key("Escape");
         await browser.waitFor(`!document.querySelector(".pb-picker-menu")`, { timeout: 3000, what: "Format menu closed" });
 
         // FPS picker menu
         await fastClick(browser, ".pb-fps-trigger");
-        await browser.waitFor(`!!document.querySelector(".pb-picker-menu")`, { timeout: 4000, what: `FPS menu (${theme} ${width}x${height})` });
-        assertAuditClean(await browser.auditGeometry({ checkContrast: true }), `First-Open FPS menu ${theme} ${width}x${height}`, { checkContrast: true });
+        await browser.waitFor(`(() => { const el = document.querySelector(".pb-picker-menu"); return Boolean(el && parseFloat(getComputedStyle(el).opacity) >= 0.99); })()`, { timeout: 4000, what: `FPS menu visible (${theme} ${width}x${height})` });
+        const fpsAudit = await browser.auditGeometry({ checkContrast: true });
+        assert.ok((fpsAudit.metrics?.openMenus?.length ?? 0) >= 1, `FPS menu must be audited (${theme} ${width}x${height})`);
+        assertAuditClean(fpsAudit, `First-Open FPS menu ${theme} ${width}x${height}`, { checkContrast: true });
         await browser.key("Escape");
         await browser.waitFor(`!document.querySelector(".pb-picker-menu")`, { timeout: 3000, what: "FPS menu closed" });
 
         // Agent picker menu (must contain Connect external agent (MCP))
         await fastClick(browser, ".pb-agent-trigger");
-        await browser.waitFor(`!!document.querySelector(".pb-agent-menu")`, { timeout: 4000, what: `Agent menu (${theme} ${width}x${height})` });
+        await browser.waitFor(`(() => { const el = document.querySelector(".pb-agent-menu"); return Boolean(el && parseFloat(getComputedStyle(el).opacity) >= 0.99); })()`, { timeout: 4000, what: `Agent menu visible (${theme} ${width}x${height})` });
         const agentMenuText = await browser.evaluate(`document.querySelector(".pb-agent-menu")?.innerText ?? ""`);
         assert.ok(agentMenuText.includes("Connect external agent (MCP)"), `Agent menu must include Connect external agent (MCP) (${theme} ${width}x${height}): ${agentMenuText}`);
-        assertAuditClean(await browser.auditGeometry({ checkContrast: true }), `First-Open Agent menu ${theme} ${width}x${height}`, { checkContrast: true });
+        const agentAudit = await browser.auditGeometry({ checkContrast: true });
+        assert.ok((agentAudit.metrics?.openMenus?.length ?? 0) >= 1, `Agent menu must be audited (${theme} ${width}x${height})`);
+        assertAuditClean(agentAudit, `First-Open Agent menu ${theme} ${width}x${height}`, { checkContrast: true });
         await browser.key("Escape");
         await browser.waitFor(`!document.querySelector(".pb-agent-menu")`, { timeout: 3000, what: "Agent menu closed" });
       }
@@ -454,19 +460,21 @@ test("First-Open interactive Format, FPS, Agent pickers, starters, attach and ch
       { timeout: 4000, what: "inline agent picker switched to Codex" });
 
     // Click first starter pill, verify prefill + focus, then swap cleanly to second starter pill.
-    const firstStarterText = await browser.evaluate(`(() => {
-      const btns = [...document.querySelectorAll(".pb-starters .pb-starter")];
-      btns[0]?.click();
-      return { value: document.querySelector(".prompt-box textarea")?.value ?? "", focused: document.activeElement === document.querySelector(".prompt-box textarea") };
-    })()`);
+    await browser.evaluate(`document.querySelectorAll(".pb-starters .pb-starter")[0]?.click()`);
+    const firstStarterText = await browser.waitFor(`(() => {
+      const ta = document.querySelector(".prompt-box textarea");
+      const value = ta?.value ?? "";
+      if (value.trim().length <= 10) return null;
+      return { value, focused: document.activeElement === ta };
+    })()`, { timeout: 3000, what: "clicking starter prefills textarea" });
     assert.ok(firstStarterText.value.trim().length > 10, `clicking starter must prefill textarea: ${JSON.stringify(firstStarterText)}`);
     assert.equal(firstStarterText.focused, true, "clicking starter must focus textarea");
 
-    const swappedText = await browser.evaluate(`(() => {
-      const btns = [...document.querySelectorAll(".pb-starters .pb-starter")];
-      btns[1]?.click();
-      return document.querySelector(".prompt-box textarea")?.value ?? "";
-    })()`);
+    await browser.evaluate(`document.querySelectorAll(".pb-starters .pb-starter")[1]?.click()`);
+    const swappedText = await browser.waitFor(`(() => {
+      const value = document.querySelector(".prompt-box textarea")?.value ?? "";
+      return value.trim().length > 10 && value !== ${JSON.stringify(firstStarterText.value)} ? value : null;
+    })()`, { timeout: 3000, what: "clicking second starter swaps prompt cleanly" });
     assert.ok(swappedText.trim().length > 10 && swappedText !== firstStarterText.value,
       `clicking second starter must swap prompt cleanly (${firstStarterText.value} -> ${swappedText})`);
 
@@ -983,6 +991,7 @@ test("active render bar overflow guard with Chat open at 1440x900 and 960x700 in
         const stillOpen = await browser.evaluate(`document.querySelector(".top-right .history-toggle")?.getAttribute("aria-pressed") === "true"`);
         if (!stillOpen) await fastClick(browser, ".top-right .history-toggle");
         await browser.waitFor(`!!${q("#panel-chat")}`, { what: `Chat panel open at ${width}x${height} ${theme}` });
+        await browser.waitFor(`(document.querySelector(".stage")?.getAnimations?.() ?? []).length === 0`, { timeout: 2000, what: `stage FLIP settled at ${width}x${height} ${theme}` }).catch(() => {});
         const metrics = await browser.evaluate(`(() => {
           const voice = document.querySelector(".voice.is-render");
           const lineSpan = voice?.querySelector(".voice-line > span");

@@ -620,7 +620,7 @@
     background-color var(--quick) var(--ease-enter),
     color var(--quick) var(--ease-enter);
 }
-:root[data-theme="light"] .pb-seg-btn {
+:root[data-theme="light"] .pb-seg-btn:not(.is-active):not([aria-pressed="true"]) {
   background: var(--bg0);
 }
 .pb-seg-btn:hover:not(.is-active) {
@@ -628,11 +628,13 @@
   color: var(--fg0);
   background: var(--bg2);
 }
-:root[data-theme="light"] .pb-seg-btn:hover:not(.is-active) {
+:root[data-theme="light"] .pb-seg-btn:hover:not(.is-active):not([aria-pressed="true"]) {
   background: var(--bg1);
 }
 .pb-seg-btn.is-active,
-.pb-seg-btn[aria-pressed="true"] {
+.pb-seg-btn[aria-pressed="true"],
+:root[data-theme="light"] .pb-seg-btn.is-active,
+:root[data-theme="light"] .pb-seg-btn[aria-pressed="true"] {
   border-color: var(--solid);
   background: var(--solid);
   color: var(--on-solid);
