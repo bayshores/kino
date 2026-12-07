@@ -601,12 +601,13 @@
 .voice-button.rec:hover { background: color-mix(in srgb, var(--rec) 86%, #000); box-shadow: none; }
 @media (prefers-reduced-motion: reduce) { .note-field-box { animation: none; } }
 
-/* ---- no video yet: Chrome Loop Centerpiece fills the stage viewport edge-to-edge without clipping ---- */
-.panes.screening.first-open {
+/* ---- no video yet: Chrome Loop Centerpiece fills the stage viewport edge-to-edge when solo,
+   and stays in the center column whenever a side panel or reference frame is open ---- */
+.panes.screening.first-open:not(.side):not(.ref-front) {
   padding-top: 0;
   padding-bottom: 0;
 }
-.panes.screening.first-open .stage-well {
+.panes.screening.first-open:not(.side):not(.ref-front) .stage-well {
   grid-column: full-start / full-end;
   padding: 0;
 }
