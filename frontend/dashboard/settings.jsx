@@ -139,13 +139,14 @@ function SectionNav({ saved }) {
  * the caller's, `${id}-hint`): read out only, unless `warn` is set, when it shows under the row
  * because it changes what the setting does (an override, a card or encoder this computer lacks).
  */
-export function SettingRow({ id, label, hint, warn = false, choice = false, children }) {
+export function SettingRow({ id, label, hint, note = "", warn = false, choice = false, children }) {
   return (
     <div className="set-item">
       <div className="set-row">
         {choice ? <span className="set-label" id={`${id}-label`}>{sentence(label)}</span> : <label className="set-label" htmlFor={id}>{sentence(label)}</label>}
         <span className="set-control">{children}</span>
       </div>
+      {note ? <p className="set-note set-row-note">{note}</p> : null}
       {hint ? <span id={`${id}-hint`} className={warn ? "set-warn" : "sr-only"}>{hint}</span> : null}
     </div>
   );
@@ -575,11 +576,12 @@ export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRend
             </div>
           ) : null}
           <span className="sr-only" role="status">{copied ? "Copied" : opened && !opened.endsWith("-error") ? "Opened" : ""}</span>
-          <SettingRow id="set-sound-search" label="Web search for media" hint="Off by default. When on, agents may also find sounds, songs and video clips on Openverse, the Internet Archive and Wikimedia Commons (its search words go there; no account). YouTube songs need no switch.">
+          <SettingRow id="set-sound-search" label="Web search for media"
+            note="Sound search made using Openverse. Not endorsed or certified by Openverse."
+            hint="Off by default. When on, agents may also find sounds, songs and video clips on Openverse, the Internet Archive and Wikimedia Commons (its search words go there; no account). YouTube songs need no switch.">
             <Toggle id="set-sound-search" checked={Boolean(settings.sounds?.search)} aria-describedby="set-sound-search-hint"
               onChange={(event) => onSave({ sounds: { search: event.target.checked } })} />
           </SettingRow>
-          <p className="set-note">Sound search made using Openverse. Not endorsed or certified by Openverse.</p>
           <SettingRow id="set-freesound-key" label="Freesound key" hint="Optional. A free Freesound API key adds Freesound to sound search (previews only, no sign-in here). Empty: Openverse alone.">
             <input id="set-freesound-key" className="set-text" type="password" autoComplete="off" spellCheck={false} placeholder="None" aria-describedby="set-freesound-key-hint"
               defaultValue={settings.sounds?.freesoundKey ?? ""} key={settings.sounds?.freesoundKey ?? ""}

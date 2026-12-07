@@ -1409,6 +1409,7 @@
   .dash:not(.phone) .render-split .top-render { padding: 0 4px 0 12px; min-width: 56px; }
   .dash:not(.phone) .render-split .render-more { padding: 0 7px 0 4px; }
   .topbar .agent-chips, .topbar .idle-line { display: none; }
+  .dash:not(.phone) .topbar .message:not(.err):not(:has(.message-undo)) { display: none; }
 }
 /* Compact desktop windows (under 900 px): collapse tab words to icon-only so project title, MCP, Follow, and Render/Encoding stay readable and unclipped. */
 @media (max-width: 899px) {
