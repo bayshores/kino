@@ -223,18 +223,42 @@ test("PromptBox readiness states, staged media chips, FirstOpenCanvas, BootScree
   assert.ok(signedOutHtml.includes("claude auth login"), "signed-out row includes copyable command");
   assert.ok(signedOutHtml.includes("brew install ffmpeg"), "missing FFmpeg shows install command");
   assert.ok(signedOutHtml.includes("demo.mp4"), "staged media chip renders filename");
+  assert.equal(signedOutHtml.includes(" · "), false, "staged media chip must not use dot-separated metadata");
   assert.ok(signedOutHtml.includes("Attach"), "PromptBox includes Attach control");
 
   const gateHtml = renderToStaticMarkup(React.createElement(FirstOpenCanvas, {
-    data: { projectId: null, projects: [], settings: { exports: { fps: 30 }, agents: { app: "" } } },
+    data: { projectId: null, projects: [], settings: { exports: { aspect: "16:9", resolution: "1080p", fps: 30 }, agents: { app: "" } } },
     onSend: () => {},
     onStop: () => {},
   }));
-  assert.ok(gateHtml.includes("Direct your next cut."), "Chrome Loop Centerpiece renders headline");
-  assert.ok(gateHtml.includes("chrome-loop-img"), "Chrome Loop Centerpiece renders floating chrome loop");
-  assert.ok(gateHtml.includes("chrome-loop-sheen"), "Chrome Loop Centerpiece renders specular sheen overlay");
-  assert.ok(gateHtml.includes("chrome-horizon-glint"), "Chrome Loop Centerpiece renders horizon light trace");
-  assert.ok(gateHtml.includes("16:9"), "Chrome Loop Centerpiece renders aspect spec inside composer");
+  const gateText = gateHtml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  assert.ok(gateHtml.includes("Direct your next cut."), "First-Open canvas renders default headline");
+  assert.ok(gateHtml.includes("chrome-loop-stage"), "First-Open canvas renders .chrome-loop-stage centerpiece");
+  assert.ok(gateHtml.includes("chrome-loop-3d"), "First-Open canvas renders .chrome-loop-3d container");
+  assert.ok(gateHtml.includes("pb-format-trigger"), "First-Open composer renders interactive Format picker trigger");
+  assert.ok(gateHtml.includes("pb-fps-trigger"), "First-Open composer renders interactive FPS picker trigger");
+  assert.ok(gateText.includes("16:9"), "First-Open Format picker shows active aspect ratio");
+  assert.match(gateText, /\b30\s*fps\b/i, "First-Open FPS picker shows active frame rate");
+  assert.equal(gateHtml.includes("chrome-loop-orbit"), false, "First-Open canvas must not render banned .chrome-loop-orbit");
+  assert.equal(gateHtml.includes("chrome-loop-sheen"), false, "First-Open canvas must not render banned .chrome-loop-sheen");
+  assert.equal(gateHtml.includes("pb-spec"), false, "First-Open composer must not render dead .pb-spec span");
+  assert.equal(gateHtml.includes("first-open-foot"), false, "First-Open canvas must not render .first-open-foot");
+  assert.equal(gateHtml.includes(" · "), false, "First-Open canvas must not render dot-separated metadata strings");
+
+  const newVideoHtml = renderToStaticMarkup(React.createElement(FirstOpenCanvas, {
+    data: {
+      projectId: "p-new",
+      projects: [{ id: "p-new", name: "New video" }],
+      record: { document: { name: "New video", fps: 60, scenes: [{ id: "s1", width: 1080, height: 1920, layers: [] }] } },
+      settings: { exports: { aspect: "16:9", resolution: "1080p", fps: 30 }, agents: { app: "" } },
+    },
+    onSend: () => {},
+    onStop: () => {},
+  }));
+  const newVideoText = newVideoHtml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  assert.ok(newVideoHtml.includes("Direct your next cut."), 'default "New video" project keeps hero headline');
+  assert.ok(newVideoText.includes("9:16"), "empty project initializes Format picker from scene dimensions");
+  assert.match(newVideoText, /\b60\s*fps\b/i, "empty project initializes FPS picker from document fps");
 
   const bootLoadingHtml = renderToStaticMarkup(React.createElement(BootScreen, { status: "Loading workspace" }));
   assert.ok(bootLoadingHtml.includes("Loading workspace") && bootLoadingHtml.includes("boot-rail"));

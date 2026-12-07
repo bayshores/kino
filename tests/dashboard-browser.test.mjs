@@ -1426,7 +1426,12 @@ test("the focus never falls to the page: − and + at their last level, now, and
   await browser.evaluate(`${allow(first)}.focus()`);
   await browser.key("Enter");
   await until(async () => (await approval(first))?.status === "allowed", "the first request allowed");
-  await browser.waitFor(active(allow(second)), { what: "the focus on the next request's allow button" });
+  // Wait for both focus transfer (from SSE) AND the first answer's HTTP response to release withBusy("approval")
+  // before pressing Enter on the second request; on slow runners SSE can move focus while busyRef.approval is still true.
+  await browser.waitFor(
+    `${active(allow(second))} && !document.querySelector(".voice.is-need .voice-button.primary")?.disabled && (document.querySelector('[aria-live="polite"]')?.textContent ?? "").includes(${JSON.stringify(`${first} allowed`)})`,
+    { what: "the focus on the next request's allow button after the first answer settles" },
+  );
   await browser.key("Enter");
   await until(async () => (await approval(second))?.status === "allowed", "the second request allowed");
   await browser.waitFor(active(q('.p-session button[aria-controls="section-needs-you"]')), { what: "the focus on the needs-you caret" });
@@ -1448,7 +1453,7 @@ test("a closed needs you opens again for a new request; with it closed, a answer
     // The request is never unseen: the agent's line under the frame says who asks and what for,
     // with the a key's answer as its first button, in every view of the agent pane.
     await showView("agent", { focus: false });
-    await browser.waitFor(`${q(".voice.is-need")} && ${pageHas("Allow", ".voice.is-need .voice-answers .voice-button.primary")}`, { what: "the agent's line asking" });
+    await browser.waitFor(`${q(".voice.is-need")} && ${pageHas("Allow", ".voice.is-need .voice-answers .voice-button.primary")} && !${q(".voice.is-need .voice-answers .voice-button.primary")}.disabled`, { what: "the agent's line asking" });
     await browser.key("1");
     await browser.key("a");
     await until(async () => (await approval(id))?.status === "allowed", "a allows what the top line names");

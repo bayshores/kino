@@ -319,20 +319,50 @@ test("dashboard JSX contains no invented agent names in person-facing UI copy", 
   assert.deepEqual(found, [], `Invented agent names found in dashboard JSX (use "Agent" / agentLabels):\n${found.join("\n")}`);
 });
 
+const PRIMARY_FILES = [
+  "frontend/dashboard/Dashboard.jsx",
+  "frontend/dashboard/FirstOpenCanvas.jsx",
+  "frontend/dashboard/agentPane.jsx",
+  "frontend/dashboard/chatView.jsx",
+  "frontend/dashboard/promptBox.jsx",
+  "frontend/dashboard/stops.jsx",
+  "frontend/dashboard/screens.jsx",
+  "frontend/dashboard/tries.jsx",
+  "frontend/dashboard/briefPage.jsx",
+  "frontend/dashboard/live.jsx",
+  "frontend/dashboard/voice.jsx",
+  "frontend/dashboard/panes.jsx",
+];
+
+// Existing centered leaf/card CSS Grid blocks audited as non-shrinking (no min(..., 100%) track collapse).
+const GRID_CENTER_ALLOWLIST = new Set([
+  "frontend/dashboard/board.css:.board-head",
+  "frontend/dashboard/board.css:.stop-answer",
+  "frontend/dashboard/board.css:.board-calls-box[open]",
+  "frontend/dashboard/inspire.css:.iv-wave-wait",
+  "frontend/dashboard/screens.css:.proj-new > button",
+]);
+
+function extractBalancedCalls(source, fnName) {
+  const results = [];
+  const token = `${fnName}(`;
+  const lower = source.toLowerCase();
+  let at = 0;
+  while ((at = lower.indexOf(token, at)) !== -1) {
+    let depth = 1;
+    let i = at + token.length;
+    while (i < source.length && depth > 0) {
+      if (source[i] === "(") depth += 1;
+      else if (source[i] === ")") depth -= 1;
+      i += 1;
+    }
+    results.push(source.slice(at, i));
+    at = i;
+  }
+  return results;
+}
+
 test("primary dashboard JSX stays chat-first with no stale MCP-first primary copy", () => {
-  const PRIMARY_FILES = [
-    "frontend/dashboard/Dashboard.jsx",
-    "frontend/dashboard/agentPane.jsx",
-    "frontend/dashboard/chatView.jsx",
-    "frontend/dashboard/promptBox.jsx",
-    "frontend/dashboard/stops.jsx",
-    "frontend/dashboard/screens.jsx",
-    "frontend/dashboard/tries.jsx",
-    "frontend/dashboard/briefPage.jsx",
-    "frontend/dashboard/live.jsx",
-    "frontend/dashboard/voice.jsx",
-    "frontend/dashboard/panes.jsx",
-  ];
   const STALE_COPY = /Note for the agent|Note to the agent|Leave a note|Send my notes|Not connected/g;
   const found = [];
   for (const file of PRIMARY_FILES) {
@@ -348,6 +378,84 @@ test("primary dashboard JSX stays chat-first with no stale MCP-first primary cop
     found.push("frontend/dashboard/promptBox.jsx: surfaces \"kino setup\" on empty PromptBox");
   }
   assert.deepEqual(found, [], `Stale MCP-first copy found in primary dashboard JSX:\n${found.join("\n")}`);
+});
+
+test("primary dashboard JSX contains no dot-separated metadata strings", () => {
+  const SANITIZER = /\.(?:replaceAll|replace|split)\s*\(\s*(?:["'`][^"'`]*·|\/[^/]*·)/;
+  const found = [];
+  for (const file of PRIMARY_FILES) {
+    const clean = stripJsComments(readFileSync(path.join(ROOT, file), "utf8"));
+    const lines = clean.split("\n");
+    lines.forEach((line, index) => {
+      if (!line.includes("·")) return;
+      if (SANITIZER.test(line)) return;
+      // panes.jsx builds the stage tooltip title (split into separate spans at render time).
+      if (file === "frontend/dashboard/panes.jsx" && (/const liveLabel\s*=/.test(line) || /exact frame/.test(line))) return;
+      const hasDotPair = line.includes(" · ") || />\s*·\s*</.test(line);
+      if (hasDotPair) {
+        found.push(`${file}:${index + 1}: ${line.trim().slice(0, 120)}`);
+      }
+    });
+  }
+  assert.deepEqual(found, [], `Dot-separated (" · ") metadata strings found in primary dashboard JSX (use spaced tokens or separate controls):\n${found.join("\n")}`);
+});
+
+test("dashboard CSS has valid color-mix percentages, no undefined --danger token, and no implicit grid shrink trap", () => {
+  const invalidMix = [];
+  const badDanger = [];
+  const gridTraps = [];
+  const files = trackedFiles().filter((file) => /^frontend\/dashboard\/[^/]+\.css$/.test(file));
+  for (const file of files) {
+    const clean = stripCssComments(readFileSync(path.join(ROOT, file), "utf8"));
+    for (const call of extractBalancedCalls(clean, "color-mix")) {
+      for (const match of call.matchAll(/(-?\d+(?:\.\d+)?)%/g)) {
+        const pct = Number(match[1]);
+        if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+          invalidMix.push(`${file}: invalid percentage ${match[0]} in ${call.replace(/\s+/g, " ")}`);
+        }
+      }
+    }
+    if (/var\(\s*--danger\b/i.test(clean)) {
+      badDanger.push(`${file}: references undefined var(--danger) (use var(--err))`);
+    }
+    for (const match of clean.matchAll(/([^{}@]+)\{([^{}]+)\}/g)) {
+      const selector = match[1].trim().replace(/\s+/g, " ");
+      const body = match[2];
+      const hasGrid = /(?:^|;)\s*display\s*:\s*(?:inline-)?grid\b/i.test(body);
+      const hasJustifyCenter = /(?:^|;)\s*justify-items\s*:\s*center\b/i.test(body);
+      const hasCols = /(?:^|;)\s*grid-template(?:-columns)?\s*:/i.test(body);
+      const hasAutoCol = /(?:^|;)\s*grid-auto-flow\s*:\s*column\b/i.test(body);
+      if (hasGrid && hasJustifyCenter && !hasCols && !hasAutoCol && !GRID_CENTER_ALLOWLIST.has(`${file}:${selector}`)) {
+        gridTraps.push(`${file} (${selector}): display: grid + justify-items: center without grid-template-columns`);
+      }
+    }
+  }
+  assert.deepEqual(invalidMix, [], `Invalid color-mix() percentages found (CSS Color 5 requires 0%..100%):\n${invalidMix.join("\n")}`);
+  assert.deepEqual(badDanger, [], `Undefined CSS token references found:\n${badDanger.join("\n")}`);
+  assert.deepEqual(gridTraps, [], `CSS Grid implicit auto-column shrink traps found (declare grid-template-columns: minmax(0, 1fr)):\n${gridTraps.join("\n")}`);
+});
+
+test("First-Open files ban legacy .chrome-loop-orbit, .chrome-loop-sheen and dead .pb-spec", () => {
+  const FIRST_OPEN_FILES = [
+    "frontend/dashboard/FirstOpenCanvas.jsx",
+    "frontend/dashboard/promptBox.jsx",
+    "frontend/dashboard/promptBox.css",
+    "frontend/dashboard/ChromeLoop3D.jsx",
+    "frontend/dashboard/chromeLoop3D.css",
+  ];
+  const BANNED = /\b(?:chrome-loop-orbit|chrome-loop-sheen|pb-spec)\b/g;
+  const found = [];
+  for (const file of FIRST_OPEN_FILES) {
+    let raw;
+    try { raw = readFileSync(path.join(ROOT, file), "utf8"); } catch { continue; }
+    const clean = file.endsWith(".css") ? stripCssComments(raw) : stripJsComments(raw);
+    const lines = clean.split("\n");
+    lines.forEach((line, index) => {
+      const matches = [...line.matchAll(BANNED)].map((m) => m[0]);
+      if (matches.length) found.push(`${file}:${index + 1}: ${matches.join(", ")} -> ${line.trim().slice(0, 100)}`);
+    });
+  }
+  assert.deepEqual(found, [], `Banned legacy First-Open selectors found:\n${found.join("\n")}`);
 });
 
 test("studio capabilities lead the Library catalog with playable preview definitions", async () => {
