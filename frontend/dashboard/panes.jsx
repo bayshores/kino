@@ -1265,17 +1265,21 @@ export const StagePane = memo(function StagePane({ data, scene, time, rev, check
                   <span className="stage-work-sweep-bar" />
                 </div>
               ) : null}
-              {pillActivity ? (
-                <div className="stage-work-pill-anchor" aria-hidden="true">
-                  <div className={`stage-work-pill${pillActivity.settled ? " is-settled" : ""}${!liveActivity ? " is-leaving" : ""}${still ? " still" : ""}`} data-studio={pillActivity.id}>
-                    {pillActivity.source === "mcp" ? <span className="stage-work-mcp">MCP</span> : null}
-                    <span className="stage-work-tag">{pillActivity.tag}</span>
-                    <span className="stage-work-text">{pillActivity.headline}</span>
-                  </div>
+              {pillActivity || (!playing && wanted && wanted !== shown && !failed) ? (
+                <div className="stage-corner-br">
+                  {pillActivity ? (
+                    <div className="stage-work-pill-anchor" aria-hidden="true">
+                      <div className={`stage-work-pill${pillActivity.settled ? " is-settled" : ""}${!liveActivity ? " is-leaving" : ""}${still ? " still" : ""}`} data-studio={pillActivity.id}>
+                        {pillActivity.source === "mcp" ? <span className="stage-work-mcp">MCP</span> : null}
+                        <span className="stage-work-tag">{pillActivity.tag}</span>
+                        <span className="stage-work-text">{pillActivity.headline}</span>
+                      </div>
+                    </div>
+                  ) : null}
+                  {!playing && wanted && wanted !== shown && !failed ? <span className="rendering" role="status">Rendering</span> : null}
                 </div>
               ) : null}
               {landRev != null ? <div key={`land-${landRev}`} className="stage-land-pulse" aria-hidden="true" /> : null}
-              {!playing && wanted && wanted !== shown && !failed ? <span className="rendering" role="status">Rendering</span> : null}
               {!phone ? <RenderDock data={data} still={still} /> : null}
             </div>
           )}

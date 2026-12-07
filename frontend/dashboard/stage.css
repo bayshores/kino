@@ -186,34 +186,39 @@
   opacity: 0.78;
 }
 
-.stage-work-pill-anchor {
+.stage-corner-br {
   position: absolute;
   right: 10px;
   bottom: 10px;
   max-width: calc(100% - 20px);
   display: flex;
-  justify-content: flex-end;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
   z-index: 4;
   pointer-events: none;
   transition: transform var(--t-fast) var(--ease-enter);
 }
-.screening .stage:has(.stage-agent-mark:not(.is-riding)) .stage-work-pill-anchor {
+.stage-work-pill-anchor {
+  position: static;
+  max-width: 100%;
+  display: flex;
+  justify-content: flex-end;
+  pointer-events: none;
+}
+.stage-corner-br > .rendering {
+  position: static;
+  right: auto;
+  bottom: auto;
+}
+.screening .stage:has(.stage-agent-mark:not(.is-riding)) .stage-corner-br {
   max-width: calc(100% - 88px);
 }
-.screening .stage:has(.rendering) .stage-work-pill-anchor {
-  bottom: 38px;
-}
-.screening .stage:has(.live-dock.in, .render-dock.in) .stage-work-pill-anchor {
+.screening .stage:has(.live-dock.in, .render-dock.in) .stage-corner-br {
   bottom: 44px;
 }
-.screening .stage:has(.live-dock.render-done, .render-dock.render-done) .rendering {
+.screening .stage:has(.live-dock.render-done, .render-dock.render-done) .stage-corner-br {
   bottom: 70px;
-}
-.screening .stage:has(.live-dock.render-done, .render-dock.render-done) .stage-work-pill-anchor {
-  bottom: 70px;
-}
-.screening .stage:has(.live-dock.render-done, .render-dock.render-done):has(.rendering) .stage-work-pill-anchor {
-  bottom: 98px;
 }
 .screening .stage:has(.live-dock.in, .render-dock.in) .stage-agent-mark:not(.is-riding) {
   translate: 0 -38px;
@@ -221,8 +226,7 @@
 .screening .stage:has(.live-dock.render-done, .render-dock.render-done) .stage-agent-mark:not(.is-riding) {
   translate: 0 -64px;
 }
-.screening .p-stage:hover .stage-work-pill-anchor,
-.screening .p-stage:hover .rendering {
+.screening .p-stage:hover .stage-corner-br {
   transform: translateY(-38px);
 }
 .stage-work-pill {
@@ -237,23 +241,20 @@
   box-shadow: 0 4px 14px var(--shade);
   animation: work-pill-in 220ms var(--ease-enter) both;
 }
-.panes.screening.list-open .stage-work-pill-anchor {
+.panes.screening.list-open .stage-corner-br {
   right: 8px;
   bottom: 8px;
   max-width: calc(100% - 16px);
+  gap: 4px;
 }
-.panes.screening.list-open .stage:has(.stage-agent-mark:not(.is-riding)) .stage-work-pill-anchor {
+.panes.screening.list-open .stage:has(.stage-agent-mark:not(.is-riding)) .stage-corner-br {
   max-width: calc(100% - 84px);
 }
-.panes.screening.list-open .stage:has(.rendering) .stage-work-pill-anchor {
-  bottom: 34px;
-}
-.panes.screening.list-open .stage:has(.live-dock.in, .render-dock.in) .stage-work-pill-anchor {
+.panes.screening.list-open .stage:has(.live-dock.in, .render-dock.in) .stage-corner-br {
   bottom: 40px;
 }
-.panes.screening.list-open .rendering {
-  right: 8px;
-  bottom: 8px;
+.panes.screening.list-open .stage:has(.live-dock.render-done, .render-dock.render-done) .stage-corner-br {
+  bottom: 66px;
 }
 .panes.screening.list-open .stage-work-pill {
   min-height: 24px;
@@ -354,9 +355,8 @@
 
 /* The agent's box on the frame, the check's boxes and your note are the only color on it. */
 .screening .rendering {
-  right: 10px; bottom: 10px; z-index: 4; padding: 2px 8px; line-height: 16px;
+  padding: 2px 8px; line-height: 16px;
   border: 1px solid var(--line-soft); font-family: var(--mono-ui); font-size: 11px; color: var(--fg1); background: var(--bg0);
-  transition: transform var(--t-fast) var(--ease-enter);
 }
 .screening .stage-mode { font-family: var(--mono-ui); font-size: 11px; padding: 2px 8px; background: var(--bg0); }
 
@@ -963,7 +963,7 @@
 @media (prefers-reduced-motion: reduce) {
   .ref-fit, .screening.strip-open > .p-timeline, .screening > .p-agent, .screening > .p-agent.is-closing,
   .panes.screening.stage-entering, .stage-work-pill, .stage-work-pill.is-leaving, .stage-land-pulse, .voice-line { animation: none !important; }
-  .stage-work-pill-anchor, .screening .rendering, .dash .screening .p-session .session-facts .session-toggle-all { transition: none !important; }
+  .stage-corner-br, .dash .screening .p-session .session-facts .session-toggle-all { transition: none !important; }
   .stage-work-sweep-bar { width: 100%; transform: none; animation: none !important; opacity: 0.78; }
   .screening .stage-well, .ref-frame { view-transition-name: none; }
 }
