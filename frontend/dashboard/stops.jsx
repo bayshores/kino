@@ -12,7 +12,7 @@
 // Data flow: agent.stops in the snapshot and the stream (stopsSummary in backend/agent/stops.mjs)
 // → stopRows and waitingStopOf (state.js) → these components. Answers go to POST
 // /api/dashboard/stops (api.js); the agent hears them in its inbox with its next call.
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { frameUrl } from "./api.js";
 import { BoardView, capital } from "./board.jsx";
 import { directionChips, withoutDirection } from "./boardRows.js";
@@ -290,10 +290,27 @@ function askHint(kind) {
  * server's message, and the field is never rounded to a value it does not show.
  */
 export function StopSettings({ settings, onSave }) {
-  const [skips, setSkips] = useState(() => Object.fromEntries(STOP_KINDS.map((kind) => [kind, settings.limits?.[STOP_SKIP_FIELDS[kind]] ?? STOP_DEFAULT_SKIP[kind]])));
+  const serverSkips = Object.fromEntries(STOP_KINDS.map((kind) => [kind, settings.limits?.[STOP_SKIP_FIELDS[kind]] ?? STOP_DEFAULT_SKIP[kind]]));
+  const [skips, setSkips] = useState(serverSkips);
+  // Sync each skip field only when its own server value actually changes, so unrelated SSE
+  // refreshes with a fresh settings.limits object never wipe a typed or refused input.
+  const prevServerRef = useRef(serverSkips);
+  const skipsSyncKey = STOP_KINDS.map((kind) => String(serverSkips[kind])).join("|");
   useEffect(() => {
-    setSkips(Object.fromEntries(STOP_KINDS.map((kind) => [kind, settings.limits?.[STOP_SKIP_FIELDS[kind]] ?? STOP_DEFAULT_SKIP[kind]])));
-  }, [settings.limits]);
+    const prev = prevServerRef.current;
+    prevServerRef.current = serverSkips;
+    setSkips((current) => {
+      let changed = false;
+      const next = { ...current };
+      for (const kind of STOP_KINDS) {
+        if (serverSkips[kind] !== prev[kind]) {
+          next[kind] = serverSkips[kind];
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+  }, [skipsSyncKey]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <SettingsPane number="2" name="stops" area="stops" note={"\"stop asking\" in chat skips the rough cut, color and sound stops for one video."}>
       {STOP_KINDS.map((kind) => {
