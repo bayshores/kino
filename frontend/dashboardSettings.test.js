@@ -8,6 +8,9 @@ import { createServer } from "vite";
 
 let vite;
 let promptBoxMod;
+let firstOpenMod;
+let bootMod;
+let briefMod;
 let settingsMod;
 let stopsMod;
 let screensMod;
@@ -15,8 +18,11 @@ let triesMod;
 
 before(async () => {
   vite = await createServer({ server: { middlewareMode: true }, appType: "custom", logLevel: "silent" });
-  [promptBoxMod, settingsMod, stopsMod, screensMod, triesMod] = await Promise.all([
+  [promptBoxMod, firstOpenMod, bootMod, briefMod, settingsMod, stopsMod, screensMod, triesMod] = await Promise.all([
     vite.ssrLoadModule("/frontend/dashboard/promptBox.jsx"),
+    vite.ssrLoadModule("/frontend/dashboard/FirstOpenCanvas.jsx"),
+    vite.ssrLoadModule("/frontend/dashboard/bootScreen.jsx"),
+    vite.ssrLoadModule("/frontend/dashboard/briefPage.jsx"),
     vite.ssrLoadModule("/frontend/dashboard/settings.jsx"),
     vite.ssrLoadModule("/frontend/dashboard/stops.jsx"),
     vite.ssrLoadModule("/frontend/dashboard/screens.jsx"),
@@ -179,4 +185,84 @@ test("Stops, Approvals and Tries use natural chat-first copy", () => {
     onAnswer: () => {},
   }));
   assert.ok(tryHtml.includes("Message for Agent, sent with your answer"), "tries ask input uses chat-first label");
+});
+
+test("PromptBox readiness states, staged media chips, FirstOpenCanvas, BootScreen, Projects empty state, and BriefScreen empty facts", () => {
+  const { PromptBox, readinessState } = promptBoxMod;
+  const { FirstOpenCanvas } = firstOpenMod;
+  const { BootScreen } = bootMod;
+  const { BriefScreen } = briefMod;
+  const { ProjectsScreen } = screensMod;
+
+  assert.equal(readinessState(null).kind, "checking");
+  assert.equal(readinessState([]).kind, "none");
+  assert.equal(readinessState([{ kind: "claude-code", label: "Claude Code", state: "signed-out", signIn: "claude auth login" }]).kind, "signed-out");
+  assert.equal(readinessState([{ kind: "claude-code", label: "Claude Code", state: "ready" }]).kind, "ready");
+
+  const noneHtml = renderToStaticMarkup(React.createElement(PromptBox, {
+    chat: null,
+    initialApps: [],
+    onOpenMcpSettings: () => {},
+    onSend: () => {},
+    onStop: () => {},
+  }));
+  assert.ok(noneHtml.includes("Connect external agent (MCP)"), "0-installed state offers MCP settings shortcut");
+  assert.ok(noneHtml.includes("Recheck"), "0-installed state offers Recheck");
+  assert.equal(noneHtml.includes("kino setup"), false);
+
+  const signedOutHtml = renderToStaticMarkup(React.createElement(PromptBox, {
+    chat: null,
+    initialApps: [{ kind: "claude-code", label: "Claude Code", state: "signed-out", signIn: "claude auth login" }],
+    initialTools: { ffmpeg: { ok: false } },
+    stagedMedia: [{ id: "m1", name: "demo.mp4", mime: "video/mp4", width: 1920, height: 1080, duration: 5.2, src: "/api/media/m1" }],
+    onAttachFiles: () => {},
+    onSend: () => {},
+    onStop: () => {},
+  }));
+  assert.ok(signedOutHtml.includes("Sign in to Claude Code:"), "signed-out row prompts sign-in");
+  assert.ok(signedOutHtml.includes("claude auth login"), "signed-out row includes copyable command");
+  assert.ok(signedOutHtml.includes("brew install ffmpeg"), "missing FFmpeg shows install command");
+  assert.ok(signedOutHtml.includes("demo.mp4"), "staged media chip renders filename");
+  assert.ok(signedOutHtml.includes("Attach"), "PromptBox includes Attach control");
+
+  const gateHtml = renderToStaticMarkup(React.createElement(FirstOpenCanvas, {
+    data: { projectId: null, projects: [], settings: { exports: { fps: 30 }, agents: { app: "" } } },
+    onSend: () => {},
+    onStop: () => {},
+  }));
+  assert.ok(gateHtml.includes("What are we cutting?"), "Projection Gate renders headline");
+  assert.ok(gateHtml.includes("16:9"), "Projection Gate renders aspect badge");
+
+  const bootLoadingHtml = renderToStaticMarkup(React.createElement(BootScreen, { status: "Loading workspace" }));
+  assert.ok(bootLoadingHtml.includes("Loading workspace") && bootLoadingHtml.includes("boot-rail"));
+  const bootErrHtml = renderToStaticMarkup(React.createElement(BootScreen, { error: "Could not connect", onRetry: () => {} }));
+  assert.ok(bootErrHtml.includes("Could not connect") && bootErrHtml.includes("Retry"));
+
+  const emptyProjectsHtml = renderToStaticMarkup(React.createElement(ProjectsScreen, {
+    data: { projectId: null, projects: [], crew: { members: [] } },
+    cursor: 0,
+    onCursor: () => {},
+    onOpen: () => {},
+    onNewVideo: () => {},
+    onDuplicate: () => {},
+    onArchive: () => {},
+    onRestore: () => {},
+    onBack: () => {},
+  }));
+  assert.ok(emptyProjectsHtml.includes("New video"), "0-project screen renders New video");
+  assert.equal(emptyProjectsHtml.includes("Find a project"), false, "0-project screen hides lonely search bar");
+
+  const emptyBriefHtml = renderToStaticMarkup(React.createElement(BriefScreen, {
+    data: { projectId: "p1", agent: { plan: null, stops: { rounds: [] } }, renders: [] },
+    brief: { lines: [], empty: "no brief: kino will ask once you start", replies: 0 },
+    document: { scenes: [{ id: "s1", width: 1920, height: 1080, duration: 4, layers: [] }] },
+    onNote: () => {},
+    onAddFiles: () => {},
+    onReopen: () => {},
+    onKeepAsking: () => {},
+    onCancelRender: () => {},
+  }));
+  assert.ok(emptyBriefHtml.includes("kino will ask"), "BriefScreen keeps kino lowercase");
+  assert.equal(emptyBriefHtml.includes("4 s"), false, "BriefScreen omits 4 s on empty 0-layer project");
+  assert.equal(emptyBriefHtml.includes("16:9"), false, "BriefScreen omits 16:9 on empty 0-layer project");
 });

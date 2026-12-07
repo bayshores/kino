@@ -5,7 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { agentLabels, agentBy, withAgentLabels } from "./dashboard/agentLabels.js";
 import { FILL_MS, fillAt, nextFill } from "./dashboard/renderFill.js";
-import { agentGoal, canWake, noVideoYet, wakeFor, agentLog, asAsk, asSentence, agentOfCalls, agentSaid, agentTask, CREW_MS, crewAgents, crewFeed, currentCall, DETAIL_CHARS, leftWords, paneIdle, railAgents, renderDock, renderDoneFacts, minutes, needWords, planStep, shownAgent, specWords, stepWords, turnWords, undoableTurn, usefulDetails, verbKind, voiceLine } from "./dashboard/agentView.js";
+import { agentGoal, canWake, firstOpenMode, formatStagedMediaPrompt, hasVisualScene, noVideoYet, renderStageInfo, renderTooltip, wakeFor, agentLog, asAsk, asSentence, agentOfCalls, agentSaid, agentTask, CREW_MS, crewAgents, crewFeed, currentCall, DETAIL_CHARS, leftWords, paneIdle, railAgents, renderDock, renderDoneFacts, minutes, needWords, planStep, shownAgent, specWords, stepWords, turnWords, undoableTurn, usefulDetails, verbKind, voiceLine } from "./dashboard/agentView.js";
 
 const NOW = Date.parse("2026-10-26T10:00:30Z");
 const nova = { id: "a1", name: "Nova", kind: "claude-code", color: "#42c0b6", lastAt: "2026-10-26T10:00:20Z" };
@@ -286,4 +286,37 @@ test("the line under the frame: the call as a sentence, the line before it, and 
   assert.equal(asked.state, "need");
   assert.equal(asked.need.row.approval.id, "Q16");
   assert.deepEqual(voiceLine(data({ calls: [] }), null, NOW), { state: "empty", verb: "plug", text: "Waiting for an agent.", facts: [], before: null });
+});
+
+test("hasVisualScene, firstOpenMode, renderTooltip, renderStageInfo, and formatStagedMediaPrompt", () => {
+  const emptyDoc = { projectId: "p1", record: { document: { scenes: [{ id: "s1", layers: [] }] } }, calls: [{ verb: "status" }], agent: { turns: [{ id: "T1" }] } };
+  const visualDoc = { projectId: "p1", record: { document: { scenes: [{ id: "s1", layers: [{ id: "l1", type: "text" }] }] } } };
+  assert.equal(hasVisualScene(null), false);
+  assert.equal(hasVisualScene({ projectId: null }), false);
+  assert.equal(hasVisualScene(emptyDoc), false);
+  assert.equal(hasVisualScene(visualDoc), true);
+  assert.equal(firstOpenMode(emptyDoc), true);
+  assert.equal(firstOpenMode(visualDoc), false);
+
+  assert.equal(renderTooltip({ exports: { format: "mp4", fps: 30 } }), "Render this scene (final MP4 30fps)");
+  assert.equal(renderTooltip({ exports: { format: "mov", fps: 60 } }), "Render this scene (final MOV 60fps)");
+  assert.equal(renderTooltip({ exports: { format: "webm", fps: 24 } }, { fps: 60 }), "Render this scene (final WebM 60fps)");
+  assert.equal(renderTooltip({ exports: { format: "gif", fps: 25 } }), "Render this scene (final GIF 25fps)");
+
+  assert.deepEqual(renderStageInfo({ status: "queued", stage: "queue", progress: null }), { stage: "queue", label: "Queued", bar: false, fill: 0, cancelable: true, voiceText: "Render queued." });
+  assert.deepEqual(renderStageInfo({ status: "inProgress", stage: "prepare", progress: null }), { stage: "prepare", label: "Preparing", bar: false, fill: 0, cancelable: true, voiceText: "Preparing render." });
+  assert.deepEqual(renderStageInfo({ status: "inProgress", stage: "render", progress: 0.42 }), { stage: "render", label: "42%", bar: true, fill: 0.42, cancelable: true, voiceText: null });
+  // Advancing from render -> encode/verify/saving must never drop bar back to 0% even if progress is null.
+  assert.deepEqual(renderStageInfo({ status: "inProgress", stage: "encode", progress: null }), { stage: "encode", label: "Encoding", bar: true, fill: 1, cancelable: true, voiceText: "Encoding video." });
+  assert.deepEqual(renderStageInfo({ status: "inProgress", stage: "verify", progress: null }), { stage: "verify", label: "Verifying", bar: true, fill: 1, cancelable: true, voiceText: "Verifying video." });
+  assert.deepEqual(renderStageInfo({ status: "saving", stage: "saving", progress: null }), { stage: "saving", label: "Saving", bar: true, fill: 1, cancelable: false, voiceText: "Saving render." });
+
+  assert.equal(formatStagedMediaPrompt("Cut a teaser", []), "Cut a teaser");
+  assert.equal(
+    formatStagedMediaPrompt("Cut a teaser", [
+      { id: "m1", name: "clip.mp4", mime: "video/mp4", width: 1920, height: 1080, duration: 12.4, src: "/api/media/m1" },
+      { id: "m2", name: "pending.png", uploading: true, src: "" },
+    ]),
+    'Cut a teaser\n\nAttached media:\n- "clip.mp4" (video/mp4 1920x1080 12.4s): src /api/media/m1',
+  );
 });

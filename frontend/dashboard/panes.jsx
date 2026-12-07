@@ -12,7 +12,8 @@ import { ScenePreview } from "../components/ScenePreview.jsx";
 import { layerBounds } from "../layerBounds.js";
 import { expandComponents } from "../../engine/linkedComponents.js";
 import { calmLightAnimations } from "../../engine/effects/light.js";
-import { frameUrl, renderFileUrl, seenUrl } from "./api.js";
+import { frameUrl, openRender, renderFileUrl, seenUrl } from "./api.js";
+import { getSetting, setSetting } from "../browserStorage.js";
 import { heavyLiveEffects, heavyLiveEffectsAt, reducedLayout } from "./liveResolution.js";
 import { ago, baseName, bytes, callLine, callSummary, clock, cut, fixWords, imageKind, imageTokens, progressBar, SPINNER, timeOfDay, tokens } from "./format.js";
 import { activeAgents, activeAgentsText, agentRows, briefRows, callAgent, commentRows, dragPoint, rulerSeconds, needsYouRows, noteRows, optionLabel, otherStops, planRows, pointingLine, pointRange, rangeText, seenImages, stepPoint, stopName, stopRows, timelineRows, trafficTokens, turnRows, videoLayers, waitingStopOf } from "./state.js";
@@ -28,8 +29,8 @@ import { thumbnails } from "./thumbnails.js";
 import { NO_PICK, previewPick, readyRuns } from "./previewPick.js";
 import { PreviewVideos } from "./previewCache.jsx";
 import { useGpuFallback } from "./gpuState.js";
-import { boxChat, minutes, shownAgent } from "./agentView.js";
-import { PromptBox } from "./promptBox.jsx";
+import { boxChat, firstOpenMode, minutes, renderStageInfo, shownAgent } from "./agentView.js";
+import { FirstOpenCanvas } from "./FirstOpenCanvas.jsx";
 import { theAgent } from "./agentLabels.js";
 import { noteCursorRows, noteDot, noteGroups, noteNumber, noteStatus, notesForYou, snapNote } from "./noteSpot.js";
 import { addedLayers, hoverLines, newMarks, onScreenRanges, scrollToShow, storyParts } from "./timeline.js";
@@ -158,27 +159,38 @@ export function Mark({ kind, className = "" }) {
  * scrolls.
  */
 /**
- * The stage with no video yet: the prompt box (promptBox.jsx). What you type there starts your own
- * agent app; until an agent has called kino, the command that connects one from a terminal is
- * offered beside it.
+ * The stage with no visual video yet: Projection Gate (FirstOpenCanvas.jsx).
  */
-function FirstRun({ data, connected, onSend, onStop }) {
+function FirstRun({ data, connected, still, dragging, stagedMedia, initialPrompt, onInitialPromptConsumed, onAttachFiles, onRemoveMedia, onOpenMcpSettings, onSend, onStop }) {
   return (
-    <div className="first-run">
-      <PromptBox chat={boxChat(data)} setting={data?.settings?.agents?.app ?? ""} setup={!connected} autoFocus onSend={onSend} onStop={onStop} />
-    </div>
+    <FirstOpenCanvas
+      data={data}
+      connected={connected}
+      still={still}
+      dragging={dragging}
+      stagedMedia={stagedMedia}
+      initialPrompt={initialPrompt}
+      onInitialPromptConsumed={onInitialPromptConsumed}
+      onAttachFiles={onAttachFiles}
+      onRemoveMedia={onRemoveMedia}
+      onOpenMcpSettings={onOpenMcpSettings}
+      onSend={onSend}
+      onStop={onStop}
+    />
   );
 }
 
-export function Menu({ id, label, ariaLabel, listLabel, title, shortcut = "", value, options, onPick, onOpenChange, className = "" }) {
+export function Menu({ id, label, ariaLabel, listLabel, title, shortcut = "", value, options, onPick, onOpenChange, disabled = false, className = "" }) {
   const [place, setPlace] = useState(null);
   const buttonRef = useRef(null);
   const listRef = useRef(null);
-  const open = Boolean(place);
+  const open = Boolean(place) && !disabled;
+  useEffect(() => { if (disabled && place) setPlace(null); }, [disabled, place]);
   useEffect(() => { onOpenChange?.(open); }, [open, onOpenChange]);
   const close = (refocus) => { setPlace(null); if (refocus) buttonRef.current?.focus(); };
   // First drawn off-screen before layout measurement; useLayoutEffect snaps it into place before paint (zero flash).
   const toggle = () => {
+    if (disabled) return;
     if (open) { close(false); return; }
     const rect = buttonRef.current.getBoundingClientRect();
     setPlace({ left: Math.max(4, Math.min(rect.left, window.innerWidth - Math.max(rect.width, 80) - 4)), minWidth: rect.width,
@@ -237,13 +249,13 @@ export function Menu({ id, label, ariaLabel, listLabel, title, shortcut = "", va
   const root = buttonRef.current?.closest(".dash") ?? (typeof document === "undefined" ? null : document.body);
   const trigger = (
     <button ref={buttonRef} id={id} type="button" className={`tb menu-button ${className}`} aria-haspopup="menu" aria-expanded={open}
-      aria-label={ariaLabel} onClick={toggle}>
+      aria-label={ariaLabel} disabled={disabled} onClick={toggle}>
       <span className="menu-value">{label}</span><Icon name="down" />
     </button>
   );
   return (
     <>
-      <Tooltip label={title || ""} shortcut={shortcut} disabled={!title || open}>{trigger}</Tooltip>
+      <Tooltip label={title || ""} shortcut={shortcut} disabled={disabled || !title || open}>{trigger}</Tooltip>
       {open && root ? createPortal(
         <div ref={listRef} className={`menu${place?.below === false ? " is-above" : ""}`} role="menu" aria-label={listLabel ?? ariaLabel} style={menuStyle(place)} onKeyDown={onKeyDown}>
           {options.map((option) => (
@@ -259,13 +271,13 @@ export function Menu({ id, label, ariaLabel, listLabel, title, shortcut = "", va
 const MENU_EDGE = 6;
 const menuStyle = ({ sized, below, ...style }) => style;
 
-// What a person chose to open or close stays chosen on this computer. Storage can be missing
-// or blocked (a private window); then the choice lasts until the page reloads.
+// What a person chose to open or close stays chosen on this computer via browserStorage.js
+// (surviving Electron restarts via kinoDesktop.storage).
 function readStored(key, fallback) {
-  try { const value = JSON.parse(localStorage.getItem(key) ?? "null"); return value && typeof value === "object" ? { ...fallback, ...value } : fallback; } catch { return fallback; }
+  try { const value = JSON.parse(getSetting(key) ?? "null"); return value && typeof value === "object" ? { ...fallback, ...value } : fallback; } catch { return fallback; }
 }
 function saveStored(key, value) {
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* kept for this page only */ }
+  setSetting(key, JSON.stringify(value));
 }
 
 // ---- [1] session ------------------------------------------------------------------------------
@@ -273,12 +285,14 @@ function saveStored(key, value) {
 // A render in any other state (queued, inProgress …) is still going and can be canceled.
 const RENDER_FINISHED = ["done", "canceled", "failed", "error", "gone"];
 
-/** A running render's bar and percent in the render list: the bar fills at its speed (renderFill.js). */
+/** A running render's bar and stage/percent in the render list, synced with the topbar and Voice. */
 function RenderProgress({ job }) {
   const fill = useRenderFill(job);
+  const info = renderStageInfo(job, fill.percent);
+  const barStyle = info.fill === 1 ? { "--fill": 1, "--fill-ms": "120ms" } : fill.style;
   return (<>
-    <span className="render-bar" aria-hidden="true"><span style={fill.style} /></span>
-    <span className="need-id">{fill.percent}%</span>
+    {info.bar ? <span className="render-bar" aria-hidden="true"><span style={barStyle} /></span> : null}
+    <span className="need-id render-pct">{info.label}</span>
   </>);
 }
 
@@ -286,7 +300,7 @@ function RenderProgress({ job }) {
 // is long (six lines with quotes) and would push the plan and the renders out of view; closed, it
 // says how many lines it has and whether it is confirmed. The phone's brief and stops cards share
 // it.
-export const SECTIONS_KEY = "kino.dashboard.sections";
+export const SECTIONS_KEY = "dashboard.sections";
 const SECTIONS = { "needs-you": true, agents: true, brief: false, stops: true, plan: true };
 
 /**
@@ -321,8 +335,9 @@ function Section({ name, label, open, onToggle, count, urgent, children }) {
  * it is not the open one. `onMaterial(need, answer)` answers a material question ("option N",
  * "have" or "drop").
  */
-export const SessionPane = memo(function SessionPane({ data, still, cursor, sections: open, onSections: setOpen, onAnswer, onOpenApproval, onIdeas, onJudge, onTry, onMaterial, onStop, onReopen, onKeepAsking, onOpenProject, onCancelRender, onShare, onShares, share, onAddFiles, onExport, now, bare = false, ...pane }) {
+export const SessionPane = memo(function SessionPane({ data, still, cursor, sections: open, onSections: setOpen, onAnswer, onOpenApproval, onIdeas, onJudge, onTry, onMaterial, onStop, onReopen, onKeepAsking, onOpenProject, onCancelRender, onOpenRender, busy = null, onShare, onShares, share, onAddFiles, onExport, now, bare = false, ...pane }) {
   const fileRef = useRef(null);
+  const inElectron = Boolean(globalThis.window?.kinoDesktop?.revealRender);
   const toggle = (name) => setOpen((value) => ({ ...value, [name]: !value[name] }));
   const anyOpen = Object.keys(SECTIONS).some((name) => open[name]);
   // The waiting stop first, then the stops in other projects, then the requests.
@@ -520,23 +535,36 @@ export const SessionPane = memo(function SessionPane({ data, still, cursor, sect
         <div className="session-section">
           <h3 className="section-head plain">Renders</h3>
           {share ? <p className="agent" style={{ wordBreak: "break-all", whiteSpace: "normal" }}>{share}</p> : null}
-          {renders.map((job) => (
-            <div key={job.id} className="row render-row">
-              {/* The revision and format drop out (to a hidden second line) when the column is narrow. */}
-              <span className="grow render-name" title={`${job.quality} ${job.id} r${job.rev} ${job.format}`}><span>{capital(job.quality)}</span> <span className="need-id">{job.id} r{job.rev} {job.format}</span></span>
-              {job.status === "done" ? <>
-                <span className="ui-chip">Done</span>
-                <Tooltip label="Download render">
-                  <a href={renderFileUrl(job.id)} download className="ui-btn quiet icon-only" aria-label={`Download the ${job.quality} render ${job.id}`}><ControlIcon name="download" /></a>
-                </Tooltip>
-              </> : !RENDER_FINISHED.includes(job.status) ? <>
-                <RenderProgress job={job} />
-                <Tooltip label="Cancel render" shortcut="x">
-                  <button type="button" className="ui-btn quiet icon-only" onClick={() => onCancelRender(job.id)} aria-keyshortcuts="x" aria-label={`Cancel the ${job.quality} render ${job.id}`}><ControlIcon name="x" /></button>
-                </Tooltip>
-              </> : <span className={job.status === "canceled" ? "dim" : "s-failed"}>{capital(job.status)}</span>}
-            </div>
-          ))}
+          {renders.map((job) => {
+            const stageInfo = renderStageInfo(job);
+            return (
+              <div key={job.id} className="row render-row">
+                {/* The revision and format drop out (to a hidden second line) when the column is narrow. */}
+                <span className="grow render-name" title={`${job.quality} ${job.id} r${job.rev} ${job.format}`}><span>{capital(job.quality)}</span> <span className="need-id">{job.id} r{job.rev} {job.format}</span></span>
+                {job.status === "done" ? <>
+                  <span className="ui-chip">Done</span>
+                  {inElectron || onOpenRender ? (
+                    <Tooltip label={inElectron ? "Reveal render in Finder" : "Open render"}>
+                      <button type="button" className="ui-btn quiet icon-only" onClick={() => (onOpenRender ? onOpenRender(job.id) : openRender(job.id))} aria-label={`Reveal the ${job.quality} render ${job.id}`}>
+                        <ControlIcon name={inElectron ? "folder" : "download"} />
+                      </button>
+                    </Tooltip>
+                  ) : (
+                    <Tooltip label="Download render">
+                      <a href={renderFileUrl(job.id)} download className="ui-btn quiet icon-only" aria-label={`Download the ${job.quality} render ${job.id}`}><ControlIcon name="download" /></a>
+                    </Tooltip>
+                  )}
+                </> : !RENDER_FINISHED.includes(job.status) ? <>
+                  <RenderProgress job={job} />
+                  {stageInfo.cancelable ? (
+                    <Tooltip label="Cancel render" shortcut="x">
+                      <button type="button" className="ui-btn quiet icon-only" disabled={Boolean(busy?.cancelRender)} onClick={() => onCancelRender(job.id)} aria-keyshortcuts="x" aria-label={`Cancel the ${job.quality} render ${job.id}`}><ControlIcon name="x" /></button>
+                    </Tooltip>
+                  ) : null}
+                </> : <span className={job.status === "canceled" ? "dim" : "s-failed"}>{capital(job.status)}</span>}
+              </div>
+            );
+          })}
         </div>
       ) : null}
     </>
@@ -679,7 +707,7 @@ function stopLoading(image) {
 
 export const StagePane = memo(function StagePane({ data, scene, time, rev, checkpoint, full, playing, fps, overlays, findings, selectedLayer, onPin, onFrameShown, timeStore, fontVersion, sound, onSoundOn, still, onToggleOutlines,
   onKey, onScene, onZoomPane, onNow, phone, onSeek, need = null, draft = null, previewList = null, soundTime = null,
-  marks = [], onUnmark, onClearMarks, onChat, onChatStop, ...pane }) {
+  marks = [], onUnmark, onClearMarks, onChat, onChatStop, dragging = false, stagedMedia = [], initialPrompt = "", onInitialPromptConsumed, onAttachFiles, onRemoveMedia, onOpenMcpSettings, ...pane }) {
   const wrapRef = useRef(null);
   const labelRef = useRef(null);
   const gpu = useGpuFallback();
@@ -1137,7 +1165,22 @@ export const StagePane = memo(function StagePane({ data, scene, time, rev, check
       <div className={`stage-wrap${scrolls ? " scrolls" : ""}`} ref={wrapRef} style={{ "--stage-aspect": aspect }}
         {...(scrolls ? { tabIndex: 0, role: "region", "aria-label": `The frame at ${zoomLabel}: the arrow keys scroll it`, onKeyDown: pan } : {})}>
         <div className="stage-group" style={scene ? { width: displayWidth } : undefined}>
-          {!scene ? <FirstRun data={data} connected={Boolean(data?.agents?.length)} onSend={onChat} onStop={onChatStop} /> : (
+          {!scene ? (
+            <FirstRun
+              data={data}
+              connected={Boolean(data?.agents?.length)}
+              still={still}
+              dragging={dragging}
+              stagedMedia={stagedMedia}
+              initialPrompt={initialPrompt}
+              onInitialPromptConsumed={onInitialPromptConsumed}
+              onAttachFiles={onAttachFiles}
+              onRemoveMedia={onRemoveMedia}
+              onOpenMcpSettings={onOpenMcpSettings}
+              onSend={onChat}
+              onStop={onChatStop}
+            />
+          ) : (
             <div className="stage" style={{ width: displayWidth, height: displayHeight }}
               role="img" aria-label={`${label}. Click something to write a note about it, or drag a box.`}
               onPointerDown={(event) => { if (event.button !== 0) return; event.currentTarget.setPointerCapture(event.pointerId); const at = toScene(event); setDrag({ from: at, to: at }); }}
@@ -2352,6 +2395,7 @@ export const StatusLine = memo(function StatusLine({ data, scene, time, playing,
   const stop = waitingStopOf(data);
   // A stop waiting in a project that is not open shows here too.
   const other = stop ? null : otherStops(data)[0];
+  const quietFirstOpen = compact && firstOpenMode(data);
   return (
     <footer className={`statusline${compact ? " compact" : ""}`} aria-label="Status" inert={inert}>
       {/* On a wide window the line under the frame and the top line's button say the hold and the stop. */}
@@ -2371,13 +2415,19 @@ export const StatusLine = memo(function StatusLine({ data, scene, time, playing,
         <PlayTime timeStore={timeStore} playing={playing} time={time} duration={scene?.duration ?? 0} />
         <span>{lastTurn ? `${lastTurn.id} ${lastTurn.ops ? `+${lastTurn.ops} ops` : lastTurn.turn.reverted ? "reverted" : `${lastTurn.calls.length} calls`}` : "no turns"}</span>
       </>}
-      <span className="s-mcp" title="What kino sent and received over MCP for this project">{tokens(trafficTokens(data))} tokens</span>
-      {/* The check counts are a link: it opens the checks view, which says what each one is. */}
-      <Tooltip label={checks?.error ?? "Show checks, errors, and warnings"} side="top">
-        <button type="button" className={`tb s-checks${checks?.data?.errors ? " err" : checks?.data?.warnings ? " warn" : ""}`} onClick={onChecks} disabled={!data.projectId}>{counts}</button>
-      </Tooltip>
+      {!quietFirstOpen ? (
+        <>
+          <span className="s-mcp" title="What kino sent and received over MCP for this project">{tokens(trafficTokens(data))} tokens</span>
+          {/* The check counts are a link: it opens the checks view, which says what each one is. */}
+          <Tooltip label={checks?.error ?? "Show checks, errors, and warnings"} side="top">
+            <button type="button" className={`tb s-checks${checks?.data?.errors ? " err" : checks?.data?.warnings ? " warn" : ""}`} onClick={onChecks} disabled={!data.projectId}>{counts}</button>
+          </Tooltip>
+        </>
+      ) : null}
       {data.restart ? <RestartChip /> : null}
-      <span className={`s-live ${connection.state === "live" ? "is-live" : "warn"}`}><span className="live-dot" aria-hidden="true" />{connection.text}</span>
+      {!quietFirstOpen || connection.state !== "live" ? (
+        <span className={`s-live ${connection.state === "live" ? "is-live" : "warn"}`}><span className="live-dot" aria-hidden="true" />{connection.text}</span>
+      ) : null}
     </footer>
   );
 });

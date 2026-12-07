@@ -12,7 +12,7 @@
 // Data flow: agent.stops in the snapshot and the stream (stopsSummary in backend/agent/stops.mjs)
 // → stopRows and waitingStopOf (state.js) → these components. Answers go to POST
 // /api/dashboard/stops (api.js); the agent hears them in its inbox with its next call.
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { frameUrl } from "./api.js";
 import { BoardView, capital } from "./board.jsx";
 import { directionChips, withoutDirection } from "./boardRows.js";
@@ -45,7 +45,7 @@ const plain = (text) => String(text ?? "").replaceAll(" · ", ", ");
  * one; each shows as a chip with × to take it back, and "Change" becomes "Send N changes" (a redo:
  * the agent changes the board and shows it again).
  */
-export function StopCard({ round, document, projectId, note, onNote, onPress, noteRef, focusNote = false, compact = false, shotNotes = {}, onShotNote = null, noCalls = [], onCallNo = null, trying = null, onTry = null }) {
+export function StopCard({ round, document, projectId, note, onNote, onPress, noteRef, focusNote = false, compact = false, busy = false, shotNotes = {}, onShotNote = null, noCalls = [], onCallNo = null, trying = null, onTry = null }) {
   const word = STOP_WORDS[round.kind] ?? round.kind;
   const titleId = `stop-${round.id}`;
   const lines = String(round.ask ?? "").split("\n").filter((line) => line.trim());
@@ -55,7 +55,7 @@ export function StopCard({ round, document, projectId, note, onNote, onPress, no
   const height = scene?.width && scene?.height ? Math.round((STILL_WIDTH * scene.height) / scene.width) : undefined;
   const board = round.kind === "board";
   const answer = (question) => (
-    <StopAnswer round={round} board={board} question={question} note={note} onNote={onNote} onPress={onPress} noteRef={noteRef} focusNote={focusNote}
+    <StopAnswer round={round} board={board} question={question} note={note} onNote={onNote} onPress={onPress} noteRef={noteRef} focusNote={focusNote} busy={busy}
       shotNotes={shotNotes} onShotNote={onShotNote} noCalls={noCalls} onCallNo={onCallNo} />
   );
   return (
@@ -98,7 +98,7 @@ export function StopCard({ round, document, projectId, note, onNote, onPress, no
  * "no"s to the agent's calls, × takes one back), the note, and when and by whom it was asked.
  * A storyboard's answers stay at the bottom of the screen while the board scrolls (board.css).
  */
-function StopAnswer({ round, board, question, note, onNote, onPress, noteRef, focusNote, shotNotes, onShotNote, noCalls, onCallNo }) {
+function StopAnswer({ round, board, question, note, onNote, onPress, noteRef, focusNote, busy = false, shotNotes, onShotNote, noCalls, onCallNo }) {
   const mode = note?.mode === "redo" ? "redo" : "notes";
   const noteId = `stop-note-${round.id}`;
   const chips = board ? directionChips(shotNotes) : [];
@@ -112,17 +112,17 @@ function StopAnswer({ round, board, question, note, onNote, onPress, noteRef, fo
       <div className="stop-ask-row">
         <p className="voice-line"><ToolIcon name="ask" /><span>{question}</span></p>
         <span className="voice-answers actions">
-          <button type="button" className="voice-button primary allow" aria-keyshortcuts="a" title={count ? "The agent makes your changes and goes on" : "The agent goes on"}
+          <button type="button" className="voice-button primary allow" aria-keyshortcuts="a" disabled={busy} title={count ? "The agent makes your changes and goes on" : "The agent goes on"}
             onClick={() => onPress("approve")}><Icon name="check" />Approve</button>
           {board ? (
-            <button type="button" className={`voice-button ${count ? "send" : "change"}`} aria-keyshortcuts="d"
+            <button type="button" className={`voice-button ${count ? "send" : "change"}`} aria-keyshortcuts="d" disabled={busy}
               title={count ? "The agent changes the board and shows it to you again" : "Say what to change"} onClick={() => onPress("redo")}>
               <Icon name="comment" />{count ? `Send ${changes}` : "Change"}
             </button>
           ) : (
             <>
-              <button type="button" className="voice-button" aria-keyshortcuts="Tab" onClick={() => onPress("notes")}><Icon name="comment" />Approve with note</button>
-              <button type="button" className="voice-button" aria-keyshortcuts="d" onClick={() => onPress("redo")}><Icon name="back" />Redo</button>
+              <button type="button" className="voice-button" aria-keyshortcuts="Tab" disabled={busy} onClick={() => onPress("notes")}><Icon name="comment" />Approve with note</button>
+              <button type="button" className="voice-button" aria-keyshortcuts="d" disabled={busy} onClick={() => onPress("redo")}><Icon name="back" />Redo</button>
             </>
           )}
         </span>
@@ -147,7 +147,7 @@ function StopAnswer({ round, board, question, note, onNote, onPress, noteRef, fo
         <textarea id={noteId} ref={noteRef} value={note?.text ?? ""} maxLength={2000} rows={1} autoFocus={focusNote}
           placeholder={placeholder}
           onChange={(event) => onNote({ mode, text: event.target.value })}
-          onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); onPress("enter"); } }} />
+          onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); onPress("enter"); } }} />
       </div>
       <ul className="stop-meta" aria-label="Asked">
         <li><Icon name="timer" />{timeOfDay(round.askedAt)}</li>
@@ -291,6 +291,9 @@ function askHint(kind) {
  */
 export function StopSettings({ settings, onSave }) {
   const [skips, setSkips] = useState(() => Object.fromEntries(STOP_KINDS.map((kind) => [kind, settings.limits?.[STOP_SKIP_FIELDS[kind]] ?? STOP_DEFAULT_SKIP[kind]])));
+  useEffect(() => {
+    setSkips(Object.fromEntries(STOP_KINDS.map((kind) => [kind, settings.limits?.[STOP_SKIP_FIELDS[kind]] ?? STOP_DEFAULT_SKIP[kind]])));
+  }, [settings.limits]);
   return (
     <SettingsPane number="2" name="stops" area="stops" note={"\"stop asking\" in chat skips the rough cut, color and sound stops for one video."}>
       {STOP_KINDS.map((kind) => {

@@ -6,7 +6,8 @@
 // the session view (state.js).
 import React, { useRef } from "react";
 import { projectStudioCapabilities } from "../../engine/studioCapabilities.js";
-import { renderFileUrl } from "./api.js";
+import { openRender, renderFileUrl } from "./api.js";
+import { renderStageInfo } from "./agentView.js";
 import { Btn, Icon } from "./controls.jsx";
 import { planRows, stopRows } from "./state.js";
 import { StopLines } from "./stops.jsx";
@@ -32,19 +33,21 @@ function shapeWords(width, height) {
  * note to the agent, `onAddFiles(files)` adds media, `onReopen(row)` and `onKeepAsking()` are the
  * stop lines' buttons and `onCancelRender(id)` stops a render (Render itself is on the top line).
  */
-export function BriefScreen({ data, brief, document, onNote, onAddFiles, onReopen, onKeepAsking, onCancelRender }) {
+export function BriefScreen({ data, brief, document, onNote, onAddFiles, onReopen, onKeepAsking, onCancelRender, onOpenRender, busy = null }) {
   const fileRef = useRef(null);
+  const inElectron = Boolean(globalThis.window?.kinoDesktop?.revealRender);
   const scenes = document?.scenes ?? [];
   const first = scenes[0] ?? null;
+  const hasVisual = scenes.some((scene) => (scene?.layers?.length ?? 0) > 0);
   const headline = brief.lines.find((line) => line.name === "message") ?? brief.lines[0] ?? null;
   const rest = brief.lines.filter((line) => line !== headline);
   const shots = document?.board?.shots?.length ?? 0;
-  const facts = [
+  const facts = hasVisual ? [
     scenes.length ? ["timer", lengthWords(scenes.reduce((sum, scene) => sum + (Number(scene.duration) || 0), 0))] : null,
     first ? ["frame", shapeWords(first.width, first.height)] : null,
     shots ? ["grid", `${shots} shot${shots === 1 ? "" : "s"}`] : null,
     scenes.length > 1 ? ["layers", `${scenes.length} scenes`] : null,
-  ].filter((fact) => fact?.[1]);
+  ].filter((fact) => fact?.[1]) : [];
   const plan = planRows(data.agent?.plan, 99);
   const stops = stopRows(data);
   const renders = (data.renders ?? []).filter((job) => job.projectId === data.projectId);
@@ -124,17 +127,27 @@ export function BriefScreen({ data, brief, document, onNote, onAddFiles, onReope
         {renders.length > 0 ? <div className="brief-col">
           <h3>Renders</h3>
             <ul className="brief-renders" aria-label="Renders">
-              {renders.map((job) => (
-                <li key={job.id}>
-                  <span className="brief-render-name">{capital(job.quality)} {job.format}</span>
-                  <span className="brief-render-rev">rev {job.rev}</span>
-                  {job.status === "done" ? <a className="ui-btn" href={renderFileUrl(job.id)} download><Icon name="download" />Download</a>
-                    : !RENDER_FINISHED.includes(job.status) ? <>
-                      <span className="brief-render-rev">{Math.round((job.progress ?? 0) * 100)}%</span>
-                      <Btn onClick={() => onCancelRender(job.id)} aria-label={`Cancel the ${job.quality} render ${job.id}`}>Cancel</Btn>
+              {renders.map((job) => {
+                const stageInfo = renderStageInfo(job);
+                return (
+                  <li key={job.id}>
+                    <span className="brief-render-name">{capital(job.quality)} {job.format}</span>
+                    <span className="brief-render-rev">rev {job.rev}</span>
+                    {job.status === "done" ? (
+                      inElectron || onOpenRender ? (
+                        <Btn icon={inElectron ? "folder" : "download"} onClick={() => (onOpenRender ? onOpenRender(job.id) : openRender(job.id))}>
+                          {inElectron ? "Reveal" : "Open"}
+                        </Btn>
+                      ) : <a className="ui-btn" href={renderFileUrl(job.id)} download><Icon name="download" />Download</a>
+                    ) : !RENDER_FINISHED.includes(job.status) ? <>
+                      <span className="brief-render-rev">{stageInfo.label}</span>
+                      {stageInfo.cancelable ? (
+                        <Btn disabled={Boolean(busy?.cancelRender)} onClick={() => onCancelRender(job.id)} aria-label={`Cancel the ${job.quality} render ${job.id}`}>Cancel</Btn>
+                      ) : null}
                     </> : <span className={job.status === "canceled" ? "brief-render-rev" : "brief-render-failed"}>{capital(job.status)}</span>}
-                </li>
-              ))}
+                  </li>
+                );
+              })}
             </ul>
         </div> : null}
       </div> : null}
@@ -142,4 +155,8 @@ export function BriefScreen({ data, brief, document, onNote, onAddFiles, onReope
   );
 }
 
-const capital = (words) => String(words).charAt(0).toUpperCase() + String(words).slice(1);
+const capital = (words) => {
+  const text = String(words ?? "");
+  if (/^kino\b/i.test(text)) return `kino${text.slice(4)}`;
+  return text.charAt(0).toUpperCase() + text.slice(1);
+};

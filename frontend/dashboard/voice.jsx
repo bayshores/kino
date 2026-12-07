@@ -2,9 +2,9 @@
 // line before it in quiet text above. When something waits for you the sentence is the question
 // and its answers sit beside it; on hold it is "On hold" and Release; while a render runs it is
 // the frame count and Cancel. The words are plain functions in agentView.js (voiceLine).
-import React, { useMemo, useState } from "react";
-import { boxChat, continuing, noVideoYet, undoableTurn, voiceLine } from "./agentView.js";
-import { continueAgent, frameUrl, renderFileUrl, startChatHere, stopContinued } from "./api.js";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { continuing, firstOpenMode, noVideoYet, renderStageInfo, undoableTurn, voiceLine } from "./agentView.js";
+import { continueAgent, frameUrl, openRender, startChatHere, stopContinued } from "./api.js";
 import { copyText } from "./copyText.js";
 import { pickedApp, useAgentApps } from "./promptBox.jsx";
 import { continuePrompt } from "../../engine/continuePrompt.js";
@@ -47,6 +47,81 @@ export function ToolIcon({ name }) {
   return <svg className="tool-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={SHAPES[name] ?? SHAPES.status} /></svg>;
 }
 
+/**
+ * Stable React key for `.voice-line`: keeps the element mounted during an active render so the
+ * whole yellow status line never flickers or replays its enter animation as frames tick up.
+ */
+export function voiceLineKey(line) {
+  if (line?.state === "render") return `render:${line.render?.job?.id ?? ""}`;
+  return String(line?.text ?? "");
+}
+
+/**
+ * Smoothly counts up the active render's frame number (or percent) with tabular-nums, running a
+ * lightweight RAF lerp ONLY while visible, `!still`, and trailing behind the latest target.
+ * Stops the instant it reaches the target, the window hides, or the render ends (zero idle CPU).
+ */
+export function RenderVoiceText({ render, still = false }) {
+  const info = renderStageInfo(render?.job);
+  const jobId = render?.job?.id ?? "";
+  const hasTotal = Number.isFinite(render?.total) && render.total > 0;
+  const target = hasTotal ? Math.max(0, Math.min(render.total, Math.round(render.done ?? 0))) : Math.round((render?.fraction ?? 0) * 100);
+  const [shown, setShown] = useState(target);
+  const currentRef = useRef(target);
+  const jobRef = useRef(jobId);
+
+  useEffect(() => {
+    const jobChanged = jobRef.current !== jobId;
+    jobRef.current = jobId;
+    if (still || jobChanged || info.stage !== "render" || target <= currentRef.current || typeof requestAnimationFrame !== "function") {
+      currentRef.current = target;
+      setShown(target);
+      return undefined;
+    }
+    let frame = 0;
+    let active = true;
+    const step = () => {
+      if (!active) return;
+      if (globalThis.document?.hidden) {
+        frame = 0;
+        return;
+      }
+      const gap = target - currentRef.current;
+      if (gap <= 0.5) {
+        currentRef.current = target;
+        setShown(target);
+        frame = 0;
+        return;
+      }
+      const next = currentRef.current + Math.max(1, gap * 0.22);
+      const clamped = Math.min(target, next);
+      currentRef.current = clamped;
+      setShown(Math.round(clamped));
+      if (Math.round(clamped) < target) frame = requestAnimationFrame(step);
+      else frame = 0;
+    };
+    const onVisibility = () => {
+      if (!active) return;
+      if (globalThis.document?.hidden) {
+        if (frame) { cancelAnimationFrame(frame); frame = 0; }
+      } else if (currentRef.current < target && !frame) {
+        frame = requestAnimationFrame(step);
+      }
+    };
+    globalThis.document?.addEventListener?.("visibilitychange", onVisibility);
+    if (!globalThis.document?.hidden) frame = requestAnimationFrame(step);
+    return () => {
+      active = false;
+      if (frame) cancelAnimationFrame(frame);
+      globalThis.document?.removeEventListener?.("visibilitychange", onVisibility);
+    };
+  }, [target, jobId, still, info.stage]);
+
+  if (info.voiceText) return <span>{info.voiceText}</span>;
+  if (hasTotal) return <span className="voice-num">{`Rendering frame ${shown} of ${render.total}.`}</span>;
+  return <span className="voice-num">{`Rendering, ${shown}%.`}</span>;
+}
+
 const USING_STATES = new Set(["idle", "working", "said", "away"]);
 
 /** The frame before and after an edit, small, with an arrow between them. */
@@ -67,19 +142,54 @@ function BeforeAfter({ data, scene, time, before, after }) {
  * render, `onStopRecording()` a screen recording, `onShare()` opens the share box (a finished
  * render offers it).
  */
-export function Voice({ data, agent, now, scene, time, still, ask = null, chatOpen = false, onRun, onAnswer, onMaterial, onCancelRender, onStopRecording, onShare }) {
+export function Voice({
+  data,
+  agent,
+  now,
+  scene,
+  time,
+  still,
+  ask = null,
+  chatOpen = false,
+  busy = null,
+  onRun,
+  onAnswer,
+  onMaterial,
+  onCancelRender,
+  onStopRecording,
+  onShare,
+  onError,
+}) {
   const nameOf = (id) => data.agents?.find((entry) => entry.id === id)?.name;
   const live = voiceLine(data, agent, now, nameOf);
+  const renderStage = live.state === "render" ? renderStageInfo(live.render?.job) : null;
   // A running render's meter fills at the render's speed (renderFill.js).
   const renderFill = useRenderFill(live.state === "render" ? live.render.job : null);
   // The line a person pastes into their agent's chat to bring it back to this project.
   const [copied, setCopied] = useState(false);
+  const [actionBusy, setActionBusy] = useState("");
   const projectName = data.record?.document?.name ?? data.projects?.find((entry) => entry.id === data.projectId)?.name ?? "";
   const reconnect = continuePrompt(projectName, data.projectId);
   const copyReconnect = async () => { setCopied(await copyText(reconnect)); };
-  // Continue and its Stop: the run's state comes back as "resume" events (backend/agent/resume.mjs).
-  const startAgain = () => { continueAgent(data.projectId).catch(() => {}); };
-  const stopAgain = () => { stopContinued(data.projectId).catch(() => {}); };
+
+  const reportError = (cause) => {
+    const text = cause?.message ?? String(cause);
+    setStartProblem(text);
+    onError?.(text);
+  };
+
+  // Continue and its Stop: guarded against double-click and surfaces real errors instead of swallowing them.
+  const startAgain = async () => {
+    if (actionBusy) return;
+    setActionBusy("continue");
+    setStartProblem("");
+    try { await continueAgent(data.projectId); } catch (cause) { reportError(cause); } finally { setActionBusy(""); }
+  };
+  const stopAgain = async () => {
+    if (actionBusy) return;
+    setActionBusy("stop");
+    try { await stopContinued(data.projectId); } catch (cause) { reportError(cause); } finally { setActionBusy(""); }
+  };
   // Start agent: where kino cannot continue a chat (no agent has worked here, or its own chat is
   // gone), kino starts your agent app on this project in a chat it runs (backend/agent/chat.mjs).
   // Only on your click: a note alone never starts an app you did not start here before.
@@ -87,7 +197,25 @@ export function Voice({ data, agent, now, scene, time, still, ask = null, chatOp
   const [apps] = useAgentApps(nothingToContinue);
   const canStart = nothingToContinue && Boolean(pickedApp(apps, { setting: data.settings?.agents?.app }).app);
   const [startProblem, setStartProblem] = useState("");
-  const startHere = () => { setStartProblem(""); startChatHere(data.projectId).catch((cause) => setStartProblem(cause.message)); };
+  const startHere = async () => {
+    if (actionBusy) return;
+    setActionBusy("start");
+    setStartProblem("");
+    try { await startChatHere(data.projectId); } catch (cause) { reportError(cause); } finally { setActionBusy(""); }
+  };
+  const openFinishedRender = async (jobId) => {
+    if (actionBusy) return;
+    setActionBusy("open");
+    try {
+      const reply = await openRender(jobId);
+      if (reply && reply.ok === false) throw new Error(reply.error || "Could not open the render file.");
+    } catch (cause) {
+      reportError(cause);
+    } finally {
+      setActionBusy("");
+    }
+  };
+
   // A question of the dashboard's own ("Undo this turn?") takes the line until it is answered
   // (`ask`: {text, yes, no, facts, from, to, onYes, onNo}; y and n answer it too).
   // A Start agent that failed says why in the line's place.
@@ -104,8 +232,11 @@ export function Voice({ data, agent, now, scene, time, still, ask = null, chatOp
   );
   const usingText = capabilities.length ? capabilities.map((cap) => cap.label).join(", ") : "";
   const who = need?.words.who ?? agent?.name ?? "the agent";
-  // On the empty stage the prompt box is what to do next: no "Waiting for an agent." under it.
-  if (!ask && live.state === "empty" && noVideoYet(data) && !["starting", "running"].includes(boxChat(data)?.state)) return <section className="voice is-empty" aria-hidden="true" />;
+  // In First-Open mode (0 projects or 0-layer project), suppress Voice unless an urgent state needs action.
+  if (!ask && firstOpenMode(data) && !["need", "hold", "recording"].includes(live.state)) {
+    return <section className="voice is-empty" aria-hidden="true" />;
+  }
+  const meterStyle = renderStage?.fill === 1 ? { "--fill": 1, "--fill-ms": "120ms" } : renderFill?.style;
   return (
     <section className={`voice is-${line.state}${still ? " still" : ""}`} aria-label={need ? `${who} needs you` : `What ${who} is doing`} style={agent?.color ? { "--who": agent.color } : undefined}>
       {/* One row from the frame's left edge: the sentence, its facts in quieter text, its answers, and
@@ -113,12 +244,13 @@ export function Voice({ data, agent, now, scene, time, still, ask = null, chatOp
       <div className="voice-row">
         {edit ? <BeforeAfter data={data} scene={scene} time={time} before={edit.before} after={edit.after} /> : ask?.to != null ? <BeforeAfter data={data} scene={scene} time={time} before={ask.from} after={ask.to} /> : null}
         {/* The sentence is announced when it changes (politely; a question at once). */}
-        <p className="voice-line" role="status" aria-live={need || ask ? "assertive" : "polite"} key={line.text} title={line.full}>
-          <ToolIcon name={line.verb} /><span>{line.text}</span>
+        <p className="voice-line" role="status" aria-live={need || ask ? "assertive" : "polite"} key={voiceLineKey(line)} title={line.full}>
+          <ToolIcon name={line.verb} />
+          {line.state === "render" ? <RenderVoiceText render={line.render} still={still} /> : <span>{line.text}</span>}
         </p>
-        {line.state === "render" || line.facts.length || need?.more ? (
+        {(line.state === "render" && renderStage?.bar) || line.facts.length || need?.more ? (
           <span className="voice-facts">
-            {line.state === "render" ? <span className="voice-meter" aria-hidden="true"><span style={renderFill?.style} /></span> : null}
+            {line.state === "render" && renderStage?.bar ? <span className="voice-meter" aria-hidden="true"><span style={meterStyle} /></span> : null}
             {line.facts.map((fact, index) => <span key={index} title={fact}>{fact}</span>)}
             {need?.more ? <span>{need.more} more waiting</span> : null}
           </span>
@@ -127,21 +259,21 @@ export function Voice({ data, agent, now, scene, time, still, ask = null, chatOp
           <span className={`voice-answers${material ? " choices" : ""}`}>
             {material ? <MaterialChoices need={material} onPick={onMaterial} className="voice-button" recommendedClass="primary" /> : approval ? <>
               <Tooltip label="Allow once" shortcut="a">
-                <button type="button" className="voice-button primary" onClick={() => onAnswer(approval.id, "allow", false)} aria-keyshortcuts="a">Allow</button>
+                <button type="button" className="voice-button primary" disabled={Boolean(busy?.approval)} onClick={() => onAnswer(approval.id, "allow", false)} aria-keyshortcuts="a">Allow</button>
               </Tooltip>
               <Tooltip label="Always allow this" shortcut="A">
-                <button type="button" className="voice-button" onClick={() => onAnswer(approval.id, "allow", true)} aria-keyshortcuts="Shift+A">Always</button>
+                <button type="button" className="voice-button" disabled={Boolean(busy?.approval)} onClick={() => onAnswer(approval.id, "allow", true)} aria-keyshortcuts="Shift+A">Always</button>
               </Tooltip>
               <Tooltip label="Not yet" shortcut="d">
-                <button type="button" className="voice-button" onClick={() => onAnswer(approval.id, "deny", false)} aria-keyshortcuts="d">Not yet</button>
+                <button type="button" className="voice-button" disabled={Boolean(busy?.approval)} onClick={() => onAnswer(approval.id, "deny", false)} aria-keyshortcuts="d">Not yet</button>
               </Tooltip>
             </> : <>
               <Tooltip label={capital(need.words.allow)} shortcut="a">
-                <button type="button" className="voice-button primary" onClick={() => onRun("allow")} aria-keyshortcuts="a">{capital(need.words.allow)}</button>
+                <button type="button" className="voice-button primary" disabled={Boolean(busy?.stop)} onClick={() => onRun("allow")} aria-keyshortcuts="a">{capital(need.words.allow)}</button>
               </Tooltip>
               {need.words.deny ? (
                 <Tooltip label={capital(need.words.deny)} shortcut="d">
-                  <button type="button" className="voice-button" onClick={() => onRun("deny")} aria-keyshortcuts="d">{capital(need.words.deny)}</button>
+                  <button type="button" className="voice-button" disabled={Boolean(busy?.stop)} onClick={() => onRun("deny")} aria-keyshortcuts="d">{capital(need.words.deny)}</button>
                 </Tooltip>
               ) : null}
             </>}
@@ -150,7 +282,7 @@ export function Voice({ data, agent, now, scene, time, still, ask = null, chatOp
         {line.state === "hold" ? (
           <span className="voice-answers">
             <Tooltip label="Release: agent writes work again" shortcut="h">
-              <button type="button" className="voice-button primary" onClick={() => onRun("hold")} aria-keyshortcuts="h">Release</button>
+              <button type="button" className="voice-button primary" disabled={Boolean(busy?.hold)} onClick={() => onRun("hold")} aria-keyshortcuts="h">Release</button>
             </Tooltip>
           </span>
         ) : null}
@@ -167,14 +299,14 @@ export function Voice({ data, agent, now, scene, time, still, ask = null, chatOp
         {line.state === "recording" ? (
           <span className="voice-answers">
             <Tooltip label="Stop recording (keeps footage recorded so far)">
-              <button type="button" className="voice-button rec" onClick={onStopRecording}>Stop</button>
+              <button type="button" className="voice-button rec" disabled={Boolean(busy?.recording)} onClick={onStopRecording}>Stop</button>
             </Tooltip>
           </span>
         ) : null}
-        {line.state === "render" ? (
+        {line.state === "render" && renderStage?.cancelable !== false ? (
           <span className="voice-answers">
             <Tooltip label="Cancel render" shortcut="x">
-              <button type="button" className="voice-button" onClick={onCancelRender} aria-keyshortcuts="x">Cancel</button>
+              <button type="button" className="voice-button" disabled={Boolean(busy?.cancelRender)} onClick={onCancelRender} aria-keyshortcuts="x">Cancel</button>
             </Tooltip>
           </span>
         ) : null}
@@ -183,16 +315,16 @@ export function Voice({ data, agent, now, scene, time, still, ask = null, chatOp
           <span className="voice-answers">
             {canStart ? (
               <Tooltip label={startProblem || "kino starts your agent app on this project"}>
-                <button type="button" className="voice-button primary" onClick={startHere}>Start agent</button>
+                <button type="button" className="voice-button primary" disabled={Boolean(actionBusy)} onClick={startHere}>Start agent</button>
               </Tooltip>
             ) : null}
             {data.resume?.possible && !line.failed ? (
               <Tooltip label="Start your agent again in its last chat">
-                <button type="button" className="voice-button primary" onClick={startAgain}>Continue</button>
+                <button type="button" className="voice-button primary" disabled={Boolean(actionBusy)} onClick={startAgain}>Continue</button>
               </Tooltip>
             ) : data.resume?.chat ? (
               <Tooltip label="Start your agent again in its chat">
-                <button type="button" className="voice-button primary" onClick={startAgain}>Try again</button>
+                <button type="button" className="voice-button primary" disabled={Boolean(actionBusy)} onClick={startAgain}>Try again</button>
               </Tooltip>
             ) : (
               <Tooltip label="Copy prompt to reconnect your agent">
@@ -202,7 +334,7 @@ export function Voice({ data, agent, now, scene, time, still, ask = null, chatOp
           </span>
         ) : null}
         {line.state === "empty" && canStart ? (
-          <span className="voice-answers"><button type="button" className="voice-button primary" onClick={startHere} title={startProblem || "kino starts your agent app on this project"}>Start agent</button></span>
+          <span className="voice-answers"><button type="button" className="voice-button primary" disabled={Boolean(actionBusy)} onClick={startHere} title={startProblem || "kino starts your agent app on this project"}>Start agent</button></span>
         ) : null}
         {/* What a background run said at the end: Reply opens the note box, and the note starts it again. */}
         {line.state === "said" ? (
@@ -216,13 +348,13 @@ export function Voice({ data, agent, now, scene, time, still, ask = null, chatOp
         {!chatOpen && (line.state === "starting" || (continuing(data) && (line.state === "working" || line.state === "idle"))) ? (
           <span className="voice-answers">
             <Tooltip label="Stop your agent">
-              <button type="button" className="voice-button" onClick={stopAgain}>Stop</button>
+              <button type="button" className="voice-button" disabled={Boolean(actionBusy)} onClick={stopAgain}>Stop</button>
             </Tooltip>
           </span>
         ) : null}
         {line.state === "ready" ? (
           <span className="voice-answers">
-            <a className="voice-button primary" href={renderFileUrl(line.ready.job.id)} target="_blank" rel="noopener noreferrer">Open</a>
+            <button type="button" className="voice-button primary" disabled={actionBusy === "open"} onClick={() => openFinishedRender(line.ready.job.id)}>Open</button>
             {onShare ? <button type="button" className="voice-button" onClick={onShare}>Make a link</button> : null}
           </span>
         ) : null}

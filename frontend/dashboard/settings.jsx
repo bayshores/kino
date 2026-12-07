@@ -310,31 +310,66 @@ function AgentName({ name, called }) {
   );
 }
 
+function limitsFromSettings(settings) {
+  return {
+    ...settings?.limits,
+    cache: settings?.compute?.frameCacheMegabytes,
+    folder: settings?.exports?.folder ?? "",
+    keepFree: settings?.compute?.keepFreePercent,
+    renderCache: settings?.compute?.renderCacheMegabytes,
+    previewCache: settings?.compute?.previewCacheMegabytes,
+  };
+}
+
 // `stops` is the stops pane (StopSettings in stops.jsx), pane 2. `onScreen(name)` opens another
 // screen (pane 8); a phone has no library screen button, as it had no library tab.
-export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRenderCache, notificationState, onAskNotifications, now, stops = null, onScreen = null, phone = false }) {
+export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRenderCache, notificationState, onAskNotifications, now, stops = null, onScreen = null, phone = false, openExternalMcp = false }) {
   const settings = data.settings;
-  // "saved" shows under the panes for a few seconds after each change made here.
+  // "saved" shows under the panes for a few seconds after each change that actually succeeded.
   const [savedAt, setSaved] = useState(0);
   useEffect(() => {
     if (!savedAt) return undefined;
     const timer = setTimeout(() => setSaved(0), 4000);
     return () => clearTimeout(timer);
   }, [savedAt]);
-  const onSave = async (change) => { const reply = await saveTo(change); setSaved(Date.now()); return reply; };
   const [cache, setCache] = useState(null);
   const [renderCache, setRenderCache] = useState(null);
+  const [clearingCache, setClearingCache] = useState(false);
+  const [clearingRenderCache, setClearingRenderCache] = useState(false);
   const [devices, setDevices] = useState(null);
   const [detecting, setDetecting] = useState(false);
   const [config, setConfig] = useState(null);
   const [copied, setCopied] = useState("");
-  const [limits, setLimits] = useState(() => ({ ...settings?.limits, cache: settings?.compute.frameCacheMegabytes, folder: settings?.exports.folder ?? "",
-    keepFree: settings?.compute.keepFreePercent, renderCache: settings?.compute.renderCacheMegabytes, previewCache: settings?.compute.previewCacheMegabytes }));
+  const [limits, setLimits] = useState(() => limitsFromSettings(settings));
   const [previewCache, setPreviewCache] = useState(null);
-  const [installedApps, recheckApps] = useAgentApps(true);
+  const [installedApps, recheckApps, installedTools] = useAgentApps(true);
   const [rechecking, setRechecking] = useState(false);
-  const [showExternal, setShowExternal] = useState(false);
+  const [showExternal, setShowExternal] = useState(Boolean(openExternalMcp));
   const [showConfig, setShowConfig] = useState(false);
+
+  // Sync local editable fields whenever server settings update via SSE or after a rejected save.
+  useEffect(() => {
+    if (settings) setLimits(limitsFromSettings(settings));
+  }, [settings]);
+
+  useEffect(() => {
+    if (openExternalMcp) setShowExternal(true);
+  }, [openExternalMcp]);
+
+  const onSave = async (change) => {
+    try {
+      const ok = await saveTo(change);
+      if (ok === false) {
+        if (settings) setLimits(limitsFromSettings(settings));
+        return false;
+      }
+      setSaved(Date.now());
+      return ok;
+    } catch {
+      if (settings) setLimits(limitsFromSettings(settings));
+      return false;
+    }
+  };
   // The agents pane: the app whose link or extension was just opened (its name, or `<name>-error`
   // with `openError`), and whether the Claude Desktop extension is built (the Mac app tells).
   const [opened, setOpened] = useState("");
@@ -604,6 +639,20 @@ export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRend
         </SettingsPane>
 
         <SettingsPane number="5" name="render">
+          {installedTools?.ffmpeg?.ok === false ? (
+            <div className="set-item">
+              <div className="set-row">
+                <span className="set-label">FFmpeg missing</span>
+                <span className="set-control">
+                  <button type="button" className="set-setup set-key" onClick={() => copy("ffmpeg", "brew install ffmpeg")}>
+                    <code>brew install ffmpeg</code>
+                    <Icon name={copied === "ffmpeg" ? "check" : "copy"} />
+                  </button>
+                </span>
+              </div>
+              <span className="set-warn">Video import and export need FFmpeg installed.</span>
+            </div>
+          ) : null}
           <div className="set-item set-machine">
             <p className="render-devices">
               {devices ? <>
@@ -672,7 +721,11 @@ export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRend
               onChange={(event) => setLimits({ ...limits, renderCache: event.target.value })}
               onBlur={() => onSave({ compute: { renderCacheMegabytes: number(limits.renderCache) } })} />
             <span className="faint">MB</span>
-            <Btn className="set-clear" icon="trash" disabled={!renderCache} onClick={async () => setRenderCache((await onClearRenderCache?.())?.renderCache ?? renderCache)}>Clear<span className="sr-only"> the render cache</span></Btn>
+            <Btn className="set-clear" icon="trash" disabled={!renderCache || clearingRenderCache} onClick={async () => {
+              if (clearingRenderCache) return;
+              setClearingRenderCache(true);
+              try { setRenderCache((await onClearRenderCache?.())?.renderCache ?? renderCache); } finally { setClearingRenderCache(false); }
+            }}>{clearingRenderCache ? "Clearing..." : "Clear"}<span className="sr-only"> the render cache</span></Btn>
           </SettingRow>
           <SettingRow id="set-preview-size" label="Preview cache" hint={`While kino is idle, it draws the scene you watch to small videos, so playback is smooth (the line under the timeline's ruler shows what is ready). ${previewCache ? `${bytes(previewCache.bytes)} used by ${previewCache.entries} segment${previewCache.entries === 1 ? "" : "s"}; the oldest go first.` : "The oldest segments go first when it is full (default 2048)."} Limit in MB.`}>
             {meter(previewUsed)}
@@ -691,7 +744,11 @@ export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRend
               onChange={(event) => setLimits({ ...limits, cache: event.target.value })}
               onBlur={() => onSave({ compute: { frameCacheMegabytes: number(limits.cache) } })} />
             <span className="faint">MB</span>
-            <Btn className="set-clear" icon="trash" onClick={async () => setCache((await onClearCache())?.cache ?? cache)}>Clear<span className="sr-only"> the frame cache</span></Btn>
+            <Btn className="set-clear" icon="trash" disabled={clearingCache} onClick={async () => {
+              if (clearingCache) return;
+              setClearingCache(true);
+              try { setCache((await onClearCache())?.cache ?? cache); } finally { setClearingCache(false); }
+            }}>{clearingCache ? "Clearing..." : "Clear"}<span className="sr-only"> the frame cache</span></Btn>
           </SettingRow>
           <SettingRow id="set-data-copy" label="Data folder" hint="Start kino with MOTION_DATA_DIR to use another folder.">
             <code id="set-data" className="faint set-path" title={dataFolder}>{shortPath(dataFolder)}</code>

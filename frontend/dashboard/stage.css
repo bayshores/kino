@@ -18,6 +18,13 @@
   grid-template-rows: [frame-start] minmax(0, 1fr) [frame-end list-start list-end voice-start] auto [voice-end controls-start] 40px [controls-end strip-start] auto [strip-end];
   grid-template-areas: none;
 }
+.panes.screening.first-open {
+  grid-template-rows: [frame-start] minmax(0, 1fr) [frame-end list-start list-end voice-start] auto [voice-end controls-start] 0px [controls-end strip-start] 0px [strip-end];
+}
+.panes.screening.first-open > .voice.is-empty {
+  min-height: 0;
+  padding: 0;
+}
 /* The earlier lines are open: the frame steps back to the top half and the list takes the rest. */
 .panes.screening.list-open {
   grid-template-rows: [frame-start] minmax(120px, 0.9fr) [frame-end list-start] minmax(196px, 1fr) [list-end voice-start] auto [voice-end controls-start] 40px [controls-end strip-start] auto [strip-end];
@@ -339,6 +346,7 @@
   animation: voice-in 180ms var(--ease-enter) both;
 }
 .voice-line > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.voice-num { font-variant-numeric: tabular-nums; }
 .voice-line .tool-icon { width: 20px; height: 20px; stroke-width: 1.5; }
 /* A new sentence rises into place (the old one is replaced at once). */
 @keyframes voice-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
@@ -385,7 +393,7 @@
 .voice-button.primary { background: var(--solid); color: var(--on-solid); box-shadow: none; }
 .voice-button.primary:hover { background: color-mix(in srgb, var(--solid) 86%, var(--bg0)); }
 /* The sentence's facts, beside it in quieter text: they give way first when the row is full. */
-.voice-facts { display: flex; align-items: center; gap: 16px; flex: 0 1000 auto; min-width: 0; overflow: hidden; color: var(--fg1); font-size: 14px; line-height: 20px; white-space: nowrap; }
+.voice-facts { display: flex; align-items: center; gap: 16px; flex: 0 1000 auto; min-width: 0; overflow: hidden; color: var(--fg1); font-size: 14px; line-height: 20px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .voice-facts > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .voice-facts > span::first-letter { text-transform: uppercase; }
 .voice-meter { flex: 0 1 160px; width: clamp(56px, 14vw, 160px); min-width: 44px; height: 3px; background: var(--line); }
@@ -593,11 +601,13 @@
 .voice-button.rec:hover { background: color-mix(in srgb, var(--rec) 86%, #000); box-shadow: none; }
 @media (prefers-reduced-motion: reduce) { .note-field-box { animation: none; } }
 
-/* ---- no video yet: the frame's place holds the prompt box (promptBox.css) ---- */
-.screening .stage-group:has(> .first-run) { width: 100%; height: 100%; display: grid; place-items: center; }
+/* ---- no video yet: Projection Gate fills the stage center cleanly without clipping ---- */
+.screening .stage-group:has(> .first-run) {
+  width: 100%; height: 100%; max-height: 100%; min-height: 0; display: grid; place-items: center; overflow: hidden;
+}
 .first-run {
-  box-sizing: border-box; width: min(100%, calc((100vh - 300px) * 16 / 9)); aspect-ratio: 16 / 9; display: grid; place-content: center; justify-items: center; gap: 18px;
-  padding: 24px; box-shadow: inset 0 0 0 1px var(--line-soft); text-align: center;
+  box-sizing: border-box; width: min(760px, 100%); display: grid; place-content: center; justify-items: stretch; gap: 16px;
+  padding: 16px 0; text-align: left;
 }
 .first-run p { margin: 0; max-width: 64ch; color: var(--fg1); font-size: 15px; line-height: 22px; }
 .screening .p-timeline .tl-none { margin: 0; height: 0; }

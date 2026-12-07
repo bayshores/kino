@@ -4,6 +4,7 @@ import {EditorBoundary} from "./components/EditorBoundary.jsx";
 import { api, shareToken } from "./client.js";
 import { accessShell } from "./viewerNavigation.js";
 import { showTheme, startTheme } from "./dashboard/theme.js";
+import { BootScreen } from "./dashboard/bootScreen.jsx";
 import "./base.css";
 
 // The owner's dashboard opens in its theme (dark or light) from the first frame; a share link's
@@ -37,12 +38,14 @@ function Startup() {
   }, [attempt]);
   if (ready?.Boundary) return <ready.Boundary><ready.Component access={ready.access} /></ready.Boundary>;
   if (ready) return <EditorBoundary viewer><ready.Component access={ready.access} /></EditorBoundary>;
-  return <main className="startup" aria-live="polite">
-    <strong>kino</strong>
-    <p>{error || "Opening file…"}</p>
-    {/* A revoked or unknown link stays that way, so trying again only helps with other errors. */}
-    {error && error !== "This link no longer works." && <button onClick={() => setAttempt((value) => value + 1)}>Try again</button>}
-  </main>;
+  return (
+    <BootScreen
+      status="Starting kino"
+      error={error}
+      /* A revoked or unknown link stays that way, so trying again only helps with other errors. */
+      onRetry={error && error !== "This link no longer works." ? () => setAttempt((value) => value + 1) : null}
+    />
+  );
 }
 
 createRoot(document.getElementById("root")).render(

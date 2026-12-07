@@ -105,13 +105,38 @@ button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: default; opacity: .45; }
 :focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
-.startup { min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 24px; text-align: center; font-size: 14px; line-height: 1.5; }
-.startup p { max-width: 42rem; margin: 0; color: var(--fg1); }
-.startup button {
-  min-height: 34px; padding: 0 16px; border: 1px solid var(--line); border-radius: 0; background: none; color: var(--fg0); font-weight: 600;
+.startup, .boot-screen {
+  position: relative; min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 16px; padding: 24px; text-align: center; font-size: 14px; line-height: 1.5; background: var(--bg0); color: var(--fg0);
+}
+.boot-drag { display: none; }
+html.mac-titlebar .boot-drag {
+  display: block; position: fixed; top: 0; left: 0; right: 0; height: 52px; -webkit-app-region: drag;
+}
+.boot-center {
+  display: grid; justify-items: center; gap: 10px; width: min(360px, 100%);
+}
+.boot-mark { display: block; width: 40px; height: 40px; object-fit: contain; }
+.boot-word { font-size: 20px; font-weight: 800; letter-spacing: -0.02em; line-height: 1; color: var(--fg0); }
+.startup p, .boot-status { max-width: 42rem; margin: 0; color: var(--fg1); font-size: 13px; line-height: 20px; }
+.boot-status.is-error { color: var(--err); }
+.boot-rail {
+  display: block; width: 144px; height: 2px; margin-top: 6px; overflow: hidden; background: var(--line-soft);
+}
+.boot-rail-bar {
+  display: block; width: 42%; height: 100%; background: var(--fg1);
+  animation: boot-rail-slide 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+@keyframes boot-rail-slide {
+  from { transform: translateX(-110%); }
+  to { transform: translateX(260%); }
+}
+.startup button, .boot-retry {
+  min-height: 36px; padding: 0 18px; margin-top: 6px; border: 1px solid var(--line); border-radius: 0; background: none; color: var(--fg0); font-weight: 600;
   transition: background-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)), border-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
 }
-.startup button:hover { background: var(--bg1); border-color: var(--fg1); }
+.startup button:hover, .boot-retry:hover { background: var(--bg1); border-color: var(--fg1); }
 @media (prefers-reduced-motion: reduce) {
-  .startup button { transition: none !important; }
+  .startup button, .boot-retry { transition: none !important; }
+  .boot-rail-bar { animation: none !important; width: 100%; opacity: 0.45; }
 }
