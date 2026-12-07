@@ -42,6 +42,7 @@ import { expandComponents } from "../../engine/linkedComponents.js";
 import { exportFrameTime, exportProfile } from "../../engine/exportOptions.js";
 import { isStillFormat } from "../../engine/stillFrame.js";
 import { fpsLabel, nearestFrame, onFrame, parseFps, projectFps, readFps, snapTime } from "../../engine/frameRate.js";
+import { dimensionsForFormat } from "../../engine/blocks/formats.js";
 import { fontTargetLayers, withFontPatches } from "../../engine/fontDocuments.js";
 import { ensureDocumentFonts, prepareFontPatches } from "../font-selection.mjs";
 import { faceAtCallNotes } from "./face-at-call.mjs";
@@ -1008,6 +1009,27 @@ export function createAgentService(deps) {
   const renders = new Map();
   const reservedRenderIds = new Set();
   const renderStartLines = new Map();
+  let savedExportsCache = null;
+
+  async function projectCreateDefaults() {
+    const fromDeps = { ...(deps.renderDefaults?.() ?? {}), ...(deps.exportDefaults?.() ?? {}) };
+    if (fromDeps.aspect !== undefined && fromDeps.resolution !== undefined && fromDeps.fps !== undefined) {
+      return fromDeps;
+    }
+    if (!agentDirectory) return fromDeps;
+    const file = path.join(agentDirectory, "dashboard.json");
+    try {
+      const info = await stat(file);
+      if (!savedExportsCache || savedExportsCache.mtimeMs !== info.mtimeMs || savedExportsCache.size !== info.size) {
+        const stored = JSON.parse(await readFile(file, "utf8"));
+        const exp = stored?.settings?.exports && typeof stored.settings.exports === "object" ? stored.settings.exports : {};
+        savedExportsCache = { mtimeMs: info.mtimeMs, size: info.size, exports: exp };
+      }
+      return { ...savedExportsCache.exports, ...fromDeps };
+    } catch {
+      return fromDeps;
+    }
+  }
   const RENDERS_KEPT = deps.rendersKept ?? 100;
   let renderStateLoaded, nextRenderId = 1;
   let renderStateWrite = Promise.resolve();
@@ -11283,12 +11305,20 @@ export function createAgentService(deps) {
     if (action === "create") {
       const id = input.id == null ? undefined : String(input.id);
       if (id !== undefined && !PROJECT_ID.test(id)) throw new AgentError("bad_input", "id is lowercase letters, digits and dashes, at most 63 characters (such as orbit-launch).");
-      const width = input.width ?? 1920, height = input.height ?? 1080, duration = input.duration ?? 5;
       // fps: the project's frame rate (frameRate.js); look, check and renders step at it. Before
       // it was kept, {fps:20} was dropped and every grid was 30 (recreate GAPS item 3).
       // frameRate is the word agents also guess for it (a 24 fps create came back at 30 without it).
       const askedRate = input.fps ?? input.frameRate;
-      const fps = askedRate == null ? null : readFps(askedRate, (message) => new AgentError("bad_input", message));
+      const needDefaults = input.width == null || input.height == null || askedRate == null;
+      const defaults = needDefaults ? await projectCreateDefaults() : {};
+      const defaultDims = (defaults.aspect || defaults.resolution)
+        ? dimensionsForFormat(defaults.aspect ?? "16:9", defaults.resolution ?? "1080p")
+        : { width: 1920, height: 1080 };
+      const width = input.width ?? defaultDims.width, height = input.height ?? defaultDims.height, duration = input.duration ?? 5;
+      const defaultFps = askedRate == null && defaults.fps != null ? parseFps(defaults.fps) : null;
+      const fps = askedRate != null
+        ? readFps(askedRate, (message) => new AgentError("bad_input", message))
+        : (defaultFps && defaultFps !== 30 ? defaultFps : null);
       const document = createDocument({ ...(id ? { id } : {}), name: String(input.name ?? id ?? "New video").slice(0, 120), ...(fps ? { fps } : {}) });
       document.scenes[0] = { ...document.scenes[0], name: String(input.scene ?? "Scene 1").slice(0, 120), width, height, duration, background: input.background ?? "#ffffff" };
       let created;

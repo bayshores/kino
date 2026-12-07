@@ -1,67 +1,67 @@
 /* Chrome Loop Centerpiece (FirstOpenCanvas.jsx) & PromptBox (promptBox.jsx):
-   Full-bleed screening room with overhead projector spotlight, horizon hairline trace,
-   floating 35mm chrome Mobius centerpiece, bold centered display headline, and one
-   self-contained prompt composer with all controls tucked inside its footer rail. */
+   Full-bleed screening room with subtle overhead studio glow, clean horizon hairline,
+   real-time 3D chrome Mobius sculpture, bold centered display headline, and one
+   self-contained 720px composer with inline Attach, Agent, Format, and FPS pickers. */
 .first-run:has(.prompt-box),
 .first-open-canvas {
-  --mx: 0;
-  --my: 0;
   position: relative;
   width: 100%;
   height: 100%;
   max-height: 100%;
   overflow: hidden;
   display: grid;
-  grid-template-rows: 1fr auto;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  place-content: stretch;
   justify-items: center;
   align-items: center;
+  gap: 0;
   padding: 0;
   box-shadow: none;
   aspect-ratio: auto;
   text-align: center;
 }
 
-/* ---- Full-bleed atmospheric backdrop (GPU transform + opacity only) ---- */
+/* ---- Full-bleed atmospheric studio backdrop ---- */
 .chrome-backdrop {
   position: absolute;
   inset: 0;
   pointer-events: none;
   overflow: hidden;
   z-index: 0;
-  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 12%, #000 100%);
-  mask-image: linear-gradient(180deg, transparent 0%, #000 12%, #000 100%);
 }
 
 .chrome-projector-cone {
   position: absolute;
   left: 50%;
-  top: -12%;
-  width: min(1120px, 96vw);
-  height: min(740px, 86vh);
+  top: -16%;
+  width: min(1160px, 98vw);
+  height: min(760px, 88vh);
   transform: translate3d(-50%, 0, 0);
   background: radial-gradient(
-    ellipse 54% 56% at 50% 48%,
-    rgba(244, 242, 236, 0.13) 0%,
-    rgba(244, 242, 236, 0.045) 44%,
-    transparent 72%
+    ellipse 52% 54% at 50% 42%,
+    rgba(244, 242, 236, 0.085) 0%,
+    rgba(244, 242, 236, 0.05) 22%,
+    rgba(244, 242, 236, 0.022) 48%,
+    rgba(244, 242, 236, 0.006) 70%,
+    transparent 88%
   );
-  animation: chrome-beam-breathe 8s ease-in-out infinite;
-  will-change: transform, opacity;
 }
 :root[data-theme="light"] .chrome-projector-cone {
   background: radial-gradient(
-    ellipse 54% 56% at 50% 48%,
-    rgba(255, 255, 255, 0.48) 0%,
-    rgba(255, 255, 255, 0.14) 44%,
-    transparent 72%
+    ellipse 52% 54% at 50% 42%,
+    rgba(130, 123, 108, 0.09) 0%,
+    rgba(130, 123, 108, 0.045) 30%,
+    rgba(130, 123, 108, 0.015) 56%,
+    transparent 82%
   );
 }
 .first-open-canvas.is-running .chrome-projector-cone {
   background: radial-gradient(
-    ellipse 58% 64% at 50% 42%,
-    color-mix(in srgb, var(--accent) 16%, transparent) 0%,
-    rgba(244, 242, 236, 0.045) 48%,
-    transparent 76%
+    ellipse 56% 60% at 50% 42%,
+    color-mix(in srgb, var(--accent) 12%, transparent) 0%,
+    rgba(244, 242, 236, 0.03) 46%,
+    transparent 80%
   );
 }
 
@@ -72,34 +72,19 @@
   top: 56%;
   height: 1px;
   background: var(--line-soft);
-  overflow: hidden;
-  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 8%, #000 92%, transparent 100%);
-  mask-image: linear-gradient(90deg, transparent 0%, #000 8%, #000 92%, transparent 100%);
-  transition: background var(--quick) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
+  opacity: 0.72;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 10%, #000 90%, transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 10%, #000 90%, transparent 100%);
+  transition: background-color var(--quick) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)),
+    opacity var(--quick) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
 }
 .first-open-canvas.is-dragging .chrome-horizon-rule {
   background: color-mix(in srgb, var(--accent) 65%, transparent);
-}
-.chrome-horizon-glint {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 280px;
-  height: 1px;
-  background: linear-gradient(90deg, transparent 0%, var(--fg0) 50%, transparent 100%);
-  opacity: 0.48;
-  animation: chrome-horizon-sweep 7.2s cubic-bezier(0.37, 0, 0.63, 1) infinite;
-  will-change: transform, opacity;
-}
-.first-open-canvas.is-running .chrome-horizon-glint {
-  background: linear-gradient(90deg, transparent 0%, var(--accent) 50%, transparent 100%);
-  opacity: 0.85;
-  animation-duration: 3.2s;
+  opacity: 1;
 }
 
-/* ---- Centered column holding centerpiece + prompt box ---- */
-/* Generous horizontal & bottom padding ensures .pb-field's soft elevation shadow never hits
-   the scroll container boundary (preventing any visible rectangular shadow seam). */
+/* ---- Centered column holding centerpiece + 720px composer + starters ---- */
+/* Generous horizontal & bottom padding ensures .pb-field's elevation shadow stays inside bounds. */
 .first-open-column {
   position: relative;
   z-index: 1;
@@ -113,18 +98,22 @@
   grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   align-content: center;
-  gap: 24px;
+  gap: 26px;
   padding: 20px 64px 36px;
 }
 .first-open-column::-webkit-scrollbar { display: none; }
+.panes.screening.first-open.side .first-open-column {
+  padding: 16px 24px 28px;
+}
 
-/* ---- Sculptural 35mm chrome Mobius centerpiece (no box, no border) ---- */
+/* ---- Sculptural 35mm chrome Mobius centerpiece (no ring, no box, no sheen stripe) ---- */
 .projection-gate.chrome-centerpiece {
   position: relative;
   width: 100%;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
-  gap: 18px;
+  gap: 20px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -132,152 +121,28 @@
 
 .chrome-loop-stage {
   position: relative;
-  width: clamp(104px, 21vh, 196px);
-  height: clamp(104px, 21vh, 196px);
+  width: clamp(112px, 24.5vh, 220px);
+  height: clamp(112px, 24.5vh, 220px);
   display: grid;
-  place-items: center;
-  perspective: 920px;
-  animation: chrome-stage-in 420ms var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)) backwards;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  place-items: stretch;
 }
 
 .chrome-loop-halo {
   position: absolute;
-  inset: 12% 8%;
+  inset: 14% 10%;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(244, 242, 236, 0.18) 0%, transparent 68%);
+  pointer-events: none;
+  background: radial-gradient(circle, rgba(244, 242, 236, 0.12) 0%, transparent 68%);
   filter: blur(18px);
-  animation: chrome-halo-breathe 6.4s ease-in-out infinite;
-  will-change: transform, opacity;
 }
 :root[data-theme="light"] .chrome-loop-halo {
-  background: radial-gradient(circle, rgba(17, 17, 16, 0.1) 0%, transparent 66%);
+  background: radial-gradient(circle, rgba(17, 17, 16, 0.08) 0%, transparent 66%);
 }
 .first-open-canvas.is-running .chrome-loop-halo,
 .first-open-canvas.is-dragging .chrome-loop-halo {
-  background: radial-gradient(circle, color-mix(in srgb, var(--accent) 34%, transparent) 0%, transparent 68%);
-}
-
-/* Subtle continuously rotating studio light arc around the chrome Mobius loop */
-.chrome-loop-orbit {
-  position: absolute;
-  inset: -6%;
-  border-radius: 50%;
-  pointer-events: none;
-  background: conic-gradient(
-    from 0deg,
-    transparent 0deg,
-    rgba(244, 242, 236, 0.24) 38deg,
-    transparent 96deg,
-    transparent 200deg,
-    rgba(244, 242, 236, 0.14) 242deg,
-    transparent 300deg
-  );
-  -webkit-mask-image: radial-gradient(circle, transparent 67.5%, #000 68.5%, #000 69.5%, transparent 70.5%);
-  mask-image: radial-gradient(circle, transparent 67.5%, #000 68.5%, #000 69.5%, transparent 70.5%);
-  animation: chrome-orbit-spin 16s linear infinite;
-  will-change: transform;
-}
-:root[data-theme="light"] .chrome-loop-orbit {
-  background: conic-gradient(
-    from 0deg,
-    transparent 0deg,
-    rgba(17, 17, 16, 0.18) 38deg,
-    transparent 96deg,
-    transparent 200deg,
-    rgba(17, 17, 16, 0.1) 242deg,
-    transparent 300deg
-  );
-}
-.first-open-canvas.is-running .chrome-loop-orbit {
-  background: conic-gradient(
-    from 0deg,
-    transparent 0deg,
-    color-mix(in srgb, var(--accent) 70%, transparent) 44deg,
-    transparent 110deg,
-    transparent 210deg,
-    rgba(244, 242, 236, 0.24) 256deg,
-    transparent 320deg
-  );
-  animation-duration: 5.5s;
-}
-
-.chrome-loop-tilt {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  transform-style: preserve-3d;
-  transform:
-    rotateX(calc(var(--my, 0) * -7deg))
-    rotateY(calc(var(--mx, 0) * 9deg))
-    translate3d(calc(var(--mx, 0) * 6px), calc(var(--my, 0) * 4px), 0);
-  transition: transform 360ms cubic-bezier(0.16, 1, 0.3, 1);
-  will-change: transform;
-}
-.first-open-canvas.has-focus .chrome-loop-tilt {
-  transform:
-    rotateX(calc(var(--my, 0) * -7deg + 3deg))
-    rotateY(calc(var(--mx, 0) * 9deg - 5deg))
-    scale3d(1.045, 1.045, 1);
-}
-.first-open-canvas.is-dragging .chrome-loop-tilt {
-  transform: scale3d(1.07, 1.07, 1);
-}
-
-.chrome-loop-float {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  animation: chrome-loop-drift 6.4s ease-in-out infinite;
-  will-change: transform;
-}
-.first-open-canvas.is-running .chrome-loop-float {
-  animation-duration: 3.4s;
-}
-
-.chrome-loop-img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  user-select: none;
-  filter: drop-shadow(0 22px 34px rgba(0, 0, 0, 0.52));
-}
-:root[data-theme="light"] .chrome-loop-img {
-  filter: drop-shadow(0 18px 26px rgba(17, 17, 16, 0.16));
-}
-
-/* Specular light sweep masked strictly to the chrome loop silhouette */
-.chrome-loop-sheen {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  overflow: hidden;
-  -webkit-mask-size: contain;
-  mask-size: contain;
-  -webkit-mask-repeat: no-repeat;
-  mask-repeat: no-repeat;
-  -webkit-mask-position: center;
-  mask-position: center;
-  mix-blend-mode: screen;
-}
-.chrome-loop-sheen::before {
-  content: "";
-  position: absolute;
-  inset: -24% -60%;
-  background: linear-gradient(
-    112deg,
-    transparent 33%,
-    rgba(255, 255, 255, 0.16) 43%,
-    rgba(255, 255, 255, 0.68) 50%,
-    rgba(255, 255, 255, 0.16) 57%,
-    transparent 67%
-  );
-  animation: chrome-sheen-glide 4.6s cubic-bezier(0.37, 0, 0.63, 1) infinite;
-  will-change: transform;
-}
-:root[data-theme="light"] .chrome-loop-sheen {
-  mix-blend-mode: overlay;
-  opacity: 0.72;
+  background: radial-gradient(circle, color-mix(in srgb, var(--accent) 26%, transparent) 0%, transparent 68%);
 }
 
 .gate-title {
@@ -287,35 +152,38 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-display, "Bricolage Grotesque", sans-serif);
-  font-size: clamp(30px, 4.4vw, 52px);
+  font-size: clamp(30px, 4.4vw, 54px);
   line-height: 1.04;
   font-weight: 700;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.033em;
   color: var(--fg0);
-  animation: pb-enter 320ms var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)) 60ms backwards;
 }
 
-/* ---- PromptBox: ONE sleek self-contained floating composer ---- */
+/* ---- PromptBox: ONE elevated 720px floating composer (opaque immediately, zero line bleed) ---- */
 .prompt-box {
   width: 100%;
   display: grid;
-  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
   min-width: 0;
   margin: 0;
   text-align: left;
-  animation: pb-enter 340ms var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)) 110ms backwards;
 }
 
 .pb-chat {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   max-height: 156px;
   overflow-y: auto;
   padding: 12px 16px;
   border: 1px solid var(--line);
-  background: var(--well);
+  background: #141412;
   scrollbar-width: thin;
   scrollbar-color: var(--line) transparent;
+}
+:root[data-theme="light"] .pb-chat {
+  background: #ffffff;
 }
 .first-run .pb-line {
   margin: 0;
@@ -371,50 +239,35 @@
   font-size: 12px;
   line-height: 1;
   cursor: pointer;
-  transition: border-color var(--quick) var(--ease-enter), background var(--quick) var(--ease-enter);
+  transition: border-color var(--quick) var(--ease-enter), background-color var(--quick) var(--ease-enter);
 }
 .pb-stop:hover { border-color: var(--fg0); background: var(--bg1); }
 
-/* Single elevated composer card */
+/* Single elevated composer card matching Mockup 03 proportions */
 .pb-field {
   position: relative;
   display: grid;
-  gap: 14px;
-  border: 1px solid color-mix(in srgb, var(--line) 120%, transparent);
-  background: var(--well);
-  padding: 16px 16px 12px;
-  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  border: 1px solid #2F2E2A;
+  background: #141412;
+  padding: 18px 18px 14px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.04);
   transition: border-color var(--quick) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)),
     box-shadow var(--quick) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
 }
-.pb-field::before {
-  content: "";
-  position: absolute;
-  top: -1px;
-  left: 0;
-  right: 0;
-  height: 1px;
-  pointer-events: none;
-  background: linear-gradient(90deg, transparent 0%, rgba(244, 242, 236, 0.55) 50%, transparent 100%);
-  transform-origin: center;
-  animation: chrome-card-glint 9s cubic-bezier(0.37, 0, 0.63, 1) infinite;
-  will-change: transform, opacity;
-}
 :root[data-theme="light"] .pb-field {
   background: #ffffff;
-  border-color: rgba(17, 17, 16, 0.16);
-  box-shadow: 0 12px 30px rgba(17, 17, 16, 0.065), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-}
-:root[data-theme="light"] .pb-field::before {
-  background: linear-gradient(90deg, transparent 0%, rgba(17, 17, 16, 0.28) 50%, transparent 100%);
+  border: 1px solid rgba(17, 17, 16, 0.16);
+  box-shadow: 0 12px 32px rgba(17, 17, 16, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 .pb-field:focus-within {
   border-color: var(--fg0);
-  box-shadow: 0 22px 44px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  box-shadow: 0 26px 64px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.07);
 }
 :root[data-theme="light"] .pb-field:focus-within {
   border-color: var(--fg0);
-  box-shadow: 0 16px 34px rgba(17, 17, 16, 0.1);
+  box-shadow: 0 16px 36px rgba(17, 17, 16, 0.12);
 }
 .first-open-canvas.is-dragging .pb-field {
   border-color: var(--accent);
@@ -430,13 +283,15 @@
   background: transparent;
   color: var(--fg0);
   font: inherit;
-  font-size: 16px;
+  font-size: 17px;
   line-height: 24px;
   resize: none;
-  min-height: 48px;
-  max-height: 156px;
+  field-sizing: content;
+  min-height: 54px;
+  max-height: 168px;
+  overflow-y: auto;
 }
-.pb-field textarea::placeholder { color: var(--fg1); opacity: 0.78; }
+.pb-field textarea::placeholder { color: var(--fg1); opacity: 1; }
 .pb-field textarea:focus { outline: none; }
 
 /* ---- Staged media chips inside the composer ---- */
@@ -453,8 +308,8 @@
   align-items: center;
   gap: 8px;
   max-width: 100%;
-  min-height: 34px;
-  padding: 3px 4px 3px 8px;
+  min-height: 36px;
+  padding: 2px 2px 2px 8px;
   border: 1px solid var(--line);
   background: var(--bg1);
   color: var(--fg0);
@@ -462,7 +317,7 @@
   line-height: 16px;
 }
 .pb-media-chip.is-uploading { opacity: 0.72; }
-.pb-media-chip.is-error { border-color: var(--danger); }
+.pb-media-chip.is-error { border-color: var(--err); }
 .pb-media-thumb {
   width: 24px;
   height: 18px;
@@ -478,8 +333,10 @@
   font-weight: 500;
 }
 .pb-media-meta {
-  font-family: var(--mono-ui);
-  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
   color: var(--fg1);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -488,18 +345,18 @@
   all: unset;
   box-sizing: border-box;
   flex: none;
-  width: 26px;
-  height: 26px;
+  width: 32px;
+  height: 32px;
   display: grid;
   place-items: center;
   color: var(--fg1);
   cursor: pointer;
-  transition: color var(--quick) var(--ease-enter), background var(--quick) var(--ease-enter);
+  transition: color var(--quick) var(--ease-enter), background-color var(--quick) var(--ease-enter);
 }
 .pb-media-remove:hover { color: var(--fg0); background: var(--well); }
 .pb-media-remove .ui-icon { width: 12px; height: 12px; }
 
-/* ---- Composer footer rail: Attach + inline Agent Picker + Spec on left, Send on right ---- */
+/* ---- Composer footer rail: Attach + Agent + Format + FPS on left, Send on right ---- */
 .pb-field-rail {
   display: flex;
   align-items: center;
@@ -515,46 +372,73 @@
 }
 
 .pb-attach,
-.pb-agent-trigger {
+.pb-agent-trigger,
+.pb-format-trigger,
+.pb-fps-trigger {
   all: unset;
   box-sizing: border-box;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   height: 34px;
-  padding: 0 12px;
+  padding: 0 11px;
   border: 1px solid var(--line);
   background: var(--bg1);
   color: var(--fg0);
   font-size: 13px;
   line-height: 1;
   font-weight: 500;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
-  transition: border-color var(--quick) var(--ease-enter), background var(--quick) var(--ease-enter), transform 120ms ease;
+  transition: border-color var(--quick) var(--ease-enter),
+    background-color var(--quick) var(--ease-enter),
+    transform 120ms ease;
 }
 :root[data-theme="light"] .pb-attach,
-:root[data-theme="light"] .pb-agent-trigger {
+:root[data-theme="light"] .pb-agent-trigger,
+:root[data-theme="light"] .pb-format-trigger,
+:root[data-theme="light"] .pb-fps-trigger {
   background: var(--bg0);
 }
 .pb-attach:hover:not(:disabled),
-.pb-agent-trigger:hover:not(:disabled) {
+.pb-agent-trigger:hover:not(:disabled),
+.pb-format-trigger:hover:not(:disabled),
+.pb-fps-trigger:hover:not(:disabled),
+.pb-agent-trigger.is-open,
+.pb-format-trigger.is-open,
+.pb-fps-trigger.is-open {
   border-color: var(--fg0);
-  background: var(--bg0);
+  background: var(--bg2);
 }
 :root[data-theme="light"] .pb-attach:hover:not(:disabled),
-:root[data-theme="light"] .pb-agent-trigger:hover:not(:disabled) {
+:root[data-theme="light"] .pb-agent-trigger:hover:not(:disabled),
+:root[data-theme="light"] .pb-format-trigger:hover:not(:disabled),
+:root[data-theme="light"] .pb-fps-trigger:hover:not(:disabled),
+:root[data-theme="light"] .pb-agent-trigger.is-open,
+:root[data-theme="light"] .pb-format-trigger.is-open,
+:root[data-theme="light"] .pb-fps-trigger.is-open {
   background: var(--bg1);
 }
 .pb-attach:active:not(:disabled),
-.pb-agent-trigger:active:not(:disabled) {
+.pb-agent-trigger:active:not(:disabled),
+.pb-format-trigger:active:not(:disabled),
+.pb-fps-trigger:active:not(:disabled) {
   transform: scale(0.98);
 }
 .pb-attach:disabled,
-.pb-agent-trigger:disabled {
+.pb-agent-trigger:disabled,
+.pb-format-trigger:disabled,
+.pb-fps-trigger:disabled {
   opacity: 0.45;
   cursor: default;
 }
-.pb-attach .ui-icon { width: 14px; height: 14px; }
+.pb-attach .ui-icon,
+.pb-aspect-ico {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
 
 .pb-agent-wrap {
   position: relative;
@@ -573,38 +457,75 @@
 .pb-agent-option.is-signed-out .pb-dot { background: transparent; box-shadow: inset 0 0 0 1.4px var(--fg1); }
 
 .pb-tag-note {
-  font-family: var(--mono-ui);
-  font-size: 11px;
+  font-family: var(--sans);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg-mid);
+}
+:root[data-theme="light"] .pb-tag-note {
   color: var(--fg1);
 }
 .pb-chevron {
   width: 13px;
   height: 13px;
+  flex: none;
   color: var(--fg1);
   transition: transform 160ms var(--ease-enter);
 }
 .pb-chevron.open { transform: rotate(180deg); }
 
-.pb-agent-menu {
-  position: absolute;
-  left: 0;
-  bottom: calc(100% + 6px);
-  min-width: 196px;
-  z-index: 30;
-  display: grid;
-  gap: 2px;
-  padding: 4px;
-  border: 1px solid var(--line);
-  background: var(--well);
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+.pb-agent-checking {
+  font-family: var(--sans);
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--fg1);
+  white-space: nowrap;
+  padding: 0 4px;
 }
-:root[data-theme="light"] .pb-agent-menu {
+
+/* ---- Portaled composer popovers (Agent, Format, FPS) ---- */
+.pb-agent-menu,
+.pb-picker-menu {
+  position: fixed;
+  z-index: 40;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  background: #141412;
+  color: var(--fg0);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.54);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+  transform-origin: top left;
+  animation: pb-pop-down 140ms var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)) both;
+}
+.pb-agent-menu.is-above,
+.pb-picker-menu.is-above {
+  transform-origin: bottom left;
+  animation-name: pb-pop-up;
+}
+.pb-agent-menu.still,
+.pb-picker-menu.still {
+  animation: none !important;
+}
+:root[data-theme="light"] .pb-agent-menu,
+:root[data-theme="light"] .pb-picker-menu {
   background: #ffffff;
   box-shadow: 0 12px 32px rgba(17, 17, 16, 0.14);
+}
+
+.pb-agent-menu {
+  min-width: 224px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  padding: 4px;
 }
 .pb-agent-option {
   all: unset;
   box-sizing: border-box;
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -612,23 +533,146 @@
   padding: 0 10px;
   color: var(--fg0);
   font-size: 13px;
+  font-weight: 500;
   cursor: pointer;
+  transition: background-color var(--quick) var(--ease-enter);
 }
-.pb-agent-option:hover { background: var(--bg1); }
+.pb-agent-option:hover,
+.pb-agent-option:focus-visible { background: var(--bg1); }
 .pb-agent-option-name { flex: 1 1 auto; white-space: nowrap; }
+.pb-menu-sep {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--line-soft);
+}
+.pb-menu-ico { width: 14px; height: 14px; flex: none; color: var(--fg1); }
+.pb-menu-mcp { color: var(--fg-mid); }
+.pb-menu-mcp:hover,
+.pb-menu-mcp:focus-visible { color: var(--fg0); }
 .pb-check { width: 13px; height: 13px; color: var(--fg0); flex: none; }
 
-.pb-agent-checking,
-.pb-spec {
+.pb-format-menu {
+  width: 316px;
+  max-width: calc(100vw - 16px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 12px;
+}
+.pb-picker-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.pb-picker-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg0);
+}
+.pb-picker-dims {
   font-family: var(--mono-ui);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
   color: var(--fg1);
+  white-space: nowrap;
+}
+.pb-picker-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.pb-picker-section-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg1);
+}
+.pb-seg-row {
+  display: grid;
+  gap: 6px;
+}
+.pb-seg-aspect {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.pb-seg-res {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.pb-seg-btn {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  background: var(--bg1);
+  color: var(--fg-mid);
+  font-size: 13px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  padding: 0 4px;
+  cursor: pointer;
+  transition: border-color var(--quick) var(--ease-enter),
+    background-color var(--quick) var(--ease-enter),
+    color var(--quick) var(--ease-enter);
+}
+:root[data-theme="light"] .pb-seg-btn {
+  background: var(--bg0);
+}
+.pb-seg-btn:hover:not(.is-active) {
+  border-color: var(--fg0);
+  color: var(--fg0);
+  background: var(--bg2);
+}
+:root[data-theme="light"] .pb-seg-btn:hover:not(.is-active) {
+  background: var(--bg1);
+}
+.pb-seg-btn.is-active,
+.pb-seg-btn[aria-pressed="true"] {
+  border-color: var(--solid);
+  background: var(--solid);
+  color: var(--on-solid);
+  font-weight: 600;
 }
 
+.pb-fps-menu {
+  min-width: 136px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  padding: 4px;
+}
+.pb-picker-option {
+  all: unset;
+  box-sizing: border-box;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 34px;
+  padding: 0 10px;
+  color: var(--fg0);
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--quick) var(--ease-enter);
+}
+.pb-picker-option:hover,
+.pb-picker-option:focus-visible {
+  background: var(--bg1);
+}
+.pb-picker-option.is-active {
+  font-weight: 600;
+}
+
+/* ---- Send button: crisp idle + high-contrast ready in both themes ---- */
 .pb-send {
   all: unset;
   box-sizing: border-box;
@@ -637,71 +681,91 @@
   place-items: center;
   width: 36px;
   height: 36px;
-  background: var(--fg0);
-  color: var(--bg0);
+  border: 1px solid var(--line);
+  background: var(--bg1);
+  color: var(--fg1);
   cursor: pointer;
-  transition: opacity var(--quick) var(--ease-enter), background var(--quick) var(--ease-enter), transform 120ms ease;
+  transition: background-color var(--quick) var(--ease-enter),
+    border-color var(--quick) var(--ease-enter),
+    color var(--quick) var(--ease-enter),
+    transform 120ms ease;
 }
 .pb-send.is-ready {
+  border-color: var(--accent);
   background: var(--accent);
-  color: #0a0a0a;
+  color: var(--on-accent);
 }
-.pb-send:hover:not(:disabled) { opacity: 0.9; }
+.pb-send:hover:not(:disabled) { opacity: 0.92; }
 .pb-send:active:not(:disabled) { transform: scale(0.96); }
-.pb-send:disabled { opacity: 0.28; cursor: default; }
-.pb-send .ui-icon { width: 16px; height: 16px; }
+.pb-send:disabled { opacity: 1; cursor: default; }
+.pb-send .ui-icon { width: 17px; height: 17px; }
 
 .pb-problem {
   margin: 0;
-  color: var(--danger);
+  color: var(--err);
   font-size: 13px;
   line-height: 18px;
   text-align: center;
 }
 
-/* ---- Quiet centered text starters under the composer (no heavy gray boxes) ---- */
+/* ---- Tactile studio starters under the composer (equal 8px gaps, crisp icons) ---- */
 .pb-starters {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
   align-items: center;
-  gap: 6px 18px;
+  gap: 8px;
 }
 .pb-starter {
   all: unset;
   box-sizing: border-box;
-  position: relative;
   display: inline-flex;
   align-items: center;
-  min-height: 32px;
-  padding: 0 4px;
-  color: var(--fg1);
+  gap: 7px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid #2A2926;
+  background: #141412;
+  color: var(--fg-mid);
   font-size: 13px;
+  font-weight: 500;
   line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
-  transition: color var(--quick) var(--ease-enter);
+  transition: color var(--quick) var(--ease-enter),
+    border-color var(--quick) var(--ease-enter),
+    background-color var(--quick) var(--ease-enter),
+    transform 120ms ease;
 }
-.pb-starter::after {
-  content: "";
-  position: absolute;
-  left: 4px;
-  right: 4px;
-  bottom: 5px;
-  height: 1px;
-  background: var(--fg0);
-  transform: scaleX(0);
-  transform-origin: center;
-  transition: transform 200ms var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
+:root[data-theme="light"] .pb-starter {
+  border-color: var(--line);
+  background: #fbfaf7;
+  color: var(--fg-mid);
 }
 .pb-starter:hover,
-.pb-starter:focus-visible,
-.pb-starter.on {
+.pb-starter:focus-visible {
+  border-color: var(--line);
+  background: var(--bg1);
   color: var(--fg0);
 }
-.pb-starter:hover::after,
-.pb-starter.on::after {
-  transform: scaleX(1);
+:root[data-theme="light"] .pb-starter:hover,
+:root[data-theme="light"] .pb-starter:focus-visible {
+  border-color: var(--fg0);
+  background: #ffffff;
+  color: var(--fg0);
 }
+.pb-starter.on {
+  border-color: var(--fg0);
+  background: var(--bg2);
+  color: var(--fg0);
+}
+:root[data-theme="light"] .pb-starter.on {
+  border-color: var(--fg0);
+  background: #ffffff;
+  color: var(--fg0);
+}
+.pb-starter:active { transform: scale(0.98); }
+.pb-starter-ico { width: 14px; height: 14px; flex: none; color: inherit; }
 
 /* ---- Actionable onboarding & readiness strips (only shown when needed) ---- */
 .pb-ready {
@@ -712,10 +776,13 @@
   gap: 8px 12px;
   padding: 10px 14px;
   border: 1px solid var(--line);
-  background: var(--well);
-  font-size: 12px;
+  background: #141412;
+  font-size: 13px;
   line-height: 18px;
   text-align: left;
+}
+:root[data-theme="light"] .pb-ready {
+  background: #ffffff;
 }
 .pb-ready.pb-warn { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
 .pb-ready-actions {
@@ -734,132 +801,74 @@
   min-height: 32px;
   padding: 0 11px;
   border: 1px solid var(--line);
-  background: var(--bg0);
+  background: var(--bg1);
   color: var(--fg0);
   font-size: 12px;
+  font-weight: 500;
   line-height: 1;
   cursor: pointer;
-  transition: border-color var(--quick) var(--ease-enter), background var(--quick) var(--ease-enter);
+  transition: border-color var(--quick) var(--ease-enter), background-color var(--quick) var(--ease-enter);
 }
 .pb-action:hover:not(:disabled),
-.pb-copy-cmd:hover { border-color: var(--fg0); background: var(--bg1); }
+.pb-copy-cmd:hover { border-color: var(--fg0); background: var(--bg2); }
 .pb-action:disabled { opacity: 0.45; cursor: default; }
 .pb-copy-cmd code {
   font-family: var(--mono-ui);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--fg0);
 }
 .pb-copy-cmd span {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--fg1);
 }
-.pb-quiet { color: var(--fg1); font-size: 12px; }
-
-/* ---- Quiet bottom footer cue ---- */
-.first-open-foot {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 10px 0 22px;
-  font-family: var(--mono-ui);
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--fg1);
-}
-.first-open-sep { opacity: 0.6; }
-.pb-mcp-link {
-  all: unset;
-  box-sizing: border-box;
-  display: inline-flex;
-  align-items: center;
-  min-height: 28px;
-  padding: 0 2px;
-  font-family: var(--mono-ui);
-  font-size: 11px;
-  color: var(--fg1);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-  cursor: pointer;
-  transition: color var(--quick) var(--ease-enter);
-}
-.pb-mcp-link:hover { color: var(--fg0); }
+.pb-quiet { color: var(--fg-mid); font-size: 13px; }
 
 .pb-attach:focus-visible,
 .pb-agent-trigger:focus-visible,
+.pb-format-trigger:focus-visible,
+.pb-fps-trigger:focus-visible,
 .pb-agent-option:focus-visible,
+.pb-picker-option:focus-visible,
+.pb-seg-btn:focus-visible,
 .pb-send:focus-visible,
 .pb-starter:focus-visible,
 .pb-stop:focus-visible,
 .pb-action:focus-visible,
 .pb-copy-cmd:focus-visible,
-.pb-mcp-link:focus-visible,
 .pb-media-remove:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 
 /* ---- Keyframes (100% GPU-composited transform + opacity) ---- */
-@keyframes chrome-beam-breathe {
-  0%, 100% { transform: translate3d(-50%, 0, 0) scale3d(1, 1, 1); opacity: 0.72; }
-  50% { transform: translate3d(-50%, 10px, 0) scale3d(1.07, 1.04, 1); opacity: 1; }
+@keyframes pb-pop-up {
+  from { opacity: 0; transform: translate3d(0, 4px, 0) scale(0.98); }
+  to { opacity: 1; transform: none; }
 }
-@keyframes chrome-horizon-sweep {
-  0% { transform: translate3d(-280px, 0, 0); opacity: 0; }
-  12% { opacity: 0.58; }
-  88% { opacity: 0.58; }
-  100% { transform: translate3d(calc(100vw + 80px), 0, 0); opacity: 0; }
+@keyframes pb-pop-down {
+  from { opacity: 0; transform: translate3d(0, -4px, 0) scale(0.98); }
+  to { opacity: 1; transform: none; }
 }
-@keyframes chrome-loop-drift {
-  0%, 100% { transform: translate3d(0, -6px, 0) rotateX(5deg) rotateY(-8deg) rotateZ(-1.6deg); }
-  50% { transform: translate3d(0, 6px, 0) rotateX(-4.5deg) rotateY(8deg) rotateZ(1.6deg); }
-}
-@keyframes chrome-halo-breathe {
-  0%, 100% { transform: scale3d(0.94, 0.94, 1); opacity: 0.66; }
-  50% { transform: scale3d(1.09, 1.09, 1); opacity: 1; }
-}
-@keyframes chrome-orbit-spin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
-}
-@keyframes chrome-sheen-glide {
-  0% { transform: translate3d(-118%, 0, 0); }
-  52% { transform: translate3d(118%, 0, 0); }
-  100% { transform: translate3d(118%, 0, 0); }
-}
-@keyframes chrome-card-glint {
-  0%, 100% { transform: translate3d(-30%, 0, 0) scaleX(0.34); opacity: 0; }
-  20% { opacity: 0.6; }
-  50% { transform: translate3d(30%, 0, 0) scaleX(0.38); opacity: 0.6; }
-  72% { opacity: 0; }
-}
-@keyframes chrome-stage-in {
-  from { opacity: 0; transform: translate3d(0, 10px, 0) scale3d(0.96, 0.96, 1); }
-}
-@keyframes pb-enter { from { opacity: 0; transform: translate3d(0, 8px, 0); } }
 @keyframes pb-line-in { from { opacity: 0; transform: translate3d(0, 4px, 0); } }
 @keyframes pb-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 
-/* ---- Compact desktop height (760x560) stays calm, zero clipping, zero window scroll ---- */
+/* ---- Compact viewports (760x560) stay wide, calm, single-row rail, zero scroll ---- */
 @media (max-width: 820px) {
   .first-open-column { width: 100%; padding: 14px 28px 28px; }
 }
 @media (max-height: 640px) {
-  .first-open-column { gap: 14px; padding: 8px 36px 24px; }
+  .first-open-column { gap: 14px; padding: 10px 28px 20px; }
   .projection-gate.chrome-centerpiece { gap: 10px; }
-  .chrome-loop-stage { width: 96px; height: 96px; }
+  .chrome-loop-stage { width: clamp(108px, 21vh, 132px); height: clamp(108px, 21vh, 132px); }
   .gate-title { font-size: clamp(26px, 4vw, 36px); }
-  .prompt-box { gap: 10px; }
-  .pb-field { padding: 12px 14px 10px; gap: 10px; }
-  .pb-field textarea { min-height: 40px; font-size: 15px; line-height: 22px; }
-  .first-open-foot { padding: 4px 0 12px; }
+  .prompt-box { gap: 12px; }
+  .pb-field { padding: 14px 16px 12px; gap: 12px; }
+  .pb-field textarea { min-height: 44px; font-size: 16px; line-height: 22px; }
 }
-@media (max-width: 600px) {
+@media (max-width: 540px) {
   .first-open-column { padding: 10px 16px 20px; }
-  .pb-spec { display: none; }
+  .pb-attach-label { display: none; }
+  .pb-attach { padding: 0 9px; }
 }
 
-/* ---- Pause all idle motion when window hidden, still mode, or reduced motion ---- */
+/* ---- Pause all CSS motion when window hidden, still mode, or reduced motion ---- */
 .first-open-canvas.is-hidden *,
 .first-open-canvas.is-hidden *::before,
 .first-open-canvas.is-hidden *::after {
@@ -872,28 +881,24 @@
   transition: none !important;
 }
 @media (prefers-reduced-motion: reduce) {
-  .chrome-projector-cone,
-  .chrome-horizon-glint,
-  .chrome-loop-stage,
-  .chrome-loop-halo,
-  .chrome-loop-orbit,
-  .chrome-loop-float,
-  .chrome-loop-sheen::before,
-  .pb-field::before,
-  .gate-title,
-  .prompt-box,
   .first-run .pb-line,
-  .pb-pulse { animation: none !important; }
-  .chrome-loop-tilt,
+  .pb-pulse,
+  .pb-agent-menu,
+  .pb-picker-menu { animation: none !important; }
+  .chrome-horizon-rule,
   .pb-send,
   .pb-attach,
   .pb-agent-trigger,
+  .pb-format-trigger,
+  .pb-fps-trigger,
+  .pb-agent-option,
+  .pb-picker-option,
+  .pb-seg-btn,
+  .pb-chevron,
   .pb-starter,
-  .pb-starter::after,
   .pb-stop,
   .pb-field,
   .pb-action,
   .pb-copy-cmd,
-  .pb-mcp-link,
   .pb-media-remove { transition: none !important; }
 }

@@ -18,6 +18,7 @@ import { useReactions } from "./useReactions.js";
 import { createMediaKeys } from "./mediaKeys.js";
 import { loadBrowserFonts } from "../browserFonts.js";
 import { defaultFonts } from "../../engine/fonts.js";
+import { dimensionsForFormat } from "../../engine/blocks/formats.js";
 import { documentFontReferences } from "../../engine/fontDocuments.js";
 import { fontGlyphReferences } from "../../engine/fontGlyphReferences.js";
 import { desktopServiceLine, openStream } from "./stream.js";
@@ -1205,14 +1206,17 @@ export function Dashboard() {
       setScreen({ name: "main" });
       return;
     }
+    const saved = data?.settings?.exports ?? {};
+    const dims = dimensionsForFormat(saved.aspect ?? "16:9", saved.resolution ?? "1080p");
+    const rate = saved.fps ?? 30;
     await withBusy("project", async () => {
       try {
-        const reply = await server.act("project", { action: "create" });
+        const reply = await server.act("project", { action: "create", width: dims.width, height: dims.height, fps: rate });
         if (reply.isError || !reply.data?.project) throw new Error(reply.data?.reason ?? reply.text ?? "kino could not make a project.");
         openProject(reply.data.project, { made: true });
       } catch (cause) { fail(cause); }
     });
-  }, [data?.projects?.length, withBusy, openProject, fail]);
+  }, [data?.projects?.length, data?.settings?.exports, withBusy, openProject, fail]);
 
   // A note is about the frame on screen: playing stops there. On the desktop it is written in a
   // bubble on the stage, beside the dot where the person clicked (`extra.point`), about the layer
@@ -1250,7 +1254,7 @@ export function Dashboard() {
   // The prompt box on the empty stage (promptBox.jsx): your message goes to your own agent app, in
   // a chat kino runs (backend/agent/chat.mjs). With a project open it is that project's chat.
   const sentChat = useRef(null);
-  const sendChat = useCallback(async (text, app, media = stagedMedia) => {
+  const sendChat = useCallback(async (text, app, media = stagedMedia, spec = null) => {
     const seen = boxChat(data)?.id;
     const readyMedia = (media ?? []).filter((item) => item && item.src && !item.uploading && !item.error);
     const promptText = formatStagedMediaPrompt(text, readyMedia);
@@ -1260,6 +1264,7 @@ export function Dashboard() {
       ...(projectId ? { project: projectId } : seen ? { chat: seen } : {}),
       ...(app ? { app } : {}),
       ...(mediaIds.length ? { mediaIds } : {}),
+      ...(spec ? { spec } : {}),
     });
     sentChat.current = chat.id;
     if (readyMedia.length) setStagedMedia([]);
@@ -1267,6 +1272,57 @@ export function Dashboard() {
     if (!follow) setFollow(true);
     setData((state) => (state ? { ...state, [chat.projectId && chat.projectId === state.projectId ? "chat" : "chatNew"]: chat } : state));
   }, [data, projectId, follow, stagedMedia]);
+  // Updates First-Open format/FPS silently in settings (no topbar toast) and updates an empty project live.
+  const changeVideoSpec = useCallback((next) => {
+    if (!next || typeof next !== "object") return;
+    const nextExports = {};
+    if (next.aspect) nextExports.aspect = next.aspect;
+    if (next.resolution) nextExports.resolution = next.resolution;
+    if (next.fps) nextExports.fps = next.fps;
+    const isEmptyOpen = Boolean(projectId && data && firstOpenMode(data));
+    const targetScene = scene ?? data?.record?.document?.scenes?.[0] ?? null;
+    setData((state) => {
+      if (!state) return state;
+      const updatedSettings = state.settings
+        ? { ...state.settings, exports: { ...state.settings.exports, ...nextExports } }
+        : state.settings;
+      let updatedRecord = state.record;
+      if (isEmptyOpen && state.record?.document?.scenes?.length) {
+        const sceneId = targetScene?.id ?? state.record.document.scenes[0]?.id;
+        const nextScenes = state.record.document.scenes.map((entry) => (
+          entry.id === sceneId && next.width && next.height
+            ? { ...entry, width: next.width, height: next.height }
+            : entry
+        ));
+        updatedRecord = {
+          ...state.record,
+          document: {
+            ...state.record.document,
+            ...(next.fps ? { fps: next.fps } : {}),
+            scenes: nextScenes,
+          },
+        };
+      }
+      return { ...state, settings: updatedSettings, record: updatedRecord };
+    });
+    if (Object.keys(nextExports).length) {
+      server.saveSettings({ exports: nextExports }).catch(fail);
+    }
+    if (isEmptyOpen && targetScene) {
+      const ops = [];
+      if (next.width && next.height && (targetScene.width !== next.width || targetScene.height !== next.height)) {
+        ops.push({ op: "update_scene", scene: targetScene.id, properties: { width: next.width, height: next.height } });
+      }
+      if (next.fps) {
+        ops.push({ op: "update_project", properties: { fps: next.fps } });
+      }
+      if (ops.length) {
+        server.act("edit", { project: projectId, ops }).then((reply) => {
+          if (reply?.isError) fail(new Error(reply.text || "Could not update video format."));
+        }).catch(fail);
+      }
+    }
+  }, [data, projectId, scene, fail]);
   const removeStagedMedia = useCallback((id) => {
     setStagedMedia((list) => list.filter((item) => item.id !== id));
   }, []);
@@ -2348,11 +2404,11 @@ export function Dashboard() {
               type="button"
               className={`tb top-button mcp-badge${externalMcp.paused ? " is-paused" : externalMcp.working ? " is-working" : ""}`}
               aria-label={externalMcp.paused
-                ? `${externalMcp.appLabel} MCP paused. Open chat.`
-                : `${externalMcp.appLabel} MCP ${externalMcp.working ? "working" : "connected"}. Open chat.`}
+                ? `${externalMcp.appLabel} MCP paused. Open ${firstOpen ? "activity" : "chat"}.`
+                : `${externalMcp.appLabel} MCP ${externalMcp.working ? "working" : "connected"}. Open ${firstOpen ? "activity" : "chat"}.`}
               onClick={() => {
                 if (screen.name !== "main") setScreen({ name: "main" });
-                setAgentView("chat");
+                setAgentView(firstOpen ? "log" : "chat");
                 setListOpen(true);
                 focusPane(2);
               }}
@@ -2448,7 +2504,7 @@ export function Dashboard() {
   const stage = (
     <StagePane {...paneProps(1)} data={data} scene={visualScene ? scene : null} onChat={sendChat} onChatStop={stopChat}
       dragging={dragging} stagedMedia={stagedMedia} initialPrompt={initialPrompt} onInitialPromptConsumed={() => setInitialPrompt("")}
-      onAttachFiles={dropFiles} onRemoveMedia={removeStagedMedia} onOpenMcpSettings={openMcpSettings}
+      onAttachFiles={dropFiles} onRemoveMedia={removeStagedMedia} onOpenMcpSettings={openMcpSettings} onChangeVideoSpec={changeVideoSpec}
       time={time} rev={stageRev} checkpoint={checkpoint?.turn ?? null} full={full} playing={playing} fps={fps} still={still} previewList={previewList}
       marks={reactions.marks} onUnmark={reactions.remove} onClearMarks={reactions.clear}
       overlays={overlays} findings={findings} selectedLayer={selectedLayer} onPin={(area, extra) => startNote(area, true, extra)} draft={draft}

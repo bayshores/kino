@@ -66,7 +66,7 @@ import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { expandComponents } from "../engine/linkedComponents.js";
 import { documentChanges } from "../engine/documentChanges.js";
-import { FPS_HELP, parseFps } from "../engine/frameRate.js";
+import { FPS_HELP, parseFps, projectFps } from "../engine/frameRate.js";
 import { ensureDocumentFonts } from "./font-selection.mjs";
 import { sceneKey } from "./agent/look.mjs";
 import { refName } from "./agent/describe.mjs";
@@ -1116,16 +1116,30 @@ export function createDashboardRoutes(deps) {
       }
       return json(res, 200, { resume: route === "resume" ? await deps.resume.start(id) : await deps.resume.stop(id) });
     }
-    // POST chat {text, project?, chat?, app?, fresh?}: the person's message to their own agent app
+    // POST chat {text, project?, chat?, app?, fresh?, mediaIds?, spec?}: the person's message to their own agent app
     // (agent/chat.mjs). No project: the chat with that id, else the one that has no project yet,
     // else a new one (fresh: always new). POST chat/stop {project?, chat?}: ends the running
     // turn. Both answer {chat}.
     if ((route === "chat" || route === "chat/stop") && method === "POST" && deps.chat) {
       const input = (await body(req, 32 * 1024)) ?? {};
-      const id = input.project == null ? null : (await projectRecord(input.project)).document.id;
+      const record = input.project == null ? null : await projectRecord(input.project);
+      const id = record ? record.document.id : null;
       if (route === "chat/stop") return json(res, 200, { chat: await deps.chat.stop(id, input.chat ?? null) });
       const mediaIds = Array.isArray(input.mediaIds) ? input.mediaIds.filter((entry) => typeof entry === "string").slice(0, 50) : null;
-      return json(res, 200, { chat: await chatCall(() => deps.chat.send({ project: id, chat: input.chat ?? null, text: input.text, app: input.app ?? null, fresh: input.fresh === true, ...(mediaIds?.length ? { mediaIds } : {}) })) });
+      let spec = input.spec && typeof input.spec === "object" && !Array.isArray(input.spec) ? input.spec : null;
+      if (!spec && record?.document?.scenes?.[0]) {
+        const firstScene = record.document.scenes[0];
+        spec = { width: firstScene.width, height: firstScene.height, fps: projectFps(record.document) };
+      }
+      return json(res, 200, { chat: await chatCall(() => deps.chat.send({
+        project: id,
+        chat: input.chat ?? null,
+        text: input.text,
+        app: input.app ?? null,
+        fresh: input.fresh === true,
+        ...(mediaIds?.length ? { mediaIds } : {}),
+        ...(spec ? { spec } : {}),
+      })) });
     }
     if (parts[2] === "crew") return crewRoute(req, res, parts.slice(2).join("/"), method);
     if (route === "settings" && method === "PUT") {

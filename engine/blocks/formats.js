@@ -12,6 +12,87 @@ export const FORMATS = Object.freeze({
   "1080x1080": Object.freeze({ width: 1080, height: 1080 }),
   "1080x1350": Object.freeze({ width: 1080, height: 1350 }),
 });
+
+/** Shared aspect-ratio and resolution presets for First-Open, Settings, and project creation. */
+export const VIDEO_ASPECTS = Object.freeze([
+  Object.freeze({ id: "16:9", label: "Landscape", ratio: 16 / 9 }),
+  Object.freeze({ id: "9:16", label: "Vertical", ratio: 9 / 16 }),
+  Object.freeze({ id: "1:1", label: "Square", ratio: 1 }),
+  Object.freeze({ id: "4:5", label: "Portrait", ratio: 4 / 5 }),
+]);
+
+export const VIDEO_RESOLUTIONS = Object.freeze([
+  Object.freeze({ id: "720p", label: "720p", shortSide: 720 }),
+  Object.freeze({ id: "1080p", label: "1080p", shortSide: 1080 }),
+  Object.freeze({ id: "4k", label: "4K", shortSide: 2160 }),
+]);
+
+export const VIDEO_ASPECT_IDS = Object.freeze(VIDEO_ASPECTS.map((entry) => entry.id));
+export const VIDEO_RESOLUTION_IDS = Object.freeze(VIDEO_RESOLUTIONS.map((entry) => entry.id));
+
+const FORMAT_DIMENSIONS = Object.freeze({
+  "16:9": Object.freeze({
+    "720p": Object.freeze({ width: 1280, height: 720 }),
+    "1080p": Object.freeze({ width: 1920, height: 1080 }),
+    "4k": Object.freeze({ width: 3840, height: 2160 }),
+  }),
+  "9:16": Object.freeze({
+    "720p": Object.freeze({ width: 720, height: 1280 }),
+    "1080p": Object.freeze({ width: 1080, height: 1920 }),
+    "4k": Object.freeze({ width: 2160, height: 3840 }),
+  }),
+  "1:1": Object.freeze({
+    "720p": Object.freeze({ width: 720, height: 720 }),
+    "1080p": Object.freeze({ width: 1080, height: 1080 }),
+    "4k": Object.freeze({ width: 2160, height: 2160 }),
+  }),
+  "4:5": Object.freeze({
+    "720p": Object.freeze({ width: 720, height: 900 }),
+    "1080p": Object.freeze({ width: 1080, height: 1350 }),
+    "4k": Object.freeze({ width: 2160, height: 2700 }),
+  }),
+});
+
+/** Even pixel {width, height} for a VIDEO_ASPECTS id and VIDEO_RESOLUTIONS id (defaults to 16:9 1080p). */
+export function dimensionsForFormat(aspect = "16:9", resolution = "1080p") {
+  const aspectKey = FORMAT_DIMENSIONS[aspect] ? aspect : "16:9";
+  const resText = typeof resolution === "string" ? resolution.trim().toLowerCase() : "1080p";
+  const resKey = FORMAT_DIMENSIONS[aspectKey][resText] ? resText : "1080p";
+  const dims = FORMAT_DIMENSIONS[aspectKey][resKey];
+  return { width: dims.width, height: dims.height };
+}
+
+/** Matches pixel dimensions to a preset or returns { aspect, resolution, width, height, custom: true }. */
+export function matchFormatPreset(width, height) {
+  const w = Math.round(Number(width));
+  const h = Math.round(Number(height));
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+    return { aspect: "16:9", resolution: "1080p", width: 1920, height: 1080, custom: false };
+  }
+  for (const aspect of VIDEO_ASPECTS) {
+    for (const res of VIDEO_RESOLUTIONS) {
+      const dims = FORMAT_DIMENSIONS[aspect.id][res.id];
+      if (dims.width === w && dims.height === h) {
+        return { aspect: aspect.id, resolution: res.id, width: w, height: h, custom: false };
+      }
+    }
+  }
+  const targetRatio = w / h;
+  let nearestAspect = VIDEO_ASPECTS[0];
+  let bestAspectDiff = Infinity;
+  for (const entry of VIDEO_ASPECTS) {
+    const diff = Math.abs(Math.log(targetRatio / entry.ratio));
+    if (diff < bestAspectDiff) { bestAspectDiff = diff; nearestAspect = entry; }
+  }
+  const shortSide = Math.min(w, h);
+  let nearestRes = VIDEO_RESOLUTIONS[1];
+  let bestResDiff = Infinity;
+  for (const entry of VIDEO_RESOLUTIONS) {
+    const diff = Math.abs(shortSide - entry.shortSide);
+    if (diff < bestResDiff) { bestResDiff = diff; nearestRes = entry; }
+  }
+  return { aspect: nearestAspect.id, resolution: nearestRes.id, width: w, height: h, custom: true };
+}
 const FORMAT_ALIASES = {
   "16:9": "1920x1080", landscape: "1920x1080", wide: "1920x1080",
   "9:16": "1080x1920", vertical: "1080x1920", portrait: "1080x1920", story: "1080x1920",

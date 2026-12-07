@@ -23,6 +23,8 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { continuePrompt } from "../../engine/continuePrompt.js";
+import { dimensionsForFormat, matchFormatPreset, VIDEO_ASPECT_IDS, VIDEO_RESOLUTION_IDS } from "../../engine/blocks/formats.js";
+import { fpsLabel, parseFps } from "../../engine/frameRate.js";
 import { agentEnvironment, CREW_MCP, findProgram, nodeProgram } from "./launcher.mjs";
 import { createTurnReader, PROVIDER_KINDS, PROVIDERS, turnCommand } from "./providers/index.mjs";
 
@@ -55,21 +57,75 @@ export class ChatError extends Error {
   }
 }
 
+function cleanSpec(spec) {
+  if (!spec || typeof spec !== "object" || Array.isArray(spec)) return null;
+  const rawAspect = typeof spec.aspect === "string" && VIDEO_ASPECT_IDS.includes(spec.aspect) ? spec.aspect : null;
+  const rawResText = typeof spec.resolution === "string" ? spec.resolution.trim().toLowerCase() : null;
+  const rawResolution = rawResText && VIDEO_RESOLUTION_IDS.includes(rawResText) ? rawResText : null;
+  const rawW = Number(spec.width);
+  const rawH = Number(spec.height);
+  const hasDims = Number.isFinite(rawW) && Number.isFinite(rawH) && rawW >= 64 && rawH >= 64 && rawW <= 4096 && rawH <= 4096;
+  const rate = spec.fps !== undefined && spec.fps !== null ? parseFps(spec.fps) : null;
+  if (!hasDims && !rawAspect && !rawResolution && !rate) return null;
+  let width = hasDims ? Math.round(rawW) : null;
+  let height = hasDims ? Math.round(rawH) : null;
+  let aspect = rawAspect;
+  let resolution = rawResolution;
+  if ((!width || !height) && (aspect || resolution)) {
+    const dims = dimensionsForFormat(aspect ?? "16:9", resolution ?? "1080p");
+    width = dims.width;
+    height = dims.height;
+    aspect = aspect ?? "16:9";
+    resolution = resolution ?? "1080p";
+  } else if (width && height && (!aspect || !resolution)) {
+    const matched = matchFormatPreset(width, height);
+    aspect = aspect ?? matched.aspect;
+    resolution = resolution ?? matched.resolution;
+  } else if (!width || !height) {
+    const dims = dimensionsForFormat("16:9", "1080p");
+    width = dims.width;
+    height = dims.height;
+    aspect = "16:9";
+    resolution = "1080p";
+  }
+  const fps = rate ?? 30;
+  return { aspect, resolution, width, height, fps };
+}
+
+function specPromptLine(spec) {
+  const clean = cleanSpec(spec);
+  if (!clean) return null;
+  const rateText = fpsLabel(clean.fps);
+  return `Video format: ${clean.width}x${clean.height} (${clean.aspect}, ${clean.resolution}) at ${rateText} fps. Use width:${clean.width}, height:${clean.height}, fps:${rateText} when calling project {action:"create"}.`;
+}
+
 /** The first prompt of a chat: who the agent works for, how, on which project, then the message. */
-export function firstPrompt({ app, text, project = null, tools = "kino" }) {
+export function firstPrompt({ app, text, project = null, tools = "kino", spec = null }) {
+  const clean = cleanSpec(spec);
+  const specLine = !project && clean ? specPromptLine(clean) : null;
   return [
     `You are the agent inside the kino app. The person types to you there and watches the video change. You make and change videos only through kino's tools (${PROVIDERS[app].tools}).`,
     'Call status first. If you have not used kino before, call library {topic:"guide"} and follow it.',
-    project ? projectLine(project) : 'This chat has no project yet. When you know what to make, make a new one with project {action:"create"} and work only in it. The project that status shows now is other work: leave it as it is.',
+    project ? projectLine(project, clean) : 'This chat has no project yet. When you know what to make, make a new one with project {action:"create"} and work only in it. The project that status shows now is other work: leave it as it is.',
     'The person reads the kino app, not a terminal: ask a question that has a few answers with notes {action:"ask"}, and end each turn with one or two short plain sentences for them.',
     tools === "read" ? "You may also read files and search the web. You cannot run commands or change files outside kino." : "You have no shell and no file tools: everything goes through kino.",
+    ...(specLine ? ["", specLine] : []),
     "",
     "The person's message:",
     text,
   ].join("\n");
 }
 
-const projectLine = (project) => `Work in kino project "${project.id}"${project.name ? ` (${project.name})` : ""}: pass project:"${project.id}" in every kino call.`;
+const projectLine = (project, spec = null) => {
+  const details = [];
+  if (project.name) details.push(project.name);
+  const width = Number.isFinite(Number(project.width)) ? Math.round(Number(project.width)) : spec?.width ?? null;
+  const height = Number.isFinite(Number(project.height)) ? Math.round(Number(project.height)) : spec?.height ?? null;
+  const fps = parseFps(project.fps ?? spec?.fps);
+  if (width && height) details.push(`${width}x${height}`);
+  if (fps) details.push(`${fpsLabel(fps)} fps`);
+  return `Work in kino project "${project.id}"${details.length ? ` (${details.join(", ")})` : ""}: pass project:"${project.id}" in every kino call.`;
+};
 
 function signalGroup(pid, signal) {
   try { process.kill(-pid, signal); } catch {
@@ -352,17 +408,19 @@ export function createChats({ directory, agentState, connection, publish = () =>
     }
   }
 
-  async function promptFor(chat, text, projectId) {
-    const project = projectId ? { id: projectId, name: await projectName(projectId).catch(() => "") } : null;
+  async function promptFor(chat, text, projectId, spec = null) {
+    const clean = cleanSpec(spec);
+    const project = projectId ? { id: projectId, name: await projectName(projectId).catch(() => ""), ...(clean ? { width: clean.width, height: clean.height, fps: clean.fps } : {}) } : null;
     const tools = CHAT_TOOLS.includes(settings()?.agents?.tools) ? settings().agents.tools : "kino";
-    if (!chat.session) return firstPrompt({ app: chat.app, text, project, tools });
-    return project && chat.projectId !== projectId ? `${projectLine(project)}\n\n${text}` : text;
+    if (!chat.session) return firstPrompt({ app: chat.app, text, project, tools, spec: clean });
+    return project && chat.projectId !== projectId ? `${projectLine(project, clean)}\n\n${text}` : text;
   }
 
   async function nextTurn(chat) {
-    const { text, projectId } = { text: chat.waiting.map((entry) => entry.text).join("\n\n"), projectId: chat.waiting.at(-1)?.projectId ?? null };
+    const last = chat.waiting.at(-1);
+    const { text, projectId, spec } = { text: chat.waiting.map((entry) => entry.text).join("\n\n"), projectId: last?.projectId ?? null, spec: last?.spec ?? null };
     chat.waiting = [];
-    await startTurn(chat, newRun(chat), promptFor(chat, text, projectId));
+    await startTurn(chat, newRun(chat), promptFor(chat, text, projectId, spec));
   }
 
   // The agent app a new chat uses: the one asked for, else the person's setting, else the first ready one.
@@ -384,13 +442,14 @@ export function createChats({ directory, agentState, connection, publish = () =>
    * picked (null: the chat's own, else their setting), `fresh` starts a new chat. Answers the
    * chat's view.
    */
-  async function send({ project = null, chat: seen = null, text, app = null, fresh = false, mediaIds = null } = {}) {
+  async function send({ project = null, chat: seen = null, text, app = null, fresh = false, mediaIds = null, spec = null } = {}) {
     const words = String(text ?? "").trim();
     if (!words) throw new ChatError("empty", "Type what you want first.");
     if (words.length > MESSAGE_LIMIT) throw new ChatError("too_long", `A message is at most ${MESSAGE_LIMIT} characters.`);
     if (project != null && !PROJECT.test(String(project))) throw new ChatError("bad_project", "That is not a project id.");
     if (app != null && !PROVIDERS[app]) throw new ChatError("unknown_app", `kino starts ${PROVIDER_KINDS.join(", ")}.`);
     const attachedMedia = cleanMediaIds(mediaIds);
+    const cleanedSpec = cleanSpec(spec);
     const key = project ?? seen ?? "__new__";
     return serializeKey(key, async () => {
       let chat = fresh ? null : project ? await chatOf(project) : (await load(seen)) ?? (newest && !newest.projectId && (alive(newest) || now() - newest.touchedAt < SAME_CHAT_MS) ? newest : null);
@@ -408,7 +467,7 @@ export function createChats({ directory, agentState, connection, publish = () =>
       }
       const message = addMessage(chat, "you", words);
       save(chat);
-      chat.waiting.push({ text: words, projectId: project ?? chat.projectId });
+      chat.waiting.push({ text: words, projectId: project ?? chat.projectId, spec: cleanedSpec });
       tell(chat, message);
       if (!alive(chat)) await nextTurn(chat);
       return shown(chat);
