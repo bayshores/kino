@@ -36,6 +36,11 @@ const WIDTHS = [
   [1440, 900],
   [1720, 980],
 ];
+const FIRST_OPEN_WIDTHS = [
+  [1440, 900],
+  [960, 700],
+  [760, 560],
+];
 
 function parseArgs(argv) {
   const opts = { baseline: null, out: null, quick: false, build: true };
@@ -376,7 +381,6 @@ async function main() {
     });
     await page.waitForSelector(".dash", { timeout: 30_000 });
     const runtime = await waitForRuntime(profile1x);
-    const seeded = await seedProjects(runtime);
 
     const recordShot = async (name) => {
       const file = `${name}.png`;
@@ -392,6 +396,98 @@ async function main() {
     };
 
     const themes = ["dark", "light"];
+
+    // 0-project cold start captures BEFORE seeding any projects:
+    //   - first-open-0-projects
+    //   - first-open-staged-media (attached media chip + hovered starter preview)
+    //   - first-open-no-agent & first-open-signed-out (actionable readiness strip)
+    await page.waitForSelector(".first-open-canvas .projection-gate", { timeout: 15_000 });
+    await page.waitForSelector(".prompt-box .pb-app, .prompt-box .pb-ready", { timeout: 6_000 }).catch(() => {});
+    for (const theme of themes) {
+      for (const [w, h] of FIRST_OPEN_WIDTHS) {
+        await setWindowState(app1, page, { width: w, height: h, zoom: 1, theme });
+        await page.waitForTimeout(100);
+        await recordShot(`first-open-0-projects-${w}x${h}-${theme}`);
+      }
+    }
+
+    // Attach a real synthetic 64x36 PNG to PromptBox and hover the first starter to preview its gate motif.
+    const thumbCanvas = createCanvas(64, 36);
+    const thumbCtx = thumbCanvas.getContext("2d");
+    thumbCtx.fillStyle = "#18212f";
+    thumbCtx.fillRect(0, 0, 64, 36);
+    thumbCtx.fillStyle = "#f7d417";
+    thumbCtx.fillRect(8, 12, 34, 6);
+    thumbCtx.fillStyle = "#f4f2ec";
+    thumbCtx.fillRect(8, 22, 22, 4);
+    const stagedPngBase64 = (await thumbCanvas.encode("png")).toString("base64");
+    await page.evaluate((b64) => {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      const file = new File([bytes], "storyboard-cut.png", { type: "image/png" });
+      const input = document.querySelector('.prompt-box input[type="file"]');
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      input.files = dt.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }, stagedPngBase64);
+    await page.waitForSelector(".prompt-box .pb-media-chip:not(.is-uploading):not(.is-error)", { timeout: 10_000 });
+    for (const theme of themes) {
+      for (const [w, h] of FIRST_OPEN_WIDTHS) {
+        await setWindowState(app1, page, { width: w, height: h, zoom: 1, theme });
+        const starter = page.locator(".prompt-box .pb-starter").first();
+        if (await starter.count()) await starter.hover();
+        await page.waitForTimeout(120);
+        await recordShot(`first-open-staged-media-${w}x${h}-${theme}`);
+      }
+    }
+    await page.mouse.move(4, 4);
+    const removeMediaBtn = page.locator(".prompt-box .pb-media-remove").first();
+    if (await removeMediaBtn.count()) await removeMediaBtn.click();
+
+    // Readiness states: no installed agent & all installed agents signed out.
+    let mockAgentsReply = null;
+    await page.route("**/api/dashboard/agents*", async (route) => {
+      if (!mockAgentsReply) { await route.continue(); return; }
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(mockAgentsReply),
+      });
+    });
+    try {
+      mockAgentsReply = { agents: [], tools: { ffmpeg: { ok: true } } };
+      await page.reload();
+      await page.waitForSelector(".prompt-box .pb-ready", { timeout: 10_000 });
+      for (const theme of themes) {
+        for (const [w, h] of FIRST_OPEN_WIDTHS) {
+          await setWindowState(app1, page, { width: w, height: h, zoom: 1, theme });
+          await page.waitForTimeout(100);
+          await recordShot(`first-open-no-agent-${w}x${h}-${theme}`);
+        }
+      }
+
+      mockAgentsReply = {
+        agents: [{ kind: "claude-code", label: "Claude Code", state: "signed-out", signIn: "claude login" }],
+        tools: { ffmpeg: { ok: true } },
+      };
+      const recheckBtn = page.locator(".prompt-box .pb-action", { hasText: /Recheck/i }).first();
+      if (await recheckBtn.count()) await recheckBtn.click();
+      await page.waitForSelector(".prompt-box .pb-signin", { timeout: 10_000 });
+      for (const theme of themes) {
+        for (const [w, h] of FIRST_OPEN_WIDTHS) {
+          await setWindowState(app1, page, { width: w, height: h, zoom: 1, theme });
+          await page.waitForTimeout(100);
+          await recordShot(`first-open-signed-out-${w}x${h}-${theme}`);
+        }
+      }
+    } finally {
+      mockAgentsReply = null;
+      await page.unroute("**/api/dashboard/agents*");
+    }
+
+    const seeded = await seedProjects(runtime);
     const widths = opts.quick ? [[960, 700], [1440, 900]] : WIDTHS;
     const zooms = opts.quick ? [1.25] : [1.25, 1.5];
     const screens = opts.quick
@@ -425,7 +521,7 @@ async function main() {
         }
         await setWindowState(app1, page, { width: 1440, height: 900, zoom: 1, theme });
         for (const screen of screens) {
-          if (project === "empty-1s" && screen === "try-pick") continue;
+          if (project === "empty-1s" && (screen === "try-pick" || screen === "share")) continue;
           await navigateScreen(page, screen);
           await recordShot(`${project}-${screen}-1440x900-${theme}`);
           if (screen === "share") {
@@ -606,6 +702,57 @@ async function main() {
             await page.waitForFunction(() => !document.querySelector(".voice.is-render"), undefined, { timeout: 3_000 }).catch(() => {});
             await setWindowState(app1, page, { width: 1440, height: 900, zoom: 1, theme });
           }
+        }
+
+        // Stage + Session pane showing <AgentMark /> and a render in Encoding stage synced with topbar 100%.
+        const encodingJob = {
+          id: "R10",
+          projectId: "rich",
+          status: "running",
+          stage: "encode",
+          quality: "final",
+          format: "mp4",
+          rev: 2,
+          fps: 30,
+          duration: 6,
+          progress: 1,
+          startedAt: new Date(Date.now() - 12_000).toISOString(),
+        };
+        try {
+          await page.evaluate((job) => {
+            window.__kinoTestPushEvent?.({ type: "render", projectId: "rich", job });
+          }, encodingJob);
+          for (const theme of themes) {
+            for (const [w, h] of FIRST_OPEN_WIDTHS) {
+              await setWindowState(app1, page, { width: w, height: h, zoom: 1, theme });
+              await page.keyboard.press("F1");
+              await page.waitForSelector(".panes.screening:not(.dash-offstage)", { timeout: 10_000 });
+              const sessionOpen = await page.locator("#panel-session").count();
+              if (!sessionOpen) {
+                await page.keyboard.press(":");
+                await page.waitForSelector("#command-input", { timeout: 5_000 });
+                await page.locator("#command-list [role='option'] .command-words", { hasText: /^session$/ }).first().click();
+                await page.waitForSelector("#panel-session", { timeout: 5_000 });
+              }
+              await page.waitForFunction(
+                () => (document.querySelector("#panel-session .render-row")?.innerText ?? "").includes("Encoding"),
+                undefined,
+                { timeout: 5_000 },
+              );
+              await page.waitForTimeout(120);
+              await recordShot(`agent-mark-and-render-stage-${w}x${h}-${theme}`);
+            }
+          }
+        } finally {
+          await page.evaluate((job) => {
+            window.__kinoTestPushEvent?.({
+              type: "render",
+              projectId: "rich",
+              job: { ...job, status: "canceled", finishedAt: new Date().toISOString() },
+            });
+          }, encodingJob);
+          await page.waitForFunction(() => !document.querySelector(".voice.is-render"), undefined, { timeout: 3_000 }).catch(() => {});
+          await setWindowState(app1, page, { width: 1440, height: 900, zoom: 1, theme: "dark" });
         }
       }
     }

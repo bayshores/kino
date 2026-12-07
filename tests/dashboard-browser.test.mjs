@@ -1237,7 +1237,7 @@ test("session sections open and close by mouse and by keyboard, and stay so afte
     await browser.click(all);
     await browser.waitFor(`[...document.querySelectorAll(".p-session .caret-button")].every((element) => element.getAttribute("aria-expanded") === "true")`, { what: "every section open" });
   } finally {
-    await browser.evaluate(`localStorage.removeItem("kino.dashboard.sections")`);
+    await browser.evaluate(`localStorage.removeItem("kino-dashboard.sections")`);
   }
 });
 
@@ -1454,7 +1454,7 @@ test("a closed needs you opens again for a new request; with it closed, a answer
     await until(async () => (await approval(id))?.status === "allowed", "a allows what the top line names");
     await browser.waitFor(`!${q(".voice.is-need")}`, { what: "the agent's line back to normal" });
   } finally {
-    await browser.evaluate(`localStorage.removeItem("kino.dashboard.sections")`);
+    await browser.evaluate(`localStorage.removeItem("kino-dashboard.sections")`);
   }
 });
 
@@ -1603,7 +1603,7 @@ test("a long project name gives way to the nav; the zoomed lanes follow the play
   // A wide, tall window that has not chosen starts with the timeline open (every lane and layer).
   // "Timeline" on the top line folds it to the shot strip, a fixed band (74 px), stays in its
   // place, and the choice is kept.
-  await browser.evaluate(`localStorage.removeItem("kino.dashboard.timeline")`);
+  await browser.evaluate(`localStorage.removeItem("kino-dashboard.timeline")`);
   await open();
   await showScene(firstScene);
   const timelineButton = q(".top-right .timeline-toggle");
@@ -1612,7 +1612,7 @@ test("a long project name gives way to the nav; the zoomed lanes follow the play
   assert.equal(await browser.evaluate(`${timelineButton}.getAttribute("aria-pressed")`), "true");
   await browser.click(timelineButton);
   await browser.waitFor(`!!${q(".p-timeline.strip")}`, { what: "the shot strip" });
-  assert.equal(await browser.evaluate(`${timelineButton}.getAttribute("aria-pressed") + " " + localStorage.getItem("kino.dashboard.timeline")`), "false closed");
+  assert.equal(await browser.evaluate(`${timelineButton}.getAttribute("aria-pressed") + " " + localStorage.getItem("kino-dashboard.timeline")`), "false closed");
   assert.equal(await browser.evaluate(`${timelineButton}.getBoundingClientRect().left`), buttonLeft, "the button stays in its place");
   const layered = await measure();
   assert.ok(Math.abs(layered.height - 74) < 2, `the strip's band: ${layered.height} px`);
@@ -1772,7 +1772,7 @@ test("the brief shows read only: you said with the agent's quote, guessed, missi
     // questions: kino tells the agent its changes need no brief.
     await agent("project", { action: "open", id: "orbit" });
     await open();
-    await browser.evaluate(`localStorage.removeItem("kino.dashboard.sections")`);
+    await browser.evaluate(`localStorage.removeItem("kino-dashboard.sections")`);
     await open();
     await browser.waitFor(`${q(".topline .title")}?.title === "kino: Orbit"`, { what: "the orbit project on the stage" });
     await showView("session", { focus: false });
@@ -1888,7 +1888,7 @@ test("the brief shows read only: you said with the agent's quote, guessed, missi
 
     // The phone (review round 2): a card under the stage, closed with a one-line summary, so the
     // whole 9:16 frame is on the first screen; 390 px wide with no sideways scrolling.
-    await browser.evaluate(`localStorage.removeItem("kino.dashboard.sections")`);
+    await browser.evaluate(`localStorage.removeItem("kino-dashboard.sections")`);
     await browser.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     await browser.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
     await open();
@@ -1934,7 +1934,7 @@ test("the brief shows read only: you said with the agent's quote, guessed, missi
     await browser.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
     await browser.send("Emulation.setTouchEmulationEnabled", { enabled: false });
     await browser.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-    await browser.evaluate(`localStorage.removeItem("kino.dashboard.sections")`);
+    await browser.evaluate(`localStorage.removeItem("kino-dashboard.sections")`);
     await agent("project", { action: "open", id: "orbit" });
   }
 });
@@ -3705,7 +3705,7 @@ test("a waiting stop: needs you lists it first, the status line and the title sa
     await clickUntil(caret, `${caret}.getAttribute("aria-expanded") === "false" && /^needs you\\s*1$/i.test(${caret}.innerText.trim())`, "the closed section counts the stop");
     await clickUntil(caret, `${caret}.getAttribute("aria-expanded") === "true"`, "needs you open again");
   } finally {
-    await browser.evaluate(`localStorage.removeItem("kino.dashboard.sections")`);
+    await browser.evaluate(`localStorage.removeItem("kino-dashboard.sections")`);
   }
   // The stops section says it waits.
   await browser.waitFor(pageHas(`C1 rough cut · waits for you since ${clock}`, "#section-stops"), { what: "the waiting line under stops" });

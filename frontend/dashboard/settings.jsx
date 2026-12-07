@@ -347,10 +347,12 @@ export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRend
   const [showExternal, setShowExternal] = useState(Boolean(openExternalMcp));
   const [showConfig, setShowConfig] = useState(false);
 
-  // Sync local editable fields whenever server settings update via SSE or after a rejected save.
+  // Sync local editable fields only when limit/cache values themselves change on the server,
+  // so unrelated SSE updates (such as video quality) never clobber a number the person is typing.
+  const limitsSyncKey = settings ? JSON.stringify(limitsFromSettings(settings)) : "";
   useEffect(() => {
     if (settings) setLimits(limitsFromSettings(settings));
-  }, [settings]);
+  }, [limitsSyncKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (openExternalMcp) setShowExternal(true);

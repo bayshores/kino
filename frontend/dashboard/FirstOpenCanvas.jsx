@@ -138,7 +138,7 @@ export function FirstOpenCanvas({
         chat={chat}
         setting={data?.settings?.agents?.app ?? ""}
         setup={!connected}
-        autoFocus
+        autoFocus={!data?.projectId}
         initialPrompt={initialPrompt}
         onInitialPromptConsumed={onInitialPromptConsumed}
         stagedMedia={stagedMedia}

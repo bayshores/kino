@@ -658,7 +658,7 @@
 .dash .render-bar > span { display: block; height: 100%; background: var(--yellow); transform-origin: left; transform: scaleX(var(--fill, 0)); transition: transform var(--fill-ms, 0ms) linear; }
 @media (prefers-reduced-motion: reduce) { .dash .render-bar > span { transition: none; } }
 .dash .p-session .agent-row { display: flex; align-items: center; gap: 10px; }
-.dash .p-session .agent-row .agent-bot { display: inline-flex; }
+.dash .p-session .agent-row .agent-mark-cell { display: inline-flex; }
 
 /* ---- the checks list: when, the mark, the finding in one line. An open row shows all of it,
    the rule, the fix in words and "Ask to fix" (a note to the agent); it puts the frame there. ---- */
