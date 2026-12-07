@@ -230,8 +230,11 @@ test("PromptBox readiness states, staged media chips, FirstOpenCanvas, BootScree
     onSend: () => {},
     onStop: () => {},
   }));
-  assert.ok(gateHtml.includes("What are we cutting?"), "Projection Gate renders headline");
-  assert.ok(gateHtml.includes("16:9"), "Projection Gate renders aspect badge");
+  assert.ok(gateHtml.includes("Direct your next cut."), "Chrome Loop Centerpiece renders headline");
+  assert.ok(gateHtml.includes("chrome-loop-img"), "Chrome Loop Centerpiece renders floating chrome loop");
+  assert.ok(gateHtml.includes("chrome-loop-sheen"), "Chrome Loop Centerpiece renders specular sheen overlay");
+  assert.ok(gateHtml.includes("chrome-horizon-glint"), "Chrome Loop Centerpiece renders horizon light trace");
+  assert.ok(gateHtml.includes("16:9"), "Chrome Loop Centerpiece renders aspect spec inside composer");
 
   const bootLoadingHtml = renderToStaticMarkup(React.createElement(BootScreen, { status: "Loading workspace" }));
   assert.ok(bootLoadingHtml.includes("Loading workspace") && bootLoadingHtml.includes("boot-rail"));

@@ -170,6 +170,13 @@ test("0-project cold start Projection Gate, onboarding readiness, and pre-projec
       const state = await browser.evaluate(`(() => {
         const bg = getComputedStyle(document.body).backgroundColor;
         const gate = document.querySelector(".first-open-canvas .projection-gate");
+        const loopImg = document.querySelector(".first-open-canvas img.chrome-loop-img");
+        const loopRect = loopImg?.getBoundingClientRect();
+        const floatAnim = document.querySelector(".chrome-loop-float") ? getComputedStyle(document.querySelector(".chrome-loop-float")).animationName : "none";
+        const orbitAnim = document.querySelector(".chrome-loop-orbit") ? getComputedStyle(document.querySelector(".chrome-loop-orbit")).animationName : "none";
+        const glintAnim = document.querySelector(".chrome-horizon-glint") ? getComputedStyle(document.querySelector(".chrome-horizon-glint")).animationName : "none";
+        const coneAnim = document.querySelector(".chrome-projector-cone") ? getComputedStyle(document.querySelector(".chrome-projector-cone")).animationName : "none";
+        const horizonRect = document.querySelector(".chrome-horizon-rule")?.getBoundingClientRect() ?? { width: 0 };
         const tl = document.querySelector(".p-timeline");
         const tlVisible = Boolean(tl && getComputedStyle(tl).display !== "none" && tl.getBoundingClientRect().height > 1);
         const topRender = document.querySelector(".topline .top-render");
@@ -177,6 +184,9 @@ test("0-project cold start Projection Gate, onboarding readiness, and pre-projec
         return {
           bg,
           hasGate: Boolean(gate && gate.getBoundingClientRect().height > 40),
+          loopLoaded: Boolean(loopImg && loopImg.complete && loopImg.naturalWidth > 0 && loopRect.width >= 80 && loopRect.height >= 80),
+          hasIdleMotion: floatAnim !== "none" && orbitAnim !== "none" && glintAnim !== "none" && coneAnim !== "none",
+          fullBleedHorizon: horizonRect.width >= window.innerWidth - 2,
           tlVisible,
           hasRender: Boolean(topRender),
           hasHold: topButtons.some((t) => /^Hold$|^Release$/i.test(t)),
@@ -186,7 +196,10 @@ test("0-project cold start Projection Gate, onboarding readiness, and pre-projec
         };
       })()`);
       assert.equal(state.bg, expectedBg, `0-project canvas background in ${theme} ${width}x${height}`);
-      assert.equal(state.hasGate, true, `Projection Gate visible in ${theme} ${width}x${height}`);
+      assert.equal(state.hasGate, true, `Chrome Loop Centerpiece visible in ${theme} ${width}x${height}`);
+      assert.equal(state.loopLoaded, true, `Chrome loop image loaded and sized cleanly in ${theme} ${width}x${height}`);
+      assert.equal(state.hasIdleMotion, true, `Idle chrome loop + orbit + spotlight + horizon motion active in ${theme} ${width}x${height}`);
+      assert.equal(state.fullBleedHorizon, true, `Horizon rule spans full viewport width in ${theme} ${width}x${height}`);
       assert.equal(state.tlVisible, false, `TimelinePane must be hidden in 0-project mode (${theme} ${width}x${height})`);
       assert.equal(state.hasRender, false, `Render button must not clutter 0-project topbar (${theme} ${width}x${height})`);
       assert.equal(state.hasHold, false, `Hold button must not clutter 0-project topbar (${theme} ${width}x${height})`);
@@ -257,18 +270,29 @@ test("0-project cold start Projection Gate, onboarding readiness, and pre-projec
     assert.equal(signedOutState.hasRecheck, true, "signed-out strip shows Recheck button");
     assert.equal(signedOutState.sendDisabled, true, "Send must stay disabled when all agents are signed out");
 
-    // 3. Pre-project file attach staging: switch mock to ready agent, attach a valid 1x1 PNG,
+    // 3. Inline agent picker + pre-project file attach staging: switch mock to 2 ready agents,
+    //    verify inline .pb-agent-trigger switches agents via .pb-agent-menu, attach a 1x1 PNG,
     //    verify .pb-media-chip renders, submit, and confirm mediaIds is forwarded to /api/dashboard/chat.
     await browser.evaluate(`(() => {
       window.__mockAgentsReply = {
-        agents: [{ kind: "claude-code", label: "Claude Code", state: "ready" }],
+        agents: [
+          { kind: "claude-code", label: "Claude Code", state: "ready" },
+          { kind: "codex", label: "Codex", state: "ready" },
+        ],
         tools: { ffmpeg: { ok: true } },
       };
       window.__captureChat = true;
       const btn = [...document.querySelectorAll(".prompt-box .pb-signin .pb-action")].find((b) => /Recheck/i.test(b.innerText));
       btn?.click();
     })()`);
-    await browser.waitFor(`!document.querySelector(".prompt-box .pb-signin") && !!document.querySelector(".prompt-box .pb-app.is-ready")`, { timeout: 5000, what: "ready agent app chip" });
+    await browser.waitFor(`!document.querySelector(".prompt-box .pb-signin") && !!document.querySelector(".prompt-box .pb-agent-trigger.is-ready")`, { timeout: 5000, what: "ready inline agent picker" });
+    await fastClick(browser, ".prompt-box .pb-agent-trigger");
+    await browser.waitFor(`document.querySelectorAll(".prompt-box .pb-agent-option").length === 2`, { timeout: 4000, what: "agent picker menu with 2 options" });
+    await browser.evaluate(`(() => {
+      const opt = [...document.querySelectorAll(".prompt-box .pb-agent-option")].find((el) => /Codex/i.test(el.innerText));
+      opt?.click();
+    })()`);
+    await browser.waitFor(`!document.querySelector(".prompt-box .pb-agent-menu") && /Codex/i.test(document.querySelector(".prompt-box .pb-agent-trigger")?.innerText ?? "")`, { timeout: 4000, what: "inline agent picker switched to Codex" });
 
     // Attach a valid 1x1 PNG via PromptBox's hidden file input before any project exists.
     const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2d8AAAAASUVORK5CYII=";
