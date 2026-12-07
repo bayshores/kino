@@ -820,6 +820,17 @@ async function main() {
             await page.waitForTimeout(80);
           }
 
+          // Settings > Export scrolled into view (verifies Aspect ratio + Resolution rows above Frame rate).
+          const exportNav = page.locator(".set-nav-item", { hasText: /^Export$/i }).first();
+          if (await exportNav.count()) {
+            await exportNav.click();
+            await page.evaluate(() => {
+              document.querySelector('.set-pane[data-pane="4"]')?.scrollIntoView({ behavior: "instant", block: "start" });
+            });
+            await page.waitForTimeout(150);
+            await recordShot(`rich-settings-export-1440x900-${theme}`);
+          }
+
           // Empty PromptBox with studio starter chips via "+ New video" from Project Switcher.
           await navigateScreen(page, "stage");
           await page.click("#project-name");
@@ -1001,10 +1012,12 @@ async function main() {
       if (!result.ok) report.summary.motionFailed += 1;
     };
 
+    await page2.waitForSelector(".first-open-canvas .chrome-loop-stage", { timeout: 15_000 });
+    await page2.waitForSelector(".prompt-box .pb-agent-trigger, .prompt-box .pb-app, .prompt-box .pb-ready", { timeout: 6_000 }).catch(() => {});
+
     for (const theme of themes) {
       await setWindowState(app2, page2, { width: 1440, height: 900, zoom: 1, theme });
       await page2.waitForTimeout(200);
-      const audit2 = await page2.evaluate(auditPageGeometry, { checkContrast: true });
       const rects2 = await page2.evaluate(() => {
         const box = (sel) => {
           const el = document.querySelector(sel);
@@ -1044,7 +1057,8 @@ async function main() {
         recordMotion(`first-open-centerpiece-${theme}`, strip);
       }
 
-      // Crisp 2x native crops of centerpiece and composer (with telemetry strip).
+      // Crisp 2x native crops of centerpiece and composer (with telemetry strip measured right alongside capture).
+      const audit2 = await page2.evaluate(auditPageGeometry, { checkContrast: true });
       const full2x = await capturePagePng(app2);
       if (full2x && rects2.stage) {
         const crop = await saveNativeCrop(full2x, rects2.stage, path.join(outDir, `crop-2x-first-open-centerpiece-${theme}.png`), { padCss: 32 });

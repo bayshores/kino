@@ -39,6 +39,7 @@
 .set-body { display: flex; flex-direction: column; }
 .dash .screen .set-body p { max-width: none; }
 .set-note { margin: 0; padding: 10px 0 0; color: var(--fg2); font-size: 12px; line-height: 1.5; }
+.set-note.set-row-note { margin: -2px 0 0; padding: 0 0 10px; }
 
 /* ---- one row ---- */
 .set-item { border-bottom: 1px solid var(--line-soft); transition: background-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)); }

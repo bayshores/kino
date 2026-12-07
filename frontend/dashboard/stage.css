@@ -28,7 +28,12 @@
 /* The earlier lines are open: the frame steps back to the top half and the list takes the rest. */
 .panes.screening.list-open {
   --center: clamp(min(520px, 100% - 2 * var(--gutter)), var(--well-h, 100vh) * var(--stage-aspect, 1.7778), 100% - 2 * var(--gutter));
-  grid-template-rows: [frame-start] minmax(150px, 0.9fr) [frame-end list-start] minmax(160px, 1fr) [list-end voice-start] auto [voice-end controls-start] 36px [controls-end strip-start] auto [strip-end];
+  grid-template-rows: [frame-start] minmax(150px, 0.88fr) [frame-end list-start] minmax(160px, 1fr) [list-end voice-start] auto [voice-end controls-start] 36px [controls-end strip-start] auto [strip-end];
+}
+@media (max-height: 620px) {
+  .panes.screening.list-open {
+    grid-template-rows: [frame-start] minmax(140px, 0.78fr) [frame-end list-start] minmax(176px, 1fr) [list-end voice-start] auto [voice-end controls-start] 36px [controls-end strip-start] auto [strip-end];
+  }
 }
 .panes.screening.list-open.strip-open {
   grid-template-rows: [frame-start] minmax(112px, 0.85fr) [frame-end list-start] minmax(124px, 1fr) [list-end voice-start] auto [voice-end controls-start] 36px [controls-end strip-start] auto [strip-end];
@@ -75,13 +80,27 @@
   margin-bottom: 4px;
 }
 .panes.screening.list-open .note-box {
-  margin: 6px 0 4px;
+  margin: 4px 0 4px;
 }
 .panes.screening.list-open .p-session .session-facts {
   padding: 0 0 2px;
 }
-.panes.screening.list-open .p-session .session-facts .session-toggle-all {
-  height: 22px;
+.panes.screening.list-open .p-session .session-section {
+  padding: 8px 0;
+}
+.panes.screening.list-open .p-session .session-facts + .session-section {
+  padding-top: 6px;
+}
+.panes.screening.list-open .p-session .section-head {
+  margin-bottom: 4px;
+}
+.panes.screening.list-open .p-session .session-section > p,
+.panes.screening.list-open .p-session .session-section > div > p {
+  margin: 0;
+  line-height: 20px;
+}
+.panes.screening.list-open .p-session .agent-row {
+  min-height: 26px;
 }
 /* A wide window (Dashboard.jsx, WIDE_QUERY): the history is a column right of the frame, which
    keeps its height. The side gutters narrow so the frame loses little width. The column takes the
@@ -863,7 +882,7 @@
   height: auto; padding: 0 0 6px; margin: 0; border-bottom: 1px solid var(--line-soft);
 }
 .dash .screening .p-session .session-facts .session-toggle-all {
-  display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px;
+  display: inline-flex; align-items: center; gap: 6px; min-height: 32px; height: 32px; padding: 0 8px;
   border: 0; font-size: 12px; font-weight: 500; color: var(--fg1);
   transition: color var(--t-fast) var(--ease-enter), background-color var(--t-fast) var(--ease-enter);
 }
