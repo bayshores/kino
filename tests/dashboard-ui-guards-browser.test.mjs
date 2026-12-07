@@ -505,6 +505,15 @@ test("First-Open interactive Format, FPS, Agent pickers, starters, attach and ch
     assert.equal(chip.hasThumb, true, "staged image shows thumbnail preview");
     assert.equal(chip.sendReady, true, "Send enables with .is-ready once prompt and media are staged");
 
+    // Let .pb-send's background/color transition settle before sampling computed WCAG AA contrast.
+    await browser.evaluate(`(async () => {
+      const btn = document.querySelector(".prompt-box .pb-send");
+      if (btn && typeof btn.getAnimations === "function") {
+        await Promise.all(btn.getAnimations().map((anim) => anim.finished.catch(() => {})));
+      }
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    })()`);
+
     // Audit enabled .pb-send.is-ready in light mode (catches invisible 1.05:1 light-mode Send arrow!).
     assertAuditClean(await browser.auditGeometry({ checkContrast: true }), "First-Open ready-to-send light", { checkContrast: true });
 
