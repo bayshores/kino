@@ -51,12 +51,25 @@ function useSample(entry) {
   return sample;
 }
 
-// A card's still: the sample's moment drawn by the export renderer, so effects show as they render.
+// A card's still: the sample's moment drawn by the export renderer, with a hairline loading frame while cold stills render.
 function Still({ entry }) {
   const [missing, setMissing] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   if (entry.kind === "format" || missing)
     return <span className="lib-none">{entry.kind === "format" ? "A whole video" : "No sample"}</span>;
-  return <img className="lib-img" src={libraryStillUrl(entry.kind, entry.name)} alt="" loading="lazy" onError={() => setMissing(true)} />;
+  return (
+    <>
+      {!loaded ? <span className="lib-still-loading" aria-hidden="true" /> : null}
+      <img
+        className={`lib-img${loaded ? " is-loaded" : " is-loading"}`}
+        src={libraryStillUrl(entry.kind, entry.name)}
+        alt=""
+        loading="lazy"
+        onLoad={() => setLoaded(true)}
+        onError={() => { setLoaded(true); setMissing(true); }}
+      />
+    </>
+  );
 }
 
 // The open entry's sample (`sample`, null while it loads), playing on a loop until pause.
@@ -150,7 +163,7 @@ function Detail({ entry, used, shots, onAsk }) {
   );
 }
 
-export function LibraryScreen({ document, shots = [], onSend, initialView = null, initialEntry = null }) {
+export function LibraryScreen({ document, projectId = null, shots = [], onSend, onStartWithPrompt = null, initialView = null, initialEntry = null }) {
   const [catalog, setCatalog] = useState(null);
   const [error, setError] = useState(null);
   const [view, setView] = useState(() => initialView ?? { kind: "studio" });
@@ -181,7 +194,21 @@ export function LibraryScreen({ document, shots = [], onSend, initialView = null
   const entries = shownEntries(catalog, { ...(searching ? {} : view), search, onlyUsed, used });
   const open = entries.find((entry) => entry.id === openId) ?? entries[0] ?? null;
   const viewKey = searching ? "search" : (view.kind ? `k:${view.kind}` : `g:${view.group ?? "all"}`);
+  const askForEntry = (entry, shot) => {
+    if (!projectId && onStartWithPrompt) {
+      onStartWithPrompt(`Use ${entry.words} (${entry.kind} ${entry.name}) in a new video: `);
+      return;
+    }
+    setAsks((value) => withAsk(value, entry, shot));
+  };
   const send = async () => {
+    if (sending) return;
+    if (!projectId && onStartWithPrompt) {
+      onStartWithPrompt(askNote(asks, words));
+      setAsks([]);
+      setWords("");
+      return;
+    }
     setSending(true);
     try { await onSend(askNote(asks, words)); setAsks([]); setWords(""); } finally { setSending(false); }
   };
@@ -217,7 +244,7 @@ export function LibraryScreen({ document, shots = [], onSend, initialView = null
               ))}
             </span>
           </nav>
-          {open ? <Detail key={open.id} entry={open} used={used.has(open.id)} shots={shots} onAsk={(entry, shot) => setAsks((value) => withAsk(value, entry, shot))} /> : null}
+          {open ? <Detail key={open.id} entry={open} used={used.has(open.id)} shots={shots} onAsk={askForEntry} /> : null}
           {entries.length ? (
             <ul key={viewKey} className="lib-grid" aria-label="Entries">
               {entries.map((entry, index) => (

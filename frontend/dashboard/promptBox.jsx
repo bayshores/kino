@@ -1,16 +1,19 @@
-// The prompt box: where you type what you want while there is no video yet (the empty stage).
+// The prompt box: where you type what you want while there is no visual video yet.
 // kino starts your own agent app with it, in a chat kino runs (backend/agent/chat.mjs): the chips
 // are the agent apps found on this computer (GET agents), the lines above the box the chat so far.
-// Once the agent makes or changes the video, the stage takes this place and notes are how you
-// talk to it.
+// Once frame 1 lands, the stage takes over and notes / chat are how you talk to it.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { agentApps } from "./api.js";
+import { copyText } from "./copyText.js";
+import { cut } from "./format.js";
+import { classifyStudioCall } from "./studioState.js";
 import "./promptBox.css";
 
 const APPS_KEPT_MS = 60_000;
-const LINES_SHOWN = 4;
+const LINES_SHOWN = 6;
 let known = null;
 let asking = null;
+let askingFresh = false;
 
 /** Clickable studio starters under the prompt input: short labels, direct starter asks. */
 export const STUDIO_STARTERS = Object.freeze([
@@ -20,6 +23,8 @@ export const STUDIO_STARTERS = Object.freeze([
   { id: "subject-cutout", label: "Subject cut-out", prompt: "Cut out the main subject and layer bold type behind it: " },
   { id: "rive-animation", label: "Rive animation", prompt: "Build around a rigged Rive animation for: " },
 ]);
+
+const ATTACH_ACCEPT = "video/*,audio/*,image/*,.glb,.gltf,.riv,.cube,.ttf,.otf,.woff2,.m4v,.mov";
 
 /** Prefills an empty prompt, swaps an untouched starter, or appends cleanly to existing words. */
 export function applyStarter(current, prompt) {
@@ -32,17 +37,49 @@ export function applyStarter(current, prompt) {
 
 /**
  * The agent apps kino can start: [{kind, label, state: "ready"|"signed-out"|"missing"|"unknown",
- * signIn}], or null while the first answer is on its way. Asked once a minute at most for the whole
+ * signIn}], or null while the first answer is on its way, plus optional local tool readiness
+ * (`tools`: { ffmpeg, ffprobe, gifski, recorder }). Asked once a minute at most for the whole
  * window, and only while `wanted`. `read(true)` looks again now.
  */
 export function useAgentApps(wanted = true) {
   const [apps, setApps] = useState(() => known?.agents ?? null);
+  const [tools, setTools] = useState(() => known?.tools ?? null);
   const read = useCallback((fresh = false) => {
-    asking ??= agentApps(fresh).then((value) => { known = { at: Date.now(), agents: value.agents ?? [] }; return known.agents; }).finally(() => { asking = null; });
-    return asking.then((agents) => { setApps(agents); return agents; }, () => { setApps((value) => value ?? []); return []; });
+    if (!asking || (fresh && !askingFresh)) {
+      askingFresh = fresh;
+      const request = agentApps(fresh)
+        .then((value) => {
+          known = { at: Date.now(), agents: value?.agents ?? [], tools: value?.tools ?? null };
+          return known;
+        })
+        .finally(() => {
+          if (asking === request) {
+            asking = null;
+            askingFresh = false;
+          }
+        });
+      asking = request;
+    }
+    return asking.then(
+      (entry) => {
+        setApps(entry.agents);
+        setTools(entry.tools);
+        return entry.agents;
+      },
+      () => {
+        setApps((value) => value ?? []);
+        return [];
+      },
+    );
   }, []);
-  useEffect(() => { if (wanted && (!known || Date.now() - known.at > APPS_KEPT_MS)) read(); else if (wanted && known) setApps(known.agents); }, [wanted, read]);
-  return [apps, read];
+  useEffect(() => {
+    if (wanted && (!known || Date.now() - known.at > APPS_KEPT_MS)) read();
+    else if (wanted && known) {
+      setApps(known.agents);
+      setTools(known.tools);
+    }
+  }, [wanted, read]);
+  return [apps, read, tools];
 }
 
 /** The apps that are installed, and the one a new chat starts: the picked one, else the chat's, the setting's, the first ready one. */
@@ -52,41 +89,167 @@ export function pickedApp(apps, { picked = null, chat = null, setting = "" } = {
   return { found, app: can(picked) ?? can(chat?.app) ?? can(setting) ?? found.find((app) => app.state === "ready")?.kind ?? found.find((app) => app.state === "unknown")?.kind ?? null };
 }
 
+/** Classifies PromptBox agent readiness cleanly: checking | none | signed-out | ready. */
+export function readinessState(apps, { picked = null, chat = null, setting = "" } = {}) {
+  if (apps === null) return { kind: "checking", found: [], app: null, signInTarget: null };
+  const { found, app } = pickedApp(apps, { picked, chat, setting });
+  if (found.length === 0) return { kind: "none", found, app: null, signInTarget: null };
+  if (!app) {
+    const signInTarget = found.find((entry) => entry.kind === picked) ?? found[0];
+    return { kind: "signed-out", found, app: null, signInTarget };
+  }
+  return { kind: "ready", found, app, signInTarget: null };
+}
+
 const alive = (chat) => chat?.state === "starting" || chat?.state === "running";
 
+function mediaMetaText(item) {
+  if (item.uploading) return "Uploading...";
+  if (item.error) return "Failed";
+  const parts = [];
+  if (item.width && item.height) parts.push(`${item.width}x${item.height}`);
+  if (Number.isFinite(item.duration) && item.duration > 0) parts.push(`${item.duration.toFixed(1)}s`);
+  return parts.join(" · ");
+}
+
+function MediaIcon({ mime = "", name = "" }) {
+  const lower = `${mime} ${name}`.toLowerCase();
+  if (lower.includes("audio") || /\.(mp3|wav|ogg|m4a|flac|aac)\b/.test(lower)) {
+    return (
+      <svg className="ui-icon pb-media-ico" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+        <path d="M3 9v3M6 5v7M9 3v10M12 6v6M14.5 8v4" />
+      </svg>
+    );
+  }
+  if (lower.includes("video") || /\.(mp4|mov|webm|m4v)\b/.test(lower)) {
+    return (
+      <svg className="ui-icon pb-media-ico" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+        <path d="M2.5 3.5h11v9h-11zM5.5 3.5v9M10.5 3.5v9" />
+      </svg>
+    );
+  }
+  return (
+    <svg className="ui-icon pb-media-ico" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <path d="M3.5 2.5h6l3 3v8h-9zM9.5 2.5v3h3" />
+    </svg>
+  );
+}
+
 /**
- * `chat` is the chat's view (state.js chat or chatNew) or null. `onSend(text, app)` sends a message
- * (it rejects with the sentence to show), `onStop()` ends the running turn. `setting` is
- * settings.agents.app. `setup` is kept as a no-op for caller compatibility.
+ * `chat` is the chat's view (state.js chat or chatNew) or null. `onSend(text, app, stagedMedia)`
+ * sends a message (it rejects with the sentence to show), `onStop()` ends the running turn.
+ * `setting` is settings.agents.app. `setup` is kept as a no-op for caller compatibility.
  */
-export function PromptBox({ chat, setting = "", setup: _setup = false, autoFocus = false, onSend, onStop }) {
-  const [apps, readApps] = useAgentApps();
+export function PromptBox({
+  chat,
+  setting = "",
+  setup: _setup = false,
+  autoFocus = false,
+  initialPrompt = "",
+  onInitialPromptConsumed,
+  stagedMedia = [],
+  onAttachFiles,
+  onRemoveMedia,
+  onOpenMcpSettings,
+  onStarterFocus,
+  initialApps,
+  initialTools,
+  onSend,
+  onStop,
+}) {
+  const [liveApps, readApps, liveTools] = useAgentApps(initialApps === undefined);
+  const apps = initialApps !== undefined ? initialApps : liveApps;
+  const tools = initialTools !== undefined ? initialTools : liveTools;
   const [text, setText] = useState("");
   const [picked, setPicked] = useState(null);
+  const [signedOutPrompt, setSignedOutPrompt] = useState(null);
+  const [selectedStarter, setSelectedStarter] = useState(null);
   const [sending, setSending] = useState(false);
+  const [rechecking, setRechecking] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState("");
   const [problem, setProblem] = useState("");
   const field = useRef(null);
+  const fileRef = useRef(null);
+  const sendingRef = useRef(false);
+
   useEffect(() => { if (autoFocus) field.current?.focus(); }, [autoFocus]);
+
+  useEffect(() => {
+    if (!initialPrompt) return;
+    setText(initialPrompt);
+    onInitialPromptConsumed?.();
+    const input = field.current;
+    if (!input) return;
+    input.focus();
+    const moveEnd = () => { input.setSelectionRange?.(initialPrompt.length, initialPrompt.length); };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(moveEnd);
+    else moveEnd();
+  }, [initialPrompt, onInitialPromptConsumed]);
+
+  useEffect(() => {
+    if (!copiedCmd) return undefined;
+    const timer = setTimeout(() => setCopiedCmd(""), 2000);
+    return () => clearTimeout(timer);
+  }, [copiedCmd]);
+
   const running = alive(chat);
-  const { found, app } = pickedApp(apps, { picked, chat, setting });
-  const none = apps !== null && found.length === 0;
+  const readiness = readinessState(apps, { picked, chat, setting });
+  const { found, app } = readiness;
+  const none = readiness.kind === "none";
+  const allSignedOut = readiness.kind === "signed-out";
+  const uploadingMedia = stagedMedia.some((item) => item.uploading);
+  const readyMedia = stagedMedia.filter((item) => item.src && !item.uploading && !item.error);
+  const canSend = (Boolean(text.trim()) || readyMedia.length > 0) && !sending && !uploadingMedia && readiness.kind === "ready";
+
+  const copyCommand = async (key, command) => {
+    const ok = await copyText(command);
+    if (ok) setCopiedCmd(key);
+  };
+
+  const recheck = async () => {
+    if (rechecking) return;
+    setRechecking(true);
+    setProblem("");
+    try { await readApps(true); } finally { setRechecking(false); }
+  };
+
   const send = async (event) => {
     event?.preventDefault();
     const words = text.trim();
-    if (!words || sending) return;
+    if ((!words && readyMedia.length === 0) || sendingRef.current || uploadingMedia || readiness.kind !== "ready") return;
+    sendingRef.current = true;
     setSending(true);
     setProblem("");
-    try { await onSend(words, app); setText(""); } catch (cause) { setProblem(cause.message); } finally { setSending(false); }
+    try {
+      await onSend(words, app, readyMedia);
+      setText("");
+      setSelectedStarter(null);
+      onStarterFocus?.(null);
+    } catch (cause) {
+      setProblem(cause?.message ?? String(cause));
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
   };
+
   const pick = (entry) => {
-    // A signed-out app says how to sign in, and is looked at again (you may have signed in since).
-    if (entry.state === "signed-out") { setProblem(`${entry.label} is not signed in. ${entry.signIn ?? ""}`.trim()); readApps(true); return; }
+    if (entry.state === "signed-out") {
+      setSignedOutPrompt(entry);
+      setProblem("");
+      readApps(true);
+      return;
+    }
+    setSignedOutPrompt(null);
     setProblem("");
     setPicked(entry.kind);
   };
+
   const pickStarter = (starter) => {
     const next = applyStarter(text, starter.prompt);
     setText(next);
+    setSelectedStarter(starter.id);
+    onStarterFocus?.(starter.id);
     const input = field.current;
     if (!input) return;
     input.focus();
@@ -94,10 +257,20 @@ export function PromptBox({ chat, setting = "", setup: _setup = false, autoFocus
     if (typeof requestAnimationFrame === "function") requestAnimationFrame(moveEnd);
     else moveEnd();
   };
+
   const lines = (chat?.messages ?? []).slice(-LINES_SHOWN);
   const label = chat?.label ?? "your agent";
-  const now = running ? (chat.words || (chat.state === "starting" || !chat.tool ? `Starting ${label}.` : "Working in kino.")) : "";
+  const toolActivity = running && chat?.tool ? classifyStudioCall({ verb: chat.tool, label: chat.tool }) : null;
+  const now = running ? (chat.words || (chat.state === "starting" || !chat.tool ? `Starting ${label}.` : toolActivity?.headline || "Working in kino.")) : "";
   const failed = problem || (chat?.state === "failed" && !chat.stopped ? chat.error : "");
+  const signInRow = allSignedOut
+    ? readiness.signInTarget
+    : signedOutPrompt && found.some((entry) => entry.kind === signedOutPrompt.kind && entry.state === "signed-out")
+      ? signedOutPrompt
+      : null;
+  const ffmpegMissing = tools?.ffmpeg?.ok === false;
+  const screenPermNeeded = selectedStarter === "screen-recording" && tools?.recorder?.screenPermission === false;
+
   return (
     <form className="prompt-box" onSubmit={send} aria-label="Ask your agent for a video">
       {lines.length || running ? (
@@ -106,6 +279,7 @@ export function PromptBox({ chat, setting = "", setup: _setup = false, autoFocus
           {running ? (
             <p className="pb-line from-agent now">
               <span className="pb-pulse" aria-hidden="true" />
+              {toolActivity ? <span className="pb-tool-tag">{toolActivity.tag}</span> : null}
               <span className="pb-now-text">{now}</span>
               <button type="button" className="pb-stop" onClick={() => onStop()} title="Stop your agent">Stop</button>
             </p>
@@ -113,31 +287,165 @@ export function PromptBox({ chat, setting = "", setup: _setup = false, autoFocus
         </div>
       ) : null}
       <div className="pb-field">
-        <textarea ref={field} value={text} rows={2} maxLength={8000} placeholder={chat?.messages?.length ? "Reply" : "Describe the video you want"} aria-label="What you want"
+        {stagedMedia.length > 0 ? (
+          <ul className="pb-media-row" aria-label="Attached media">
+            {stagedMedia.map((item) => {
+              const isImage = item.mime?.startsWith("image/") && item.src && !item.uploading && !item.error;
+              const meta = mediaMetaText(item);
+              return (
+                <li key={item.id} className={`pb-media-chip${item.uploading ? " is-uploading" : ""}${item.error ? " is-error" : ""}`}>
+                  {isImage ? <img className="pb-media-thumb" src={item.src} alt="" /> : <MediaIcon mime={item.mime} name={item.name} />}
+                  <span className="pb-media-name" title={item.name}>{cut(item.name, 24)}</span>
+                  {meta ? <span className="pb-media-meta">{meta}</span> : null}
+                  <button type="button" className="pb-media-remove" aria-label={`Remove ${item.name}`} onClick={() => onRemoveMedia?.(item.id)}>
+                    <svg className="ui-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
+        <textarea
+          ref={field}
+          value={text}
+          rows={2}
+          maxLength={8000}
+          placeholder={chat?.messages?.length ? "Reply" : "Describe your video, or drop footage..."}
+          aria-label="What you want"
           onChange={(event) => setText(event.target.value)}
-          onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) send(event); }} />
-        <button type="submit" className="pb-send" disabled={!text.trim() || sending || none} aria-label="Send" title="Send (Enter)">
-          <svg className="ui-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" /></svg>
-        </button>
+          onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) send(event); }}
+        />
+        <div className="pb-field-rail">
+          <button
+            type="button"
+            className="pb-attach"
+            disabled={!onAttachFiles}
+            onClick={() => fileRef.current?.click()}
+            title="Attach video, audio, images, fonts, or 3D models"
+          >
+            <svg className="ui-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 3v10M3 8h10" /></svg>
+            <span>Attach</span>
+          </button>
+          <input
+            ref={fileRef}
+            type="file"
+            multiple
+            accept={ATTACH_ACCEPT}
+            hidden
+            aria-label="Attach media files"
+            onChange={(event) => {
+              const files = [...(event.target.files ?? [])];
+              event.target.value = "";
+              if (files.length) onAttachFiles?.(files);
+            }}
+          />
+          <button
+            type="submit"
+            className="pb-send"
+            disabled={!canSend}
+            aria-label="Send"
+            title={uploadingMedia ? "Waiting for upload" : allSignedOut ? "Sign in to an agent app first" : "Send (Enter)"}
+          >
+            <svg className="ui-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" /></svg>
+          </button>
+        </div>
       </div>
       {failed ? <p className="pb-problem" role="alert">{failed}</p> : null}
       <div className="pb-starters" role="group" aria-label="Studio starters">
         {STUDIO_STARTERS.map((starter, index) => (
-          <button key={starter.id} type="button" className="pb-starter" style={{ "--i": index }} onClick={() => pickStarter(starter)}>
+          <button
+            key={starter.id}
+            type="button"
+            className={`pb-starter${selectedStarter === starter.id ? " on" : ""}`}
+            style={{ "--i": index }}
+            onMouseEnter={() => onStarterFocus?.(starter.id)}
+            onMouseLeave={() => onStarterFocus?.(selectedStarter)}
+            onFocus={() => onStarterFocus?.(starter.id)}
+            onBlur={() => onStarterFocus?.(selectedStarter)}
+            onClick={() => pickStarter(starter)}
+          >
             {starter.label}
           </button>
         ))}
       </div>
-      <div className="pb-apps" role="radiogroup" aria-label="The agent app kino starts">
-        {apps === null ? <span className="pb-quiet">Looking for your agent apps</span> : null}
-        {none ? <span className="pb-quiet">Install Claude Code, Codex or Antigravity and sign in.</span> : null}
-        {found.map((entry) => (
-          <button key={entry.kind} type="button" role="radio" aria-checked={entry.kind === app} disabled={running && entry.kind !== app}
-            className={`pb-app is-${entry.state}${entry.kind === app ? " on" : ""}`} title={entry.state === "signed-out" ? entry.signIn : `kino runs your ${entry.label}`} onClick={() => pick(entry)}>
-            <span className="pb-dot" aria-hidden="true" />{entry.label}{entry.state === "signed-out" ? <span className="pb-quiet">sign in</span> : null}
+
+      {readiness.kind === "none" ? (
+        <div className="pb-ready" role="region" aria-label="Agent readiness">
+          <span className="pb-quiet">No agent app found. Install Claude Code, Codex, or Antigravity, or connect via MCP.</span>
+          <span className="pb-ready-actions">
+            {onOpenMcpSettings ? (
+              <button type="button" className="pb-action" onClick={onOpenMcpSettings}>Connect external agent (MCP)</button>
+            ) : null}
+            <button type="button" className="pb-action" disabled={rechecking} onClick={recheck}>
+              {rechecking ? "Checking..." : "Recheck"}
+            </button>
+          </span>
+        </div>
+      ) : (
+        <div className="pb-apps" role="radiogroup" aria-label="The agent app kino starts">
+          {apps === null ? <span className="pb-quiet">Checking agent apps...</span> : null}
+          {found.map((entry) => (
+            <button
+              key={entry.kind}
+              type="button"
+              role="radio"
+              aria-checked={entry.kind === app}
+              disabled={running && entry.kind !== app}
+              className={`pb-app is-${entry.state}${entry.kind === app ? " on" : ""}`}
+              title={entry.state === "signed-out" ? entry.signIn : `kino runs your ${entry.label}`}
+              onClick={() => pick(entry)}
+            >
+              <span className="pb-dot" aria-hidden="true" />
+              {entry.label}
+              {entry.state === "signed-out" ? <span className="pb-quiet">sign in</span> : null}
+            </button>
+          ))}
+          {readiness.kind === "ready" && onOpenMcpSettings ? (
+            <button type="button" className="pb-mcp-link" onClick={onOpenMcpSettings}>
+              or drive from Claude Code / Codex via MCP
+            </button>
+          ) : null}
+        </div>
+      )}
+
+      {signInRow ? (
+        <div className="pb-ready pb-signin" role="status">
+          <span className="pb-quiet">Sign in to {signInRow.label}:</span>
+          {signInRow.signIn ? (
+            <button
+              type="button"
+              className="pb-copy-cmd"
+              onClick={() => copyCommand(`signin-${signInRow.kind}`, signInRow.signIn)}
+              title="Copy sign-in command"
+            >
+              <code>{signInRow.signIn}</code>
+              <span>{copiedCmd === `signin-${signInRow.kind}` ? "Copied" : "Copy"}</span>
+            </button>
+          ) : null}
+          <button type="button" className="pb-action" disabled={rechecking} onClick={recheck}>
+            {rechecking ? "Checking..." : "Recheck"}
           </button>
-        ))}
-      </div>
+        </div>
+      ) : null}
+
+      {ffmpegMissing ? (
+        <div className="pb-ready pb-warn" role="status">
+          <span className="pb-quiet">FFmpeg missing: video import and export need</span>
+          <button type="button" className="pb-copy-cmd" onClick={() => copyCommand("ffmpeg", "brew install ffmpeg")}>
+            <code>brew install ffmpeg</code>
+            <span>{copiedCmd === "ffmpeg" ? "Copied" : "Copy"}</span>
+          </button>
+        </div>
+      ) : null}
+
+      {screenPermNeeded ? (
+        <div className="pb-ready pb-warn" role="status">
+          <span className="pb-quiet">Screen Recording permission needed in System Settings</span>
+          <button type="button" className="pb-action" disabled={rechecking} onClick={recheck}>
+            {rechecking ? "Checking..." : "Check again"}
+          </button>
+        </div>
+      ) : null}
     </form>
   );
 }

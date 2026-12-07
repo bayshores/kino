@@ -67,6 +67,12 @@
   grid-template-rows: auto minmax(0, 1fr) auto auto;
   overflow: hidden;
 }
+.dash.has-recovery {
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+}
+.dash.phone.has-recovery {
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
 :root[data-theme="light"] .dash {
   --bg0: #f4f2ec;
   --well: #eceae2;
@@ -367,7 +373,7 @@
 .render-split:active { transform: scale(0.98); }
 .render-split .tb { border-radius: 0; color: var(--on-solid); font-weight: 700; transition: background-color var(--t-fast) var(--ease-enter), color var(--t-fast) var(--ease-enter); }
 .render-split .tb:hover:not(:disabled) { background: color-mix(in srgb, var(--solid) 86%, var(--bg0)); }
-.render-split .top-render { position: relative; display: inline-flex; align-items: center; justify-content: center; padding: 0 4px 0 16px; min-width: 64px; }
+.render-split .top-render { position: relative; display: inline-flex; align-items: center; justify-content: center; padding: 0 4px 0 16px; min-width: 64px; font-variant-numeric: tabular-nums; }
 .render-split .top-render:disabled { color: color-mix(in srgb, var(--on-solid) 45%, var(--solid)); }
 .render-split:has(.top-render:disabled) { background: var(--bg2); }
 .render-split:has(.top-render:disabled) .tb { color: var(--fg2); }
@@ -398,7 +404,23 @@
 .topline .back-stage:hover { color: var(--fg0); background: var(--bg1); }
 .topline .back-stage .ui-icon { width: 16px; height: 16px; }
 .dash .dot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
-.topbar .message { flex: 1 1 auto; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 0; z-index: 1; animation: rise-in var(--t-panel) var(--ease-enter) both; }
+.topbar .message { display: inline-flex; align-items: center; gap: 10px; flex: 1 1 auto; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 0; z-index: 1; animation: rise-in var(--t-panel) var(--ease-enter) both; }
+.topbar .message > span:first-child { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.topbar .message-undo { flex: none; height: 26px; padding: 0 10px; border: 1px solid var(--line); color: var(--fg0); font-size: 12px; font-weight: 600; }
+.topbar .message-undo:hover { background: var(--bg1); border-color: var(--fg1); }
+.recovery-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 6px var(--gutter); background: var(--well); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
+  font-size: 13px; color: var(--fg0);
+}
+.recovery-bar.is-failed { border-bottom-color: var(--err); }
+.recovery-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-mid); }
+.recovery-bar.is-failed .recovery-text { color: var(--err); }
+.recovery-btn {
+  flex: none; min-height: 34px; padding: 0 14px; border: 1px solid var(--line); border-radius: 0; background: var(--bg0); color: var(--fg0); font-weight: 600;
+  transition: background-color var(--t-fast) var(--ease-enter), border-color var(--t-fast) var(--ease-enter);
+}
+.recovery-btn:hover:not(:disabled) { background: var(--bg1); border-color: var(--fg1); }
 @keyframes rise-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 /* ---- the three panes (F1): the stage left, the agent pane right, the timeline under both ---- */
 .panes {
@@ -1263,7 +1285,26 @@
 .command-line input { flex: 1; border: 0; background: transparent; }
 .message { padding: 0 1ch; }
 .message.error { color: var(--err); }
-.drop-target { position: fixed; inset: 0; display: grid; place-items: center; background: rgb(11 14 18 / 0.85); border: 1px dashed var(--accent); z-index: 10; pointer-events: none; }
+.drop-target {
+  position: fixed; inset: 0; display: grid; place-items: center;
+  background: color-mix(in srgb, var(--bg0) 86%, transparent);
+  color: var(--fg0); font-size: 15px; font-weight: 600;
+  border: 1px dashed var(--accent); z-index: 10; pointer-events: none;
+}
+/* Clean 0-project empty state on ProjectsScreen */
+.proj-empty {
+  display: grid; justify-items: start; gap: 14px; padding: 28px 24px;
+  border: 1px solid var(--line); background: var(--well); max-width: 420px;
+}
+.proj-empty-title { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.01em; color: var(--fg0); }
+.proj-empty .ui-btn { min-height: 36px; padding: 0 16px; }
+/* Clean hairline loading frame while cold Library stills render */
+.lib-still-loading {
+  position: absolute; inset: 0; border: 1px solid var(--line-soft); background: var(--well);
+}
+.lib-img.is-loading { opacity: 0; }
+.lib-img.is-loaded { opacity: 1; transition: opacity var(--t-ui) var(--ease-enter); }
+.render-pct { font-variant-numeric: tabular-nums; }
 .transcript-line { white-space: pre-wrap; word-break: break-word; border-bottom: 1px solid var(--line); padding: 0.25lh 0; }
 
 /* ---- phone (plan §5.11): stage, notes and approvals, stacked ---------------------------- */

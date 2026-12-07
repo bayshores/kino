@@ -25,18 +25,20 @@ import { tickWhileShown } from "./visibleClock.js";
 import { applyEvent, withBuffered, openTryOf, attention, backgroundCheckInput, briefRows, fromSnapshot, keyTarget, movedNeedWords, needKey, needsShift, needsYouRows, noteRows, otherStops, pendingApprovals, pointRange, quietToTell, recommendedOption, seenImages, stopAnswer, stopAnswered, stopChanges, stopRows, timelineRows, turnChips, turnRows, variantChoices, videoLayers, waitingStopOf, withRecord } from "./state.js";
 import { isTyping, keyAction } from "./keys.js";
 import { otherTheme, showTheme, startTheme, switchTheme } from "./theme.js";
+import { getSetting, setSetting } from "../browserStorage.js";
+import { BootScreen } from "./bootScreen.jsx";
 import { PageFoot, ToolIcon, Voice } from "./voice.jsx";
 
 // Whether the stage draws its outlines: the check's boxes (findings) and the agents' marks
 // (building marks, change flashes, what a call is on). Both are on until the person turns them off.
-const OUTLINES_KEY = "kino.dashboard.outlines";
+const OUTLINES_KEY = "dashboard.outlines";
 function readOutlines() {
   let saved = null;
-  try { saved = JSON.parse(localStorage.getItem(OUTLINES_KEY) ?? "null"); } catch { /* not kept */ }
+  try { saved = JSON.parse(getSetting(OUTLINES_KEY) ?? "null"); } catch { /* not kept */ }
   return { findings: saved?.findings !== false, marks: saved?.marks !== false };
 }
 function keepOutlines({ findings, marks }) {
-  try { localStorage.setItem(OUTLINES_KEY, JSON.stringify({ findings, marks })); } catch { /* not kept: still works */ }
+  setSetting(OUTLINES_KEY, JSON.stringify({ findings, marks }));
 }
 import { listenForEditCommands } from "../desktopEdit.js";
 import { askForNotifications, notify, showCount } from "./notify.js";
@@ -47,7 +49,7 @@ import { agentChips, idleLine, renderAgent, runningRender } from "./topbar.js";
 import { useRenderFill } from "./renderFill.js";
 import { usePreviewList } from "./previewCache.jsx";
 import { AgentPane } from "./agentPane.jsx";
-import { agentOfCalls, boxChat, canWake, needWords, noVideoYet, shownAgent, undoableTurn, wakeFor } from "./agentView.js";
+import { agentOfCalls, boxChat, canWake, firstOpenMode, formatStagedMediaPrompt, hasVisualScene, needWords, renderStageInfo, renderTooltip, shownAgent, undoableTurn, wakeFor } from "./agentView.js";
 import { theAgent, withAgentLabels } from "./agentLabels.js";
 import { noteCursorRows, noteGroups, noteReader, readerLine } from "./noteSpot.js";
 import { Bot } from "./bot.jsx";
@@ -87,22 +89,22 @@ const PHONE_QUERY = "(max-width: 719px)";
 const STILL_QUERY = "(prefers-reduced-motion: reduce)";
 // A window this wide has room for the history beside the frame; a narrower one opens it under the frame.
 const WIDE_QUERY = "(min-width: 1160px)";
-// Whether the person closed the history on a wide window ("closed"); kept in this browser.
-const HISTORY_KEY = "kino.dashboard.history";
+// Whether the person closed the history on a wide window ("closed"); kept via browserStorage.js.
+const HISTORY_KEY = "dashboard.history";
 function historyKeptOpen() {
-  try { return localStorage.getItem(HISTORY_KEY) !== "closed"; } catch { return true; }
+  return getSetting(HISTORY_KEY) !== "closed";
 }
 // Whether the timeline shows every lane ("open") or is folded to the shot strip ("closed"); kept
-// in this browser. Before the person has chosen, it is open on a window wide and tall enough to
+// via browserStorage.js. Before the person has chosen, it is open on a window wide and tall enough to
 // keep the frame large above it (the history beside the frame, not under it), else the strip.
-const TIMELINE_KEY = "kino.dashboard.timeline";
+const TIMELINE_KEY = "dashboard.timeline";
 const TALL_QUERY = "(min-width: 1160px) and (min-height: 760px)";
 function timelineKeptOpen() {
-  let kept = null;
-  try { kept = localStorage.getItem(TIMELINE_KEY); } catch { /* no storage: the window's height decides */ }
+  const kept = getSetting(TIMELINE_KEY);
   if (kept === "open" || kept === "closed") return kept === "open";
   return typeof window === "undefined" || !window.matchMedia || window.matchMedia(TALL_QUERY).matches;
 }
+const PROJECT_SCOPED_SCREENS = new Set(["brief", "turn", "variants", "board", "try", "approval", "stop"]);
 
 function useMedia(query) {
   const [matches, setMatches] = useState(() => typeof matchMedia === "function" && matchMedia(query).matches);
@@ -574,14 +576,14 @@ export function Dashboard() {
       if (old !== open) captureFrameRect();
       return open;
     });
-    try { localStorage.setItem(TIMELINE_KEY, open ? "open" : "closed"); } catch { /* kept for this page only */ }
+    setSetting(TIMELINE_KEY, open ? "open" : "closed");
   }, []);
   const setListOpen = useCallback((open) => {
     setListOpenOnly((old) => {
       if (old !== open) captureFrameRect();
       return open;
     });
-    if (wideNow.current) { try { localStorage.setItem(HISTORY_KEY, open ? "open" : "closed"); } catch { /* kept for this page only */ } }
+    if (wideNow.current) setSetting(HISTORY_KEY, open ? "open" : "closed");
   }, []);
   // The window crossed the width where the history fits beside the frame: there it shows as the
   // person left it; under the frame it starts closed.
@@ -667,6 +669,16 @@ export function Dashboard() {
   const [sections, setSections] = useSections();
   const [rejecting, setRejecting] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const dragDepthRef = useRef(0);
+  const [stagedMedia, setStagedMedia] = useState([]);
+  const [initialPrompt, setInitialPrompt] = useState("");
+  const [reconnectingLong, setReconnectingLong] = useState(false);
+  const [restartingService, setRestartingService] = useState(false);
+  const [renderStarting, setRenderStarting] = useState(false);
+  const renderStartingRef = useRef(false);
+  const [busy, setBusy] = useState({ cancelRender: false, approval: false, stop: false, hold: false, recording: false, project: false, note: false });
+  const busyRef = useRef({ cancelRender: false, approval: false, stop: false, hold: false, recording: false, project: false, note: false });
+  const visibleProjectsRef = useRef(null);
   const [notificationState, setNotificationState] = useState(() => (typeof Notification === "undefined" ? "unsupported" : Notification.permission));
   const noteRef = useRef(null);
   const approvalNoteRef = useRef(null);
@@ -711,11 +723,55 @@ export function Dashboard() {
   const layers = videoLayers(data);
   const brief = useMemo(() => briefRows(data?.agent, { layers }), [data?.agent, layers]);
 
-  const say = useCallback((text, isError = false) => {
-    setMessage({ text, error: isError, at: Date.now() });
+  const say = useCallback((text, isError = false, extra = null) => {
+    setMessage({ text, error: isError, at: Date.now(), ...(extra ?? {}) });
     setPolite(text);
   }, []);
   const fail = useCallback((cause) => say(cause?.message ?? String(cause), true), [say]);
+
+  const withBusy = useCallback(async (key, work) => {
+    if (busyRef.current[key]) return undefined;
+    busyRef.current[key] = true;
+    setBusy((value) => ({ ...value, [key]: true }));
+    try { return await work(); } finally {
+      busyRef.current[key] = false;
+      setBusy((value) => ({ ...value, [key]: false }));
+    }
+  }, []);
+
+  // Inline disconnect recovery: show recovery banner when service fails or reconnecting lasts > 3s.
+  useEffect(() => {
+    if (connection.state !== "reconnecting") {
+      setReconnectingLong(false);
+      return undefined;
+    }
+    const timer = setTimeout(() => setReconnectingLong(true), 3000);
+    return () => clearTimeout(timer);
+  }, [connection.state]);
+
+  const restartService = useCallback(async () => {
+    if (restartingService) return;
+    setRestartingService(true);
+    try {
+      if (globalThis.window?.kinoDesktop?.restartService) {
+        const reply = await globalThis.window.kinoDesktop.restartService();
+        if (reply && reply.ok === false) throw new Error(reply.error || "Could not restart local service.");
+      } else {
+        globalThis.location?.reload?.();
+      }
+    } catch (cause) {
+      fail(cause);
+    } finally {
+      setRestartingService(false);
+    }
+  }, [restartingService, fail]);
+
+  // Last-project archive/delete recovery: never strand the user on a project-scoped screen when projectId becomes null.
+  useEffect(() => {
+    if (data && !projectId && PROJECT_SCOPED_SCREENS.has(screen.name)) {
+      setScreen({ name: "main" });
+    }
+  }, [data, projectId, screen.name]);
 
   // ---- per-project resets and the note draft ------------------------------------------------
   useEffect(() => {
@@ -911,9 +967,10 @@ export function Dashboard() {
   }, [fontKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- background checks: the same findings the agent gets, after each new revision ---------
-  // Quiet while hidden; passes AbortController.signal so rapid edits cancel superseded checks.
+  // Quiet while hidden or before the first visual layer lands; AbortController cancels superseded checks.
+  const visualScene = Boolean(data) && hasVisualScene(data);
   useEffect(() => {
-    if (!projectId || !revision || hidden) return undefined;
+    if (!projectId || !revision || !visualScene || hidden) return undefined;
     const controller = new AbortController();
     const timer = setTimeout(() => {
       server.act("check", backgroundCheckInput(projectId), { signal: controller.signal })
@@ -921,7 +978,7 @@ export function Dashboard() {
         .catch((cause) => { if (!controller.signal.aborted) setChecks({ error: cause.message }); });
     }, CHECK_DELAY_MS);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [projectId, revision, hidden]);
+  }, [projectId, revision, visualScene, hidden]);
 
   // ---- notifications, title and badge (plan §5.13) --------------------------------------------
   // The open document's own name first: it follows the agent's rename_project at once, while the
@@ -1138,18 +1195,24 @@ export function Dashboard() {
     if (!made && !data?.projects.some((entry) => entry.id === id)) { say(`There is no project "${id}".`, true); return; }
     const away = id !== data.current && follow;
     if (away) setFollow(false);
-    say(made ? "New project." : away ? `Opened ${id}. Follow agent is off because the agent works in ${data.current ?? "no project"}; f turns it back on.` : `Opened ${id}.`);
+    if (!made) say(away ? `Opened ${id}. Follow agent is off because the agent works in ${data.current ?? "no project"}; f turns it back on.` : `Opened ${id}.`);
     load(id);
     setScreen({ name: "main" });
   }, [data, follow, load, say]);
 
   const startNewVideo = useCallback(async () => {
-    try {
-      const reply = await server.act("project", { action: "create" });
-      if (reply.isError || !reply.data?.project) throw new Error(reply.data?.reason ?? reply.text ?? "kino could not make a project.");
-      openProject(reply.data.project, { made: true });
-    } catch (cause) { fail(cause); }
-  }, [openProject, fail]);
+    if (!(data?.projects?.length)) {
+      setScreen({ name: "main" });
+      return;
+    }
+    await withBusy("project", async () => {
+      try {
+        const reply = await server.act("project", { action: "create" });
+        if (reply.isError || !reply.data?.project) throw new Error(reply.data?.reason ?? reply.text ?? "kino could not make a project.");
+        openProject(reply.data.project, { made: true });
+      } catch (cause) { fail(cause); }
+    });
+  }, [data?.projects?.length, withBusy, openProject, fail]);
 
   // A note is about the frame on screen: playing stops there. On the desktop it is written in a
   // bubble on the stage, beside the dot where the person clicked (`extra.point`), about the layer
@@ -1187,14 +1250,26 @@ export function Dashboard() {
   // The prompt box on the empty stage (promptBox.jsx): your message goes to your own agent app, in
   // a chat kino runs (backend/agent/chat.mjs). With a project open it is that project's chat.
   const sentChat = useRef(null);
-  const sendChat = useCallback(async (text, app) => {
+  const sendChat = useCallback(async (text, app, media = stagedMedia) => {
     const seen = boxChat(data)?.id;
-    const { chat } = await server.sendChat({ text, ...(projectId ? { project: projectId } : seen ? { chat: seen } : {}), ...(app ? { app } : {}) });
+    const readyMedia = (media ?? []).filter((item) => item && item.src && !item.uploading && !item.error);
+    const promptText = formatStagedMediaPrompt(text, readyMedia);
+    const mediaIds = readyMedia.map((item) => item.id).filter(Boolean);
+    const { chat } = await server.sendChat({
+      text: promptText,
+      ...(projectId ? { project: projectId } : seen ? { chat: seen } : {}),
+      ...(app ? { app } : {}),
+      ...(mediaIds.length ? { mediaIds } : {}),
+    });
     sentChat.current = chat.id;
+    if (readyMedia.length) setStagedMedia([]);
     // You asked an agent for this video: the view goes with it (opening a project may have turned that off).
     if (!follow) setFollow(true);
     setData((state) => (state ? { ...state, [chat.projectId && chat.projectId === state.projectId ? "chat" : "chatNew"]: chat } : state));
-  }, [data, projectId, follow]);
+  }, [data, projectId, follow, stagedMedia]);
+  const removeStagedMedia = useCallback((id) => {
+    setStagedMedia((list) => list.filter((item) => item.id !== id));
+  }, []);
   const stopChat = useCallback(() => {
     server.stopChat(projectId ? { project: projectId } : { chat: boxChat(data)?.id }).catch(fail);
   }, [data, projectId, fail]);
@@ -1228,43 +1303,54 @@ export function Dashboard() {
   // `urgent`: ⌘Enter, or "urgent" in the bubble: the agent's inbox marks it URGENT.
   const submitDraft = useCallback(async (urgent = false) => {
     if (!draft?.text.trim()) { say("A note needs text.", true); return; }
-    try {
-      const note = await sendNote(draft.text.trim(), {
-        t: draft.time, scene: draft.sceneId, ...(draft.area ? { area: draft.area } : {}), ...(draft.layer ? { layer: draft.layer } : {}), ...(urgent || draft.urgent ? { urgent: true } : {}),
-      });
-      setDraft(null);
-      noteSent(note);
-    } catch (cause) { fail(cause); }
-  }, [draft, sendNote, noteSent, fail]);
+    await withBusy("note", async () => {
+      try {
+        const note = await sendNote(draft.text.trim(), {
+          t: draft.time, scene: draft.sceneId, ...(draft.area ? { area: draft.area } : {}), ...(draft.layer ? { layer: draft.layer } : {}), ...(urgent || draft.urgent ? { urgent: true } : {}),
+        });
+        setDraft(null);
+        noteSent(note);
+      } catch (cause) { fail(cause); }
+    });
+  }, [draft, sendNote, noteSent, fail, say, withBusy]);
 
   const sendMessage = useCallback(async (urgent = false) => {
     const text = messageText.trim();
     if (!text) { say("A note needs text.", true); return; }
-    try {
-      const note = await sendNote(text, urgent ? { urgent: true } : {});
-      setMessageText("");
-      noteSent(note);
-    } catch (cause) { fail(cause); }
-  }, [messageText, sendNote, noteSent, fail]);
+    await withBusy("note", async () => {
+      try {
+        const note = await sendNote(text, urgent ? { urgent: true } : {});
+        setMessageText("");
+        noteSent(note);
+      } catch (cause) { fail(cause); }
+    });
+  }, [messageText, sendNote, noteSent, fail, say, withBusy]);
 
   const answer = useCallback(async (id, decision, always = false) => {
-    try {
-      const { approval } = await server.answerApproval(id, { decision, always, note: approvalNotes[id] ?? "" });
-      setApprovalNotes((value) => ({ ...value, [id]: "" }));
-      leftForAgent();
-      const rule = always ? `, from now on always ${decision}` : "";
-      // Allowed, but the call it let through failed: that is an error, not a success.
-      if (approval.result?.isError) say(`${id} allowed${rule}, but the call failed: ${cut(approval.result.text, 120)}. The agent is told in its next answer.`, true);
-      else say(`${id} ${approval.status}${rule}${approval.result ? `: ${cut(approval.result.text, 120)}` : ""}. The agent is told in its next answer.`);
-    } catch (cause) { fail(cause); }
-  }, [approvalNotes, say, fail, leftForAgent]);
+    await withBusy("approval", async () => {
+      try {
+        const { approval } = await server.answerApproval(id, { decision, always, note: approvalNotes[id] ?? "" });
+        setApprovalNotes((value) => ({ ...value, [id]: "" }));
+        leftForAgent();
+        const rule = always ? `, from now on always ${decision}` : "";
+        // Allowed, but the call it let through failed: that is an error, not a success.
+        if (approval.result?.isError) say(`${id} allowed${rule}, but the call failed: ${cut(approval.result.text, 120)}. The agent is told in its next answer.`, true);
+        else say(`${id} ${approval.status}${rule}${approval.result ? `: ${cut(approval.result.text, 120)}` : ""}. The agent is told in its next answer.`);
+      } catch (cause) { fail(cause); }
+    });
+  }, [approvalNotes, say, fail, leftForAgent, withBusy]);
 
   // A material question's answer ("option N", "have" or "drop"), saved as yours (by:"you"), the
   // same answer an agent records from the chat; the agent reads it in its inbox.
   const answerMaterial = useCallback((need, value) => {
-    server.act("notes", { action: "needs", project: projectId, id: need.id, answer: value })
-      .then((reply) => { if (reply.isError) say(reply.text, true); else { leftForAgent(); say(`${need.id}: ${value}. The agent is told in its next answer.`); } }, fail);
-  }, [projectId, say, fail, leftForAgent]);
+    withBusy("approval", async () => {
+      try {
+        const reply = await server.act("notes", { action: "needs", project: projectId, id: need.id, answer: value });
+        if (reply.isError) say(reply.text, true);
+        else { leftForAgent(); say(`${need.id}: ${value}. The agent is told in its next answer.`); }
+      } catch (cause) { fail(cause); }
+    });
+  }, [projectId, say, fail, leftForAgent, withBusy]);
 
   // The "needs you" row a, d, A and D act on: pane 1's cursor row, else the first that is not a
   // stop in another project (keyTarget in state.js).
@@ -1303,15 +1389,17 @@ export function Dashboard() {
       focusNoteField();
       return;
     }
-    try {
-      await server.answerStop(projectId, result.send);
-      setStopNotes((value) => { const rest = { ...value }; delete rest[key]; return rest; });
-      setShotNotes((value) => { const rest = { ...value }; delete rest[key]; return rest; });
-      setCallNos((value) => { const rest = { ...value }; delete rest[key]; return rest; });
-      focusStop.current = { id: round.id, answered: true };
-      say(stopAnswered(result.send));
-    } catch (cause) { fail(cause); }
-  }, [projectId, stopNotes, shotNotes, callNos, say, fail]);
+    await withBusy("stop", async () => {
+      try {
+        await server.answerStop(projectId, result.send);
+        setStopNotes((value) => { const rest = { ...value }; delete rest[key]; return rest; });
+        setShotNotes((value) => { const rest = { ...value }; delete rest[key]; return rest; });
+        setCallNos((value) => { const rest = { ...value }; delete rest[key]; return rest; });
+        focusStop.current = { id: round.id, answered: true };
+        say(stopAnswered(result.send));
+      } catch (cause) { fail(cause); }
+    });
+  }, [projectId, stopNotes, shotNotes, callNos, say, fail, withBusy]);
   // A note on one shot of the waiting storyboard (null removes it).
   const setShotNote = (id, shot, note) => setShotNotes((value) => {
     const notes = { ...(value[noteKey(id)] ?? {}) };
@@ -1379,11 +1467,13 @@ export function Dashboard() {
     (line?.querySelector("button") ?? line)?.focus();
   });
   const keepAsking = useCallback(async () => {
-    try {
-      await server.keepAsking(projectId);
-      say("The rough, color and sound stops ask again for this video. The agent is told with its next call.");
-    } catch (cause) { fail(cause); }
-  }, [projectId, say, fail]);
+    await withBusy("stop", async () => {
+      try {
+        await server.keepAsking(projectId);
+        say("The rough, color and sound stops ask again for this video. The agent is told with its next call.");
+      } catch (cause) { fail(cause); }
+    });
+  }, [projectId, say, fail, withBusy]);
 
   const undo = useCallback((turnId) => {
     const index = data?.agent?.turns.findIndex((entry) => entry.id === turnId) ?? -1;
@@ -1420,22 +1510,29 @@ export function Dashboard() {
   };
 
   const toggleHold = useCallback(async (on = !data?.hold?.on, note = "") => {
-    try {
-      const { hold } = await server.setHold(on, note);
-      say(hold.on ? "HOLD on: agent writes are paused. The agent is told when it tries to write. H releases it." : "Hold released: agent writes work again. The agent is told.");
-    } catch (cause) { fail(cause); }
-  }, [data?.hold?.on, say, fail]);
+    await withBusy("hold", async () => {
+      try {
+        const { hold } = await server.setHold(on, note);
+        say(hold.on ? "HOLD on: agent writes are paused. The agent is told when it tries to write. H releases it." : "Hold released: agent writes work again. The agent is told.");
+      } catch (cause) { fail(cause); }
+    });
+  }, [data?.hold?.on, say, fail, withBusy]);
 
   // The person stops an agent's screen recording; the agent hears it at its next record call.
   const stopRecording = useCallback(async () => {
-    try {
-      const { stopped } = await server.stopRecording();
-      say(stopped ? `Recording stopped: ${Math.round(stopped.seconds)} s kept. The agent is told.` : "Nothing was recording.");
-    } catch (cause) { fail(cause); }
-  }, [say, fail]);
+    await withBusy("recording", async () => {
+      try {
+        const { stopped } = await server.stopRecording();
+        say(stopped ? `Recording stopped: ${Math.round(stopped.seconds)} s kept. The agent is told.` : "Nothing was recording.");
+      } catch (cause) { fail(cause); }
+    });
+  }, [say, fail, withBusy]);
 
   const exportScene = useCallback(async (options = {}) => {
     if (!projectId || !scene) { say("Open a project first.", true); return; }
+    if (renderStartingRef.current) return;
+    renderStartingRef.current = true;
+    setRenderStarting(true);
     try {
       const reply = await server.act("render", { project: projectId, scene: scene.id, quality: options.quality ?? "final", ...(options.format ? { format: options.format } : {}) });
       // A refusal (stops_open, check_failed) says why and what to do, not its JSON.
@@ -1443,7 +1540,10 @@ export function Dashboard() {
       // "R3 queued: …" goes once R3 ends (the render's card on the frame says the rest).
       const job = reply.isError ? null : /^(R\d+)\b/.exec(reply.text ?? "")?.[1];
       if (job) setMessage((value) => (value ? { ...value, render: job } : value));
-    } catch (cause) { fail(cause); }
+    } catch (cause) { fail(cause); } finally {
+      renderStartingRef.current = false;
+      setRenderStarting(false);
+    }
   }, [projectId, scene, say, fail]);
   useEffect(() => {
     if (!message?.render) return;
@@ -1455,28 +1555,42 @@ export function Dashboard() {
     const running = (data?.renders ?? []).filter((job) => !["done", "canceled", "gone", "error", "failed"].includes(job.status));
     const id = jobId ?? running.at(-1)?.id;
     if (!id) { say("No render is running.", true); return; }
-    try { const reply = await server.act("render", { action: "cancel", job: id }); say(reply.text, reply.isError); } catch (cause) { fail(cause); }
-  }, [data?.renders, say, fail]);
+    await withBusy("cancelRender", async () => {
+      try { const reply = await server.act("render", { action: "cancel", job: id }); say(reply.text, reply.isError); } catch (cause) { fail(cause); }
+    });
+  }, [data?.renders, say, fail, withBusy]);
 
+  const revealRenderFile = useCallback(async (jobId) => {
+    try {
+      const reply = await server.openRender(jobId);
+      if (reply && reply.ok === false) throw new Error(reply.error || "Could not open the render file.");
+    } catch (cause) { fail(cause); }
+  }, [fail]);
+
+  const shareMakingRef = useRef(false);
   const makeShare = useCallback(async () => {
+    if (shareMakingRef.current) return;
+    shareMakingRef.current = true;
     try {
       const reply = await server.act("project", { action: "share", id: projectId, role: "view", name: "made on the dashboard" });
       if (reply.isError) { say(reply.text, true); return; }
       setShare(reply.data.url);
       const copied = await copyText(reply.data.url);
       say(copied ? "View link made and copied. Revoke it in the share box." : "View link made. Revoke it in the share box.");
-    } catch (cause) { fail(cause); }
+    } catch (cause) { fail(cause); } finally { shareMakingRef.current = false; }
   }, [projectId, say, fail]);
 
   // The share box: make a link of any access, or revoke one (asks first).
   const makeLink = useCallback(async (role, label) => {
+    if (shareMakingRef.current) return null;
+    shareMakingRef.current = true;
     try {
       // Without a label the server would name the link "made by an agent".
       const reply = await server.act("project", { action: "share", id: projectId, role, name: label || "made on the dashboard" });
       if (reply.isError) { say(reply.text, true); return null; }
       say(`${role === "view" ? "View" : role === "comment" ? "Comment" : "Edit"} link made. Anyone with it can open the viewer${role === "view" ? "" : " and comment"}.`);
       return { url: reply.data.url, role: reply.data.role ?? role };
-    } catch (cause) { fail(cause); return null; }
+    } catch (cause) { fail(cause); return null; } finally { shareMakingRef.current = false; }
   }, [projectId, say, fail]);
 
   const revokeLink = useCallback((link, reload) => setConfirm({
@@ -1488,8 +1602,10 @@ export function Dashboard() {
   }), [projectId, say, fail]);
 
   const restore = useCallback(async (id) => {
-    try { await server.restoreProject(id); say(`${id} restored from Trash.`); load(); } catch (cause) { fail(cause); }
-  }, [load, say, fail]);
+    await withBusy("project", async () => {
+      try { await server.restoreProject(id); say(`${id} restored from Trash.`); load(); } catch (cause) { fail(cause); }
+    });
+  }, [load, say, fail, withBusy]);
 
   const selectTurn = useCallback((turnId) => {
     const index = chips.findIndex((chip) => chip.id === turnId);
@@ -1594,11 +1710,18 @@ export function Dashboard() {
   }, [choices, sendNote, say, fail]);
 
   const projectAction = useCallback(async (action, id) => {
-    try {
-      const reply = await server.act("project", { action, id });
-      say(reply.text, reply.isError);
-    } catch (cause) { fail(cause); }
-  }, [say, fail]);
+    await withBusy("project", async () => {
+      try {
+        const reply = await server.act("project", { action, id });
+        if (action === "archive" && !reply.isError) {
+          say(reply.text, false, { undo: { label: "Undo", run: () => restore(id) } });
+          load();
+        } else {
+          say(reply.text, reply.isError);
+        }
+      } catch (cause) { fail(cause); }
+    });
+  }, [say, fail, withBusy, restore, load]);
 
   const archive = (id) => setConfirm({ text: `Move ${id} to Trash? It can be restored from Trash on this screen.`, yes: "move to Trash", run: () => projectAction("archive", id) });
 
@@ -1616,7 +1739,30 @@ export function Dashboard() {
   }, [sendNote, say, fail]);
 
   const dropFiles = useCallback(async (files) => {
+    const inFirstOpen = firstOpenMode(data);
     for (const file of files) {
+      if (inFirstOpen) {
+        const tempId = `up-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        setStagedMedia((list) => [...list, { id: tempId, name: file.name, mime: file.type || "", src: "", uploading: true, error: "" }]);
+        try {
+          const media = await server.uploadMedia(file, projectId);
+          setStagedMedia((list) => list.map((item) => (item.id === tempId ? {
+            id: media.id || tempId,
+            src: media.src,
+            name: media.name || file.name,
+            mime: media.mime || file.type || "",
+            width: media.width,
+            height: media.height,
+            duration: media.duration,
+            uploading: false,
+            error: "",
+          } : item)));
+        } catch (cause) {
+          setStagedMedia((list) => list.map((item) => (item.id === tempId ? { ...item, uploading: false, error: cause?.message ?? "Upload failed" } : item)));
+          fail(cause);
+        }
+        continue;
+      }
       try {
         const media = await server.uploadMedia(file, projectId);
         const size = media.width && media.height ? ` ${media.width}×${media.height}` : "";
@@ -1624,7 +1770,7 @@ export function Dashboard() {
         if (projectId) await sendNote(`I added media "${media.name}" (${media.mime}${size}): src ${media.src}. Use it if it fits.`);
       } catch (cause) { fail(cause); }
     }
-  }, [projectId, sendNote, say, fail]);
+  }, [data, projectId, sendNote, say, fail]);
 
   const runCommand = useCallback((command) => {
     setCommandOpen(false);
@@ -1803,20 +1949,40 @@ export function Dashboard() {
       case "undo": { const turnId = undoTarget(); if (turnId) undo(turnId); else say("No agent turn has edits to revert.", true); return; }
       case "hold": toggleHold(); return;
       case "full-frame": setFull((value) => !value); return;
-      case "export": exportScene(); return;
+      case "export":
+        if (runningRender(data)) setAgentView("session");
+        else exportScene();
+        return;
       case "transcript": setScreen({ name: "transcript" }); return;
       case "seen": markTimelineSeen(); return;
       case "cancel-render": cancelRender(); return;
       case "follow": setFollow((value) => { say(value ? "Follow agent off." : "Follow agent on: the stage goes to the agent's next edit."); return !value; }); return;
-      case "duplicate": { const project = data?.projects[cursors.projects]; if (project) projectAction("duplicate", project.id); return; }
-      case "archive": { const project = data?.projects[cursors.projects]; if (project) archive(project.id); return; }
+      case "duplicate": {
+        const shown = visibleProjectsRef.current;
+        if (shown?.view === "trash") return;
+        const listItems = shown?.items ?? data?.projects ?? [];
+        const project = listItems[Math.min(cursors.projects, listItems.length - 1)];
+        if (project) projectAction("duplicate", project.id);
+        return;
+      }
+      case "archive": {
+        const shown = visibleProjectsRef.current;
+        if (shown?.view === "trash") return;
+        const listItems = shown?.items ?? data?.projects ?? [];
+        const project = listItems[Math.min(cursors.projects, listItems.length - 1)];
+        if (project) archive(project.id);
+        return;
+      }
       case "reject": rejectVariants(null); return;
       case "down": case "up": {
         // In [3] the pictures run oldest to newest from left to right, and the list is newest
         // first: j and ↓ go to the next picture to the right (newer), k and ↑ to the left.
         const step = (action === "down" ? 1 : -1) * (screenName === "main" && list === 3 ? -1 : 1);
         if (screenName === "stop" || screenName === "board") stepShot(step);
-        else if (screenName === "projects") moveCursor("projects", data?.projects.length ?? 0, step);
+        else if (screenName === "projects") {
+          const count = visibleProjectsRef.current?.items?.length ?? data?.projects.length ?? 0;
+          moveCursor("projects", count, step);
+        }
         else if (screenName === "variants") moveCursor("variants", choices.scenes.length, step);
         else if (screenName === "main" && list === 3) stepSeen(step);
         else if (screenName === "main" && list !== null && lengths[list] !== undefined) {
@@ -1830,7 +1996,15 @@ export function Dashboard() {
         if (screenName === "main" && list === 3) stepSeen(action === "left" ? 1 : -1);
         return;
       case "open": {
-        if (screenName === "projects") { const project = data?.projects[cursors.projects]; if (project) openProject(project.id); return; }
+        if (screenName === "projects") {
+          const shown = visibleProjectsRef.current;
+          const listItems = shown?.items ?? data?.projects ?? [];
+          const project = listItems[Math.min(cursors.projects, listItems.length - 1)];
+          if (!project) return;
+          if (shown?.view === "trash") restore(project.id);
+          else openProject(project.id);
+          return;
+        }
         if (screenName === "variants") { pickVariant(cursors.variants); return; }
         if (screenName !== "main") return;
         if (list === 1 && needs[cursors[1]]) {
@@ -1890,13 +2064,14 @@ export function Dashboard() {
   useEffect(() => {
     function onKeyDown(event) {
       if (event.defaultPrevented) return;
+      const active = window.document.activeElement;
+      const typing = isTyping(active);
       if (confirmRef.current) {
+        if (typing || event.metaKey || event.ctrlKey || event.altKey) return;
         if (event.key === "Escape" || event.key === "n") { event.preventDefault(); setConfirm(null); }
         else if (event.key === "y") { event.preventDefault(); const { run: yes } = confirmRef.current; setConfirm(null); yes(); }
         return;
       }
-      const active = window.document.activeElement;
-      const typing = isTyping(active);
       // No control has focus: only the page, or a full screen's own container.
       const idle = !active || active === window.document.body || Boolean(active.matches?.("section.screen"));
       // A storyboard shot row that takes a note (a waiting board stop's, board.jsx): c opens it.
@@ -1920,9 +2095,10 @@ export function Dashboard() {
   }, []);
 
   // The Mac app's Edit menu: Undo (⌘Z) outside a text field is the u key (revert a turn, asks
-  // first). A reverted turn is a new revision, so Redo has nothing to bring back.
+  // first). Never trigger project undo while on Settings or Projects screens.
   useEffect(() => listenForEditCommands((action) => {
     if (confirmRef.current) return;
+    if (screenRef.current.name === "settings" || screenRef.current.name === "projects") return;
     if (action === "undo") runRef.current("undo");
     else say("Redo works in text fields. To bring back a reverted turn, send the agent a note.");
   }), [say]);
@@ -1941,24 +2117,25 @@ export function Dashboard() {
     return { layerId: layer?.id, severity: finding.severity, text: `${finding.rule} ${finding.message}` };
   }).filter((finding) => finding.layerId), [checks, scene, codes]);
 
-  // Smooth PromptBox -> Stage handoff when a fresh project gets its first video frame.
-  const emptyVideo = Boolean(data) && noVideoYet(data);
-  const wasEmptyVideo = useRef(emptyVideo);
+  // Smooth Projection Gate -> Stage handoff when frame 1 lands (hasVisualScene flips false -> true).
+  const firstOpen = Boolean(data) && firstOpenMode(data);
+  const wasFirstOpen = useRef(firstOpen);
   const [stageEntering, setStageEntering] = useState(false);
   useEffect(() => {
-    const prev = wasEmptyVideo.current;
-    wasEmptyVideo.current = emptyVideo;
-    if (!prev || emptyVideo || still) return undefined;
+    const prev = wasFirstOpen.current;
+    wasFirstOpen.current = firstOpen;
+    if (!prev || firstOpen) return undefined;
+    if (wideNow.current && historyKeptOpen()) setListOpenOnly(true);
+    if (still) return undefined;
     setStageEntering(true);
     const timer = setTimeout(() => setStageEntering(false), 320);
     return () => clearTimeout(timer);
-  }, [emptyVideo, still]);
+  }, [firstOpen, still]);
 
   if (!data) {
     return (
       <div className="dash">
-        <main className="screen" aria-live="polite"><p><strong>kino</strong></p><p className={error ? "err" : "dim"}>{error || "Loading the dashboard…"}</p>
-          {error ? <button type="button" className="tb tb-box" onClick={() => load(null)}>try again</button> : null}</main>
+        <BootScreen status="Loading workspace" error={error} onRetry={error ? () => load(null) : null} />
       </div>
     );
   }
@@ -1983,7 +2160,7 @@ export function Dashboard() {
       <label htmlFor="note-text">note at {clock(draft.time)}{draft.area ? `, area ${draft.area.x},${draft.area.y} ${draft.area.width}×${draft.area.height}` : ""}</label>
       <textarea id="note-text" ref={noteRef} value={draft.text} maxLength={2000} placeholder="What should the agent change? Enter sends, Shift+Enter is a new line."
         onChange={(event) => setDraft({ ...draft, text: event.target.value })}
-        onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submitDraft(); } }} />
+        onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); submitDraft(); } }} />
       <div className="row">
         <label><input type="checkbox" checked={draft.urgent} onChange={(event) => setDraft({ ...draft, urgent: event.target.checked })} /> urgent</label>
         <label htmlFor="note-layer">layer</label>
@@ -2011,7 +2188,7 @@ export function Dashboard() {
           placeholder={draft.layer ? `What should change in ${about}?` : "What should change here?"}
           onChange={(event) => { const text = event.target.value; setDraft((value) => (value ? { ...value, text } : value)); }}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submitDraft(event.metaKey || event.ctrlKey); }
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); submitDraft(event.metaKey || event.ctrlKey); }
             if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); dropDraft(); }
           }} />
         <span className="note-field-at"><ToolIcon name="pin" />{clock(draft.time)}{draft.layer ? <span className="note-field-layer">{cut(about, 18)}</span> : null}</span>
@@ -2033,7 +2210,7 @@ export function Dashboard() {
         <textarea id="message-text" rows={1} value={messageText} maxLength={2000} aria-label={`Message ${messageTo}`}
           placeholder="Message Agent"
           onChange={(event) => setMessageText(event.target.value)}
-          onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendMessage(event.metaKey || event.ctrlKey); } }} />
+          onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); sendMessage(event.metaKey || event.ctrlKey); } }} />
         <Tooltip label="Send message" shortcut="Enter" side="top">
           <button type="submit" className="tb message-send" aria-label="Send">↵</button>
         </Tooltip>
@@ -2058,16 +2235,26 @@ export function Dashboard() {
   const rendering = runningRender(data);
   const renderBy = rendering ? renderAgent(data, rendering) : null;
   const renderPercent = rendering ? renderFill?.percent ?? 0 : null;
-  // The project menu: the open project first, then the others (newest first), then all projects.
+  const renderStage = rendering ? renderStageInfo(rendering, renderPercent) : null;
+  const renderLineStyle = renderStage?.fill === 1 ? { "--fill": 1, "--fill-ms": "120ms" } : renderFill?.style;
+  const renderTip = renderTooltip(data.settings, scene ?? doc);
+  // Explicit MP4 format on "Final MP4" / "Draft MP4" so Settings > Export format never contradicts the label.
   const renderOptions = [
     { value: "final", label: "Final MP4" }, { value: "draft", label: "Draft MP4" },
     { value: "gif", label: "Final GIF" }, { value: "webm", label: "Final WebM" }, { value: "mov", label: "Final MOV" },
-    ...(rendering ? [{ value: "@cancel", label: "Cancel render" }] : []),
+    ...(rendering && renderStage?.cancelable !== false ? [{ value: "@cancel", label: "Cancel render" }] : []),
   ];
   const pickRender = (value) => {
     if (value === "@cancel") cancelRender();
-    else if (value === "final" || value === "draft") exportScene({ quality: value });
+    else if (value === "final" || value === "draft") exportScene({ quality: value, format: "mp4" });
     else exportScene({ quality: "final", format: value });
+  };
+  const minimalTopbar = firstOpen && !externalMcp.active && !data.recording && !rendering;
+  const showRecovery = connection.state === "failed" || reconnectingLong;
+  const openMcpSettings = () => setScreen({ name: "settings", externalMcp: true });
+  const startWithPrompt = (promptText) => {
+    setInitialPrompt(promptText);
+    setScreen({ name: "main" });
   };
   // The top line: kino (all projects), the project and, on any other screen, "Your video" (back to
   // the stage); at the right follow agent, hold, share, settings, the theme and render. The other
@@ -2079,7 +2266,7 @@ export function Dashboard() {
       {workChips.map((chip) => (
         <span key={chip.id} className={`agent-chip s-${chip.status}`} style={chip.color ? { "--who": chip.color } : undefined}
           title={`${chip.name}: ${data.live?.latest?.[chip.id]?.label ?? chip.doing}`}>
-          <span className="chip-dot" aria-hidden="true" /><span className="chip-name">{chip.name}</span> <span className="chip-doing">{chip.id === renderBy?.id && rendering ? `render ${renderPercent}%` : chip.doing}</span>
+          <span className="chip-dot" aria-hidden="true" /><span className="chip-name">{chip.name}</span> <span className="chip-doing">{chip.id === renderBy?.id && rendering ? `render ${renderStage?.label ?? `${renderPercent}%`}` : chip.doing}</span>
         </span>
       ))}
     </span>
@@ -2087,19 +2274,20 @@ export function Dashboard() {
   // A reference being read has the frame (the stage only, never on a phone or under a pane that
   // fills the window), and the history waits until the video is back.
   const refFront = screen.name === "main" && !phone && front === "reference" && Boolean(reading) && !zoomed;
-  const historyShown = listOpen && !refFront && !(zoomed && pane !== 2);
-  const hasPageFoot = !phone && screen.name !== "main" && screen.name !== "try" && Boolean(projectId && doc);
+  const showAgentPane = listOpen && !refFront && !(firstOpen && screen.name === "main");
+  const historyShown = showAgentPane && !(zoomed && pane !== 2);
+  const hasPageFoot = !phone && screen.name !== "main" && screen.name !== "try" && Boolean(projectId && doc && visualScene);
   const topline = (
     <header className="topline" inert={waiting}>
       <span className="title" title={projectName ? `kino: ${projectName}` : undefined}>
         <Tooltip label="All projects">
           <button type="button" className="brand" onClick={() => setScreen({ name: "projects" })} aria-label="kino: all projects">kino</button>
         </Tooltip>
-        {projectName || (data.projects?.length ?? 0) > 0 ? (
+        {(data.projects?.length ?? 0) > 0 ? (
           <>
             <span className="sr-only">, </span>
             <ProjectSwitcher
-              projectName={projectName}
+              projectName={projectName && projectName !== "New file" ? projectName : ""}
               projectId={projectId}
               projects={data.projects}
               currentScreen={screen.name}
@@ -2141,7 +2329,16 @@ export function Dashboard() {
             ) : null}
           </span>
         ) : workChips.length ? chipsAtWork : idleLine(data, now) ? <span className="idle-line">{idleLine(data, now)}</span> : <span className="idle-line">no agent yet</span>}
-        {message ? <span className={`message ${message.error ? "err" : "dim"}`} title={message.text}>{message.text}</span> : null}
+        {message ? (
+          <span className={`message ${message.error ? "err" : "dim"}`} title={message.text}>
+            <span>{message.text}</span>
+            {message.undo ? (
+              <button type="button" className="tb message-undo" onClick={() => { const fn = message.undo.run; setMessage(null); fn(); }}>
+                {message.undo.label}
+              </button>
+            ) : null}
+          </span>
+        ) : null}
       </div>
       <span className="top-right">
         {/* External MCP indicator: shown when an external MCP client (Claude Code, Codex, etc.) is driving this project. */}
@@ -2171,10 +2368,8 @@ export function Dashboard() {
             </button>
           </Tooltip>
         ) : null}
-        {/* Timeline and History: one button each shows and hides the lanes under the frame and the
-            earlier lines beside it, in the same place open or closed. First in the row, so the
-            others stay put on a screen without them. */}
-        {screen.name === "main" && !phone ? (
+        {/* Timeline and History: hidden in minimal first-open chrome until frame 1 lands. */}
+        {!minimalTopbar && screen.name === "main" && !phone ? (
           <Tooltip label={stripOpen ? "Fold timeline to shot strip" : "Show full timeline"}>
             <button type="button" className={`tb top-button timeline-toggle${stripOpen ? " on" : ""}`} aria-pressed={stripOpen}
               aria-label={stripOpen ? "Timeline. Fold it to the shot strip" : "Timeline. Show every lane and layer"}
@@ -2182,7 +2377,7 @@ export function Dashboard() {
               <ToolIcon name="lanes" /><span className="tab-word">Timeline</span></button>
           </Tooltip>
         ) : null}
-        {screen.name === "main" && !phone ? (
+        {!minimalTopbar && screen.name === "main" && !phone ? (
           <Tooltip label={refFront ? "Chat returns after reading reference" : historyShown ? "Hide chat" : "Show chat"} shortcut={refFront ? "" : "2"}>
             <button type="button" className={`tb top-button history-toggle${historyShown ? " on" : ""}`} aria-pressed={historyShown} aria-keyshortcuts="2" disabled={refFront}
               aria-label={historyShown ? "Chat. Hide it" : "Chat. Show it"}
@@ -2190,22 +2385,28 @@ export function Dashboard() {
               <ToolIcon name="notes" /><span className="tab-word">Chat</span></button>
           </Tooltip>
         ) : null}
-        {/* Follow agent (f): the stage goes where the agent works; a check while on, an empty box while off. */}
-        <Tooltip label={follow ? "Follow agent: on" : "Follow agent: off"} shortcut="f">
-          <button type="button" className={`tb top-button follow${follow ? " on" : ""}`} aria-pressed={follow} aria-keyshortcuts="f" onClick={() => run("follow")}>
-            <span className="follow-box" aria-hidden="true">{follow ? <LineIcon name="check" /> : null}</span>Follow agent</button>
-        </Tooltip>
-        {data.recording ? <RecordingButton startedAt={data.recording.startedAt} onStop={stopRecording} /> : null}
-        <Tooltip label={data.hold?.on ? "Release: agent writes work again" : "Hold: pause agent writes"} shortcut="h">
-          <button type="button" className={`tb top-button${data.hold?.on ? " held" : ""}`} onClick={() => toggleHold()} aria-keyshortcuts="h" aria-pressed={Boolean(data.hold?.on)}>
-            <Icon name="hold" /><span className="tab-word">{data.hold?.on ? "Release" : screen.name === "crew" ? "Hold all" : "Hold"}</span></button>
-        </Tooltip>
-        {phone ? null : <>
-          <Tooltip label="Share links" disabled={shareOpen || !projectId}>
-            <button type="button" id="share-button" className={`tb top-button icon-only${shareOpen ? " open" : ""}`} onClick={() => setShareOpen((open) => !open)} disabled={!projectId}
-              aria-label="Share" aria-haspopup="dialog" aria-expanded={shareOpen} aria-controls={shareOpen ? "share-box" : undefined}>
-              <Icon name="link" /></button>
+        {/* Follow agent (f): hidden in minimal first-open chrome until frame 1 lands. */}
+        {!minimalTopbar ? (
+          <Tooltip label={follow ? "Follow agent: on" : "Follow agent: off"} shortcut="f">
+            <button type="button" className={`tb top-button follow${follow ? " on" : ""}`} aria-pressed={follow} aria-keyshortcuts="f" onClick={() => run("follow")}>
+              <span className="follow-box" aria-hidden="true">{follow ? <LineIcon name="check" /> : null}</span>Follow agent</button>
           </Tooltip>
+        ) : null}
+        {data.recording ? <RecordingButton startedAt={data.recording.startedAt} onStop={stopRecording} /> : null}
+        {!minimalTopbar ? (
+          <Tooltip label={data.hold?.on ? "Release: agent writes work again" : "Hold: pause agent writes"} shortcut="h">
+            <button type="button" className={`tb top-button${data.hold?.on ? " held" : ""}`} disabled={busy.hold} onClick={() => toggleHold()} aria-keyshortcuts="h" aria-pressed={Boolean(data.hold?.on)}>
+              <Icon name="hold" /><span className="tab-word">{data.hold?.on ? "Release" : screen.name === "crew" ? "Hold all" : "Hold"}</span></button>
+          </Tooltip>
+        ) : null}
+        {phone ? null : <>
+          {!minimalTopbar ? (
+            <Tooltip label="Share links" disabled={shareOpen || !projectId}>
+              <button type="button" id="share-button" className={`tb top-button icon-only${shareOpen ? " open" : ""}`} onClick={() => setShareOpen((open) => !open)} disabled={!projectId}
+                aria-label="Share" aria-haspopup="dialog" aria-expanded={shareOpen} aria-controls={shareOpen ? "share-box" : undefined}>
+                <Icon name="link" /></button>
+            </Tooltip>
+          ) : null}
           {shareOpen && projectId ? <ShareBox data={data} now={now} onMake={makeLink} onRevoke={revokeLink}
             onClose={() => { setShareOpen(false); window.document.getElementById("share-button")?.focus(); }} /> : null}
           <Tooltip label="Settings">
@@ -2218,23 +2419,37 @@ export function Dashboard() {
             aria-label={theme === "light" ? "Light theme. Switch to dark" : "Dark theme. Switch to light"}>
             <Icon name={theme === "light" ? "sun" : "moon"} /></button>
         </Tooltip>
-        <span className={`render-split${rendering ? " is-rendering" : ""}`} style={renderBy?.color ? { "--who": renderBy.color } : undefined}>
-          <Tooltip label={rendering ? `Rendering ${renderPercent}%${renderBy ? ` for ${theAgent(renderBy.name)}` : ""}` : "Render this scene (final MP4)"} shortcut="r" disabled={!scene}>
-            <button type="button" className="tb top-render" onClick={() => (rendering ? setAgentView("session") : exportScene())} aria-keyshortcuts="r" disabled={!scene}
-              aria-label={rendering ? `Rendering, ${renderPercent} percent. Show the renders.` : "Render"}>
-              {rendering ? `${renderPercent}%` : "Render"}
-              {rendering ? <span className="render-line" style={renderFill?.style} aria-hidden="true" /> : null}
-            </button>
-          </Tooltip>
-          <Menu id="render-menu" label="" ariaLabel="Render options" listLabel="Render" title="Render options: final, draft, format, cancel"
-            value={null} options={renderOptions} onPick={pickRender} className="render-more" />
-        </span>
+        {!minimalTopbar ? (
+          <span className={`render-split${rendering ? " is-rendering" : ""}`} style={renderBy?.color ? { "--who": renderBy.color } : undefined}>
+            <Tooltip label={rendering ? `${renderStage?.label ?? `${renderPercent}%`}${renderBy ? ` for ${theAgent(renderBy.name)}` : ""}` : renderTip} shortcut="r" disabled={!scene || !visualScene || renderStarting}>
+              <button type="button" className="tb top-render" onClick={() => (rendering ? setAgentView("session") : exportScene())} aria-keyshortcuts="r" disabled={!scene || !visualScene || renderStarting}
+                aria-label={rendering ? `Render status: ${renderStage?.label ?? `${renderPercent}%`}. Show the renders.` : renderStarting ? "Starting render" : "Render"}>
+                {renderStarting ? "Starting..." : rendering ? renderStage?.label : "Render"}
+                {rendering && renderStage?.bar ? <span className="render-line" style={renderLineStyle} aria-hidden="true" /> : null}
+              </button>
+            </Tooltip>
+            <Menu id="render-menu" label="" ariaLabel="Render options" listLabel="Render" title="Render options: final, draft, format, cancel"
+              value={null} options={renderOptions} onPick={pickRender} disabled={!scene || !visualScene || renderStarting} className="render-more" />
+          </span>
+        ) : null}
       </span>
     </header>
   );
 
+  const recoveryBar = showRecovery ? (
+    <div className={`recovery-bar is-${connection.state}`} role="alert">
+      <span className="recovery-text">{connection.text || (connection.state === "failed" ? "Local service stopped." : "Reconnecting to local service...")}</span>
+      <button type="button" className="recovery-btn" disabled={restartingService} onClick={restartService}>
+        {restartingService ? "Restarting..." : "Restart service"}
+      </button>
+    </div>
+  ) : null;
+
   const stage = (
-    <StagePane {...paneProps(1)} data={data} scene={noVideoYet(data) ? null : scene} onChat={sendChat} onChatStop={stopChat} time={time} rev={stageRev} checkpoint={checkpoint?.turn ?? null} full={full} playing={playing} fps={fps} still={still} previewList={previewList}
+    <StagePane {...paneProps(1)} data={data} scene={visualScene ? scene : null} onChat={sendChat} onChatStop={stopChat}
+      dragging={dragging} stagedMedia={stagedMedia} initialPrompt={initialPrompt} onInitialPromptConsumed={() => setInitialPrompt("")}
+      onAttachFiles={dropFiles} onRemoveMedia={removeStagedMedia} onOpenMcpSettings={openMcpSettings}
+      time={time} rev={stageRev} checkpoint={checkpoint?.turn ?? null} full={full} playing={playing} fps={fps} still={still} previewList={previewList}
       marks={reactions.marks} onUnmark={reactions.remove} onClearMarks={reactions.clear}
       overlays={overlays} findings={findings} selectedLayer={selectedLayer} onPin={(area, extra) => startNote(area, true, extra)} draft={draft}
       timeStore={timeStore} fontVersion={fontVersion} sound={{ state: soundState, mix: mix.state, error: mix.error, blocked: SOUND_BLOCKED }} onSoundOn={() => player.resume()} soundTime={player.time}
@@ -2245,7 +2460,7 @@ export function Dashboard() {
   );
   // The stop card's data and answers (the stop screen and the phone's stack).
   const stopCard = (round) => ({
-    round, document: doc, projectId, note: stopNote(round.id), noteRef: stopNoteRef,
+    round, document: doc, projectId, note: stopNote(round.id), noteRef: stopNoteRef, busy: busy.stop,
     onNote: (note) => setStopNote(round.id, note), onPress: (press) => pressStop(round, press),
     shotNotes: shotNotes[noteKey(round.id)] ?? {}, onShotNote: (shot, note) => setShotNote(round.id, shot, note),
     noCalls: callNos[noteKey(round.id)] ?? [],
@@ -2256,7 +2471,10 @@ export function Dashboard() {
     }),
   });
   const recentLine = recentStop ? stopLines.find((row) => row.key === recentStop) ?? null : null;
-  const saveSettings = async (change) => { try { await server.saveSettings(change); say("Saved."); } catch (cause) { fail(cause); } };
+  const saveSettings = async (change) => {
+    try { await server.saveSettings(change); say("Saved."); return true; }
+    catch (cause) { fail(cause); return false; }
+  };
   // The log, checks and notes: a view of the agent pane on a wide screen (bare), a pane of its
   // own with its own tabs on the phone's stack.
   const inlineAsk = askInline
@@ -2278,13 +2496,13 @@ export function Dashboard() {
       cursor={list === 1 ? cursors[1] : -1} onAnswer={answer} onOpenApproval={(id) => setScreen({ name: "approval", id })} onIdeas={() => setScreen({ name: "inspire" })} onJudge={() => setJudgeLater(null)} onTry={() => setScreen({ name: "try" })} onMaterial={answerMaterial}
       onStop={(round, press) => (press === "approve" && round.kind !== "board" ? pressStop(round, "approve") : openStop(round, press === "redo" ? "redo" : null))}
       onReopen={reopenStop} onKeepAsking={keepAsking} onOpenProject={openProject}
-      onCancelRender={cancelRender} onShare={makeShare} onShares={() => setShareOpen(true)} share={share} onAddFiles={dropFiles} onExport={() => exportScene()} bare />
+      onCancelRender={cancelRender} onOpenRender={revealRenderFile} busy={busy} onShare={makeShare} onShares={() => setShareOpen(true)} share={share} onAddFiles={dropFiles} onExport={() => exportScene()} bare />
   );
 
   // Keep desktop Screening stage mounted (visually hidden via .dash-offstage) while secondary
   // screens are open so returning to the stage paints the decoded frame on frame 0 with zero black flash.
   const desktopStage = !phone ? (
-    <main className={`panes screening${stageEntering ? " stage-entering" : ""}${screen.name !== "main" ? " dash-offstage" : ""}${refFront ? ` ref-front${reading.kind === "sound" ? " ref-sound" : ""}` : listOpen && !(zoomed && pane !== 2) ? (wide ? " side" : " list-open") : ""}${stripOpen ? " strip-open" : ""}${zoomed ? " zoomed" : ""}${listOpen && agentView === "seen" && enlarged && seenFiles.includes(enlarged) ? " seen-open" : ""}`} aria-label="Dashboard" inert={waiting || screen.name !== "main"} aria-hidden={screen.name !== "main" || undefined}
+    <main className={`panes screening${firstOpen ? " first-open" : ""}${stageEntering ? " stage-entering" : ""}${screen.name !== "main" ? " dash-offstage" : ""}${refFront ? ` ref-front${reading.kind === "sound" ? " ref-sound" : ""}` : showAgentPane && !(zoomed && pane !== 2) ? (wide ? " side" : " list-open") : ""}${stripOpen && visualScene ? " strip-open" : ""}${zoomed ? " zoomed" : ""}${showAgentPane && agentView === "seen" && enlarged && seenFiles.includes(enlarged) ? " seen-open" : ""}`} aria-label="Dashboard" inert={waiting || screen.name !== "main"} aria-hidden={screen.name !== "main" || undefined}
       style={{ "--stage-aspect": scene?.width && scene?.height ? scene.width / scene.height : 16 / 9 }}>
       {stage}
       {/* A reference being read stands beside the video, the two filling the frame's row; a click on the video brings it back alone. */}
@@ -2296,12 +2514,10 @@ export function Dashboard() {
           </button>
         </Tooltip>
       ) : null}
-      {/* Chat, activity, checks, and session: right of the frame on a wide window, under
-          the frame (once it has stepped back) on a narrower one. Another pane filling the window
-          (+) takes the chat's room too. */}
-      {listOpen && !refFront ? (
+      {/* Chat, activity, checks, and session: suppressed in First-Open mode so there is only ONE prompt/chat surface. */}
+      {showAgentPane ? (
         <PaneBoundary name="Chat">
-          <AgentPane {...paneProps(2)} data={data} agent={askingAgent ?? agentShown} still={still} now={now} view={agentView} onView={setAgentView} needs={needs.length} follow={follow} checks={checks} onRun={run} onAnswer={answer} onNoteSent={noteSent} onSendChat={sendChat} onStopChat={stopChat} onMaterial={answerMaterial}
+          <AgentPane {...paneProps(2)} data={data} agent={askingAgent ?? agentShown} still={still} now={now} view={agentView} onView={setAgentView} needs={needs.length} follow={follow} checks={checks} onRun={run} onAnswer={answer} onUndo={undo} onError={(text) => say(text, true)} onNoteSent={noteSent} onSendChat={sendChat} onStopChat={stopChat} onMaterial={answerMaterial}
             onSeek={(t, targetSceneId) => { stopPlaying(); setView((current) => ({ sceneId: targetSceneId ?? current.sceneId, time: t })); }}
             onOpenLibrary={() => setScreen({ name: "library" })}
             underStage stageNoteOpen={Boolean(draft && !phone)} noteLine={noteLine} views={{
@@ -2310,10 +2526,10 @@ export function Dashboard() {
             }} />
         </PaneBoundary>
       ) : null}
-      {noteField ?? <Voice data={data} agent={askingAgent ?? agentShown} now={now} scene={scene} time={time} still={still} chatOpen={historyShown && agentView === "chat"}
-        onRun={run} onAnswer={answer} onMaterial={answerMaterial} onCancelRender={() => cancelRender()} onStopRecording={stopRecording} ask={inlineAsk} onShare={() => setShareOpen(true)} />}
+      {noteField ?? <Voice data={data} agent={askingAgent ?? agentShown} now={now} scene={visualScene ? scene : null} time={time} still={still} chatOpen={historyShown && agentView === "chat"} busy={busy}
+        onRun={run} onAnswer={answer} onMaterial={answerMaterial} onCancelRender={() => cancelRender()} onStopRecording={stopRecording} onError={(text) => say(text, true)} ask={inlineAsk} onShare={() => setShareOpen(true)} />}
       <PaneBoundary name="Timeline">
-        <TimelinePane {...paneProps(3)} data={data} scene={scene} time={time} cursor={list === 5 ? cursors[5] : -1} selectedLayer={selectedLayer}
+        <TimelinePane {...paneProps(3)} data={data} scene={visualScene ? scene : null} time={time} cursor={list === 5 ? cursors[5] : -1} selectedLayer={selectedLayer}
           onSeek={(value) => { stopPlaying(); setView((current) => ({ ...current, time: value })); }} onSelectLayer={selectLayer} onTurn={selectTurn} viewTurn={checkpoint?.turn ?? null}
           playing={playing} timeStore={timeStore} point={pointedRange ? point : null} onPoint={pointAt} still={still} now={now}
           needAgent={need?.watch && need.key === "allow" ? need.agentId ?? null : undefined} previewList={previewList} rev={stageRev}
@@ -2330,7 +2546,7 @@ export function Dashboard() {
           : recentLine ? <StopDone row={recentLine} onReopen={reopenStop} onKeepAsking={keepAsking} onDismiss={() => setRecentStop(null)} /> : null}
         {otherStops(data).map((entry) => <StopElsewhere key={`${entry.projectId}/${entry.round.id}`} entry={entry} onOpen={openProject} />)}
         {pending.map((approval) => (
-          <ApprovalCard key={approval.id} approval={approval} compact now={now} note={approvalNotes[approval.id] ?? ""}
+          <ApprovalCard key={approval.id} approval={approval} compact busy={busy.approval} now={now} note={approvalNotes[approval.id] ?? ""}
             onNote={(text) => setApprovalNotes((value) => ({ ...value, [approval.id]: text }))} onAnswer={answer} />
         ))}
         {stage}
@@ -2346,8 +2562,8 @@ export function Dashboard() {
     const back = () => setScreen({ name: "main" });
     const screens = {
       projects: () => <ProjectsScreen data={data} cursor={cursors.projects} onCursor={(index) => setCursors((value) => ({ ...value, projects: index }))} onOpen={openProject}
-        onDuplicate={(id) => projectAction("duplicate", id)} onArchive={archive} onRestore={restore} onBack={back} />,
-      settings: () => <SettingsScreen data={data} now={now} notificationState={notificationState} phone={phone} onScreen={(name) => setScreen({ name })}
+        onNewVideo={startNewVideo} onDuplicate={(id) => projectAction("duplicate", id)} onArchive={archive} onRestore={restore} onBack={back} visibleRef={visibleProjectsRef} busy={busy.project} />,
+      settings: () => <SettingsScreen data={data} now={now} notificationState={notificationState} phone={phone} openExternalMcp={Boolean(screen.externalMcp)} onScreen={(name) => setScreen({ name })}
         onAskNotifications={async () => setNotificationState(await askForNotifications())}
         onSave={saveSettings} stops={<StopSettings settings={data.settings} onSave={saveSettings} />}
         onClearCache={async () => { try { const value = await server.clearCache(); say("Frame cache cleared."); return value; } catch (cause) { fail(cause); return null; } }}
@@ -2355,7 +2571,7 @@ export function Dashboard() {
       turn: () => <TurnScreen data={data} turnId={screen.turn} time={time} onUndo={undo} />,
       variants: () => <VariantsScreen data={data} choices={choices} time={time} cursor={cursors.variants} onCursor={(index) => setCursors((value) => ({ ...value, variants: index }))}
         onPick={pickVariant} rejecting={rejecting} onReject={rejectVariants} />,
-      approval: () => <ApprovalScreen approval={data.approvals.find((entry) => entry.id === screen.id)} now={now} onAnswer={answer}
+      approval: () => <ApprovalScreen approval={data.approvals.find((entry) => entry.id === screen.id)} now={now} busy={busy.approval} onAnswer={answer}
         note={approvalNotes[screen.id] ?? ""} onNote={(text) => setApprovalNotes((value) => ({ ...value, [screen.id]: text }))} noteRef={approvalNoteRef} />,
       stop: () => <StopScreen id={screen.id} row={stopLines.find((row) => row.key === screen.id) ?? null} onReopen={reopenStop} onKeepAsking={keepAsking}
         {...(waitingStop?.id === screen.id ? { ...stopCard(waitingStop), focusNote: Boolean(screen.mode) } : { round: null, projectId })} />,
@@ -2374,11 +2590,11 @@ export function Dashboard() {
       board: () => <BoardScreen projectId={projectId} document={doc} revision={revision} />,
       try: () => <TryScreen projectId={projectId} tries={data.agent?.tries ?? null} shots={doc?.board?.shots ?? []} onBack={back}
         onAnswer={(round, pick, note = "") => server.act("notes", { action: "try", project: projectId, round: round.id, pick, ...(note ? { note } : {}) }).then((reply) => { if (reply.isError) say(reply.text, true); else leftForAgent(); }, fail)} />,
-      library: () => <LibraryScreen document={doc} shots={doc?.board?.shots ?? []}
+      library: () => <LibraryScreen document={doc} projectId={projectId} shots={doc?.board?.shots ?? []} onStartWithPrompt={startWithPrompt}
         onSend={async (text) => { try { await sendNote(text); say("Sent to the agent."); } catch (cause) { fail(cause); throw cause; } }} />,
       inspire: () => <InspireScreen data={data} projectId={projectId} now={now} onBack={back} say={say} keysRef={inspireKeys} still={still} />,
       brief: () => <BriefScreen data={data} brief={brief} document={doc} onNote={() => startNote()} onAddFiles={dropFiles} onReopen={reopenStop} onKeepAsking={keepAsking}
-        onCancelRender={cancelRender} />,
+        onCancelRender={cancelRender} onOpenRender={revealRenderFile} busy={busy} />,
       help: () => <HelpScreen />,
       transcript: () => <TranscriptScreen data={data} />,
     };
@@ -2390,11 +2606,31 @@ export function Dashboard() {
   }
 
   return (
-    <div className={`dash${phone ? " phone" : ""}`} data-project={projectId ?? undefined}
-      onDragOver={(event) => { if (event.dataTransfer?.types?.includes("Files")) { event.preventDefault(); setDragging(true); } }}
-      onDragLeave={(event) => { if (event.currentTarget === event.target || !event.relatedTarget) setDragging(false); }}
-      onDrop={(event) => { if (!event.dataTransfer?.files?.length) return; event.preventDefault(); setDragging(false); dropFiles([...event.dataTransfer.files]); }}>
+    <div className={`dash${phone ? " phone" : ""}${showRecovery ? " has-recovery" : ""}`} data-project={projectId ?? undefined}
+      onDragEnter={(event) => {
+        if (!event.dataTransfer?.types?.includes("Files")) return;
+        event.preventDefault();
+        dragDepthRef.current += 1;
+        setDragging(true);
+      }}
+      onDragOver={(event) => {
+        if (!event.dataTransfer?.types?.includes("Files")) return;
+        event.preventDefault();
+      }}
+      onDragLeave={(event) => {
+        if (!event.dataTransfer?.types?.includes("Files")) return;
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) setDragging(false);
+      }}
+      onDrop={(event) => {
+        dragDepthRef.current = 0;
+        setDragging(false);
+        if (!event.dataTransfer?.files?.length) return;
+        event.preventDefault();
+        dropFiles([...event.dataTransfer.files]);
+      }}>
       {topline}
+      {recoveryBar}
       {desktopStage}
       {secondaryBody}
       {/* A page beside the stage keeps the cut and the agent's line in view, at its foot. */}
@@ -2423,7 +2659,7 @@ export function Dashboard() {
       <PresenceAnnouncer live={data.live} />
       <div className="sr-only" aria-live="polite" aria-atomic="true">{polite}</div>
       <div className="sr-only" role="alert" aria-live="assertive" aria-atomic="true">{alert}</div>
-      {dragging ? <div className="drop-target" aria-hidden="true">drop to add to the media library</div> : null}
+      {dragging ? <div className="drop-target" aria-hidden="true">{firstOpen ? "Drop clips, audio, images, or 3D models to attach" : "Drop to add to the media library"}</div> : null}
     </div>
   );
 }

@@ -30,6 +30,8 @@ export function ShareBox({ data, now, onMake, onRevoke, onClose }) {
   const [role, setRole] = useState("view");
   const [label, setLabel] = useState("");
   const [made, setMade] = useState(null);
+  const [making, setMaking] = useState(false);
+  const makingRef = useRef(false);
   const [copied, setCopied] = useState(false);
   const [version, setVersion] = useState(0);
   const reload = () => setVersion((value) => value + 1);
@@ -59,28 +61,40 @@ export function ShareBox({ data, now, onMake, onRevoke, onClose }) {
   const copy = async (text) => { setCopied(await copyText(text)); };
   async function make(event) {
     event.preventDefault();
-    const name = label.trim() || "Shared link";
-    const link = await onMake(role, name);
-    if (!link) return;
-    setMade({ ...link, label: name });
-    setCopied(false);
-    setLabel("");
-    reload();
-    copy(link.url);
+    if (makingRef.current) return;
+    makingRef.current = true;
+    setMaking(true);
+    try {
+      const name = label.trim() || "Shared link";
+      const link = await onMake(role, name);
+      if (!link) return;
+      setMade({ ...link, label: name });
+      setCopied(false);
+      setLabel("");
+      reload();
+      copy(link.url);
+    } finally {
+      makingRef.current = false;
+      setMaking(false);
+    }
   }
 
   const rows = shareRows(shares);
   // Drawn at the top of the dashboard, not inside the top line, so nothing clips it.
+  // Stop keydown propagation so Space/r/h/u/c inside ShareBox never trigger Stage shortcuts.
   return createPortal(
     <section ref={boxRef} id="share-box" className="share-box" role="dialog" aria-label="Share this video"
-      onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); } }}>
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (event.key === "Escape") { event.preventDefault(); onClose(); }
+      }}>
       <form className="share-form" aria-label="Make a share link" onSubmit={make}>
         <Segmented name="share-role" label="What the link allows" value={role} onChange={setRole}
           options={["view", "comment"].map((value) => ({ value, text: ROLE_WORDS[value] }))} />
         <label className="ui-field"><span className="sr-only">Who it's for</span>
           <input ref={fieldRef} id="share-label" type="text" value={label} maxLength={100} placeholder="Who it's for" spellCheck={false} onChange={(event) => setLabel(event.target.value)} />
         </label>
-        <Btn kind="primary" icon="link" type="submit">Make link</Btn>
+        <Btn kind="primary" icon="link" type="submit" disabled={making}>{making ? "Making..." : "Make link"}</Btn>
       </form>
       {made ? (
         <p className="share-made" role="status">

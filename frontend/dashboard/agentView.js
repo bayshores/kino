@@ -6,6 +6,7 @@ import { callLine, cut, timeOfDay } from "./format.js";
 import { APPROVAL_WORDS, STOP_WORDS } from "./words.js";
 import { agoWords } from "./timeline.js";
 import { ONE_AGENT, theAgent } from "./agentLabels.js";
+import { fpsLabel } from "../../engine/frameRate.js";
 
 // The verbs that change the project are drawn in the agent's color; reads in the text color.
 const WRITE_VERBS = new Set(["edit", "history", "render", "project", "notes"]);
@@ -330,6 +331,23 @@ export function crewFeed(data, only = null, limit = 30) {
 const RENDER_ENDED = new Set(["done", "canceled", "gone", "error", "failed"]);
 
 /**
+ * Unified stage presentation for an active render job across topbar, Voice, SessionPane, and BriefScreen.
+ * Prevents progress from snapping back to 0% when advancing from frame render to encode/verify/saving.
+ */
+export function renderStageInfo(job, fillPercent = null) {
+  const rawStage = String(job?.stage ?? "").toLowerCase();
+  const status = String(job?.status ?? "").toLowerCase();
+  const stage = rawStage || (status === "queued" ? "queue" : status === "saving" || status === "completed" ? "saving" : "render");
+  if (stage === "queue") return { stage: "queue", label: "Queued", bar: false, fill: 0, cancelable: true, voiceText: "Render queued." };
+  if (stage === "prepare") return { stage: "prepare", label: "Preparing", bar: false, fill: 0, cancelable: true, voiceText: "Preparing render." };
+  if (stage === "encode") return { stage: "encode", label: "Encoding", bar: true, fill: 1, cancelable: true, voiceText: "Encoding video." };
+  if (stage === "verify") return { stage: "verify", label: "Verifying", bar: true, fill: 1, cancelable: true, voiceText: "Verifying video." };
+  if (stage === "saving" || stage === "completed") return { stage: "saving", label: "Saving", bar: true, fill: 1, cancelable: false, voiceText: "Saving render." };
+  const pct = fillPercent != null ? fillPercent : Math.round(Math.max(0, Math.min(1, Number(job?.progress) || 0)) * 100);
+  return { stage: "render", label: `${pct}%`, bar: true, fill: pct / 100, cancelable: true, voiceText: null };
+}
+
+/**
  * The render dock's facts for the open project's newest render job that runs:
  * {job, total, done, fraction, left (seconds or null), agent}. Frames are the job's duration ×
  * fps, done is that × progress; left comes from the time so far. Null when none runs.
@@ -427,8 +445,48 @@ export function asAsk(text) {
 }
 
 /**
+ * True when the open project has at least one scene with a real visual layer.
+ * Empty 0-layer scenes stay in First-Open Canvas until frame 1 lands so users never see a blank white stage/timeline.
+ */
+export function hasVisualScene(data) {
+  if (!data?.projectId) return false;
+  const scenes = data?.record?.document?.scenes;
+  return Array.isArray(scenes) && scenes.some((scene) => (scene?.layers?.length ?? 0) > 0);
+}
+
+/** True when the dashboard should present the calm First-Open Canvas (0 projects or 0-layer empty project). */
+export function firstOpenMode(data) {
+  return !hasVisualScene(data);
+}
+
+const RENDER_FORMAT_LABELS = { mp4: "MP4", webm: "WebM", mov: "MOV", gif: "GIF" };
+
+/** Formats the primary Render tooltip dynamically from Settings > Export format and effective fps. */
+export function renderTooltip(settings, docOrScene = null) {
+  const rawFormat = String(settings?.exports?.format ?? "mp4").toLowerCase();
+  const format = RENDER_FORMAT_LABELS[rawFormat] ?? rawFormat.toUpperCase();
+  const fps = docOrScene?.fps ?? settings?.exports?.fps ?? 30;
+  return `Render this scene (final ${format} ${fpsLabel(fps)}fps)`;
+}
+
+/** Formats staged pre-project media into structured prompt lines appended to the user's message. */
+export function formatStagedMediaPrompt(words, stagedMedia = []) {
+  const ready = (stagedMedia ?? []).filter((item) => item && item.src && !item.uploading && !item.error);
+  const text = String(words ?? "").trim();
+  if (!ready.length) return text;
+  const lines = ready.map((item) => {
+    const dims = item.width && item.height ? ` ${item.width}x${item.height}` : "";
+    const dur = Number.isFinite(item.duration) && item.duration > 0 ? ` ${item.duration.toFixed(1)}s` : "";
+    const meta = [item.mime || "", dims.trim(), dur.trim()].filter(Boolean).join(" ");
+    return `- "${item.name}"${meta ? ` (${meta})` : ""}: src ${item.src}`;
+  });
+  const block = `Attached media:\n${lines.join("\n")}`;
+  return text ? `${text}\n\n${block}` : block;
+}
+
+/**
  * True when the shown project has no video yet and no agent has called kino in it (or no project
- * is open): the stage then holds the prompt box (promptBox.jsx) instead of an empty frame.
+ * is open): kept backwards-compatible for existing callers and tests.
  */
 export function noVideoYet(data) {
   const scenes = data?.record?.document?.scenes;
@@ -523,8 +581,9 @@ export function voiceLine(data, agent, now = Date.now(), nameOf = () => null) {
   }
   const dock = renderDock(data, now);
   if (dock) {
-    const text = dock.total ? `Rendering frame ${dock.done} of ${dock.total}.` : `Rendering, ${Math.round(dock.fraction * 100)}%.`;
-    return { state: "render", verb: "render", text, facts: [dock.left == null ? "" : `${leftWords(dock.left)} left`, String(dock.job.format ?? "").toUpperCase()].filter(Boolean), before: before(false), render: dock };
+    const info = renderStageInfo(dock.job);
+    const text = info.voiceText ?? (dock.total ? `Rendering frame ${dock.done} of ${dock.total}.` : `Rendering, ${Math.round(dock.fraction * 100)}%.`);
+    return { state: "render", verb: "render", text, facts: [info.stage === "render" && dock.left != null ? `${leftWords(dock.left)} left` : "", String(dock.job.format ?? "").toUpperCase()].filter(Boolean), before: before(false), render: dock };
   }
   // A render that just ended, unless the agent is in a call now.
   const ready = last?.current ? null : renderReady(data, now);

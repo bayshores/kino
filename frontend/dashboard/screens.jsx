@@ -71,7 +71,7 @@ function Poster({ data, project }) {
 }
 
 /** One project as a card: its poster, its name, its revision and age, and open, duplicate, trash. */
-function ProjectRow({ data, project, index, cursor, onCursor, onOpen, onDuplicate, onArchive }) {
+function ProjectRow({ data, project, index, cursor, busy, onCursor, onOpen, onDuplicate, onArchive }) {
   const open = project.id === data.projectId;
   const agents = [...new Set((data.crew?.members ?? []).filter((member) => member.projectId === project.id).map((member) => member.name))];
   const stop = (work) => (event) => { event.stopPropagation(); work(); };
@@ -89,14 +89,14 @@ function ProjectRow({ data, project, index, cursor, onCursor, onOpen, onDuplicat
       </div>
       <span className="proj-actions">
         {open ? null : <Btn keys="Enter" onClick={stop(() => onOpen(project.id))} aria-label={`Open ${project.id}`}>Open</Btn>}
-        <Btn className="icon-only" kind="quiet" icon="copy" keys="y" title="Duplicate" onClick={stop(() => onDuplicate(project.id))} aria-label={`Duplicate ${project.id}`} />
-        <Btn className="icon-only" kind="quiet" icon="trash" title="Move to Trash" onClick={stop(() => onArchive(project.id))} aria-label={`Move ${project.id} to Trash`} />
+        <Btn className="icon-only" kind="quiet" icon="copy" keys="y" disabled={Boolean(busy)} title="Duplicate" onClick={stop(() => onDuplicate(project.id))} aria-label={`Duplicate ${project.id}`} />
+        <Btn className="icon-only" kind="quiet" icon="trash" disabled={Boolean(busy)} title="Move to Trash" onClick={stop(() => onArchive(project.id))} aria-label={`Move ${project.id} to Trash`} />
       </span>
     </li>
   );
 }
 
-export function ProjectsScreen({ data, cursor, onCursor, onOpen, onDuplicate, onArchive, onRestore, onBack }) {
+export function ProjectsScreen({ data, cursor, onCursor, onOpen, onNewVideo = null, onDuplicate, onArchive, onRestore, onBack, visibleRef = null, busy = false }) {
   const projects = data.projects;
   const screenRef = useScreenFocus();
   const [filter, setFilter] = useState("");
@@ -104,6 +104,8 @@ export function ProjectsScreen({ data, cursor, onCursor, onOpen, onDuplicate, on
   const [trash, setTrash] = useState(null);
   const [trashError, setTrashError] = useState("");
   const [status, setStatus] = useState("");
+  const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false);
   // The project list changes after an archive or a restore, so Trash is read again then.
   const known = projects.map((project) => project.id).join(" ");
   useEffect(() => {
@@ -113,48 +115,71 @@ export function ProjectsScreen({ data, cursor, onCursor, onOpen, onDuplicate, on
   }, [known]);
   const groups = projectGroups(projects, filter);
   const shown = view === "tests" ? groups.tests : groups.mine;
+  const visibleItems = view === "trash" ? (trash ?? []) : shown.map((entry) => entry.project);
+  if (visibleRef) visibleRef.current = { view, items: visibleItems };
+  useEffect(() => () => { if (visibleRef) visibleRef.current = null; }, [visibleRef]);
+  const activeCursor = visibleItems.length > 0 ? Math.min(cursor, visibleItems.length - 1) : -1;
+
   const create = async () => {
-    // The new project opens: its empty stage is where you say what you want (promptBox.jsx).
+    if (onNewVideo) { onNewVideo(); return; }
+    if (creatingRef.current) return;
+    creatingRef.current = true;
+    setCreating(true);
     try {
       const reply = await act("project", { action: "create" });
       if (reply.isError || !reply.data?.project) throw new Error(reply.data?.reason ?? reply.text ?? "kino could not make a project.");
       onOpen(reply.data.project, { made: true });
-    } catch (cause) { setStatus(cause.message); }
+    } catch (cause) {
+      setStatus(cause.message);
+    } finally {
+      creatingRef.current = false;
+      setCreating(false);
+    }
   };
-  const row = ({ project, index }) => (
-    <ProjectRow key={project.id} data={data} project={project} index={index} cursor={cursor} onCursor={onCursor} onOpen={onOpen} onDuplicate={onDuplicate} onArchive={onArchive} />
+  const row = ({ project }, visibleIndex) => (
+    <ProjectRow key={project.id} data={data} project={project} index={visibleIndex} cursor={activeCursor} busy={busy} onCursor={onCursor} onOpen={onOpen} onDuplicate={onDuplicate} onArchive={onArchive} />
   );
+  const completelyEmpty = projects.length === 0 && (trash === null || trash.length === 0) && !filter && view === "mine";
   return (
     <section ref={screenRef} className="screen projects2" tabIndex={-1} aria-labelledby="screen-title">
       <TitledBox className="accent" labelId="screen-title" title="Projects">
-        <div className="proj-bar">
-          <label className="ui-field"><Icon name="search" /><span className="sr-only">Find a project</span>
-            <input type="search" value={filter} placeholder="Find a project" spellCheck={false} onChange={(event) => setFilter(event.target.value)} />
-          </label>
-          <Segmented name="projects-view" label="Which projects" value={view} onChange={setView}
-            options={[{ value: "mine", text: "Mine", count: groups.mine.length }, { value: "tests", text: "Tests", count: groups.tests.length }, { value: "trash", text: "Trash", count: trash?.length ?? "…" }]} />
-        </div>
-        {status ? <p className="proj-status" role="status">{status}</p> : null}
-        {view === "trash" ? (
-          trashError ? <p className="err" role="alert">{trashError}</p> : !trash ? <p className="faint">loading…</p> : trash.length === 0 ? <p className="faint">Trash is empty.</p> : (
-            <ul className="proj-list" aria-label="Trash">
-              {trash.map((project) => (
-                <li key={project.id} className="proj-row">
-                  <span className="proj-open"><span className="proj-poster" aria-hidden="true" /></span>
-                  <div className="proj-words"><p className="proj-name" title={project.id}><span>{cut(project.name, 60)}</span></p>
-                    <p className="proj-sub">{project.trashedAt ? `In Trash ${ago(project.trashedAt)}` : ""}</p></div>
-                  <span className="proj-actions"><Btn icon="back" onClick={() => onRestore(project.id)} aria-label={`Restore ${project.id} from Trash`}>Restore</Btn></span>
-                </li>
-              ))}
-            </ul>
-          )
-        ) : <>
-          {shown.length === 0 && (filter || view === "tests") ? <p className="faint">{filter ? "Nothing matches." : "No test projects."}</p> : null}
-          <ul className="proj-list" aria-label={view === "tests" ? "Test projects" : "Projects"}>
-            {shown.map(row)}
-            {view === "mine" && !filter ? <li className="proj-new"><button type="button" onClick={create}><Icon name="plus" /><span>New project</span></button></li> : null}
-          </ul>
-        </>}
+        {completelyEmpty ? (
+          <div className="proj-empty">
+            <p className="proj-empty-title">No videos yet.</p>
+            <Btn kind="primary" icon="plus" disabled={creating} onClick={create}>New video</Btn>
+          </div>
+        ) : (
+          <>
+            <div className="proj-bar">
+              <label className="ui-field"><Icon name="search" /><span className="sr-only">Find a project</span>
+                <input type="search" value={filter} placeholder="Find a project" spellCheck={false} onChange={(event) => { setFilter(event.target.value); onCursor(0); }} />
+              </label>
+              <Segmented name="projects-view" label="Which projects" value={view} onChange={(next) => { setView(next); onCursor(0); }}
+                options={[{ value: "mine", text: "Mine", count: groups.mine.length }, { value: "tests", text: "Tests", count: groups.tests.length }, { value: "trash", text: "Trash", count: trash?.length ?? "…" }]} />
+            </div>
+            {status ? <p className="proj-status" role="status">{status}</p> : null}
+            {view === "trash" ? (
+              trashError ? <p className="err" role="alert">{trashError}</p> : !trash ? <p className="faint">loading…</p> : trash.length === 0 ? <p className="faint">Trash is empty.</p> : (
+                <ul className="proj-list" aria-label="Trash">
+                  {trash.map((project, index) => (
+                    <li key={project.id} className="proj-row" aria-selected={activeCursor === index} onClick={() => onCursor(index)}>
+                      <span className="proj-open"><span className="proj-poster" aria-hidden="true" /></span>
+                      <div className="proj-words"><p className="proj-name" title={project.id}><span>{cut(project.name, 60)}</span></p>
+                        <p className="proj-sub">{project.trashedAt ? `In Trash ${ago(project.trashedAt)}` : ""}</p></div>
+                      <span className="proj-actions"><Btn icon="back" disabled={Boolean(busy)} onClick={() => onRestore(project.id)} aria-label={`Restore ${project.id} from Trash`}>Restore</Btn></span>
+                    </li>
+                  ))}
+                </ul>
+              )
+            ) : <>
+              {shown.length === 0 && (filter || view === "tests") ? <p className="faint">{filter ? "Nothing matches." : "No test projects."}</p> : null}
+              <ul className="proj-list" aria-label={view === "tests" ? "Test projects" : "Projects"}>
+                {shown.map(row)}
+                {view === "mine" && !filter ? <li className="proj-new"><button type="button" disabled={creating} onClick={create}><Icon name="plus" /><span>New video</span></button></li> : null}
+              </ul>
+            </>}
+          </>
+        )}
       </TitledBox>
     </section>
   );
@@ -266,7 +291,7 @@ export function VariantsScreen({ data, choices, time, cursor, onCursor, onPick, 
 const capital = (text) => String(text ?? "").replace(/^./, (letter) => letter.toUpperCase());
 const ANSWERED = { allowed: "Allowed", denied: "Not allowed", canceled: "Canceled", replaced: "Replaced", expired: "Expired" };
 
-export function ApprovalCard({ approval, onAnswer, note, onNote, noteRef, compact = false, now }) {
+export function ApprovalCard({ approval, onAnswer, note, onNote, noteRef, compact = false, busy = false, now }) {
   if (!approval) return null;
   const pending = approval.status === "pending";
   // Allowed, but the call it let through failed.
@@ -283,10 +308,10 @@ export function ApprovalCard({ approval, onAnswer, note, onNote, noteRef, compac
           <input id={`approval-note-${approval.id}`} ref={noteRef} value={note} onChange={(event) => onNote(event.target.value)} placeholder="Add a message for Agent" maxLength={500} />
         </label>
         <div className="actions">
-          <Btn kind="primary" icon="check" keys="a" onClick={() => onAnswer(approval.id, "allow", false)} aria-label="Allow once">Allow</Btn>
-          <Btn keys="A" title="Changes the rule in settings" onClick={() => onAnswer(approval.id, "allow", true)}>Always allow</Btn>
-          <Btn keys="d" onClick={() => onAnswer(approval.id, "deny", false)} aria-label="Not yet (deny)">Not yet</Btn>
-          <Btn kind="quiet" keys="D" title="Changes the rule in settings" onClick={() => onAnswer(approval.id, "deny", true)} aria-label="Always deny">Never</Btn>
+          <Btn kind="primary" icon="check" keys="a" disabled={busy} onClick={() => onAnswer(approval.id, "allow", false)} aria-label="Allow once">Allow</Btn>
+          <Btn keys="A" disabled={busy} title="Changes the rule in settings" onClick={() => onAnswer(approval.id, "allow", true)}>Always allow</Btn>
+          <Btn keys="d" disabled={busy} onClick={() => onAnswer(approval.id, "deny", false)} aria-label="Not yet (deny)">Not yet</Btn>
+          <Btn kind="quiet" keys="D" disabled={busy} title="Changes the rule in settings" onClick={() => onAnswer(approval.id, "deny", true)} aria-label="Always deny">Never</Btn>
         </div>
       </> : (
         // canceled (the agent withdrew it) or replaced (by its request for a newer revision): not an error.
@@ -420,12 +445,20 @@ export function CommandLine({ onRun, onClose, inert = false, items = [] }) {
 export function ConfirmBox({ text, yes, onYes, onNo }) {
   const yesRef = useRef(null);
   const noRef = useRef(null);
+  const answeredRef = useRef(false);
+  const [answered, setAnswered] = useState(false);
   // Read while the box is first drawn, before the page behind it turns inert.
   const [previous] = useState(() => document.activeElement);
   useEffect(() => {
     yesRef.current?.focus();
     return () => { if (previous && document.contains(previous)) previous.focus?.(); };
   }, [previous]);
+  const confirmYes = () => {
+    if (answeredRef.current) return;
+    answeredRef.current = true;
+    setAnswered(true);
+    onYes();
+  };
   return (
     <div className="confirm" role="alertdialog" aria-modal="true" aria-labelledby="confirm-text" onKeyDown={(event) => {
       if (event.key === "Tab") {
@@ -433,13 +466,13 @@ export function ConfirmBox({ text, yes, onYes, onNo }) {
         (document.activeElement === yesRef.current ? noRef.current : yesRef.current)?.focus();
         return;
       }
-      if (event.key === "y" || event.key === "Y") { event.preventDefault(); event.stopPropagation(); onYes(); }
+      if (event.key === "y" || event.key === "Y") { event.preventDefault(); event.stopPropagation(); confirmYes(); }
       if (event.key === "n" || event.key === "N" || event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onNo(); }
     }}>
       <p id="confirm-text">{text}</p>
       <p className="confirm-answers">
-        <button type="button" ref={yesRef} className="ui-btn primary" aria-keyshortcuts="y" onClick={onYes}>{capital(yes)}</button>
-        <button type="button" ref={noRef} className="ui-btn" aria-keyshortcuts="n" onClick={onNo}>Cancel</button>
+        <button type="button" ref={yesRef} className="ui-btn primary" disabled={answered} aria-keyshortcuts="y" onClick={confirmYes}>{capital(yes)}</button>
+        <button type="button" ref={noRef} className="ui-btn" disabled={answered} aria-keyshortcuts="n" onClick={onNo}>Cancel</button>
       </p>
     </div>
   );
