@@ -62,6 +62,9 @@ How to read it:
   each agent's `mcp add` and copying the skill (`backend/kino-cli.test.mjs`, stub binaries). Gaps:
   Codex never seen loading the skill live; `codex exec` cannot approve tool calls, so the eval runner
   sets `default_tools_approval_mode="approve"` and setup only tells the person.
+- **Out-of-date skill copy**: Test-verified. When the skill `kino setup` copied is older than this kino, the MCP
+  instructions and `kino help` name the copy and the current folder; "kino is not running" names the
+  folder and `npm run desktop`. Evidence: `backend/kino-cli.test.mjs`.
 - **Short codes and names**: Verified. `s1`, `L4`, `A12`; a given `name` is usable later in the same
   edit, and a delete frees its names (`backend/agent-delete-then-add.test.mjs`).
 - **Forgiving input**: Verified. Short field names, color words, CSS units, colors, easings and

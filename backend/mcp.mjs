@@ -6,6 +6,7 @@ import { meterTools } from "./meter.mjs";
 import { agentSession } from "./agent/agent-session.mjs";
 import { connectAgentClient, createAgentClient, DEFAULT_URL } from "./agent/client.mjs";
 import { appSession } from "./agent/resume.mjs";
+import { staleSkillNote } from "./agent/skill-copy.mjs";
 import { AGENT_INSTRUCTIONS, compactToolList, registerAgentTools } from "./agent/tools.mjs";
 import { followServerTools } from "./agent/tool-sync.mjs";
 import { registerPreviewResource, registerPreviewTool } from "./agent/chat-preview.mjs";
@@ -22,7 +23,7 @@ if (!/^https?:$/.test(apiUrl.protocol) || apiUrl.username || apiUrl.password)
 export function createKinoMcpServer({ client, channels = false } = {}) {
   // The instructions go to the agent at the start of every session, before any tool is loaded.
   // D5: with the dashboard's channels switch on, Claude Code can receive notes as they arrive.
-  const instructions = [AGENT_INSTRUCTIONS, channels ? CHANNEL_INSTRUCTIONS : ""].filter(Boolean).join("\n\n");
+  const instructions = [AGENT_INSTRUCTIONS, channels ? CHANNEL_INSTRUCTIONS : "", staleSkillNote()].filter(Boolean).join("\n\n");
   const server = new McpServer({ name: "kino", version: "0.2.0" }, {
     ...(channels ? { capabilities: { experimental: { "claude/channel": {} } } } : {}),
     instructions,
