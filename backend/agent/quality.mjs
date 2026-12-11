@@ -12,10 +12,6 @@ import { mainScene } from "../../engine/board.js";
 import { cardNames, deckUse, madeNamesIn } from "../../engine/deck.js";
 import { deckInPlay } from "../../engine/quality/rules/style.js";
 import { referenceSignature } from "../../engine/quality/layoutSignature.js";
-import { shiftAnimation } from "../../engine/animationShift.js";
-import { isComposedAnimation } from "../../engine/animationTree.js";
-import { evaluateLayer } from "../../engine/animation.js";
-import { moveLayerByWorldDelta } from "../../engine/geometry.js";
 import { expandComponents } from "../../engine/linkedComponents.js";
 import { RULES, runQuality } from "../../engine/quality/index.js";
 import { madeTime, referenceMade } from "../../engine/quality/madeShare.js";
@@ -24,7 +20,7 @@ import { markScriptMotion, scriptMotionTimes } from "../../engine/quality/script
 import { askLine } from "../../engine/quality/rules/ask.js";
 import { cropCounts, heldStill } from "../../engine/quality/rules/footage.js";
 import { wordSubtitles } from "../../engine/footage/burned.js";
-import { judderBlurId, techniqueCounts, techniquesUsed } from "../../engine/quality/techniques.js";
+import { techniqueCounts, techniquesUsed } from "../../engine/quality/techniques.js";
 import { mediaIdFromSource } from "../../engine/replaceMedia.js";
 import { mediaAllowedIn } from "../media-use.mjs";
 import { burnedSubtitlesCurrent, burnedTextCurrent } from "../footage/burned-text.mjs";
@@ -33,13 +29,14 @@ import { SCREEN_NAME } from "../../engine/movePicks.js";
 import { BACKGROUND_OWNER_ID } from "../../engine/sceneBackground.js";
 import { refName, sec } from "./describe.mjs";
 import { DRAWN_HOLD_SECONDS, isDrawnHoldWaiver, rangeRowOf, rangeRowsOf } from "./checks.mjs";
-import { keyedProperties } from "./overridden-values.mjs";
 import { createFrameReuse } from "./frame-reuse.mjs";
 import { sceneKey } from "./look.mjs";
 import { inBackground, waitForQuiet } from "../render-activity.mjs";
-import { round as round3 } from "../../engine/numbers.js";
 import { loudestPlayed } from "../../engine/songPlay.js";
 import { isMusicLayer } from "../../engine/quality/rules/sound.js";
+import { fixOps, refOfItem, timingCopies } from "./quality-fixes.mjs";
+
+export { timingCopies };
 
 const CACHE_SIZE = 64;
 // The models kept are also bounded by the bytes of their samples: a ten-minute scene with a
@@ -112,393 +109,8 @@ export function videoScene(document) {
 }
 const keyOf = (base, { pixels, outputFps }) => createHash("sha256").update(`${base}\n${pixels}\n${outputFps}`).digest("hex").slice(0, 40);
 
-// How a finding's item is named: its layer's name or code, a component copy as instance›layer.
-function refOfItem(item, model, codes) {
-  if (!item) return refName(model.sceneId, codes);
-  const source = item.source ?? {};
-  if (source.sceneBackground) return `${refName(model.sceneId, codes)}.background`;
-  if (source.componentBackground) return `${refName(source.instanceId, codes)}.background`;
-  if (source.componentPath) return `${refName(source.instanceId, codes)}›${refName(source.layerId, codes)}`;
-  return refName(source.layerId ?? item.id, codes);
-}
-
-// The layer in the document a finding's item stands for, and the scene it is in.
-function sourceLayer(document, item) {
-  const source = item?.source;
-  if (!source || source.sceneBackground || source.componentBackground) return null;
-  const scene = document.scenes.find((entry) => entry.id === source.sceneId);
-  const layer = scene?.layers.find((entry) => entry.id === source.layerId);
-  return layer ? { scene, layer } : null;
-}
-
-// The update_animation properties that move each of `animations` by (dx, dy) in the layer's
-// own space, as [{animation, properties}]: an animation's x and y (and motion path) are places
-// in the scene, so a Slide In ends at the layer's own y and moves with it, as place and align do.
-// With `scale`, the scales the animations set are multiplied by it too (a layer grown 10% keeps
-// its push from 100% to 105% as 110% to 115.5%).
-function shiftedAnimations(animations, dx, dy, scale = 1) {
-  const changes = [];
-  const position = (value, change) => Math.round((value + change) * 1e6) / 1e6 + 0;
-  const scaled = (values) => {
-    if (scale === 1 || !values || typeof values !== "object" || !("scaleX" in values || "scaleY" in values)) return values;
-    const times = (value) => (Number.isFinite(value) ? Math.round(value * scale * 1e4) / 1e4 : value);
-    return { ...values, ...("scaleX" in values ? { scaleX: times(values.scaleX) } : {}), ...("scaleY" in values ? { scaleY: times(values.scaleY) } : {}) };
-  };
-  for (const animation of Array.isArray(animations) ? animations : []) {
-    if (!animation || typeof animation !== "object") continue;
-    const moved = dx || dy ? shiftAnimation({ ...animation, animations: undefined }, dx, dy, position) : animation;
-    const next = { from: scaled(moved.from), to: scaled(moved.to), motionPath: moved.motionPath };
-    let properties = Object.fromEntries(["from", "to", "motionPath"].filter((key) => next[key] !== animation[key]).map((key) => [key, next[key]]));
-    // A keyed animation takes its moved keys (it refuses from and to).
-    if (animation.keys?.length) {
-      const keys = moved.keys.map((key) => ({ ...key, value: scaled(key.value) }));
-      properties = keys.some((key, index) => key.value !== animation.keys[index].value) ? { keys } : {};
-    }
-    if (Object.keys(properties).length) changes.push({ animation, properties });
-    if (isComposedAnimation(animation)) changes.push(...shiftedAnimations(animation.animations, dx, dy, scale));
-  }
-  return changes;
-}
-
-const familyKey = (family) => String(family ?? "").split(",")[0].trim().replace(/^["']|["']$/g, "").toLowerCase();
-
-// The weight kino draws `family` at for `weight`: the nearest loaded one (any weight of a
-// variable font), or `weight` itself when the family is not loaded (set_font downloads it).
-function nearestWeight(fonts, family, weight, style = "normal") {
-  if (!fonts?.resolve) return weight;
-  try {
-    const face = fonts.resolve({ fontFamily: family, fontWeight: weight, fontStyle: style });
-    if (familyKey(face.family) !== familyKey(family)) return weight;
-    return face.font?.variationAxes?.wght ? weight : Number(face.weight) || weight;
-  } catch { return weight; }
-}
-
-// A readable ID for a layer kino adds next to `base` ("title-plate"), not used in the scene yet.
-function freeId(scene, base) {
-  const taken = new Set(scene.layers.map((layer) => layer.id));
-  if (!taken.has(base)) return base;
-  for (let number = 2; ; number += 1) if (!taken.has(`${base}-${number}`)) return `${base}-${number}`;
-}
-
-// A readable ID for an animation kino adds ("title.hold"), not used in the scene yet. Fixed IDs
-// let a later fix in the same check name it (a random one would differ when the edit is saved).
-function freeAnimationId(scene, base) {
-  const taken = new Set(scene.layers.flatMap((layer) => (Array.isArray(layer.animations) ? layer.animations : []).map((animation) => animation?.id)));
-  if (!taken.has(base)) return base;
-  for (let number = 2; ; number += 1) if (!taken.has(`${base}-${number}`)) return `${base}-${number}`;
-}
-
-// The animations that show or hide a layer, or fade it, copied for a layer drawn with it (a
-// plate under a text): show and hide as they are, and only the
-// opacity of the others, times `opacity` (the new layer's own).
-export function timingCopies(animations, opacity) {
-  const copies = [];
-  for (const animation of Array.isArray(animations) ? animations : []) {
-    if (!animation || typeof animation !== "object" || animation.enabled === false) continue;
-    // The curve's intensity goes too (a steps easing's count, a spring's bounce).
-    const intensity = animation.intensity !== undefined ? { intensity: animation.intensity } : {};
-    if (animation.kind === "show" || animation.kind === "hide") { copies.push({ kind: animation.kind, name: animation.name ?? animation.kind, start: animation.start }); continue; }
-    // A keyed fade or speed change is copied key by key (only its opacity, times `opacity`).
-    if (animation.keys?.length && animation.kind === "custom") {
-      const key = Number.isFinite(animation.to?.speed) ? "speed" : Number.isFinite(animation.to?.opacity) ? "opacity" : null;
-      if (key) copies.push({ kind: "custom", name: `${animation.name ?? "Fade"} (copy)`, start: animation.start, duration: animation.duration, easing: animation.easing ?? "smooth", ...intensity,
-        keys: animation.keys.map((entry) => ({ ...entry, value: { [key]: key === "speed" ? entry.value.speed : round3(entry.value.opacity * opacity) } })) });
-      continue;
-    }
-    if (Number.isFinite(animation.to?.speed)) { copies.push({ kind: "custom", name: animation.name ?? "Speed", start: animation.start, duration: animation.duration, easing: animation.easing, ...intensity, from: { speed: animation.from?.speed ?? 1 }, to: { speed: animation.to.speed } }); continue; }
-    const from = animation.from?.opacity, to = animation.to?.opacity;
-    if (!Number.isFinite(from) && !Number.isFinite(to)) continue;
-    copies.push({
-      kind: ["in", "out"].includes(animation.kind) ? animation.kind : "custom", name: `${animation.name ?? "Fade"} (copy)`, start: animation.start, duration: animation.duration, easing: animation.easing ?? "smooth", ...intensity,
-      ...(Number.isFinite(from) ? { from: { opacity: round3(from * opacity) } } : {}), ...(Number.isFinite(to) ? { to: { opacity: round3(to * opacity) } } : {}),
-    });
-  }
-  return copies;
-}
-
-const LAYER_FIXES = new Set(["transform", "plate", "motion", "retime", "smear"]);
 // Findings about footage cut by the frame: on a layer an animation moves, frame_shot is not applied.
 const FACE_CUT_RULES = new Set(["crop_no_subject", "head_cut_off", "narrow_window"]);
-
-/**
- * The polish fixes that change a layer and its animations (engine/quality/rules/polish.js), as
- * {fix: ops, auto}; null for the other kinds. Each needs the layer itself (not a component copy):
- *   transform {itemId, scale, dx, dy}  scale around its middle, then move (its animations too)
- *   plate {itemId, box, fill, opacity, radius}  a rectangle under a text while it shows
- *   motion {itemId, technique, start, duration, easing, scale | dx, dy | spacing}  a slow move through a hold
- *   retime {itemId, end | start}  the text leaves by `end`, or comes on at `start`
- *   smear {itemId, animations}  directional-blur keys added to the layer (motion blur)
- */
-function layerFix(fix, model, document, codes) {
-  if (!LAYER_FIXES.has(fix.kind)) return null;
-  const item = model.itemOf(fix.itemId);
-  const found = sourceLayer(document, item);
-  if (!found || item.source.componentPath) return { fix: item ? `${refOfItem(item, model, codes)} is a copy of a component; change it in the component's scene.` : undefined, auto: false };
-  const { layer, scene } = found;
-  const ref = refName(layer.id, codes);
-  const sceneField = scene.id !== model.sceneId ? { sceneId: refName(scene.id, codes) } : {};
-  const auto = Boolean(fix.auto);
-  const updates = (changes) => changes.map(({ animation, properties }) => ({ op: "update_animation", animationId: refName(animation.id, codes), ...sceneField, properties }));
-  if (fix.kind === "transform") {
-    const place = moveLayerByWorldDelta(layer, scene.layers, fix.dx, fix.dy);
-    const [x, y] = [Math.round(place.x), Math.round(place.y)];
-    const properties = { x, y, scaleX: round3((layer.scaleX ?? 1) * fix.scale), scaleY: round3((layer.scaleY ?? 1) * fix.scale) };
-    return { fix: [{ op: "update_layer", layerId: ref, ...sceneField, properties }, ...updates(shiftedAnimations(layer.animations, x - (layer.x ?? 0), y - (layer.y ?? 0), fix.scale))], auto };
-  }
-  if (fix.kind === "plate") {
-    if (layer.parentId) return { fix: "Put a solid plate under the text (add_layer a rectangle, then move_layers below it).", auto: false };
-    const name = freeId(scene, `${layer.id}-plate`);
-    const { box } = fix;
-    const properties = { name, role: "decor", x: box.x0, y: box.y0, width: box.x1 - box.x0, height: box.y1 - box.y0, fill: fix.fill, opacity: fix.opacity, radius: fix.radius };
-    const animations = timingCopies(layer.animations, fix.opacity).map((animation, index) => ({ animation: { id: `${name}.${index + 1}`, ...animation } }));
-    return { fix: [{ op: "add_layer", ...sceneField, layerType: "rectangle", properties, ...(animations.length ? { animations } : {}) },
-      { op: "move_layers", ...sceneField, layerIds: [name], position: "below", referenceId: ref }], auto };
-  }
-  if (fix.kind === "motion") {
-    const state = evaluateLayer(layer, fix.start);
-    const end = fix.start + fix.duration;
-    let from, to, change;
-    if (fix.technique === "slow-push") {
-      from = { scaleX: round3(state.scaleX ?? 1), scaleY: round3(state.scaleY ?? 1) };
-      to = { scaleX: round3(from.scaleX * fix.scale), scaleY: round3(from.scaleY * fix.scale) };
-      change = (values) => ({ ...values, ...("scaleX" in values ? { scaleX: round3(values.scaleX * fix.scale) } : {}), ...("scaleY" in values ? { scaleY: round3(values.scaleY * fix.scale) } : {}) });
-      // frozen_screen: the push also moves (dx, dy frame pixels), so it grows about a region.
-      if (fix.dx || fix.dy) {
-        const place = moveLayerByWorldDelta(layer, scene.layers, fix.dx ?? 0, fix.dy ?? 0);
-        const [dx, dy] = [place.x - (layer.x ?? 0), place.y - (layer.y ?? 0)];
-        const [x, y] = [round3(state.x ?? layer.x ?? 0), round3(state.y ?? layer.y ?? 0)];
-        Object.assign(from, { x, y });
-        Object.assign(to, { x: round3(x + dx), y: round3(y + dy) });
-        const scaled = change;
-        change = (values) => ({ ...scaled(values), ...("x" in values ? { x: round3(values.x + dx) } : {}), ...("y" in values ? { y: round3(values.y + dy) } : {}) });
-      }
-    } else if (fix.technique === "type-kinetic") {
-      from = { letterSpacing: round3(state.letterSpacing ?? 0) };
-      to = { letterSpacing: round3(from.letterSpacing + fix.spacing) };
-      change = (values) => ("letterSpacing" in values ? { ...values, letterSpacing: round3(values.letterSpacing + fix.spacing) } : values);
-    } else {
-      // A drift in the frame turned into the layer's own units (its groups may be scaled).
-      const place = moveLayerByWorldDelta(layer, scene.layers, fix.dx, fix.dy);
-      const [dx, dy] = [place.x - (layer.x ?? 0), place.y - (layer.y ?? 0)];
-      const keys = [...(fix.dx ? ["x"] : []), ...(fix.dy ? ["y"] : [])];
-      from = Object.fromEntries(keys.map((key) => [key, round3(state[key] ?? 0)]));
-      to = Object.fromEntries(keys.map((key) => [key, round3(from[key] + (key === "x" ? dx : dy))]));
-      change = (values) => ({ ...values, ...("x" in values ? { x: round3(values.x + dx) } : {}), ...("y" in values ? { y: round3(values.y + dy) } : {}) });
-    }
-    const names = { "slow-push": "Slow push", "type-kinetic": "Letters spread", drift: "Drift" };
-    // frozen_screen over a recipe's own 2 to 4% hold (a scale animation spanning the stretch):
-    // that hold grows by the push instead, so two animations do not fight over the scale. So does
-    // held_static's end card push (card) over a push of the layer's own.
-    const overlap = (animation) => Math.min(end, animation.start + (animation.duration ?? 0)) - Math.max(fix.start, animation.start);
-    const held = fix.technique === "slow-push" && (fix.dx || fix.dy || fix.card) ? (Array.isArray(layer.animations) ? layer.animations : []).find((animation) => animation?.kind === "custom"
-      && !animation.keys && animation.from && animation.to && "scaleX" in animation.to && overlap(animation) >= 0.6 * fix.duration) : null;
-    if (held) {
-      // The hold becomes the push: from where it starts, grown by the push and moved by dx, dy.
-      const start = { x: layer.x ?? 0, y: layer.y ?? 0, scaleX: 1, scaleY: 1, ...held.from };
-      const next = { ...held.to, scaleX: round3(start.scaleX * fix.scale), scaleY: round3(start.scaleY * fix.scale), x: round3(start.x + ((to.x ?? 0) - (from.x ?? 0))), y: round3(start.y + ((to.y ?? 0) - (from.y ?? 0))) };
-      const old = { ...start, ...held.to };
-      const heldEnd = held.start + (held.duration ?? 0);
-      const shift = (values) => Object.fromEntries(Object.entries(values).map(([key, value]) => [key, key in next && typeof value === "number"
-        ? round3(key.startsWith("scale") ? value * (next[key] / (old[key] || 1)) : value + next[key] - old[key]) : value]));
-      const after = (Array.isArray(layer.animations) ? layer.animations : []).filter((animation) => animation !== held && animation?.from && animation.start >= heldEnd - 1e-3
-        && JSON.stringify(shift(animation.from)) !== JSON.stringify(animation.from));
-      return { fix: [{ op: "update_animation", animationId: refName(held.id, codes), ...sceneField, properties: { easing: fix.easing, from: start, to: next } },
-        ...after.map((animation) => ({ op: "update_animation", animationId: refName(animation.id, codes), ...sceneField, properties: keyedProperties(animation, { from: shift(animation.from) }) }))], auto };
-    }
-    const add = { op: "add_animation", layerId: ref, ...sceneField, animation: { id: freeAnimationId(scene, `${layer.id}.hold`), kind: "custom", name: names[fix.technique] ?? "Hold motion", start: fix.start, duration: fix.duration, easing: fix.easing, from, to } };
-    // A later animation that starts from the old value starts from the moved one, so nothing jumps.
-    const later = (Array.isArray(layer.animations) ? layer.animations : []).filter((animation) => animation?.from && animation.start >= end - 1e-3 && change(animation.from) !== animation.from
-      && JSON.stringify(change(animation.from)) !== JSON.stringify(animation.from));
-    return { fix: [add, ...later.map((animation) => ({ op: "update_animation", animationId: refName(animation.id, codes), ...sceneField, properties: keyedProperties(animation, { from: change(animation.from) }) }))], auto };
-  }
-  if (fix.kind === "smear") {
-    // Motion blur: directional-blur keys that follow the layer's speed (judder). The IDs name the
-    // stretch's start, so two stretches of one layer fixed in one edit do not share an ID, and
-    // mark the keys as kino's own (techniques.js leaves them out of the style's moves).
-    const stretch = judderBlurId(layer.id, fix.animations[0]?.start ?? 0);
-    return { fix: fix.animations.map((animation, index) => ({ op: "add_animation", layerId: ref, ...sceneField,
-      animation: { id: freeAnimationId(scene, `${stretch}.${index + 1}`), kind: "effect", effect: "directional-blur", name: "Motion blur", ...animation } })), auto };
-  }
-  // retime: end the text's exit and hide by `end`, or start its entrance and show at `start`.
-  const animations = Array.isArray(layer.animations) ? layer.animations : [];
-  const ops = [];
-  const set = (animation, start) => ops.push({ op: "update_animation", animationId: refName(animation.id, codes), ...sceneField, properties: { start: round3(start) } });
-  if (fix.end != null) {
-    for (const animation of animations.filter((entry) => entry.kind === "out")) if (animation.start + (animation.duration ?? 0) > fix.end) set(animation, Math.max(0, fix.end - (animation.duration ?? 0)));
-    const hides = animations.filter((entry) => entry.kind === "hide" && entry.start > fix.end);
-    for (const animation of hides) set(animation, fix.end);
-    if (!animations.some((entry) => entry.kind === "hide")) ops.push({ op: "add_animation", layerId: ref, ...sceneField, animation: { id: freeAnimationId(scene, `${layer.id}.leave`), kind: "hide", name: "Hide", start: fix.end } });
-  } else {
-    const delay = fix.start - Math.min(...animations.filter((entry) => entry.kind === "in" || entry.kind === "show").map((entry) => entry.start), fix.start);
-    for (const animation of animations.filter((entry) => (entry.kind === "in" || entry.kind === "show") && entry.start < fix.start)) set(animation, animation.start + delay);
-    if (!animations.some((entry) => entry.kind === "in" || entry.kind === "show")) ops.push({ op: "add_animation", layerId: ref, ...sceneField, animation: { id: freeAnimationId(scene, `${layer.id}.arrive`), kind: "show", name: "Show", start: fix.start } });
-  }
-  return ops.length ? { fix: ops, auto } : null;
-}
-
-/** Turns a neutral fix into edit operations (agent names), or an instruction. */
-function fixOps(fix, finding, model, document, codes, fonts = null) {
-  if (!fix) return { fix: undefined, auto: false };
-  if (fix.kind === "group") {
-    // Several fixes that go together (a caption's parts moved as one): all ops, or the first hint.
-    const parts = fix.changes.map((change) => fixOps({ ...change, auto: fix.auto }, finding, model, document, codes, fonts));
-    const hint = parts.find((part) => typeof part.fix !== "object" || part.fix === null);
-    if (hint) return { fix: hint.fix, auto: false };
-    return { fix: parts.flatMap((part) => [part.fix].flat()), auto: parts.every((part) => part.auto) };
-  }
-  const placed = layerFix(fix, model, document, codes);
-  if (placed) return placed;
-  if (fix.kind === "animation") {
-    // One animation of the layer, by its ID (an effect: it has no tween).
-    const item = model.itemOf(fix.itemId);
-    const found = sourceLayer(document, item);
-    if (!found || item.source.componentPath) return { fix: item ? `${refOfItem(item, model, codes)} is a copy of a component; change it in the component's scene.` : undefined, auto: false };
-    return { fix: { op: "update_animation", animationId: refName(fix.animationId, codes), ...(found.scene.id !== model.sceneId ? { sceneId: refName(found.scene.id, codes) } : {}), properties: fix.properties }, auto: Boolean(fix.auto) };
-  }
-  const itemOf = (id) => model.itemOf(id);
-  const sceneField = (sceneId) => (sceneId && sceneId !== model.sceneId ? { sceneId: refName(sceneId, codes) } : {});
-  const tweenOp = ({ tweenId, properties }) => {
-    const tween = model.tweens.find((entry) => entry.id === tweenId);
-    const animationId = tween?.source?.animationId;
-    if (!animationId) return null;
-    return { op: "update_animation", animationId: refName(animationId, codes), ...sceneField(tween.source.sceneId), properties };
-  };
-  const copyHint = (item) => `${refOfItem(item, model, codes)} is a copy of a component; change it in the component's scene (${refName(item.source.sceneId, codes)}).`;
-  if (fix.kind === "hint") return { fix: fix.text, auto: false, ...(fix.call ? { call: fix.call } : {}) };
-  // kino's own framing of a video layer (crop_no_subject, narrow_window): the frame_shot op, or the
-  // words when the op cannot reach the layer (a component copy, a layer inside a group).
-  if (fix.kind === "frame_shot") {
-    const item = itemOf(fix.itemId);
-    const found = sourceLayer(document, item);
-    if (!found || item.source.componentPath || found.layer.parentId) return { fix: fix.text, auto: false };
-    return { fix: { op: "frame_shot", layerId: refName(found.layer.id, codes), ...sceneField(found.scene.id) }, auto: Boolean(fix.auto) };
-  }
-  // A layer hidden under another (covered_layer): move it right above the layer that covers it.
-  if (fix.kind === "reorder") {
-    const [item, cover] = [itemOf(fix.itemId), itemOf(fix.aboveId)];
-    const [found, over] = [sourceLayer(document, item), sourceLayer(document, cover)];
-    if (!found || !over || item.source.componentPath || cover.source.componentPath) return { fix: item ? `Move ${refOfItem(item, model, codes)} above ${refOfItem(cover, model, codes)} in the layer order.` : undefined, auto: false };
-    return { fix: { op: "move_layers", ...sceneField(found.scene.id), layerIds: [refName(found.layer.id, codes)], position: "above", referenceId: refName(over.layer.id, codes) }, auto: Boolean(fix.auto) };
-  }
-  // A layer of the scene itself, by its ID (speech_cut: audio layers are not model items).
-  if (fix.kind === "layer") return { fix: { op: "update_layer", layerId: refName(fix.layerId, codes), properties: fix.properties }, auto: Boolean(fix.auto) };
-  if (fix.kind === "tween" || fix.kind === "tweens") {
-    const list = fix.kind === "tween" ? [fix] : fix.changes;
-    const ops = list.map(tweenOp);
-    if (!ops.length || ops.some((op) => !op)) {
-      const item = itemOf(list[0]?.itemId ?? finding.itemId);
-      return { fix: item?.source?.componentPath ? copyHint(item) : "Change the animation's timing as described.", auto: false };
-    }
-    const fromCopy = list.some((entry) => itemOf(entry.itemId)?.source?.componentPath);
-    return { fix: ops.length === 1 ? ops[0] : ops, auto: Boolean(fix.auto) && !fromCopy };
-  }
-  if (fix.kind === "fades") {
-    // A fade with the same timing as an exit or entrance that does not fade the layer. A blur
-    // entrance (unblur) loses its blur first, so the fix never writes a blur-and-fade entrance.
-    const ops = fix.changes.flatMap(({ itemId, tweenId, mode, start, end, unblur }) => {
-      const item = itemOf(itemId);
-      const found = sourceLayer(document, item);
-      if (!found || item.source.componentPath) return [null];
-      const round = (value) => Math.round(value * 1000) / 1000;
-      const fade = { op: "add_animation", layerId: refName(found.layer.id, codes), ...sceneField(found.scene.id), id: freeAnimationId(found.scene, `${found.layer.id}.fade-${mode}`), preset: "preset-fade", mode, start: round(start), duration: round(Math.max(0.05, end - start)) };
-      if (!unblur) return [fade];
-      const animationId = model.tweens.find((entry) => entry.id === tweenId)?.source?.animationId;
-      const animation = found.layer.animations?.find((entry) => entry.id === animationId);
-      if (!animation) return [null];
-      const target = { animationId: refName(animation.id, codes), ...sceneField(found.scene.id) };
-      const preset = animation.preset?.id;
-      // preset-blur becomes preset-fade; preset-blur-slide a plain slide (plus the fade).
-      if (preset === "blur") return [{ op: "update_animation", ...target, properties: { preset: { id: "fade", mode: "in" } } }];
-      if (preset === "blur-slide") {
-        const { direction, distance } = animation.preset.parameters ?? {};
-        return [{ op: "update_animation", ...target, properties: { preset: { id: "slide", mode: "in", parameters: { direction: direction ?? "up", distance: distance ?? 50 } } } }, fade];
-      }
-      // A custom entrance: its blur keys go, and it is deleted when nothing else is left.
-      const without = (values) => Object.fromEntries(Object.entries(values ?? {}).filter(([key]) => key !== "blur"));
-      const [from, to] = [without(animation.from), without(animation.to)];
-      if (!Object.keys(from).length && !Object.keys(to).length) return [{ op: "delete_animation", ...target }, fade];
-      return [{ op: "update_animation", ...target, properties: { from, to } }, fade];
-    });
-    if (!ops.length || ops.some((op) => !op)) {
-      const item = itemOf(fix.changes[0]?.itemId ?? finding.itemId);
-      return { fix: item ? copyHint(item) : "Add a fade with the same timing as the exit or entrance named.", auto: false };
-    }
-    return { fix: ops.length === 1 ? ops[0] : ops, auto: Boolean(fix.auto) };
-  }
-  // An effect to take off (effect_fit: a loud effect nothing motivates): its animations, or the
-  // card layer that only flashes.
-  if (fix.kind === "remove") {
-    // A whole move (an impact-accent hit at a raw time): its own layers and animations go together.
-    if (fix.move) return { fix: { op: "move", name: fix.move.name, id: fix.move.id, remove: true, scene: refName(model.sceneId, codes) }, auto: Boolean(fix.auto) };
-    if (fix.layerItemId) {
-      const found = sourceLayer(document, itemOf(fix.layerItemId));
-      if (!found) return { fix: "Take the effect off.", auto: false };
-      return { fix: { op: "delete_layer", layerId: refName(found.layer.id, codes), ...sceneField(found.scene.id) }, auto: Boolean(fix.auto) };
-    }
-    const ops = fix.animationIds.map((animationId) => ({ op: "delete_animation", animationId: refName(animationId, codes) }));
-    return { fix: ops.length === 1 ? ops[0] : ops, auto: Boolean(fix.auto) };
-  }
-  // A layer to take out (stacked_label). Never auto: the agent decides the layer has to go.
-  if (fix.kind === "delete_item") {
-    const item = itemOf(fix.itemId);
-    const found = sourceLayer(document, item);
-    if (!found || item.source.componentPath) return { fix: item ? copyHint(item) : undefined, auto: false };
-    return { fix: { op: "delete_layer", layerId: refName(found.layer.id, codes), ...sceneField(found.scene.id) }, auto: false };
-  }
-  if (fix.kind === "item") {
-    const item = itemOf(fix.itemId);
-    if (item?.source?.sceneBackground) {
-      const properties = "fill" in fix.properties ? { background: fix.properties.fill } : fix.properties;
-      return { fix: { op: "update_scene", sceneId: refName(model.sceneId, codes), properties }, auto: Boolean(fix.auto) };
-    }
-    const found = sourceLayer(document, item);
-    if (!found) return { fix: item ? copyHint(item) : undefined, auto: false };
-    return { fix: { op: "update_layer", layerId: refName(found.layer.id, codes), ...sceneField(found.scene.id), properties: fix.properties }, auto: Boolean(fix.auto) && !item.source.componentPath };
-  }
-  if (fix.kind === "move") {
-    const item = itemOf(fix.itemId);
-    const found = sourceLayer(document, item);
-    if (!found || item.source.componentPath) return { fix: item ? copyHint(item) : undefined, auto: false };
-    const { layer, scene } = found;
-    const place = moveLayerByWorldDelta(layer, scene.layers, fix.dx, fix.dy);
-    const [x, y] = [Math.round(place.x), Math.round(place.y)];
-    // Its animations' places move by as much as the layer, or an entrance would still end where
-    // the layer was (and each check {fix:"auto"} would move the layer again).
-    const ops = [{ op: "update_layer", layerId: refName(layer.id, codes), ...sceneField(scene.id), properties: { x, y } },
-      ...shiftedAnimations(layer.animations, x - (layer.x ?? 0), y - (layer.y ?? 0)).map(({ animation, properties }) =>
-        ({ op: "update_animation", animationId: refName(animation.id, codes), ...sceneField(scene.id), properties }))];
-    return { fix: ops.length === 1 ? ops[0] : ops, auto: Boolean(fix.auto) };
-  }
-  if (fix.kind === "font") {
-    // set_font on the layers (it downloads the face first when the font catalog has it).
-    const items = fix.itemIds.map((id) => itemOf(id));
-    const layers = items.map((item) => sourceLayer(document, item)).filter(Boolean);
-    if (!layers.length) return { fix: `Set the font of these layers to ${fix.family}${fix.weight ? ` ${fix.weight}` : ""} with set_font.`, auto: false };
-    // `nearest`: each layer keeps its weight, as near as the family has it (one set_font per weight).
-    const byWeight = new Map();
-    for (const { layer } of layers) {
-      const weight = fix.nearest ? nearestWeight(fonts, fix.family, Number(layer.fontWeight) || 400, fix.style ?? layer.fontStyle ?? "normal") : fix.weight ?? null;
-      if (!byWeight.has(weight)) byWeight.set(weight, []);
-      const id = refName(layer.id, codes);
-      if (!byWeight.get(weight).includes(id)) byWeight.get(weight).push(id);
-    }
-    const ops = [...byWeight].map(([weight, layerIds]) => ({ op: "set_font", layerIds, family: fix.family, ...(weight ? { weight } : {}), ...(fix.style ? { style: fix.style } : {}) }));
-    const fromCopy = items.some((item) => item?.source?.componentPath);
-    return { fix: ops.length === 1 ? ops[0] : ops, auto: Boolean(fix.auto) && !fromCopy };
-  }
-  // An audio or video layer's own animation (sound rules: these layers are not model items).
-  if (fix.kind === "layer_animation") return { fix: { op: "update_animation", animationId: refName(fix.animationId, codes), properties: fix.properties }, auto: Boolean(fix.auto) };
-  if (fix.kind === "add_layer_animation") {
-    const scene = document.scenes.find((entry) => entry.id === model.sceneId);
-    return { fix: { op: "add_animation", layerId: refName(fix.layerId, codes), animation: { id: freeAnimationId(scene, `${fix.layerId}.fade-out`), ...fix.animation } }, auto: Boolean(fix.auto) };
-  }
-  // The scene's exposure toward its saved references (reference_range brightness): match_references.
-  // A brightness fix: exposure only (made:false leaves the made techniques to the agent's own call).
-  if (fix.kind === "match_references") return { fix: { op: "match_references", sceneId: refName(model.sceneId, codes), ...(fix.lower ? { lower: true } : {}), made: false }, auto: Boolean(fix.auto) };
-  if (fix.kind === "scene") return { fix: { op: "update_scene", sceneId: refName(model.sceneId, codes), properties: fix.properties }, auto: Boolean(fix.auto) };
-  if (fix.kind === "project") return { fix: { op: "update_project", properties: fix.properties }, auto: Boolean(fix.auto) };
-  return { fix: undefined, auto: false };
-}
 
 // The IDs a waiver can name for a finding: its layer (or component copy), and its scene.
 function waiverTargets(finding, model) {
@@ -1121,8 +733,6 @@ export function createQualityChecker({ mediaRoot, renderFrames, videoFacts = nul
           ...(finding.internal ? { internal: true } : {}),
           // plain_beats marks the warning that holds a final render (blocksFinal).
           ...(finding.final ? { final: true } : {}),
-          // deck_unused names its unused cards (check's advice line shows them with a ready call).
-          ...(Array.isArray(finding.unused) ? { unused: finding.unused } : {}),
         });
       }
     }

@@ -10,6 +10,13 @@ export const isRandomId = (id) => RANDOM_ID.test(String(id));
 
 export const px = (value) => (Number.isFinite(value) ? Math.round(value) : value);
 export const sec = (value) => (Number.isFinite(value) ? Number(value.toFixed(2)) : value);
+export const plural = (count, word, many = `${word}s`) => `${count} ${count === 1 ? word : many}`;
+export const compact = (value) => JSON.stringify(value);
+export function joinList(items, { limit = Infinity, kept = 6 } = {}) {
+  if (items.length < 2) return items.join("");
+  if (items.length > limit) return `${items.slice(0, kept).join(", ")} and ${items.length - kept} more`;
+  return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+}
 const num = (value) => (Number.isFinite(value) ? Number(value.toFixed(Math.abs(value) >= 10 ? 0 : 2)) : value);
 
 // The name an agent sees: the ID when it is readable, otherwise the short code.
