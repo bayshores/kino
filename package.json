@@ -1,0 +1,160 @@
+{
+  "name": "kino",
+  "version": "0.1.0",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "bin": {
+    "kino": "bin/kino.mjs"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "node backend/script-libraries.mjs && vite build",
+    "start": "node backend/index.mjs",
+    "test": "node scripts/run-tests.mjs",
+    "golden:update": "node --import ./scripts/test-fonts.mjs scripts/golden-update.mjs",
+    "preview": "vite preview",
+    "mcp": "node backend/mcp.mjs",
+    "mcp:budget": "node scripts/mcp-budget.mjs",
+    "perf": "node scripts/perf.mjs",
+    "qa:visual": "node scripts/qa-visual.mjs",
+    "skill:fields": "node scripts/field-sheet.mjs",
+    "eval": "node evals/run.mjs",
+    "desktop": "node scripts/build-if-changed.mjs && node scripts/dev-app-name.mjs && electron .",
+    "mcpb:pack": "node scripts/mcpb-pack.mjs",
+    "desktop:tools": "nice -n 10 node scripts/build-macos-tools.mjs --build",
+    "desktop:cutout": "mkdir -p .local/macos-tools/helpers && xcrun swiftc -O -o .local/macos-tools/helpers/kino-cutout backend/cutout/kino-cutout.swift",
+    "desktop:pack": "node scripts/build-macos-tools.mjs --verify && npm run build && electron-builder --mac --dir",
+    "desktop:release": "nice -n 10 node scripts/release-mac.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.7.5",
+    "@modelcontextprotocol/sdk": "^1.32.1",
+    "@napi-rs/canvas": "1.0.11",
+    "@phosphor-icons/react": "^2.1.10",
+    "@resvg/resvg-js": "^2.6.2",
+    "@rive-app/canvas-advanced-single": "2.54.0",
+    "@vitejs/plugin-react": "5.0.4",
+    "@xmldom/xmldom": "0.9.12",
+    "bidi-js": "1.1.0",
+    "fflate": "0.8.3",
+    "fontkit": "^2.0.4",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "unicode-properties": "1.4.1",
+    "vite": "6.4.6",
+    "ws": "^8.18.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "electron": "44.12.2",
+    "electron-builder": "26.15.3",
+    "playwright-core": "1.64.0",
+    "three": "0.187.0"
+  },
+  "optionalDependencies": {
+    "@huggingface/transformers": "4.3.2",
+    "sherpa-onnx-node": "1.13.8"
+  },
+  "main": "desktop/main.mjs",
+  "description": "An account-free, open-source motion design engine that coding agents drive.",
+  "build": {
+    "appId": "org.kino.motion",
+    "productName": "kino",
+    "protocols": [
+      {
+        "name": "kino file link",
+        "schemes": [
+          "kino"
+        ]
+      }
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "desktop/**",
+      "backend/**",
+      "engine/**",
+      "assets/**",
+      "dist/client/**",
+      "dist/script-libraries/**",
+      "frontend/dashboard/fonts/*-OFL.txt",
+      "frontend/dashboard/fonts/README.md",
+      "package.json",
+      "LICENSE",
+      "THIRD_PARTY_NOTICES.md",
+      "README.md",
+      "COMPATIBILITY.md",
+      "docs/**",
+      "skills/**",
+      "!**/*.test.*"
+    ],
+    "extraResources": [
+      {
+        "from": ".local/macos-tools/dist/bin",
+        "to": "bin"
+      },
+      {
+        "from": ".local/macos-tools/dist/licenses",
+        "to": "licenses"
+      },
+      {
+        "from": ".local/macos-tools/dist/sources",
+        "to": "sources"
+      },
+      {
+        "from": ".local/macos-tools/dist/build-manifest.json",
+        "to": "build-manifest.json"
+      },
+      {
+        "from": "THIRD_PARTY_NOTICES.md",
+        "to": "licenses/THIRD_PARTY_NOTICES.md"
+      },
+      {
+        "from": "backend/licenses",
+        "to": "licenses/app"
+      },
+      {
+        "from": "frontend/dashboard/fonts",
+        "to": "licenses/dashboard-fonts",
+        "filter": [
+          "*.txt",
+          "README.md"
+        ]
+      },
+      {
+        "from": "assets/fonts",
+        "to": "licenses/bundled-fonts",
+        "filter": [
+          "*.txt",
+          "README.md"
+        ]
+      },
+      {
+        "from": "node_modules/electron/dist/LICENSE",
+        "to": "licenses/electron-LICENSE.txt"
+      },
+      {
+        "from": "node_modules/electron/dist/LICENSES.chromium.html",
+        "to": "licenses/LICENSES.chromium.html"
+      }
+    ],
+    "asarUnpack": [
+      "**/*.node",
+      "node_modules/sherpa-onnx-*/**"
+    ],
+    "mac": {
+      "category": "public.app-category.graphics-design",
+      "icon": "assets/kino-icon.icns",
+      "target": "dir",
+      "identity": "-",
+      "signIgnore": [
+        "/Contents/Resources/bin/(?:ffmpeg|ffprobe|gifski|kino-voice|kino-cutout|kino-measure|kino-recorder)$"
+      ],
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "kino records your microphone only when an agent's screen recording asks for it (mic:true)."
+      }
+    },
+    "npmRebuild": false
+  }
+}

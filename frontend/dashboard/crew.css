@@ -1,0 +1,155 @@
+/* The crew page (crew.jsx): one row per agent in the page column (page.css), then a hairline with
+   start an agent, who holds what and the limits, and a quiet row with who may start agents,
+   timers and references. Colors come from dashboard.css's tokens; an agent's own color is --who
+   on its row. The rules start with .dash .crew2 so they win over the older crew rules in
+   screens.css. */
+
+.dash .crew2 { --thumb: 240px; --thumb-h: 135px; --col-gap: 24px; font-size: 13px; line-height: 1.4; }
+
+/* ---- the agents ---- */
+.dash .crew2 .crew-cards { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 28px; outline: none; max-height: none; overflow: visible; }
+.dash .crew2 .crew-card {
+  display: grid; grid-template-columns: var(--thumb) minmax(0, 1fr) auto; column-gap: var(--col-gap); align-items: center;
+  padding: 0; background: none; border: 0; cursor: pointer; flex: none; position: relative;
+}
+.dash .crew2 .crew-card::before { content: none; }
+.dash .crew2 .crew-card:hover, .dash .crew2 .crew-card[aria-selected="true"] { border: 0; }
+/* The keyboard's pick: a ring around the row only when the list has keyboard focus. */
+.dash .crew2 .crew-cards:focus-visible :is(.crew-card, .crew-you-card)[aria-selected="true"] { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 8px; }
+
+.dash .crew2 .crew-thumb { width: var(--thumb); height: var(--thumb-h); display: grid; place-items: center; background: var(--well); overflow: hidden; align-self: start; }
+.dash .crew2 .crew-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+
+.dash .crew2 .crew-card-main { min-width: 0; align-self: start; padding: 2px 0 8px; }
+.dash .crew2 .crew-card-name { margin: 0; display: flex; align-items: baseline; gap: 10px; min-width: 0; white-space: nowrap; overflow: hidden; }
+.dash .crew2 .crew-card-name strong { font-size: 21px; font-weight: 700; letter-spacing: -0.015em; line-height: 28px; color: var(--fg0); margin: 0; }
+.dash .crew2 .crew-card-name span { color: var(--fg1); font-size: 13px; overflow: hidden; text-overflow: ellipsis; }
+
+/* What it does now: the stage's sentence (stage.css .voice-line), smaller. */
+.dash .crew2 .crew-card .voice-line { margin: 6px 0 0 -6px; width: fit-content; max-width: calc(100% + 6px); padding: 2px 6px; gap: 8px; font-size: 18px; line-height: 26px; }
+.dash .crew2 .crew-card .voice-line .tool-icon { width: 17px; height: 17px; }
+.dash .crew2 .crew-card:is(.is-idle, .is-empty) .voice-line { color: var(--fg-mid); background: none; font-weight: 500; }
+.dash .crew2.still .voice-line { animation: none; }
+
+.dash .crew2 .crew-card-facts { margin: 6px 0 0; display: flex; flex-wrap: wrap; gap: 2px 20px; color: var(--fg1); font-size: 12.5px; }
+.dash .crew2 .crew-holds-chip { display: inline-flex; align-items: center; gap: 6px; color: var(--fg0); }
+.dash .crew2 .crew-holds-chip .ui-icon { width: 12px; height: 12px; color: var(--who, var(--fg1)); }
+
+/* Its last 10 minutes: a tick per run of calls on one hairline, "10 min" at the end. */
+.dash .crew2 .crew-lane { display: flex; align-items: flex-end; gap: 10px; margin-top: 18px; max-width: 554px; }
+.dash .crew2 .lane-track { position: relative; flex: 1; height: 16px; border-bottom: 1px solid var(--line); }
+.dash .crew2 .lane-track::before { content: none; }
+.dash .crew2 .crew-lane-span { flex: none; font-family: var(--mono-ui); font-size: 11px; line-height: 1; color: var(--fg2); transform: translateY(5px); }
+.dash .crew2 .lane-block { position: absolute; bottom: 2px; top: auto; height: 12px; min-width: 2px; border: 0; border-radius: 0; background: var(--fg1); box-shadow: none; }
+.dash .crew2 .lane-block.k-look { background: var(--fg2); }
+.dash .crew2 .lane-block.k-render { height: 4px; background: var(--fg0); }
+.dash .crew2 .lane-block.error { background: var(--err); }
+.dash .crew2 .lane-wait { position: absolute; bottom: 2px; top: auto; height: 12px; min-width: 3px; border: 1px solid var(--fg2); }
+.dash .crew2 .lane-wait.open { border-color: var(--yellow); }
+.dash .crew2 .lane-held { position: absolute; bottom: -1px; top: auto; height: 3px; background: var(--fg0); }
+.dash .crew2 .lane-mark { position: absolute; bottom: 14px; top: auto; transform: translateX(-50%); font-size: 9px; line-height: 1; color: var(--fg1); }
+.dash .crew2 .lane-mark.m-handed-back { color: var(--who, var(--fg0)); }
+.dash .crew2 .lane-you { position: absolute; bottom: 2px; top: auto; width: 2px; height: 12px; border: 0; padding: 0; background: var(--fg0); }
+
+/* Its buttons: Hold, Watch, Stop. */
+.dash .crew2 .crew-card-keys { display: inline-flex; align-items: center; gap: 8px; }
+.dash .crew2 .crew-card-keys .ui-btn { min-height: 36px; padding: 0 14px; font-size: 13px; color: var(--fg0); }
+.dash .crew2 .crew-card-keys .ui-btn.icon-only { width: 36px; padding: 0; color: var(--fg1); }
+.dash .crew2 .crew-card-keys .ui-btn[aria-pressed="true"] { color: var(--on-yellow); background: var(--yellow); border-color: var(--yellow); }
+
+/* You: your own marks on the same time line, under the agents. */
+.dash .crew2 .crew-you-card {
+  display: grid; grid-template-columns: var(--thumb) minmax(0, 1fr) auto; column-gap: var(--col-gap); align-items: end;
+  min-height: 32px; padding: 8px 0; border: 0; cursor: pointer; flex: none; margin-top: -14px;
+}
+.dash .crew2 .crew-you-name { display: inline-flex; align-items: center; gap: 8px; color: var(--fg1); font-size: 13px; justify-self: end; line-height: 1; }
+.dash .crew2 .crew-you-mark { display: inline-block; width: 9px; height: 9px; background: var(--fg1); }
+.dash .crew2 .crew-you-card .crew-lane { margin-top: 0; grid-column: 2; }
+.dash .crew2 .crew-empty { margin: 0 0 18px; color: var(--fg1); }
+
+/* ---- under the hairline ---- */
+.dash .crew2 .crew-rules { display: block; margin-top: 24px; }
+.dash .crew2 .crew-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding-top: 19px; border-top: 1px solid var(--line); }
+.dash .crew2 .crew-start-btn { order: 1; min-height: 36px; padding: 0 16px; font-size: 13px; color: var(--fg0); }
+
+/* Held locks sit in their own horizontal wrap strip below Start an agent + limits on desktop. */
+.dash .crew2 .crew-hold-list {
+  order: 3; flex: 1 0 100%; list-style: none; margin: 2px 0 0; padding: 12px 0 0;
+  border-top: 1px solid var(--line-soft); display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px 18px;
+}
+.dash .crew2 .crew-hold-row { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 0; background: none; color: var(--fg1); font-size: 13px; }
+.dash .crew2 .crew-hold-row.held { color: var(--fg0); }
+.dash .crew2 .crew-hold-mark { width: 9px; height: 9px; background: var(--fg2); flex: none; }
+.dash .crew2 .crew-hold-row.held .crew-hold-mark, .dash .crew2 .crew-hold-row.held .ui-icon { background: none; color: var(--who, var(--fg0)); }
+.dash .crew2 .crew-hold-row.held .crew-hold-mark { background: var(--who, var(--fg0)); }
+.dash .crew2 .crew-free { width: 32px; min-height: 32px; color: var(--fg1); }
+
+:root[data-theme="light"] .dash .crew2 .crew-holds-chip .ui-icon,
+:root[data-theme="light"] .dash .crew2 .lane-mark.m-handed-back,
+:root[data-theme="light"] .dash .crew2 .crew-hold-row.held .ui-icon {
+  color: color-mix(in srgb, var(--who, var(--fg0)) 58%, #000);
+}
+:root[data-theme="light"] .dash .crew2 .crew-hold-row.held .crew-hold-mark {
+  background: color-mix(in srgb, var(--who, var(--fg0)) 58%, #000);
+}
+
+.dash .crew2 .crew-limits { order: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; margin-left: auto; }
+.dash .crew2 .crew-rule-num { display: inline-flex; align-items: center; gap: 8px; min-height: 0; color: var(--fg1); font-size: 13px; }
+.dash .crew2 .crew-rule-num > span:first-child { flex: none; }
+.dash .crew2 .crew-limits .ui-stepper { height: 26px; border-color: var(--line); }
+.dash .crew2 .crew-limits .ui-stepper button { width: 18px; color: var(--fg2); }
+.dash .crew2 .crew-limits .ui-stepper button:hover:not(:disabled) { color: var(--fg0); }
+.dash .crew2 .crew-limits .ui-stepper input { font-size: 13px; font-weight: 500; color: var(--fg0); padding: 0; }
+/* A number with its unit in one box: "60 calls". */
+.dash .crew2 .crew-unit { display: inline-flex; align-items: center; gap: 2px; height: 26px; padding-right: 10px; border: 1px solid var(--line); font-family: var(--mono-ui); font-size: 13px; color: var(--fg0); }
+.dash .crew2 .crew-unit .ui-stepper { border: 0; height: 24px; }
+
+/* The quiet row: who may start agents, timers, references. */
+.dash .crew2 .crew-more { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; margin-top: 14px; }
+.dash .crew2 .crew-rule-list { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; flex-direction: row; }
+.dash .crew2 .crew-more-label { color: var(--fg2); font-size: 13px; }
+.dash .crew2 .crew-check { display: inline-flex; align-items: center; gap: 7px; min-height: 26px; cursor: pointer; color: var(--fg0); font-size: 13px; }
+.dash .crew2 .crew-check:has(input:not(:checked)) > span { color: var(--fg1); }
+.dash .crew2 .crew-check.disabled { cursor: default; }
+.dash .crew2 .crew-check:focus-within { outline: none; }
+.dash .crew2 .crew-check input { appearance: none; width: 14px; height: 14px; margin: 0; border: 1px solid var(--line); background: none; display: inline-grid; place-items: center; cursor: pointer; flex: none; }
+.dash .crew2 .crew-check input:checked { background: var(--yellow); border-color: var(--yellow); }
+.dash .crew2 .crew-check input:checked::after { content: ""; width: 7px; height: 3px; border: solid var(--on-yellow); border-width: 0 0 1.5px 1.5px; transform: translateY(-1px) rotate(-45deg); }
+.dash .crew2 .crew-check input:disabled { cursor: default; }
+.dash .crew2 .crew-check input:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
+.dash .crew2 .crew-more-keys { display: inline-flex; gap: 4px; margin-left: auto; }
+.dash .crew2 .crew-more-keys .ui-btn { min-height: 32px; padding: 0 12px; font-size: 13px; color: var(--fg1); }
+.dash .crew2 .crew-more-keys .ui-btn:hover { color: var(--fg0); }
+
+/* The form to start an agent or add a timer. */
+.dash .crew2 .crew-start { display: grid; gap: 10px; margin-top: 16px; }
+.dash .crew2 .crew-start .ui-field { margin: 0; }
+.dash .crew2 .crew-start-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0; }
+.dash .crew2 .crew-start-go { display: inline-flex; gap: 8px; margin-left: auto; }
+.dash .crew2 .crew-time { font: inherit; font-family: var(--mono-ui); color: var(--fg0); background: none; border: 1px solid var(--line); height: 32px; padding: 0 8px; min-width: 0; color-scheme: light dark; }
+.dash .crew2 .crew-time:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; border-color: var(--accent); }
+.dash .crew2 .crew-hours { display: inline-flex; align-items: center; gap: 6px; color: var(--fg1); }
+.dash .crew2 .crew-reason { margin: 8px 0 0; color: var(--fg1); font-size: 12px; }
+
+/* A narrow window: a smaller frame, the buttons under the words. */
+@media (max-width: 1000px) {
+  .dash .crew2 { --thumb: 144px; --thumb-h: 81px; --col-gap: 16px; }
+  .dash .crew2 .crew-card { grid-template-columns: var(--thumb) minmax(0, 1fr); row-gap: 12px; }
+  .dash .crew2 .crew-card-keys { grid-column: 2; justify-self: start; }
+  .dash .crew2 .crew-card .voice-line { font-size: 16px; line-height: 22px; }
+  .dash .crew2 .crew-card-name strong { font-size: 18px; }
+  .dash .crew2 .crew-limits { margin-left: 0; }
+  .dash .crew2 .crew-more-keys { margin-left: 0; }
+}
+/* On a phone, keep holds stacked above limits in DOM order. */
+@media (max-width: 640px) {
+  .dash .crew2 .crew-start-btn, .dash .crew2 .crew-hold-list, .dash .crew2 .crew-limits { order: 0; }
+}
+.phone .crew2 .crew-start-btn, .phone .crew2 .crew-hold-list, .phone .crew2 .crew-limits { order: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  .dash .crew2 *, .dash .crew2 *::before, .dash .crew2 *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

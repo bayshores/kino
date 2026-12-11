@@ -1,0 +1,248 @@
+/* The sketch screen (tries.jsx): small steps for the rounds on top, the versions side by side (a
+   sketch round shows one large and the others stacked beside it, a clip round all the same
+   size), and the agent's question with "None of these" and "Skip" (above the sketches, under
+   the clips). Nothing moves until play is pressed. Colors come from .dash. */
+.dash .screen-wrap > .screen.try-screen { display: flex; flex-direction: column; gap: 14px; height: 100%; box-sizing: border-box; padding: 12px var(--gutter, clamp(24px, 3vw, 48px)) 16px; overflow: auto; }
+
+/* ---- the rounds ---- */
+.try-rounds { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0; padding: 0; list-style: none; font-size: 13px; color: var(--fg2); }
+.try-rounds li { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.try-rounds li.is-done { color: var(--fg1); }
+.try-rounds li.current { color: var(--fg0); font-weight: 700; }
+.try-step { display: inline-grid; place-items: center; width: 20px; height: 20px; flex: none; font-family: var(--mono-ui); font-size: 11px; font-weight: 500; box-shadow: inset 0 0 0 1px var(--line); }
+.try-step .tool-icon { width: 12px; height: 12px; }
+.try-rounds li.current .try-step { background: var(--yellow); color: var(--on-yellow); box-shadow: none; }
+.try-topic { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 28ch; }
+.try-none { margin: auto; max-width: 44ch; text-align: center; color: var(--fg1); font-size: 15px; }
+
+/* ---- the versions ---- */
+.try-round { display: flex; flex-direction: column; justify-content: center; flex: 1; min-height: 0; min-width: 0; }
+.try-options { display: flex; align-items: flex-end; justify-content: center; gap: 16px; flex: none; min-height: 0; }
+.try-option { flex: 1 1 0; min-width: 0; margin: 0; display: flex; flex-direction: column; }
+.try-video { position: relative; display: grid; place-items: center; overflow: hidden; background: #000; box-shadow: inset 0 0 0 1px var(--line-soft); }
+.try-video video { display: block; width: 100%; height: auto; max-height: calc(100vh - 350px); object-fit: contain; }
+.try-option.picked .try-video { outline: 2px solid var(--yellow); outline-offset: -2px; }
+.try-missing { padding: 28% 0; color: var(--fg1); font-size: 13px; }
+/* A name is read whole: it wraps (three lines of the small size, two of the large one, both 60 px),
+   and every caption is that tall, so the videos above stay on one line. */
+.try-option figcaption { display: flex; align-items: flex-start; gap: 14px; height: 60px; margin-top: 12px; min-width: 0; color: var(--fg1); font-size: 15px; line-height: 20px; }
+.try-name { flex: 1; min-width: 0; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; transition: color var(--quick) var(--ease-in); }
+.try-option figcaption .ui-btn { min-height: 40px; padding: 0 18px; flex: none; }
+.try-clock { flex: none; font-family: var(--mono-ui); font-size: 12px; color: var(--fg1); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* A sketch round reads as a choice: the question on top, the sketch being watched large on the
+   left, the others stacked beside it, a letter and a "Pick" button on each. The sizes come from
+   the room there is: --hb is the large sketch's height (the height left, or the width shared
+   with the stack, whichever is less), --hs a stacked one's, so the stack ends on the large one's
+   caption line. --ar (width over height), --n (how many) and --room (the height left for the
+   sketches and their captions, measured) are set by tries.jsx. */
+.try-sketches {
+  container-type: inline-size; justify-content: flex-start; gap: 12px;
+  --cap: 66px; --gy: 12px; --gx: 24px; --rest: max(1, var(--n) - 1);
+  --hb: max(140px, min(var(--room, calc(100vh - 244px)) - var(--cap), (100cqw - var(--gx) + var(--ar) * (var(--n) - 2) * (var(--cap) + var(--gy)) / var(--rest)) / (var(--ar) * var(--n) / var(--rest))));
+  --hs: calc((var(--hb) - (var(--n) - 2) * (var(--cap) + var(--gy))) / var(--rest));
+  --wide: calc(var(--hb) * var(--ar) + var(--gx) + var(--hs) * var(--ar));
+}
+.try-sketches .try-options { display: grid; grid-template-columns: auto auto; justify-content: start; align-items: start; gap: var(--gy) var(--gx); width: var(--wide); margin: 0 auto; }
+.try-sketches .try-option { grid-column: 2; flex: none; width: calc(var(--hs) * var(--ar)); transition: none; }
+.try-sketches .try-option.shown { grid-column: 1; width: calc(var(--hb) * var(--ar)); }
+.try-sketches .try-video { height: var(--hs); }
+.try-sketches .try-option.shown .try-video { height: var(--hb); }
+.try-sketches .try-video video { width: 100%; height: 100%; max-height: none; }
+.try-sketches .try-option figcaption { align-items: center; gap: 12px; height: 54px; font-size: 14px; line-height: 18px; color: var(--fg0); }
+.try-sketches .try-option figcaption .ui-btn { min-height: 36px; padding: 0 14px; }
+.try-letter { display: inline-grid; place-items: center; width: 32px; height: 32px; flex: none; font: 500 15px/1 var(--mono-ui); color: var(--fg0); box-shadow: inset 0 0 0 1px var(--fg0); }
+.try-option.shown .try-letter { background: var(--solid); color: var(--on-solid); box-shadow: none; }
+/* Four sketches leave a stacked name little room: its button already says the letter. */
+.try-sketches .count-4 .try-option:not(.shown) .try-letter { display: none; }
+.try-sketches .try-option.shown .try-name { font-size: 22px; line-height: 27px; font-weight: 700; letter-spacing: -0.015em; -webkit-line-clamp: 2; }
+.try-sketches .try-rounds, .try-sketches .try-ask, .try-sketches .try-shots { box-sizing: border-box; width: var(--wide); max-width: 100%; margin: 0 auto; }
+.try-sketches > * { flex: none; }
+.try-sketches .try-ask { justify-content: flex-start; min-height: 0; padding-top: 0; }
+.try-sketches .try-shots { margin-top: 0; }
+.try-stretch { position: absolute; top: -5px; height: 3px; background: var(--yellow); }
+/* The whole sketch is its play button. The icon shows while paused, on hover and on focus. */
+.try-play { position: absolute; inset: 0; display: grid; place-items: center; padding: 0; border: 0; background: transparent; color: #fff; cursor: pointer; }
+.try-play-icon { width: 16px; height: 16px; fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.try-play .try-play-icon {
+  box-sizing: content-box; padding: 14px; background: rgb(0 0 0 / 0.55);
+  transition:
+    opacity var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)),
+    transform var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.try-option:not(.shown) .try-play .try-play-icon { padding: 9px; }
+.try-play:active .try-play-icon { transform: scale(0.94); }
+.try-play[aria-pressed="true"] .try-play-icon { opacity: 0; }
+.try-play[aria-pressed="true"]:hover .try-play-icon, .try-play:focus-visible .try-play-icon { opacity: 1; }
+.try-play:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: -2px; }
+.try-progress { position: absolute; left: 0; bottom: 0; width: 100%; height: 3px; background: var(--yellow); pointer-events: none; transform-origin: left center; will-change: transform; }
+
+/* A clip round: all the same size, one clock under them. */
+.try-clips .try-options { align-items: flex-start; flex: none; }
+.try-clips .try-video video { max-height: calc(100vh - 440px); }
+.try-controls { display: flex; align-items: center; gap: 16px; margin-top: 10px; }
+.try-all { all: unset; box-sizing: border-box; display: inline-grid; place-items: center; width: 36px; height: 36px; flex: none; cursor: pointer; color: var(--fg0); box-shadow: inset 0 0 0 1px var(--line); }
+.try-all:hover { background: var(--bg1); }
+.try-all:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
+.try-scrub { position: relative; flex: 1; display: flex; align-items: center; }
+.try-scrub input { width: 100%; accent-color: var(--yellow); }
+.try-moment { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: var(--yellow); pointer-events: none; }
+.try-shots { position: relative; height: 22px; margin-top: 10px; }
+.try-shot { position: absolute; top: 0; bottom: 0; box-sizing: border-box; padding: 0 4px; box-shadow: inset 0 0 0 1px var(--line-soft); color: var(--fg2); font-family: var(--mono-ui); font-size: 11px; line-height: 22px; overflow: hidden; }
+.try-at { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--yellow); }
+
+/* ---- the question ---- */
+.try-ask { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px 20px; min-height: 76px; padding-top: 14px; flex: none; min-width: 0; }
+/* The question is as wide as its words (stage.css stretches the stage's sentence in a narrow window). */
+.try-ask .voice-line { flex: 0 1 auto; max-width: 100%; }
+.try-ask.answered .voice-line { color: var(--fg-mid); background: none; font-weight: 500; }
+/* The note sent with the answer: the storyboard stop's underlined box (board.css .stop-note). */
+.try-note { box-sizing: border-box; display: flex; align-items: center; flex: 0 1 320px; min-width: 160px; height: 36px; padding: 0 4px; box-shadow: inset 0 -1px 0 var(--line); transition: box-shadow var(--quick) var(--ease-in); }
+.try-note:focus-within { box-shadow: inset 0 -1px 0 var(--fg0); }
+.dash .try-note input { flex: 1; min-width: 0; padding: 0; border: 0; border-radius: 0; background: none; font: 15px/20px var(--sans); color: var(--fg0); }
+.dash .try-note input::placeholder { color: var(--fg2); }
+.dash .try-note input:focus, .dash .try-note input:focus-visible { outline: none; }
+@media (prefers-reduced-motion: reduce) { .try-note { transition: none; } }
+.try-heard { color: var(--fg1); font-size: 13px; }
+
+/* A phone: the versions under each other, two a row in a clip round. */
+.phone .try-options { flex-wrap: wrap; align-items: flex-start; }
+.phone .try-sketches .try-options { display: flex; width: auto; }
+.phone .try-sketches .try-option, .phone .try-sketches .try-option.shown { flex: 1 1 100%; width: auto; }
+.phone .try-sketches .try-video, .phone .try-sketches .try-option.shown .try-video { height: auto; }
+.phone .try-sketches .try-video video { height: auto; }
+.phone .try-sketches .try-ask, .phone .try-sketches .try-shots { width: auto; }
+.phone .try-clips .try-option { flex: 1 1 40%; }
+@media (prefers-reduced-motion: reduce) { .try-option { transition: none; } }
+
+/* ---- a question (tries.jsx QuestionRound) ----------------------------------------------------
+   The agent's question in large type, the facts under it, then the answers as lettered rows
+   between hairlines: each row is one button (letter, name, detail, "Pick A"). Hover fills the
+   row and its letter; the recommended answer's "Pick" is the solid one. After a pick the row
+   fills with the yellow from the left and the others step back. Everything rises in once. */
+.dash .screen-wrap > .screen.ask-screen { justify-content: safe center; gap: 0; padding: 28px clamp(16px, 4vw, 48px) 32px; }
+.ask-round { box-sizing: border-box; width: 100%; max-width: 780px; margin: 0 auto; display: flex; flex-direction: column; gap: 24px; }
+
+.ask-steps { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 0; padding: 0; list-style: none; font-size: 13px; color: var(--fg2); }
+.ask-steps li { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ask-steps li.done { color: var(--fg1); }
+.ask-steps li.current { color: var(--fg0); font-weight: 600; }
+.ask-step { display: inline-grid; place-items: center; width: 20px; height: 20px; flex: none; font: 500 11px/1 var(--mono-ui); box-shadow: inset 0 0 0 1px var(--line); }
+.ask-step .tool-icon { width: 12px; height: 12px; }
+.ask-steps li.current .ask-step { background: var(--yellow); color: var(--on-yellow); box-shadow: none; }
+.ask-topic { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 28ch; }
+/* A step is a way back to an answered question (or on to the open one): the whole step is the button. */
+.ask-step-go {
+  display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 32px; margin: -6px -8px; padding: 6px 8px; border: 0; background: none; color: inherit; font: inherit; cursor: pointer;
+  transition:
+    color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)),
+    background-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.ask-step-go:hover { color: var(--fg0); background: var(--bg1); }
+.ask-step-go:hover .ask-topic { text-decoration: underline; text-underline-offset: 3px; }
+.ask-step-go:hover .ask-step { box-shadow: inset 0 0 0 1px var(--fg1); }
+.ask-step-go:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
+
+.ask-head { display: grid; gap: 12px; }
+/* Questions from later asks, queued behind this one: one count chip above the question. */
+.ask-queued { justify-self: start; color: var(--fg1); font-family: var(--mono-ui); }
+/* The question is the agent's line (stage.css .voice-line): yellow words in the dark theme, black
+   words on a yellow box in the light one; the box follows each line when it wraps. */
+.dash .screen .ask-question { margin: 0; font-size: clamp(26px, 1.4vw + 14px, 36px); line-height: 1.18; font-weight: 650; letter-spacing: -0.024em; color: var(--voice); text-wrap: balance; animation: ask-rise 460ms var(--ease-big) backwards; }
+.ask-question > span { padding: 0 8px; margin-left: -8px; background: var(--voice-bg); -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.ask-context { margin: 0; max-width: 64ch; font-size: 15px; line-height: 22px; color: var(--fg1); text-wrap: pretty; animation: ask-rise 460ms var(--ease-big) 50ms backwards; }
+
+.ask-options { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line-soft); }
+.ask-option { border-bottom: 1px solid var(--line-soft); animation: ask-rise 460ms var(--ease-big) calc(110ms + var(--i) * 55ms) backwards; transition: opacity var(--panel) var(--ease-in); }
+.ask-choice {
+  all: unset; box-sizing: border-box; position: relative; isolation: isolate; display: flex; align-items: center; gap: 18px; width: 100%; min-height: 78px; padding: 14px 14px 14px 6px; cursor: pointer;
+  transition: transform var(--quick) var(--ease-in);
+}
+/* Hover (::before) and the pick (::after) are fills behind the row's words. */
+.ask-choice::before, .ask-choice::after { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+.ask-choice::before { background: var(--bg1); opacity: 0; transition: opacity var(--quick) var(--ease-in); }
+.ask-choice::after { background: color-mix(in srgb, var(--yellow) 15%, transparent); transform: scaleX(0); transform-origin: left center; }
+.ask-round.open .ask-choice:hover::before, .ask-round.open .ask-choice:focus-visible::before { opacity: 1; }
+.ask-choice:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: -2px; }
+.ask-round.open .ask-choice:active { transform: scale(0.994); }
+.ask-letter {
+  display: inline-grid; place-items: center; width: 38px; height: 38px; flex: none; font: 500 16px/1 var(--mono-ui); color: var(--fg0); box-shadow: inset 0 0 0 1px var(--line);
+  transition: background-color var(--quick) var(--ease-in), color var(--quick) var(--ease-in), box-shadow var(--quick) var(--ease-in);
+}
+.ask-letter .ui-icon { width: 18px; height: 18px; stroke-width: 2; }
+.ask-round.open .ask-choice:is(:hover, :focus-visible) .ask-letter { background: var(--solid); color: var(--on-solid); box-shadow: none; }
+.ask-words { flex: 1; min-width: 0; display: grid; gap: 4px; }
+.ask-name { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; font-size: 18px; line-height: 24px; font-weight: 600; letter-spacing: -0.01em; color: var(--fg0); }
+.ask-rec { padding: 0 8px; font-size: 12px; line-height: 20px; font-weight: 600; letter-spacing: 0; color: var(--on-yellow); background: var(--yellow); }
+.ask-detail { font-size: 14px; line-height: 20px; color: var(--fg1); text-wrap: pretty; }
+.ask-pick {
+  flex: none; display: inline-flex; align-items: center; height: 36px; padding: 0 16px; font-size: 15px; font-weight: 600; white-space: nowrap; color: var(--fg0); box-shadow: inset 0 0 0 1px var(--line);
+  transition: background-color var(--quick) var(--ease-in), color var(--quick) var(--ease-in), box-shadow var(--quick) var(--ease-in);
+}
+.ask-round.open .ask-choice:is(:hover, :focus-visible) .ask-pick { box-shadow: inset 0 0 0 1px var(--fg1); background: var(--bg0); }
+.ask-option.recommended .ask-pick, .ask-round.open .ask-option.recommended .ask-choice:is(:hover, :focus-visible) .ask-pick { background: var(--solid); color: var(--on-solid); box-shadow: none; }
+
+/* After the answer: the picked row fills from the left, its letter turns into a check. */
+.ask-round.closed .ask-choice { cursor: default; }
+.ask-round.closed .ask-option:not(.chosen) { opacity: 0.36; }
+.ask-round.closed .ask-option:not(.chosen) .ask-pick { visibility: hidden; }
+.ask-option.chosen .ask-choice::after { transform: scaleX(1); transition: transform 560ms var(--ease-big); }
+.ask-option.chosen .ask-letter { background: var(--yellow); color: var(--on-yellow); box-shadow: none; }
+.ask-option.chosen .ask-pick { background: none; color: var(--fg0); box-shadow: none; padding-right: 4px; }
+
+/* Options that play (notes ask with clips): tiles side by side, each a still picture with play on
+   it, the letter and name as chips and "Pick" under it. Hover lifts nothing; only the pick fills. */
+.ask-round.has-tiles { max-width: 1080px; }
+.ask-tiles { margin: 0; padding: 0; list-style: none; display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+.ask-tile { display: grid; gap: 10px; min-width: 0; animation: ask-rise 460ms var(--ease-big) calc(110ms + var(--i) * 55ms) backwards; transition: opacity var(--panel) var(--ease-in); }
+.ask-media { position: relative; aspect-ratio: 16 / 9; overflow: hidden; display: grid; place-items: center; background: var(--bg1); box-shadow: inset 0 0 0 1px var(--line-soft); }
+.ask-media > :is(video, img) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.ask-strip { position: absolute; inset: 0; background-size: 600% 100%; background-repeat: no-repeat; }
+.ask-wave { width: 40%; fill: var(--fg2); }
+.ask-tile.playing .ask-wave { fill: var(--yellow); }
+/* An audio-only tile: the play button sits in the upper part, the wave below it, so neither covers the other. */
+.ask-media.kind-radio .ask-wave { position: absolute; left: 25%; bottom: 10%; width: 50%; }
+.ask-media.kind-radio .try-play { inset: 0 0 40% 0; }
+.ask-tile-words { padding: 12px; font-size: 18px; font-weight: 600; color: var(--fg0); text-align: center; }
+.ask-tile.chosen .ask-media { box-shadow: inset 0 0 0 2px var(--yellow); }
+.ask-tile-foot { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ask-tile-letter { flex: none; font-family: var(--mono-ui); }
+.ask-tile-letter .ui-icon { width: 12px; height: 12px; }
+.ask-tile.chosen .ask-tile-letter { background: var(--yellow); color: var(--on-yellow); }
+.ask-tile-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask-tile-pick {
+  all: unset; box-sizing: border-box; margin-left: auto; flex: none; display: inline-flex; align-items: center; height: 32px; padding: 0 14px; font-size: 14px; font-weight: 600; white-space: nowrap; color: var(--fg0); cursor: pointer; box-shadow: inset 0 0 0 1px var(--line);
+  transition: background-color var(--quick) var(--ease-in), color var(--quick) var(--ease-in), box-shadow var(--quick) var(--ease-in);
+}
+.ask-round.open .ask-tile-pick:is(:hover, :focus-visible) { box-shadow: inset 0 0 0 1px var(--fg1); background: var(--bg1); }
+.ask-tile-pick:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
+.ask-tile.recommended .ask-tile-pick { background: var(--solid); color: var(--on-solid); box-shadow: none; }
+.ask-tile.chosen .ask-tile-pick { background: none; box-shadow: none; cursor: default; }
+.ask-round.closed .ask-tile:not(.chosen) { opacity: 0.36; }
+.ask-round.closed .ask-tile:not(.chosen) .ask-tile-pick { visibility: hidden; }
+
+/* Their own answer, and "Your call". */
+.ask-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 14px 20px; animation: ask-rise 460ms var(--ease-big) 330ms backwards; }
+.ask-own { flex: 1 1 320px; display: flex; align-items: center; gap: 12px; min-width: 0; }
+.ask-own-field { flex: 1; display: flex; align-items: center; gap: 12px; min-width: 0; height: 40px; padding: 0 6px; color: var(--fg2); box-shadow: inset 0 -1px 0 var(--line); transition: box-shadow var(--quick) var(--ease-in), color var(--quick) var(--ease-in); }
+.ask-own-field:focus-within { color: var(--fg0); box-shadow: inset 0 -1px 0 var(--fg0); }
+.ask-own-field .ui-icon { width: 16px; height: 16px; }
+.dash .ask-own-field input { flex: 1; min-width: 0; padding: 0; border: 0; border-radius: 0; background: none; font: 16px/22px var(--sans); color: var(--fg0); }
+.dash .ask-own-field input::placeholder { color: var(--fg2); }
+.dash .ask-own-field input:is(:focus, :focus-visible) { outline: none; }
+.ask-yours { margin-left: auto; }
+.ask-said { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; min-height: 40px; font-size: 17px; line-height: 24px; font-weight: 500; color: var(--fg0); animation: ask-rise 360ms var(--ease-big) 120ms backwards; }
+.ask-said > span:first-child { overflow-wrap: anywhere; }
+.ask-heard { color: var(--fg1); font-size: 14px; font-weight: 400; }
+.ask-listening { margin: -8px 0 0; display: flex; align-items: center; gap: 10px; font-size: 13px; line-height: 18px; color: var(--fg1); }
+.ask-dot { width: 7px; height: 7px; flex: none; background: var(--yellow); animation: ask-pulse 1.8s ease-in-out infinite; }
+
+@keyframes ask-rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes ask-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) {
+  .try-screen *, .try-screen *::before, .try-screen *::after { animation: none !important; transition: none !important; }
+}
+/* A phone: the row itself is the button; its "Pick" word goes. */
+.phone .ask-pick { display: none; }
+.phone .ask-choice { gap: 14px; min-height: 68px; }
+.phone .ask-yours { margin-left: 0; }

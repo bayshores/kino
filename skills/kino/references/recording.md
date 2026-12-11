@@ -1,0 +1,105 @@
+# Recording the screen
+
+kino records the screen on this Mac while you (the agent) use an app, then edits the recording
+from its own pointer and click data: zooms that follow each click, kino's smooth pointer, click
+rings. Nothing is guessed: every zoom and pointer place comes from what was recorded.
+
+Contents: Recording · Steps and marks · Editing a recording · Privacy and permissions · Syncing two clips
+
+## Recording
+
+- `project {action:"record", options:{step:"windows"}}` lists windows (id, app, title, size);
+  `step:"displays"` the displays; `step:"permissions"` what macOS allows.
+- `step:"start"` starts. `target` is `{display:<id>}` (default the main display), `{window:<id>}`,
+  `{app:"Safari"}` (its largest window, recorded even when other windows cover it) or
+  `{area:{x, y, width, height}}` in display points. Options: `fps` (default 60), `size` (long
+  side px, default 1920, or "full"), `audio:true` (the computer's sound), `mic:true` (macOS 15+;
+  with both, kino mixes them into the clip's one sound track),
+  `keys` ("off" default, "kinds": key kinds and shortcuts, never text), `maxSeconds` (default
+  600), `idleSeconds` (stop after that long with no input), `excludeApps` (bundle ids).
+- The picture is recorded without the pointer; the pointer, clicks, scrolls, keys and the text
+  caret are kept as data. Clicks say who made them: `agent` (posted by a program) or `person`.
+- `step:"stop"` finishes and answers `src` (a library video), `seconds`, clicks and marks. A stop
+  rule (maxSeconds, idleSeconds, the window closed) or the person's Stop in the dashboard ends it
+  too: the next `status` or `stop` answers what was kept. A recording kino or the Mac quit during
+  is kept the next time a recording starts (all but its last 2 s).
+- CLI: `kino project record start target='{"app":"Notes"}' maxSeconds=60`, `kino project record
+  mark Open the menu`, `kino project record stop`.
+- Recording kino's own window: open its page with `?follow=off` and Follow agent starts off, so
+  the view stays put with no click. Turned on, it moves only at the agent's next change.
+
+## Steps and marks
+
+- Mark each step as you do it: `options:{step:"mark", label:"open Export"}`. A mark is a cue
+  (`<move id>.mark1`) and a zoom target when no click is near it. `pause` and `resume` cut the
+  pause out of the video.
+- Plan the steps before you start, act at a steady pace (a second between actions reads well),
+  and stop within 2 s of the last step: dead time at the ends is footage you will cut.
+- A browser driven through its debugging protocol (Playwright, CDP) moves no real pointer: mark
+  each step so the zooms still land.
+
+## Editing a recording
+
+- Add the `src` as a video layer, then the move. kino adds the recording's data to the layer:
+
+```json
+{"op":"add_layer","layerType":"video","name":"screen","properties":{"src":"/api/media/<recording>.mp4","x":0,"y":0,"width":1920,"height":1080}}
+{"op":"move","name":"screen-recording","layer":"screen"}
+```
+
+- `screen-recording` pushes in 2x from 0.3 s before each click (or mark) to 2.5 s after,
+  joins clicks closer than 2.5 s, follows the pointer while zoomed and never shows past the
+  picture's edge. One clamped spring drives every zoom (no overshoot).
+- Its pointer is kino's own (arrow, hand, I-beam, as recorded), smoothed, on time at every
+  click, grows with the zoom, squishes while pressed and hides while typing or outside a window
+  recording's picture (clicks out there get no zoom). A ring opens at
+  each click; each click is a cue (`<id>.click1`) for a click sound.
+- Fields: `zoom` (1 to 4, 1 = none), `pointer:false`, `size` (pointer, default 1.5x the real
+  one), `clicks:"none"`, `typing` (2 to 8: typing runs of 1.5 s or more play that much faster;
+  the clip ends sooner), `hold` (seconds a zoom stays, default 2.5).
+- Fill the frame with the clip for zooms: the zoom scales the clip itself, so a clip in a corner
+  would grow past its box. Cut dead time first (`split_layer {from, to}`), then the move.
+- A trimmed or sped-up clip (mediaOffset, mediaDuration, mediaSpeed, Speed animations) gets each
+  zoom where it shows that click; clicks it does not show get none, and a zoom that runs past its
+  end (its Play end or its own Hide) holds zoomed in to that cut, with no zoom-out. Zooms are timed in scene seconds: the camera is nearly there at each click,
+  and when a sped-up clip leaves less than a spring the spring gets shorter (down to 0.2 s).
+- The pointer and rings show only while the clip does: its Play and its own hide/show (two takes
+  cut together), so clicks of a hidden stretch get no ring or cue. Change the clip's timing or
+  hide/show first, or send the move again after.
+- A page zoomed in the take (CSS `scale(2.4)`, a browser at 200%) draws its UI larger than
+  kino assumes: `update_layer {layer:"screen", properties:{uiZoom:2.4}}` (1 to 4, default 1) so
+  screen_unreadable counts points at that zoom instead of calling a full-width take unreadable.
+- check reads the pointer as the clip's subject (crop_no_subject) and its moves as motion
+  (frozen_picture); `check {fix:"auto"}` adds
+  motion blur where a zoom pans fast at 30 fps (judder).
+
+## Privacy and permissions
+
+- The first start asks macOS for Screen Recording permission for kino: the person allows it in
+  System Settings, then you start again. Input Monitoring tells agent clicks from the person's.
+- Typed text is never kept, even with `keys:"characters"` the edit keeps only key kinds.
+  Recordings stay on this Mac. The dashboard shows a red `rec` button while one runs; the person
+  can stop it at any time.
+
+## Syncing two clips of the same moment
+
+- Two recordings of one moment (a phone filming someone use an app and the app's own screen
+  recording; two cameras): show both at once, side by side or one small in a corner, and play
+  them in step. One of them alone loses what the other shows.
+- `sync_clips {layer, to}` matches the two files' sound (taps, beeps, words, steps) and moves
+  `layer`'s Play (`mediaStart`, `mediaOffset`) so it plays in step with `to`, wherever `to` is.
+  The receipt's `sync` gives `same` (one shared moment, as seconds into each file),
+  `confidence` (0–1), `overlap` (seconds) and `inStep` (where both play). `search: 2` looks
+  only within 2 s of how they line up now.
+- Below 0.4 confidence, or with a file with no sound track, it changes nothing. Then tell the
+  person the clips could not be matched by sound and ask for a sync point; or find one moment
+  in both with `look {mode:"source", layer, t}` (a tap, a screen change) and send
+  `at: {layer: <seconds into its file>, to: <seconds into to's file>}`. Never guess an offset.
+- Before rendering, `look {mode:"sheet", from, to}` over `inStep`: each frame must show the
+  same action in both clips.
+- The link is kept by file (`clipLinks`), and files made by `isolate_voice` and `cut_out` inherit it: any later layer of either file is held to it by `out_of_sync`.
+
+```json
+{"tool":"edit","ops":[{"op":"add_layer","layerType":"video","name":"screen","properties":{"src":"/api/media/<screen>.mp4","x":420,"y":0,"width":500,"height":1080,"mediaSourceDuration":20}},{"op":"add_layer","layerType":"video","name":"phone","properties":{"src":"/api/media/<phone>.mp4","x":940,"y":0,"width":608,"height":1080,"mediaSourceDuration":12}},{"op":"sync_clips","layer":"phone","to":"screen"}]}
+{"tool":"look","mode":"sheet","from":3,"to":15}
+```

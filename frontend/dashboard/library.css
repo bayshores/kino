@@ -1,0 +1,158 @@
+/* The library screen (library.jsx): the search and the lists at the top, the open entry under them
+   (its sample beside its words), then a still of every entry in the list, and the note to the agent
+   along the bottom. The chosen list and the open card are drawn in the solid color. */
+.dash .screen-wrap > .screen.library-screen { display: flex; flex-direction: column; min-height: 100%; overflow: visible; }
+.dash .screen.library-screen > * { flex-shrink: 0; }
+.dash .screen.library-screen:focus-visible { outline: none; }
+/* The page's own title is for screen readers: the lists name what is shown. */
+.dash .screen.library-screen > h2 {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+
+/* ---- the top line: search, how many, all or in this video, back ---- */
+.lib-top { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; }
+.dash .lib-field { display: flex; align-items: center; width: min(400px, 100%); border: 1px solid var(--line); color: var(--fg1); }
+.dash .lib-field:hover { border-color: var(--fg1); }
+.lib-search { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: none; color: var(--fg0); font: inherit; }
+.lib-search::placeholder { color: var(--fg2); }
+.lib-search::-webkit-search-cancel-button { cursor: pointer; }
+.lib-found { font-family: var(--mono-ui); font-size: 12px; color: var(--fg1); }
+.lib-scope { display: inline-flex; margin-left: auto; padding: 2px; border: 1px solid var(--line); }
+.lib-scope button {
+  appearance: none; display: inline-flex; align-items: center; gap: 4px; height: 30px; padding: 0 10px; border: 0; background: none;
+  color: var(--fg1); font: inherit; font-size: 13px; cursor: pointer;
+  transition:
+    color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)),
+    background-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.lib-scope button:hover { color: var(--fg0); }
+.lib-scope button[aria-pressed="true"] { background: var(--solid); color: var(--on-solid); font-weight: 700; }
+.lib-scope button:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
+
+/* ---- the lists: by what it does, then a hairline divider, then by kind ---- */
+.lib-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 14px 0 19px; }
+.lib-tabs { display: flex; flex-wrap: wrap; gap: 2px; }
+.lib-divider { width: 1px; height: 20px; background: var(--line); align-self: center; flex: none; }
+.lib-pick {
+  appearance: none; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px; border: 0; background: none;
+  color: var(--fg1); font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap;
+  transition:
+    color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)),
+    background-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.lib-pick:hover { color: var(--fg0); }
+.lib-pick[aria-current="true"] { background: var(--solid); color: var(--on-solid); font-weight: 700; }
+.lib-pick:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
+.lib-count, .lib-n { font-family: var(--mono-ui); font-size: 11px; font-weight: 500; color: inherit; }
+
+/* ---- the open entry: its sample beside its words ---- */
+@keyframes lib-detail-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes lib-card-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.lib-detail {
+  display: grid; grid-template-columns: minmax(0, 520fr) minmax(0, 530fr); gap: 24px; align-items: stretch;
+  animation: lib-detail-in var(--t-ui, 180ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)) both;
+}
+.lib-player { display: grid; gap: 6px; align-content: start; }
+.lib-stage { position: relative; display: grid; place-items: center; aspect-ratio: 16 / 9; overflow: hidden; background: var(--well); }
+.lib-stage > :not(.lib-none) { position: absolute; inset: 0; }
+.lib-stage .lib-under { width: 100%; height: 100%; object-fit: cover; }
+/* The sample draws at its own size (960 x 540); it is fitted to the box, as the stage fits its frame. */
+.lib-stage .scene-svg, .lib-stage .scene-svg > svg { display: block; width: 100%; height: 100%; }
+.lib-controls { display: flex; align-items: center; gap: 10px; }
+.lib-play {
+  appearance: none; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; background: none; color: var(--fg1); cursor: pointer;
+  transition: color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.lib-play:hover { color: var(--fg0); }
+.lib-play:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
+.lib-play .ui-icon { width: 14px; height: 14px; }
+.lib-play svg path { fill: currentColor; }
+.lib-bar { flex: 1; height: 2px; background: var(--line-soft); overflow: hidden; }
+.lib-bar span { display: block; width: 100%; height: 100%; background: var(--fg1); transform-origin: left center; will-change: transform; }
+
+.lib-info { display: flex; flex-direction: column; min-width: 0; padding-top: 2px; }
+.dash .screen.library-screen .lib-name { margin: 0 0 12px; font-size: 30px; line-height: 1.15; font-weight: 700; letter-spacing: -0.015em; color: var(--fg0); }
+.dash .screen .lib-info p { max-width: 60ch; }
+.dash .lib-line { margin: 0; font-size: 15px; line-height: 1.5; color: var(--fg-mid); }
+.dash .lib-meta { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 10px 0 0; font-size: 13px; color: var(--fg1); }
+.lib-meta > span { display: inline-flex; align-items: center; gap: 6px; }
+.lib-meta .ui-icon { width: 14px; height: 14px; }
+.lib-mono { font-family: var(--mono-ui); font-size: 12px; }
+.lib-used { color: var(--fg0); }
+.dash .lib-fits { margin: 14px 0 0; font-size: 13px; line-height: 1.5; color: var(--fg1); }
+.lib-fits-word { color: var(--fg0); font-weight: 600; }
+.lib-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: auto; padding-top: 20px; }
+.lib-drop { position: relative; display: inline-flex; }
+.lib-drop select {
+  appearance: none; height: 34px; padding: 0 30px 0 12px; border: 1px solid var(--line); border-radius: 0; background: none;
+  color: var(--fg0); font: inherit; font-size: 13px; cursor: pointer;
+  transition: border-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.lib-drop select:hover { border-color: var(--fg1); }
+.lib-drop select:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
+.lib-drop::after { content: "▾"; position: absolute; right: 10px; top: 50%; transform: translateY(-50%); color: var(--fg2); pointer-events: none; }
+
+/* ---- every entry in the list ---- */
+.dash .lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px 8px; margin: 28px 0 0; padding: 0; list-style: none; }
+.dash .lib-grid > li {
+  animation: lib-card-in var(--t-panel, 260ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)) both;
+  animation-delay: calc(var(--lib-i, 0) * 25ms);
+}
+.lib-card { display: grid; gap: 8px; width: 100%; padding: 0; border: 0; background: none; color: var(--fg1); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.lib-thumb {
+  position: relative; display: grid; place-items: center; aspect-ratio: 16 / 9; overflow: hidden; background: var(--well);
+  outline: 2px solid transparent; outline-offset: -2px;
+  transition: outline-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.lib-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transition: transform var(--t-panel, 260ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)); }
+.lib-card:hover .lib-img { transform: scale(1.03); }
+.lib-card:hover { color: var(--fg0); }
+.lib-card.open .lib-thumb { outline-color: var(--fg0); }
+.lib-card.open .lib-card-name { color: var(--fg0); font-weight: 700; }
+.lib-card:focus-visible { outline: none; }
+.lib-card:focus-visible .lib-thumb { outline-color: var(--accent); }
+.lib-kind { color: var(--fg2); font-weight: 400; }
+.lib-none { padding: 0 12px; color: var(--fg1); font-size: 13px; text-align: center; }
+.lib-badge { position: absolute; top: 6px; left: 6px; display: grid; place-items: center; width: 18px; height: 18px; background: var(--solid); color: var(--on-solid); }
+.lib-badge .ui-icon { width: 12px; height: 12px; }
+.dash .lib-empty { margin: 28px 0 0; }
+
+/* ---- the note to the agent ---- */
+.lib-tray {
+  position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 28px; padding: 12px 0;
+  border-top: 1px solid var(--line-soft); background: var(--bg0); color: var(--fg1);
+}
+.lib-tray > .ui-icon { width: 16px; height: 16px; }
+.lib-chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 0 0 10px; border: 1px solid var(--line); color: var(--fg0); font-size: 13px; }
+.lib-chip-shot { font-family: var(--mono-ui); font-size: 11px; color: var(--fg1); }
+.lib-chip button { appearance: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; background: none; color: var(--fg1); cursor: pointer; }
+.lib-chip button:hover { color: var(--fg0); }
+.lib-chip button:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: -2px; }
+.lib-chip .ui-icon { width: 12px; height: 12px; }
+.lib-words { flex: 1; min-width: 16ch; height: 34px; padding: 0 12px; border: 1px solid var(--line); border-radius: 0; background: none; color: var(--fg0); font: inherit; font-size: 13px; }
+.lib-words::placeholder { color: var(--fg2); }
+.lib-words:focus-visible { outline: none; border-color: var(--fg0); }
+
+/* Narrow: wrap the divider into a clean horizontal hairline between purpose and kind filters. */
+@media (max-width: 1200px) {
+  .lib-divider { flex: 1 0 100%; width: 100%; height: 1px; background: var(--line-soft); }
+}
+@media (max-width: 900px) {
+  .lib-detail { grid-template-columns: minmax(0, 1fr); }
+  .lib-scope { margin-left: 0; }
+}
+.phone .lib-detail { grid-template-columns: minmax(0, 1fr); }
+.phone .lib-field { width: 100%; }
+
+@media (prefers-reduced-motion: reduce) {
+  .dash .screen.library-screen *, .dash .screen.library-screen *::before, .dash .screen.library-screen *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

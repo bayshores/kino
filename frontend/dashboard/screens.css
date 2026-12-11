@@ -1,0 +1,180 @@
+/* The mouse-first controls (controls.jsx) and the crew, projects, share and settings screens'
+   layout, in the inspire screen's style (inspire.css). Colors
+   come from dashboard.css's tokens. No gradients, glows or shadows. */
+
+/* ---- controls ------------------------------------------------------------------------------- */
+.ui-icon { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.ui-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 1ch; padding: 0 1.4ch; min-height: 30px;
+  font: inherit; font-size: 12px; color: var(--fg0); background: var(--bg0); border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; white-space: nowrap;
+}
+.ui-btn:hover:not(:disabled) { border-color: var(--fg1); }
+.ui-btn:disabled { color: var(--fg2); border-color: var(--line-soft); cursor: default; }
+.ui-btn.primary { background: var(--accent); border-color: var(--accent); color: #111; font-weight: 700; }
+.ui-btn.urgent { color: var(--urgent); }
+.ui-btn.quiet { border-color: transparent; color: var(--fg1); }
+.ui-btn.quiet:hover:not(:disabled) { color: var(--fg0); border-color: transparent; background: var(--bg2); }
+.ui-btn.icon-only { padding: 0; width: 30px; }
+.ui-btn.wide { width: 100%; }
+.dash :is(.ui-btn, .ui-seg-item, .ui-stepper button, .ui-switch input):focus-visible,
+.dash .ui-seg-item:has(input:focus-visible) { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
+
+.ui-seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--radius); padding: 2px; gap: 1px; }
+.ui-seg-item { display: inline-flex; align-items: center; gap: 0.8ch; padding: 0 1.2ch; min-height: 24px; font-size: 12px; color: var(--fg1); cursor: pointer; border-radius: 2px; white-space: nowrap; }
+.ui-seg-item:hover { color: var(--fg0); }
+.ui-seg-item.on { background: var(--bg2); color: var(--fg0); font-weight: 700; }
+.ui-seg-item.ok.on { background: var(--ok); color: #111; }
+.ui-seg-item:has(input:disabled) { color: var(--fg2); cursor: default; }
+.ui-seg-n { color: var(--fg1); font-weight: 400; }
+
+.ui-switch { position: relative; display: inline-flex; width: 34px; height: 18px; flex: none; }
+.ui-switch input { position: absolute; inset: 0; z-index: 1; opacity: 0; margin: 0; cursor: pointer; }
+.ui-switch-track { width: 100%; height: 100%; border-radius: 9px; background: var(--line); display: block; position: relative; }
+.ui-switch-track > span { position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%; background: var(--fg1); }
+.ui-switch input:checked + .ui-switch-track { background: var(--ok); }
+.ui-switch input:checked + .ui-switch-track > span { left: 19px; background: #111; }
+.ui-switch input:focus-visible + .ui-switch-track { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
+.ui-switch input:disabled + .ui-switch-track { opacity: 0.5; }
+
+.ui-stepper { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: var(--radius); height: 28px; }
+.ui-stepper button { display: inline-grid; place-items: center; width: 24px; height: 100%; background: none; border: 0; color: var(--fg1); cursor: pointer; }
+.ui-stepper button:hover:not(:disabled) { color: var(--fg0); }
+.ui-stepper button:disabled { color: var(--fg2); cursor: default; }
+.ui-stepper button .ui-icon { width: 11px; height: 11px; }
+.ui-stepper input { background: none; border: 0; color: var(--fg0); font: inherit; font-size: 12px; font-weight: 700; text-align: center; -moz-appearance: textfield; }
+.ui-stepper input::-webkit-inner-spin-button, .ui-stepper input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+
+.ui-chip { display: inline-flex; align-items: center; padding: 0 0.8ch; min-height: 18px; font-size: var(--small); border: 1px solid var(--line); border-radius: 2px; color: var(--fg-mid); white-space: nowrap; }
+.ui-chip.accent { background: var(--accent); border-color: var(--accent); color: #111; font-weight: 700; }
+.ui-field { display: flex; align-items: center; gap: 1ch; min-height: 30px; padding: 0 1ch; color: var(--fg1); background: var(--bg0); border: 1px solid var(--line); border-radius: var(--radius); }
+.ui-field input { flex: 1; min-width: 0; background: none; border: 0; color: var(--fg0); font: inherit; font-size: 12px; outline: none; }
+.ui-field:focus-within { border-color: var(--accent); }
+
+.ui-box { position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--line); }
+.ui-box > .ui-box-title {
+  position: absolute; top: -0.75lh; left: 10px; z-index: 2; margin: 0; width: fit-content; padding: 0 1ch;
+  background: var(--bg0); color: var(--fg0); font-size: 11px; line-height: 1.5lh; font-weight: 400;
+}
+.ui-box > .ui-box-body { flex: 1; min-height: 0; overflow: auto; padding: 0.9lh 14px 0.8lh; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.ui-box.accent { border-color: var(--accent); }
+.ui-box.accent > .ui-box-title { color: var(--accent); }
+.ui-box.who { border-color: var(--who, var(--line)); }
+.ui-box.who > .ui-box-title { color: var(--who, var(--fg0)); }
+
+/* ---- crew ------------------------------------------------------------------------------------ */
+.crew-cards { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; outline: none; }
+.crew-card {
+  position: relative; padding: 10px 12px 10px 14px; background: var(--bg1); border: 1px solid transparent; border-radius: var(--radius); cursor: pointer;
+}
+.crew-card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--who, var(--fg2)); border-radius: var(--radius) 0 0 var(--radius); }
+.crew-card:hover { border-color: var(--line); }
+.crew-card[aria-selected="true"] { border-color: var(--who, var(--line)); }
+.crew-cards:focus-visible .crew-card[aria-selected="true"] { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
+.crew-card-name { margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.crew-card-name strong { color: var(--who, var(--fg0)); margin-right: 1ch; }
+.crew-holds-chip { display: inline-flex; align-items: center; gap: 0.6ch; }
+.crew-holds-chip .ui-icon { width: 11px; height: 11px; }
+.crew-steps { display: flex; gap: 4px; margin: 10px 0 0; }
+.crew-steps > span { flex: 1; height: 3px; background: var(--line); }
+.crew-steps > span.done { background: var(--who, var(--fg1)); }
+.crew-steps > span.now { background: color-mix(in srgb, var(--who, var(--fg1)) 55%, var(--bg1)); }
+.crew-you-card { display: flex; align-items: center; gap: 1.2ch; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; }
+.crew-you-card[aria-selected="true"] { border-color: var(--fg1); }
+.crew-you-card .crew-you-mark { width: 12px; height: 12px; background: var(--fg0); display: inline-block; }
+
+
+.crew-hold-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.crew-hold-row { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto 30px; gap: 1.2ch; align-items: center; min-height: 34px; padding: 0 0 0 10px; background: var(--bg1); border-radius: var(--radius); }
+.crew-hold-row .ui-icon { color: var(--fg1); }
+.crew-hold-row.held .ui-icon { color: var(--who, var(--accent)); }
+.crew-hold-row .holder { color: var(--who, var(--fg1)); white-space: nowrap; }
+.crew-hold-row .holder::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; margin-right: 1ch; vertical-align: middle; }
+.crew-hold-row .free { color: var(--fg1); }
+.crew-hold-row .waiting { color: var(--fg1); font-size: 11px; }
+
+.crew-rule-list { display: flex; flex-direction: column; gap: 8px; }
+.crew-rule-num { display: flex; align-items: center; gap: 1ch; min-height: 32px; color: var(--fg1); }
+.crew-rule-num > span:first-child { flex: 1; }
+
+/* ---- projects ----------------------------------------------------------------------------- */
+.screen.projects2 { display: flex; flex-direction: column; height: 100%; overflow: auto; }
+.screen.projects2 > .ui-box { flex: 0 0 auto; }
+/* At any app zoom the whole page scrolls (the cards never end under the window's foot), and its
+   scroll bar is always drawn, not an overlay that hides until a scroll. */
+.screen.projects2 > .ui-box > .ui-box-body { overflow: visible; }
+.screen.projects2 { scrollbar-color: auto; scrollbar-width: auto; }
+.screen.projects2::-webkit-scrollbar { width: 8px; height: 8px; }
+.screen.projects2::-webkit-scrollbar-thumb { background: var(--fg2); border: 2px solid var(--bg0); border-radius: 4px; }
+.screen.projects2::-webkit-scrollbar-track { background: var(--bg0); }
+/* The projects page: a search field and the three lists on one line, then the projects as cards
+   (poster, name, revision and age, open, duplicate, trash) with "New project" as the last one. */
+.screen.projects2 > .ui-box > .ui-box-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.proj-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+.proj-bar .ui-field { width: min(320px, 100%); }
+.proj-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 28px 16px; }
+@keyframes proj-card-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.proj-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px 8px; align-items: start; min-width: 0; }
+.proj-row, .proj-new { animation: proj-card-in 220ms var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)) backwards; }
+.proj-list > :nth-child(1) { animation-delay: 0ms; }
+.proj-list > :nth-child(2) { animation-delay: 25ms; }
+.proj-list > :nth-child(3) { animation-delay: 50ms; }
+.proj-list > :nth-child(4) { animation-delay: 75ms; }
+.proj-list > :nth-child(5) { animation-delay: 100ms; }
+.proj-list > :nth-child(6) { animation-delay: 125ms; }
+.proj-list > :nth-child(7) { animation-delay: 150ms; }
+.proj-list > :nth-child(8) { animation-delay: 175ms; }
+.proj-list > :nth-child(n + 9) { animation-delay: 200ms; }
+.proj-open { all: unset; display: block; position: relative; grid-column: 1 / -1; aspect-ratio: 16 / 9; background: var(--bg1); cursor: pointer; overflow: hidden; box-shadow: 0 0 0 1px var(--line-soft); }
+.proj-open:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
+.proj-row[aria-selected="true"] .proj-open { box-shadow: 0 0 0 1px var(--fg1); }
+.proj-row.current .proj-open { box-shadow: 0 0 0 1px var(--line); }
+.proj-poster { width: 100%; height: 100%; object-fit: cover; display: block; background: var(--bg1); transition: transform var(--t-panel, 260ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)); }
+button.proj-open:hover .proj-poster { transform: scale(1.03); }
+.proj-open .ui-chip { position: absolute; left: 10px; top: 10px; font-weight: 700; }
+.proj-open .ui-chip:not(.accent) { background: var(--bg0); color: var(--fg0); }
+.proj-words { min-width: 0; }
+.proj-name { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: -0.01em; color: var(--fg0); min-width: 0; display: flex; }
+.proj-name > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proj-sub { margin: 3px 0 0; color: var(--fg1); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.proj-actions { display: flex; align-items: center; gap: 2px; justify-content: flex-end; }
+.proj-actions .ui-btn { min-height: 32px; padding: 0 10px; }
+.proj-actions .ui-btn.icon-only { width: 32px; padding: 0; color: var(--fg1); }
+.proj-actions .ui-btn.icon-only:hover { color: var(--fg0); }
+.proj-new > button {
+  all: unset; box-sizing: border-box; display: grid; place-content: center; justify-items: center; gap: 10px; width: 100%; aspect-ratio: 16 / 9; cursor: pointer;
+  color: var(--fg0); font-size: 15px; box-shadow: inset 0 0 0 1px var(--line);
+  transition:
+    background-color var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)),
+    box-shadow var(--t-fast, 120ms) var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1));
+}
+.proj-new > button:hover { background: var(--bg1); box-shadow: inset 0 0 0 1px var(--fg1); }
+.proj-new > button:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 2px; }
+.proj-new .ui-icon { width: 20px; height: 20px; }
+.proj-status { margin: 10px 0 0; color: var(--fg1); font-size: 12px; }
+
+
+/* ---- settings: the approved pane grid, with real controls ---------------------------------- */
+
+.crew-card-keys { display: inline-flex; gap: 6px; }
+.crew-start-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.crew-start .ui-field { margin-top: 8px; }
+
+/* A narrow window: the boxes stack and the screen scrolls. */
+@media (max-width: 900px) {
+}
+
+/* Compact cards: the list scrolls, the start button stays at the foot. */
+.crew-card { padding: 8px 10px 8px 14px; flex: none; }
+.crew-you-card { flex: none; }
+.crew-rule-list { gap: 4px; }
+.crew-rule-num { min-height: 30px; }
+
+/* The projects and share screens draw their own box, as the crew screen does. */
+.screen-wrap:has(> .screen.projects2) { margin: 0; border: 0; border-radius: 0; overflow: hidden !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  .screen.projects2 *, .screen.projects2 *::before, .screen.projects2 *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

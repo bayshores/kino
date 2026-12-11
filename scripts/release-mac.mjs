@@ -1,0 +1,77 @@
+// `npm run desktop:release`: the Mac app as a signed, notarized disk image (release/kino-<version>-arm64.dmg).
+//
+// Needs, on this Mac's keychain:
+// - a "Developer ID Application" certificate (Apple Developer membership);
+// - notarization credentials saved once with
+//   `xcrun notarytool store-credentials kino --apple-id <Apple ID> --team-id <team>`
+//   (another profile name: KINO_NOTARY_PROFILE).
+// `--no-notarize` stops after signing, to check the build without sending it to Apple.
+//
+// Unlike `npm run desktop:pack` (ad-hoc signed, for this Mac only), every program in the app,
+// the bundled FFmpeg, Gifski and kino helpers included, is signed with the hardened runtime:
+// Apple refuses to notarize an app that holds a program without it.
+import { spawnSync } from "node:child_process";
+import { readFile, readdir } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Arch, Platform, build } from "electron-builder";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const notarize = !process.argv.includes("--no-notarize");
+const profile = process.env.KINO_NOTARY_PROFILE || "kino";
+
+function run(command, args, { quiet = false } = {}) {
+  const result = spawnSync(command, args, { cwd: root, encoding: "utf8", stdio: quiet ? "pipe" : "inherit" });
+  if (result.status !== 0) {
+    if (quiet) process.stderr.write(`${result.stdout ?? ""}${result.stderr ?? ""}`);
+    throw new Error(`${command} ${args.join(" ")} failed (${result.status ?? result.error?.message}).`);
+  }
+  return result.stdout ?? "";
+}
+
+if (process.platform !== "darwin" || process.arch !== "arm64") throw new Error("The release is built on an Apple silicon Mac.");
+// The certificate's 40-character hash: electron-builder signs with exactly this one.
+const identity = run("security", ["find-identity", "-v", "-p", "codesigning"], { quiet: true }).match(/([0-9A-F]{40}) "Developer ID Application: /)?.[1];
+if (!identity) throw new Error('No "Developer ID Application" certificate in the keychain.');
+if (notarize) run("xcrun", ["notarytool", "history", "--keychain-profile", profile], { quiet: true });
+
+run(process.execPath, ["scripts/build-macos-tools.mjs", "--verify"]);
+run("npm", ["run", "build"]);
+
+const pkg = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
+if (notarize) process.env.APPLE_KEYCHAIN_PROFILE = profile;
+await build({
+  projectDir: root,
+  targets: Platform.MAC.createTarget("dmg", Arch.arm64),
+  publish: "never",
+  config: {
+    ...pkg.build,
+    mac: {
+      ...pkg.build.mac,
+      // package.json's ad-hoc identity and unsigned tools are for desktop:pack; these replace them.
+      identity,
+      signIgnore: null,
+      target: "dmg",
+      hardenedRuntime: true,
+      gatekeeperAssess: false,
+      entitlements: "desktop/mac/entitlements.plist",
+      entitlementsInherit: "desktop/mac/entitlements.plist",
+      // electron-builder sends the signed app to Apple and attaches the ticket before the image is made.
+      notarize,
+    },
+    dmg: { sign: true, artifactName: "kino-${version}-${arch}.${ext}" },
+  },
+});
+
+const release = path.join(root, "release");
+const image = path.join(release, (await readdir(release)).find((name) => name === `kino-${pkg.version}-arm64.dmg`));
+const app = path.join(release, "mac-arm64", "kino.app");
+run("codesign", ["--verify", "--deep", "--strict", app]);
+if (notarize) {
+  // The image is its own download, so it gets its own ticket.
+  run("xcrun", ["notarytool", "submit", image, "--keychain-profile", profile, "--wait"]);
+  run("xcrun", ["stapler", "staple", image]);
+  run("spctl", ["--assess", "--type", "open", "--context", "context:primary-signature", "--verbose=2", image]);
+  run("spctl", ["--assess", "--type", "execute", "--verbose=2", app]);
+}
+console.log(`${notarize ? "Signed and notarized" : "Signed, not notarized"}: ${image}`);
