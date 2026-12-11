@@ -79,7 +79,7 @@ const MODIFIER_KEY_SET = new Set(MODIFIER_KEYS);
 const FRACTION_KEYS = new Set(["scaleX", "scaleY", "opacity", "lineHeight", "donut", "starThickness", "bloatAmount", ...REPEAT_FRACTION_KEYS]);
 
 // What a tilt animation starts from when the layer has no tilt of its own.
-export const TILT_REST = { rotateX: 0, rotateY: 0, perspective: DEFAULT_PERSPECTIVE };
+const TILT_REST = { rotateX: 0, rotateY: 0, perspective: DEFAULT_PERSPECTIVE };
 // What a trim or dash animation starts from when the layer has none of its own (strokeTrim.js).
 const TRIM_REST = { strokeStart: 0, strokeEnd: 1, strokeOffset: 0, dash: [], dashOffset: 0 };
 

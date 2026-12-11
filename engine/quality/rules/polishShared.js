@@ -1,5 +1,5 @@
 import { atFullOpacity, coversFrame, sec } from "../analysis.js";
-import { area, boxAt, chainOf, intersection, visibleBoxAt } from "../model.js";
+import { area, boxAt, chainOf, intersection, visibleBoxAt } from "../checkView.js";
 import { safeRect } from "./layout.js";
 
 export const FRAME = (model) => ({ x0: 0, y0: 0, x1: model.width, y1: model.height });
@@ -23,7 +23,7 @@ export const sharesBox = (a, b) => {
 export const shifted = (box, dx, dy) => ({ x0: box.x0 + dx, y0: box.y0 + dy, x1: box.x1 + dx, y1: box.y1 + dy });
 export const padded = (box, pad) => ({ x0: box.x0 - pad, y0: box.y0 - pad, x1: box.x1 + pad, y1: box.y1 + pad });
 export const unionOf = (boxes) => boxes.reduce((all, box) => ({ x0: Math.min(all.x0, box.x0), y0: Math.min(all.y0, box.y0), x1: Math.max(all.x1, box.x1), y1: Math.max(all.y1, box.y1) }));
-export const insideRect = (box, rect) => box.x0 >= rect.x0 - 0.5 && box.y0 >= rect.y0 - 0.5 && box.x1 <= rect.x1 + 0.5 && box.y1 <= rect.y1 + 0.5;
+const insideRect = (box, rect) => box.x0 >= rect.x0 - 0.5 && box.y0 >= rect.y0 - 0.5 && box.x1 <= rect.x1 + 0.5 && box.y1 <= rect.y1 + 0.5;
 
 /**
  * The nearest move {dx, dy} (in frame pixels) that puts `group` (a text and what moves with it)

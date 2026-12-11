@@ -2,7 +2,7 @@ import { MAX_UPLOAD_BYTES } from "./schema.js";
 
 export const ID_PATTERN = /^[a-zA-Z0-9._:-]{1,128}$/;
 export const COLOR_PATTERN = /^#(?:[\da-fA-F]{3}|[\da-fA-F]{4}|[\da-fA-F]{6}|[\da-fA-F]{8})$/;
-export const FONT_SOURCE_PATTERN =
+const FONT_SOURCE_PATTERN =
   /^\/api\/(?:(?:media\/[a-f0-9-]{36})|(?:fonts\/[a-z0-9_-][a-z0-9._-]*))\.(?:ttf|otf|woff|woff2)$/i;
 
 export const MAX_COORDINATE = 1_000_000;
@@ -13,7 +13,7 @@ export const MAX_LAYERS_PER_SCENE = 5_000;
 export const MAX_LAYERS_TOTAL = 10_000;
 export const MAX_ANIMATIONS_PER_LAYER = 256;
 export const MAX_ANIMATIONS_TOTAL = 50_000;
-export const MAX_TREE_NODES = 250_000;
+const MAX_TREE_NODES = 250_000;
 export const MAX_TREE_DEPTH = 64;
 export const MAX_STRING_LENGTH = 2_000_000;
 
