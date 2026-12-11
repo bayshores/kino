@@ -98,6 +98,7 @@ export async function pinLaunchFiles({ root = ROOT, tempRoot } = {}) {
   if (pinned) return pinned.summary;
   const files = await launchClosure(root);
   const made = await makeTempFolder("kino-launch-", tempRoot ? { root: tempRoot } : {});
+  const nodeModules = resolveNodeModules(root);
   let bytes = 0, folder;
   try {
     // Its real path (macOS's temp folder is behind the /var link): an Electron worker starts only
@@ -109,14 +110,12 @@ export async function pinLaunchFiles({ root = ROOT, tempRoot } = {}) {
       bytes += content.length;
     }
     // package.json makes engine's .js files ES modules; packages resolve through the link.
-    const nodeModules = resolveNodeModules(root);
     await writeFile(path.join(folder, "package.json"), await readFile(path.join(root, "package.json")));
     await symlink(nodeModules, path.join(folder, "node_modules"), "dir");
   } catch (error) {
     await removeTempFolder(made);
     throw error;
   }
-  const nodeModules = resolveNodeModules(root);
   const hashes = new Map([...files].map(([relative, content]) => [relative, digest(content)]));
   const watchedPaths = new Map([
     ["package.json", path.join(root, "package.json")],

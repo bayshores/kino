@@ -167,7 +167,7 @@ export async function sendOpenFile(req, res, handle, mime, immutable = false) {
   }
 }
 
-export async function sendFileContents(req, res, handle, mime, immutable) {
+async function sendFileContents(req, res, handle, mime, immutable) {
   const info = await handle.stat();
   const headers = {
     "Content-Type": mime,

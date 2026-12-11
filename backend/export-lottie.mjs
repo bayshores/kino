@@ -300,7 +300,7 @@ const staticTransform = (x = 0, y = 0) => ({
 });
 
 /** Serializes `scene` into a Lottie JSON object. */
-export function lottieAnimation(scene, options, media, dimensions, fontRegistry, warnings = []) {
+function lottieAnimation(scene, options, media, dimensions, fontRegistry, warnings = []) {
   const opacityCache = new WeakMap();
   const clocks = new WeakMap();
   const heldTimes = (layer, times) => {
