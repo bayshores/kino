@@ -21,6 +21,9 @@ const OPTIONAL_ANIMATION_FIELDS = ["motionPath", "shadowChannels", "fromCurrent"
 
 const sizeKeys = (animation) => [animation.from, animation.to].flatMap((values) => Object.keys(values ?? {})).filter((key) => key === "width" || key === "height");
 
+// add_animation's anchor sets the layer's pivot (geometry.js pivotOf) for a rotate, scale or skew
+// (a Resize keeps its own anchor): [x%, y%] of the box, or one of the nine Resize anchor names.
+// null puts it back at the center.
 function pivotAnchor(value, animation, layer) {
   const keys = [animation.from, animation.to].flatMap((values) => Object.keys(values ?? {}));
   if (!keys.some((key) => PIVOT_KEYS.includes(key)))
@@ -97,6 +100,9 @@ export function renameSceneAnimation(document, scene, operation, fonts) {
   document.scenes = next.scenes;
 }
 
+// update_animations { sceneId, animationIds, properties }: the Animate tab with several
+// animations selected in the Timeline (animationMultiEdit.js). Refuses editing a Composed group
+// together with one of its members, and validates `enabled` before parseDocument drops `enabled: true`.
 export function updateSceneAnimations(scene, operation, context) {
   const { animationIds } = operation;
   if (!Array.isArray(animationIds) || animationIds.length === 0 || animationIds.length > 5000)
@@ -167,6 +173,9 @@ function isRangedEffect(key) {
   try { return effectDefinition(key).kind === "ranged"; } catch { return false; }
 }
 
+// When a custom animation omits a `from` key that an earlier animation on the layer has already
+// moved away from the layer's resting value, fill `from` with the drawn value at `start` so the
+// new animation starts seamlessly where the layer actually is instead of jumping back to rest.
 function fillLeftOutFrom(animation, layer) {
   if (!["custom", "in", "out"].includes(animation.kind) || animation.fromCurrent || animation.preset) return;
   const from = animation.from && typeof animation.from === "object" && !Array.isArray(animation.from) ? animation.from : {};
@@ -218,23 +227,31 @@ export function addLayerAnimation(document, scene, layer, operation, { fonts, re
       scene,
       { mode: operation.mode, parameters: operation.parameters, document, fonts },
     );
+  // A caller-chosen id (operation.id) lets later operations in the same call address it.
   const added = { ...animation, id: operation.id || animation.id || uid() };
   if (operation.easing !== undefined) added.easing = operation.easing;
+  // A doodle's draw-on or trim with no easing named draws at a hand's even speed, not expo-out (doodle.js).
   else if (layer.doodleFrom && operation.animation?.easing === undefined && drawsStroke(added)) {
     added.easing = HAND_DRAWN_EASING;
     if (reports) reports.set(operation, { handDrawn: { layerId: layer.id, easing: HAND_DRAWN_EASING } });
   }
   if (operation.intensity !== undefined) added.intensity = operation.intensity;
+  // A name the caller gave the animation (preset, effect and flat forms) is kept on it.
   if (typeof operation.name === "string" && operation.name && !operation.animation) added.name = operation.name;
+  // unit, stagger and order space a text animation's letters, words or lines (smoothing and
+  // smoothingIntensity ease that spacing), so a word-by-word reveal is one add_animation.
   const unitFields = UNIT_FIELDS.filter((field) => operation[field] !== undefined);
   if (unitFields.length && layer.type !== "text")
     throw new Error(`add_animation ${unitFields.join(", ")} ${unitFields.length === 1 ? "spaces" : "space"} a text layer's letters, words or lines; ${layer.name || layer.id} is a ${layer.type} layer, so leave ${unitFields.length === 1 ? "it" : "them"} out.`);
   for (const field of unitFields) added[field] = operation[field];
+  // fill holds From before the start; peak and return make a value effect rise and fall back.
+  // hold:false sends a value effect back to rest when its window ends.
   for (const field of OPTIONAL_ANIMATION_FIELDS) if (operation[field] !== undefined) added[field] = operation[field];
   if (operation.hold !== undefined) {
     if (added.kind !== "effect") throw new Error("add_animation hold is for an effect (hold:true keeps its end value, false goes back to rest); leave it out here.");
     added.hold = operation.hold;
   }
+  // On a Resize (width or height) anchor is its own: the point that stays put.
   if (operation.anchor !== undefined && sizeKeys(added).length) {
     if (operation.anchor !== null && !RESIZE_ANCHORS.some((entry) => entry.id === operation.anchor))
       throw new Error(`add_animation anchor on a Resize is the point of the box that stays put: one of ${RESIZE_ANCHORS.map((entry) => entry.id).join(", ")}.`);
@@ -247,18 +264,23 @@ export function addLayerAnimation(document, scene, layer, operation, { fonts, re
   if (operation.from !== undefined && added.kind === "effect") added.from = operation.from;
   if (added.kind === "effect" && isRangedEffect(added.effect)) rangedEffectWindow(added, operation, scene);
   if (operation.animation) fillLeftOutFrom(added, layer);
+  // Hide and Show are checked against the scene's length below, which names the scene.
   if (operation.animation && !["hide", "show"].includes(added.kind)) {
     const problem = animationProblem(added, layer);
     if (problem) throw new Error(problem);
   }
+  // Validate flattened leaves so a newly added Composed group cannot bypass the same Fill,
+  // Resize, Hide/Show, Change text, and Counter rules as ordinary animations.
   const nextAnimations = [...layer.animations, added];
   const problem = animationListProblem({ ...layer, animations: nextAnimations }, layer.animations, scene.duration);
   if (problem) throw new Error(problem);
+  // A preset entrance that does not fade hides the layer until it starts (entranceHide.js).
   const shown = operation.animation ? null : showBeforeEntrance(layer, added);
   layer.animations = shown ? [...nextAnimations, shown] : nextAnimations;
 }
 
 export function updateLayerAnimation(document, scene, layer, animation, operation, fonts) {
+  // `enabled: false` turns the animation off for playback and `true` on (animationEnabled.js).
   const enabledProblem = enabledValueProblem(operation.properties, "update_animation");
   if (enabledProblem) throw new Error(enabledProblem);
   const next = editSceneAnimations(document, scene.id, [{
@@ -269,7 +291,9 @@ export function updateLayerAnimation(document, scene, layer, animation, operatio
 }
 
 export function deleteLayerAnimation(scene, layer, animation, operation) {
+  // pair: true also takes the others the same move made on this layer (animationPartners.js).
   const partners = operation.pair === true ? animationPartners(layer, animation, scene.moves) : [];
+  // A Show added with a preset entrance goes with it (entranceHide.js).
   layer.animations = followEntrance(editAnimationTree(layer.animations, animation.id, () => null), animation, null);
   for (const partner of partners) layer.animations = editAnimationTree(layer.animations, partner.id, () => null);
 }

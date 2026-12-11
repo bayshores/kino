@@ -35,7 +35,9 @@ const BLEND_MODES = new Set([
   "saturation",
   "color",
   "luminosity",
-  // Add (linear dodge): CSS calls it plus-lighter. Resvg cannot draw it, so exports use Chromium.
+  // Add (linear dodge): the layer's color is added to what is below it, clipped at white.
+  // CSS calls it plus-lighter. Resvg cannot draw it, so exports use Chromium for it
+  // (backend/raster-policy.mjs).
   "add",
 ]);
 
@@ -92,6 +94,9 @@ export function evaluatedState(layer, context, { unitIndex = 0, unitCount = 1, u
     // documents are replaced and never changed in place, their sorted lists) between frames.
     shareAnimations: context.interactiveMedia ? "remember" : true,
   });
+  // evaluateLayer's result is already a new copy of the layer with its values (a script layer's
+  // `values` are its inputs, not the layer's state). Traced line art draws the drawing its clip
+  // shows now, from the side file the drawing loaded (lineArt.js).
   if (layer.lineArt && layer.type === "path" && context.lineArt) {
     const path = lineArtPathAt(layer, context.lineArt, context.time, context.layersById);
     if (path !== null) evaluated.path = path;
@@ -110,7 +115,8 @@ export function shownState(layer, context) {
   return state;
 }
 
-// The layer at the drawing's time (as designed in Design mode).
+// The layer at the drawing's time (as designed in Design mode). The drawing's fonts measure
+// Auto height text that a Resize rewraps (animation.js addAutoTextHeights).
 export function getAnimatedLayer(layer, context, unitIndex = 0, unitCount = 1, unit) {
   if (context.design) return { ...effectiveBoxStyle(layer) };
   if (unitIndex === 0 && unitCount === 1 && !unit) return { ...shownState(layer, context) };
@@ -128,7 +134,9 @@ export function parentWorldMatrix(id, context) {
 }
 
 // resvg 2.6.2 aborts in fit_to_rect when an offscreen clipping group's bounds do not
-// intersect its raster surface. Transparent geometry around the scene center keeps bounds valid.
+// intersect its raster surface. Transparent geometry around the scene center keeps bounds
+// valid. Nested clips share that point; it paints nothing and takes no canvas hits. Keeping
+// this in SVG also protects PNG/video/GIF exports without changing the browser's artwork.
 function rasterClipRectangle(state, context, extraTransform = IDENTITY) {
   if (context.canvas) return null;
   let matrix = multiply(multiply(parentWorldMatrix(state.parentId, context), layerMatrix(state)), extraTransform);
@@ -140,6 +148,8 @@ function rasterClipRectangle(state, context, extraTransform = IDENTITY) {
     : { x: context.width / 2, y: context.height / 2 };
   const cx = local[0] * center.x + local[2] * center.y + local[4];
   const cy = local[1] * center.x + local[3] * center.y + local[5];
+  // Retain a nonzero extent in the native renderer's float32 local coordinates even under
+  // very large nested scales. A tiny inverse-transformed pixel can otherwise round to zero.
   const halfWidth = Math.max(1, (Math.abs(local[0]) + Math.abs(local[2])) * 2, Math.abs(cx) * 1e-5);
   const halfHeight = Math.max(1, (Math.abs(local[1]) + Math.abs(local[3])) * 2, Math.abs(cy) * 1e-5);
   return { x: cx - halfWidth, y: cy - halfHeight, width: halfWidth * 2, height: halfHeight * 2 };

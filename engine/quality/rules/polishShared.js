@@ -1,5 +1,7 @@
 import { atFullOpacity, coversFrame, sec } from "../analysis.js";
-import { area, boxAt, chainOf, intersection, visibleBoxAt } from "../checkView.js";
+import { area, boxAt, chainOf, intersection, mediaSizeOf, tweensOf, visibleBoxAt } from "../checkView.js";
+import { coveredAt } from "../techniques.js";
+import { looksLikeScreen } from "../../imageFacts.js";
 import { safeRect } from "./layout.js";
 
 export const FRAME = (model) => ({ x0: 0, y0: 0, x1: model.width, y1: model.height });
@@ -94,4 +96,46 @@ export function importantPictures(model, least = 0.08) {
   for (const item of found) item._media = media.get(item.id);
   model._pictures.set(least, found);
   return found;
+}
+
+/** The file facts of a picture that reads as a screenshot (engine/imageFacts.js), or null. */
+export function screenSize(ctx, item) {
+  const size = item.kind === "image" ? mediaSizeOf(ctx, item) : null;
+  return size && looksLikeScreen(size) ? size : null;
+}
+
+// A clip frozen by a Speed animation that reaches 0, until a later one plays it again.
+export function frozenAt(model, item, time) {
+  const last = (model.retimes ?? []).filter((entry) => entry.itemId === item.id && entry.start <= time)
+    .reduce((latest, entry) => (!latest || entry.start >= latest.start ? entry : latest), null);
+  return Boolean(last && last.to === 0 && time >= last.end);
+}
+
+/**
+ * True when this one layer visibly moves at a sample (motionAt's test). Layers under `least` of
+ * the frame do not count; frozen_screen counts a cursor of any size (least 0).
+ */
+export function layerMovingAt(model, item, index, least = 0.002, { creep = true } = {}) {
+  if (item.isMask || item.kind === "group") return false;
+  const before = Math.max(0, index - samplesIn(model, 0.5));
+  const time = model.times[index];
+  const opacity = item.samples.opacity[index];
+  if (opacity < 0.05 && item.samples.opacity[before] < 0.05 && !item.samples.moving?.[index]) return false;
+  const box = boxAt(item, index);
+  const share = frameShare(model, box);
+  if (share < least || share <= 0 || coveredAt(model, item, index)) return false;
+  if (item.kind === "video" && opacity >= 0.3 && share >= 0.03 && !frozenAt(model, item, time)) return true;
+  if (item.samples.moving?.[index]) return true;
+  if (opacity >= 0.05 && tweensOf(model, item.id).some((tween) => tween.keys.some((key) => key.startsWith("effect.")) && time > tween.start && time < tween.end)) return true;
+  if (before === index) return false;
+  if (Math.abs(opacity - item.samples.opacity[before]) >= 0.08) return true;
+  const old = boxAt(item, before);
+  const moved = Math.max(Math.abs(box.x0 - old.x0), Math.abs(box.y0 - old.y0), Math.abs(box.x1 - old.x1), Math.abs(box.y1 - old.y1));
+  const speed = (moved * model.fps) / (index - before) / Math.hypot(model.width, model.height);
+  return speed >= 0.01 || (creep && share >= 0.3 && speed >= 0.004);
+}
+
+// True when something on screen visibly moves at a sample.
+export function motionAt(model, index, { creep = true } = {}) {
+  return model.items.some((item) => layerMovingAt(model, item, index, 0.002, { creep }));
 }

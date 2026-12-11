@@ -376,25 +376,12 @@ function soundRoom({ line, under }) {
   return round(Math.max(-20, Math.min(0, line - LINE_OVER_BED - under)), 1);
 }
 
-/**
- * Levels a kept line against the music layer, ducks or drops out the music (handling volume_churn,
- * shared beds, beat returns, and earlier dips), and records receipt fields/notes.
- */
-export function mixLineWithMusic({ document, scene, operation, owner, kept, start, end, volume, sound, music, notes, config }) {
-  const { around, bedLowest, defaultDip, downPad, hitIn, minRelease, riseWindow, sectionReach, shortest, sceneLines } = config;
+const gainWords = (stage) => `a +${stage.db} dB gain stage on this line only (x${Math.round(10 ** (stage.db / 20) * 100) / 100}): the line ${stage.line[0]} -> ${stage.line[1]} LUFS${stage.noise ? `, the noise under it ${stage.noise[0]} -> ${stage.noise[1]} LUFS` : ""}`;
+
+// Step 1: measure the line against the song, build the gain-stage readout, and pick the mix way and dip target.
+function planMusicMix(scene, owner, music, start, end, volume, sound, operation, notes, { around, bedLowest, defaultDip }) {
   const lifting = operation.lift === true || operation.lift === "gain";
   const level = music.layer.volume ?? 1;
-  let gainSaid = null;
-  let duck = null;
-  let mix = null;
-  let waysSaid = null;
-  let bedSaid = null;
-  let dropSaid = null;
-  let chainSaid = null;
-  let chainLink = null;
-  let returnLink = null;
-  let levelsLink = null;
-
   // Over measured music: the line is leveled against the music around it and the dip holds the
   // mix (mixLevels.js lineOverMusic); the old fixed 0.7 dip and -16 LUFS line stay without measurements.
   let over = lineOverMusicAt(scene, owner, music.layer, start, end, operation, around);
@@ -413,7 +400,7 @@ export function mixLineWithMusic({ document, scene, operation, owner, kept, star
   // The way taken: lift (song untouched) when asked, or by default when the lift alone reaches
   // the aim within the headroom; else the shallowest dip that reaches it with the lift.
   // lift:"gain" on a line the lift leaves short: the gain stage (ways.gain).
-  let way = untouched ? (ways ? (operation.lift === "gain" && ways.gain ? "gain" : "lift") : null)
+  const way = untouched ? (ways ? (operation.lift === "gain" && ways.gain ? "gain" : "lift") : null)
     : !asked && !sound && ways ? (ways.lift.short === 0 ? "lift" : ways.dip ? "dip" : null) : null;
   if (untouched && !ways) notes.push(`song untouched (lift:${JSON.stringify(operation.lift)}); the ${sound ? "sound keeps its own level" : "line or the music is not measured, so the line plays at its own level"}`);
   if (untouched && ways && operation.lift === "gain" && !ways.gain) notes.push("no gain stage: the lift alone reaches the aim, so lift:\"gain\" works as lift:true");
@@ -428,7 +415,6 @@ export function mixLineWithMusic({ document, scene, operation, owner, kept, star
     line: [over.measured.line, ways.gain.reach],
     ...(noiseRaw !== null ? { noise: [round(noiseRaw + db(volume), 1), round(noiseRaw + db(volume) + ways.gain.db, 1)] } : {}),
   } : null;
-  const gainWords = (stage) => `a +${stage.db} dB gain stage on this line only (x${Math.round(10 ** (stage.db / 20) * 100) / 100}): the line ${stage.line[0]} -> ${stage.line[1]} LUFS${stage.noise ? `, the noise under it ${stage.noise[0]} -> ${stage.noise[1]} LUFS` : ""}`;
 
   let out = operation.dropout === true;
   let tooQuiet = null;
@@ -437,22 +423,28 @@ export function mixLineWithMusic({ document, scene, operation, owner, kept, star
     out = true;
     over = lineOverMusicAt(scene, owner, music.layer, start, end, { ...operation, dropout: true }, around) ?? over;
   }
-  const wayDip = () => (way === "dip" ? round(Math.max(0, Math.min(level, level * 10 ** (ways.dip.dipDb / 20)))) : level);
+  const wayDip = way === "dip" ? round(Math.max(0, Math.min(level, level * 10 ** (ways.dip.dipDb / 20)))) : level;
   // Music out under the line (dropout, or a line no dip can hold): a bed LINE_OVER_BED LU under the
   // line as leveled, measured, down to bedLowest; dip (0 for none) given with dropout:true sets it.
   const outBed = out && operation.dip === undefined && Number.isFinite(over?.heard) && Number.isFinite(over?.measured?.under)
     ? Math.max(bedLowest, Math.min(0, over.heard - LINE_OVER_BED - over.measured.under)) : null;
-  const dip = way ? wayDip() : untouched ? level : out ? (operation.dip ?? (outBed === null ? 0 : round(level * 10 ** (outBed / 20))))
+  const dip = way ? wayDip : untouched ? level : out ? (operation.dip ?? (outBed === null ? 0 : round(level * 10 ** (outBed / 20))))
     : operation.dip ?? (over ? round(Math.max(0, Math.min(level, level * 10 ** (over.dipDb / 20)))) : round(level * defaultDip));
   const outSaid = !out ? null : dip > 0.001
     ? `the music at a bed of ${dip} under the line (${round(db(dip / level), 1)} dB${outBed === null ? ", given" : `: ${outBed <= bedLowest ? `held at ${bedLowest} dB, the lowest bed still heard (a starting guess)` : `${LINE_OVER_BED} LU under the line, measured`}`}); dropout:true with dip:0 takes it out`
     : "music out under the line";
   if (dip > level) notes.push(`dip ${dip} is above the music's volume ${level}, so the music gets louder under the line`);
+  return { level, over, ways, untouched, way, gainStage, out, tooQuiet, dip, outSaid };
+}
 
+// Step 2: write voiceLevel / voiceLift onto the kept pieces and compute the initial measured mix.
+function applyLineLeveling({ owner, kept, volume, level, over, ways, way, untouched, out, dip, outSaid, tooQuiet, gainStage, operation, notes, defaultDip }) {
+  let gainSaid = null;
+  let mix = null;
+  let wayNote = -1;
   // The line leveled for the way taken (lift or dip), its mix and one note; a second call (the
   // default dip would churn) replaces the note.
-  let wayNote = -1;
-  const wayLevel = (chosen, why = "") => {
+  const applyWayLevel = (chosen, why = "") => {
     const taken = chosen === "dip" ? ways.dip : chosen === "gain" ? ways.gain : ways.lift;
     // A gain stage on a clip under volume 1 (a bed) levels the file past 0 LUFS before that volume.
     owner.piece.voiceLevel = round(Math.max(-60, Math.min(chosen === "gain" ? GAIN_STAGE_MAX_DB : 0, taken.reach - db(volume))), 1);
@@ -472,6 +464,7 @@ export function mixLineWithMusic({ document, scene, operation, owner, kept, star
     if (chosen === "gain") gainSaid = gainStage;
     if (wayNote >= 0) notes[wayNote] = text;
     else wayNote = notes.push(text) - 1;
+    return { mix, gainSaid, wayNote };
   };
 
   if (over?.own) {
@@ -484,7 +477,7 @@ export function mixLineWithMusic({ document, scene, operation, owner, kept, star
     mix = { sound: own, music: bed, around: aroundLevel, under: total, change: round(total - aroundLevel, 1) };
     notes.push(`sound kept at its own ${own} LUFS over the music at ${bed} LUFS (${round(own - bed, 1)} LU); ${out ? "music out under it" : dip >= level ? `not masked (${LINE_OVER_BED} LU or more over it), so the music stays; dip:<0 to 1> or dropout:true makes room anyway` : `the music makes room: dip ${dip} (${round(dipDb, 1)} dB) puts it ${LINE_OVER_BED} LU under the sound`}`);
   } else if (over && way) {
-    wayLevel(way);
+    applyWayLevel(way);
   } else if (over) {
     // The export levels the kept line to this (before the layer's volume).
     owner.piece.voiceLevel = round(over.target - db(volume), 1);
@@ -507,101 +500,110 @@ export function mixLineWithMusic({ document, scene, operation, owner, kept, star
     for (const entry of kept) delete entry.piece.voiceLevel;
   }
   if (!over && !untouched && operation.dip === undefined && !operation.dropout) notes.push(`the music dips to ${dip} under the line (${defaultDip} of its volume ${level}, about 3 dB; not measured); dip:<0 to 1> sets it`);
+  return { mix, gainSaid, wayNote, applyWayLevel };
+}
 
-  // A kept sound the music does not mask: no dip at all.
-  if (way !== "lift" && !untouched && !(over?.own && !out && dip >= level)) {
-    // This line's own dip, at its own depth: duck_audio keeps the dips earlier lines made.
-    const under = kept.filter((entry) => entry.play.start < end && entry.play.end > start);
-    const speech = {};
-    for (const { piece, play } of under)
-      speech[piece.id] = { words: [{ text: "line", start: round(mediaSoundTime(piece, Math.max(start, play.start))), end: round(mediaSoundTime(piece, Math.min(end, play.end))), p: 1 }] };
-    // The release ends on the song's next beat (dropout: the music hits back on the next downbeat).
-    const back = returnTime(scene, music.layer, operation.beats?.[music.layer.id], end, out, operation.wait, sectionCues(document.cues), { downPad, minRelease, sectionReach });
-    const fadeUp = back ? round(back.at - end) : undefined;
-    // A default dip that would make the song churn (volume_churn: 3 turns in 10 s) is undone, and
-    // the line is lifted over the untouched song instead (the receipt says so).
-    const head = music.layer.fitMusic ?? music.layer.id;
-    const songPieces = scene.layers.filter((item) => item.id === head || item.fitMusic === head);
-    const before = songPieces.map((piece) => [piece, piece.animations]);
-    const churnedBefore = churnRun(music.layer, scene);
-    duck = applyDuckAudio(document, { type: "duck_audio", sceneId: scene.id, layerId: music.layer.id, under: under.map((entry) => entry.piece.id), to: dip, speech, ownLine: true, ...(operation.dip === undefined ? { payoffStop: true } : {}), ...(fadeUp !== undefined ? { fadeUp } : {}) });
-    let churn = way === "dip" && !churnedBefore ? churnRun(music.layer, scene) : null;
+// Step 3: apply the music dip/dropout, undo churn by sharing a nearby dip or lifting, and record beat/drop return notes.
+function applyMusicDip({ document, scene, operation, kept, music, start, end, level, over, ways, way, out, dip, mix, gainSaid, wayNote, applyWayLevel, notes, config }) {
+  const { bedLowest, downPad, hitIn, minRelease, riseWindow, sectionReach, shortest, sceneLines } = config;
+  let bedSaid = null;
+  let dropSaid = null;
+  let returnLink = null;
+  // This line's own dip, at its own depth: duck_audio keeps the dips earlier lines made.
+  const under = kept.filter((entry) => entry.play.start < end && entry.play.end > start);
+  const speech = {};
+  for (const { piece, play } of under)
+    speech[piece.id] = { words: [{ text: "line", start: round(mediaSoundTime(piece, Math.max(start, play.start))), end: round(mediaSoundTime(piece, Math.min(end, play.end))), p: 1 }] };
+  // The release ends on the song's next beat (dropout: the music hits back on the next downbeat).
+  const back = returnTime(scene, music.layer, operation.beats?.[music.layer.id], end, out, operation.wait, sectionCues(document.cues), { downPad, minRelease, sectionReach });
+  const fadeUp = back ? round(back.at - end) : undefined;
+  // A default dip that would make the song churn (volume_churn: 3 turns in 10 s) is undone, and
+  // the line is lifted over the untouched song instead (the receipt says so).
+  const head = music.layer.fitMusic ?? music.layer.id;
+  const songPieces = scene.layers.filter((item) => item.id === head || item.fitMusic === head);
+  const before = songPieces.map((piece) => [piece, piece.animations]);
+  const churnedBefore = churnRun(music.layer, scene);
+  let duck = applyDuckAudio(document, { type: "duck_audio", sceneId: scene.id, layerId: music.layer.id, under: under.map((entry) => entry.piece.id), to: dip, speech, ownLine: true, ...(operation.dip === undefined ? { payoffStop: true } : {}), ...(fadeUp !== undefined ? { fadeUp } : {}) });
+  let churn = way === "dip" && !churnedBefore ? churnRun(music.layer, scene) : null;
+  if (churn) {
+    const spread = round(churn.at(-1).time - churn[0].time, 1);
+    const turns = `a dip of its own here would turn ${music.layer.name}'s level ${churn.length} times in ${spread} s (volume_churn)`;
+    // First the one dip it can share: the nearest earlier dip within JOIN_MAX_GAP joined to this
+    // line's (as duck_audio's joined dip does), taken when the song then holds still.
+    for (const [piece, animations] of before) piece.animations = animations;
+    const near = earlierDips(songPieces.find((piece) => piece.id === head) ?? songPieces[0], scene.duration).map((entry) => ({ ...entry, gap: entry.end <= start ? start - entry.end : entry.start >= end ? entry.start - end : 0 }))
+      .filter((entry) => entry.gap <= JOIN_MAX_GAP).sort((a, b) => a.gap - b.gap)[0];
+    if (near) {
+      duck = applyDuckAudio(document, { type: "duck_audio", sceneId: scene.id, layerId: music.layer.id, under: under.map((entry) => entry.piece.id), to: dip, speech, ownLine: true, payoffStop: true, join: round(near.gap + DUCK_FADES.down + 0.05), ...(fadeUp !== undefined ? { fadeUp } : {}) });
+      churn = churnRun(music.layer, scene);
+      if (churn) for (const [piece, animations] of before) piece.animations = animations;
+      else {
+        const shared = round(volumeAt(music.layer, (start + end) / 2));
+        const overBed = round(ways.dip.reach - (over.measured.under + db(shared / level)), 1);
+        notes[wayNote] = `${turns}, so the line shares the dip at ${round(near.start, 2)}-${round(near.end, 2)} s: one dip at ${shared} under both, the line at ${ways.dip.reach} LUFS, ${signed(overBed)} LU over the song there (measured)`;
+        const total = round(powerSum(ways.dip.reach, over.measured.under + db(shared / level)), 1);
+        mix = { ...mix, under: total, change: round(total - over.measured.around, 1) };
+        way = "shared";
+      }
+    }
     if (churn) {
-      const spread = round(churn.at(-1).time - churn[0].time, 1);
-      const turns = `a dip of its own here would turn ${music.layer.name}'s level ${churn.length} times in ${spread} s (volume_churn)`;
-      // First the one dip it can share: the nearest earlier dip within JOIN_MAX_GAP joined to this
-      // line's (as duck_audio's joined dip does), taken when the song then holds still.
-      for (const [piece, animations] of before) piece.animations = animations;
-      const near = earlierDips(songPieces.find((piece) => piece.id === head) ?? songPieces[0], scene.duration).map((entry) => ({ ...entry, gap: entry.end <= start ? start - entry.end : entry.start >= end ? entry.start - end : 0 }))
-        .filter((entry) => entry.gap <= JOIN_MAX_GAP).sort((a, b) => a.gap - b.gap)[0];
-      if (near) {
-        duck = applyDuckAudio(document, { type: "duck_audio", sceneId: scene.id, layerId: music.layer.id, under: under.map((entry) => entry.piece.id), to: dip, speech, ownLine: true, payoffStop: true, join: round(near.gap + DUCK_FADES.down + 0.05), ...(fadeUp !== undefined ? { fadeUp } : {}) });
-        churn = churnRun(music.layer, scene);
-        if (churn) for (const [piece, animations] of before) piece.animations = animations;
-        else {
-          const shared = round(volumeAt(music.layer, (start + end) / 2));
-          const overBed = round(ways.dip.reach - (over.measured.under + db(shared / level)), 1);
-          notes[wayNote] = `${turns}, so the line shares the dip at ${round(near.start, 2)}-${round(near.end, 2)} s: one dip at ${shared} under both, the line at ${ways.dip.reach} LUFS, ${signed(overBed)} LU over the song there (measured)`;
-          const total = round(powerSum(ways.dip.reach, over.measured.under + db(shared / level)), 1);
-          mix = { ...mix, under: total, change: round(total - over.measured.around, 1) };
-          way = "shared";
-        }
-      }
-      if (churn) {
-        duck = null;
-        out = false;
-        way = "lift";
-        wayLevel("lift", `${turns.replace("a dip of its own here", "a dip here")}${near ? " (and sharing the dip next to it too)" : ""}, so the song stays untouched: `);
-      }
+      duck = null;
+      out = false;
+      way = "lift";
+      ({ mix, gainSaid } = applyWayLevel("lift", `${turns.replace("a dip of its own here", "a dip here")}${near ? " (and sharing the dip next to it too)" : ""}, so the song stays untouched: `));
     }
-    if (duck?.payoff) notes.push(duck.payoff);
-    if (out && back) hitBack(scene, music.layer, end, back.at, { hitIn, shortest });
-    // Lines that share one music-out dip: a low bed between them, not silence (shareBed).
-    const shared = out && duck ? shareBed(scene, music.layer, operation.levels, start, end, kept.map((entry) => entry.piece), dip <= 0.001, operation.dip !== undefined, { bedLowest, sceneLines }) : null;
-    if (shared) {
-      notes.push(shared.note);
-      if (shared.gap) bedSaid = { at: [shared.gap.start, shared.gap.end], bed: shared.bed ?? 0 };
-      if (shared.bed) {
-        duck = { ...duck, to: shared.bed, summary: duck.summary.replace(/ ducked to 0 at /, ` ducked to ${shared.bed} at `) };
-        notes.splice(0, notes.length, ...bedWording(notes, shared.bed));
-      }
-      // The mix under this line with the bed in it.
-      if (shared.bed && mix?.line !== undefined && Number.isFinite(over?.measured?.under)) {
-        const total = round(powerSum(mix.line, over.measured.under + db(shared.bed / level)), 1);
-        mix = { ...mix, under: total, change: round(total - mix.around, 1) };
-      }
-    }
-    const musicOut = volumeAt(music.layer, (start + end) / 2) <= 0.001;
-    // Where the music is back up in fact: a dip that ends by the song's drop (payoffStop) is back
-    // before the beat returnTime planned, and the note says that time, not the plan.
-    const ups = (music.layer.animations ?? []).filter((animation) => animation.name === DUCK_NAMES.up && animation.start + animation.duration >= end - 0.01);
-    const upAt = ups.length ? round(Math.min(...ups.map((animation) => animation.start + animation.duration))) : null;
-    const before0 = notes.length;
-    if (back && out && back.kind === "section" && upAt !== null && Math.abs(upAt - back.at) <= 0.02) {
-      // The rise the song's return makes at the cue, measured: the mix 0.4 s before and after it.
-      const pieces = songOf(scene, music.layer);
-      const line = mix ? { start, end, heard: mix.line ?? mix.sound } : null;
-      const beforeCue = mixOver(operation.levels?.[music.layer.id], pieces, line, back.at - riseWindow, back.at);
-      const afterCue = mixOver(operation.levels?.[music.layer.id], pieces, line, back.at, back.at + riseWindow);
-      const rise = beforeCue !== null && afterCue !== null ? round(afterCue - beforeCue, 1) : null;
-      if (rise !== null) dropSaid = { at: back.at, cue: back.name, before: beforeCue, after: afterCue, rise };
-      notes.push(`the music stays ${musicOut ? "out" : "at its bed"} until the song's ${back.name} at ${back.at} s, ${round(back.at - end, 2)} s after the line's last word, and hits back on it${rise === null ? " (not measured)" : `: ${signed(rise)} LU there (${beforeCue} to ${afterCue} LUFS, ${riseWindow} s each side, measured)`}`);
-    } else if (back && out && upAt !== null && upAt < back.at - 0.02) notes.push(`the music ${musicOut ? "drops out for the line" : "sits at its bed under the line"} and is back by ${upAt} s (${Math.abs(round(upAt - end, 1))} s ${upAt >= end ? "after" : "before"} the line ends): the dip ends on the song's section cue there, not on the beat at ${back.at} s`);
-    else if (back && out && back.kind === "beat") notes.push(`the music ${musicOut ? "drops out for the line" : "sits at its bed under the line"} and hits back on the beat at ${back.at} s (${round(back.at - end, 1)} s after the line${back.downbeat != null ? `; the downbeat at ${back.downbeat} s is ${round(back.downbeat - end, 1)} s after${back.downbeat - end <= 4 ? `: wait:${Math.min(4, Math.ceil((back.downbeat - end) * 10) / 10)} waits for it` : ""}` : ""})`);
-    // A dip joined with one under another line stays down past the beat: the note says when it is back.
-    else if (back && duck && !out && upAt !== null && upAt > back.at + 0.02) notes.push(`the music stays down with the dip under the next sound and comes back up at ${upAt} s (not on the beat at ${back.at} s)`);
-    else if (back && duck && !out && upAt !== null && upAt < back.at - 0.02) notes.push(`the music is back up by ${upAt} s, ${Math.abs(round(upAt - end, 1))} s ${upAt >= end ? "after" : "before"} the line ends: the dip ends on the song's section cue there, not on the beat at ${back.at} s`);
-    else if (back && duck) notes.push(out ? `the music ${musicOut ? "drops out for the line" : "sits at its bed under the line"} and hits back on the downbeat at ${back.at} s (${round(back.at - end, 1)} s after the line)` : `the music comes back up on the beat at ${back.at} s`);
-    else if (out) notes.push("no beats measured on the music: it comes back over 0.8 s after the line");
-    // A later keep_line in this edit that joins this dip rewrites this note (refreshEarlier).
-    if (notes.length > before0 && duck && upAt !== null)
-      returnLink = { sceneId: scene.id, musicId: music.layer.id, start, end, at: upAt, index: before0, under: volumeAt(music.layer, (start + end) / 2), level, bedFull: over?.measured?.under };
-    if (duck && !out && operation.dip === undefined && over && !over.own) notes.push("dropout:true takes the music out under the line and hits back on the next downbeat");
-    // The dips that follow on from one another around this line (each kept line its own level).
-    chainSaid = dipChain(scene, music.layer, start, end);
-    chainLink = { sceneId: scene.id, musicId: music.layer.id, start, end };
   }
+  if (duck?.payoff) notes.push(duck.payoff);
+  if (out && back) hitBack(scene, music.layer, end, back.at, { hitIn, shortest });
+  // Lines that share one music-out dip: a low bed between them, not silence (shareBed).
+  const shared = out && duck ? shareBed(scene, music.layer, operation.levels, start, end, kept.map((entry) => entry.piece), dip <= 0.001, operation.dip !== undefined, { bedLowest, sceneLines }) : null;
+  if (shared) {
+    notes.push(shared.note);
+    if (shared.gap) bedSaid = { at: [shared.gap.start, shared.gap.end], bed: shared.bed ?? 0 };
+    if (shared.bed) {
+      duck = { ...duck, to: shared.bed, summary: duck.summary.replace(/ ducked to 0 at /, ` ducked to ${shared.bed} at `) };
+      notes.splice(0, notes.length, ...bedWording(notes, shared.bed));
+    }
+    // The mix under this line with the bed in it.
+    if (shared.bed && mix?.line !== undefined && Number.isFinite(over?.measured?.under)) {
+      const total = round(powerSum(mix.line, over.measured.under + db(shared.bed / level)), 1);
+      mix = { ...mix, under: total, change: round(total - mix.around, 1) };
+    }
+  }
+  const musicOut = volumeAt(music.layer, (start + end) / 2) <= 0.001;
+  // Where the music is back up in fact: a dip that ends by the song's drop (payoffStop) is back
+  // before the beat returnTime planned, and the note says that time, not the plan.
+  const ups = (music.layer.animations ?? []).filter((animation) => animation.name === DUCK_NAMES.up && animation.start + animation.duration >= end - 0.01);
+  const upAt = ups.length ? round(Math.min(...ups.map((animation) => animation.start + animation.duration))) : null;
+  const before0 = notes.length;
+  if (back && out && back.kind === "section" && upAt !== null && Math.abs(upAt - back.at) <= 0.02) {
+    // The rise the song's return makes at the cue, measured: the mix 0.4 s before and after it.
+    const pieces = songOf(scene, music.layer);
+    const line = mix ? { start, end, heard: mix.line ?? mix.sound } : null;
+    const beforeCue = mixOver(operation.levels?.[music.layer.id], pieces, line, back.at - riseWindow, back.at);
+    const afterCue = mixOver(operation.levels?.[music.layer.id], pieces, line, back.at, back.at + riseWindow);
+    const rise = beforeCue !== null && afterCue !== null ? round(afterCue - beforeCue, 1) : null;
+    if (rise !== null) dropSaid = { at: back.at, cue: back.name, before: beforeCue, after: afterCue, rise };
+    notes.push(`the music stays ${musicOut ? "out" : "at its bed"} until the song's ${back.name} at ${back.at} s, ${round(back.at - end, 2)} s after the line's last word, and hits back on it${rise === null ? " (not measured)" : `: ${signed(rise)} LU there (${beforeCue} to ${afterCue} LUFS, ${riseWindow} s each side, measured)`}`);
+  } else if (back && out && upAt !== null && upAt < back.at - 0.02) notes.push(`the music ${musicOut ? "drops out for the line" : "sits at its bed under the line"} and is back by ${upAt} s (${Math.abs(round(upAt - end, 1))} s ${upAt >= end ? "after" : "before"} the line ends): the dip ends on the song's section cue there, not on the beat at ${back.at} s`);
+  else if (back && out && back.kind === "beat") notes.push(`the music ${musicOut ? "drops out for the line" : "sits at its bed under the line"} and hits back on the beat at ${back.at} s (${round(back.at - end, 1)} s after the line${back.downbeat != null ? `; the downbeat at ${back.downbeat} s is ${round(back.downbeat - end, 1)} s after${back.downbeat - end <= 4 ? `: wait:${Math.min(4, Math.ceil((back.downbeat - end) * 10) / 10)} waits for it` : ""}` : ""})`);
+  // A dip joined with one under another line stays down past the beat: the note says when it is back.
+  else if (back && duck && !out && upAt !== null && upAt > back.at + 0.02) notes.push(`the music stays down with the dip under the next sound and comes back up at ${upAt} s (not on the beat at ${back.at} s)`);
+  else if (back && duck && !out && upAt !== null && upAt < back.at - 0.02) notes.push(`the music is back up by ${upAt} s, ${Math.abs(round(upAt - end, 1))} s ${upAt >= end ? "after" : "before"} the line ends: the dip ends on the song's section cue there, not on the beat at ${back.at} s`);
+  else if (back && duck) notes.push(out ? `the music ${musicOut ? "drops out for the line" : "sits at its bed under the line"} and hits back on the downbeat at ${back.at} s (${round(back.at - end, 1)} s after the line)` : `the music comes back up on the beat at ${back.at} s`);
+  else if (out) notes.push("no beats measured on the music: it comes back over 0.8 s after the line");
+  // A later keep_line in this edit that joins this dip rewrites this note (refreshEarlier).
+  if (notes.length > before0 && duck && upAt !== null)
+    returnLink = { sceneId: scene.id, musicId: music.layer.id, start, end, at: upAt, index: before0, under: volumeAt(music.layer, (start + end) / 2), level, bedFull: over?.measured?.under };
+  if (duck && !out && operation.dip === undefined && over && !over.own) notes.push("dropout:true takes the music out under the line and hits back on the next downbeat");
+  // The dips that follow on from one another around this line (each kept line its own level).
+  const chainSaid = dipChain(scene, music.layer, start, end);
+  const chainLink = { sceneId: scene.id, musicId: music.layer.id, start, end };
+  return { duck, way, out, mix, gainSaid, bedSaid, dropSaid, chainSaid, chainLink, returnLink };
+}
 
+// Step 4: when lifting over untouched music, remove redundant earlier dips and report any shared dip still holding the song down.
+function reconcileLiftWithEarlierDips({ scene, operation, kept, music, start, end, over, ways, way, untouched, duck, mix, notes, sceneLines }) {
   // A lift (asked, the default, or the churn fallback) replaces a dip an earlier keep_line left
   // under this line: that dip goes, unless it also holds another kept line or another heard sound
   // (a voice-over duck_audio dipped for), and the note names it.
@@ -619,11 +621,40 @@ export function mixLineWithMusic({ document, scene, operation, owner, kept, star
       const song = round(heard, 1);
       notes.push(`a dip already under this stretch holds ${music.layer.name} at ${song} LUFS (${round(song - over.measured.under, 1)} LU from its own ${over.measured.under}): the line is ${signed(round(mix.line - song, 1))} LU over the song as heard`);
       const total = round(powerSum(mix.line, song), 1);
-      mix = { ...mix, under: total, change: Number.isFinite(mix.around) ? round(total - mix.around, 1) : mix.change };
+      return { ...mix, under: total, change: Number.isFinite(mix.around) ? round(total - mix.around, 1) : mix.change };
     }
   }
-  if (ways) waysSaid = { ways: waysText(ways, level), way: way ?? (out ? "out" : "dip") };
-  if (ways) levelsLink = { ways, level, way: waysSaid.way, note: wayNote >= 0 ? wayNote : null };
+  return mix;
+}
+
+/**
+ * Levels a kept line against the music layer, ducks or drops out the music (handling volume_churn,
+ * shared beds, beat returns, and earlier dips), and records receipt fields/notes.
+ */
+export function mixLineWithMusic({ document, scene, operation, owner, kept, start, end, volume, sound, music, notes, config }) {
+  const plan = planMusicMix(scene, owner, music, start, end, volume, sound, operation, notes, config);
+  let { way, out } = plan;
+  const { level, over, ways, untouched, gainStage, tooQuiet, dip, outSaid } = plan;
+  let { mix, gainSaid, wayNote, applyWayLevel } = applyLineLeveling({
+    owner, kept, volume, level, over, ways, way, untouched, out, dip, outSaid, tooQuiet, gainStage, operation, notes, defaultDip: config.defaultDip,
+  });
+
+  let duck = null;
+  let bedSaid = null;
+  let dropSaid = null;
+  let chainSaid = null;
+  let chainLink = null;
+  let returnLink = null;
+  // A kept sound the music does not mask: no dip at all.
+  if (way !== "lift" && !untouched && !(over?.own && !out && dip >= level)) {
+    ({ duck, way, out, mix, gainSaid, bedSaid, dropSaid, chainSaid, chainLink, returnLink } = applyMusicDip({
+      document, scene, operation, kept, music, start, end, level, over, ways, way, out, dip, mix, gainSaid, wayNote, applyWayLevel, notes, config,
+    }));
+  }
+
+  mix = reconcileLiftWithEarlierDips({ scene, operation, kept, music, start, end, over, ways, way, untouched, duck, mix, notes, sceneLines: config.sceneLines });
+  const waysSaid = ways ? { ways: waysText(ways, level), way: way ?? (out ? "out" : "dip") } : null;
+  const levelsLink = ways ? { ways, level, way: waysSaid.way, note: wayNote >= 0 ? wayNote : null } : null;
   if (operation.wait !== undefined && !out) notes.push("wait is ignored without dropout:true (it is how long the music stays out for the next downbeat)");
 
   return { duck, mix, gainSaid, waysSaid, bedSaid, dropSaid, chainSaid, chainLink, returnLink, levelsLink };

@@ -16,12 +16,13 @@ import {
   layersOf,
   mediaSizeOf,
   sceneOf,
+  sourcesOf,
   speechMapOf,
 } from "./quality/checkView.js";
 import { DEFAULT_FPS, inkBox, kinoTimeline } from "./quality/kinoTimeline.js";
 import { area, boxAt, frameAt, insideShare, intersection, visibleBoxAt } from "./quality/model.js";
 
-function buildDocument({ layers = [], cues = [], clipLinks = [], duration = 12 } = {}) {
+function buildDocument({ layers = [], cues = [], clipLinks = [], sources, duration = 12 } = {}) {
   const built = layers.map((layer) => {
     const { type, animations = [], ...fields } = layer;
     const named = animations.map((animation, index) => ({
@@ -43,6 +44,7 @@ function buildDocument({ layers = [], cues = [], clipLinks = [], duration = 12 }
     })],
     cues,
     clipLinks,
+    ...(sources !== undefined ? { sources } : {}),
   }));
 }
 
@@ -192,4 +194,30 @@ test("Check View helpers degrade cleanly when called with view = null and detach
   assert.equal(mediaSizeOf(ctx, "/api/media/bad.mp4"), null);
   assert.equal(speechMapOf(ctx).get("a")?.music, true);
   assert.equal(speechMapOf({}).size, 0);
+  assert.equal(sourcesOf(null, {}), null);
+  const customSources = [{ name: "brief", text: "Local motion studio" }];
+  assert.deepEqual(sourcesOf(null, { sources: customSources }), customSources);
+});
+
+test("own_words reads document.sources through Check View and stays silent when unset", async () => {
+  const titleLayer = {
+    type: "text", id: "headline", name: "Headline", text: "Quantum velocity unleashed",
+    fontFamily: "Noto Serif", fontSize: 72, fill: "#ffffff", textResize: "width-height", x: 200, y: 200,
+  };
+  // Neither document.sources nor ctx.sources set -> silent (preserves qualityRules.test.js contract).
+  const withoutSources = createCheckView(buildDocument({ duration: 4, layers: [titleLayer] }), "main", { fonts: defaultFonts });
+  assert.equal(sourcesOf(withoutSources, {}), null);
+  const silentResult = await runQuality(withoutSources, { codes: ["own_words"], pixels: false });
+  assert.deepEqual(silentResult.findings, []);
+
+  // document.sources present -> own_words flags invented copy directly via Check View without ctx.sources.
+  const withSources = createCheckView(buildDocument({
+    duration: 4,
+    layers: [titleLayer],
+    sources: [{ name: "readme", text: "A calm local video tool for clear product demos." }],
+  }), "main", { fonts: defaultFonts });
+  assert.equal(sourcesOf(withSources, {})?.length, 1);
+  const flagged = await runQuality(withSources, { codes: ["own_words"], pixels: false });
+  assert.equal(flagged.findings.length, 1);
+  assert.equal(flagged.findings[0].rule, "own_words");
 });

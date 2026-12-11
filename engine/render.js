@@ -96,6 +96,7 @@ function revealAttributes(state, reveal, context) {
   if (reveal.progress <= 0 || finite(state.width) <= 0 || finite(state.height) <= 0)
     return { attribute: "", sentinel: "", hidden: true };
 
+  // A repeated layer wipes over the box around all its copies, drawn by the general wipe.
   const copies = repeaterOf(state) && repeatBounds({ x: 0, y: 0, width: finite(state.width), height: finite(state.height) }, state);
   if (copies || isGeneralReveal(reveal)) {
     const box = copies || { x: 0, y: 0, width: finite(state.width), height: finite(state.height) };
@@ -115,6 +116,8 @@ function revealAttributes(state, reveal, context) {
     const dimension = horizontal ? Math.max(1e-6, finite(state.width)) : Math.max(1e-6, finite(state.height));
     const feather = reveal.softness / 100;
     const visibleLow = reveal.direction === "right" || reveal.direction === "down";
+    // Sweep the whole feather beyond the box at each endpoint. Clamping its stops to the
+    // box would pop half a feather into view at 0 and leave a faded strip until exactly 1.
     const edge = reveal.progress * (1 + feather);
     const from = (visibleLow ? edge - feather : 1 - edge) * dimension;
     const to = from + feather * dimension;
@@ -172,7 +175,10 @@ function effectContent(content, layer, state, context, paintBounds, drawnBounds 
   const bounds = { x: 0, y: 0, width: Math.max(0.001, finite(state.width)), height: Math.max(0.001, finite(state.height)) };
   let extent = expandEffectBounds(paintBounds ?? bounds, { strokeWidth: strokeReach(state) });
   extent = { ...extent, width: Math.max(0.001, extent.width), height: Math.max(0.001, extent.height) };
+  // Everything drawn so far, also where a later effect keeps the paint inside a smaller box.
   let drawn = mergeBounds([expandEffectBounds(drawnBounds ?? bounds, { strokeWidth: strokeReach(state) }), extent]);
+  // The scene's size and this layer's place in it, for effects that reach across the picture
+  // (lens flare) or stop at its edge (light rays). `tilted`: the matrix leaves out a 3D tilt.
   const scene = { width: context.width, height: context.height, matrix: multiply(parentWorldMatrix(state.parentId, context), layerMatrix(state)), tilted: hasTilt(state) };
   for (const frame of frames) {
     content = frame.effect.render({
@@ -183,18 +189,23 @@ function effectContent(content, layer, state, context, paintBounds, drawnBounds 
       parameters: frame.parameters,
       time: frame.time,
       progress: frame.progress,
+      // The operation lets an effect read its settings at other moments (particle births).
       operation: frame.operation,
       helpers: {
         defs: context.defs,
         id: (kind) => idFor(context, `effect-${kind}`),
         raster: context.raster,
         scene,
+        // layerType: pixel layers (video, image) have stair-stepped mattes that rim-light smooths.
         layerType: state.type ?? layer.type,
+        // cutout: the layer is a cut_out copy, whose matte fades out along its box (glow.js).
         cutout: Boolean(layer.cutoutOf),
         blurCopies: context.blurCopies,
         transform: multiply(context.rasterMatrix, multiply(parentWorldMatrix(state.parentId, context), layerMatrix(state))),
         clipSentinel: (matrix) => rasterClipBounds(state, context, matrix),
+        // Loaded .cube LUTs by src, for the lut effect (see the `luts` option of renderSceneSvg).
         luts: context.luts,
+        // The layer's measured luma levels for duotone, tritone and section-grade normalize.
         levels: context.levels?.get(layer.id),
         includeBounds: (next) => { extent = next; drawn = mergeBounds([drawn, next]); },
       },
@@ -213,6 +224,9 @@ function backdropHelpers(state, context) {
   };
 }
 
+// Geometry supplies the mask even when the layer's own Fill is off or translucent.
+// Media retain their source alpha; groups use their design box, and text uses glyph
+// outlines (including a color glyph's alpha image). This is separate from hit targets.
 function backdropSilhouette(layer, state, context, mediaContent, unit) {
   const white = { ...glassSilhouetteState(state), fill: "#FFFFFF", fillEnabled: true, strokeWidth: 0, strokes: null };
   if (layer.type === "text") {

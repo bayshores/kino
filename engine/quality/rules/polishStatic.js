@@ -1,12 +1,11 @@
 import { atFullOpacity, coversFrame, inMask, inRest, isHelperLayer, sec } from "../analysis.js";
-import { area, boxAt, chainOf, intersection, itemById, longestRun, mediaSizeOf, roundBox, runs, sceneOf, tweensOf, visibleBoxAt } from "../checkView.js";
+import { area, boxAt, chainOf, intersection, itemById, longestRun, roundBox, runs, sceneOf, tweensOf, visibleBoxAt } from "../checkView.js";
 import { coveredAt } from "../techniques.js";
-import { looksLikeScreen } from "../../imageFacts.js";
 import { frozenStretches } from "./screens.js";
 import { safeRect } from "./layout.js";
 import { volumeAt } from "../../animation.js";
 import { mediaPlaybackRange } from "../../playback.js";
-import { FRAME, frameShare, importantPictures, percent, pictureShown, samplesIn, seconds, spanOf, unionOf } from "./polishShared.js";
+import { FRAME, frameShare, importantPictures, motionAt, percent, pictureShown, samplesIn, screenSize, seconds, spanOf, unionOf } from "./polishShared.js";
 
 // ---------------------------------------------------------------- cut_off_at_rest
 
@@ -108,48 +107,6 @@ const HOLD_EASING = [0.37, 0, 0.63, 1];
 const PICTURE_MOTIONS = ["slow-push", "drift"];
 const TEXT_MOTIONS = ["type-kinetic", "drift"];
 
-/** The file facts of a picture that reads as a screenshot (engine/imageFacts.js), or null. */
-export function screenSize(ctx, item) {
-  const size = item.kind === "image" ? mediaSizeOf(ctx, item) : null;
-  return size && looksLikeScreen(size) ? size : null;
-}
-
-// True when something on screen visibly moves at a sample.
-export function motionAt(model, index, { creep = true } = {}) {
-  return model.items.some((item) => layerMovingAt(model, item, index, 0.002, { creep }));
-}
-
-/**
- * True when this one layer visibly moves at a sample (motionAt's test). Layers under `least` of
- * the frame do not count; frozen_screen counts a cursor of any size (least 0).
- */
-export function layerMovingAt(model, item, index, least = 0.002, { creep = true } = {}) {
-  if (item.isMask || item.kind === "group") return false;
-  const before = Math.max(0, index - samplesIn(model, 0.5));
-  const time = model.times[index];
-  const opacity = item.samples.opacity[index];
-  if (opacity < 0.05 && item.samples.opacity[before] < 0.05 && !item.samples.moving?.[index]) return false;
-  const box = boxAt(item, index);
-  const share = frameShare(model, box);
-  if (share < least || share <= 0 || coveredAt(model, item, index)) return false;
-  if (item.kind === "video" && opacity >= 0.3 && share >= 0.03 && !frozenAt(model, item, time)) return true;
-  if (item.samples.moving?.[index]) return true;
-  if (opacity >= 0.05 && tweensOf(model, item.id).some((tween) => tween.keys.some((key) => key.startsWith("effect.")) && time > tween.start && time < tween.end)) return true;
-  if (before === index) return false;
-  if (Math.abs(opacity - item.samples.opacity[before]) >= 0.08) return true;
-  const old = boxAt(item, before);
-  const moved = Math.max(Math.abs(box.x0 - old.x0), Math.abs(box.y0 - old.y0), Math.abs(box.x1 - old.x1), Math.abs(box.y1 - old.y1));
-  const speed = (moved * model.fps) / (index - before) / Math.hypot(model.width, model.height);
-  return speed >= 0.01 || (creep && share >= 0.3 && speed >= 0.004);
-}
-
-// A clip frozen by a Speed animation that reaches 0, until a later one plays it again.
-export function frozenAt(model, item, time) {
-  const last = (model.retimes ?? []).filter((entry) => entry.itemId === item.id && entry.start <= time)
-    .reduce((latest, entry) => (!latest || entry.start >= latest.start ? entry : latest), null);
-  return Boolean(last && last.to === 0 && time >= last.end);
-}
-
 // Total eased edge travel (frame pixels) needed over `duration` to clear the held_static speed bar
 // by 1.2 s from each end, with 10% margin.
 function easedHoldTravel(model, box, duration) {
@@ -158,6 +115,9 @@ function easedHoldTravel(model, box, duration) {
   return (1.1 / ends) * (frameShare(model, box) >= 0.3 ? 0.004 : 0.01) * diagonal * duration;
 }
 
+// Whether any sound plays from `from` to `to` (audio or video layer of the scene at audible
+// volume) and whether it changes there (starts, stops, volume moves, or a song reaches its end).
+// Without the raw scene: falls back to model.audio with no change.
 function soundIn(model, ctx, from, to) {
   const scene = sceneOf(model, ctx);
   if (!scene) return { heard: Boolean(model.audio), changes: false };
@@ -185,12 +145,17 @@ function soundIn(model, ctx, from, to) {
 
 const changeHint = (keep) => ({ kind: "hint", text: `End the scene at ${keep}s (lengthen earlier shots to keep the running time), bring one more element in after ${keep}s (the link or call to action), or end the song under the card.` });
 
+// An end card where only a slow push or drift moves (under the 1% bar a large picture is let off
+// with) for over END_FROZEN s, the sound not changing: it reads as frozen all the same (a 3% push
+// over the last 6 s judged a frozen card). A bigger push would look wrong on a card, so the fix
+// is a change: end sooner, bring one more element in partway, or let the song end there.
 function creepingEnd(model, ctx) {
   const last = runs(model.times.length, (index) => !motionAt(model, index, { creep: false }) && !inRest(model, model.times[index])).at(-1);
   if (!last || last.to !== model.times.length - 1) return null;
   const from = model.times[last.from];
   const length = model.duration - from;
   if (length <= END_FROZEN || from < 2) return null;
+  // The song fading out over the last 2 s does not carry the seconds before it.
   const sound = soundIn(model, ctx, from, Math.max(from + 1, model.duration - 2));
   if (sound.changes) return null;
   const keep = sec(from + END_KEEP);
@@ -202,15 +167,23 @@ function creepingEnd(model, ctx) {
   };
 }
 
+// The end card's push: everything shown on the card grows together about the card's middle (a
+// camera pushing in), not a drift of one small layer. Each top layer (a group with its children)
+// gets one slow eased scale over the hold, moved outward with the card. The scale is the least that
+// makes the card's largest layer pass the held_static bar, at least END_PUSH_MIN; past END_PUSH_MAX
+// the card is too small for a push to show, and the fix is the cut. A plain full-frame shape stays.
 function cardPush(model, run) {
   const middle = Math.round((run.from + run.to) / 2);
   const start = model.times[run.from];
   const duration = model.duration - start;
+  // A cut_out's source that shows stays in: it must grow with its copy, which sits on its pixels.
   const shown = model.items.filter((item) => !inMask(model, item) && item.kind !== "group" && !item.source?.sceneBackground && item.samples.opacity[middle] >= 0.3
     && !coveredAt(model, item, middle) && (["image", "video", "text"].includes(item.kind) || !coversFrame(model, item)));
   if (!shown.length || duration < 1.2) return null;
   const card = unionOf(shown.map((item) => boxAt(item, middle)));
   const [cx, cy] = [(card.x0 + card.x1) / 2, (card.y0 + card.y1) / 2];
+  // The average speed the push must give some layer's fastest edge: an edge `reach` from the card's
+  // middle travels reach times (scale - 1).
   const needed = Math.min(...shown.map((item) => {
     const box = boxAt(item, middle);
     const reach = Math.max(Math.abs(box.x0 - cx), Math.abs(box.x1 - cx), Math.abs(box.y0 - cy), Math.abs(box.y1 - cy));
@@ -218,6 +191,7 @@ function cardPush(model, run) {
   }));
   if (needed > END_PUSH_MAX) return null;
   const scale = Math.round(Math.max(END_PUSH_MIN, needed) * 1000) / 1000;
+  // One push per top layer. A scale animation that spans under 60% of the hold leaves the card to the cut.
   const tops = [...new Set(shown.map((item) => chainOf(model, item).at(-1)))];
   const busy = tops.some((top) => chainOf(model, top).flatMap((entry) => tweensOf(model, entry.id))
     .some((tween) => tween.end > start && tween.keys.some((key) => key.startsWith("scale")) && tween.end - Math.max(tween.start, start) < 0.6 * duration));
@@ -231,6 +205,8 @@ function cardPush(model, run) {
   return { changes, itemId: main.id, why: `a slow push (scale 1 to ${scale}) on the whole end card at ${sec(start)}s` };
 }
 
+// The end card finding: dead silent air is cut; a held card under sound gets a slow push
+// (`push` marks a fix check {fix:"auto"} applies to layers the agent just placed too).
 function stillEnd(model, ctx, run, sound) {
   const from = model.times[run.from];
   const length = model.duration - from;
@@ -250,6 +226,8 @@ function stillEnd(model, ctx, run, sound) {
   };
 }
 
+// A cut_out copy sits on its source's pixels: a hold motion on one of them goes on the clip and
+// every copy of it, so the subject never shows twice.
 function withCutouts(model, change) {
   const item = itemById(model, change.itemId);
   const root = item?.cutoutOf && itemById(model, item.cutoutOf) ? item.cutoutOf : change.itemId;
@@ -257,6 +235,11 @@ function withCutouts(model, change) {
   return family.length > 1 ? family.map((other) => ({ ...change, itemId: other.id })) : [change];
 }
 
+/**
+ * The motion for one hold, or null: the largest picture or text shown there moves just fast
+ * enough for the eye, a push of 2 to 4% or a drift of at most 4% of the frame diagonal, in a
+ * property nothing else animates then. The deck's techniques go first.
+ */
 function holdMotion(model, run, ctx) {
   const middle = Math.round((run.from + run.to) / 2);
   const candidates = model.items.filter((item) => ["image", "video", "text"].includes(item.kind) && !isHelperLayer(model, item) && !["decor", "background"].includes(item.role)
@@ -267,10 +250,12 @@ function holdMotion(model, run, ctx) {
   const end = run.to === model.times.length - 1 ? model.duration : model.times[run.to];
   const duration = end - start;
   if (duration < 1.2) return null;
+  // A screenshot frozen_screen finds still here gets its stronger push instead (rules/screens.js).
   if (screenSize(ctx, main) && frozenStretches(model, main).some((still) => still.from <= run.to && run.from <= still.to)) return null;
   const box = boxAt(main, middle);
   const diagonal = Math.hypot(model.width, model.height);
   const travel = easedHoldTravel(model, box, duration);
+  // Properties another animation of the layer (or a group around it) moves during the hold.
   const busy = new Set(chainOf(model, main).flatMap((entry) => tweensOf(model, entry.id)).filter((tween) => tween.start < end && tween.end > start).flatMap((tween) => tween.keys));
   const free = (...keys) => !keys.some((key) => busy.has(key));
   const deck = new Set((ctx.deck?.cards ?? []).map((card) => card.tag));
@@ -282,18 +267,22 @@ function holdMotion(model, run, ctx) {
       const scale = 1 + (2 * travel) / Math.max(box.x1 - box.x0, box.y1 - box.y0);
       if (scale <= 1.04) return { ...base, technique, scale: Math.round(Math.max(1.02, scale) * 1000) / 1000, why: `a slow push on ${ctx.name(main)} at ${sec(start)}s` };
     }
+    // Only a text that sizes itself to its line: in a fixed box, wider letters would wrap.
     if (technique === "type-kinetic" && free("letterSpacing") && main.textAlign === "center" && main.textResize === "width-height") {
       const gaps = Math.max(1, String(main.text ?? "").length - 1);
       const spread = (2 * travel) / gaps;
+      // Letter spacing is a percentage of the font size (engine/letterSpacing.js): at most 12% more.
       const percentMore = (100 * spread) / ((main.fontSize ?? 48) * (main.samples.scale[middle] || 1));
       if (percentMore <= 12) return { ...base, technique, spacing: Math.round(percentMore * 10) / 10, why: `the letters of ${ctx.name(main)} spread slowly from ${sec(start)}s` };
     }
     if (technique === "drift") {
       const distance = Math.round(Math.min(travel, 0.04 * diagonal));
+      // A picture inside a mask or a clipping group would show its edge: it only gets the push.
       if (main.kind !== "text" && main.clipIds?.length) continue;
       const sideways = main.kind !== "text" && free("x");
       if (sideways) return { ...base, technique, dx: -distance, dy: 0, why: `a slow drift of ${ctx.name(main)} at ${sec(start)}s` };
       if (free("y")) {
+        // The room above and below: to the safe area's edge, or to the nearest other thing shown.
         const others = model.items.filter((item) => item !== main && !item.isMask && item.kind !== "group" && !item.source?.sceneBackground && item.samples.opacity[middle] >= 0.3
           && !coversFrame(model, item)).map((item) => boxAt(item, middle)).filter((other) => other.x1 > box.x0 && other.x0 < box.x1);
         const above = Math.min(box.y0 - safe.y0, ...others.filter((other) => other.y1 <= box.y0).map((other) => box.y0 - other.y1));

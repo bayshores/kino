@@ -50,6 +50,18 @@ import {
   renameSceneAnimation, staggerSceneAnimations, updateLayerAnimation, updateSceneAnimations,
 } from "./operationAnimations.js";
 
+// Pure document editing operations shared by the editor and the agent server.
+//
+// Animation list contracts:
+// - A Color animation (`fill` in from or to) only draws on a layer with a Fill (paints.js). Every
+//   operation that adds one or changes its fill values refuses it on a layer without a Fill
+//   (add_animation, update_animation(s), add_layer/update_layer with animations). Existing ones
+//   still open and keep timing edits; parseDocument checks the paints themselves at the end.
+// - add_layer, update_layer, insert_component, add_scene, and update_scene with `layers` run the
+//   same Color, Resize, and Hide/Show checks on each animation (animationListCheck.js).
+// - update_animation(s) accept `enabled` as true or false and refuse any other value; parseDocument
+//   strips `enabled: true` so enabled animations are saved without the field.
+
 const AUDIO_CAPTION_OPS = new Set([
   "set_cues", "add_captions", "detect_beats", "add_sequence", "cut_speech", "sync_clips",
   "duck_audio", "fit_music", "place_broll", "keep_line", "place_sounds", "song_move",
@@ -73,6 +85,7 @@ const DOCUMENT_OPS = {
   unwaive_check(document, operation) {
     document.checkWaivers = withoutWaiver(document.checkWaivers, operation);
   },
+  // color_filter: a named look made of ordinary Color effects (colorFilter.js).
   color_filter(document, operation, context) {
     const filtered = applyOperations(document, colorFilterSteps(document, operation), {
       fonts: context.fonts, mediaBySrc: context.mediaBySrc, mediaById: context.mediaById, soundLevels: context.soundLevels,
@@ -81,6 +94,7 @@ const DOCUMENT_OPS = {
   },
   add_scene(document, operation) {
     const added = createScene({ ...nextScenePosition(document.scenes), ...operation.properties });
+    // A scene drifts through its holds only when asked (properties.drift, engine/camera.js).
     if (!added.drift) delete added.drift;
     const problem = backgroundAnimationProblem(added) || sceneAnimationProblem(added, []);
     if (problem) throw new Error(problem);
@@ -108,6 +122,8 @@ function applyBulkCreateOp(document, scene, operation, { mediaBySrc }) {
       throw new Error("bulk_create rows must include the header as the first row.");
     parsed = { header: operation.rows[0], rows: operation.rows.slice(1) };
   }
+  // MCP imports media separately with import_media. Filenames are row errors here; only
+  // the editor's upload phase has local image files to resolve before this pure operation.
   const plan = planBulkCreate(document, scene.id, parsed.header, parsed.rows, [], mediaBySrc ?? {});
   const next = applyBulkCreate(document, plan, mediaBySrc ?? {}, { deleteMissing: operation.deleteMissing ?? false });
   document.scenes = next.scenes;
@@ -118,6 +134,8 @@ function applyUpdateSceneOp(document, scene, operation, { reports }) {
   const previousLayers = scene.layers;
   Object.assign(scene, operation.properties, { id: scene.id });
   const refuse = (path, message) => { throw new Error(`update_scene ${path} ${message}`); };
+  // finish and letterbox are checked now and saved in their plain form (true is the starting
+  // point's numbers; false, null or 0 removes them), so a wrong value is refused on this call.
   if (operation.properties && Object.hasOwn(operation.properties, "finish")) {
     scene.finish = normalizeSceneFinish(scene.finish, "properties.finish", refuse);
     if (scene.finish === undefined) delete scene.finish;
@@ -126,10 +144,12 @@ function applyUpdateSceneOp(document, scene, operation, { reports }) {
     scene.letterbox = normalizeLetterbox(scene.letterbox, "properties.letterbox", refuse);
     if (scene.letterbox === undefined) delete scene.letterbox;
   }
+  // The scene's own shutter (projectSettings.js normalizeShutterAngle), checked on this call.
   if (operation.properties && Object.hasOwn(operation.properties, "shutterAngle"))
     try { normalizeShutterAngle(scene); } catch (error) { refuse("properties.shutterAngle", error.message.replace(/^shutterAngle /, "")); }
   const problem = backgroundAnimationProblem(scene, previous) || sceneAnimationProblem(scene, previousLayers);
   if (problem) throw new Error(problem);
+  // A new length: whole-scene animations end at it (sceneLength.js); the board follows after the whole edit.
   if (operation.properties && Object.hasOwn(operation.properties, "duration") && scene.duration !== previous.duration) {
     const animations = followSceneLength(scene, previous.duration, { fps: document.fps });
     if (animations.length && reports) reports.set(operation, { sceneLength: { was: previous.duration, now: scene.duration, animations } });
@@ -137,6 +157,8 @@ function applyUpdateSceneOp(document, scene, operation, { reports }) {
 }
 
 function applyAddLayerOp(document, scene, operation, { fonts }) {
+  // A doodle is drawn here, where the layer it goes around (maybe added just before) and the fonts are known.
+  // poses become the layer's path and its Poses animation once it exists (poses.js).
   const { poses, ...properties } = operation.properties?.doodle === undefined
     ? operation.properties || {}
     : withDoodle(operation.properties, { scene, fonts, scenes: document.scenes });
@@ -146,6 +168,8 @@ function applyAddLayerOp(document, scene, operation, { fonts }) {
   validateMaskFields([added], properties, "add_layer");
   const problem = animationListProblem(added, [], scene.duration);
   if (problem) throw new Error(problem);
+  // Footage goes under a status-line badge on top of the stack (a small overlay that stays
+  // seen), so the agent never has to move the badge back above a clip it adds later.
   let at = scene.layers.length;
   if (added.type === "video" || added.type === "image") while (at > 0 && scene.layers[at - 1].move?.name === "status-line") at -= 1;
   scene.layers.splice(at, 0, added);
@@ -198,6 +222,9 @@ const SCENE_OPS = {
 // ---- Layer-level operation handlers ----
 
 const LAYER_OPS = {
+  // frame_shot {sceneId, layerId, size, samples?}: a hand-placed video layer gets kino's own shot
+  // layout (footage/layout.js frameShot): a crop around the face or mark, or a card over a blurred
+  // copy of itself. `marks` lists burned-in logos the crop keeps out when it can.
   frame_shot(document, scene, layer, operation) {
     if (isEffectivelyLocked(scene.layers, layer.id)) throw new Error("Unlock this layer before framing it.");
     const taken = new Set(document.scenes.flatMap((item) => item.layers.map((entry) => entry.id)));
@@ -232,16 +259,21 @@ const LAYER_OPS = {
       previousMedia: read(mediaIdFromSource(layer.src)), sceneDuration: scene.duration,
     });
     assertReplacementKeepsOverrides(document, layer, replacement);
+    // A field the replacement leaves out is gone (a still keeps no subject boxes).
     for (const key of Object.keys(layer)) if (!Object.hasOwn(replacement, key)) delete layer[key];
     Object.assign(layer, replacement);
   },
   convert_to_shape(_document, scene, layer) {
     scene.layers = scene.layers.map((item) => item === layer ? convertLayerToShape(layer) : item);
   },
+  // outline_text {layerId}: the letters become path layers in a group; the text stays, hidden (outlineText.js).
   outline_text(_document, scene, layer, _operation, { fonts }) {
     const { group, letters, hidden } = outlineTextLayers(layer, fonts);
     scene.layers = scene.layers.flatMap((item) => item === layer ? [hidden, group, ...letters] : [item]);
   },
+  // set_component_overrides and reset_component_overrides: an instance's own changes to layers of
+  // its main component (componentOverrides.js). Paths join source layer IDs with "/" (through
+  // nested instances, not groups); parseDocument later drops entries equal to the main component.
   set_component_overrides(document, _scene, layer, operation) {
     const scenesById = new Map(document.scenes.map((item) => [item.id, item]));
     storeOverrides(layer, componentOverridesWithPatch(layer, scenesById, operation.overrides, { replace: operation.replace ?? false }));
@@ -251,6 +283,7 @@ const LAYER_OPS = {
   },
   update_layer(document, scene, layer, operation, { fonts, reports }) {
     let changes = operation.properties?.doodle === undefined ? operation.properties : withDoodle(operation.properties, { scene, fonts, scenes: document.scenes, layer });
+    // poses become the layer's path and its Poses animation after the other changes (poses.js).
     const poses = changes?.poses;
     if (poses !== undefined) {
       changes = { ...changes };
@@ -260,14 +293,18 @@ const LAYER_OPS = {
     validateMaskFields([layer], changes, "update_layer");
     const previousAnimations = layer.animations;
     const before = { ...layer };
+    // axes merge per axis (fontAxes.js): {axes:{wdth:80}} keeps a set wght, {wdth:null} drops one.
+    // A script layer's values merge too (scriptLayer.js scriptPatch).
     const properties = scriptPatch(layer, changes?.axes ? { ...changes, axes: mergeAxes(layer.axes, changes.axes) } : changes);
     const next = patchTextLayer(layer, boxStylePatch(layer, properties));
     if (!Object.hasOwn(next, "textStyleRanges")) delete layer.textStyleRanges;
     Object.assign(layer, next, { id: layer.id, type: layer.type });
     if (poses !== undefined) applyPoses(layer, poses);
+    // Its presets and volume animations move with it unless this op sets the animations itself.
     if (!Object.hasOwn(operation.properties ?? {}, "animations")) reportMoved(reports, operation, [...carryPresets(before, layer, { document, fonts }), ...carryVolume(before, layer)]);
     const problem = animationListProblem(layer, previousAnimations, scene.duration);
     if (problem) throw new Error(problem);
+    // Its cut-outs (cut_out) stay on the same frames of the clip (cutoutTiming.js).
     followClipTiming(scene, before, layer);
   },
   delete_layer(_document, scene, layer) {
@@ -284,6 +321,8 @@ const LAYER_OPS = {
     }
     const gone = scene.layers.filter((l) => deleted.has(l.id));
     scene.layers = scene.layers.filter((l) => !deleted.has(l.id));
+    // A move whose last layer or animation went leaves the scene too (its record would otherwise
+    // keep counting its techniques in check), and strips its leftover show/hide steps (moveLeftovers.js).
     if (scene.moves?.length) {
       settleDeletedMoves(scene, gone);
       const holds = (l, id) => l.move?.instance === id || animationTreeEntries(l.animations).some(({ animation }) => String(animation.id ?? "").startsWith(`${id}.`));
@@ -300,10 +339,13 @@ export function applyOperations(source, operations, { fonts, mediaBySrc, mediaBy
     throw new Error("Provide an array of at most 1000 editing operations.");
   const document = structuredClone(source);
   const context = { fonts, mediaBySrc, mediaById, reports, soundLevels };
+  // A board that tiles the video or its music now follows a small change to that length made by
+  // any of these operations (sceneLength.js); measured once before and once after them.
   const boardBefore = boardSpanBefore(document);
   const lengthsBefore = new Map(document.scenes.map((scene) => [scene.id, scene.duration]));
 
   for (const given of operations) {
+    // An op that names a song a song_move split reaches each of its pieces too (songMoves.js).
     for (const operation of songPieceOperations(document, given)) {
       if (!operation || typeof operation !== "object")
         throw new Error("Each operation must be an object.");
@@ -311,6 +353,7 @@ export function applyOperations(source, operations, { fonts, mediaBySrc, mediaBy
         DOCUMENT_OPS[operation.type](document, operation, context);
         continue;
       }
+      // Cues, captions, beats, sequences and ducking (audioCaptionOperations.js); reports go to the agent.
       if (AUDIO_CAPTION_OPS.has(operation.type)) {
         applyAudioCaptionOperation(document, operation, { fonts, reports });
         continue;
@@ -347,12 +390,16 @@ export function applyOperations(source, operations, { fonts, mediaBySrc, mediaBy
 
   const boardFollow = followBoardLength(document, boardBefore);
   if (boardFollow && reports) reports.set(BOARD_FOLLOW, { boardFollow });
+  // A scene given another length by any operation (update_scene, fit_music): the full-frame pictures
+  // that hid at its old end hide at the new one, so the end is not bare background.
   for (const scene of document.scenes) {
     const layers = followLastLayers(scene, lengthsBefore.get(scene.id), { fps: document.fps });
     if (layers && reports) reports.set({ type: "layer_follow", sceneId: scene.id }, { layerFollow: { was: lengthsBefore.get(scene.id), now: scene.duration, ...layers } });
   }
   assertAxesInRange(source, document, fonts);
+  // A waiver on a layer lapses when the layer is deleted or its file changes (projectSettings.js).
   if (document.checkWaivers?.length) document.checkWaivers = keptWaivers(source, document);
+  // follow and audio behaviors save what they read from their layer (behaviorLinks.js).
   return refreshBehaviorLinks(parseDocument(document), { soundLevels });
 }
 
@@ -417,6 +464,7 @@ function createSceneMask(document, scene, { layerIds, maskLayerId, name, groupId
     : made.layers.map((layer) => (layer.id === made.groupId ? { ...layer, ...(maskInvert === undefined ? {} : { maskInvert }), ...(maskMode === undefined ? {} : { maskMode }) } : layer));
 }
 
+// maskInvert and maskMode change only a mask layer or a mask group (render.js maskDefinition).
 function validateMaskFields(layers, properties, operation) {
   const keys = ["maskInvert", "maskMode"].filter((key) => properties?.[key] != null);
   if (!keys.length) return;
@@ -466,12 +514,15 @@ function updateSceneLayers(document, scene, operation, fonts, reports) {
   for (const layer of scene.layers) if (old.has(layer.id)) followClipTiming(scene, old.get(layer.id), layer);
 }
 
+// update_layer and update_layers: a moved or resized layer's presets move with it (presetMove.js).
 function carryPresets(before, layer, { document, fonts }) {
   const { animations, moved } = movePresetAnimations(before, layer, { document, fonts });
   if (moved.length) layer.animations = animations;
   return moved.map((animation) => ({ layerId: layer.id, animationId: animation.id, name: animation.name }));
 }
 
+// update_layer and update_layers: a new volume on a sound layer whose Volume animations go to or
+// from its old volume scales those animations by new / old, so fades, dips and holds keep their shape.
 function carryVolume(before, layer) {
   const [was, now] = [Number(before?.volume ?? 1), Number(layer.volume ?? 1)];
   if ((layer.type !== "audio" && layer.type !== "video") || !(was > 0) || !(now >= 0) || Math.abs(was - now) < 1e-6 || !Array.isArray(layer.animations)) return [];

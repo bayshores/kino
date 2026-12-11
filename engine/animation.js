@@ -49,7 +49,8 @@ function cloneData(value, path = "value") {
 }
 
 // Objects already checked by cloneChecked. A document's layers are replaced, not changed in
-// place, when it is edited, so each is checked once and later frames copy it plainly.
+// place, when it is edited, so each is checked once and later frames copy it plainly (the
+// check's descriptors and paths were much of each frame's garbage).
 const checkedData = new WeakSet();
 function copyData(value) {
   if (value === null || typeof value !== "object") return value;
@@ -88,6 +89,9 @@ function cloneSharingAnimations(layer) {
   return copy;
 }
 
+// `parentPath` gives the path of the value that holds this one, and `key` this value's field
+// name or index in it (undefined for the top value). `ancestors` are the objects being copied
+// around this one, to catch a cycle.
 function cloneChecked(value, parentPath, key, ancestors) {
   if (value === null || typeof value === "string" || typeof value === "boolean") return value;
   const path = () => key === undefined ? parentPath()
@@ -117,6 +121,7 @@ function cloneChecked(value, parentPath, key, ancestors) {
     for (const field of Reflect.ownKeys(value)) {
       if (typeof field !== "string")
         throw new TypeError(`${path()} cannot contain symbol fields`);
+      // Refused before it is set, so a plain assignment below can never change the copy's prototype.
       if (field === "__proto__" || field === "constructor" || field === "prototype")
         throw new TypeError(`${path()}.${field} is unsafe`);
       const descriptor = Object.getOwnPropertyDescriptor(value, field);
