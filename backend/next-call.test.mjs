@@ -92,6 +92,9 @@ test("the direction's calls: a new video's brief with every line at once, the pl
   const line = (text) => ({ text, by: "guessed" });
   const brief = { rev: 1, fields: withAsk({ about: line("a"), message: line("m"), plays_on: line("p"), made_from: line("f"), look_sound: line("l"), never: line("n") }), log: [], noPlayback: { reason: "just start", rev: 1 } };
   assert.equal(statusMove({ brief }, unwaived).step, "write 5 treatments", "the idea comes before the plan (T3)");
+  const blank = statusMove({ brief }, unwaived).call.input.fields.treatments[0];
+  assert.match(blank.who, /; 40 characters at most>$/, "a placeholder names its length limit, so the first save is not refused for length");
+  assert.match(blank.idea, /; 120 characters at most>$/);
   const plan = statusMove({ brief }, video);
   assert.equal(plan.step, "notes set_plan, build, then ask rough");
   assert.equal(plan.call.input.action, "set_plan");
@@ -100,6 +103,7 @@ test("the direction's calls: a new video's brief with every line at once, the pl
   // Unconfirmed: play it back, until the video is built, checked and looked at without one.
   const unconfirmed = { ...brief, noPlayback: null };
   assert.equal(statusMove({ brief: unconfirmed }, video).call.input.log[0].kind, "playback");
+  assert.match(statusMove({ brief: unconfirmed }, video).call.input.log[0].q, /300 characters at most>$/);
   const built = statusMove({ brief: unconfirmed, checked: { rev: 370 }, lastLook: "s1" }, video);
   assert.deepEqual([built.step, built.call], ["build on, then ask rough; play the brief back at your next ask", null]);
   assert.deepEqual(statusMove({ brief, checked: { rev: 370 }, lastLook: "s1" }, video).call, null, "settled and built: no plan to set");
