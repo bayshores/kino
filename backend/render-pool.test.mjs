@@ -10,7 +10,7 @@ import { serialize } from "node:v8";
 import { Resvg } from "@resvg/resvg-js";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { createRenderPool, processWorkerFactory, renderPoolSize, waitingPool } from "./render-pool.mjs";
-import { launchClosure, pinLaunchFiles, restartNeeded, unpinLaunchFiles } from "./launch-files.mjs";
+import { launchClosure, pinLaunchFiles, resolveNodeModules, restartNeeded, unpinLaunchFiles } from "./launch-files.mjs";
 import { frameReference } from "./render-output-audit.mjs";
 import { blendRenderSamples } from "./render-quality.mjs";
 import { encodeRenderPng } from "./render-png.mjs";
@@ -523,7 +523,7 @@ test("a worker started after the checkout changed still starts from the files th
     await writeFile(join(checkout, relative), bytes);
   }
   await writeFile(join(checkout, "package.json"), '{ "type": "module" }\n');
-  await symlink(fileURLToPath(new URL("../node_modules", import.meta.url)), join(checkout, "node_modules"), "dir");
+  await symlink(resolveNodeModules(), join(checkout, "node_modules"), "dir");
   const { folder } = await pinLaunchFiles({ root: checkout, tempRoot: directory });
   t.after(() => unpinLaunchFiles());
   // A real path: an Electron worker starts only when given its own __filename (raster-worker.cjs).
