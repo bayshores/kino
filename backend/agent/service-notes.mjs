@@ -239,13 +239,13 @@ export function createServiceNotes(ctx) {
 
   // notes {action:"ask", id:"C3"}: waits up to ASK_WAIT_MS for the person to answer stop C3 (a
   // checkpoint), then answers its status and their answer (read_as and words), or "waiting" with the
-  // same call to repeat (the CLI's `kino notes ask id=C3` repeats it until answered). It wakes when
-  // the stop changes (wakeStopWaiters), never polls the file. An answered stop returns at once.
+  // same call to repeat (the CLI's `kino notes ask id=C3` repeats it until answered). Waiting and
+  // wakeup live in stops.mjs (ctx.stops.wait). An answered stop returns at once.
   // Stops are the person's approval: no pick or words here (use notes answer for a chat reply).
   async function notesAskStop(record, id, input, meta) {
     const projectId = record.document.id;
     if (input.pick !== undefined) throw new AgentError("bad_input", `${id} is a stop: the person answers it in the kino app, or in the chat, where you record their reply with notes {action:"answer", id:"${id}", rev, words, read_as}.`);
-    const { round, known } = await waitForStop(record, id, meta.by === "you" ? 0 : deps.askWaitMs ?? ASK_WAIT_MS);
+    const { round, known } = await ctx.stops.wait(record, id, meta.by === "you" ? 0 : deps.askWaitMs ?? ASK_WAIT_MS);
     if (!round) throw new AgentError("not_found", `No stop ${id} in this project.${known.length ? ` Asked so far: ${known.map((entry) => `${entry.id} (${entry.kind})`).join(", ")}.` : ""} A stop is asked with notes {action:"checkpoint", id:"rough"} (or board, color, sound).`);
     // The person's dashboard answer is told here: its inbox line would say it again.
     let told = null;
@@ -257,40 +257,6 @@ export function createServiceNotes(ctx) {
     });
     const reply = stopWaitReply(round, told);
     return ctx.done(projectId, { ...reply, ...(round.status === "waiting" ? { nextCall: nextOf("notes", { action: "ask", id }) } : {}) });
-  }
-
-  // Wakes the waits on this project's stops (notesAskStop) after anything that can change a stop:
-  // the person's answer or reopen, an answer recorded from the chat, a stop that no longer stands.
-  const stopWaiters = new Map();
-
-  const wakeStopWaiters = (projectId) => { for (const wake of stopWaiters.get(projectId) ?? []) wake(); };
-
-  // Waits up to `ms` for stop `id` to leave "waiting". Answers {round, known}: the round as it is
-  // then (null when no such stop), and the stops asked so far. A waiting stop that no longer stands
-  // is closed first (liveStop). Reads the state again only after a change, never polls.
-  async function waitForStop(record, id, ms) {
-    const projectId = record.document.id;
-    await ctx.liveStop(record);
-    const read = async () => { const state = await agentState.read(projectId); return { round: state.stops?.find((entry) => entry.id === id) ?? null, known: (state.stops ?? []).map(({ id: each, kind }) => ({ id: each, kind })) }; };
-    let found = await read();
-    // One real timer for the whole wait: a jump of the wall clock neither ends it early nor holds it.
-    let over = false;
-    let wake = () => {};
-    const timer = setTimeout(() => { over = true; wake(); }, ms);
-    timer.unref?.();
-    try {
-      while (found.round?.status === "waiting" && ms > 0 && !over) {
-        const woken = new Promise((resolve) => { wake = resolve; });
-        const mine = wake;
-        stopWaiters.set(projectId, new Set([...(stopWaiters.get(projectId) ?? []), mine]));
-        await woken;
-        const left = stopWaiters.get(projectId);
-        left?.delete(mine);
-        if (!left?.size) stopWaiters.delete(projectId);
-        found = await read();
-      }
-    } finally { clearTimeout(timer); }
-    return found;
   }
 
   const answerData = (round) => ({ id: round.id, pick: round.pick, answer: questionAnswer(round), ...(round.words ? { words: round.words } : {}) });
@@ -720,5 +686,5 @@ export function createServiceNotes(ctx) {
     return area;
   }
 
-  return { history, keptLayersCheck, notes, radioSongOf, wakeStopWaiters };
+  return { history, keptLayersCheck, notes, radioSongOf };
 }

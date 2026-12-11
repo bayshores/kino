@@ -399,6 +399,7 @@ agentService = createAgentService({
   pointing: (projectId) => collaboration.pointing(projectId),
   async emit(projectId, event) {
     if (event.kind === "picks") { dashboard.publish({ type: "picks", picks: event.picks }); return; }
+    if (event.kind === "stops") { dashboard.publish({ type: "stops", projectId, stops: event.stops }); return; }
     collaboration.broadcast(projectId, { type: "agent-event", ...event });
     if (event.kind === "call") dashboard.publish({ type: "call", projectId, event: event.event, agent: await dashboardRoutes.agentSlice(projectId).catch(() => null) });
     if (event.kind === "note") dashboard.publish({ type: "note", projectId, note: event.note });

@@ -12,7 +12,7 @@ import { briefSummary } from "./agent/brief.mjs";
 import { judgeView } from "./agent/judge.mjs";
 import { triesView } from "./agent/tries.mjs";
 import { reactionMarks } from "./agent/reactions.mjs";
-import { keepAsking, StopError, stopRules, stopsSummary } from "./agent/stops.mjs";
+import { StopError, stopsSummary } from "./agent/stops.mjs";
 import { openNeeds } from "./agent/needs.mjs";
 import { libraryCatalog } from "./agent/library-catalog.mjs";
 import { createDashboardMix } from "./dashboard-mix.mjs";
@@ -54,6 +54,7 @@ async function mapServiceError(work) {
 
 export function createDashboardRoutes(deps) {
   const { store, agentService, agentState, dashboard, look, frameCache, loadFonts, fontCatalog, json, body, sendFile, attachmentName, dataDirectory, mediaRoot } = deps;
+  const stopStore = deps.stops ?? agentService?.stops ?? null;
   const now = deps.now ?? Date.now;
   const live = deps.live ?? null;
   const crew = deps.crew ?? null;
@@ -115,32 +116,14 @@ export function createDashboardRoutes(deps) {
     await projectRecord(input?.project);
     const projectId = input.project;
     if (!["answer", "reopen", "keep_asking"].includes(input.action)) throw httpError(400, "action is answer, reopen or keep_asking.");
-    let summary;
     try {
-      if (input.action === "answer") summary = await agentService.answerStop(projectId, input);
-      else if (input.action === "reopen") summary = await agentService.reopenStop(projectId, input);
-      else summary = await agentState.update(projectId, (state) => keepAsking(state));
+      if (input.action === "answer") return { stops: await stopStore.answerFromDashboard(projectId, input) };
+      if (input.action === "reopen") return { stops: await stopStore.reopen(projectId, input) };
+      return { stops: await stopStore.keepAsking(projectId) };
     } catch (error) {
       if (!(error instanceof StopError)) throw error;
-      if (error.details?.stops) dashboard.publish({ type: "stops", projectId, stops: error.details.stops });
       throw httpError(STOP_REFUSALS[error.code] ?? 409, error.message);
     }
-    dashboard.publish({ type: "stops", projectId, stops: summary });
-    await agentService.afterYourStop?.(projectId);
-    return { stops: summary };
-  }
-
-  async function settleStops() {
-    for (const project of await store.listProjects()) {
-      const summary = await agentService.settleStop(project.id);
-      if (summary) dashboard.publish({ type: "stops", projectId: project.id, stops: summary });
-    }
-  }
-
-  async function waitingStops(projects, ids) {
-    const known = [...new Set(ids)].filter((id) => id && projects.some((project) => project.id === id));
-    const found = await Promise.all(known.map(async (id) => [id, stopsSummary(await agentState.read(id)).waiting]));
-    return Object.fromEntries(found.filter(([, waiting]) => waiting));
   }
 
   async function snapshot(projectId) {
@@ -153,7 +136,7 @@ export function createDashboardRoutes(deps) {
       record: record ? { revision: record.revision, document: record.document, updatedAt: record.updatedAt } : null,
       comments: record?.comments ?? [],
       agent: chosen ? await agentSlice(chosen) : null,
-      waitingStops: await waitingStops(projects, [chosen, current, ...[...agents.values()].map((agent) => agent.projectId)]),
+      waitingStops: stopStore ? await stopStore.waitingMap(projects, [chosen, current, ...[...agents.values()].map((agent) => agent.projectId)]) : {},
       events: chosen ? await agentState.events(chosen, { limit: 200 }) : [],
       approvals: dashboard.approvals(), hold: dashboard.hold(), settings: dashboard.settings(),
       renders: await agentService.renderJobs(), agents: [...agents.values()],
@@ -577,7 +560,7 @@ export function createDashboardRoutes(deps) {
     if (route === "settings" && method === "PUT") {
       const before = dashboard.settings();
       const settings = await dashboard.updateSettings(await body(req, 16 * 1024));
-      if (JSON.stringify(stopRules(before.approvals, before.limits)) !== JSON.stringify(stopRules(settings.approvals, settings.limits))) await settleStops();
+      await stopStore?.settleIfRulesChanged(before, settings);
       if (settings.compute.frameCacheMegabytes !== before.compute.frameCacheMegabytes) await frameCache.limit(settings.compute.frameCacheMegabytes * 1024 * 1024);
       if (renderCache && settings.compute.renderCacheMegabytes !== before.compute.renderCacheMegabytes) await renderCache.limit(settings.compute.renderCacheMegabytes * 1024 * 1024);
       if (deps.previewCache && settings.compute.previewCacheMegabytes !== before.compute.previewCacheMegabytes) await deps.previewCache.limit(settings.compute.previewCacheMegabytes * 1024 * 1024);

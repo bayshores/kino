@@ -93,7 +93,7 @@ export function createServiceNext(ctx) {
     const document = record.document;
     const state = await agentState.read(document.id);
     const video = await ctx.directionFacts(document);
-    const move = statusMove(state, video, ctx.stopRulesNow());
+    const move = statusMove(state, video, ctx.stops.rules());
     if (move.call && (advice || !hasBrief(state.brief) || !isAdvice(move.call))) return move.call;
     // Past a rough first pass with no locked direction: edit receipts name the lock call too.
     const lock = lockNeeded(state, video);
@@ -182,7 +182,7 @@ export function createServiceNext(ctx) {
     }
     // The stops this project's settings still ask (rough, color, sound): each leads to its pass's
     // edits, which the viewer, critic, review and versus would have to see again.
-    const stops = openStops(state, await ctx.videoFactsFor(document), ctx.stopRulesNow()).filter((stop) => stop.kind !== waiting?.kind);
+    const stops = openStops(state, await ctx.videoFactsFor(document), ctx.stops.rules()).filter((stop) => stop.kind !== waiting?.kind);
     if (stops.length && add("stops_open", `notes checkpoint ${stops.map((stop) => stop.kind).join(", ")}`, nextOf("notes", { action: "checkpoint", id: stops[0].kind }), `stop ${stops.map(openWords).join(", ")}`)) return gates;
     // The critic round is offered once (a real edit with none yet); the render never waits on it,
     // nor on the viewer, the critic's open lines or look review: they fold into its receipt (FOLDED_GATES).

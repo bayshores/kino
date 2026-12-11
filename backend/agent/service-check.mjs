@@ -181,7 +181,7 @@ export function createServiceCheck(ctx) {
     const projectId = record.document.id;
     const document = record.document;
     const codes = await ctx.syncCodes(projectId, document);
-    await ctx.liveStop(record);
+    await ctx.stops.live(record);
     await ctx.settleBoardNow(record);
     const state = await agentState.read(projectId);
     const focus = ctx.sceneFor(document, codes, input.scene, state.focus);
@@ -203,7 +203,7 @@ export function createServiceCheck(ctx) {
     if (lineNote) await ctx.nameLinesOnce(projectId, lineNote.key);
     // Past the build (built and checked once, no stop waiting, the storyboard stop not open): every
     // gate left before the final render. A gate that fails to work out leaves the line out.
-    const prebuild = waitingStop(state) || openStops(state, await ctx.directionFacts(document), ctx.stopRulesNow()).some((stop) => stop.kind === "board");
+    const prebuild = waitingStop(state) || openStops(state, await ctx.directionFacts(document), ctx.stops.rules()).some((stop) => stop.kind === "board");
     const finalNote = ctx.hasLayers(document) ? await ctx.finalNeedsNote(record, findings) : "";
     const toFinal = ctx.hasLayers(document) && state.checked && !prebuild ? await ctx.finalGates(record).then(ctx.toFinalLine, () => "") : "";
     const takes = await takesLine(projectId);
@@ -228,7 +228,7 @@ export function createServiceCheck(ctx) {
     // after the direction block, before the plan and the layer rows.
     const outline = projectOutline(record, {
       codes, focus: focus.id, page: input.page ?? 1, seen: state.seen ?? {}, full: input.full === true, notices: extra,
-      plan: state.plan, checks: `${checkSummary(findings, { unchecked, real: await isRealEdit(document) })}${finalNote ? ` · ${finalNote}` : ""}`, pointing, direction: [...statusLines(state, await ctx.directionFacts(document), ctx.stopRulesNow()), ...(controlsLine(state.brief?.controls) ? [controlsLine(state.brief.controls)] : []), ...(takes ? [takes] : []), ...(toFinal ? [toFinal] : []), ...(deckLine ? [deckLine] : []), ...(madeText ? [madeText] : []), ...(always ? [always] : []), ...(needs ? [needs] : []), ...(lineNote ? [lineNote.text] : []), ...(soundLine ? [soundLine] : []), ...(musicLine ? [musicLine] : [])],
+      plan: state.plan, checks: `${checkSummary(findings, { unchecked, real: await isRealEdit(document) })}${finalNote ? ` · ${finalNote}` : ""}`, pointing, direction: [...statusLines(state, await ctx.directionFacts(document), ctx.stops.rules()), ...(controlsLine(state.brief?.controls) ? [controlsLine(state.brief.controls)] : []), ...(takes ? [takes] : []), ...(toFinal ? [toFinal] : []), ...(deckLine ? [deckLine] : []), ...(madeText ? [madeText] : []), ...(always ? [always] : []), ...(needs ? [needs] : []), ...(lineNote ? [lineNote.text] : []), ...(soundLine ? [soundLine] : []), ...(musicLine ? [musicLine] : [])],
     });
     const stop = waitingStop(state);
     ctx.noteLive({ sceneId: focus.id });

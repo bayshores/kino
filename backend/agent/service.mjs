@@ -30,7 +30,7 @@ import { createFootageCache } from "../footage/analyze.mjs";
 import { createHeroCache } from "../footage/heroes.mjs";
 import { createPeopleCache } from "../footage/people.mjs";
 import { createSoundsCache } from "../footage/sounds.mjs";
-import { statusMove, waitingStop } from "./stops.mjs";
+import { statusMove, StopWaits, waitingStop } from "./stops.mjs";
 import { logCall, stepNameOf } from "./step-log.mjs";
 import { knownDropped, pickedType } from "./treatments.mjs";
 import { openFindingLines } from "./checks.mjs";
@@ -492,15 +492,15 @@ export function createAgentService(deps) {
         const saved = noteSave(await deps.saveDocument(projectId, ...rest));
         // Your write (an undo, a restore) or one you approved can change the work a waiting stop
         // showed: it closes now, so the dashboard never shows a stop kino would refuse to take.
-        await ctx.settleStopUnlocked(projectId);
+        await ctx.stops.settleUnlocked(projectId);
         return saved;
       });
     }
     return oneAtATime(projectId, async () => {
-      const round = waitingStop(await agentState.read(projectId)) ? await ctx.liveStop(await store.getProject(projectId)) : null;
+      const round = waitingStop(await agentState.read(projectId)) ? await ctx.stops.live(await store.getProject(projectId)) : null;
       // A revised storyboard (only board ops, answer() checked) saves while its board round waits.
       const revising = round && round.kind === "board" && meta.boardRevise?.id === round.id;
-      if (round && !revising) throw new ctx.StopWaits({ projectId, round });
+      if (round && !revising) throw new StopWaits({ projectId, round });
       // The crew (crew.mjs): this agent now holds the parts it changed, unless another agent
       // holds one of them; then nothing is saved and it waits.
       if (deps.crew && meta.live?.agent && !meta.live.replay) {
@@ -509,7 +509,7 @@ export function createAgentService(deps) {
       }
       const saved = noteSave(await deps.saveDocument(projectId, ...rest));
       // The waiting round shows the saved revision at once, before anything settles it as moved on.
-      if (revising && saved?.document) meta.boardRevise.answer = await ctx.reviseBoardStop(projectId, saved);
+      if (revising && saved?.document) meta.boardRevise.answer = await ctx.stops.reviseWaitingBoard(projectId, saved);
       return saved;
     });
   }
@@ -575,7 +575,7 @@ export function createAgentService(deps) {
       // No brief: an empty video is still in its brief; one with layers is a change to it, whose
       // passes before the final render are named by the call.
       if (!hasBrief(state.brief)) return { name: ctx.hasLayers(record.document) ? stepNameOf(null, { verb, input: asked }) : "brief", at };
-      const move = statusMove(state, await ctx.directionFacts(record.document), ctx.stopRulesNow());
+      const move = statusMove(state, await ctx.directionFacts(record.document), ctx.stops.rules());
       return { name: stepNameOf(move, { waiting: waitingStop(state)?.kind ?? null, verb, input: asked }), at };
     } catch { return null; }
   }
@@ -620,7 +620,7 @@ export function createAgentService(deps) {
         if (boardRevise?.answer && !reply.isError) reply = ctx.withRevisedAsk(reply, boardRevise.answer, safeInput);
       } catch (error) {
         // A stop asked while this write ran refused its save (saveDocument).
-        if (error instanceof ctx.StopWaits) {
+        if (error instanceof StopWaits) {
           refusedFor = error.waiting.round.id;
           reply = await caller.run(meta, () => ctx.waitingReply(error.waiting)).catch(errorReply);
         } else if (error instanceof ctx.LockWaits) {
@@ -712,5 +712,5 @@ export function createAgentService(deps) {
   // ---- entry point ------------------------------------------------------------------------
   const handlers = { status: ctx.status, edit: ctx.editVerb, check: ctx.check, look: ctx.lookAt, inspect: ctx.inspect, render: ctx.render, library: ctx.library, history: ctx.history, notes: ctx.notes, project: ctx.project };
 
-  return { call, verbs: VERBS, prepareImported: ctx.prepareImported, prepareOpened: ctx.prepareOpened, appSeen, appSeenWithin, listeningTo: (projectId) => tries.listening(projectId), renderJobs: ctx.renderJobs, cancelProjectRenders: ctx.cancelProjectRenders, picks, lanes: ctx.lanes, librarySample: ctx.librarySample, libraryStill: ctx.libraryStill, libraryWarm: ctx.libraryWarm, soundtrackMeasuring: (projectId) => ctx.exploring.get(projectId) ?? Promise.resolve(), answerStop: ctx.answerStop, reopenStop: ctx.reopenStop, afterYourStop: ctx.afterYourStop, boardPage: ctx.boardPage, boardData: ctx.boardData, boardShot: ctx.boardShot, settleStop: ctx.settleStop, currentProject: readCurrent, finalRefused: ctx.finalRefused };
+  return { call, verbs: VERBS, prepareImported: ctx.prepareImported, prepareOpened: ctx.prepareOpened, appSeen, appSeenWithin, listeningTo: (projectId) => tries.listening(projectId), renderJobs: ctx.renderJobs, cancelProjectRenders: ctx.cancelProjectRenders, picks, lanes: ctx.lanes, librarySample: ctx.librarySample, libraryStill: ctx.libraryStill, libraryWarm: ctx.libraryWarm, soundtrackMeasuring: (projectId) => ctx.exploring.get(projectId) ?? Promise.resolve(), stops: ctx.stops, answerStop: ctx.stops.answerFromDashboard, reopenStop: ctx.stops.reopen, afterYourStop: ctx.afterYourStop, boardPage: ctx.boardPage, boardData: ctx.boardData, boardShot: ctx.boardShot, settleStop: ctx.stops.settle, currentProject: readCurrent, finalRefused: ctx.finalRefused };
 }
