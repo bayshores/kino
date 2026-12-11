@@ -1,5 +1,6 @@
 import { normalizeFill } from "./paintValidation.js";
 import { LETTER_SPACING_LIMIT } from "./letterSpacing.js";
+import { fail, isRecord, requireFontSource, requireNumber as validateNumber, requireString } from "./validate.js";
 
 export const TEXT_STYLE_KEYS = Object.freeze([
   "fontFamily",
@@ -17,21 +18,9 @@ export const TEXT_STYLE_KEYS = Object.freeze([
 export const RANGE_ONLY_KEYS = Object.freeze(["rotation", "baselineShift", "scaleX", "scaleY"]);
 const ALL_RANGE_KEYS = Object.freeze([...TEXT_STYLE_KEYS, ...RANGE_ONLY_KEYS]);
 const STYLE_KEY_SET = new Set(ALL_RANGE_KEYS);
-const FONT_SOURCE_PATTERN =
-  /^\/api\/(?:(?:media\/[a-f0-9-]{36})|(?:fonts\/[a-z0-9_-][a-z0-9._-]*))\.(?:ttf|otf|woff|woff2)$/iu;
 const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const REMOVE = Symbol("remove text style property");
 const EMPTY_STYLE = Object.freeze({});
-
-function fail(path, message) {
-  throw new Error(`${path}: ${message}`);
-}
-
-function isRecord(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
 
 function ownValue(record, key, path) {
   const descriptor = Object.getOwnPropertyDescriptor(record, key);
@@ -58,27 +47,15 @@ function requireOffset(value, limit, path) {
 }
 
 function requireNumber(value, min, max, path) {
-  if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max)
-    fail(path, `must be a finite number from ${min} to ${max}`);
-  return value;
-}
-
-function validateFontSource(value, path) {
-  if (typeof value !== "string") fail(path, "must be text");
-  if (value.length > 512) fail(path, "cannot exceed 512 characters");
-  if (value && (!FONT_SOURCE_PATTERN.test(value) || value.includes("..")))
-    fail(path, "must be empty or a safe local font URL under /api/media or /api/fonts");
-  return value;
+  return validateNumber(value, path, min, max);
 }
 
 function normalizeStyleValue(key, value, path) {
   switch (key) {
     case "fontFamily":
-      if (typeof value !== "string") fail(path, "must be text");
-      if (value.length > 256) fail(path, "cannot exceed 256 characters");
-      return value;
+      return requireString(value, path, 256);
     case "fontSource":
-      return validateFontSource(value, path);
+      return requireFontSource(value, path);
     case "fontWeight":
       return requireNumber(value, 1, 1_000, path);
     case "fontStyle":

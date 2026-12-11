@@ -1,5 +1,6 @@
-import { MAX_TIME, createDocument, createLayer, createScene, parseDocument } from "./model.js";
+import { MAX_TIME, createDocument, createLayer, createScene, parseDocument, uid } from "./model.js";
 import { normalizePreset } from "./presetCatalog.js";
+import { isRecord } from "./validate.js";
 
 const ACTION_FAMILIES = Object.freeze([
   { name: "Opacity", keys: ["opacity"], metadata: ["discrete"] },
@@ -21,18 +22,10 @@ const ACTION_FAMILIES = Object.freeze([
 const FAMILY_BY_KEY = new Map(ACTION_FAMILIES.flatMap((family) => family.keys.map((key) => [key, family])));
 const TIMED_KINDS = new Set(["in", "out", "custom"]);
 
-function isRecord(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value) &&
-    [Object.prototype, null].includes(Object.getPrototypeOf(value));
-}
-
 function nextId(existing) {
   let value;
   do {
-    const raw = typeof globalThis.crypto?.randomUUID === "function"
-      ? globalThis.crypto.randomUUID()
-      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
-    value = `preset-action-${raw}`;
+    value = `preset-action-${uid()}`;
   } while (existing.has(value));
   existing.add(value);
   return value;
