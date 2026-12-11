@@ -4,7 +4,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { agentLog, boxChat, isWorking, rowSentence } from "./agentView.js";
-import { AGENT_APP_DIRECTORY, openSignInTerminal, pickedApp, useAgentApps } from "./promptBox.jsx";
+import { AGENT_APP_DIRECTORY, openSignInTerminal, pickedApp, useAgentApps } from "./agentApps.js";
 import { copyText } from "./copyText.js";
 import { noteState, timeOfDay } from "./format.js";
 import { needsYouRows } from "./state.js";

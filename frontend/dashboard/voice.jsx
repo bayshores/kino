@@ -6,7 +6,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { continuing, firstOpenMode, noVideoYet, renderStageInfo, undoableTurn, voiceLine } from "./agentView.js";
 import { continueAgent, frameUrl, openRender, startChatHere, stopContinued } from "./api.js";
 import { copyText } from "./copyText.js";
-import { openSignInTerminal, pickedApp, readinessState, useAgentApps } from "./promptBox.jsx";
+import { openSignInTerminal, pickedApp, readinessState, useAgentApps } from "./agentApps.js";
 import { continuePrompt } from "../../engine/continuePrompt.js";
 import { clock } from "./format.js";
 import { MaterialChoices } from "./live.jsx";
