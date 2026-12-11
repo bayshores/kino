@@ -1,9 +1,7 @@
-/* The dashboard: one centered frame, the agent's line under it and the shot strip at the bottom.
-   Two themes, dark and light (theme.js sets data-theme on the page); no purple. Square corners.
-   Text is the sans face; times, numbers and commands are the mono face. */
-/* The fonts and the shared colors are in ../base.css (shared with the viewer). The dashboard
-   sets its own colors here, inside .dash only. The backgrounds and --fg1, --fg2 stay six-digit
-   hex: the contrast test reads them. */
+/* Dashboard shell: dark/light semantic tokens, resets, text roles, topbar, pane shell,
+   bottom status line, command palette, full-screen primitives, responsive chrome, and theme switch.
+   Pane internals live in panes.css; timeline tracks and lanes live in timeline.css.
+   Keep .dash and :root[data-theme="light"] .dash six-digit hex tokens here (read by repo-rules). */
 
 .dash {
   --bg0: #0a0a0a;       /* the page */
@@ -42,6 +40,7 @@
   --gutter: clamp(24px, 3vw, 48px);
   --small: 11px;        /* captions, ruler times, chips */
   --focus-ring: 2px solid var(--accent);
+  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
   /* Unified motion language: fast-start deceleration on enter/hover/move, brisk exit. */
   --t-fast: 120ms;
   --t-ui: 180ms;
@@ -102,8 +101,7 @@
   --shade: rgb(0 0 0 / 0.18);
 }
 .dash *, .dash *::before, .dash *::after { box-sizing: border-box; }
-/* :where() keeps this reset at the weight of a plain element selector, so a button's own class
-   (.tl-label, .strip-scroll, .icon-button …) sets its colour. */
+/* :where() keeps this reset at element specificity so button classes set their own color. */
 :where(.dash) button, :where(.dash) input, :where(.dash) select, :where(.dash) textarea { font: inherit; color: inherit; }
 .dash :focus { outline: none; }
 .dash :focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
@@ -121,8 +119,7 @@
 /* ---- text roles ---------------------------------------------------------------------- */
 .dim { color: var(--fg1); }
 .faint { color: var(--fg2); }
-/* On a raised row or caption (--bg1, --bg2) the faint colour would fall under 4.5:1, so there it
-   is the quiet colour. */
+/* On a raised row or caption (--bg1, --bg2) faint text uses --fg1 to stay >= 4.5:1. */
 .log-row.selected .faint, .row-button.selected .faint, .row-button[aria-selected="true"] .faint, .row-button.on .faint,
 .table tr[aria-selected="true"] .faint, .thumb-caption .faint, .menu .faint, .code-block .faint,
 .note-card .faint, .note-card.selected .faint, .note-view .faint { color: var(--fg1); }
@@ -139,7 +136,7 @@
 .cell { display: inline-block; width: 1ch; text-align: center; }
 .braille { display: inline-block; overflow: hidden; white-space: pre; vertical-align: bottom; }
 
-/* ---- buttons look like text ------------------------------------------------------------ */
+/* ---- buttons and portaled menus ------------------------------------------------------ */
 .tb {
   background: none; border: 0; padding: 0 0.5ch; margin: 0; cursor: pointer;
   color: var(--fg0); white-space: nowrap; line-height: inherit; border-radius: var(--radius);
@@ -152,12 +149,10 @@
 .tb-box:hover { border-color: var(--fg1); }
 .tb-accent { border-color: var(--accent); }
 .icon { display: block; width: 14px; height: 14px; flex: none; }
-/* A square button that holds an icon. */
 .icon-button { display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0; color: var(--fg-mid); }
 .icon-button:hover { color: var(--fg0); }
 .icon-button[aria-pressed="true"] { color: var(--accent); }
 
-/* A drop-down: its button, and the list drawn on top of the dashboard. */
 .menu-button { display: inline-flex; align-items: center; gap: 0.5ch; }
 .menu-button .icon { width: 12px; height: 12px; color: var(--fg1); }
 .menu {
@@ -179,9 +174,9 @@
 .menu-item[aria-checked="true"] { color: var(--accent); }
 .menu-item[aria-checked="true"]::before { content: "● " / ""; }
 .menu-item[aria-checked="false"]::before { content: "  " / ""; white-space: pre; }
+.menu-sep { border: 0; border-top: 1px solid var(--line-soft); margin: 4px 2px; }
 
-/* ---- top line (52 px): kino and the project at the left; timeline, history, follow agent, hold,
-   share, settings, theme and render at the right. Aligned to --gutter. ---- */
+/* ---- top line (52 px) ---------------------------------------------------------------- */
 .topline {
   position: relative; display: flex; align-items: center; height: 52px; gap: 10px; padding: 0 var(--gutter);
   white-space: nowrap; overflow: hidden; background: var(--bg0);
@@ -193,7 +188,6 @@
   font-size: 20px; font-weight: 800; letter-spacing: -0.02em; line-height: 1;
 }
 .topline .brand:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
-/* The project's name opens the Project Switcher dropdown menu. */
 .topline .project-name {
   all: unset; box-sizing: border-box; height: 34px; padding: 0 8px; display: inline-flex; align-items: center; gap: 6px; line-height: 34px; color: var(--fg1); min-width: 98px; max-width: 100%;
   cursor: pointer; -webkit-app-region: no-drag;
@@ -207,90 +201,33 @@
 .topline .project-name.current { font-weight: 700; }
 .topline .project-name:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 
-/* Project Switcher portal menu (reuses .menu animation + hairline styling) */
 .project-switcher-menu {
   padding: 4px;
   min-width: 232px;
   max-width: min(320px, calc(100vw - 16px));
 }
 .project-switcher-menu.still { animation: none !important; }
-.project-switcher-head {
-  margin: 0;
-  padding: 4px 8px 6px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--fg1);
-}
-.project-switcher-menu .menu-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 32px;
-  padding: 0 8px;
-  line-height: 32px;
-  color: var(--fg-mid);
-}
+.project-switcher-head { margin: 0; padding: 4px 8px 6px; font-size: 12px; font-weight: 600; color: var(--fg1); }
+.project-switcher-menu .menu-item { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 8px; line-height: 32px; color: var(--fg-mid); }
 .project-switcher-menu .menu-item[aria-checked="true"]::before,
-.project-switcher-menu .menu-item[aria-checked="false"]::before {
-  content: none;
-}
-.project-switcher-menu .menu-item.is-active {
-  color: var(--fg0);
-  font-weight: 600;
-}
-.project-switcher-check,
-.project-switcher-icon {
-  display: inline-grid;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  flex: none;
-  color: var(--fg1);
-}
-.project-switcher-menu .menu-item.is-active .project-switcher-check {
-  color: var(--accent);
-}
-.project-switcher-check .ui-icon,
-.project-switcher-icon .icon,
-.project-switcher-icon .tool-icon {
-  width: 14px;
-  height: 14px;
-}
-.project-switcher-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-}
-.project-switcher-action.is-new {
-  color: var(--fg0);
-  font-weight: 600;
-}
-.project-switcher-key {
-  margin-left: auto;
-  font-family: var(--mono-ui);
-  font-size: 11px;
-  color: var(--fg1);
-}
-.menu-sep {
-  border: 0;
-  border-top: 1px solid var(--line-soft);
-  margin: 4px 2px;
-}
-/* The middle of the line: who is at work, or who asks, and the last message. */
+.project-switcher-menu .menu-item[aria-checked="false"]::before { content: none; }
+.project-switcher-menu .menu-item.is-active { color: var(--fg0); font-weight: 600; }
+.project-switcher-check, .project-switcher-icon { display: inline-grid; place-items: center; width: 16px; height: 16px; flex: none; color: var(--fg1); }
+.project-switcher-menu .menu-item.is-active .project-switcher-check { color: var(--accent); }
+.project-switcher-check .ui-icon, .project-switcher-icon .icon, .project-switcher-icon .tool-icon { width: 14px; height: 14px; }
+.project-switcher-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.project-switcher-action.is-new { color: var(--fg0); font-weight: 600; }
+.project-switcher-key { margin-left: auto; font-family: var(--mono-ui); font-size: 11px; color: var(--fg1); }
+
 .topbar { position: relative; flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 0 6px; }
 .dash:not(.phone) .topbar:empty { display: none; }
 .agent-chips { display: inline-flex; align-items: center; gap: 14px; min-width: 0; overflow: hidden; }
-.agent-chip, .needs-chip {
-  display: inline-flex; align-items: center; gap: 7px; height: 30px; min-width: 0; flex: 0 1 auto; color: var(--fg1);
-}
+.agent-chip, .needs-chip { display: inline-flex; align-items: center; gap: 7px; height: 30px; min-width: 0; flex: 0 1 auto; color: var(--fg1); }
 .agent-chip .chip-name { color: var(--fg-mid); flex: none; }
 .agent-chip .chip-doing { overflow: hidden; text-overflow: ellipsis; }
 .chip-dot { flex: none; width: 7px; height: 7px; background: var(--who, var(--agent)); }
-/* A working agent's mark breathes, so the line feels alive; reduced motion keeps it still. */
 .agent-chip.s-working .chip-dot { animation: chip-breathe 1.6s ease-in-out infinite; }
 @keyframes chip-breathe { 50% { opacity: 0.35; } }
-@media (prefers-reduced-motion: reduce) { .agent-chip.s-working .chip-dot { animation: none; } }
 .agent-chip.s-failed .chip-doing { color: var(--err); }
 .idle-line { color: var(--fg2); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .needs-chip { color: var(--fg0); --who: var(--yellow); overflow: hidden; }
@@ -299,6 +236,7 @@
 .needs-chip .agent-mark { flex: none; }
 .needs-chip .chip-answer { flex: none; height: 26px; padding: 0 12px; background: var(--yellow); color: var(--on-yellow); font-weight: 700; }
 .needs-chip .chip-answer:hover { background: color-mix(in srgb, var(--yellow) 86%, #fff); }
+
 .top-right { display: flex; align-items: center; gap: 4px; flex: none; margin-left: auto; }
 .top-right .top-button {
   display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; color: var(--fg-mid); font-weight: 500;
@@ -308,68 +246,31 @@
 .top-right .top-button:hover:not(:disabled) { color: var(--fg0); background: var(--bg1); }
 .top-right .top-button:active:not(:disabled) { transform: scale(0.96); }
 .top-right .top-button.icon-only { width: 36px; padding: 0; justify-content: center; }
-/* External MCP status badge in the top bar: square hairline button, >= 32 px tall. */
+
 .top-right .top-button.mcp-badge {
-  min-height: 32px;
-  height: 34px;
-  padding: 0 10px;
-  gap: 7px;
-  border: 1px solid var(--line);
-  background: var(--bg1);
-  color: var(--fg0);
-  font-size: 13px;
-  font-weight: 500;
+  min-height: 32px; height: 34px; padding: 0 10px; gap: 7px;
+  border: 1px solid var(--line); background: var(--bg1); color: var(--fg0); font-size: 13px; font-weight: 500;
   transition: color var(--t-fast) var(--ease-enter), background-color var(--t-fast) var(--ease-enter), border-color var(--t-fast) var(--ease-enter), transform var(--t-fast) var(--ease-enter);
 }
-.top-right .top-button.mcp-badge:hover {
-  background: var(--bg2);
-  border-color: var(--fg1);
-  color: var(--fg0);
-}
-.top-right .top-button.mcp-badge.is-working {
-  border-color: var(--accent);
-}
-.top-right .top-button.mcp-badge.is-paused {
-  background: var(--well);
-  border-color: var(--line);
-  color: var(--fg1);
-}
-.top-right .mcp-dot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--ok);
-}
-.top-right .mcp-badge.is-working .mcp-dot {
-  background: var(--yellow);
-  animation: mcp-breathe 1.5s ease-in-out infinite;
-}
-:root[data-theme="light"] .dash .top-right .mcp-badge.is-working .mcp-dot {
-  background: var(--yellow);
-  box-shadow: 0 0 0 1px var(--fg0);
-}
-.top-right .mcp-badge.is-paused .mcp-dot {
-  background: var(--fg2);
-  animation: none;
-}
+.top-right .top-button.mcp-badge:hover { background: var(--bg2); border-color: var(--fg1); color: var(--fg0); }
+.top-right .top-button.mcp-badge.is-working { border-color: var(--accent); }
+.top-right .top-button.mcp-badge.is-paused { background: var(--well); border-color: var(--line); color: var(--fg1); }
+.top-right .mcp-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+.top-right .mcp-badge.is-working .mcp-dot { background: var(--yellow); animation: mcp-breathe 1.5s ease-in-out infinite; }
+:root[data-theme="light"] .dash .top-right .mcp-badge.is-working .mcp-dot { background: var(--yellow); box-shadow: 0 0 0 1px var(--fg0); }
+.top-right .mcp-badge.is-paused .mcp-dot { background: var(--fg2); animation: none; }
 @keyframes mcp-breathe { 50% { opacity: 0.3; } }
-@media (prefers-reduced-motion: reduce) { .top-right .mcp-badge.is-working .mcp-dot { animation: none; } }
-/* On hold: the button is the yellow "Release". */
+
 .top-right .top-button.held { background: var(--yellow); color: var(--on-yellow); font-weight: 700; }
 .top-right .top-button.held:hover { background: color-mix(in srgb, var(--yellow) 86%, #fff); color: var(--on-yellow); }
-/* An agent is recording the screen: red, with the time; pressing it stops the recording. */
 .top-right .top-button.recording { background: var(--rec); color: #fff; font-weight: 700; }
 .top-right .top-button.recording:hover { background: color-mix(in srgb, var(--rec) 86%, #000); color: #fff; }
 .top-right .rec-time { font-family: var(--mono-ui); font-weight: 500; font-variant-numeric: tabular-nums; }
 .rec-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; animation: rec-breathe 1.6s ease-in-out infinite; }
 @keyframes rec-breathe { 50% { opacity: 0.35; } }
-@media (prefers-reduced-motion: reduce) { .rec-dot { animation: none; } }
-/* The sun or the moon turns a little as the theme changes. */
 .top-right .theme-switch .icon { transition: transform 400ms var(--ease-move); }
 .top-right .theme-switch[aria-pressed="true"] .icon { transform: rotate(90deg); }
-/* Render: the one solid button, then a menu for final, draft, format and cancel. While a render
-   runs it shows the percent and a thin line that fills. */
+
 .render-split { display: flex; height: 34px; margin-left: 12px; background: var(--solid); transition: transform var(--t-fast) var(--ease-enter); }
 .render-split:active { transform: scale(0.98); }
 .render-split .tb { border-radius: 0; color: var(--on-solid); font-weight: 700; transition: background-color var(--t-fast) var(--ease-enter), color var(--t-fast) var(--ease-enter); }
@@ -383,25 +284,21 @@
 .render-split.is-rendering { background: var(--bg1); }
 .render-split.is-rendering .tb { color: var(--fg0); font-family: var(--mono-ui); font-weight: 500; }
 .render-split.is-rendering .tb:hover { background: var(--bg2); }
-/* A render's bar moves at the render's speed toward its newest report (renderFill.js sets --fill
-   and --fill-ms); scaleX, so the move is the compositor's, with no layout each frame. */
 .render-line { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--yellow); transform-origin: left; transform: scaleX(var(--fill, 0)); transition: transform var(--fill-ms, 0ms) linear; }
-@media (prefers-reduced-motion: reduce) { .render-line { transition: none; } }
-/* Follow agent: a check in the yellow box while on, an empty box while off. */
-.top-right .follow .follow-box {
-  display: inline-grid; place-items: center; flex: none; box-sizing: border-box; width: 14px; height: 14px; border: 1.3px solid currentColor;
-}
+
+.top-right .follow .follow-box { display: inline-grid; place-items: center; flex: none; box-sizing: border-box; width: 14px; height: 14px; border: 1.3px solid currentColor; }
 .top-right .follow.on { background: none; color: var(--fg0); }
 .top-right .follow.on:hover { background: var(--bg1); }
 .top-right .follow.on .follow-box { border-color: var(--yellow); background: var(--yellow); color: var(--on-yellow); }
 .top-right .follow .follow-box .ui-icon { width: 11px; height: 11px; stroke-width: 2; }
-/* Timeline and History: unmistakable active/pressed fill and accent edge in both themes. */
 .top-right :is(.history-toggle, .timeline-toggle).on { color: var(--fg0); background: var(--bg2); box-shadow: inset 0 -2px 0 var(--accent); }
 .top-right :is(.history-toggle, .timeline-toggle).on:hover { background: color-mix(in srgb, var(--bg2) 86%, var(--fg0)); }
 .top-right .history-toggle:disabled { opacity: 0.45; cursor: default; }
-/* Your video: shown only when PageFoot is not rendered (phone or no project loaded). */
-.topline .back-stage { display: inline-flex; align-items: center; gap: 8px; flex: none; height: 34px; padding: 0 10px; color: var(--fg-mid); font-weight: 500;
-  transition: color var(--t-fast) var(--ease-enter), background-color var(--t-fast) var(--ease-enter), transform var(--t-fast) var(--ease-enter); }
+
+.topline .back-stage {
+  display: inline-flex; align-items: center; gap: 8px; flex: none; height: 34px; padding: 0 10px; color: var(--fg-mid); font-weight: 500;
+  transition: color var(--t-fast) var(--ease-enter), background-color var(--t-fast) var(--ease-enter), transform var(--t-fast) var(--ease-enter);
+}
 .topline .back-stage:hover { color: var(--fg0); background: var(--bg1); }
 .topline .back-stage .ui-icon { width: 16px; height: 16px; }
 .dash .dot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
@@ -423,11 +320,11 @@
 }
 .recovery-btn:hover:not(:disabled) { background: var(--bg1); border-color: var(--fg1); }
 @keyframes rise-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
-/* ---- the three panes (F1): the stage left, the agent pane right, the timeline under both ---- */
+
+/* ---- three-pane grid shell ----------------------------------------------------------- */
 .panes {
   display: grid;
   grid-template-columns: minmax(0, 1fr) clamp(40ch, 31.5%, 64ch);
-  /* The timeline is a quarter of the window (224 px at 900 px), the panes above get the rest, at least 12 lines (a short window scrolls). */
   grid-template-rows: minmax(12lh, 1fr) clamp(170px, 25vh, 320px);
   grid-template-areas:
     "stage agent"
@@ -440,9 +337,6 @@
 .panes.zoomed > .pane:not(.is-zoomed) { display: none; }
 .panes.zoomed > .pane.is-zoomed { grid-area: zoom; }
 
-/* A pane is a box with its title and facts set into its top border ("1 stage ── 01:31 / 02:50"),
-   then a body that scrolls. It holds its absolutely placed children too: a .sr-only word in a
-   log row was placed against the page, below the phone stack, and made the page scroll on a phone. */
 .pane {
   position: relative;
   display: grid;
@@ -453,7 +347,6 @@
   min-height: 0;
 }
 .pane[data-focused="true"] { border-color: var(--line); }
-/* A focused pane shows the focus on its border: an outline is drawn over the title set into it. */
 .dash .pane:focus-visible { outline: none; border-color: var(--accent); }
 .pane > h2 {
   margin: -10px 0 0 8px; height: 20px; align-self: start; justify-self: start; max-width: calc(100% - 8px);
@@ -462,13 +355,10 @@
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .pane > h2 > span { overflow: hidden; text-overflow: ellipsis; }
-/* The "…" would leave a focused control in the title undrawn: while one has the focus, the title
-   is only cut, and Pane (panes.jsx) puts its line back at the start when the focus leaves. */
 .pane > h2:focus-within > span { text-overflow: clip; }
 .pane-name { color: var(--fg0); }
 .pane-number { color: var(--accent); }
 .pane[data-focused="true"] > h2 .pane-number { font-weight: 700; }
-/* "1 stage": the brackets are for the phone's stack only (and are never read out). */
 .pane > h2 .bracket { display: none; }
 .pane-facts {
   margin: -10px 8px 0 0; height: 20px; align-self: start; justify-self: end; max-width: 100%;
@@ -487,703 +377,21 @@
 .p-stage { grid-area: stage; }
 .p-agent { grid-area: agent; }
 .p-timeline { grid-area: timeline; }
-/* The phone's stack keeps its own panes ([4] log). */
 .p-seen:not(.view-panel), .p-log:not(.view-panel) { grid-area: auto; }
 .row { display: flex; gap: 1ch; white-space: nowrap; min-width: 0; }
 .row > .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .row-button { width: 100%; text-align: left; display: flex; gap: 1ch; padding: 0; }
 .row-button[aria-selected="true"], .row-button.selected { background: var(--bg2); }
-/* `.dash p { margin: 0 }` would outrank a plain .section-label and erase the gap between sections. */
 .dash .section-label { color: var(--fg1); margin-top: 0.5lh; }
 .dash .section-label:first-child { margin-top: 0; }
 
-/* ---- [1] session: sections split by thin rules ----------------------------------------- */
-.p-session > h2, .p-session > .pane-facts { border-bottom: 1px solid var(--line-soft); }
-.p-session[data-focused="true"] > h2, .p-session[data-focused="true"] > .pane-facts { border-bottom-color: color-mix(in srgb, var(--accent) 55%, var(--bg0)); }
-.p-session .pane-facts { padding-right: 8px; }
-.p-session .pane-body { padding: 0; }
-.session-section { padding: 6px 9px 8px; }
-.session-section + .session-section { border-top: 1px solid var(--line-soft); }
-.session-section.urgent { border-bottom: 1px solid color-mix(in srgb, var(--urgent) 28%, var(--bg0)); }
-.session-section.urgent + .session-section { border-top: 0; }
-.section-head { color: var(--fg-mid); line-height: 1lh; margin-bottom: 4px; padding-left: 4px; }
-.section-head .caret-button { padding: 0; color: inherit; width: 100%; text-align: left; }
-.section-head .caret { display: inline-block; width: 1.5ch; color: var(--fg1); }
-.session-section.urgent .section-head { color: var(--urgent); }
-.session-section.urgent .section-head .caret { color: inherit; }
-.session-section .indent { padding-left: 2.5ch; }
-.session-section .row, .session-section > div > p, .session-section > p { padding-left: 4px; padding-right: 4px; }
-.session-section > .row > .tb:first-child { margin-left: -0.5ch; }
-
-.needs-you { margin: 2px 0 6px; }
-.needs-you > .row-button { padding: 0 4px; gap: 1ch; align-items: baseline; }
-.needs-you > .row-button .dot { align-self: center; margin: 0 calc((1.5ch - 9px) / 2); }
-.needs-you > .row-button .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.needs-you > p.indent { padding-left: calc(4px + 2.5ch); white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.needs-you .actions { display: flex; flex-wrap: wrap; gap: 0 3ch; padding-left: calc(4px + 2ch); margin-top: 2px; }
-.needs-you .actions .tb { color: var(--fg-mid); padding: 0 0.5ch; }
-/* A material question: the ask wraps to two lines, its option chips wrap under it. */
-.material-row > .row { padding: 0 4px; align-items: baseline; white-space: normal; }
-.material-row > .row .dot { align-self: center; margin: 0 calc((1.5ch - 9px) / 2); flex: none; }
-.material-row > .row .grow { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.material-row .actions { gap: 2px 1ch; }
-.material-row .actions .tb { border: 1px solid var(--line); border-radius: var(--radius); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.material-row .actions .tb.allow { color: var(--urgent); border-color: var(--urgent); }
-
-.plan-step { line-height: 22px; border-radius: 4px; color: var(--fg1); }
-.plan-step .cell { width: 1.5ch; }
-.plan-step.current { background: var(--bg2); color: var(--fg0); }
-.plan-step.current .cell { color: var(--fg0); }
-.plan-step.done .cell { color: var(--ok); }
-
-/* The brief (read only, frontend/dashboard/brief.jsx): every word wraps, even a long unbroken one, so
-   a whole quote shows in the narrow column and on a phone. A line's wrapped text starts 2 cells
-   in, so each label starts a line of its own. Each line holds its own screen-reader sentence
-   (.sr-only), so that is placed against the line, never the page. */
-.brief-lines li { position: relative; white-space: normal; overflow-wrap: anywhere; margin-top: 2px; padding-left: 2ch; text-indent: -2ch; }
-.brief-label, .brief-said { color: var(--fg0); }
-.brief-quote { color: var(--fg-mid); }
-.brief-guessed { color: var(--agent); }
-.brief-text { color: var(--fg1); }
-/* "→ what the agent reads": a second line, under the label's wrapped text; its own wrapped lines
-   go under its words, not the arrow. */
-.brief-text.block { display: block; padding-left: 2ch; }
-.dash .brief-note { margin-top: 4px; }
-.brief-card { position: relative; border: 1px solid var(--line); border-radius: var(--radius); padding: 0.5lh 1ch; min-width: 0; overflow-wrap: anywhere; }
-.brief-card .section-head { padding-left: 0; }
-
-.session-section .render-row { line-height: 23px; align-items: baseline; }
-.render-row .render-name { display: flex; flex-wrap: wrap; column-gap: 1ch; height: 23px; overflow: hidden; }
-.render-row a.tb { color: var(--link); text-decoration: underline; text-underline-offset: 2px; padding: 0; }
-
-/* ---- [2] stage: the frame in a well, the transport under it ----------------------------- */
-.p-stage .pane-body { display: flex; flex-direction: column; overflow: hidden; padding: 12px 10px 0; }
-.stage-label { color: var(--fg1); flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-/* The row over the frame: the scene menu and its facts, then the zoom and full screen at the right. */
-.stage-toolbar { display: flex; align-items: center; gap: 1.5ch; height: 30px; margin-bottom: 8px; white-space: nowrap; min-width: 0; }
-.stage-toolbar .toolbar-gap { flex: 1; }
-.stage-toolbar .menu-button, .stage-toolbar .scene-name, .stage-toolbar .icon-button {
-  display: inline-flex; align-items: center; height: 28px; padding: 0 1.2ch; flex: none;
-  border: 1px solid var(--line); border-radius: var(--radius); color: var(--fg0);
-}
-.stage-toolbar .scene-name { border-color: var(--line-soft); }
-.stage-toolbar .menu-button { gap: 1.2ch; }
-.stage-toolbar .icon-button { width: 30px; padding: 0; justify-content: center; }
-.stage-toolbar .menu-button:hover, .stage-toolbar .icon-button:hover { border-color: var(--fg1); background: var(--bg1); }
-.stage-well { flex: 1; min-height: 0; display: flex; padding: 0; }
-.stage-wrap { flex: 1; min-width: 0; min-height: 0; display: flex; position: relative; overflow: hidden; }
-/* margin: auto centres the frame, and keeps it scrollable from its edge when it is larger. */
-.stage-group { position: relative; display: flex; flex-direction: column; max-width: 100%; margin: auto; }
-.stage {
-  position: relative; isolation: isolate; max-width: 100%; max-height: 100%; flex: none;
-  background: #000; cursor: crosshair; touch-action: none;
-}
-.stage-wrap.scrolls { overflow: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
-.dash .stage-wrap.scrolls:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
-.stage-wrap.scrolls .stage-group, .stage-wrap.scrolls .stage { max-width: none; max-height: none; }
-.stage img { display: block; width: 100%; height: 100%; user-select: none; -webkit-user-drag: none; }
-/* Right after Play the exact frame stays over the live picture until that is ready (panes.jsx,
-   the start hold); the overlay stays on top of both. */
-.stage img.holding { position: absolute; inset: 0; z-index: 1; }
-/* While playing, the scene is drawn live in the frame's place; the overlay stays on top. */
-.stage-live { position: absolute; inset: 0; overflow: hidden; }
-.stage-live .live-picture, .stage-live .scene-svg, .stage-live .scene-svg > svg { display: block; width: 100%; height: 100%; }
-/* A scene with light rays on a large stage: the smaller live picture is its own layer, enlarged
-   from the stage's top left corner while rays show and moved out of the stage otherwise
-   (panes.jsx ReducedPicture sets the size and the transform). */
-/* After an edit: the new picture gets ready under the one before it (panes.jsx StagePane). */
-.stage-live .live-picture.getting-ready { position: absolute; inset: 0; }
-.stage-live .live-picture.before-edit { position: relative; z-index: 1; }
-.stage-live .live-layer { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
-.stage-live .render-error { padding: 1lh 2ch; color: var(--err); background: var(--bg1); }
-.stage-notes { display: flex; gap: 0 1ch; flex-wrap: wrap; padding-top: 0.25lh; }
-.sound-blocked { display: flex; gap: 0 1ch; flex-wrap: wrap; align-items: baseline; padding-top: 0.25lh; }
-.rendering { position: absolute; right: 0.5ch; bottom: 0.25lh; background: var(--bg0); color: var(--warn); padding: 0 0.5ch; }
-.overlay { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
-.safe-area { position: absolute; border: 1px dotted var(--fg1); }
-.grid-lines { position: absolute; inset: 0; background-image: linear-gradient(to right, rgba(230,230,232,0.12) 1px, transparent 1px), linear-gradient(to bottom, rgba(230,230,232,0.12) 1px, transparent 1px); }
-.finding-box { position: absolute; border: 1px solid var(--warn); }
-.finding-box.error { border-color: var(--err); }
-/* Notes on the frame: a numbered dot where each points (the one being written has no number
-   yet), and a faint outline when it is about a layer's box. */
-.note-pin {
-  position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%;
-  display: grid; place-items: center; background: var(--accent); color: var(--on-accent);
-  border: 2px solid var(--bg0); box-shadow: 0 2px 8px rgb(0 0 0 / 0.5);
-  font-size: 11px; font-weight: 800; line-height: 1; pointer-events: auto;
-}
-.note-pin.drafting { width: 16px; height: 16px; margin: -8px 0 0 -8px; }
-.note-area { position: absolute; border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 4px; background: color-mix(in srgb, var(--accent) 5%, transparent); }
-.note-area.drafting { border: 1.5px solid var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); }
-.note-layer { position: absolute; bottom: 100%; left: -1.5px; padding: 0 6px; line-height: 18px; font-size: 11px; font-weight: 700; background: var(--accent); color: var(--on-accent); border-radius: 0; white-space: nowrap; }
-.drag-box { position: absolute; border: 1px dashed var(--accent); }
-.pointing-box { position: absolute; border: 1px solid var(--fg0); }
-
-/* The frame's four corner marks, just outside the picture's box, and "▶ preview" in its top
-   left while a render waits for you. */
-.stage-well { position: relative; }
-.p-stage .corner { position: absolute; width: 10px; height: 10px; border: 0 solid var(--fg2); pointer-events: none; z-index: 1; }
-.p-stage .corner.tl { top: -4px; left: -4px; border-width: 1px 0 0 1px; }
-.p-stage .corner.tr { top: -4px; right: -4px; border-width: 1px 1px 0 0; }
-.p-stage .corner.bl { bottom: -4px; left: -4px; border-width: 0 0 1px 1px; }
-.p-stage .corner.br { bottom: -4px; right: -4px; border-width: 0 1px 1px 0; }
-/* Top right, so an agent's name tag (placed at the frame's top left for a call on no layer) never covers it. */
-.stage-mode { position: absolute; top: 8px; right: 8px; z-index: 3; padding: 0 1ch; background: rgb(11 14 18 / 0.75); color: var(--fg0); }
-.stage-timecode { color: var(--fg1); }
-
-/* Under the frame: ◂◂ ▶ ▸▸, the scrub bar, the time, then [s] safe [g] grid [b] boxes. */
-.stage-transport {
-  display: grid; grid-template-columns: auto minmax(8ch, 1fr) auto auto auto; align-items: center; column-gap: 2ch;
-  height: 44px; padding: 0 0 0 2px;
-}
-.transport-time { color: var(--fg0); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* The scene's length is in the stage's facts (the timecode); the transport keeps the time. */
-.transport-time .play-total { display: none; }
-.transport-buttons { display: flex; align-items: center; gap: 8px; }
-.transport-buttons .icon-button { width: 26px; height: 26px; color: var(--fg-mid); }
-.transport-buttons .icon { width: 12px; height: 12px; }
-.transport-buttons .play-button .icon { width: 14px; height: 14px; }
-.transport-buttons .icon-button:hover { color: var(--fg0); background: var(--bg2); }
-.scrub { position: relative; height: 18px; cursor: pointer; touch-action: none; }
-.scrub::before { content: ""; position: absolute; left: 0; right: 0; top: 8px; height: 2px; background: var(--line-soft); }
-.scrub-done { position: absolute; left: 0; right: 0; top: 8px; height: 2px; background: var(--accent); transform-origin: left; }
-.dash .scrub:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
-/* safe, grid, boxes: one group of switches, each an icon and a word. */
-.transport-view { display: flex; justify-content: flex-end; align-items: center; gap: 0; padding: 2px; border: 1px solid var(--line-soft); border-radius: var(--radius); }
-.transport-view .tb { display: inline-flex; align-items: center; gap: 0.8ch; height: 24px; padding: 0 1.2ch; color: var(--fg1); }
-.transport-view .tb .icon { width: 13px; height: 13px; }
-.transport-view .tb[aria-pressed="true"] { color: var(--fg0); background: var(--bg2); }
-.transport-view .tb:hover { color: var(--fg0); }
-/* The round play button. */
-.transport-buttons .play-button { width: 32px; height: 32px; border-radius: 50%; background: var(--fg0); color: var(--bg0); }
-.transport-buttons .play-button:hover { background: #fff; color: var(--bg0); }
-/* Your good and bad marks: two chips, and their ticks on the scrub bar (a mark made while playing
-   spans the 3 s before the click). A tick is a button: a click removes it. */
-.transport-marks { display: flex; align-items: center; gap: 4px; }
-.transport-marks .icon-button { width: 26px; height: 26px; color: var(--fg1); }
-.transport-marks .icon { width: 13px; height: 13px; }
-.transport-marks .mark-chip.good:hover { color: var(--ok); background: var(--bg2); }
-.transport-marks .mark-chip.bad:hover { color: var(--urgent); background: var(--bg2); }
-.scrub-mark-range { position: absolute; top: 50%; height: 6px; margin-top: -3px; pointer-events: none; }
-.scrub-mark-range.good { background: color-mix(in srgb, var(--ok) 35%, transparent); }
-.scrub-mark-range.bad { background: color-mix(in srgb, var(--urgent) 35%, transparent); }
-/* The tick at the click time: 8px wide to hit, drawn as a 2px line. */
-.scrub-mark { position: absolute; z-index: 2; top: 50%; width: 8px; height: 14px; margin: -7px 0 0 -4px; padding: 0; border: 0; background: transparent; cursor: pointer; }
-.scrub-mark::after { content: ""; position: absolute; left: 3px; top: 0; bottom: 0; width: 2px; background: currentColor; }
-.scrub-mark.good { color: var(--ok); }
-.scrub-mark.bad { color: var(--urgent); }
-.scrub-mark:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
-
-/* While something waits for you: its answers under the frame, the render's facts at the right. */
-.stage-actions { display: flex; align-items: center; gap: 4ch; height: 44px; white-space: nowrap; overflow: hidden; }
-.stage-actions .tb { color: var(--fg0); padding: 0; }
-.stage-actions .tb .key { font-weight: 700; margin-right: 1ch; }
-.stage-actions .action-allow { background: var(--accent); color: var(--on-accent); font-weight: 700; padding: 4px 1.5ch; border-radius: 0; }
-.stage-actions .action-allow .key { color: inherit; }
-.stage-actions .action-allow:hover { background: color-mix(in srgb, var(--accent) 85%, #fff); }
-.stage-actions .action-spec { margin-left: auto; color: var(--fg1); word-spacing: 1ch; overflow: hidden; text-overflow: ellipsis; padding-right: 1ch; }
-.stage-actions .action-spec.is-summary { word-spacing: normal; white-space: nowrap; min-width: 0; }
-.zoom-menu.tb-box { height: 26px; border-color: #363c46; padding: 0 1ch; min-width: 11ch; justify-content: space-between; color: var(--fg-mid); }
-/* Inline, not flex, so the title reads as one line of text ("stage · outro · 00:01.00"). */
-.dash .scene-menu { display: inline; color: var(--fg1); padding: 0 0.5ch; }
-.dash .scene-menu .icon { display: inline-block; vertical-align: -1px; margin-left: 0.5ch; color: var(--fg2); }
-.p-stage > h2 .scene-menu:hover { color: var(--fg0); }
-
-/* ---- [3] what the agent saw: a film strip ----------------------------------------------- */
-.p-seen .pane-body { overflow: hidden; padding: 0 9px 8px; }
-.p-seen .pane-body:has(> .seen-full) { display: flex; flex-direction: column; overflow: hidden auto; }
-.filmstrip { display: flex; align-items: flex-start; gap: 6px; flex: none; }
-.strip-scroll {
-  flex: none; display: grid; place-items: center; width: 18px; height: 42px; margin-top: 21px; padding: 0;
-  background: var(--bg1); border: 1px solid var(--line-soft); color: var(--fg-mid);
-}
-.strip-scroll:disabled { background: none; border-color: transparent; color: var(--fg2); }
-/* The strip stops only where a card's left edge is 6 px in (the room for the selection's
-   outline), so no cut-off card shows next to ‹, and panes.jsx scrolls it by whole cards (92 px a
-   card). It is a whole number of cards wide: n cards take 92n - 8 px (each 72 px card and the
-   20 px gap after it, less the last gap, plus the 6 px padding at each end), and the two 18 px
-   buttons and their two 6 px gaps take 48 px, so n is the most with 92n - 8 <= 100% - 48 px,
-   that is round(down, 100% - 40px, 92px) / 92. Its last stop is then at a card's edge too and no
-   empty slot shows before ›: what room is left over comes after ›. */
-.dash .seen-strip {
-  position: relative; flex: none; width: max(84px, calc(round(down, 100% - 40px, 92px) - 8px)); display: flex; gap: 20px; padding: 6px;
-  overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
-  scroll-snap-type: x mandatory; scroll-padding-inline: 6px;
-}
-.seen-strip::-webkit-scrollbar { display: none; }
-/* More pictures to the right: the last one fades out under the › button. */
-.filmstrip.more-right .seen-strip { mask-image: linear-gradient(to left, transparent 0, #000 16px); }
-.seen-strip > li { flex: none; scroll-snap-align: start; }
-/* A card: every one the same box, the picture letterboxed on black in 72 × 72 px over its caption. */
-.thumb {
-  display: flex; flex-direction: column; width: 72px; padding: 0; border: 0; background: none; cursor: pointer; color: inherit;
-  border-radius: var(--radius); outline-offset: 3px;
-}
-.thumb img {
-  display: block; width: 72px; height: 72px; object-fit: contain;
-  background: #000; border-radius: 2px 2px 0 0; user-select: none; -webkit-user-drag: none;
-}
-.p-seen .pane-facts .tb-box { height: 20px; line-height: 18px; color: var(--fg-mid); }
-.p-seen .pane-facts .tb-box[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
-.thumb-caption {
-  display: flex; justify-content: space-between; gap: 0.5ch; height: 20px; align-items: center; padding: 0 3px;
-  background: var(--bg1); border-radius: 0 0 2px 2px; font-size: 9px; line-height: 1; white-space: nowrap; overflow: hidden;
-}
-.thumb-caption > .thumb-turn { flex: none; }
-/* At 10 px "T99 00:00.00" is 3 px wider than the card, so captions are 9 px; a longer one (T100
-   and up) ends in "…" rather than a hard cut. */
-.thumb-caption > .dim { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.thumb[aria-current="true"] { outline: 2px solid var(--accent); }
-.thumb:hover .thumb-caption { color: var(--fg0); background: var(--bg2); }
-.dash .thumb:focus-visible { outline: 2px solid var(--fg0); outline-offset: 3px; }
-.dash .thumb[aria-current="true"]:focus-visible { outline-color: var(--accent); box-shadow: 0 0 0 5px var(--fg0); }
-.seen-full { flex: 1 1 0; min-height: 5lh; display: flex; flex-direction: column; margin: 0 0 6px; }
-.seen-full img {
-  display: block; flex: 1 1 0; min-height: 0; width: 100%; max-height: 100%; object-fit: contain; object-position: left center;
-}
-.seen-full figcaption { flex: none; color: var(--fg1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-
-/* ---- [4] log · checks · notes ---------------------------------------------------------- */
-.p-log > h2 .pane-name { font-weight: 400; color: var(--fg-mid); }
-.p-log > h2 .pane-name .on { font-weight: 700; color: var(--fg0); }
-/* The tabs stay put and the tab's own box scrolls. Its grid row is all the room under the tabs;
-   the box is as tall as what it holds, at most that room rounded down to whole 19.5 px rows, so
-   it ends at a row's lower edge, and shows its scroll bar when there are more rows than fit (the
-   same styled bar as the timeline, see .tl-scroll). */
-.p-log .pane-body {
-  padding: 0 var(--inset) 8px 8px; overflow: hidden;
-  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
-}
-.p-log .pane-body > [role="tabpanel"] {
-  position: relative; padding-left: 6px; min-height: 0; overflow: auto; align-self: start;
-  max-height: round(down, 100%, 19.5px);
-}
-.tabs { display: flex; gap: 3px; border-bottom: 1px solid #2f353c; margin: 0 2px 10px 0; }
-.tabs .tb {
-  height: 28px; min-width: 9ch; padding: 0 1.5ch; text-align: center; color: var(--fg1);
-  border: 1px solid var(--line-soft); border-bottom: 0; border-radius: 4px 4px 0 0;
-  box-shadow: inset 0 -3px 0 #272c36;
-}
-.tabs .tb:hover { background: var(--bg1); color: var(--fg0); }
-.tabs [aria-selected="true"] { color: var(--fg0); box-shadow: inset 0 -3px 0 var(--accent); }
-.log-row { display: grid; grid-template-columns: 6ch 2ch minmax(0, 1fr) auto; column-gap: 1ch; align-items: center; width: 100%; text-align: left; padding: 0; }
-.log-row > .cell { width: 100%; }
-/* The marks are small drawings (about 10 px, see Mark in panes.jsx): a green tick for done, a red
-   cross for failed, and for a restored turn a larger orange ring. They sit centred on the line. */
-.dash .mark { display: inline-flex; align-items: center; justify-content: center; }
-.dash .mark svg { display: block; flex: none; }
-.dash .mark.s-reverted { color: var(--accent); }
-/* A turn undone later keeps its tick, dimmed (its row says "reverted at rev N"). */
-.dash .mark.s-undone { color: var(--fg2); }
-.log-row .tokens { min-width: 3ch; padding-left: 2ch; text-align: right; }
-.log-row.selected { background: var(--bg2); }
-.log-call { display: grid; grid-template-columns: 6ch 2ch 7ch minmax(0, 1fr) auto; column-gap: 1ch; color: var(--fg1); }
-.review-call { grid-template-columns: 8ch 1ch 7ch 1fr auto; }
-.log-call .grow, .log-row .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* Each agent's name in its own AA-safe ink color (darkened in light mode so --who inherits cleanly). */
-.agent-name, .log-agent { color: var(--who, var(--agent)); }
-:root[data-theme="light"] .dash :is(.agent-name, .log-agent, .p-agent > h2 .pane-name, .p-agent > h2 .agent-name, .p-agent > h2 .pane-number, .call-verb, .note-chip.c-working, .note-reply-who, .tl-content .lane-render-text) {
-  color: color-mix(in srgb, var(--who, var(--agent)) 58%, #000);
-}
-:root[data-theme="light"] .dash .call-verb.v-read {
-  color: color-mix(in srgb, color-mix(in srgb, var(--who, var(--agent)) 58%, #000) 70%, var(--fg0));
-}
-.log-agent { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.filter-line { display: flex; gap: 1ch; }
-.filter-line input, .note-form textarea, .approval-note input, .stop-note textarea, .command-line input {
-  background: var(--bg1); border: 1px solid var(--line); padding: 0 0.5ch; min-width: 0; border-radius: 2px;
-}
-.filter-line input { flex: 1; }
-.note-item { padding: 0.25lh 0; border-bottom: 1px solid var(--line-soft); }
-.note-form { display: grid; gap: 0.25lh; margin-bottom: 0.5lh; }
-.note-form textarea { resize: vertical; min-height: 3lh; padding: 0.25lh 0.5ch; }
-.note-form .row { flex-wrap: wrap; }
-
-/* ---- [5] timeline: a ruler, the agent's turns, a lane per layer ------------------------- */
-.p-timeline > h2, .p-timeline > .pane-facts { border-bottom: 1px solid var(--line-soft); }
-.p-timeline .pane-facts { padding-right: 9px; }
-/* Two rows: the lanes, then the selected layer's values right under them, and 6 px below. The
-   lanes box rounds against its own row (100% in .tl-scroll), which is the room left above the
-   values line when there are more lanes than fit, so no lane is cut then either. */
-.p-timeline .pane-body {
-  padding: 0 0 6px; overflow: hidden;
-  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, max-content) auto; align-content: start;
-}
-.zoom-group {
-  display: inline-flex; align-items: center; gap: 0; height: 24px; padding: 0 2px;
-  border: 1px solid #2c313a; border-radius: var(--radius); background: #090b0e; color: var(--fg-mid);
-}
-.zoom-group .tb { height: 20px; line-height: 20px; padding: 0 1ch; color: var(--fg-mid); }
-.zoom-group .tb:disabled { color: var(--fg2); }
-.zoom-group .zoom-menu { margin-left: 0.5ch; min-width: 7ch; justify-content: space-between; }
-/* The lanes box ends at a lane's lower edge: the ruler and the agent row (58 px), then as many
-   whole lanes (--tl-row, 18 px each) as fit above the pane body's 6 px (and the 8 px scroll bar when
-   zoomed in). When all the lanes fit, its row is as tall as the lanes themselves, so 100% is
-   their own height: rounding it down keeps the last lane (the 0.5 px covers the browser's
-   rounding). More lanes than fit scroll, and the scroll bar shows (a styled one is
-   always drawn: the scrollbar-color the pane body passes down is reset here, as Chromium ignores
-   the ::-webkit-scrollbar styles of a box with a scrollbar-color and draws a hidden overlay bar). */
-.tl-scroll {
-  --tl-label: 14.5ch; --tl-pad: var(--inset); --tl-bar: 0px; --tl-head: 58px; --tl-row: 18px;
-  position: relative; overflow: auto; min-height: 0;
-  max-height: calc(var(--tl-head) + round(down, 100% - var(--tl-head) - var(--tl-bar) + 0.5px, var(--tl-row)) + var(--tl-bar));
-}
-/* The story row (18 px) sits between the ruler and the agent row. */
-.tl-scroll.has-story { --tl-head: 76px; }
-.tl-scroll.has-story .tl-content { grid-template-rows: 36px 18px 22px; }
-/* Only a zoomed timeline scrolls sideways: at 100% a stray pixel of width must not draw a bar,
-   which takes 8 px of height the whole-lane rounding above did not count (a lane cut in half). */
-.tl-scroll:not(.wide) { overflow-x: hidden; }
-.tl-scroll:not(.wide) .tl-content { width: 100%; }
-.tl-scroll.wide { --tl-bar: 8px; }
-.tl-scroll, .p-log .pane-body > [role="tabpanel"] { scrollbar-color: auto; scrollbar-width: auto; }
-.tl-scroll::-webkit-scrollbar, .p-log [role="tabpanel"]::-webkit-scrollbar { width: 8px; height: 8px; }
-.tl-scroll::-webkit-scrollbar-thumb, .p-log [role="tabpanel"]::-webkit-scrollbar-thumb { background: var(--fg2); border: 2px solid var(--bg0); border-radius: 4px; }
-.tl-scroll::-webkit-scrollbar-track, .tl-scroll::-webkit-scrollbar-corner,
-.p-log [role="tabpanel"]::-webkit-scrollbar-track, .p-log [role="tabpanel"]::-webkit-scrollbar-corner { background: var(--bg0); }
-@supports not selector(::-webkit-scrollbar) {
-  .tl-scroll, .p-log .pane-body > [role="tabpanel"] { scrollbar-width: thin; scrollbar-color: var(--fg2) transparent; }
-}
-.tl-content {
-  position: relative; display: grid;
-  grid-template-columns: var(--tl-label) var(--tl-track, minmax(0, 1fr));
-  grid-template-rows: 36px 22px; grid-auto-rows: var(--tl-row); min-width: 100%; width: max-content;
-  padding: 0 var(--inset) 0 0;
-}
-/* The name column stays at the left when the tracks scroll. */
-.tl-label {
-  position: sticky; left: 0; z-index: 2; background: var(--bg0);
-  display: flex; align-items: center; padding: 0 1ch 0 var(--tl-pad); line-height: var(--tl-row);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--fg-mid);
-}
-.tl-label.agent { color: var(--agent); }
-.tl-label > .tl-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.tl-content .track { position: relative; cursor: pointer; background: var(--lane); border-bottom: 1px solid var(--bg0); }
-.tl-content .row-button { width: auto; border-radius: 0; padding: 0 1ch 0 var(--tl-pad); }
-.tl-content .row-button:hover { background: var(--bg2); }
-.tl-content .row-button.on { background: var(--bg2); color: var(--fg0); }
-.tl-content .row-button.selected { color: var(--accent); }
-.tl-content .bar { position: absolute; top: 5px; height: 7px; background: var(--bar); pointer-events: none; }
-/* A layer's lane: a quiet bar while it is on screen, its animations brighter over it. */
-.tl-content .bar.idle { background: color-mix(in srgb, var(--bar) 55%, var(--lane)); }
-.tl-content .bar:not(.idle) { background: #8d96a3; }
-.tl-content .row-button.selected + .track .bar.idle { background: color-mix(in srgb, var(--accent) 45%, var(--lane)); }
-.tl-content .row-button.selected + .track .bar:not(.idle) { background: color-mix(in srgb, var(--accent) 80%, var(--bar)); }
-/* Changed since you last looked: the on-screen bar turns orange. */
-.tl-content .track.is-new .bar.idle { background: color-mix(in srgb, var(--accent) 55%, var(--lane)); }
-
-/* "▾ 3 new since you looked" and the ▾ marks on the ruler. The marks drop in with a small
-   overshoot and fade out once seen (transform and opacity only; none under reduced motion). */
-.dash .tl-new { color: var(--accent); margin-right: 1.5ch; padding: 0 0.5ch; }
-.dash .tl-new:hover { background: var(--bg2); }
-.ruler .tl-new-mark {
-  /* On the page's color, so the dense beat marks under it do not hide it. */
-  position: absolute; top: 20px; z-index: 1; color: var(--accent); background: var(--bg0); font-size: 13px; line-height: 13px;
-  margin-left: -0.5ch; pointer-events: none; animation: tl-mark-drop 300ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
-}
-.ruler .tl-new-mark.leaving { animation: tl-mark-fade 200ms ease-out both; }
-@keyframes tl-mark-drop { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
-@keyframes tl-mark-fade { from { opacity: 1; } to { opacity: 0; } }
-
-/* The story row: each part of the video from its start, the one under the playhead bright. */
-.tl-label.story { height: 18px; color: var(--fg1); }
-.tl-content .tl-story { height: 18px; background: none; border: 0; cursor: default; }
-.tl-part {
-  position: absolute; top: 0; height: 18px; display: flex; align-items: center; gap: 0.5ch; overflow: hidden;
-  padding-left: 0.5ch; border-left: 1px solid var(--fg2); color: var(--fg1); font-size: var(--small); white-space: nowrap;
-}
-.tl-part::after { content: ""; flex: 1; min-width: 0; border-top: 1px solid var(--line-soft); margin-right: 0.5ch; }
-.tl-part-name { overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
-.tl-part.current { color: var(--fg0); border-left-color: var(--fg0); }
-.tl-part.current::after { border-top-color: var(--fg-mid); }
-
-/* The hover card: a small boxed note above the lane under the pointer. */
-.tl-card {
-  position: fixed; z-index: 30; max-width: 52ch; padding: 4px 10px;
-  background: var(--bg1); border: 1px solid var(--line); color: var(--fg0); font-size: 12px; line-height: 1.45;
-  box-shadow: 0 8px 22px var(--shade);
-  white-space: nowrap; pointer-events: none; animation: tl-card-in var(--t-fast) var(--ease-enter) both;
-}
-.tl-card p { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
-.tl-card .tl-card-new { color: var(--accent); }
-@keyframes tl-card-in { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: none; } }
-.ruler .tl-new-mark.still, .tl-card.still { animation: none; }
-@media (prefers-reduced-motion: reduce) { .ruler .tl-new-mark, .tl-card { animation: none; } }
-
-/* The ruler: the playhead slider, stuck to the top while the lanes scroll. */
-.tl-content .ruler { position: sticky; top: 0; z-index: 2; background: var(--bg0); border-bottom: 0; overflow: hidden; }
-.tl-content .tl-corner { position: sticky; top: 0; left: 0; z-index: 3; }
-.tick { position: absolute; top: 0; width: 1px; height: 4px; background: var(--fg2); }
-.tick.major { height: 7px; background: var(--fg1); }
-.tick-label { position: absolute; top: 9px; left: 0; transform: translateX(-50%); font-size: var(--small); line-height: 1; color: var(--ruler); white-space: nowrap; }
-.tick.start .tick-label { transform: none; }
-.tick.end .tick-label { transform: translateX(-100%); }
-.ruler .cue { position: absolute; bottom: 0; color: var(--fg1); transform: translateX(-0.5ch); line-height: 1; font-size: var(--small); }
-/* The preview cache's ready stretches (Resolve's render line): plain, at the ruler's foot. */
-.ruler .tl-cached { position: absolute; bottom: 0; height: 2px; background: color-mix(in srgb, var(--ok) 55%, transparent); pointer-events: none; }
-.ruler .note-mark { position: absolute; bottom: 1px; color: var(--accent); transform: translateX(-0.5ch); line-height: 1; font-size: var(--small); }
-.playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--accent); pointer-events: none; z-index: 1; }
-.playhead-marker {
-  position: absolute; top: 0; left: -3.5px; width: 9px; height: 7px; background: var(--accent);
-  clip-path: polygon(0 0, 100% 0, 50% 100%);
-}
-.dash .ruler:focus-visible { outline-offset: -2px; }
-
-/* The agent's turns: chips side by side, in the order they happened. */
-.tl-content .tl-agent { height: 18px; background: none; border: 0; cursor: default; }
-.tl-label.agent { height: 18px; }
-.tl-chips { position: sticky; left: var(--tl-label); height: 18px; }
-.tl-chips .chip {
-  position: absolute; top: 0; height: 18px; padding: 0 2px; margin-left: -1px;
-  border: 1px solid var(--agent); border-radius: 0; background: #14181e; color: var(--agent);
-  font-size: var(--small); line-height: 16px; text-align: center; white-space: nowrap; overflow: hidden;
-}
-.tl-chips .chip:first-child { margin-left: 0; }
-.tl-chips .chip:hover { background: var(--bg2); }
-.tl-chips .chip.reverted { border-style: dashed; color: var(--fg1); }
-.tl-chips .chip.current { background: var(--agent); color: var(--on-accent); z-index: 1; }
-.dash .tl-chips .chip:focus-visible { outline: var(--focus-ring); outline-offset: -2px; z-index: 2; }
-
-/* One playhead line over every lane. */
-.tl-lines { position: absolute; top: 36px; bottom: 0; left: var(--tl-label); width: var(--tl-track, calc(100% - var(--tl-label) - var(--tl-pad))); pointer-events: none; z-index: 1; }
-/* Under the lanes: the selected layer's values, and what the agent sees you point at. */
-.tl-foot { flex: none; padding: 4px var(--inset); border-top: 1px solid var(--line-soft); max-height: 5lh; overflow: auto; }
-.layer-values { color: var(--fg1); white-space: pre-wrap; }
-.pointing-line { color: var(--fg0); white-space: pre-wrap; }
-/* A time range you point at (read only): a pale band on the ruler and over the lanes, edged on both sides. */
-.tl-range {
-  position: absolute; top: 0; bottom: 0; pointer-events: none;
-  background: color-mix(in srgb, var(--fg0) 12%, transparent);
-  box-shadow: inset 1px 0 var(--fg-mid), inset -1px 0 var(--fg-mid);
-}
-.tl-content .ruler { touch-action: none; user-select: none; -webkit-user-select: none; }
-
-/* ---- [3] the timeline's lanes (lanes.jsx): shots, voice, sounds, one per agent ------------- */
-.lane-label { color: var(--fg-mid); }
-.tl-content .track.lane-shots, .tl-content .track.lane-voice, .tl-content .track.lane-audio, .tl-content .track.lane-agent { background: none; border-bottom: 0; }
-.lane-shots { overflow: hidden; }
-.shot-tile { position: absolute; top: 2px; bottom: 2px; overflow: hidden; background: var(--bg1); border-right: 1px solid var(--bg0); cursor: pointer; }
-.shot-tile img { display: block; width: 100%; height: 100%; object-fit: cover; user-select: none; -webkit-user-drag: none; }
-.shot-cut { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--bg0); pointer-events: none; }
-/* A block per spoken sentence. */
-.voice-block { position: absolute; top: 5px; height: 6px; background: var(--fg-mid); border-right: 2px solid var(--bg0); }
-.voice-block.picked, .voice-block:hover { background: var(--fg0); }
-.dash .lane-voice:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
-/* A sound lane: where it plays, and its waveform. */
-.audio-span { position: absolute; top: 7px; height: 2px; background: var(--line); }
-.wave { position: absolute; inset: 2px 0; pointer-events: none; }
-.wave-bar { position: absolute; bottom: 50%; translate: 0 50%; width: 2px; background: var(--fg1); }
-/* The song's beats on its lane: a faint line each, a stronger one on each bar line. */
-.beat-line { position: absolute; top: 0; bottom: 0; width: 1px; background: color-mix(in srgb, var(--fg1) 22%, transparent); pointer-events: none; }
-.beat-line.bar-line { background: color-mix(in srgb, var(--fg0) 55%, transparent); }
-/* An agent's lane: a line from its first edit to its last, a tick at each edit. */
-.agent-lane-label { display: flex; align-items: center; gap: 1ch; }
-.agent-lane-label .agent-mark { flex: none; }
-.agent-lane-label .lane-name { overflow: hidden; text-overflow: ellipsis; }
-/* Pinned (lanes.jsx sets top and bottom): the agents' lanes stay in view while the layers under
-   them scroll, over the layers, with the playhead (.tl-lines, z-index 1, later) still on top. */
-.tl-content .tl-label.agent-lane-label.pinned, .tl-content .tl-label.lane-label.pinned { z-index: 3; }
-.tl-content .track.lane-agent.pinned, .tl-content .track.lane-audio.pinned { position: sticky; z-index: 1; background: var(--lane); }
-.agent-line { position: absolute; top: 10px; height: 1px; background: var(--who, var(--agent)); opacity: 0.7; pointer-events: none; }
-.tl-content .lane-agent .agent-mark { position: absolute; top: 4px; width: 7px; height: 13px; margin-left: -3px; padding: 0; border-radius: 0; background: none; }
-.tl-content .lane-agent .agent-mark::before { content: ""; position: absolute; left: 3px; top: 0; bottom: 0; width: 1px; background: var(--who, var(--agent)); }
-.tl-content .lane-agent .agent-mark:hover::before, .tl-content .lane-agent .agent-mark.current::before { width: 3px; left: 2px; }
-.tl-content .lane-agent .agent-mark.current { background: none; }
-/* "layers": the scene's layers under the lanes. */
-.tl-label.layers-head { color: var(--fg2); font-size: var(--small); height: 16px; align-items: end; }
-.tl-content .track.layers-head { background: none; border: 0; font-size: var(--small); cursor: default; }
-/* While a render waits for you: the range the preview shows, outlined in orange. */
-.tl-need { position: absolute; border: 1px solid var(--accent); pointer-events: none; }
-.tl-need-words { color: var(--accent); }
-/* The time over the playhead on the ruler, in a small orange box. The ruler's color reaches a
-   little past both of its sides, so a time label under the box does not stick out from behind it. */
-.playhead-time {
-  position: absolute; top: 7px; left: 50%; translate: calc(var(--at, 0.5) * -100%) 0; padding: 0 0.6ch; background: var(--accent); color: var(--on-accent);
-  font-size: var(--small); line-height: 14px; font-weight: 700; white-space: nowrap; box-shadow: -1.6ch 0 0 var(--bg0), 1.6ch 0 0 var(--bg0);
-}
-
-/* ---- [2] the agent pane: a box in the agent's color, its views behind one row of tabs ------ */
-.pane.p-agent { --who: var(--agent); border-color: var(--who); }
-.p-agent > h2 .pane-name, .p-agent > h2 .agent-name { color: var(--who, var(--agent)); }
-.p-agent > h2 .pane-number { color: var(--who, var(--agent)); }
-.p-agent[data-focused="true"] > h2 .pane-number { color: var(--accent); }
-.p-agent > .pane-facts { color: var(--fg1); }
-/* The body is the tabs, the view, then the note line, as rows of the pane body. */
-.p-agent > .pane-body { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; padding: 0; overflow: hidden; }
-.view-tabs { display: flex; gap: 0; padding: 2px 10px 0; border-bottom: 1px solid var(--line-soft); overflow-x: auto; scrollbar-width: none; }
-.view-tabs::-webkit-scrollbar { display: none; }
-.view-tabs .view-tab { color: var(--fg1); padding: 0 1ch; height: 20px; border-radius: 0; font-size: 12px; }
-.view-tabs .view-tab:hover { color: var(--fg0); background: none; }
-.view-tabs .view-tab[aria-selected="true"] { color: var(--fg0); box-shadow: inset 0 -2px 0 var(--who); }
-.view-tabs .tab-count { margin-left: 0.5ch; color: var(--accent); font-weight: 700; font-size: 0.85em; vertical-align: super; }
-.view-body { min-height: 0; overflow: hidden; display: grid; }
-.view-body > * { min-height: 0; }
-/* The session, log and seen views scroll in the pane. */
-.view-panel { min-height: 0; overflow: auto; padding: 8px 10px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
-.view-panel.p-session { padding: 0; }
-.session-facts { color: var(--fg1); padding: 4px 9px 0; }
-.session-facts:empty { display: none; }
-.session-toggle-all { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--fg1); }
-.session-toggle-all .icon { width: 12px; height: 12px; }
-/* The seen view: the facts, then the full-size picture (when open) above the strip. */
-.p-seen.view-panel { display: flex; flex-direction: column; overflow: hidden auto; }
-.p-seen.view-panel > * { flex: none; }
-.p-seen.view-panel > .seen-full { flex: 1 1 0; }
-.seen-facts { display: flex; gap: 1ch; justify-content: flex-end; color: var(--fg1); margin-bottom: 4px; }
-.seen-facts .tb-box { height: 20px; line-height: 18px; color: var(--fg-mid); }
-.seen-facts .tb-box[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
-.p-log.view-panel { display: grid; grid-template-rows: minmax(0, 1fr); overflow: hidden; padding: 8px 10px 0; }
-/* The tab's own box scrolls and ends on a whole 19.5 px row, with the styled scroll bar
-   (.p-log [role="tabpanel"]::-webkit-scrollbar). */
-.p-log.view-panel > [role="tabpanel"] { position: relative; min-height: 0; overflow: auto; align-self: start; max-height: round(down, 100%, 19.5px); scrollbar-color: auto; scrollbar-width: auto; }
-
-/* The agent view: mark and task, the log of calls, then why and next. */
-.panel-agent { min-height: 0; display: grid; }
-.agent-view { min-height: 0; display: grid; grid-template-rows: auto minmax(0, max-content) auto; align-content: start; padding: 10px 0 0; }
-.agent-head { display: flex; align-items: center; gap: 1.5ch; padding: 0 12px 12px; border-bottom: 1px solid var(--line-soft); }
-.agent-head .agent-mark { flex: none; }
-.agent-what { min-width: 0; }
-.agent-task { color: var(--fg0); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.agent-step { font-size: 12px; }
-.agent-empty { padding: 12px; }
-/* The log ends on a whole 20 px line, so no call shows cut in half at its top or bottom. */
-.agent-log {
-  min-height: 0; overflow: auto; margin: 8px 0; padding: 0; scrollbar-width: thin; scrollbar-color: var(--line) transparent;
-  align-self: start; max-height: round(down, 100% - 16px, 20px);
-}
-.agent-call { padding: 0 12px; line-height: 20px; }
-.call-line { display: grid; grid-template-columns: 6ch 7ch minmax(0, 1fr) auto; column-gap: 1ch; align-items: baseline; }
-.call-time { color: var(--fg1); white-space: nowrap; }
-/* A run of the same call: its time span ("22:27–22:30") and its count ("×18"). */
-.agent-log.has-spans .call-line { grid-template-columns: 11ch 7ch minmax(0, 1fr) auto; }
-.agent-log.has-spans .call-details { padding-left: 20ch; }
-.call-count { color: var(--fg1); }
-.call-verb { color: var(--who, var(--agent)); }
-.call-verb.v-read { color: color-mix(in srgb, var(--who, var(--agent)) 70%, var(--fg0)); }
-.call-verb.v-err { color: var(--err); }
-.call-text { color: var(--fg0); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.call-result { color: var(--fg1); text-align: right; min-width: 3ch; }
-.call-result.r-done { color: var(--ok); }
-.call-result.r-failed { color: var(--err); }
-.call-result.r-waits, .call-result.r-held { color: var(--accent); }
-/* An answer's lines, as a small tree under the call. */
-.call-details { padding-left: 15ch; color: var(--fg1); }
-.call-details li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.call-details .tree { color: var(--fg2); }
-/* The call running now: a raised row with a bar in the agent's color. */
-.agent-call.current { background: color-mix(in srgb, var(--who) 7%, var(--bg0)); box-shadow: inset 2px 0 var(--who); padding-top: 3px; padding-bottom: 3px; }
-.agent-said { margin: 0; padding: 12px 12px 8px; display: grid; gap: 1lh; border-top: 1px solid var(--line-soft); }
-.agent-said > div { display: grid; grid-template-columns: 5ch minmax(0, 1fr); column-gap: 1ch; }
-.agent-said dt { color: var(--fg1); }
-.agent-said dd { margin: 0; color: var(--fg-mid); overflow-wrap: anywhere; }
-
-/* ---- notes: the bubble on the stage, the message box, the conversation, the you lane ----------
-   The words people write and read are in the system's sans serif, at 13-14 px; the facts around
-   them stay monospace and quiet. */
-.dash { --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif; }
-
-.message-box { padding: 8px 12px 8px; display: grid; gap: 4px; }
-.message-field { display: flex; align-items: center; gap: 8px; padding: 7px 10px 7px 12px; background: #1b212b; border: 1px solid rgb(255 255 255 / 0.08); border-radius: 8px; }
-.message-field:focus-within { border-color: color-mix(in srgb, var(--accent) 70%, transparent); }
-.message-field textarea { flex: 1 1 auto; font: 13px/1.4 var(--sans); color: var(--fg0); background: none; border: 0; padding: 0; resize: none; min-height: 1lh; max-height: 6lh; field-sizing: content; caret-color: var(--accent); }
-.message-field textarea::placeholder { color: var(--fg2); }
-.dash .message-field textarea:focus-visible { outline: none; }
-.message-field .message-send { color: var(--fg2); padding: 0 2px; }
-.message-field:focus-within .message-send { color: var(--accent); }
-.message-hint { margin: 0; font-size: 11px; color: var(--fg2); }
-
-/* The notes view (panes.jsx NoteThread): hairline Screening rows matching the rest of History. */
-.note-view { --stop: var(--err); display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 4px 0; }
-.note-cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
-.note-card {
-  position: relative; display: flex; gap: 12px; align-items: flex-start; padding: 12px 4px;
-  background: transparent; border: 0; border-bottom: 1px solid var(--line-soft); border-radius: 0;
-  transition: background-color var(--t-fast) var(--ease-enter);
-}
-.note-card:hover { background: var(--well); }
-.note-card.s-fixed { box-shadow: inset 3px 0 0 var(--accent); padding-left: 12px; }
-.note-card.stopped { box-shadow: inset 3px 0 0 var(--stop); padding-left: 12px; }
-.note-card.selected { background: var(--well); box-shadow: inset 2px 0 0 var(--fg0); padding-left: 12px; }
-.note-thumb { position: relative; flex: none; width: 80px; height: 45px; border-radius: 0; overflow: hidden; background: var(--bg1); box-shadow: inset 0 0 0 1px var(--line-soft); }
-.note-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.note-dot {
-  position: absolute; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%; padding: 0;
-  display: grid; place-items: center; background: var(--accent); color: var(--on-accent);
-  font-size: 9px; font-weight: 800; line-height: 1; border: 1.5px solid var(--bg0);
-}
-.note-thumb .note-dot { width: 12px; height: 12px; margin: -6px 0 0 -6px; font-size: 7px; border-width: 1px; }
-.note-dot.done { background: var(--bg0); color: var(--ok); border-color: var(--ok); }
-.note-body { flex: 1 1 auto; min-width: 0; display: grid; gap: 6px; }
-.note-text { margin: 0; font-size: 14px; line-height: 1.4; color: var(--fg0); overflow-wrap: anywhere; }
-.note-meta { margin: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--fg1); }
-.note-why { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.note-urgent { color: var(--urgent); font-weight: 600; }
-.note-chip { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border: 1px solid currentColor; border-radius: 0; font-family: var(--mono-ui); font-size: 11px; white-space: nowrap; }
-.note-chip.c-queued { color: var(--fg1); border-color: var(--line); }
-.note-chip.c-working { color: var(--who, var(--agent)); }
-.note-chip.c-fixed { color: var(--accent); }
-.note-chip.c-stopped { color: var(--stop); }
-.note-reply { margin: 2px 0 0; font-size: 13px; color: var(--fg-mid); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.note-reply-who { color: var(--who, var(--agent)); font-weight: 600; margin-right: 0.5ch; }
-.note-actions { margin: 4px 0 0; display: flex; gap: 8px; }
-.note-actions .tb {
-  display: inline-flex; align-items: center; height: 32px; min-height: 32px; padding: 0 12px; font-size: 13px; font-weight: 500;
-  transition: background-color var(--t-fast) var(--ease-enter), border-color var(--t-fast) var(--ease-enter), color var(--t-fast) var(--ease-enter);
-}
-.note-actions .tb-box { color: var(--fg0); border-color: var(--line); }
-.note-actions .tb-box:hover { background: var(--bg1); border-color: var(--fg1); }
-.need-rows { margin-bottom: 8px; }
-.note-card.need { box-shadow: inset 3px 0 0 var(--agent); padding-left: 12px; }
-.note-card.need .note-actions { flex-wrap: wrap; }
-.note-card.need .note-actions .tb { height: auto; min-height: 32px; text-align: left; }
-.note-actions .note-yes { background: var(--solid); color: var(--on-solid); font-weight: 700; }
-.note-actions .note-yes:hover { background: color-mix(in srgb, var(--solid) 86%, var(--bg0)); }
-/* The card's "always" toggle: visible on hover, focus, selection, or when enabled. */
-.note-always {
-  margin-left: auto; height: 32px; min-height: 32px; padding: 0 10px; font-size: 12px; color: var(--fg1);
-  border: 1px solid var(--line); border-radius: 0; opacity: 0;
-  transition: opacity var(--t-fast) var(--ease-enter), color var(--t-fast) var(--ease-enter), border-color var(--t-fast) var(--ease-enter), background-color var(--t-fast) var(--ease-enter);
-}
-.note-card:hover .note-always, .note-card:focus-within .note-always, .note-card.selected .note-always, .note-always.on { opacity: 1; }
-.note-always:hover { color: var(--fg0); border-color: var(--fg1); background: var(--bg1); }
-.note-always.on { color: var(--fg0); border-color: var(--accent); background: var(--bg2); }
-.note-fold-row { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 4px; font-size: 13px; color: var(--fg1); }
-.f-always .note-fold-row { color: var(--accent); }
-.note-caret { display: inline-block; width: 1.5ch; font-size: 10px; color: var(--fg1); }
-.note-fold-group .note-folded { margin: 2px 0 6px; padding: 0 0 0 calc(1.5ch + 4px); display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
-.note-line { display: flex; align-items: center; gap: 1ch; min-height: 28px; font-size: 13px; color: var(--fg-mid); }
-.note-line.done { color: var(--fg1); }
-.note-line-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.note-check { color: var(--ok); flex: none; }
-.note-switch { flex: none; position: relative; width: 32px; height: 18px; padding: 0; border: 1px solid var(--line); border-radius: 0; background: var(--bg1); cursor: pointer; }
-.note-switch span {
-  position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 0; background: var(--fg1);
-  transition: transform var(--t-fast) var(--ease-enter), background-color var(--t-fast) var(--ease-enter);
-}
-.note-switch.on { background: var(--solid); border-color: var(--solid); }
-.note-switch.on span { transform: translateX(14px); background: var(--yellow); }
-.note-switch:focus-visible, .note-always:focus-visible, .note-fold-row:focus-visible, .note-actions .tb:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
-@media (prefers-reduced-motion: reduce) { .note-always, .note-switch span { transition: none; } }
-.note-empty { font-size: 13px; color: var(--fg1); padding: 8px 4px; }
-
-/* The you lane: your notes on the timeline, a numbered dot each (green ring when done). */
-.you-lane-label { display: flex; align-items: center; gap: 6px; color: var(--fg0); }
-.you-square { width: 9px; height: 9px; background: var(--fg0); flex: none; }
-.tl-content .track.lane-you { background: none; border-bottom: 0; }
-.lane-you .note-dot { top: 50%; cursor: pointer; }
-.scrub-note { position: absolute; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: var(--accent); pointer-events: none; }
-.scrub-note.done { background: var(--ok); }
-
-/* ---- the bottom line: key hints left, status right; and the phone's status line ------------- */
+/* ---- bottom status line -------------------------------------------------------------- */
 .bottomline { display: flex; align-items: center; height: 30px; gap: 2ch; background: var(--well); border-top: 1px solid var(--line-soft); white-space: nowrap; overflow: hidden; }
-.keyline, .statusline {
-  display: flex; align-items: center; white-space: nowrap; overflow: hidden;
-}
+.keyline, .statusline { display: flex; align-items: center; white-space: nowrap; overflow: hidden; }
 .keyline { color: var(--fg-mid); gap: 0 2px; padding: 0 8px; flex: 0 1 auto; min-width: 0; }
 .keyline .tb { display: inline-flex; align-items: center; gap: 0.8ch; height: 24px; padding: 0 1.2ch; color: var(--fg-mid); }
 .keyline .tb:hover { color: var(--fg0); background: var(--bg1); }
 .keyline .tb.key-allow { color: var(--urgent); font-weight: 700; }
-/* "checks 0 errors · 2 warnings" opens the checks view: a link. */
 .statusline .s-checks { padding: 0; color: var(--link); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--link) 40%, transparent); text-underline-offset: 3px; }
 .statusline .s-checks.err { color: var(--err); }
 .statusline .s-checks.warn { color: var(--warn); }
@@ -1196,11 +404,10 @@
 .statusline .live-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .statusline .s-live.is-live { color: var(--fg-mid); }
 .statusline .s-live.is-live .live-dot { background: var(--ok); }
-/* "restart to update": kino's files changed while it ran (backend/launch-files.mjs). */
 .statusline .restart-chip { color: var(--warn); border: 1px solid var(--warn); padding: 0 1ch; line-height: 16px; }
 .statusline button.restart-chip:hover { color: var(--fg0); border-color: var(--fg0); }
 
-/* The command list (⌘K): a box over the dashboard, its field, then the matching commands. */
+/* ---- command palette (Cmd+K) --------------------------------------------------------- */
 .command-backdrop { position: fixed; inset: 0; z-index: 39; }
 .command-box .command-close { color: var(--fg2); font-size: 11px; padding: 0 2px; }
 .command-box .command-close:hover { color: var(--fg0); }
@@ -1216,12 +423,12 @@
 .command-list li.picked { background: var(--bg2); }
 .command-list li .command-hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .command-list .command-none { display: block; }
-/* ---- full screens (projects, settings, turn review, variants, approval, help) ----------- */
+
+/* ---- full screens and shared controls ------------------------------------------------ */
 .screen-wrap { margin: 4px 8px var(--gap); border: 1px solid var(--line); border-radius: var(--radius); }
 .screen { min-height: 0; overflow: auto; padding: 0.5lh 2ch 1lh; }
 .screen h2 { font: inherit; font-weight: 700; margin: 0 0 0.5lh; }
 .screen h3 { font: inherit; color: var(--fg1); margin: 1lh 0 0.25lh; font-weight: 400; }
-/* Full screens: prose and code at a readable width, tables only as wide as their columns. */
 .screen p, .screen .code-block { max-width: 110ch; }
 .screen .code-block { width: fit-content; min-width: 40ch; }
 .table { border-collapse: collapse; width: auto; max-width: 100%; }
@@ -1234,10 +441,11 @@
 }
 .render-devices { flex-wrap: wrap; white-space: normal; align-items: baseline; }
 
-/* Choices: a radio group of chips; the radio itself is drawn by its chip. */
 .choice { display: flex; gap: 2px; }
-.chip { position: relative; display: inline-flex; align-items: center; gap: 0.6ch; padding: 0 0.8ch; line-height: 22px;
-  border: 1px solid transparent; border-radius: var(--radius); color: var(--fg2); cursor: pointer; white-space: nowrap; }
+.chip {
+  position: relative; display: inline-flex; align-items: center; gap: 0.6ch; padding: 0 0.8ch; line-height: 22px;
+  border: 1px solid transparent; border-radius: var(--radius); color: var(--fg2); cursor: pointer; white-space: nowrap;
+}
 .chip:hover { color: var(--fg0); }
 .chip[data-on] { color: var(--fg0); background: var(--bg1); border-color: var(--line); }
 .chip input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }
@@ -1245,7 +453,7 @@
 .chip:has(input:disabled) { cursor: default; color: var(--line); }
 .chip[data-on]:has(input:disabled) { color: var(--fg1); }
 .chip-dot { width: 5px; height: 5px; border-radius: 50%; flex: none; }
-/* ● on / ○ off */
+
 .toggle { display: inline-flex; align-items: center; gap: 0.8ch; color: var(--fg2); }
 .toggle input { appearance: none; width: 9px; height: 9px; margin: 0; border: 1px solid var(--fg2); border-radius: 50%; cursor: pointer; }
 .toggle input:checked { background: var(--ok); border-color: var(--ok); }
@@ -1265,24 +473,18 @@
 .approval-card .actions { display: flex; flex-wrap: wrap; gap: 1ch; margin-top: 0.5lh; }
 .approval-note { display: flex; gap: 1ch; margin-top: 0.5lh; }
 .approval-note input { flex: 1; }
-/* The stop card and the storyboard are in board.css. */
-/* The stop lines (session pane and the phone's stops card): each wraps; the "go on" line under it. */
 .stop-lines li { white-space: normal; overflow-wrap: anywhere; margin-top: 2px; padding: 0 4px; }
 .stop-lines .stop-heard { display: block; }
 .stop-lines .actions { display: flex; flex-wrap: wrap; gap: 0 3ch; }
 .stop-lines .actions .tb { color: var(--fg-mid); margin-left: -0.5ch; }
-/* A line takes the focus after its answer or reopen (stops.jsx): no outline on a click's focus. */
 .stop-lines li:focus:not(:focus-visible) { outline: none; }
 .stop-footnote { margin-top: 2px; padding: 0 4px; }
-/* The phone's card for a stop that just stopped waiting, and one waiting in another project. */
 .stop-done h3, .stop-elsewhere h3 { margin: 0; }
 .stop-elsewhere { border-color: var(--urgent); }
 .help-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(36ch, 1fr)); gap: 0 3ch; }
-/* A long meaning wraps under itself instead of running into the next column. */
 .help-grid .row { white-space: normal; align-items: baseline; }
 .help-grid dt { flex: none; white-space: nowrap; }
 .confirm { border: 1px solid var(--accent); border-radius: var(--radius); padding: 0.5lh 2ch; margin: 0.5lh 0; }
-/* The page behind an open question is inert (no focus, no clicks); dimming shows it waits. */
 .dash [inert] { opacity: 0.6; }
 .command-line { display: flex; gap: 1ch; padding: 0 1ch; background: var(--bg1); border-top: 1px solid var(--accent); }
 .command-line input { flex: 1; border: 0; background: transparent; }
@@ -1294,109 +496,16 @@
   color: var(--fg0); font-size: 15px; font-weight: 600;
   border: 1px dashed var(--accent); z-index: 10; pointer-events: none;
 }
-/* Clean 0-project empty state on ProjectsScreen */
-.proj-empty {
-  display: grid; justify-items: start; gap: 14px; padding: 28px 24px;
-  border: 1px solid var(--line); background: var(--well); max-width: 420px;
-}
+.proj-empty { display: grid; justify-items: start; gap: 14px; padding: 28px 24px; border: 1px solid var(--line); background: var(--well); max-width: 420px; }
 .proj-empty-title { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.01em; color: var(--fg0); }
 .proj-empty .ui-btn { min-height: 36px; padding: 0 16px; }
-/* Clean hairline loading frame while cold Library stills render */
-.lib-still-loading {
-  position: absolute; inset: 0; border: 1px solid var(--line-soft); background: var(--well);
-}
+.lib-still-loading { position: absolute; inset: 0; border: 1px solid var(--line-soft); background: var(--well); }
 .lib-img.is-loading { opacity: 0; }
 .lib-img.is-loaded { opacity: 1; transition: opacity var(--t-ui) var(--ease-enter); }
 .render-pct { font-variant-numeric: tabular-nums; }
 .transcript-line { white-space: pre-wrap; word-break: break-word; border-bottom: 1px solid var(--line); padding: 0.25lh 0; }
 
-/* ---- phone (plan §5.11): stage, notes and approvals, stacked ---------------------------- */
-.dash.phone { grid-template-rows: auto minmax(0, 1fr) auto; }
-/* Each pane is as tall as what it holds (the log at most 70% of the screen, then it scrolls);
-   the stack scrolls. */
-.phone-stack { overflow: auto; padding: 8px 8px 1lh; display: grid; grid-auto-rows: max-content; gap: 1lh; align-content: start; }
-.phone-stack .pane { grid-area: auto; }
-.phone-stack .p-log { max-height: 70vh; }
-/* On a phone the frame is as wide as the screen and keeps its shape, at most 70% of the screen
-   tall for tall scenes. */
-.phone-stack .stage-well { flex: none; display: block; }
-/* The phone top bar wraps to about three rows (brand and project, tabs, chips and buttons) and the
-   stage has a toolbar: the frame keeps out of their 300 px so a 9:16 frame fits the first screen. */
-.phone-stack .stage-wrap { width: 100%; aspect-ratio: var(--stage-aspect, 16 / 9); max-height: min(70vh, calc(100vh - 300px)); }
-/* The stage's facts get their own line under its title. */
-.phone .pane.p-stage { grid-template-rows: auto auto minmax(0, 1fr); }
-.phone .p-stage > h2, .phone .p-stage > .pane-facts { grid-column: 1 / -1; }
-.phone .p-stage > .pane-facts { justify-content: flex-start; padding: 0 var(--inset) 4px; }
-.phone .tb { min-height: 44px; min-width: 44px; padding: 0 1.5ch; }
-.phone .icon-button, .phone .zoom-menu.tb-box { height: 44px; width: auto; min-width: 44px; }
-.phone .stage-transport { height: auto; padding: 4px 0; column-gap: 1ch; }
-.phone .transport-buttons { gap: 4px; }
-/* The narrow transport: the buttons, the mark chips and the time on one row, the scrub bar and
-   the view switches each on a row of their own. */
-.phone .stage-transport { grid-template-columns: auto auto minmax(0, 1fr); row-gap: 4px; }
-.phone .stage-transport .scrub { grid-column: 1 / -1; grid-row: 1; }
-.phone .transport-view { grid-column: 1 / -1; justify-content: flex-start; flex-wrap: wrap; gap: 0 1ch; }
-/* No auto margins on a phone: each card fills the column, so a short request is as wide as a long one. */
-.phone .approval-card { padding: 0.5lh 1ch; margin: 0; }
-/* Four answer buttons in two rows of two, each wide enough to read and tap. */
-.phone .approval-card .actions { display: grid; grid-template-columns: 1fr 1fr; }
-/* A stop's answers: approve as wide as the card, the two with a note side by side under it. */
-.phone .topline { flex-wrap: wrap; height: auto; gap: 2px 4px; padding: 0 4px 0 0; }
-.phone .topline .title { flex: 1 1 0; min-height: 44px; min-width: 9ch; }
-/* The phone's status line names the agents; the command and render buttons get their own row. */
-.phone .top-agents { display: none; }
-.phone .topline::before { content: none; }
-.phone .top-right { order: 4; flex: 1 0 100%; margin-left: 0; }
-.phone .top-right .tb { flex: 1 1 0; justify-content: center; }
-/* Follow agent keeps its words whole in its share of the row: on two lines when one is too narrow. */
-.phone .top-right .follow { white-space: normal; line-height: 1.1; text-align: left; }
-.phone .top-command { margin-right: 0; }
-/* The bar's own box goes: its pill, message and nav take places in the top line itself. */
-.phone .topbar { display: contents; }
-.phone .hold-banner { order: 2; flex-basis: 100%; }
-/* On a phone the bar has no box of its own: what waits gets its own orange row (it wraps),
-   and the follow pill and the nav keep their usual colors. */
-.phone .topbar::before { content: none; }
-.phone .needs-chip { order: 2; flex: 1 0 100%; flex-wrap: wrap; gap: 0 1.5ch; overflow: visible; padding: 4px 1ch; border-radius: 4px; background: var(--accent); }
-.phone .needs-chip > .asking-what { white-space: normal; overflow: visible; }
-.phone .topbar .message { order: 3; flex: 1 0 100%; width: auto; white-space: normal; padding: 0 1ch; }
-/* The status line wraps to more rows on a phone; a bar before an item would start a row, so
-   there the items are kept apart by a wider gap alone. */
-.phone .statusline { flex-wrap: wrap; height: auto; column-gap: 3ch; }
-.phone .statusline > * + *::before { content: none; }
-/* The checks button stays one text row tall, so the status line does not grow and push the frame
-   off the first screen; an invisible box reaching up from it (it sits on the screen's bottom
-   row) keeps the 44 px touch target. */
-.phone .statusline .s-checks { min-height: 0; min-width: 0; padding: 0; position: relative; }
-.phone .statusline .s-checks::after { content: ""; position: absolute; inset: -25px -1ch 0; }
-.phone .pane { grid-template-rows: auto minmax(0, 1fr); }
-.phone .pane > h2, .phone .pane-facts { min-height: 30px; margin: 0; height: auto; justify-self: stretch; max-width: none; background: none; }
-.phone .pane > h2 .bracket { display: inline; }
-.phone .pane > h2 { padding-left: var(--inset); }
-.phone .pane-facts { flex-wrap: wrap; white-space: normal; }
-
-@media (prefers-reduced-motion: reduce) {
-  .dash *, .dash *::before, .dash *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
-  :root::view-transition-group(*), :root::view-transition-old(*), :root::view-transition-new(*) { animation: none !important; transition: none !important; }
-}
-
-/* ---- a picture that resolves from ASCII (resolve.jsx) ------------------------------------- */
-.resolve { position: relative; display: block; }
-.resolve-ascii {
-  position: absolute; inset: 0; display: grid; grid-template-columns: repeat(14, 1fr); grid-template-rows: repeat(9, 1fr);
-  overflow: hidden; border-radius: 2px 2px 0 0; font-size: 8px; line-height: 1; color: var(--fg2); pointer-events: none;
-}
-.resolve-row { display: contents; }
-.resolve-row > span { display: grid; place-items: center; background: var(--bg1); transition: opacity 120ms linear; }
-.resolve-ascii.clearing .resolve-row > span { opacity: 0; }
-
-/* A new turn in the log rises 4 px into place with a short agent-colored edge. */
-.log-new { animation: log-rise 220ms cubic-bezier(.2, .8, .2, 1) both; }
-.log-new > .log-row { animation: log-edge 900ms ease-out both; }
-@keyframes log-rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
-@keyframes log-edge { from { box-shadow: inset 2px 0 var(--agent); } to { box-shadow: inset 2px 0 transparent; } }
-
-/* Medium widths (900 to 1099 px): tighten gaps while preserving project title, Timeline, Chat, and Hold labels. */
+/* ---- compact desktop topbar responsive breakpoints ----------------------------------- */
 @media (max-width: 1099px) {
   .dash:not(.phone) .topline { gap: 6px; }
   .dash:not(.phone) .topline .title { gap: 10px; }
@@ -1411,7 +520,6 @@
   .topbar .agent-chips, .topbar .idle-line { display: none; }
   .dash:not(.phone) .topbar .message:not(.err):not(:has(.message-undo)) { display: none; }
 }
-/* Compact desktop windows (under 900 px): collapse tab words to icon-only so project title, MCP, Follow, and Render/Encoding stay readable and unclipped. */
 @media (max-width: 899px) {
   .dash:not(.phone) .topline { padding: 0 14px; gap: 6px; }
   .dash:not(.phone) .topline .title { gap: 8px; }
@@ -1428,23 +536,14 @@
   .phone .topline .tab-word { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
 }
 
-/* ---- the theme switch (theme.js): the new theme opens as a circle from the button over 0.6 s.
-   The circle's edge keeps an even pace to the far corner and lands softly (a curve that spends its speed
-   at the start covered four fifths of the window in 0.1 s, then crawled). With reduced motion
-   theme.js changes it at once and none of this runs. ---- */
+/* ---- theme switch view transition and macOS title bar -------------------------------- */
 :root[data-theme-switch]::view-transition-old(root), :root[data-theme-switch]::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
-:root[data-theme-switch]::view-transition-new(root) {
-  animation: theme-open 600ms cubic-bezier(0.4, 0.2, 0.4, 1) both;
-}
+:root[data-theme-switch]::view-transition-new(root) { animation: theme-open 600ms cubic-bezier(0.4, 0.2, 0.4, 1) both; }
 @keyframes theme-open {
   from { clip-path: circle(0% at var(--theme-x, 50%) var(--theme-y, 0%)); }
   to { clip-path: circle(var(--theme-r, 150%) at var(--theme-x, 50%) var(--theme-y, 0%)); }
 }
 
-/* ---- mac title bar: in the Mac desktop app the top line is the window's title bar. The system
-   draws the traffic lights over its left 78 px (desktop/main.mjs trafficLightPosition), so the line
-   starts after them, and drags the window; its buttons stay clickable. Full screen hides the
-   lights, so the room goes too. The loading and error screens keep the same room. */
 html.mac-titlebar .dash .topline { padding-left: 90px; -webkit-app-region: drag; }
 @media (max-width: 899px) {
   html.mac-titlebar .dash:not(.phone) .topline { padding-left: 84px; padding-right: 14px; }
@@ -1454,30 +553,7 @@ html.mac-titlebar .dash .topline :is(button, a, input, select, textarea, [role="
 html.mac-titlebar .dash > main.screen:first-child { padding-top: 52px; }
 html.mac-titlebar.full-screen .dash .topline { padding-left: var(--gutter); }
 
-/* ---- an agent's lane: what it works on now and the render it asked for (lanes.jsx) ---------- */
-.agent-lane-label .lane-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--agent); }
-.agent-lane-label .lane-name { color: var(--fg-mid); }
-/* The block over the range it works on now, labeled, in its color; it fades in. */
-.tl-content .lane-now {
-  position: absolute; top: 3px; bottom: 3px; min-width: 6ch; z-index: 2; overflow: hidden; pointer-events: auto;
-  background: var(--who, var(--agent)); color: var(--on-who); border-radius: 2px;
-  animation: lane-now-in var(--t-ui) var(--ease-enter) both;
+@media (prefers-reduced-motion: reduce) {
+  .dash *, .dash *::before, .dash *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  :root::view-transition-group(*), :root::view-transition-old(*), :root::view-transition-new(*) { animation: none !important; transition: none !important; }
 }
-.tl-content .lane-now-text { display: block; padding: 0 0.8ch; font-size: var(--small); line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-@keyframes lane-now-in { from { opacity: 0; } to { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { .tl-content .lane-now { animation: none; } }
-/* The render it asked for: a thin bar across the lane, done part in its color, the percent riding at its end via GPU transform. */
-.tl-content .lane-render { position: absolute; left: 0; right: 0; top: 10px; height: 3px; background: var(--line-soft); pointer-events: none; }
-.tl-content .lane-render-done { position: absolute; left: 0; right: 0; top: 0; bottom: 0; background: var(--who, var(--agent)); transform-origin: left; transform: scaleX(var(--fill, 0)); transition: transform var(--fill-ms, 0ms) linear; }
-.tl-content .lane-render-head { position: absolute; left: 0; right: 0; top: -7px; pointer-events: none; transform: translateX(calc(var(--fill, 0) * 100%)); transition: transform var(--fill-ms, 0ms) linear; }
-.tl-content .lane-render-text { display: inline-block; margin-left: 1ch; padding: 0 0.5ch; font-size: var(--small); line-height: 16px; color: var(--who, var(--agent)); background: var(--bg0); white-space: nowrap; }
-@media (prefers-reduced-motion: reduce) { .tl-content .lane-render-done, .tl-content .lane-render-head { transition: none; } }
-/* The per-lane block above replaces the presence line and name chip over the timeline. */
-.p-timeline .presence-span, .p-timeline .presence-chip { display: none; }
-/* Timeline zoom: − and + as icon buttons, then the fit menu. */
-.zoom-group .zoom-step { display: inline-grid; place-items: center; width: 24px; padding: 0; }
-.zoom-group .zoom-step .icon { width: 12px; height: 12px; }
-.p-timeline .zoom-group { gap: 4px; height: 26px; padding: 0; border: 0; background: var(--bg0); }
-.p-timeline .zoom-group .tb { height: 24px; border: 1px solid var(--line); border-radius: var(--radius); color: var(--fg-mid); }
-.p-timeline .zoom-group .tb:hover:not(:disabled) { border-color: var(--fg1); background: var(--bg1); }
-.p-timeline .zoom-group .zoom-menu { margin-left: 0; padding: 0 1ch; min-width: 8ch; }
