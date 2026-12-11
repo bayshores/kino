@@ -135,12 +135,14 @@ export function useAnchoredPopover({
 
 /**
  * Roving keyboard navigation for portaled menus: ArrowDown, ArrowUp, Home, End, Escape, Tab.
+ * Resolves the menu container from `event.currentTarget` so callers never read ref.current during render.
  * When `stopAll` is true, every key press stops propagation so dashboard shortcuts stay quiet.
  */
-export function handleMenuKeyDown(menuEl, onClose, { stopAll = false, tabRefocus = stopAll } = {}) {
+export function handleMenuKeyDown(onClose, { stopAll = false, tabRefocus = stopAll } = {}) {
   return (event) => {
     if (stopAll) event.stopPropagation();
-    const items = [...(menuEl?.querySelectorAll(MENU_ITEM_SELECTOR) ?? [])];
+    const menuEl = event.currentTarget;
+    const items = [...(menuEl?.querySelectorAll?.(MENU_ITEM_SELECTOR) ?? [])];
     const at = items.indexOf(document.activeElement);
     const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 }[event.key];
     if (to !== undefined && items.length) {

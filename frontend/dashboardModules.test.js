@@ -560,9 +560,9 @@ test("handleMenuKeyDown wraps arrow keys, jumps Home/End, and closes on Escape o
   globalThis.document = { activeElement: items[0] };
   const closed = [];
   const menuEl = { querySelectorAll: () => items };
-  const onKeyDown = handleMenuKeyDown(menuEl, (refocus) => closed.push(refocus), { stopAll: true, tabRefocus: true });
+  const onKeyDown = handleMenuKeyDown((refocus) => closed.push(refocus), { stopAll: true, tabRefocus: true });
   const makeEvent = (key) => {
-    const ev = { key, prevented: false, stopped: false, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+    const ev = { key, currentTarget: menuEl, prevented: false, stopped: false, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
     return ev;
   };
   try {
