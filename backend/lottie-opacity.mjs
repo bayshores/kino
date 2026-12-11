@@ -4,7 +4,17 @@ import { easingAt } from "../engine/easing.js";
 import { easingPieces } from "../engine/counterSchedule.js";
 import { isVisibilityOperation, VISIBILITY_TIME_TOLERANCE } from "../engine/visibilityOps.js";
 import { effectiveMediaDuration, hasMediaPlay, MEDIA_SAMPLE_TOLERANCE, PLAY_END_TOLERANCE } from "../engine/playback.js";
-import { lottieFramePosition } from "./lottie-frame-time.mjs";
+
+/** Maps seconds onto the export's rounded frame clock, including its final boundary. */
+export function lottieFramePosition(times, time) {
+  let low = 0, high = times.length - 1;
+  while (low + 1 < high) {
+    const middle = (low + high) >> 1;
+    if (times[middle] <= time) low = middle;
+    else high = middle;
+  }
+  return low + (time - times[low]) / (times[high] - times[low]);
+}
 
 const clamp = (value) => Math.max(0, Math.min(1, Number.isFinite(value) ? value : 1));
 const switchCache = new Map();

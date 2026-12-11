@@ -20,9 +20,8 @@ import { claimRasterWorkers, createChromiumRasterizer } from "./chromium-raster.
 import { runExportProcess as runProcess } from "./export-process.mjs";
 import { compositionBounds } from "./lottie-bounds.mjs";
 import { effectPadding, lottieEffects, transparentEffectBounds } from "./lottie-effects.mjs";
-import { lottieFramePosition } from "./lottie-frame-time.mjs";
 import { inspectLottieImage, resizeLottieImage } from "./lottie-images.mjs";
-import { discreteOpacityProperty } from "./lottie-opacity.mjs";
+import { discreteOpacityProperty, lottieFramePosition } from "./lottie-opacity.mjs";
 import { collectRasterSequences, DEFAULT_RASTER_SEQUENCE_LIMITS } from "./lottie-raster-sequences.mjs";
 import { hasSoftReveal, lottieRevealMask, revealSampleTimes } from "./lottie-reveal.mjs";
 import { lottieShapeParts, roundedBoxMask } from "./lottie-shapes.mjs";
