@@ -154,7 +154,7 @@ export const OP_EXAMPLES = {
   // A board covers the whole video (6 s here) or its music: one shot of the 2 s clip needs a 2 s scene
   // (an example stays under 400 characters, so it has one shot). The speaker's shot keeps its clip's
   // own sound: run 8 copied this example's sound "none" onto all 11 shots and built every clip
-  // silent (.scratch/run8/trace/audio.md L69; transcript T235 to T243). The text names no family: a
+  // silent. The text names no family: a
   // family here reads as kino's suggestion (the v4 runs saw Montserrat in every board answer), and a
   // board left to kino takes the references' face, the style bible's or the brief's kind of edit's.
   board: { op: { op: "board", music: "none", shots: [{ cue: 0, dur: 2, pacing: "free", media: "<video>.mp4", in: 0, crop: [0, 7.8, 100, 84.4], subject: { what: "the speaker", box: [30, 10, 40, 80] },

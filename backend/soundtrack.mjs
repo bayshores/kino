@@ -11,9 +11,9 @@
 //   the same switch. Asked at the same time as Openverse, which is often slow: a search answers
 //   with what came back (the Archive first when Openverse is late or fails). One item's file list
 //   (metadata/<id>/files) gives its tracks: one or two from each item, so the list is varied.
-// - YouTube (yt-dlp, as inspire searches): real released songs, listed first. kino measures them
-//   like the others, finds a song the person names (findSong), and imports one when asked (the
-//   whole song as WAV, its credit kept with the file as metadata).
+// - YouTube (optional yt-dlp, only when asked via source:"youtube", a pasted link/ID, or a song the
+//   person named): kino measures and imports tracks the user explicitly asks for, keeping source
+//   metadata with the file. Default searches query Openverse and the Internet Archive only.
 //
 // measure downloads one song at a time (an Openverse preview, an Archive mp3, or a small audio copy from YouTube,
 // the first 4 minutes at most) into a temporary folder, decodes it with FFmpeg, runs kino's beat
@@ -246,9 +246,8 @@ export function keepCandidates(list, limit = SOUNDTRACK_LIMITS.kept) {
 // re-uploads, mixes and compilations. Kept when the search asked for one ("live", "remix" ...).
 // "Original Mix", "Radio Mix" and "Extended Mix" are a dance track's own name, so they stay.
 const NOT_THE_SONG = /\b(review|reaction|tutorial|deconstruction|breakdown|full album|live|lyrics?|slowed|sped up|reverb|nightcore|8d|(?<!(?:original|radio|extended|club|dub|vocal|instrumental)\s)mix|mixtape|best of|cover|remake|karaoke|instrumental|\d+\s*hours?)\b/gi;
-// Never a song, whatever the search asked: producers' type beats and free beats, loops and drum
-// practice tracks, game videos, stock "royalty free" uploads, how-tos and long compilations.
-const JUNK = /type beat|\[\s*free\s*\]|\bfree\b[^|]*\bbeats?\b|beat ?tape|\bloops?\b|\b\d{2,3}\s?bpm\b|\bpractice\b|drum(?:less)? track|backing track|play[- ]?along|geometry dash|gameplay|\blevel\b|minecraft|fortnite|roblox|royalty[ -]?free|no copyright|copyright[ -]free|stock music|background music|music for (?:commercials|videos|youtube)|\bhow to\b|\btutorial\b|\b1 ?hour\b|\b\d+\s*hours?\b|slowed|reverb|sped up|nightcore|\bcover\b/i;
+// Non-song uploads: type beats, loops, drum practice tracks, gameplay videos, how-tos and long compilations.
+const JUNK = /type beat|\[\s*free\s*\]|\bfree\b[^|]*\bbeats?\b|beat ?tape|\bloops?\b|\b\d{2,3}\s?bpm\b|\bpractice\b|drum(?:less)? track|backing track|play[- ]?along|geometry dash|gameplay|\blevel\b|minecraft|fortnite|roblox|\bhow to\b|\btutorial\b|\b1 ?hour\b|\b\d+\s*hours?\b|slowed|reverb|sped up|nightcore|\bcover\b/i;
 
 /** True for a YouTube title that is never the song itself (JUNK), whatever the search words. */
 export function junkTitle(title) {
@@ -492,7 +491,7 @@ export function licenseTag(candidate) {
 
 /**
  * A song the person named, as YouTube search words and the catalog song pickRecording matches:
- * "Melatonin by Tinashe", "Tinashe - Melatonin", a YouTube link or yt:<id>. null for empty text.
+ * "Night Drive by Example Artist", "Example Artist - Night Drive", a YouTube link or yt:<id>. null for empty text.
  */
 export function namedSong(text) {
   const asked = String(text ?? "").replace(/\s+/g, " ").trim().slice(0, SOUNDTRACK_LIMITS.words);
@@ -627,15 +626,15 @@ export function createSoundtrack(deps) {
 
   /**
    * Candidates for the words from each source; a source that cannot answer adds a line why. With
-   * no source, Openverse, the Archive and YouTube are asked at the same time. Once any source has
-   * songs, the others get graceMs more. YouTube's real songs come first; Openverse and the Archive
-   * (Creative Commons) follow as fill, the Archive first when Openverse is late or fails.
+   * no source, Openverse and the Internet Archive (Creative Commons) are asked at the same time;
+   * once one has songs, the other gets graceMs more (the Archive first when Openverse is late or
+   * fails). Pass source:"youtube" to search YouTube via optional yt-dlp.
    */
   async function search(text, { source } = {}) {
     const words = String(text ?? "").trim().replace(/\s+/g, " ").slice(0, SOUNDTRACK_LIMITS.words);
     if (!words) throw new SoundtrackError("bad_input", 'soundtrack needs search: mood, genre and tempo words ("tense cinematic build, 120 bpm").');
-    if (source && !["openverse", "archive", "youtube"].includes(source)) throw new SoundtrackError("bad_input", 'source is "openverse", "archive" or "youtube" (default all).');
-    const asks = (name) => !source || source === name;
+    if (source && !["openverse", "archive", "youtube"].includes(source)) throw new SoundtrackError("bad_input", 'source is "openverse", "archive" or "youtube" (default: openverse and archive).');
+    const asks = (name) => (source ? source === name : name !== "youtube");
     let release;
     const enough = new Promise((resolve) => { release = resolve; });
     const off = (name) => ({ results: [], notes: [`${name}: off (the person turns on web search in kino Settings).`] });
@@ -678,7 +677,7 @@ export function createSoundtrack(deps) {
     })();
     const [ov, ia, yt] = await Promise.all([openverseJob, archiveJob, youtubeJob]);
     release();
-    const parts = [yt, ...(ov?.answered ? [ov, ia] : [ia, ov])].filter(Boolean);
+    const parts = [...(ov?.answered ? [ov, ia] : [ia, ov]), yt].filter(Boolean);
     return { query: words, results: parts.flatMap((part) => part.results), notes: parts.flatMap((part) => part.notes) };
   }
 
@@ -918,13 +917,13 @@ export function createSoundtrack(deps) {
   }
 
   /**
-   * The song the person named (namedSong: "Melatonin by Tinashe", "Artist - Title", a YouTube link
+   * The song the person named (namedSong: "Night Drive by Example Artist", "Artist - Title", a YouTube link
    * or yt:<id>) as one YouTube candidate, or a SoundtrackError when YouTube has no match. A title
    * and artist go through pickRecording (the label's "- Topic" upload and official audio first).
    */
   async function findSong(text) {
     const named = namedSong(text);
-    if (!named) throw new SoundtrackError("bad_input", 'song is the song the person named: "Melatonin by Tinashe", "Tinashe - Melatonin" or a YouTube link.');
+    if (!named) throw new SoundtrackError("bad_input", 'song is the song the person named: "Night Drive by Example Artist", "Example Artist - Night Drive" or a YouTube link.');
     if (!deps.searchYouTube) throw new SoundtrackError("failed", "YouTube: not available here.");
     const results = await cached(`song\n${named.words.toLowerCase()}`, () => deps.searchYouTube(named.words, { count: 8 }));
     // A pasted link is taken as it is (no junk or length filter): the person chose that upload.

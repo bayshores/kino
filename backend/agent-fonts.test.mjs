@@ -521,10 +521,10 @@ test("type by job: two measured type labels give a subtitle line and a payoff wo
 test("type by kind: a music-edit brief's default display and caption faces are not Inter, Montserrat or Anton; a named Inter stays Inter", async () => {
   const { jobFace } = await import("../engine/typeRoles.js");
   const { KIND_FAMILIES, briefWords, editKind, kindFaces } = await import("../engine/typeKinds.js");
-  // A share link's viewer draws the project live and is never sent a Fontshare (ITF FFL) face: no default is one.
-  const machineOnly = JSON.parse(await (await import("node:fs/promises")).readFile(new URL("../assets/foundry-fonts.json", import.meta.url), "utf8")).families.filter((family) => (family.license?.type ?? family.license) === "ITF-FFL").map((family) => family.family);
-  assert.ok(machineOnly.includes("Satoshi"), machineOnly.join(", "));
-  assert.deepEqual(KIND_FAMILIES.filter((family) => machineOnly.includes(family)), []);
+  // Every shipped foundry family is SIL OFL 1.1 (no machine-only ITF-FFL entries).
+  const shippedFoundry = JSON.parse(await (await import("node:fs/promises")).readFile(new URL("../assets/foundry-fonts.json", import.meta.url), "utf8")).families;
+  assert.deepEqual(shippedFoundry.filter((family) => (family.license?.type ?? family.license) !== "OFL-1.1"), []);
+  assert.ok(KIND_FAMILIES.length > 0);
   const { lockCall } = await import("./agent/brief.mjs");
   const brief = (look_sound) => ({ fields: { message: { text: "the hardest fight moments", by: "guessed" }, look_sound: { text: look_sound, by: "guessed" } } });
   // The four v4 briefs' own words name their kinds.

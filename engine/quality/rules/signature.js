@@ -94,7 +94,7 @@ function setPieceHint(ctx) {
   if (tags.length) return `the moments' ${tags.map((tag) => (techniqueOf(tag) ? `${tag} (${techniqueOf(tag).fits})` : tag)).join(", ")}`;
   if (ctx.deck?.setPiece?.name) return `the deck's set piece ${ctx.deck.setPiece.name}`;
   // Worded for any video (a product, or a subject in footage): run 8, an edit with no product, read
-  // product words at its decision points (.scratch/run8/trace/direction.md L109).
+  // product words at its decision points.
   return 'a set piece (library {topic:"techniques"}) or the video\'s own picture (its screenshot or footage) filling the frame';
 }
 

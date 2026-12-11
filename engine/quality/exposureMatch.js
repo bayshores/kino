@@ -2,7 +2,7 @@
 // references (edit {op:"match_references"}, compose {footage} by default, check {fix:"auto"} on a
 // reference_range brightness finding). It matches exposure and contrast only, never a reference's
 // color or look. Why: run 6 measured a median brightness of 66 of 255 and run 3 was darker than 8 of
-// its 9 references (.scratch/ceiling), while reference_range only said so.
+// its 9 references, while reference_range only said so.
 //
 // The grade is an ordinary color-grade animation named <layer>.match-ref (stops with a soft
 // highlight shoulder, and contrast when the shot is flatter than every reference), so
@@ -52,7 +52,7 @@ export function referenceLevels(refs) {
  * The level (0 to 1) to bring a shot at `level` to, or null when it is inside the range already.
  * A shot brighter than every reference is brought down only with `lower`: the owner called the
  * edits dark, and on the run 6 copy (references 18 to 41 of 255, one a near-black grade) bringing
- * shots down darkened 10 of 18 shots by up to 3 stops (.scratch/defaults/exposure-match/after.md).
+ * shots down darkened 10 of 18 shots by up to 3 stops.
  */
 export function aimFor(level, range, { lower = false } = {}) {
   if (!range || !Number.isFinite(level) || (level >= range.low && level <= range.high)) return null;

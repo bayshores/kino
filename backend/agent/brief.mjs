@@ -732,11 +732,11 @@ export function nextMove(state, video = {}, stop = null) {
   // with video.needs.search (web search on) finding that footage is one of its options.
   if (video.needs && !video.needs.checked) return { step: "check material: notes needs", call: needsCall(brief.treatments, { search: video.needs.search === true, subject: isSubjectEdit(state, video) }) };
   // No song chosen (none in the project, named or in a picked sketch: the service's songNeeded):
-  // the real-song finder, from the brief's sound line, before the plan. library {topic:"music"} stays.
+  // search Creative Commons music first, before the plan. library {topic:"music"} stays.
   // Candidates found and still no song in the project ("pick"): list them ranked; that answer's own
   // next call measures, waits or imports (song-step.mjs songListMove).
   if (video.songNeeded && !planned && !isBuilt(state, video)) {
-    return video.songNeeded === "pick" ? { step: SONG_PICK_STEP, call: SONG_LIST_CALL } : { step: "choose the song (real songs first)", call: songCall(brief) };
+    return video.songNeeded === "pick" ? { step: SONG_PICK_STEP, call: SONG_LIST_CALL } : { step: "choose the song", call: songCall(brief) };
   }
   // Sound first (radio.mjs): with a song in the project and someone at the app, the soundtrack is picked
   // blind before any picture is cut (video.radio is the service's phase; left out otherwise).

@@ -90,9 +90,9 @@ material was checked (`needs_unchecked`). A deliberate skip: `waive_check {code:
 - Each found clip keeps its creator and link as metadata. Put no credits on screen unless the
   person asks. A final render's answer has one `Sources` line: pass it on only when the person
   says they will publish.
-- `source:"commons"` searches Wikimedia Commons (needs the web search switch in Settings).
+- Wikimedia Commons (`source:"commons"`, the default) requires the web search switch in Settings. Pass `source:"youtube"` (optional yt-dlp) only when the person explicitly asks for external YouTube clips and holds rights to use them.
 - No cookies are ever sent. When YouTube asks for a bot check, kino pauses YouTube for 15
   minutes: use the person's clips or Commons meanwhile.
 - A video that cannot play here (region, members only, age) is dropped.
-- Nothing for the words: try the English title or `source:"commons"`.
+- Nothing for the words: try shorter or English search terms.
 - Found clips never stand in for a real moment of the person's story: ask.

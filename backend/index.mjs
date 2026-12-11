@@ -75,7 +75,6 @@ import { MODEL_MIME, checkGlbModel } from "./glb-model.mjs";
 import { RIVE_MIME, checkRiveFile } from "./rive-file.mjs";
 import { createSoundSearch } from "./sound-search.mjs";
 import { createSoundLibrary } from "./sound-library.mjs";
-import { createSoundKit } from "./sound-kit.mjs";
 import { createRecorder, recorderHelperPath } from "./recorder/recorder.mjs";
 import { createSoundtrack } from "./soundtrack.mjs";
 import { createSongTaste } from "./songTaste.mjs";
@@ -360,19 +359,13 @@ const agentService = createAgentService({
     ...(process.env.KINO_OPENVERSE_API ? { api: process.env.KINO_OPENVERSE_API } : {}) }),
   // The built-in CC0 effects and CC BY music (backend/sound-library.mjs): files download on first
   // use into <data>/sound-library. Tests pass a stub catalog (KINO_SOUND_LIBRARY_CATALOG).
-  // The edit kit (backend/sound-kit.mjs): edit sound effect packs fetched in the background on the
-  // first sound pass into <data>/sound-kit through the shared YouTube gate. Off with KINO_SOUND_KIT=0,
-  // a stub catalog, or in a server a test started (node --test sets NODE_TEST_CONTEXT, as
-  // speech/transcribe.mjs reads it) unless KINO_SOUND_KIT=1: a test never reaches YouTube.
   soundLibrary: createSoundLibrary({ directory: path.join(dataRoot, "sound-library"), addMedia: addGeneratedMedia,
-    ...(process.env.KINO_SOUND_LIBRARY_CATALOG ? { catalog: JSON.parse(readFileSync(process.env.KINO_SOUND_LIBRARY_CATALOG, "utf8")) } : {}),
-    ...(process.env.KINO_SOUND_LIBRARY_CATALOG || process.env.KINO_SOUND_KIT === "0" || (process.env.NODE_TEST_CONTEXT && process.env.KINO_SOUND_KIT !== "1") ? {} : { kit: createSoundKit({ directory: path.join(dataRoot, "sound-kit"),
-      downloadAudio: (videoId, folder) => youtubeGate(() => inspireDeps.downloadAudio(videoId, folder)), decode: (file, options) => decodeMono(file, options) }) }) }),
+    ...(process.env.KINO_SOUND_LIBRARY_CATALOG ? { catalog: JSON.parse(readFileSync(process.env.KINO_SOUND_LIBRARY_CATALOG, "utf8")) } : {}) }),
   look: agentLook,
   inspire,
   soundtrack,
-  // YouTube songs need no Settings switch: the no-music fix and the sound stop push a real song.
-  songSearch: () => process.env.KINO_SONG_SEARCH !== "0",
+  // Song search follows the web search switch in Settings (Openverse and Internet Archive).
+  songSearch: () => process.env.KINO_SONG_SEARCH === "1" || (process.env.KINO_SONG_SEARCH !== "0" && dashboard.settings().sounds?.search === true),
   footage: footageFinder,
   // The person's song likes and rejects, across projects (backend/songTaste.mjs).
   songTaste: createSongTaste({ file: path.join(dataRoot, "song-taste.json") }),
@@ -1783,7 +1776,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (parts[1] === "fonts" && parts.length === 2 && method === "GET") {
         const fonts = await loadProjectFonts({catalog: fontCatalog, mediaRoot, allowedIds: await allowedMedia(access)});
-        // A share link's viewer gets no machine-only face (Fontshare); the owner's own window gets all.
+        // A share link's viewer gets no legacy machine-only cached face; the owner's own window gets all.
         return json(res, 200, access.projectId ? withoutMachineOnly(fonts.entries(), fonts.errors) : {fonts: fonts.entries(), errors: fonts.errors});
       }
       if (parts[1] === "fonts" && parts.length === 3 && ["GET", "HEAD"].includes(method)) {

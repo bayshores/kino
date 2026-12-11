@@ -1,6 +1,6 @@
 {
   "about": "kino's Move Bank: moves human editors made in public edits, described in kino's own words (no media). Each move names its source video and second. Studied 2026-11-09 to 2026-11-22 from frame studies and kino inspire measures.",
-  "license": "Descriptions are kino's own (Apache-2.0 with kino). The edits belong to their makers; only links are kept.",
+  "license": "Descriptions are kino's own (AGPL-3.0-only with kino). The edits belong to their makers; only links are kept.",
   "vocabulary": {
     "section": ["intro", "build", "drop", "break", "outro"],
     "beat": ["downbeat", "bar", "phrase", "stop", "word", "free"],

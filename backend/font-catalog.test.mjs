@@ -5,7 +5,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { createHash } from "node:crypto";
-import { zipSync } from "fflate";
 import { createFontCatalog, withoutMachineOnly } from "./font-catalog.mjs";
 import { FontRegistry } from "../engine/fonts.js";
 
@@ -389,94 +388,43 @@ test("downloaded faces past the size limit lose the oldest file first, never the
   assert.equal((await readdir(path.join(directory, "fonts", "faces"))).filter((name) => name.endsWith(".ttf")).length, 1);
 });
 
-test("the shipped foundry catalog holds SIL OFL families (license text, pinned checksum per face) and Fontshare families (shared ITF FFL text, no file)", async () => {
+test("the shipped foundry catalog holds only SIL OFL 1.1 families (license text, pinned commit and checksum per face)", async () => {
   const shipped = JSON.parse(await readFile(path.join(root, "assets", "foundry-fonts.json"), "utf8"));
-  assert.ok(shipped.families.length >= 40);
-  assert.match(shipped.licenses["ITF-FFL"].text, /ITF Free Font License \(FFL\)\s+Version 2\.0/);
-  let fontshare = 0;
+  assert.ok(shipped.families.length >= 25);
+  assert.equal(shipped.foundries?.fontshare, undefined);
+  assert.equal(shipped.licenses?.["ITF-FFL"], undefined);
   for (const item of shipped.families) {
     assert.ok(item.license.attribution.length > 5, item.id);
     assert.ok(item.classes.length > 0, item.id);
-    if (item.license.type === "ITF-FFL") {
-      fontshare += 1;
-      assert.equal(item.source, `https://www.fontshare.com/fonts/${item.slug}`);
-      for (const face of item.faces) {
-        assert.match(face.entry, /\/Fonts\/WEB\/fonts\/[^/]+\.ttf$/, item.id);
-        assert.equal(face.sha256, undefined, "no checksum and no file: the zip is read when a project uses the face");
-      }
-      continue;
-    }
     assert.equal(item.license.type, "OFL-1.1", item.id);
     assert.match(item.license.text, /SIL Open Font License,? (?:Version |v)?1\.1/i, item.id);
     assert.match(item.commit, /^[0-9a-f]{40}$/, item.id);
     for (const face of item.faces) assert.match(face.sha256, /^[0-9a-f]{64}$/, item.id);
   }
-  assert.ok(fontshare >= 20);
-  for (const name of ["Clash Display", "Cabinet Grotesk", "Zodiak", "Panchang", "Satoshi", "General Sans", "Switzer", "Synonym", "Erode", "Gambetta"])
-    assert.ok(shipped.families.some((item) => item.family === name), name);
 });
 
-// A Fontshare family: a file entry of the official zip, the same license text for every family.
-const zipUrl = "https://api.fontshare.com/v2/fonts/download/fixture-grotesk";
-async function fontshareFile(directory) {
-  const file = path.join(directory, "fontshare.json");
-  const entry = (name) => `FixtureGrotesk_Complete/Fonts/WEB/fonts/${name}.ttf`;
-  await writeFile(file, JSON.stringify({ version: 1, foundries: { fontshare: { name: "Fontshare" } }, licenses: { "ITF-FFL": { text: "ITF Free Font License (FFL)\nVersion 2.0 - fixture text" } }, families: [{
+test("non-OFL (ITF-FFL) rows in a foundry catalog file are ignored and never fetched", async (t) => {
+  const directory = await dataRoot(t);
+  const file = path.join(directory, "non-ofl.json");
+  await writeFile(file, JSON.stringify({ version: 1, foundries: { fontshare: { name: "Fontshare" } }, licenses: { "ITF-FFL": { text: "ITF Free Font License 2.0" } }, families: [{
     id: "fixture-grotesk", family: "Fixture Grotesk", slug: "fixture-grotesk", foundry: "fontshare", category: "sans-serif", classes: ["grotesk", "sans"], version: "1.0.0",
     source: "https://www.fontshare.com/fonts/fixture-grotesk",
-    license: { type: "ITF-FFL", url: "https://www.fontshare.com/fonts/fixture-grotesk", attribution: "Fixture Grotesk by Someone, Indian Type Foundry (Fontshare)." },
-    faces: [{ weight: 400, style: "normal", entry: entry("FixtureGrotesk-Regular"), bytes: fixtureFont.length }, { weight: 700, style: "normal", entry: entry("FixtureGrotesk-Bold"), bytes: fixtureFont.length }],
+    license: { type: "ITF-FFL", url: "https://www.fontshare.com/fonts/fixture-grotesk", attribution: "Fixture Grotesk" },
+    faces: [{ weight: 400, style: "normal", entry: "FixtureGrotesk_Complete/Fonts/WEB/fonts/FixtureGrotesk-Regular.ttf", bytes: fixtureFont.length }],
   }] }));
-  return file;
-}
-const fixtureZip = zipSync({ "FixtureGrotesk_Complete/Fonts/WEB/fonts/FixtureGrotesk-Regular.ttf": new Uint8Array(fixtureFont), "FixtureGrotesk_Complete/Fonts/WEB/fonts/FixtureGrotesk-Bold.ttf": new Uint8Array(fixtureFont) });
-
-test("a Fontshare face is read from the official zip when used, kept as shipped, listed with its ITF license, and marked machine-only", async (t) => {
-  const directory = await dataRoot(t);
-  const calls = [];
-  const fetchImpl = async (url, init) => {
-    calls.push(url);
-    assert.equal(init.headers["user-agent"], undefined, "no custom or personal user agent");
-    if (url === "https://api.fontsource.org/v1/fonts?type=google") return jsonResponse(googleList, url);
-    if (url === zipUrl) return new Response(fixtureZip, { status: 200 });
-    throw new Error(`Unexpected fetch: ${url}`);
-  };
-  const catalog = await createFontCatalog({ dataRoot: directory, fetchImpl, foundryFile: await fontshareFile(directory) });
-  const face = (await catalog.list({ limit: 10 })).families.find((item) => item.id === "fixture-grotesk");
-  assert.equal(face.license, "ITF-FFL");
-  assert.equal(face.foundry, "Fontshare");
-  assert.match(face.licenseDetails.text, /ITF Free Font License \(FFL\)/);
-  assert.deepEqual(calls, ["https://api.fontsource.org/v1/fonts?type=google"], "listing fetches no font file");
-
-  await catalog.ensureFace({ id: "fixture-grotesk", weight: 400, text: "Hi" });
-  await catalog.ensureFace({ id: "fixture-grotesk", weight: 700, text: "Hi" });
-  assert.deepEqual(calls.slice(1), [zipUrl], "two faces of one family read the zip once");
-  const saved = await catalog.cachedEntries();
-  assert.equal(saved.length, 2);
-  assert.equal(saved[0].license, "ITF-FFL");
-  assert.match(saved[0].licenseDetails.text, /ITF Free Font License/);
-  const bytes = await readFile((await catalog.file(saved[0].url)).path);
-  assert.ok(bytes.equals(fixtureFont), "the file is stored exactly as shipped");
-  assert.equal(await catalog.machineOnly(saved[0].url), true);
-  assert.equal(await catalog.machineOnly("/api/fonts/Inter-400.ttf"), false);
-});
-
-test("a share link's font list leaves out machine-only faces and names their family", () => {
-  const { fonts, errors } = withoutMachineOnly([{ family: "Inter", license: "OFL-1.1" }, { family: "Satoshi", license: "ITF-FFL" }, { family: "Satoshi", license: "ITF-FFL" }], []);
-  assert.deepEqual(fonts, [{ family: "Inter", license: "OFL-1.1" }]);
-  assert.equal(errors.length, 1);
-  assert.match(errors[0].error, /^Satoshi is licensed for use on the owner's machine only/);
-  assert.deepEqual(withoutMachineOnly([{ family: "Inter", license: "OFL-1.1" }], undefined), { fonts: [{ family: "Inter", license: "OFL-1.1" }], errors: [] });
-});
-
-test("a Fontshare zip that lacks the face is refused and saves nothing", async (t) => {
-  const directory = await dataRoot(t);
   const fetchImpl = async (url) => {
     if (url === "https://api.fontsource.org/v1/fonts?type=google") return jsonResponse(googleList, url);
-    if (url === zipUrl) return new Response(zipSync({ "FixtureGrotesk_Complete/Fonts/WEB/fonts/Other.ttf": new Uint8Array(fixtureFont) }), { status: 200 });
     throw new Error(`Unexpected fetch: ${url}`);
   };
-  const catalog = await createFontCatalog({ dataRoot: directory, fetchImpl, foundryFile: await fontshareFile(directory) });
-  await assert.rejects(catalog.ensureFace({ id: "fixture-grotesk", weight: 400, text: "Hi" }), /no longer holds this face/);
-  assert.deepEqual(await catalog.cachedEntries(), []);
+  const catalog = await createFontCatalog({ dataRoot: directory, fetchImpl, foundryFile: file });
+  const listed = (await catalog.list({ limit: 50 })).families;
+  assert.equal(listed.find((item) => item.id === "fixture-grotesk"), undefined);
+});
+
+test("a share link's font list leaves out any legacy cached machine-only faces and names their family", () => {
+  const { fonts, errors } = withoutMachineOnly([{ family: "Inter", license: "OFL-1.1" }, { family: "Sample", license: "ITF-FFL" }, { family: "Sample", license: "ITF-FFL" }], []);
+  assert.deepEqual(fonts, [{ family: "Inter", license: "OFL-1.1" }]);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].error, /^Sample is licensed for use on the owner's machine only/);
+  assert.deepEqual(withoutMachineOnly([{ family: "Inter", license: "OFL-1.1" }], undefined), { fonts: [{ family: "Inter", license: "OFL-1.1" }], errors: [] });
 });

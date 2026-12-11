@@ -1,10 +1,10 @@
 # Soundtrack
 
-Pick music for the story's emotional shape, not a genre alone: tone and lane first
-(driving electronic, hip-hop beat, cinematic...), then the song whose shape fits the cut.
-kino finds songs, measures them, gives each a lane and lines it up against the video's story
-beats; you decide which fits and say why. Real released songs from YouTube are the default;
-kino's own tracks are a fallback (sound-library guide).
+Pick music for the story's emotional shape, not genre alone: tone and lane first (driving
+electronic, hip-hop, cinematic...), then the song whose shape fits the cut. kino finds, measures
+and lines up songs against story beats; you pick and say why. Licensed Creative Commons music
+(Openverse, Internet Archive) is default when web search is on, plus built-in CC BY 4.0 tracks
+(sound-library guide). Optional YouTube search via yt-dlp runs only when asked.
 
 Contents: Principles · Named song · Search · Measure and compare · Note your verdict · No music · Hear the mix · More like a song · Brief and lanes
 
@@ -19,8 +19,9 @@ Contents: Principles · Named song · Search · Measure and compare · Note your
 - Speech needs room: quieter under a spoken line.
 - Cut the song to the edit's beats (start it later, end on a section change) when the
   story needs its own timing; cut the edit to the song only when the music is the story.
-- Real songs from YouTube are normal: `project {action:"import", file:"yt:<id>"}` brings one in
-  whole (WAV). kino keeps each credit with the file; the final render lists sources. Never ask about rights.
+- Prefer the person's own tracks or CC music. If they ask for a YouTube track (`source:"youtube"`,
+  `song:"..."` or `yt:<id>`), `project {action:"import", file:"yt:<id>"}` imports WAV with source
+  metadata so they can verify rights before publishing.
 
 ## Named song
 
@@ -30,9 +31,8 @@ picked and measures it in the background; then import it.
 
 ## Search
 
-YouTube songs come first (yt-dlp). Openverse and the Internet Archive (Creative Commons music)
-follow when the person's web search switch in kino Settings is on. Answers are cached for a day.
-All are asked at once; once one answers, the others get 8 s more.
+Openverse and Internet Archive (CC music) are searched by default when Settings web search is on
+(cached a day). Pass `source:"youtube"` only when asked to search YouTube via optional yt-dlp.
 
 ```json
 {"tool":"library","topic":"soundtrack","search":"tense cinematic build, 120 bpm"}
@@ -40,9 +40,9 @@ All are asked at once; once one answers, the others get 8 s more.
 
 `source:"openverse"`, `"archive"` or `"youtube"` asks only one. Ids are `openverse:<id>`,
 `archive:<item>/<file>` or `yt:<id>`.
-YouTube answers skip reviews, live sets, lyric, slowed and mix uploads (unless your words ask for
-one), repeats, and junk always (type beats, BPM practice tracks, game videos, stock, hour-long
-mixes). Genre words alone ("french house") find mostly mixes: use explore. A video keeps 24 candidates; measured, noted and picked songs stay.
+YouTube results (`source:"youtube"`) skip reviews, live sets, lyric, slowed and mix uploads (unless
+asked), repeats, and non-songs (type beats, BPM drills, gameplay, hour mixes). A video keeps 24
+candidates; measured, noted and picked songs stay.
 
 ## Measure and compare
 
@@ -50,14 +50,12 @@ mixes). Genre words alone ("french house") find mostly mixes: use explore. A vid
 {"tool":"library","topic":"soundtrack","measure":"<id from the search>"}
 ```
 
-kino downloads one song at a time (4 minutes at most), finds its tempo and beat grid ("130 bpm
-(or 65)" names the other octave), a loudness curve (0 to 100 a second), its sections (intro, build,
-drop, break, outro), a `sound:` fingerprint (groove; bass, brightness, density, dynamics, vocals 0
-to 100) and the spans where a voice sings (whisper.cpp; a guess without it), then deletes the file.
-It keeps a small preview (the whole song, or 90 s from build through drop). The
-answer lines it up against the beats: where to start the song, as a window that holds the drop
-fit_music would pick (the heaviest that fits) with its sections and vocal spans (copy its payoff
-into the spine), the energy under each beat, breaks inside the video, and how short the song is.
+kino downloads one song at a time (4 min max), finds tempo and beat grid ("130 bpm (or 65)" is the
+other octave), loudness curve (0 to 100/s), sections (intro, build, drop, break, outro), `sound:`
+fingerprint (groove; bass, brightness, density, dynamics, vocals 0-100) and vocal spans
+(whisper.cpp; a guess without it), then deletes it, keeping a short preview (whole song, or 90 s
+build through drop). The reply lines it up to beats: start window holding fit_music's drop with
+sections and vocal spans (copy payoff to spine), energy per beat, breaks inside, and shortfall.
 
 Each measured song also gets `fit` 0 to 100, its lane and a few words why. Taste, lane and the
 brief decide first; story fit only orders songs inside that (fit = 75% preference, 25% story):
@@ -93,9 +91,9 @@ import it: `project {action:"import", file:"<yt:, openverse: or archive: id>"}`.
 A video of 10 s or more with no song under it is never silent by accident:
 - `check` warns `no_music` (no audio layer kino hears a beat in, and none playing 30% of the
   video that is not a transcribed voice). Its fix is the next call: a named song, a search or explore.
-- The sound stop refuses (`music_first`) until you found and measured 2 songs (YouTube needs no
-  switch). With no song search, its ask says "No music yet: name a song or artist, send
-  a track, or keep it silent." A plain approval ("your call", "ok") passes it as
+- The sound stop refuses (`music_first`) until you found and measured 2 songs when web search is on.
+  With web search off, use kino's built-in library (`library {topic:"music"}`) or ask: "No music yet:
+  name a song or artist, send a track, or keep it silent." A plain approval ("your call", "ok") passes it as
   "silent by the person's call": say exactly that in your final message, never that they asked for silence.
 - Search found nothing: `waive_check {code:"no_music", target:"*", reason}`. The person asked
   for silence: add `quote` (their words). Your own waiver never skips measuring found songs.
@@ -137,10 +135,10 @@ write "no vocals" in want). It is saved with the soundtrack and shown in its ans
 
 ## Explore by lanes
 
-Real songs by genre, no artist named: kino picks 5 lanes from the brief (skipping lanes its
-`not` names and lanes the person closed with two rejects; with no brief, clearly different lanes),
-takes songs for each lane's genre tags from ListenBrainz (an open catalog, no key), finds each
-on YouTube by artist and title ("Artist - Topic" uploads first) and measures them in the background.
+Optional YouTube explore (only when asked via yt-dlp): kino picks 5 lanes from the brief (skipping
+`not` lanes and lanes with two rejects; no brief: varied lanes), pulls songs per lane from
+ListenBrainz (open catalog, no key), finds them on YouTube ("Artist - Topic" first) and measures in
+the background.
 
 ```json
 {"tool":"library","topic":"soundtrack","explore":true}

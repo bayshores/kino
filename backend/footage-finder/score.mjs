@@ -395,7 +395,7 @@ export function matchShots(shots, { wantVector = null, drawn = false } = {}) {
   // A title card that spells the searched name can match best, and a short shot sorts last and is
   // too short to import: only clean shots decide.
   // A dark shot decides too (cleanShot): the night scene a person asked for is often all dark shots,
-  // and without them the match was never shown (.scratch/ceiling/trace-run6.md, 18 dark shots).
+  // and without them the match was never shown.
   const clean = matches.filter((value, index) => value !== null && cleanShot(shots[index]));
   const bar = matchBar(known.length, { drawn });
   const matchBest = clean.length ? Math.max(...clean) : null;
@@ -436,7 +436,7 @@ const SCAN_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /**
  * Flags that tag a shot without moving it after the clean ones: a logo is a small cost, and a dark
  * shot is kept in its place and said so (run 6's scan put 18 dark shots last, among them the night
- * climb the person asked for, .scratch/ceiling/trace-run6.md and b/result.md friction 12). Dark
+ * climb the person asked for, local study notes and b/result.md friction 12). Dark
  * footage can be lifted; it is never dropped for darkness alone.
  */
 const TAG_ONLY = new Set(["logo", "dark"]);

@@ -796,6 +796,27 @@ test("Commons asks only with the web search switch on, and a file redirected off
   }
 });
 
+test("library footage defaults to Wikimedia Commons when available, and uses YouTube only when source:\"youtube\" is passed", async (t) => {
+  const dataRoot = await mkdtemp(path.join(tmpdir(), "kino-test-footage-default-"));
+  t.after(() => rm(dataRoot, { recursive: true, force: true }));
+  const store = await openStore(dataRoot);
+  await store.createProject(createDocument({ id: "ocean", name: "Ocean", scenes: [createScene({ id: "s1", layers: [] })] }));
+  const calls = [];
+  const finder = {
+    searchCommons: async (words) => { calls.push(["commons", words]); return [{ id: "clip:commons-5", source: "commons", title: "Ocean waves", creator: "Ann", seconds: 20, license: "CC BY-SA 4.0", page: "https://commons.wikimedia.org/wiki/File:Clip5.webm" }]; },
+    search: async (words) => { calls.push(["youtube", words]); return { words, candidates: [found(1, { title: "Ocean clip" })], dropped: {}, cached: false }; },
+    readScan: async () => null,
+  };
+  const service = createAgentService({ store, agentState: createAgentStateStore(dataRoot), agentDirectory: path.join(dataRoot, "agent"), mediaRoot: path.join(dataRoot, "media"),
+    exportBatches: {}, fontCatalog: { async loadInto() {} }, loadFonts: async () => [], listMedia: async () => [], footage: finder });
+  const def = await service.call("library", { project: "ocean", topic: "footage", search: "ocean waves" });
+  assert.equal(def.isError, undefined, def.text);
+  assert.deepEqual(calls, [["commons", "ocean waves"]]);
+  const yt = await service.call("library", { project: "ocean", topic: "footage", search: "ocean waves", source: "youtube" });
+  assert.equal(yt.isError, undefined, yt.text);
+  assert.deepEqual(calls, [["commons", "ocean waves"], ["youtube", "ocean waves"]]);
+});
+
 // A found candidate as search.mjs makes it.
 const found = (n, extra = {}) => ({ id: `clip:yt-${String(n).padStart(11, "v")}`, source: "youtube", videoId: String(n).padStart(11, "v"), title: `Episode ${n}`, creator: "Big Studio", seconds: 1420, license: "unknown", ...extra });
 

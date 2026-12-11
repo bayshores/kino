@@ -5,7 +5,7 @@
 // Why: an added sound is heard as caused by something on screen when its transient lands on that
 // action's frame and it sits under the bed it plays over. Studied edits put a boom where the frame
 // reaches black, a burst on a whip, a tone as a cap lands, 3 of 4 within 100 ms
-// (.scratch/barwave/design/sounds-on-actions.md, REFERENCES); 5 of 9 studied edits add none, so
+//; 5 of 9 studied edits add none, so
 // every sound here is an offer and zero sounds stays valid.
 import { createLayer } from "./model.js";
 import { uid, volumeAt } from "./animation.js";
@@ -203,7 +203,7 @@ export const UNMEASURED_VOLUME = 0.6;
 // The service measures each effect with 0.4 s of silence after it (backend/loudness-curve.mjs pad),
 // so a short sound has a momentary reading. Only when that fails (no curve value) does its sample
 // peak stand in, less this many dB. Set
-// from the proof render (.scratch/barwave/wave/sounds-on-actions/RESULT.md): placed by peak alone, a
+// from the proof render: placed by peak alone, a
 // pluck and a metal hit raised the song's momentary 0.0 to 0.1 LU, about 13 dB quieter than meant.
 // A guess for other short sounds.
 export const PEAK_OVER_MOMENTARY = 12;

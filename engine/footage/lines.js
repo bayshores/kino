@@ -1,6 +1,6 @@
 // Which spoken lines of the clips compose {footage} keeps heard (plan.js). With no voice-over the
 // clips' own lines play by default: run 6 and the five runs before it muted every clip and the
-// owner named the missing dialogue each time (.scratch/ceiling/trace-code.md section 3). A line
+// owner named the missing dialogue each time. A line
 // plays at its clip's volume for its span with short fades, the music ducks under it and it gets
 // a caption (ops.js does all three for a speech shot).
 //
@@ -12,7 +12,7 @@
 // person's own message (a saved source).
 
 // One kept line per this many seconds. A guess: the three directors who built the same 18 s ask
-// by hand kept 1, 4 and 5 lines (.scratch/ceiling/{a,b,c}/result.md); 6 s gives 3 in 18 s.
+// by hand kept 1, 4 and 5 lines; 6 s gives 3 in 18 s.
 export const LINE_EVERY = 6;
 // A ranked line plays when it scores this much (plan.js SPEECH_BAR, the bar body speech had).
 export const LINE_BAR = 60;

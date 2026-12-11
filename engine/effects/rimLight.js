@@ -17,7 +17,7 @@
 // 7. Color: `color`, or ("auto") the layer's own edge color with a brightness floor, saturated.
 // 8. The light is added on top of the layer (lightOnly: the light alone).
 //
-// Defaults come from the technique studies (.scratch/studies, grade-bloom-flash and glow-outline,
+// Defaults come from the technique studies (local study notes, grade-bloom-flash and glow-outline,
 // the values that survived 5 or 6 rounds): width 8 and spread 20 match the rim beside cut-out
 // subjects (a 4 to 6 px rim at 480p, glow reaching 20 to 45 px at 1080p); lobeSize 100 matches
 // the reference lobes every 50 to 150 px. Haze: measured across the glow-outline reference edge

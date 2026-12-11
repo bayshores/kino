@@ -1,5 +1,5 @@
 // Footage from Wikimedia Commons: video clips for b-roll, each with the license Commons states
-// kept as metadata (no license is filtered out). No anime there; YouTube (search.mjs) covers that.
+// kept as metadata (no license is filtered out). Default footage source; optional YouTube search is in search.mjs.
 //
 // One search asks the Commons API (https://commons.wikimedia.org/w/api.php) for video files that
 // match the words, with each file's license and creator (extmetadata) and the copies Commons made

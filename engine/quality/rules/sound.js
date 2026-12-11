@@ -671,13 +671,13 @@ const MUSIC_FROM = 10;
 const MUSIC_SHARE = 0.3;
 
 /**
- * The next call for a video with no music: a real song (one the person named, a search or an
- * explore; YouTube songs need no Settings switch), or, with no song search here, the person's choice.
+ * The next call for a video with no music: Creative Commons soundtrack search when web search is
+ * on, or kino's built-in library and the person's own track when it is off.
  */
 export function noMusicFix(songSearch) {
   return songSearch
-    ? 'a real song: library {topic:"soundtrack", song:"<title> by <artist>"} when the person named one, else search:"<mood, tempo>" or explore:true; measure 2 songs (library {topic:"soundtrack", measure:"<id>"}), import the best fit'
-    : "at the sound stop ask the person to name a song or send a track, or keep it silent";
+    ? 'music: library {topic:"soundtrack", search:"<mood, tempo>"} (Creative Commons) or song:"<title> by <artist>" when the person named one; measure 2 songs (library {topic:"soundtrack", measure:"<id>"}), import the best fit'
+    : 'music from kino\'s library (library {topic:"music"}) or at the sound stop ask the person to send a track, name a song, or keep it silent';
 }
 
 /**

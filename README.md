@@ -182,14 +182,33 @@ selector and its wiggly shape (`engine/textTiming.js`), the octave wiggle noise 
 (`engine/blocks/move.js`), the spring and back-out easings (`engine/easing.js`) and the morph cut's
 optical flow (`engine/morphCut.js`) are ported from the
 ArtCraft Team's FilmCraft, EffectCraft and SoundCraft ([github.com/storytold](https://github.com/storytold)),
-MIT OR Apache-2.0, © the ArtCraft authors; each ported piece names its source file.
+MIT OR Apache-2.0, Copyright (c) the ArtCraft authors (full MIT notice in
+[backend/licenses/artcraft-LICENSE-MIT.txt](backend/licenses/artcraft-LICENSE-MIT.txt)); each ported
+piece names its source file.
 
 ## License
 
-[AGPL-3.0](LICENSE). Inter, Montserrat and Noto Serif keep their SIL Open Font Licenses
-([assets/fonts](assets/fonts/README.md)). Gifski is a separate tool under the
+[AGPL-3.0-only](LICENSE). Full third-party license notices and source pointers live in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Inter, Montserrat, Noto Serif, Bricolage Grotesque,
+DM Mono and JetBrains Mono keep their SIL Open Font Licenses ([assets/fonts](assets/fonts/README.md),
+[frontend/dashboard/fonts](frontend/dashboard/fonts/README.md)). Gifski is a separate tool under the
 [AGPL](https://github.com/ImageOptim/gifski/blob/main/LICENSE). Voice isolation uses the DPDFNet
 model by Ceva and sherpa-onnx by k2-fsa (both Apache-2.0, the model downloaded on first use),
 ONNX Runtime (MIT) and the RNNoise model (BSD-3-Clause) ([assets/voice](assets/voice/README.md)).
-The test clip from the Sintel trailer is © Blender Foundation | durian.blender.org, under
+The test clip from the Sintel trailer is Copyright Blender Foundation | durian.blender.org, under
 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) ([tests/fixtures/footage/SOURCES.md](tests/fixtures/footage/SOURCES.md)).
+The README demo GIFs `docs/demos/ride.gif` and `docs/demos/reel.gif` incorporate stock video clips
+from [Mixkit](https://mixkit.co) under the Mixkit Stock Video Free License; those two GIF files are
+excluded from kino's AGPL-3.0 license and may not be redistributed as standalone stock.
+
+## Legal notice
+
+**Your media and rights.** kino runs locally on your computer. Default built-in libraries and web
+searches use open-licensed Creative Commons and Wikimedia Commons sources. Optional external tools
+(such as user-installed `yt-dlp`) run only when you provide a URL or explicitly request an external
+source. You are solely responsible for ensuring you hold all required rights or permissions before
+importing, modifying or publishing any third-party video, audio, font or other media.
+
+**No affiliation.** kino is an independent open-source project. It is not affiliated with, endorsed
+by or sponsored by Lux Optics Incorporated, Kino AI, Apple Inc., Anthropic, OpenAI, Google LLC,
+YouTube or any other third-party company, product or trademark holder mentioned in this repository.

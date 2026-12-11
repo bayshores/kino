@@ -4,16 +4,16 @@
 
 const oneLine = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
 
-// The sound the agent writes for explore, in music words. The brief's look and sound line is only
-// a hint inside it: it mixes picture words in ("dark, bold type"), and a keyword search on such
-// words finds stock uploads, where explore finds released songs by lane.
+// The sound the agent writes for the soundtrack search, in music words. The brief's look and sound
+// line is only a hint inside it: it mixes picture words in ("dark, bold type"), so the agent writes
+// clear mood, genre and tempo words for Creative Commons soundtrack search.
 export const songWant = (brief) => {
   const hint = oneLine(brief?.fields?.look_sound?.text).replace(/[<>]/g, "").slice(0, 60);
   return `<this video's sound in music words: lane, mood, instruments${hint ? ` (the brief says: ${hint})` : ""}>`;
 };
 
-/** The real-song finder's call: released songs by lane, scored by the sound the agent writes. */
-export const songCall = (brief) => ({ tool: "library", input: { topic: "soundtrack", explore: { want: songWant(brief) } } });
+/** The soundtrack search call: Creative Commons music (Openverse and Internet Archive) by default. */
+export const songCall = (brief) => ({ tool: "library", input: { topic: "soundtrack", search: songWant(brief) } });
 
 export const SONG_LIST_CALL = Object.freeze({ tool: "library", input: { topic: "soundtrack" } });
 export const SONG_PICK_STEP = "pick the song: list the candidates ranked, import the best fit";

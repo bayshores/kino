@@ -2,10 +2,8 @@
 // display and caption faces kino offers come from what kind of edit the brief describes (a hard music
 // edit, a lyric video, spoken-word captions, a product or car spot), not from one plain default face.
 // Each kind has two pairs; the project's seed picks one, so two projects of one kind differ. Every
-// family is an SIL OFL Google family in kino's font catalog: a share link's viewer draws the project
-// live and is never sent a Fontshare face (ITF FFL, this machine only), so a default in one would
-// show its viewers a fallback. A Fontshare face comes in only when the brief's bible, a reference's
-// measured lettering or the agent names it. A face the agent, a reference or the bible names always
+// family is an SIL OFL Google family in kino's font catalog, so a share link's viewer draws every
+// default face cleanly without fallbacks. A face the agent, a reference or the bible names always
 // wins, and every family stays available by name: nothing here bans a face.
 // GUESS: pairs picked by eye per kind (2026-11-22, after the owner called first passes in Inter,
 // Montserrat and Anton "google slides"); library {topic:"fonts", like} measures a reference's letters.

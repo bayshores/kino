@@ -142,7 +142,7 @@ How to read it:
 - **Deck cards as made graphics** (`compose {footage, cards, cardGap}`): Partly verified. The deck's
   punch-in, speed-lines, edge-lines, split-fields, overexpose, smear, shatter and finish land on the
   drop, a face or a new section, one per 5 s; cut-out cards get a ready call. Evidence:
-  `engine/footage.test.js` (deck cards), probe in `.scratch/defaults/compose-deck`.
+  `engine/footage.test.js` (deck cards).
 - **Quiet footage defaults**: Partly verified (plan level). compose {footage} adds no effect without a
   measured reason: downbeat punches only with `accents:true`; one hit, and flash or glitch cuts, only
   on a real drop (6 dB rise), sized by the rise and the shot's brightness; no beat step or slam title;
@@ -215,8 +215,8 @@ How to read it:
 - **Next call**: Verified. Every answer ends with one runnable `next` call; a refused edit's resends it
   fixed and unfilled `<slots>` are refused. Evidence: `backend/next-call.test.mjs`,
   `backend/agent-edit-repair.test.mjs`.
-- **Shorter path to a final render**: Verified. The refusal lists only missing steps, each with its ready call; the final render runs look versus itself and carries its rows; `look {mode:"viewer", beats}` saves intents with the packet; a video with no brief owes no needs or intents; effect_fit counts a shake's own scale-up once and names a ready impact-accent op. Evidence: `backend/agent-review.test.mjs`, `backend/agent-final-stops.test.mjs`, `engine/effectFit.test.js`; on a copy of a real edit (`.scratch/defaults/final-path`).
-- **Final render blocks only on defects**: Verified. In a real edit taste warnings (reference_kinds, restraint, off_beat, jump_cut, end_on_fade and the like; `hold` still blocks) and the review, viewer and critic passes ride on the receipt as open notes; a missing reference kind is advice naming a free moment. Evidence: `engine/qualityRules.test.js`, `backend/agent-review.test.mjs`; run 8 proof in `.scratch/run8/wave/final-gate`.
+- **Shorter path to a final render**: Verified. The refusal lists only missing steps, each with its ready call; the final render runs look versus itself and carries its rows; `look {mode:"viewer", beats}` saves intents with the packet; a video with no brief owes no needs or intents; effect_fit counts a shake's own scale-up once and names a ready impact-accent op. Evidence: `backend/agent-review.test.mjs`, `backend/agent-final-stops.test.mjs`, `engine/effectFit.test.js`; on a copy of a real edit.
+- **Final render blocks only on defects**: Verified. In a real edit taste warnings (reference_kinds, restraint, off_beat, jump_cut, end_on_fade and the like; `hold` still blocks) and the review, viewer and critic passes ride on the receipt as open notes; a missing reference kind is advice naming a free moment. Evidence: `engine/qualityRules.test.js`, `backend/agent-review.test.mjs`.
 - **Viewer test (story)**: Partly verified. `notes intents`, `look {mode:"viewer"}` and `notes viewer`
   record a fresh subagent's report; a final render of 15 s+ with footage or speech names open story bugs or a spoiling caption on its receipt (never refused for them). `heard.txt` gives each song stretch's seconds of the recording and tells each song edit as it sounds (seamless or audible, on a beat or not, a picture cut near it). Evidence: `backend/agent-review.test.mjs`; not yet run
   through kino with a real fresh agent.
@@ -637,7 +637,7 @@ How to read it:
   `backend/counter-export.test.mjs`.
 - **Viewer fonts**: Verified. The viewer gets only the font faces the document uses. Evidence:
   `engine/viewerFonts.test.js`.
-- **Open-license foundry faces, class search, unchosen_font**: Verified. 41 SIL OFL 1.1 faces (30 families: Velvetyne, Collletttivo, independent) ship as `assets/foundry-fonts.json` with license text and credit, are fetched on demand at a pinned commit with a SHA-256 check, and sit in the capped face cache; every face carries class tags, and `library {topic:"fonts", search:"<class>"}` and `like` find by class. check prints an advice-only `unchosen_font` line (3 faces by class) for a default sans nothing chose. 27 Fontshare families (217 faces, ITF FFL 2.0) are read from Fontshare's official zip when used, stored unedited, and never sent to a share link (the viewer draws a fallback and the answer names the family). Evidence: `backend/font-catalog.test.mjs`, `backend/agent-fonts.test.mjs`, `engine/qualityRules.test.js`.
+- **Open-license foundry faces, class search, unchosen_font**: Verified. 41 SIL OFL 1.1 faces (30 families: Velvetyne, Collletttivo, independent) ship as `assets/foundry-fonts.json` with license text and credit, are fetched on demand at a pinned commit with a SHA-256 check, and sit in the capped face cache; every face carries class tags, and `library {topic:"fonts", search:"<class>"}` and `like` find by class. check prints an advice-only `unchosen_font` line (3 faces by class) for a default sans nothing chose. Non-OFL Fontshare (ITF FFL 2.0) entries were removed from the built-in catalog so kino only auto-downloads open-source SIL OFL 1.1 faces (users can still import local font files they download themselves). Evidence: `backend/font-catalog.test.mjs`, `backend/agent-fonts.test.mjs`, `engine/qualityRules.test.js`.
 
 ## Animation, presets and easing
 
@@ -812,8 +812,8 @@ How to read it:
 - **Color recipes**: Verified. `library {topic:"rules", name:"color"}`. Evidence:
   `backend/agent-color.test.mjs`. Gap: no adjustment layer (grade a group).
 - **Exposure match to references** (`match_references`, compose default, check auto fix): Verified on
-  synthetic frames (`engine/qualityRules.test.js`, `backend/agent-core.test.mjs`) and the run 6 copy
-  (`.scratch/defaults/exposure-match-review`: shots dimmed 3 stops lifted 8 to 21 of 255, read back
+  synthetic frames (`engine/qualityRules.test.js`, `backend/agent-core.test.mjs`) and a real edit
+  copy (shots dimmed 3 stops lifted 8 to 21 of 255, read back
   from the render). Per shot, exposure and contrast only, never color; darkens only with `lower:true`.
 - **Shot color match** (`match_color`): Verified on synthetic frames and two tinted FFmpeg clips.
   Solves color-wheels and saturation to a reference (ArtCraft FilmCraft port; skin hue kept within
@@ -1069,7 +1069,7 @@ How to read it:
   (a weak cue or a time gets 2, not a refusal; parts, weight, particles); a part with nothing in the shot is skipped
   and named; effect_fit counts one hit once, with a sound on its cue, and its fix takes a hit at a time with no cue
   off whole. Evidence: `engine/moves.test.js`,
-  `engine/effectFit.test.js`; by hand on a copy of a real edit (`.scratch/barwave/wave/hit-accent`).
+  `engine/effectFit.test.js`; by hand on a copy of a real edit.
 - **speed-ramp and beat-repeat moves**: Unit-verified. `move {name:"speed-ramp", layer, at}` puts the clip's
   speed animations around a cue (before, on it, back), refuses a clip whose file has ended or a second ramp
   over the first, and `land:"moment"` keeps the cue's file moment; `move {name:"beat-repeat", layer, at,
@@ -1195,8 +1195,7 @@ How to read it:
   `backend/cutout-matte.test.mjs`. Gap: a small fast subject can lose up to 2 px of edge.
 - **Clean cut-out edges** (`cut_out {refine, fillHoles, openEdges}`, on by default): Verified. One cleaned matte for every
   output: guided filter against the picture's luma, hole fill, border fade (a grown rim fades from further in, so it
-  does not trace the cut). Evidence: `backend/cutout-matte.test.mjs` (8 px stairs to under 1.5 px), study frames
-  `.scratch/studies/cutout-composite/after-cutout-edges-v2.jpg` and `-zoom.jpg`.
+  does not trace the cut). Evidence: `backend/cutout-matte.test.mjs` (8 px stairs to under 1.5 px).
 - **Stale helper**: Verified with the stand-in. The newer local build is used; an old one gets the rebuild command
   for points and track. Evidence: `backend/cutout.test.mjs` ("without an engine").
 - **Speed and memory**: about 1.6 s per second of 1080p30; memory does not grow with length.
@@ -1358,8 +1357,7 @@ How to read it:
 - **Said: listens when there are no captions**: Measured on a stub video (speech file, stub yt-dlp, real
   whisper). With `said:"words"` and no captions, a scan listens to the scanned stretch here (audio
   only, 120 s at most, kept per video) and ranks the shots that say them first: 60 s took 5.4 to 12.5 s
-  over five runs, a repeat 0 s. English only. Evidence: `backend/footage-finder.test.mjs`,
-  `.scratch/run8/wave/said-local`, `.scratch/run8/wave/said-local-review`.
+  over five runs, a repeat 0 s. English only. Evidence: `backend/footage-finder.test.mjs`.
   Gap: the real YouTube audio download is not run; a non-English video is heard as sound-alike words.
 - **A reference lists the words heard in it**: Measured. Reading or saving a reference lists up to 4
   texts its voice pass heard ("a voice or the song", a repeated hook once with its count) and a ready
@@ -1388,27 +1386,12 @@ How to read it:
   (no volume_churn from 5 pumps in 5 s), and a reversed 0.5 s of the song swells into the accent. Evidence:
   `engine/audioDucking.test.js`, `backend/sound-search.test.mjs`. Gap: not rendered or heard; the levels by kind and
   the 3 dB pump are guesses.
-- **Edit sound kit and measured picks** (`place_sounds` by action, `sfx:kit-*`): Engine-tested and run once through
-  the agent path on a 15 s project over "Hot Pursuit" (94-109 s) with a zoom-through, whip, flash, two shakes and a
-  glitch, kit built from the 6 studied packs (66 cuts, 10 MB). All 6 effects came from the kit, none from the
-  interface or sci-fi packs: whoosh and whip tonality 0.02 and 0.11, centroid 1452 and 1884 Hz against the song's 741
-  and 1118 (packs' airy whooshes 599-2823 Hz, 0.03-0.25); flash and shakes three different booms, 56-75 Hz, 95-100% under
-  150 Hz (packs' booms 52-79 Hz); glitch 627 Hz, 0.15; levels 2 LU under for whoosh, whip and glitch, 0 for the booms
-  before the limiter cap. Offline: no kit, 0 of 6 sounded and the receipt says why. Evidence:
-  `engine/sfxFeatures.test.js`, `backend/sound-search.test.mjs`, `.scratch/sfx-kit/STUDY.md`. Gap: not heard; the
-  limiter cap pulls booms 2 to 13 dB under their aim; the CC0 swishes measure as pitched (0.82-0.96), so offline has
-  no whoosh.
-- **Sounds heard in words** (`heard` on every library sound and edit-kit cut; `place_sounds` receipt, library search,
+- **Sounds heard in words** (`heard` on every built-in CC0/CC BY library sound; `place_sounds` receipt, library search,
   `sound:` note): Test-verified; `scripts/hear-sounds.mjs` (hand-run, local audio model plus CLAP) wrote 152 library
-  and 66 kit records in 2 min 15 s; a 12-semitone fall in 0.15 s marks a laser. No model runs at edit time. The pass
-  never picks game, sci-fi or cartoon sounds; the note is advice only. Evidence: `engine/sfxFeatures.test.js`,
+  records; a 12-semitone fall in 0.15 s marks a laser. No model runs at edit time. The pass never picks game, sci-fi or
+  cartoon sounds; the note is advice only. The earlier hardcoded YouTube edit-kit packs were removed so kino's built-in
+  sound effects come only from licensed CC0/CC BY sources. Evidence: `engine/sfxFeatures.test.js`,
   `engine/audioDucking.test.js`, `backend/sound-search.test.mjs`. Gap: words are one local model's; no mix is judged.
-- **Voice cuts are no effects** (edit kit `kit-voice-<pack>-<n>`): Test-verified with a stub record and on a real kit
-  folder. A kit cut whose heard words name a voice (laugh, giggle, speech, scream, singing) gets kind and family
-  `voice`, no move's kinds, and words that find it ("voice giggling laugh"); a record is found on a download cut
-  up to 0.15 s apart (same length within 0.03 s): on the real kit 0 of 65 cuts matched exactly, 59 now. Moved:
-  `kit-whoosh-amv-6` (heard "Giggling") to `kit-voice-amv-1`. Evidence: `backend/sound-search.test.mjs`,
-  `engine/sfxFeatures.test.js`. Gap: a cut with no record is judged by its shape only (CLAP's labels have no voice).
 - **Song moves** (`song_move` gap, stutter, reverse, muffle, tape_stop, echo_out; `move:"auto"` and `place_sounds
   {at:"all"}` pick them): Engine-tested and rendered once through the agent path (one edit, one MP4 draft, measured
   on the left channel by `scripts/song-moves-proof.mjs`) on a 14 s 120 bpm synthetic song after detect_beats; every
@@ -1804,7 +1787,7 @@ How to read it:
   mediaDuration on add_layer as Show and Hide (update_layer: a note with the call); preset-fade on audio
   is a Volume fade, another preset's retry is that fade; receipts name in/out/show/hide.
   Evidence: `engine/qualityRules.test.js`, `engine/qualityPolish.test.js`, `engine/presetCatalog.test.js`,
-  `backend/agent-core.test.mjs`, `backend/agent-service.test.mjs`, probe log `.scratch/defaults/holds-motion-review/after.md`.
+  `backend/agent-core.test.mjs`, `backend/agent-service.test.mjs`.
 - **Lone zoom check** (`lone_zoom`, gate): a clip or picture growing 12% in 0.5 s over a still shot.
   Found a real trailer's phone push. Evidence: `engine/qualityRules.test.js`.
 - **Edge linger check** (`edge_linger`, gate): a slow moving layer seen only as a sliver at the frame
@@ -1868,7 +1851,7 @@ How to read it:
   lines it up against the notes. Evidence: `backend/soundtrack.test.mjs`,
   `backend/sound-search.test.mjs`. Gaps: live Openverse checked only from a browser on the dev
   network; YouTube measuring untested live.
-- **Named song, no rights nags**: Verified with a stub. `library {topic:"soundtrack", song:"Melatonin by Tinashe"}` (or a YouTube link) finds the upload on YouTube, marks it picked and queues its measure; `project import yt:<id>` brings it in; no answer asks about rights or end credits, and the sound stop pushes a real song without the web search switch. Evidence: `backend/soundtrack.test.mjs` "named song", `backend/agent-stops.test.mjs`. Gap: not run live in CI.
+- **Named song and licensed CC defaults**: Verified with stubs. Default soundtrack search (`library {topic:"soundtrack", search}`) queries Openverse and the Internet Archive (Creative Commons) behind the Settings web search switch, and default footage search (`library {topic:"footage", search}`) queries Wikimedia Commons. Optional `source:"youtube"` or `library {topic:"soundtrack", song:"Night Drive by Example Artist"}` (or a YouTube link) finds a user-requested upload via yt-dlp, marks it picked and queues its measure; `project import yt:<id>` imports it with source credits kept for publish review. Evidence: `backend/soundtrack.test.mjs`, `backend/footage-finder.test.mjs`, `backend/agent-stops.test.mjs`. Gap: not run live in CI.
 - **Song taste and lanes**: Verified with a stub embedder, and by hand on 4 local songs. measure keeps
   a LAION-CLAP embedding; each song gets a lane chip, taste compares embeddings, 2 rejects in a lane
   exclude it, a `brief {want, not}` scores text, and the shortlist is varied (MMR). Evidence:
@@ -2157,8 +2140,8 @@ How to read it:
   the same edit is not sampled for the fill.
 - **Type by kind of edit** (board text, `add_layer` with `role`, `add_captions {speech}`, the lock's fonts draft): Unit-tested. With a
   brief and no type label or project text, a payoff or subtitle takes the style bible's face, else an OFL catalog face for the
-  brief's kind (hard music edit, lyric, spoken captions, product spot; two pairs, the project's seed picks one; none a Fontshare
-  face, which a share link's live viewer is never sent), not Inter; a family the agent names wins. Evidence: `backend/agent-fonts.test.mjs` ("type by kind"). Gap: the test calls jobFace and lockCall; no test
+  brief's kind (hard music edit, lyric, spoken captions, product spot; two pairs, the project's seed picks one; all SIL OFL 1.1
+  faces that a share link's live viewer can draw), not Inter; a family the agent names wins. Evidence: `backend/agent-fonts.test.mjs` ("type by kind"). Gap: the test calls jobFace and lockCall; no test
   server run, as its catalog has downloads off and no kind face cached.
 - **Face at the call** (board, `add_layer`, `set_font`, compose): Test-verified. A face named but not loaded is said in that
   edit's notes with the face drawn now and the one call that loads it (set_font from the catalog, else import); a local face the
@@ -2204,7 +2187,7 @@ How to read it:
   range, beside the saved references' (`numbers.picture`, saved when a reference is measured; older ones are counted
   until measured again). Facts only. Evidence: `backend/render-output-audit.test.mjs`, `backend/shot-detection.test.mjs`, `engine/footage.test.js`, `backend/agent-render.test.mjs` (a draft with a cut at 0.70 s prints it at 0.70 s, the frame it changes on).
   Gap: the dashboard's board does not get the pace object; a Windows FFmpeg may not take the second output pipe.
-- **look chosen times**: Verified (temp server, real frames). `look {mode:"frames", times:[...]}` draws up to 60 chosen times as labeled pages (time and frame, `layer` crops and look changed keeps the crop, `every:n`; with no width, few times get bigger tiles while all stay on one page), `frame` with 2 to 4 times goes side by side, and a move receipt names its start, middle and end as a ready call. Proof: a product-film rebuild's 28 looks (28 calls, 5.3 MB of PNG) became 1 call, 0.29 MB (`.scratch/recreate/wave/look-times`). Evidence: `backend/agent-look-zoom.test.mjs`, `backend/agent-moves.test.mjs`. Gap: frame labels use a 30 fps grid, not the project's; the move's middle is a guess at its peak.
+- **look chosen times**: Verified (temp server, real frames). `look {mode:"frames", times:[...]}` draws up to 60 chosen times as labeled pages (time and frame, `layer` crops and look changed keeps the crop, `every:n`; with no width, few times get bigger tiles while all stay on one page), `frame` with 2 to 4 times goes side by side, and a move receipt names its start, middle and end as a ready call. Proof: a product-film rebuild's 28 looks (28 calls, 5.3 MB of PNG) became 1 call, 0.29 MB. Evidence: `backend/agent-look-zoom.test.mjs`, `backend/agent-moves.test.mjs`. Gap: frame labels use a 30 fps grid, not the project's; the move's middle is a guess at its peak.
 - **Approval and lapses**: Verified. An approval freezes the board; a changed text, media, sound, move, music,
   order, shot count, a cut moved 7+ frames or a crop moved over 5% lapses it, smaller changes are logged. After a later rough, color or sound answer, only another song,
   media or shot list lapses it. The board stop needs its open items answered, and it refuses (`move_needed`)
@@ -2698,7 +2681,7 @@ the ten tools and `kino`; the 27 open audit rows above are not counted as passed
 
 - **Sound first (radio edit)**: Verified with stubs, plus one real-song run. `notes {action:"radio"}` builds 2 or 3 audio-only soundtracks (song cut on the music map, a song move on the drop, sfx density), renders each once as an m4a, and asks them blind as audio tiles; a pick is a taste label of kind "sound" and `radio {apply}` makes it the scene song layers and sfx, the picture then cutting on its `song-*` cues. A repeat call on the same revision shows the open round and renders nothing. Evidence: `backend/tries.test.mjs` (versions, tiles, reuse, apply through the service), `backend/next-call.test.mjs` (the step), MIRAGE PIPE on a copy of the data (3 versions, 40 s each), the tiles in the desktop window.
 
-- **place_sounds honors the never line**: Verified with unit tests. No game, laser or zap sound unless the brief asks for one (a "no game sounds" line refuses it), edit kit first. Evidence: `backend/sound-search.test.mjs`.
+- **place_sounds honors the never line**: Verified with unit tests. No game, laser or zap sound unless the brief asks for one (a "no game sounds" line refuses it). Evidence: `backend/sound-search.test.mjs`.
 
 - **Sound level against the song**: Verified with unit tests. A placed sound is set from the song's measured loudness at that moment; when no louder sound exists the receipt says it is short and offers a `duck_audio`. Evidence: `engine/audioDucking.test.js`.
 

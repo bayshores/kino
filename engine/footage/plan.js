@@ -447,7 +447,7 @@ export function planEdit(input) {
       // Out of new moments: the best unused picture under the bar, else the clips' best moments
       // again, a second look. Why: on run 6's clips 2 pictures cleared the bar beside one spoken
       // line, the index below ran past the pictures, and the edit showed nothing from 3.2 to 12.2 s
-      // (.scratch/defaults/compose-deck/before.md, main). With no picture at all, the next line said.
+      //. With no picture at all, the next line said.
       moment = ranked.moments.filter((entry) => entry.kind === "visual" && !used.has(entry) && allowed(entry) && roomOf(entry) >= 0.8).sort((a, b) => b.score - a.score)[0];
       if (!moment) {
         // From every picture, over the bar or not: run 6's first 5 clips had none over it at all.

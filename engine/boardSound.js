@@ -2,7 +2,7 @@
 // (engine/board.js) says the shot keeps its clip's own sound, the whole shot or a stretch in file
 // seconds. Run 8 planned sound "none" on 11 of 11 shots and built every clip at volume 0: the board
 // could only name a sound to add (sound {media, what}), so "keep this clip's line" had no place in
-// the plan (.scratch/run8/trace/audio.md L69, L90). Building the board keeps those stretches with
+// the plan. Building the board keeps those stretches with
 // keep_line (engine/keepLine.js, used as it is: its subtitle off, its dip and leveling its own).
 //
 // Plain data in and out: the service picks the layers this edit placed (boardKeepOps), runs each

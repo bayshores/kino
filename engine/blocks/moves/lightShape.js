@@ -8,7 +8,7 @@
 // and rectangles with blur, stroke, opacity and blendMode), so every renderer, export and check
 // already handles it, and an agent can still edit each part afterward.
 //
-// Where the defaults come from (.scratch/recreate, GAPS item 4):
+// Where the defaults come from:
 // - streak thickness 0.03 of the frame height: the floor streak in fan-fast's reference f0074
 //   measures 13 to 17 px at half its peak on a 540 px frame (0.024 to 0.031), one smooth hump 80 to
 //   118 luma over the picture with a faint tail (the halo here is 2.2 times the thickness at 0.12).

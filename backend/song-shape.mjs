@@ -784,7 +784,7 @@ export async function songVocals(file, options = {}) {
 /**
  * songVocals' pass with the words kept: {spans: [[from, to]] (as songVocals), lines: [{at, to,
  * text}]} (the segments whisper heard as words, in time order, sound labels left out). The same
- * whisper run, so the lines cost nothing more (a 30 s reference: see .scratch/run8/wave/said-local).
+ * whisper run, so the lines cost nothing more (a 30 s reference: see local study notes).
  */
 export async function songVoice(file, { seconds = 240, setup = whisperSetup(), decode = decodeMono, piece = 15, timeoutMs = 120_000 } = {}) {
   return whisperTurn(async () => {

@@ -4,7 +4,7 @@
 // Both are built from kino's own parts: copies of the shots (as whip-pan's fillCorners copies
 // them), directional-blur, fluid-warp, edge-fill, color-grade and rgb-shift effects, a group's
 // frameRate (on twos), multiply blend, and path masks inside mask groups (split-screen's slanted
-// panes). Defaults come from the transitions technique study (.scratch/studies/transitions,
+// panes). Defaults come from the transitions technique study (local study notes,
 // final.mjs hand-off 2 and its reference frames); a value marked "guess" is not from it.
 import { createLayer } from "../../model.js";
 import { effect, hide, motion, round, show } from "./kit.js";

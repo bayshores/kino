@@ -35,7 +35,7 @@ export const COLOR_LOOK_NAMES = Object.freeze([...Object.keys(COLOR_LOOKS), "sec
 
 // section-grade: a one-hue grade that relights instead of tints, plus a soft bloom and a small
 // black lift, in one effect. Defaults: bloom 0.3 and blackLift 0.04 from the treatments table of
-// .scratch/studies/synthesis.md; hue 160 is the teal-green the streak-field reference measured
+// local study notes; hue 160 is the teal-green the streak-field reference measured
 // (#0E3A30 shadows, #2A6B5A mids); keep skin from relight.js.
 export const SECTION_GRADE = Object.freeze({ hue: 160, keep: "skin", keepAmount: 0.6, bloom: 0.3, blackLift: 0.04 });
 

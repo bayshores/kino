@@ -110,7 +110,7 @@ export const isHoldMotion = (model, item, motion) => motion.tweens.every((tween)
  * mechanical where a move starts or stops on screen; this one never stops on screen, so it may be
  * linear at any length. Evidence: a product film's 1% push cut off after 0.84 s and a trailer's 9%
  * type push over 2.6 s that ends as the type fades out were both flagged
- * (.scratch/recreate/GAPS.md, Friction 2; film-trailer and product-film result.md).
+ *.
  */
 export function isRunOutPush(model, item, tween) {
   if (tween.kind === "in" || tween.kind === "out" || !movesPlace(tween) || tween.keys.includes("rotation")) return false;

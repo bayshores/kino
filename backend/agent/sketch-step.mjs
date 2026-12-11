@@ -18,11 +18,11 @@ const movePlaceholder = (move) => `<kino move for: ${move}>`;
 // Before the round, when the song finder is on and the project has no song candidate yet: the
 // song search is the step itself (a run took the bundled tracks while the finder was only named
 // beside the sketch call).
-export const SONG_FIRST_STEP = `find each sketch's song (real songs first), then ${SKETCH_STEP}`;
+export const SONG_FIRST_STEP = `find each sketch's song, then ${SKETCH_STEP}`;
 // They answered "None of these": other treatments come next, then a round of those.
 export const OTHER_STEP = "they liked none of the sketches: write 5 other treatments (other ideas and moves), then show sketches of those";
-// Where the song and font candidates come from (the real-song finder and the font ranking).
-export const SKETCH_HINT = 'songs: library {topic:"soundtrack", song:"<title> by <artist>"} or explore:true; fonts: library {topic:"fonts"}';
+// Where the song and font candidates come from (soundtrack search and the font ranking).
+export const SKETCH_HINT = 'songs: library {topic:"soundtrack", search:"<mood, tempo>"} or song:"<title> by <artist>"; fonts: library {topic:"fonts"}';
 
 /** The sketch round asked for these treatments (an option's idea is the saved one), or null. */
 export function sketchRoundFor(state, treatments) {

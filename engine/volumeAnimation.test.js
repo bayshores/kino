@@ -110,7 +110,7 @@ test("a limiter place turns the layers playing there down by its factor: a long 
   assert.match(trim.fixed[0], /^mix 2 s \(2-2\.2 s, 4\.6 dB over\) x0\.58: song 0\.8->0\.464, hit 0\.58, voice x0\.58 0\.309->0\.179 following its moving volume \(\d+ pieces 1\.95-2\.4 s\)$/);
 });
 
-// .scratch dm3 run a: one place 1.5 dB over where keep_line's duck ramps the song took the whole song to x0.3.
+// local study notes: one place 1.5 dB over where keep_line's duck ramps the song took the whole song to x0.3.
 test("a limiter place where the song's volume moves dips the song there only, following its duck ramp", () => {
   const ramp = (name, start, duration, from, to) => ({ id: `${name.replace(" ", "-")}-${String(start).replace(".", "_")}`, name, kind: "custom", easing: "smooth", start, duration, from: { volume: from }, to: { volume: to } });
   const document = parseDocument({ ...createDocument(), scenes: [createScene({ id: "s", duration: 14, layers: [
@@ -132,7 +132,7 @@ test("a limiter place where the song's volume moves dips the song there only, fo
   assert.match(trim.fixed[0], /^mix 3\.6 s \(3\.5-3\.7 s, 1\.5 dB over\): song x0\.36 0\.401->0\.14\d following its moving volume \(\d+ pieces 3\.45-3\.75 s\) \(alone -6 dBFS\); kept line at the level keep_line set/);
 });
 
-// .scratch dm3 run b: placed sounds at volume 2 made the peaks, and the whole song came down to x0.3.
+// local study notes: placed sounds at volume 2 made the peaks, and the whole song came down to x0.3.
 test("placed sounds that make the peaks come down first; the song dips only where they cannot clear it alone", () => {
   const document = parseDocument({ ...createDocument(), scenes: [createScene({ id: "s", duration: 14, layers: [
     createLayer("audio", { id: "song", name: "song", src: "/api/media/a.wav", volume: 1, mediaSourceDuration: 14 }),
@@ -230,7 +230,7 @@ test("measured alone, the layer that makes a place's peak comes down by its own 
   assert.deepEqual(peakTrims(document.scenes[0], [place(-2, -2.5)]).fixed, ["mix 9.6 s (9.6-9.8 s, 4.6 dB over) x0.58: song 1->0.58, step 0.58"]);
 });
 
-// .scratch friction wave 4 (dm2-a board-S1): fix:auto took a kept line from +4.9 to +2.3 LU over the song.
+// Regression: fix:auto took a kept line from +4.9 to +2.3 LU over the song.
 test("a limiter place keeps the level keep_line set for a kept line and takes the trim from the song", () => {
   const ramp = (name, start, duration, from, to) => ({ id: name.replace(" ", "-"), name, kind: "custom", easing: "smooth", start, duration, from: { volume: from }, to: { volume: to } });
   const document = parseDocument({ ...createDocument(), scenes: [createScene({ id: "s", duration: 10, layers: [
@@ -258,7 +258,7 @@ test("a limiter place keeps the level keep_line set for a kept line and takes th
     [["mix 2.4 s (2.4-2.6 s, 3 dB over): song x0.54 1->0.54 (alone -4 dBFS); kept line at the level keep_line set (line 2-3 s)"], []]);
 });
 
-// .scratch friction replay 7 (dm4-b rev 13): places a kept line held over the ceiling cut the song to
+// Regression: places a kept line held over the ceiling cut the song to
 // x0.3 there, and that factor took the whole song from 0.8 to 0.24 (-9.5 to -12.6 LUFS) at 23% share.
 test("places a kept line holds over the ceiling leave the song's level alone; the song dips only at the stomps", () => {
   const ramp = (id, name, start, duration, from, to) => ({ id, name, kind: "custom", easing: "smooth", start, duration, from: { volume: from }, to: { volume: to } });

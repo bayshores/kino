@@ -699,7 +699,7 @@ if (!app.requestSingleInstanceLock()) {
     });
     app.setAboutPanelOptions({
       applicationName: "kino", applicationVersion: app.getVersion(),
-      credits: "kino application source and original artwork are MIT licensed.\nIncludes FFmpeg with x264 (GPL), libvpx and Opus (BSD), and Gifski (AGPL).\nOpen Help for bundled media licenses and complete corresponding source.",
+      credits: "kino application source and original artwork are licensed under AGPL-3.0-only.\nIncludes Electron/Chromium, FFmpeg with x264 (GPL), libvpx and Opus (BSD), Gifski (AGPL), and open-source fonts (SIL OFL 1.1).\nOpen Help for bundled licenses, THIRD_PARTY_NOTICES.md and complete corresponding source.",
     });
     const openBundledFolder = async (name) => {
       const directory = app.isPackaged ? path.join(process.resourcesPath, name) : path.join(root, ".local/macos-tools/dist", name);

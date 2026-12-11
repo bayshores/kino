@@ -6,6 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { parseSyncedLyrics } from "../engine/lyrics.js";
+import { KINO_USER_AGENT } from "./web-files.mjs";
 
 const VERSION = 1;
 const BASE = "https://lrclib.net";
@@ -25,7 +26,7 @@ const cleanArtist = (name) => String(name ?? "").replace(/\s*-\s*Topic$/i, "").r
 
 async function ask(fetchImpl, base, path, query) {
   const url = `${base}${path}?${new URLSearchParams(query)}`;
-  const response = await fetchImpl(url, { headers: { "User-Agent": "kino lyrics lookup" }, signal: AbortSignal.timeout(TIMEOUT_MS) });
+  const response = await fetchImpl(url, { headers: { "User-Agent": KINO_USER_AGENT }, signal: AbortSignal.timeout(TIMEOUT_MS) });
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`LRCLIB answered ${response.status}`);
   const body = await response.text();

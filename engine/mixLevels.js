@@ -78,13 +78,13 @@ export function noiseUnder(curve, spans) {
 
 // A kept clip line over music (keep_line). Leveled to the fixed VOICE_TARGET_LUFS under a song
 // dipped 9 dB, run 8's only kept line left the mix 2 to 5 LU under the 2 s around it, a hole where
-// the line should land (.scratch/run8/trace/audio.md L31-32). Human edits hold the total under a
+// the line should land. Human edits hold the total under a
 // line (one measured -10.9 LUFS with and without speech, audio.md L84) or let the music drop out.
 // So over music the line sits LINE_OVER_BED LU over the dipped music under it, and the two together
 // sum to the music heard in the 2 s around the line. The design asked for 3 LU; kino's own
 // voice_under_bed check warns under VOICE_OVER_BED (6) LU, so a 3 LU default handed the agent a
 // warning (and a critic its "dip deeper" note). The same 6 here keeps keep_line and the check in
-// agreement; the total still holds (renders in .scratch/run8/wave/line-over-music-review).
+// agreement; the total still holds (renders in local study notes).
 export const LINE_OVER_BED = VOICE_OVER_BED;
 // A dip goes no deeper than this (dB): music under -20 dB sounds switched off (audioDucking DIP_FLOOR).
 const LINE_DIP_FLOOR_DB = -20;

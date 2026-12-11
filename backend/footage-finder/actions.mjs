@@ -33,7 +33,7 @@ export const FOOTAGE_IMPORT_PICKS = 6;
  * The footage topic's line in the library topics answer. At most 150 characters, as the topics
  * answer is read by every agent.
  */
-export const FOOTAGE_TOPIC_LINE = 'footage {search, want?, scan?, note?} (found video from YouTube, or source:"commons"; scan ranks shots to import)';
+export const FOOTAGE_TOPIC_LINE = 'footage {search, source?, want?, scan?, note?} (Wikimedia Commons by default, or source:"youtube"; scan ranks shots to import)';
 
 const VERDICTS = ["pick", "maybe", "no"];
 const TITLE_SHOWN = 70;
@@ -460,8 +460,8 @@ function heardLines(candidate, shots, heard) {
 /**
  * Said after "No captions on this video." once: the way to find a shot by its words anyway. The
  * speed is what two proofs measured on this machine for 60 s of speech, audio cut included, the
- * YouTube download not: 5.4 to 5.7 s (.scratch/run8/wave/said-local/RESULT.md), 8.5 to 12.5 s in a
- * second run (.scratch/run8/wave/said-local-review/RESULT.md). A rough rule, not a promise.
+ * YouTube download not: 5.4 to 5.7 s, 8.5 to 12.5 s in a
+ * second run. A rough rule, not a promise.
  */
 export const LISTEN_HINT = 'said:"<words>" listens to the scanned part on this computer (English only, about 6 to 13 s per minute of video, plus the download) and puts the shots that say them first.';
 
@@ -535,7 +535,9 @@ export function createFootageActions({ finder, waitMs = FOOTAGE_WAIT_MS, keepMs 
     if (!words) throw new FootageError("bad_input", 'search needs words: the series or subject and the scene, such as "<series> fight".', searchCall());
     let found;
     try {
-      found = input.source === "commons"
+      const source = input.source ?? (finder.searchCommons ? "commons" : "youtube");
+      if (!["commons", "youtube"].includes(source)) throw new FootageError("bad_input", 'source is "commons" (default) or "youtube".', searchCall());
+      found = source === "commons"
         ? { words, candidates: await finder.searchCommons(words), dropped: {} }
         : await finder.search(words, { signal });
     } catch (error) {

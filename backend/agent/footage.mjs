@@ -66,7 +66,7 @@ export function createFootageFacts({ listMedia, mediaRoot, transcripts, beatAnal
   // A saved transcript comes first, also one heard before the brief's names changed: the one status,
   // check, look source and keep_line read. Hearing a clip again with new names can lose its words: on
   // the run 6 copy it read the "I can't," status named as "(unclear)", so compose kept no line
-  // (.scratch/defaults/compose-speech-review/run1.md).
+  //.
   async function words(file, notes, name, document, src) {
     try {
       const shown = transcripts.saved ? await transcripts.saved(file, document, { src }, { any: true }).catch(() => null) : null;

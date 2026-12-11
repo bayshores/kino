@@ -3,7 +3,7 @@
 // end; mode out runs it backwards as an exit. One call drives the mosaic effect's progress
 // (engine/effects/mosaic.js, where every default's source is written down).
 //
-// Defaults from the reference (.scratch/recreate/product-film, GAPS item 13):
+// Defaults from the reference:
 //   dur 4 s       the reference reveal runs from the cut at f122 to the clean photo at f222 (25 fps).
 //   cell 30, gap 9, radius 2, order clusters, dots 2, merges 2: see mosaic.js. Cell, gap and radius
 //                 are for a 1080 px short side and scale with the frame (the reference is 1080p).

@@ -3,7 +3,7 @@
 // (one hue range, skin by default, stays partly in its own color inside the grade).
 //
 // Why: in the technique studies a one-hue grade turned a face into one flat tone (olive face in
-// .scratch/studies/streak-field r3 to r5, a blue wash over face and wall in type-on-feature),
+// local study notes r3 to r5, a blue wash over face and wall in type-on-feature),
 // while the human edits keep a lit face, a scarf's own color and bright eyes inside the hue.
 import { LUMA, hueAngle } from "./colorMath.js";
 import { smoothstep } from "../numbers.js";

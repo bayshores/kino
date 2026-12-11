@@ -2,7 +2,7 @@
 // radial field, lighter in the middle), optionally with falling streaks, while the subject (the
 // cut-out of the shot) stays in front with a rim light and the frame punches in a touch.
 // One call in place of the 7 to 14 layers and 2 to 4 cut_outs the technique studies built by hand
-// (.scratch/studies/grade-bloom-flash, cutout-composite: rectangle, show, hide, two cut_outs, rim
+// (local study notes, cutout-composite: rectangle, show, hide, two cut_outs, rim
 // glow, group and punch-in).
 //
 // The subject: the edit makes (or reuses) the cut-out of `layer` and passes it as `subject`

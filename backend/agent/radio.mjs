@@ -31,7 +31,7 @@ export const STRUCTURES = Object.freeze([
   { key: "early", plan: "stretch", payoffShare: 0.4, move: "reverse", sfx: "medium", words: "the drop early" },
 ]);
 
-// The effects each density asks for, as words the sound kit knows. The drop gets a riser into it
+// The effects each density asks for, as words the sound library knows. The drop gets a riser into it
 // and an impact on it in every density; the denser ones add a hit on each 4-bar edge.
 const DENSITY = { sparse: { edges: 0, whoosh: false }, medium: { edges: 2, whoosh: true }, dense: { edges: 6, whoosh: true } };
 

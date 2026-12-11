@@ -1,7 +1,7 @@
 // energy-aura: colored energy (flame, smoke or electric) that starts at the subject's outline,
 // rises and breaks up, sits behind the subject with a little spill on it, and steps on twos like
 // drawn effects. One call in place of the traced outline the ceiling study C director fell back to
-// (.scratch/ceiling/c/result.md, FRICTION and GAPS: "kino has no fire or energy sim tied to a
+// (local study notes, FRICTION and GAPS: "kino has no fire or energy sim tied to a
 // cut-out"); the vetted reference wraps a climbing figure and a profile in rising green energy.
 //
 // Built from what kino has, nothing new is drawn by hand:
@@ -20,12 +20,12 @@
 // - color "auto": the shot's grade hue or measured hue (backdrop-flash shotHue), not turned, at
 //   saturation 0.9 and lightness 0.55 (guess, aimed at the reference's bright green flames, which
 //   keep the hue of the green-graded shot). Without a hue: #3CF06A, picked by eye from the
-//   reference stills (.scratch/studies/energy-aura/ref).
+//   reference stills.
 // - height 0.22 of the frame: how far a tongue climbs in one cycle (guess; in the reference stills
 //   the flames reach 40 to 60% of the frame above the figure's lowest edge, counting the glow).
 // - cycle 0.5 s flame, 1.1 s smoke, 0.35 s electric; three rising copies (guesses tuned by eye).
 // - flame ring width 36 px, spread 60, lobes 90 px at 1080: round 1 (width 14, spread 34) read as
-//   a thin rim line on a profile clip (.scratch/studies/energy-aura/r1/frame-1.2.png), not the
+//   a thin rim line on a profile clip, not the
 //   reference's flame mass; 36 and 60 are guesses toward it. That render drew no tongues because
 //   rim-light's lobe noise slid out of its filter (crawl -60, fixed in rimLight.js); with it fixed
 //   the skeptic renders (f1, f2) show a flame mass rising off the figure, denser than the reference.

@@ -27,13 +27,15 @@ test("parseSyncedLyrics reads LRC stamps, drops tags and notes, and orders lines
 test("lookupLyrics sends only artist, title and length, keeps the answer beside the file, and asks once", async () => {
   const { folder, file } = await song();
   const urls = [];
-  const fetchImpl = async (url) => { urls.push(url); return answer({ artistName: "Singer", trackName: "Espresso", duration: 175, syncedLyrics: LRC }); };
+  const headers = [];
+  const fetchImpl = async (url, options) => { urls.push(url); headers.push(options?.headers); return answer({ artistName: "Singer", trackName: "Espresso", duration: 175, syncedLyrics: LRC }); };
   try {
     const found = await lookupLyrics(file, { fetchImpl, base: "http://stub" });
     assert.equal(found.source, "lrclib");
     assert.equal(found.lines.length, 4);
     assert.equal(urls.length, 1);
     assert.equal(urls[0], "http://stub/api/get?artist_name=Singer&track_name=Espresso&duration=175");
+    assert.match(headers[0]?.["User-Agent"] ?? "", /^kino \(https:\/\/github\.com\/bayshores\/kino\)$/);
     assert.equal(JSON.parse(await readFile(lyricsSidecar(file), "utf8")).lines.length, 4);
     // Offline now: the kept answer is used, nothing is asked again.
     const again = await lookupLyrics(file, { fetchImpl: async () => { throw new Error("offline"); }, base: "http://stub" });

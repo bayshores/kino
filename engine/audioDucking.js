@@ -86,7 +86,7 @@ export const RAMP_MIN = 0.3;
 const RISE_WINDOW = 0.4;
 // The music comes back up between two dips whenever the two ramps fit in the gap and leave it up
 // RAMP_MIN, a moment the ear hears (a 0.05 s touch at full is a blip). It was 3 s: a 2 s gap between
-// two lines stayed ducked and left a hole in the song (.scratch dm2 a, FRICTION 8).
+// two lines stayed ducked and left a hole in the song.
 export const MIN_UP = RAMP_MIN;
 // A dip that would cross the song's drop (a cue named drop, fit_music's song-drop-<n>) ends before it.
 const DROP = /^(?:section-|song-)?drop\b/i;

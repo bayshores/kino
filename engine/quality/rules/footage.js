@@ -184,7 +184,7 @@ function playedStretch(scene, layer) {
 export function seenMark(layer, sourceLooks, from, to, shots = null) {
   // A look inside the same shot of the file (no cut between it and the stretch) saw the same
   // picture: a director's mark was refused although a look had shown a nearby second
-  // (.scratch/ceiling/a/result.md friction 8). shots: the file's measured [{start, end}].
+  //. shots: the file's measured [{start, end}].
   const same = (Array.isArray(shots) ? shots : []).filter((shot) => shot.start <= to + 1e-6 && shot.end >= from - 1e-6);
   // also: files made from the looked-at one with the same picture (isolate_voice on a video).
   return Object.values(sourceLooks ?? {}).some((look) => (look?.src === layer.src || (look?.also ?? []).includes(layer.src))
@@ -335,7 +335,7 @@ export function cropNoSubject(model, ctx) {
     const [playsFrom, playsTo] = playedStretch(scene, layer);
     // Only the samples of the stretch the layer plays: a face or a crop at a file second the layer
     // never shows is not this shot's (a director's crop was judged at a second before its mediaOffset,
-    // .scratch/ceiling/c/result.md friction 2).
+    // local study notes friction 2).
     const found = playedSamples(ctx.people?.[layer.src], playsFrom, playsTo);
     // On a file with no faces found, a mark made without a look at the file is a guess from the
     // layer's position, so it does not count as marked (the crop is judged as if nothing were marked).

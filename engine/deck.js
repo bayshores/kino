@@ -72,7 +72,7 @@ const NEEDS = Object.freeze({
 // reference showing it is the motivating evidence. `call` is the ready call a card line names.
 export const MADE_CARDS = Object.freeze([
   // A cut-out needs a subject: a face kino found or a box the agent marked (run 6 labeled three
-  // cut-out frames and built none: .scratch/ceiling/trace-run6.md section 1).
+  // cut-out frames and built none: local study notes section 1).
   { name: "cut_out", kind: "op", needs: ["cutOut"], fact: "subject", line: "the subject cut out of a clip: an outline, a silhouette, words behind it", call: '{op:"cut_out", layer:"<clip>", output:"outline"}' },
   // A heard line needs saved lines (run 6 muted every clip although import listed lines: section 2).
   { name: "keep_line", kind: "op", needs: ["lines"], fact: "lines", line: "one line a clip says, heard under the song", call: '{op:"keep_line", layer:"<clip>", line:"<its words>", duck:"<song>"}' },

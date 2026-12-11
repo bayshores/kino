@@ -525,7 +525,7 @@ async function cutOut(document, operation, { mediaRoot, cutoutMedia, operationCo
   }
   // Any subject cut-out leaves the clip's glow on the clip, so the glow sits behind the subject
   // instead of blooming the face (run 8: threshold 0.1 turned the face flat; the human edits' halo
-  // sits behind the head, .scratch/run8/trace/effects.md section 3). Add a glow to the cut-out to bloom it too.
+  // sits behind the head, local study notes section 3). Add a glow to the cut-out to bloom it too.
   const glowKept = output === "subject" && !operation.forMove && (copy.animations ?? []).some((animation) => animation.kind === "effect" && animation.effect === "glow");
   if (glowKept) copy.animations = copy.animations.filter((animation) => !(animation.kind === "effect" && animation.effect === "glow"));
   let next = parseDocument(copied.document);

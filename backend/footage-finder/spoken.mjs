@@ -18,7 +18,7 @@ import { makeTempFolder, removeTempFolder } from "../temp-folders.mjs";
 
 /**
  * The most seconds of a video one call listens to. A guess, checked by the measurement in
- * .scratch/run8/wave/said-local/RESULT.md (seconds of listening per minute of speech): a 60 s
+ * local study notes (seconds of listening per minute of speech): a 60 s
  * stretch is well inside it, and a scan waits about 50 s before it answers with progress.
  */
 export const SPOKEN_MAX_SECONDS = 120;

@@ -65,7 +65,7 @@ export function normalizeEffectPresetValue(value) {
 }
 
 // What a preset shows when its name could mislead. preset-pixel was taken for a pixelation and
-// showed none (.scratch/recreate/product-film result.md FRICTION): its cells show the clean picture.
+// showed none: its cells show the clean picture.
 const ABOUT = Object.freeze({
   pixel: "square cells of the clean picture appear at random (no pixelation; flat-colored cells: move mosaic-reveal, a still blocky look: effect pixelate)",
 });

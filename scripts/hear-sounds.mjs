@@ -1,18 +1,15 @@
-// Hand-run: describes every sound effect alone, ahead of time, so an agent can judge fit from words
-// with no model at edit time (backend/sound-heard.mjs reads the results). For each library sound
-// (assets/sound-library.json) and each edit-kit cut (backend/sound-kit.mjs: 6 packs cut at their
-// silences) it writes a `heard` record:
+// Hand-run: describes every built-in sound effect alone, ahead of time, so an agent can judge fit
+// from words with no model at edit time (backend/sound-heard.mjs reads the results). For each
+// library sound (assets/sound-library.json) it writes a `heard` record:
 //   words   a local audio model's short name for the sound alone, from a neutral prompt
 //   use     what the model says it is usually used for
 //   clap    kino's CLAP, top 3 labels from the closed list in engine/sfxFeatures.js SOUND_LABELS
 //   facts   seconds, tonality, centroid (brightness), fall (pitch drop in semitones within 0.15 s)
 //   family  one of SOUND_FAMILIES, decided from the words, the labels and the facts
-// Library records go into each entry of assets/sound-library.json; kit records into
-// assets/sound-kit-heard.json, keyed by pack and where the cut starts and ends (ms).
+// Library records go into each entry of assets/sound-library.json.
 //
 //   node scripts/hear-sounds.mjs --model <model.gguf> --mmproj <mmproj.gguf> --work <folder>
-//     --clap <CLAP model folder> --packs <folder with <video id>.webm of the 6 kit packs> [--write]
-//     [--only library|kit] [--labels] [--limit N]
+//     --clap <CLAP model folder> [--write] [--labels] [--limit N]
 //
 // --work keeps downloads and a checkpoint (a rerun skips what is described). --clap is kino's model
 // folder (<data>/models, the hf cache inside). --labels remakes assets/sound-label-vectors.json
@@ -25,20 +22,33 @@ import path from "node:path";
 import { CATALOG_FILE, createSoundLibrary } from "../backend/sound-library.mjs";
 import { decodeMono } from "../backend/audio-analysis.mjs";
 import { createMusicEmbed, encodeVector } from "../backend/music-embed.mjs";
-import { createSoundKit, cutAtSilences, KIT_PACKS, monoWav } from "../backend/sound-kit.mjs";
-import { KIT_HEARD_FILE, LABEL_VECTORS_FILE, kitHeardKey, samplesHash, topLabels } from "../backend/sound-heard.mjs";
+import { LABEL_VECTORS_FILE, topLabels } from "../backend/sound-heard.mjs";
 import { classifyEffect, factsOf, labelPrompt, nameAndUse, soundFamily, soundFeatures, SOUND_FAMILIES, SOUND_LABELS } from "../engine/sfxFeatures.js";
 
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(`--${name}`);
 const option = (name) => { const at = args.indexOf(`--${name}`); return at >= 0 ? args[at + 1] : undefined; };
-const [model, mmproj, work, clap, packs] = ["model", "mmproj", "work", "clap", "packs"].map(option);
-const only = option("only");
-// --limit N: only the first N sounds of the library and of each pack (a smoke test; do not --write it).
+const [model, mmproj, work, clap] = ["model", "mmproj", "work", "clap"].map(option);
+// --limit N: only the first N sounds of the library (a smoke test; do not --write it).
 const limit = Number(option("limit") ?? Infinity);
-if (!model || !mmproj || !work || !clap) { console.error("usage: node scripts/hear-sounds.mjs --model <gguf> --mmproj <gguf> --work <folder> --clap <folder> [--packs <folder>] [--write] [--only library|kit] [--labels]"); process.exit(1); }
+if (!model || !mmproj || !work || !clap) { console.error("usage: node scripts/hear-sounds.mjs --model <gguf> --mmproj <gguf> --work <folder> --clap <folder> [--write] [--labels]"); process.exit(1); }
 mkdirSync(work, { recursive: true });
 const write = flag("write");
+
+function monoWav(samples, sampleRate, fadeSeconds = 0.002, level = 1) {
+  const body = Buffer.alloc(samples.length * 2);
+  const fade = Math.max(1, Math.min(samples.length, Math.round(fadeSeconds * sampleRate)));
+  for (let i = 0; i < samples.length; i += 1) {
+    const gain = (i >= samples.length - fade ? (samples.length - i) / fade : 1) * level;
+    body.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(samples[i] * gain * 32767))), i * 2);
+  }
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0, "ascii"); header.writeUInt32LE(36 + body.length, 4); header.write("WAVEfmt ", 8, "ascii");
+  header.writeUInt32LE(16, 16); header.writeUInt16LE(1, 20); header.writeUInt16LE(1, 22); header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * 2, 28); header.writeUInt16LE(2, 32); header.writeUInt16LE(16, 34);
+  header.write("data", 36, "ascii"); header.writeUInt32LE(body.length, 40);
+  return Buffer.concat([header, body]);
+}
 
 // The question: neutral, asks nothing leading.
 const PROMPT = option("prompt") ?? "Name this sound effect in a few words, then say what it is usually used for. Answer in one short line.";
@@ -125,63 +135,28 @@ try {
   console.log(`llama-server on ${port}`);
 
   // ---- the library: every catalog sound, downloaded as the library does (SHA-256 checked) ----------
-  if (only !== "kit") {
-    const folder = path.join(work, "files");
-    mkdirSync(folder, { recursive: true });
-    let text = readFileSync(CATALOG_FILE, "utf8");
-    const catalog = JSON.parse(text);
-    const files = new Map();
-    const library = createSoundLibrary({ directory: path.join(work, "sources"), catalog: structuredClone(catalog),
-      addMedia: async (file, { name }) => { const kept = path.join(folder, name); writeFileSync(kept, readFileSync(file)); files.set(name, kept); return { name }; } });
-    const wanted = option("ids")?.split(",");
-    for (const sound of (wanted ? catalog.sounds.filter((entry) => wanted.includes(entry.id)) : catalog.sounds).slice(0, limit)) {
-      try {
-        const key = `library:${sound.id}`;
-        const heard = done[key] ?? await describe(key, files.get((await library.importItem(`sfx:${sound.id}`)).name));
-        tally(heard);
-        console.log(`${sound.id}: ${heard.family} | ${heard.words} | ${heard.clap.map(([label, score]) => `${label} ${score}`).join(", ")} | fall ${heard.facts?.fall}`);
-        const plain = { ...sound };
-        delete plain.heard;
-        const line = text.split("\n").find((entry) => entry.startsWith(`{"id":"${sound.id}",`));
-        if (line) text = text.replace(line, `${JSON.stringify({ ...plain, heard })}${line.match(/\}(\]?,?)$/)?.[1] ?? ""}`);
-      } catch (error) { failed += 1; console.log(`${sound.id}: FAILED ${String(error.message).split("\n")[0]}`); }
-    }
-    if (write) writeFileSync(CATALOG_FILE, text);
-    save();
+  const folder = path.join(work, "files");
+  mkdirSync(folder, { recursive: true });
+  let text = readFileSync(CATALOG_FILE, "utf8");
+  const catalog = JSON.parse(text);
+  const files = new Map();
+  const library = createSoundLibrary({ directory: path.join(work, "sources"), catalog: structuredClone(catalog),
+    addMedia: async (file, { name }) => { const kept = path.join(folder, name); writeFileSync(kept, readFileSync(file)); files.set(name, kept); return { name }; } });
+  const wanted = option("ids")?.split(",");
+  for (const sound of (wanted ? catalog.sounds.filter((entry) => wanted.includes(entry.id)) : catalog.sounds).slice(0, limit)) {
+    try {
+      const key = `library:${sound.id}`;
+      const heard = done[key] ?? await describe(key, files.get((await library.importItem(`sfx:${sound.id}`)).name));
+      tally(heard);
+      console.log(`${sound.id}: ${heard.family} | ${heard.words} | ${heard.clap.map(([label, score]) => `${label} ${score}`).join(", ")} | fall ${heard.facts?.fall}`);
+      const plain = { ...sound };
+      delete plain.heard;
+      const line = text.split("\n").find((entry) => entry.startsWith(`{"id":"${sound.id}",`));
+      if (line) text = text.replace(line, `${JSON.stringify({ ...plain, heard })}${line.match(/\}(\]?,?)$/)?.[1] ?? ""}`);
+    } catch (error) { failed += 1; console.log(`${sound.id}: FAILED ${String(error.message).split("\n")[0]}`); }
   }
-
-  // ---- the edit kit: the 6 packs cut at silences exactly as kino cuts them --------------------------
-  if (only !== "library") {
-    if (!packs) throw new Error("--packs <folder with <video id>.webm> is needed for the kit");
-    const directory = path.join(work, "sound-kit");
-    const kit = createSoundKit({ directory, downloadAudio: async (videoId) => { const file = path.join(packs, `${videoId}.webm`); if (!existsSync(file)) throw new Error(`${file} is missing`); return file; },
-      decode: (file, options) => decodeMono(file, options) });
-    const { fetched, failed: lost } = await kit.ensure();
-    console.log(`kit: ${fetched} packs cut${lost.length ? `, failed ${JSON.stringify(lost)}` : ""}`);
-    // Cutting twice gives the same cuts and the same samples: a user's own download of a pack finds these records.
-    for (const pack of KIT_PACKS) {
-      const file = path.join(packs, `${pack.id}.webm`);
-      const first = await decodeMono(file, { sampleRate: 44100 }), second = await decodeMono(file, { sampleRate: 44100 });
-      const same = JSON.stringify(cutAtSilences(first.samples, first.sampleRate)) === JSON.stringify(cutAtSilences(second.samples, second.sampleRate));
-      console.log(`kit ${pack.key}: cutting twice ${same ? "is identical" : "DIFFERS"}`);
-      if (!same) throw new Error("the kit's cutting is not deterministic: records could not be matched");
-    }
-    const index = JSON.parse(readFileSync(path.join(directory, "kit.json"), "utf8"));
-    const cuts = {};
-    for (const pack of KIT_PACKS) {
-      for (const cut of (index.packs?.[pack.id]?.cuts ?? []).slice(0, limit)) {
-        try {
-          const wavFile = path.join(directory, cut.file);
-          const heard = await describe(`kit:${kitHeardKey(pack.id, cut)}`, wavFile);
-          tally(heard);
-          cuts[kitHeardKey(pack.id, cut)] = { ...heard, hash: samplesHash(readFileSync(wavFile)) };
-          console.log(`${cut.id}: ${heard.family} | ${heard.words} | ${heard.clap.map(([label, score]) => `${label} ${score}`).join(", ")} | fall ${heard.facts?.fall}`);
-        } catch (error) { failed += 1; console.log(`${cut.id}: FAILED ${String(error.message).split("\n")[0]}`); }
-      }
-    }
-    if (write) writeFileSync(KIT_HEARD_FILE, `${JSON.stringify({ about: "What each edit-kit cut sounds like (scripts/hear-sounds.mjs, backend/sound-heard.mjs). Keyed pack:startMs:endMs of the cut in the pack's audio; hash is the cut's decoded 16-bit samples.", cuts })}\n`);
-    save();
-  }
+  if (write) writeFileSync(CATALOG_FILE, text);
+  save();
 } finally {
   stopModel();
 }

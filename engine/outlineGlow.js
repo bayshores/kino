@@ -9,7 +9,7 @@
 //   width   outline width in px  (default 5 at a 175 px font, scaled with the font size)
 //   fontSize  the layer's font size, used only to scale width and the halo (default 175)
 //
-// Where each default comes from (.scratch/studies/hand-lettering): the 5 px width at 175 px is the
+// Where each default comes from: the 5 px width at 175 px is the
 // study's final pass. The colors are the reference's own: its stroke runs #1e6a25 with brighter spots
 // and its interior is #0a1f0c (result.md); its lit letters measured at most G 69 of 255 at 854 px, while
 // the study's #3FC448 stroke with #22FF44 glow measured about 3x brighter, the "accents too bright"

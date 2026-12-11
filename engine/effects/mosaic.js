@@ -5,7 +5,7 @@
 // drawn as it was. The move mosaic-reveal animates progress (0 to 1 to enter, 1 to 0 to leave).
 // The colors are filters on the layer, so on a clip they follow the playing video.
 //
-// Where the defaults come from (.scratch/recreate/product-film, GAPS item 13, reference frames
+// Where the defaults come from (local study notes, GAPS item 13, reference frames
 // f122 to f222 at 25 fps, the reveal of a 708 x 928 photo):
 //   cell 30 px    the reference pitch: 15 px at 960 wide (zoom of f185), so 30 at 1080p.
 //   gap 9 px      squares about 20.6 px in a 30 px pitch (f185 zoom), so 9.4 px; merged blocks

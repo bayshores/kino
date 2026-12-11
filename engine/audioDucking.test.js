@@ -229,7 +229,7 @@ test("a quiet line inside a merged long dip takes it deep enough to stay 6 LU ov
   assert.match(floored.report.quiet, /^"Walk ahead\." \(voice\) stays under 6 LU over the music with the dip at its floor .*raise that voice's volume/);
 });
 
-// .scratch dm2: one 0.055 dip held from 0.07 to 12.4 s through a 2 s gap between lines and over the
+// local study notes: one 0.055 dip held from 0.07 to 12.4 s through a 2 s gap between lines and over the
 // song's drop, so the payoff was the quietest stretch. Each line now gets its own dip.
 test("each line gets its own dip at its own measured depth, the song comes back between lines, and a dip ends before the drop", () => {
   const flat = (lufs, seconds) => ({ step: 0.1, momentary: new Array(seconds * 10).fill(lufs) });
@@ -279,7 +279,7 @@ test("each line gets its own dip at its own measured depth, the song comes back 
   assert.deepEqual(duck(document, { under: ["v3"], levels, to: 0.3 }).report.times, [[7.25, 10]]);
 });
 
-// .scratch friction wave 4 (replay-proof): the default dipped lines whose ways said "no dip needed",
+// Regression: the default dipped lines whose ways said "no dip needed",
 // and printed "heard at full" for a cue a dip started on.
 const flatCurve = (lufs, seconds) => ({ step: 0.1, momentary: new Array(seconds * 10).fill(lufs) });
 const said = (text, start, end) => ({ text, start, end, p: 1 });

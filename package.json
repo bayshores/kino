@@ -77,8 +77,11 @@
       "assets/**",
       "dist/client/**",
       "dist/script-libraries/**",
+      "frontend/dashboard/fonts/*-OFL.txt",
+      "frontend/dashboard/fonts/README.md",
       "package.json",
       "LICENSE",
+      "THIRD_PARTY_NOTICES.md",
       "README.md",
       "COMPATIBILITY.md",
       "docs/**",
@@ -101,6 +104,38 @@
       {
         "from": ".local/macos-tools/dist/build-manifest.json",
         "to": "build-manifest.json"
+      },
+      {
+        "from": "THIRD_PARTY_NOTICES.md",
+        "to": "licenses/THIRD_PARTY_NOTICES.md"
+      },
+      {
+        "from": "backend/licenses",
+        "to": "licenses/app"
+      },
+      {
+        "from": "frontend/dashboard/fonts",
+        "to": "licenses/dashboard-fonts",
+        "filter": [
+          "*.txt",
+          "README.md"
+        ]
+      },
+      {
+        "from": "assets/fonts",
+        "to": "licenses/bundled-fonts",
+        "filter": [
+          "*.txt",
+          "README.md"
+        ]
+      },
+      {
+        "from": "node_modules/electron/dist/LICENSE",
+        "to": "licenses/electron-LICENSE.txt"
+      },
+      {
+        "from": "node_modules/electron/dist/LICENSES.chromium.html",
+        "to": "licenses/LICENSES.chromium.html"
       }
     ],
     "asarUnpack": [

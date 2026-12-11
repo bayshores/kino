@@ -796,7 +796,7 @@ export function clipLines(transcript, { most = 3 } = {}) {
 
 // whisper's own sound tags that name a voice ("[speaking in foreign language]", "(giggles)",
 // "*sobbing*"), and the ones that say the voice is in a language an English model cannot read.
-// Measured on run 8's 13 clips with small.en (.scratch/run8/wave/clip-sound-review/RESULT.md):
+// Measured on run 8's 13 clips with small.en:
 // every tag whisper wrote on a voice used one of these words; "Music]" and "(upbeat music)" are not
 // a voice, and neither is a tag that names the music ("*sings along to the music*" on a stairs
 // clip of score and steps): that is the score's own voice, not a person's (MUSIC_TAG). Whole words only: inside a word, "sing" is "rising" or "closing", "hum" is "thump", "cry" is
@@ -940,7 +940,7 @@ function languageName(code) {
 }
 
 // Sounds besides words, from the macOS sound classifier's 1 s windows (backend/footage/sounds.mjs).
-// SOUND_SURE is a guess: on run 8's 13 clips (.scratch/barwave/wave/scene-sounds/RESULT.md) a
+// SOUND_SURE is a guess: on run 8's 13 clips a
 // clear dog bark read 0.75 and a duck quack 0.83, while the known laugh in one clip read only 0.43
 // (keep_line falls back to every listed label, SOUND_LISTED, and says how sure).
 export const SOUND_SURE = 0.5;
@@ -1011,7 +1011,7 @@ export function soundMoments(events = []) {
  * the loudest few moments. A less sure event inside a surer one's span is the same moment (the
  * classifier names one sound several ways, and a window's db is the whole window's), so it joins
  * that moment (a label with the very same span is shown beside the first, 2 at most) instead of taking a place: on a product clip measured in the
- * skeptic proof (.scratch/barwave/wave/scene-sounds-review/RESULT.md) "mosquito buzz" and "insect"
+ * skeptic proof "mosquito buzz" and "insect"
  * windows inside the speech took 2 of the 3 places and hid the chime after it.
  */
 export function clipSoundsText({ events = [], bed = [], maybe = null } = {}, most = 3) {

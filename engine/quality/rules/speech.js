@@ -624,7 +624,7 @@ function mutedBetween(scene, layer, from, to) {
  * speech_unplayed: the video's clips say lines (ctx.savedLines: saved transcripts of every clip on
  * a layer, heard or muted, read in every check) and no layer plays any of them. Run 6 and the five
  * runs before it muted every clip; nothing but a once-only status note said so
- * (.scratch/ceiling/trace-code.md section 4). One warning for the scene, with the keep_line call
+ *. One warning for the scene, with the keep_line call
  * for its best line: a whole line at speed 1, the most words up to 12, the earliest. A silent edit
  * on purpose waives it with a reason.
  */

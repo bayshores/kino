@@ -1,6 +1,6 @@
 # Renders the art of kino's app icon: a chrome strip of 35 mm film, sprocket holes and all, joined
 # into a Mobius loop (one surface, no end), lit like a product photo in a dark studio.
-# Original kino artwork, MIT license. The reflections come from studio.exr, a CC0 HDRI by
+# Original kino artwork, AGPL-3.0-only license. The reflections come from studio.exr, a CC0 HDRI by
 # Greg Zaal (Poly Haven) that ships with Blender.
 #
 # Hand-run (needs Blender 4.2 or later), then rebuild the icon files:

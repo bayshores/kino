@@ -1,11 +1,10 @@
 # Sound library
 
-kino ships sound effects and music as a fallback: a video never waits for files or a switch. A real song (soundtrack guide: named, searched or explored) is the default music. Each pack or track downloads once, on first import, checked against the catalog (SHA-256).
+kino ships CC0 sound effects and CC BY music (Kevin MacLeod) as its built-in library: a video never waits for files or a switch. Each pack or track downloads once, on first import, checked against the catalog (SHA-256).
 
 ## Sound effects
 
-- `library {topic:"sounds", search:"whoosh"}` lists up to 10 effects as `sfx:<id> 0.4s -18 LUFS: words`. Search the on-screen action, never a mood ("epic whoosh"): whoosh, swish, click, pop, impact, boom, glitch, shutter, riser, door, camera, typing. `full:true` allows up to 60 s. The header counts CC0, made by kino and edit kit (license unknown) sounds. A line ends `[whoosh: airy swish]` (family: words, pitch fall for a tone); search matches them.
-- The edit kit: whooshes, booms, shutters and glitches cut from free edit packs, fetched in the background by the first `place_sounds` by action (that pass goes on without it), credited.
+- `library {topic:"sounds", search:"whoosh"}` lists up to 10 effects as `sfx:<id> 0.4s -18 LUFS: words`. Search the on-screen action, never a mood ("epic whoosh"): whoosh, swish, click, pop, impact, boom, glitch, shutter, riser, door, camera, typing. `full:true` allows up to 60 s. The header counts CC0 and made by kino sounds. A line ends `[whoosh: airy swish]` (family: words, pitch fall for a tone); search matches them.
 - `project {action:"import", file:"sfx:<id>"}` adds it with its credit (CC0 needs none in the video, but the sound stop names it).
 - Openverse only with web search on in Settings: `library {topic:"sounds", name:"openverse", search:"phone vibrate on a table"}` lists `openverse:<id>` sounds of 10 s or less with their license; import one the same way. 20 searches a minute. With a Freesound key in Settings, `freesound:<id>` sounds join the list.
 
@@ -37,7 +36,7 @@ Measured facts after `check`'s mix line and the limiter line of `look {mode:"mot
 - Quiet open: few effects in the first 2 s. Impact finish: one hit on the final reveal or logo, then let it ring out. Length fits the action: a tap 0.05-0.5 s, a slam 0.3-1 s, a whoosh under 1 s.
 - Sound only on visible actions: a tap, a swipe, a card landing, a cut to a new place; no sub hit on a dim or a fade. Pace it: calm promos 2 or 3 in 15 s; a music edit cut fast (median shot under 0.8 s) sounds each visible action on a song hit (`place_sounds {at:"all"}`, the next call when an edit's `sound:` line counts any).
 - `silent_edit` (advice) counts the cuts a song plays over with no sound effect. Sound a few on the song's hits (hook, turn, payoff), heard but under it; `sfx_restraint` deletes decorative repeats. `place_sounds {at:"all"}` offers only designed moves and measured clip impacts, none on a cut-led edit: give each cut's time, `at:[{at:<cut s>, what:"<sound of the action>"}]`, not a whoosh on each (`inspect {targets:["cuts"]}`).
-- By action, place_sounds picks by measured kind: a flash or impact gets a boom, a whip or zoom a whoosh as bright as the song, a glitch a glitch; never an interface pack sound, tone, voice (`kit-voice-*`: search "laugh"), a game, sci-fi or cartoon one, or one file twice in a row. Offline, most stay silent.
+- By action, place_sounds picks by measured kind: a flash or impact gets a boom, a whip or zoom a whoosh as bright as the song, a glitch a glitch; never an interface pack sound, tone, voice, game, sci-fi or cartoon sound, or one file twice in a row.
 - The receipt names each placed sound (`heard whoosh: airy swish`); a game, sci-fi or cartoon one nobody asked for gets a `sound:` note with the swap call.
 - Effects under music: place_sounds sets the level from the song ({at:8.4, what:"door"} or {at:8.4, sound:"sfx:<id>"}), by kind (impact 0 LU under, whoosh 2, click 5), read at its own loudest window; by hand, volume 0.4-0.7. Name each in the board's `sound`.
 - place_sounds turns a new sound down where the mix passes the limiter (-1.5 dBFS); the `peak:` clause gives the factor and new volume.

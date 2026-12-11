@@ -8,7 +8,7 @@
 //   baseline  most percent of the font size a letter sits above or below the baseline (0..50, default 5)
 //   seed      picks the pattern (whole number, 1 by default)
 // The defaults are the values that rebuilt the hand-lettering study's per-letter irregularity
-// (.scratch/studies/hand-lettering, after-letter-type: rotation 6, baseline 5). A call can change them freely.
+//. A call can change them freely.
 import { noise } from "./textLoop.js";
 
 export const LETTER_JITTER_DEFAULTS = Object.freeze({ rotation: 6, baseline: 5, seed: 1 });

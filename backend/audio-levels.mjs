@@ -220,7 +220,7 @@ export function peaksMayHold(levels, targetLufs) {
 // measured separates them): a song at volume BED_VOLUME or more (the line between a song and a bed,
 // engine/mixLevels.js) playing at least half the video, and under half of that time covered by
 // leveled speech. Reference edits made around a song sit at -12.9 to -8.8 LUFS (the song's own level),
-// a voice-led video at the web's -14 (.scratch/barwave/design/song-level.md).
+// a voice-led video at the web's -14.
 const SONG_SHARE = 0.5;
 const VOICE_SHARE = 0.5;
 

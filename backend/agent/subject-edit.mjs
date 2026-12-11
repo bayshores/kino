@@ -3,7 +3,7 @@
 // a subject in footage (a series, a match, a trip, a person on camera) with no product is asked
 // the same questions about the subject and its footage: a footage-led run read "the product's own
 // picture ... screenshot", "why only this product can show it" and "footage of you, the viewer" at
-// its decision points (.scratch/run8/trace/direction.md L109), none of which fit its material.
+// its decision points, none of which fit its material.
 // Plain functions, no file or network access. No field for the agent to fill: kino reads what is
 // stored (the brief's lines, the person's ask, the footage it imported).
 import { footageLedWords } from "../footage-finder/step.mjs";

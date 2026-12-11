@@ -4,7 +4,7 @@
 // overexpose, smear, shatter, split-fields, backdrop-flash; effects edge-lines, rim-light; cut_out
 // outline; the scene finish) and a named signature move. Why: run 6's deck held punch-in,
 // type-swap, speed-lines and build-in, compose built none of them, and the agent built no made
-// graphic by hand (.scratch/ceiling/trace-run6.md section 1, trace-code.md section 2).
+// graphic by hand.
 //
 // One table, CARDS: a card's name to {wants, fits, ops} (placed by compose) or {hand} (built by the
 // agent with the ready call). wants lists the moments it may go on, best first:
@@ -18,7 +18,7 @@
 import { round as round3 } from "../numbers.js";
 
 // Restraint: at most one made graphic per this many seconds. A guess (the directors' builds in
-// .scratch/ceiling a, b and c used 3 to 5 in 18 s, about one per 4 to 6 s); compose {cardGap} sets it,
+// local study notes a, b and c used 3 to 5 in 18 s, about one per 4 to 6 s); compose {cardGap} sets it,
 // accents:true halves it.
 export const CARD_GAP = 5;
 

@@ -523,7 +523,7 @@ test("search with no source: Openverse and the Archive at once; a failed or slow
   try {
     const failed = await make("a", async () => ({ ok: false, status: 504 })).search("driving electronic build");
     assert.deepEqual(failed.results.map((entry) => entry.id), ["archive:JOAT022/01SpringI.mp3", "archive:breaknorth/breaknorth.mp3", "archive:JOAT022/02SpringII.mp3"], "round by round: one track from each item, then a second");
-    assert.deepEqual(failed.notes, ["YouTube: not available here.", "Openverse: Openverse answered 504."], "YouTube first");
+    assert.deepEqual(failed.notes, ["Openverse: Openverse answered 504."], "default search asks Openverse and Archive only, never YouTube");
     const started = Date.now();
     const slow = await make("b", () => new Promise(() => {})).search("driving electronic build");
     assert.ok(Date.now() - started < 1500, "the Archive answered, so Openverse got only the grace time");
@@ -537,6 +537,15 @@ test("search with no source: Openverse and the Archive at once; a failed or slow
     assert.match(ovOnly.notes.join("\n"), /Internet Archive is slow right now/);
     const both = await make("c", async () => answer(openverseBody)).search("driving electronic build");
     assert.deepEqual([...new Set(both.results.map((entry) => entry.source))], ["openverse", "archive"], "Openverse first when it answers");
+    // Explicit source:"youtube" still works via optional yt-dlp, while default search skips YouTube.
+    let ytCalls = 0;
+    const withYt = createSoundtrack({ directory: path.join(directory, "yt"), enabled: () => true, searchMs: 2000, graceMs: 30,
+      fetch: async (url) => (new URL(url).host === "archive.org" ? archive(url) : answer(openverseBody)),
+      searchYouTube: async () => { ytCalls += 1; return [{ id: "yt:dQw4w9WgXcQ", title: "Track", channel: "Band", duration: 150 }]; } });
+    await withYt.search("driving electronic build");
+    assert.equal(ytCalls, 0, "default search uses Creative Commons sources only");
+    const ytOnly = await withYt.search("driving electronic build", { source: "youtube" });
+    assert.deepEqual([ytCalls, ytOnly.results.map((entry) => entry.source)], [1, ["youtube"]]);
     const asked = [];
     const only = await make("d", async () => answer(openverseBody), asked).search("driving electronic build", { source: "archive" });
     assert.deepEqual([[...new Set(asked)], only.results.length], [["archive.org"], 3]);
@@ -574,9 +583,10 @@ test("search with no source: Openverse and the Archive at once; a failed or slow
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
-test("YouTube junk never counts as a song: type beats, free beats, BPM drum tracks, game levels, stock uploads, hour mixes; a dance track's Original Mix stays", () => {
-  for (const title of ['[FREE] Pop Guitar x EDM Type Beat - "Heaven"', "DRUMS INDIE ROCK 120BPM", "Geometry Dash - Future Funk (Level)", "Royalty Free Music for Commercials", "Synthwave 1 Hour Mix", "Song (slowed + reverb)", "Song - Piano Cover"])
+test("YouTube junk never counts as a song: type beats, free beats, BPM drum tracks, game levels, hour mixes; a dance track's Original Mix stays", () => {
+  for (const title of ['[FREE] Pop Guitar x EDM Type Beat - "Heaven"', "DRUMS INDIE ROCK 120BPM", "Geometry Dash - Future Funk (Level)", "Synthwave 1 Hour Mix", "Song (slowed + reverb)", "Song - Piano Cover"])
     assert.ok(junkTitle(title), title);
+  assert.equal(junkTitle("Royalty Free Music - Ocean Drift"), false, "licensed or royalty-free titles are not filtered out");
   const row = (id, title) => ({ id: `yt:${id.padEnd(11, "x")}`, title, channel: "c", duration: 200 });
   assert.deepEqual(youtubeCandidates([row("a", "Breakbot - Baby I'm Yours (Original Mix)"), row("b", "DRUMS INDIE ROCK 120BPM")], "french house").map((entry) => entry.id), ["yt:axxxxxxxxxx"]);
 });
@@ -617,10 +627,10 @@ test("explore: lanes from the brief skip what it rules out and closed lanes; Lis
     const again = await soundtrack.explore(["house"], { skip: new Set(["breakbot - baby i'm yours (feat. irfane)"]) });
     assert.equal(again.results.length, 0, "a kept song is skipped");
     // named song: "Title by Artist", "Artist - Title" or a pasted link (taken as it is).
-    assert.deepEqual([namedSong("Melatonin by Tinashe").song, namedSong("Tinashe - Melatonin").words, namedSong("https://youtu.be/dQw4w9WgXcQ?t=3").id], [{ title: "Melatonin", artist: "Tinashe" }, "Tinashe - Melatonin", "yt:dQw4w9WgXcQ"]);
+    assert.deepEqual([namedSong("Night Drive by Example Artist").song, namedSong("Example Artist - Night Drive").words, namedSong("https://youtu.be/dQw4w9WgXcQ?t=3").id], [{ title: "Night Drive", artist: "Example Artist" }, "Example Artist - Night Drive", "yt:dQw4w9WgXcQ"]);
     const named = await soundtrack.findSong("Baby I'm Yours by Breakbot");
     assert.deepEqual([named.id, named.title, named.creator, named.license], ["yt:4yyyyyyyyyy", "Baby I'm Yours", "Breakbot", null], "the label's Topic upload");
     assert.equal((await soundtrack.findSong("yt:1yyyyyyyyyy")).id, "yt:1yyyyyyyyyy", "a link is the person's choice, live or not");
-    await assert.rejects(soundtrack.findSong("Melatonin by Tinashe"), /YouTube has no song for "Tinashe - Melatonin"/);
+    await assert.rejects(soundtrack.findSong("Night Drive by Example Artist"), /YouTube has no song for "Example Artist - Night Drive"/);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

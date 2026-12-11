@@ -58,7 +58,7 @@ import { round } from "./numbers.js";
 export const LINE_NAMES = Object.freeze({ mute: "Line mute", up: "Line up", down: "Line down", soundUp: "Sound up", soundDown: "Sound down", level: "Line level" });
 // The music's volume under the line, as a share of its own volume. 0.7 is about 3 dB down. It was
 // 0.5 (6 dB): a director keeping lines over a song's drop reported the song sank to 0.4 and raised
-// it to dip 0.8 by hand to keep the drop's energy (.scratch/ceiling/a/result.md, FRICTION 10).
+// it to dip 0.8 by hand to keep the drop's energy.
 // 0.7 sits between the two; a guess, so dip sets it per call.
 export const DEFAULT_DIP = 0.7;
 // The fade up starts this long before the first word (the breath), the fade down after the last.
@@ -265,11 +265,11 @@ function musicOf(scene, layer, operation) {
 }
 
 // The music is measured this long before and after the line (seconds): the 2 s the design names
-// (.scratch/run8/trace/DESIGN-2.md change 4), the stretch a listener compares the line with.
+//, the stretch a listener compares the line with.
 const AROUND = 2;
 // A release shorter than this sounds like a jump, so the next beat must be at least this far after
 // the line (seconds; a guess). The old release was 0.8 s (audioDucking DUCK_FADES.up).
-// 0.3 s, audioDucking RAMP_MIN: a 0.14 s release read as a 17.4 LU bed_jump (.scratch dm2 b).
+// 0.3 s, audioDucking RAMP_MIN: a 0.14 s release read as a 17.4 LU bed_jump.
 const MIN_RELEASE = RAMP_MIN;
 // With dropout the music comes back in this long, ending on the downbeat (a near cut without a click; a guess).
 const HIT_IN = 0.03;

@@ -1,6 +1,6 @@
 // The person's own words against what each move or effect says it is for. Run 8 asked for an
 // "aura" edit; the energy-aura move says "aura" in its own about text and was never named in 1,253
-// transcript lines (.scratch/run8/trace/effects.md section 4). This finds such a move from any
+// transcript lines. This finds such a move from any
 // ask's words, for the deck's deal and the moves list: plain word matching, no model.
 
 // Words too plain to point at one move. A guess, kept short: the `most` rule below does the

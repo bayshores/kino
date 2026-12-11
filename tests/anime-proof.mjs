@@ -1,4 +1,4 @@
-// The anime edit proof, run by hand (plan .scratch/anime item 13): a made-up song and three
+// The anime edit proof, run by hand (plan local study notes item 13): a made-up song and three
 // made-up clips go through compose, check and render on a test server, for 3 seeds. It prints, per
 // seed, the song seams and the nearest cut to each (in frames), the effect findings and the render.
 // Pass: effect_fit, seam_lock and rest_fit quiet, at least one song seam in the edit (written as a

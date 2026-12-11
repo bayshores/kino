@@ -19,7 +19,7 @@ const NEIGHBORS = 12;
 const TONAL_FROM = 200;
 // Tonality (the share of the energy in peaks) at or over this: a pitched sound (a laser, a beep, a
 // chime). Builder's choice: the edit packs' airy whooshes measured 0.03 to 0.25 and their shutters
-// 0.01 to 0.26 (.scratch/sfx-kit/STUDY.md), a laser's pitch sweep 0.98.
+// 0.01 to 0.26, a laser's pitch sweep 0.98.
 export const TONAL = 0.35;
 
 const round = (value, places = 3) => Math.round(value * 10 ** places) / 10 ** places;
@@ -148,7 +148,7 @@ export function soundFeatures(samples, sampleRate) {
 
 // The pitch fall that marks a laser: the strongest frequency drops this many semitones within
 // FALL_SECONDS (the rejected trailer's 5 laser zaps measured -59, -28, -21 and -22 st in about 0.1 s,
-// .scratch/ears/RESULTS.md; a song's own onsets rarely fall that far that fast).
+// local study notes; a song's own onsets rarely fall that far that fast).
 export const LASER_FALL = 12;
 export const FALL_SECONDS = 0.15;
 
@@ -171,7 +171,7 @@ export const isLaserSweep = (features) => !!features && features.tonality >= TON
  * long tail: a boom), "click" (instant and short and bright: a shutter, snap or click), "hit"
  * (instant, mid: a punch or snap), "whoosh" (rises and falls: air moving), or null (too short, or none).
  */
-// The rules, tried on 86 cuts of 8 popular edit packs (.scratch/sfx-kit/STUDY.md): tonality counts
+// The rules, tried on 86 cuts of 8 popular edit packs: tonality counts
 // only for a sound mostly over 150 Hz (a boom's sub harmonics read as notes), a boom may swell in
 // over 0.6 s and ring 1.5 s or more, and a shutter (2 or 3 bright clicks in 0.5 s) is a click before
 // it could read as a glitch.
@@ -190,7 +190,7 @@ export function classifyEffect(features) {
 }
 
 // The effect kinds each visible action's kind takes in the automatic pass, best first, from the
-// study (.scratch/sfx-kit/STUDY.md): on 54 white flashes in 5 tournament edits a low hit came 1.6
+// study: on 54 white flashes in 5 tournament edits a low hit came 1.6
 // times as often as at a random moment and a bright effect no more often than chance, and no pack
 // or edit measured a zap, so a flash takes a boom or nothing. A glitch takes a glitch only (a key
 // click stood in on the test project). A tone never: a pitched sound clashes with the song's key.
@@ -338,7 +338,7 @@ const FAMILY_WORDS = [
 ];
 // How many points each source gives its family: a model's name 2, CLAP's three labels 3, 1.5 and
 // 0.75 (CLAP named a lone sound 6 of 6 in the bake-off, the model got a whoosh and a glitch wrong,
-// .scratch/ears/RESULTS.md), a laser's pitch fall 3, the measured kind 1.
+// local study notes), a laser's pitch fall 3, the measured kind 1.
 const CLAP_POINTS = [3, 1.5, 0.75];
 // A label under this score says little (a 0.05 "video game coin" on a camera click): it counts for nothing.
 const CLAP_MIN = 0.2;

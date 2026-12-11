@@ -3,7 +3,7 @@
 // the scene's shots, the way their labels read through seen-names.mjs. With no labeled reference it
 // places the deck's unused cards instead. Why: two test edits called match_references and got
 // exposure grades only; their references were mostly made (24 to 89% of moments) and the edits 0 to
-// 10% (.scratch/dm2 qc-2, five things row 5).
+// 10%.
 //
 // Where: song cues first (fit_music's song-* markers, a drop before the rest), then shots whose
 // subject is marked (mark_subject) or whose file has a face kino found, then the longest shots; a

@@ -180,7 +180,7 @@ export function onscreenKinds(model, ctx = {}) {
 // What the references show: [{id, total, count: {kind: n}, plain, first: {kind: {at, words}}}] for every
 // reference labeled at one moment or more, judged on the moments it has (total = its labeled moments). Until
 // 2026-11-11 only references labeled at all their moments counted, so a half-labeled set left the rule silent
-// (.scratch/ceiling/trace-code.md section 1). A kind still needs MIN_MOMENTS labeled moments to count a
+//. A kind still needs MIN_MOMENTS labeled moments to count a
 // reference as showing it. A labeled moment is plain when it names no picture kind (or only "plain").
 function referenceShares(refs) {
   return (refs ?? []).filter((ref) => Array.isArray(ref.seen) && ref.seen.length >= 1).map((ref) => {

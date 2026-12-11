@@ -19,7 +19,7 @@
 //    dark figure with line art, with no separate grade (a dark grade before this effect hides
 //    the edges from step 3). "transparent" is the lines alone, over whatever is under the layer.
 //
-// Defaults come from the glow-outline study (.scratch/studies/glow-outline, interior line art
+// Defaults come from the glow-outline study (local study notes, interior line art
 // about 4 px thick at 1920 in the reference, lines in one color on a dark figure). The first
 // defaults (width 2, threshold 0.1) found only the face's outer contour on the study's dark
 // 1080p frame, about 1 px and faint; a skeptic re-run of width 3 with threshold 0.04, 0.05 and

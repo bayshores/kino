@@ -1,7 +1,7 @@
 // lift_dark (edit op): brightens a dark shot with a curve read from the shot's own tones, not a
 // gamma wash. Why: a director lifted stair shots at mean luma 30 to 35 of 255 with color-wheels
 // gamma 1.8 to 63 to 73, and the picture went gray and low in contrast, with the source's
-// compression blocks showing on the dark wall (.scratch/dm2/a/result.md, qc-2.md).
+// compression blocks showing on the dark wall.
 //
 // The curve keeps the shot's black point (its 2nd percentile luma) where it is, fades the lift in
 // over the deepest shadows (black point to 10th percentile), raises the mids as an exposure in

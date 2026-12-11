@@ -39,7 +39,7 @@ const lerp = (a, b, t) => a + (b - a) * t;
 // shade: the power on depth that leans near particles to color2 (2: only the nearest).
 const DEEP_FIELD = Object.freeze({ speedJitter: 1.5, depth: [0.45, 1.7], parallax: [0.25, null], depthAlpha: 0.35, shade: 2 });
 // The variation a new dot effect starts with (one without its own default). Run 8's embers at 0
-// drew one dot size across the frame (.scratch/run8/trace/effects.md section 1); the human
+// drew one dot size across the frame; the human
 // edits' snow and sparks vary in size and depth (section 2). 0.6 is the run 8 design's value,
 // checked by the near/far size spread particlesAt gives (RESULT.md of the effect-defaults wave).
 export const NEW_VARIATION = 0.6;

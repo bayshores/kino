@@ -133,7 +133,7 @@ test("the pick: someone at the app gets a filled sketch round (also under just s
   assert.match(briefText({ brief }, video), /pick one yourself[\s\S]*\nstep: pick a treatment, with why/, "no one at the app: as before");
   // With the song finder on and no song candidate yet, the song search is the step itself and the words agree; a candidate moves on to the round.
   const finder = { ...video, appSeen: true, songFinder: true };
-  assert.deepEqual([statusMove({ brief }, finder).step, statusMove({ brief }, finder).call.input], ["find each sketch's song (real songs first), then show sketches: their pick in the app", { topic: "soundtrack", explore: { want: "<this video's sound in music words: lane, mood, instruments>" } }]);
+  assert.deepEqual([statusMove({ brief }, finder).step, statusMove({ brief }, finder).call.input], ["find each sketch's song, then show sketches: their pick in the app", { topic: "soundtrack", search: "<this video's sound in music words: lane, mood, instruments>" }]);
   assert.match(briefText({ brief }, finder), /they pick from sketches[\s\S]*First each sketch needs its song[\s\S]*\nstep: find each sketch's song/);
   assert.match(statusMove({ brief, soundtrack: { candidates: [{ id: "yt:a" }] } }, finder).step, /^show sketches: their pick in the app/);
   const round = (status) => ({ id: "T1", sketch: true, status, options: [{ letter: "A", treatment: "A", idea: "one long breath" }, { letter: "B", treatment: "B", idea: "a door opens" }] });
@@ -154,11 +154,11 @@ test("the pick: someone at the app gets a filled sketch round (also under just s
   // The sketch round's answer ends the turn when someone is at the app; with no one there the agent goes on.
   assert.match(sketchTail({ appSeen: true, treatments: true }), /at the kino app: tell them .* then end your turn\. Their pick saves that treatment as theirs/);
   assert.match(sketchTail({ treatments: true }), /Nothing waits on it\.$/);
-  // Picked, no song anywhere: the real-song finder before the plan, from the brief's sound line.
+  // Picked, no song anywhere: search Creative Commons music before the plan, from the brief's sound line.
   const picked = { ...brief, treatments: { ...treatments, picked: { index: 3, label: "A", by: "you" } }, style: { idea: "x", signatures: [{ beat: 0 }], spine: ["problem", "turn", "payoff"].map((role) => ({ role, purpose: role })) } };
-  assert.match(statusMove({ brief: picked }, { ...video, songNeeded: true }).call.input.explore.want, /^<this video's sound in music words: lane, mood, instruments>$/);
+  assert.match(statusMove({ brief: picked }, { ...video, songNeeded: true }).call.input.search, /^<this video's sound in music words: lane, mood, instruments>$/);
   const sound = { ...picked, fields: { ...picked.fields, look_sound: line("slow piano") } };
-  assert.match(statusMove({ brief: sound }, { ...video, songNeeded: true }).call.input.explore.want, /^<.*\(the brief says: slow piano\)>$/, "the brief's line is a hint, the agent writes the music words");
+  assert.match(statusMove({ brief: sound }, { ...video, songNeeded: true }).call.input.search, /^<.*\(the brief says: slow piano\)>$/, "the brief's line is a hint, the agent writes the music words");
   // Candidates found, no song in the project: list them; the list's own next measures, waits, imports or falls back.
   assert.deepEqual([statusMove({ brief: picked }, { ...video, songNeeded: "pick" }).step, statusMove({ brief: picked }, { ...video, songNeeded: "pick" }).call.input], ["pick the song: list the candidates ranked, import the best fit", { topic: "soundtrack" }]);
   // Sound first: a song in the project and someone at the app names the radio call, then the wait, then the apply.

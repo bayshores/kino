@@ -451,7 +451,7 @@ export function crispenMatte(matte, contrast = CRISP_CONTRAST) {
 // "on 3s" repeats each picture), so frames that repeat the one before sit between frames that move.
 // A one-picture measure of flat color does not tell them apart: share of near-equal neighboring
 // pixels was 0.75 to 0.86 on the film-trailer's camera shots and 0.44 to 0.63 on contest-b's drawn
-// clips (measured 2026-11-11 on .scratch/recreate). Held-between-moves share over the first 48
+// clips (measured 2026-11-11 on local study notes). Held-between-moves share over the first 48
 // frames, 96x54 gray: contest-b girl 0.44 and tree 0.50; contest-b cockpit 0.22 and fan-fast 0.23
 // (drawn, but read as unsure and kept soft); camera shots, a frozen shot and a screen recording 0 to
 // 0.02. A frame "repeats" under HELD_STEP mean luma change and "moves" over MOVE_STEP (same study).

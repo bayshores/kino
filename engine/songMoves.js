@@ -15,7 +15,7 @@
 // Lowpass animations. No new file is written and nothing is cached: the timeline shows each move
 // as its layers, and undo, split and delete work on them like on any layer.
 //
-// Why (the owner's reference edits, .scratch/anime/studies): s-n7xL8JxZE opens near silent for
+// Why (the owner's reference edits, local study notes): s-n7xL8JxZE opens near silent for
 // 2.5 s, high-cuts a build (43.3 to 44.9 s) and brings the picture back on the filter's return;
 // FD2NdvFsTK0 cuts 4 to 6 frames of silence before a big hit so the hit lands, and stops time.
 //

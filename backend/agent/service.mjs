@@ -1425,7 +1425,7 @@ export function createAgentService(deps) {
     const projectId = record.document.id;
     if (input.apply !== undefined) return radioApply(record, input);
     const found = radioSongOf(record.document, input.scene === undefined ? null : record.document.scenes.find((each) => each.id === input.scene || each.name === input.scene));
-    if (!found) throw new AgentError("bad_input", 'radio needs a song in the video: import one first (library {topic:"soundtrack"} finds real songs).', { safeToRetry: true });
+    if (!found) throw new AgentError("bad_input", 'radio needs a song in the video: import one first (library {topic:"soundtrack"} searches Creative Commons music, or library {topic:"music"} lists built-in tracks).', { safeToRetry: true });
     const { scene, layer } = found;
     const length = input.length === undefined ? null : Number(input.length);
     if (length !== null && !(length >= 5 && length <= 600)) throw new AgentError("bad_input", "length is the video's length in seconds, 5 to 600.");
@@ -1828,12 +1828,12 @@ export function createAgentService(deps) {
     // The pick: someone at the app picks from sketches of the project's own clips (sketch-step.mjs).
     if (!brief?.treatments?.picked) {
       facts.appSeen = appSeenWithin();
-      if (facts.appSeen && deps.soundtrack) facts.songFinder = true;
+      if (facts.appSeen && deps.soundtrack && songSearchOn()) facts.songFinder = true;
       if (facts.appSeen) facts.files = ((await deps.listMedia?.().catch(() => [])) ?? [])
         .filter((item) => mediaAllowedIn(item, document.id) && /^(video|image)\//.test(item.mime ?? "") && typeof item.name === "string").map((item) => item.name);
     }
     // The song is a step of its own before the plan when nothing chose one (nextMove).
-    if (deps.soundtrack && brief?.treatments?.picked && notBuilt(document)) facts.songNeeded = await songNeeded(document);
+    if (deps.soundtrack && songSearchOn() && brief?.treatments?.picked && notBuilt(document)) facts.songNeeded = await songNeeded(document);
     // Sound first (radio.mjs): a song is in the project, nothing is cut yet and someone is at the app.
     if (brief?.treatments?.picked && !facts.songNeeded && notBuilt(document) && appSeenWithin() && radioSongOf(document)) facts.radio = radioPhase(await agentState.read(document.id));
     // A measured song puts the drafted payoff on its drop (draftSpine); read only while the spine is next.
@@ -3151,14 +3151,6 @@ export function createAgentService(deps) {
     const entries = everything ? [] : (Array.isArray(operation.at) ? operation.at : [operation.at]).map((entry) => (entry && typeof entry === "object" ? entry : { at: entry }));
     const needsActions = everything || entries.some((entry) => typeof entry.at === "string");
     const { all = [] } = needsActions ? await sceneSoundActions(document, scene) : {};
-    // The edit kit downloads in the background on the first placement by action (sound-kit.mjs
-    // start, never awaited): this pass uses what is on disk now, and the receipt says so.
-    let kitNote = null;
-    if (needsActions && all.length) {
-      const kit = deps.soundLibrary?.ensureKit?.();
-      if (kit?.state === "downloading") kitNote = `edit kit downloading (${kit.have} of ${kit.of} packs so far): the next pass uses it`;
-      else if (kit?.state === "failed") kitNote = `edit kit not fetched (${kit.reason}); ${kit.have} of ${kit.of} packs on disk, tried again in 30 min`;
-    }
     const media = (await deps.listMedia?.()) ?? [];
     const offered = needsActions ? offersForActions(all, document, scene, media) : {};
     const taken = new Set();
@@ -3179,9 +3171,7 @@ export function createAgentService(deps) {
         const peaks = await audioPeaks.get(fileOnDisk).catch(() => null);
         // An effect (3 s or shorter) is measured with 0.4 s of silence after it, so its loudest 400 ms
         // window is read even when the sound is shorter than one. The plain curve misses that window
-        // (a 0.3 s file reads [null, null, -12.5]), and the catalog peak less a guessed 12 dB stood in:
-        // the run 8 render then heard the effects 0 to 0.7 LU over the song's momentary reading
-        // (.scratch/barwave/wave/sounds-on-actions-review/RESULT.md has the before and after).
+        // (a 0.3 s file reads [null, null, -12.5]), so padding keeps short hits accurate against the mix.
         const curve = await (!(Number(file.duration) > 3) ? measureLoudnessCurve(fileOnDisk, undefined, { pad: 0.4 }) : Promise.reject(new Error("long")))
           .catch(() => loudnessCurves.get(fileOnDisk)).catch(() => null);
         measured.set(src, { peaks, curve });
@@ -3277,7 +3267,6 @@ export function createAgentService(deps) {
     const next = parseDocument(applyOperations(document, [resolved], context));
     const capped = await roomForPlaced(document, scene, next.scenes.find((item) => item.id === scene.id));
     const report = work.reports?.get(resolved);
-    if (report && kitNote) report.summary += ` · ${kitNote}`;
     if (report && capped.length) {
       report.peaks = capped;
       report.summary += ` · peak: ${capped.map(roomLine).join("; ")}; so the mix stays under the limiter (${LIMITER_CEILING_DB} dBFS)`;
@@ -7318,8 +7307,8 @@ export function createAgentService(deps) {
   }
   // Whether the person turned on sound search in Settings (backend/sound-search.mjs).
   const soundSearchOn = () => Boolean(deps.soundSearch?.enabled?.());
-  // Songs can be found without the web search switch (YouTube through yt-dlp; index.mjs sets
-  // songSearch), so the no-music fix and the sound stop push a real song.
+  // Song search follows the web search switch in Settings (Openverse and Internet Archive), unless
+  // deps.songSearch overrides it in tests.
   const songSearchOn = () => Boolean(deps.songSearch?.()) || soundSearchOn();
   // Whether a need may offer found footage: the footage finder is here, its topic is offered and
   // web search is on (the same Settings switch as sound search).
@@ -9867,7 +9856,7 @@ export function createAgentService(deps) {
     // `query` is another name for `search` (kino library topic=fonts query=Roboto).
     const search = String(input.search ?? input.query ?? "");
     if (topic === "topics")
-      return { text: `library topics: op {name} (exact rules for one operation), rules {name, search?} (a guide topic; search keeps only its lines that mention a word; workspace covers projects, media, presets, comments and exports), search {search}, easings, presets, fonts {search: a name, or one character such as \"∞\" for the fonts that have it}, media, sounds {search, full?} (kino's built-in sound effects (CC0, plus a few kino makes), sfx:<id>; name:\"openverse\" searches Openverse instead, 10 s or less, full:true up to 60 s, only when the person turned on sound search), music {search: moods, energy, bpm} (built-in mood-tagged tracks, music:<id>, a fallback), effects {name?} (every effect of the catalog; name gives its fields, ranges and defaults), text-effects (saved text effects), blocks {name?} (recipes, looks, slots, timing, tokens), moves {name?} (designed set pieces: zoom-through, whip-pan, caption-words, …), formats {name?} (whole videos to fill: product-launch, app-demo, social-promo, feature-announcement, testimonial; format {name, slots} builds one), guide {name?} (the kino skill, for agents without it; name: one of its references, such as edits or sound), inspire {search?, kind?, name?} (YouTube edits: kino measures their cuts, beat and fingerprint, and keeps frame strips; kind:\"shorts\" finds short vertical edits (YouTube Shorts); kind:\"sounds\" finds sound effects of 60 s or less instead, importable as project {action:\"import\", file:\"yt:…\"}; name: one ref, or \"save yt:…\" (take: what the edit takes from it), \"unsave yt:…\", \"measure yt:…\", \"forget <search n>\", \"copy <project>\" (its saved refs), \"cancel\"), soundtrack {song?, search?, explore?, like?, measure?, note?} (real songs from YouTube first, found by name with song:\"<title> by <artist>\"; Openverse and the Archive fill in when sound search is on; measured, lined up against the story beats and ranked by fit to the person's taste; like:\"yt:…\" adds YouTube's mix for a song; library {topic:\"guide\", name:\"soundtrack\"}), ${FOOTAGE_TOPIC_LINE}, techniques {name?} (the named editing techniques check finds and the style spec uses).`, data: { topics: LIBRARY_TOPICS.filter((name) => name !== "topics") } };
+      return { text: `library topics: op {name} (exact rules for one operation), rules {name, search?} (a guide topic; search keeps only its lines that mention a word; workspace covers projects, media, presets, comments and exports), search {search}, easings, presets, fonts {search: a name, or one character such as \"∞\" for the fonts that have it}, media, sounds {search, full?} (kino's built-in sound effects (CC0, plus a few kino makes), sfx:<id>; name:\"openverse\" searches Openverse instead, 10 s or less, full:true up to 60 s, only when the person turned on sound search), music {search: moods, energy, bpm} (built-in mood-tagged CC BY 4.0 tracks, music:<id>), effects {name?} (every effect of the catalog; name gives its fields, ranges and defaults), text-effects (saved text effects), blocks {name?} (recipes, looks, slots, timing, tokens), moves {name?} (designed set pieces: zoom-through, whip-pan, caption-words, …), formats {name?} (whole videos to fill: product-launch, app-demo, social-promo, feature-announcement, testimonial; format {name, slots} builds one), guide {name?} (the kino skill, for agents without it; name: one of its references, such as edits or sound), inspire {search?, kind?, name?} (YouTube edits: kino measures their cuts, beat and fingerprint, and keeps frame strips; kind:\"shorts\" finds short vertical edits (YouTube Shorts); kind:\"sounds\" finds sound effects of 60 s or less instead, importable as project {action:\"import\", file:\"yt:…\"}; name: one ref, or \"save yt:…\" (take: what the edit takes from it), \"unsave yt:…\", \"measure yt:…\", \"forget <search n>\", \"copy <project>\" (its saved refs), \"cancel\"), soundtrack {song?, search?, source?, explore?, like?, measure?, note?} (Openverse and Internet Archive Creative Commons music by default when web search is on; optional source:\"youtube\" or song:\"<title> by <artist>\" when the person asks for a specific track; measured, lined up against the story beats and ranked by fit to the person's taste; like:\"yt:…\" adds YouTube's mix for a song; library {topic:\"guide\", name:\"soundtrack\"}), ${FOOTAGE_TOPIC_LINE}, techniques {name?} (the named editing techniques check finds and the style spec uses).`, data: { topics: LIBRARY_TOPICS.filter((name) => name !== "topics") } };
     // op and rules take several names at once (a list, or "a, b"), answered one after another.
     const names = (Array.isArray(input.name) ? input.name : String(input.name ?? "").split(",")).map((name) => String(name).trim()).filter(Boolean);
     if ((topic === "op" || topic === "rules") && names.length > 1) {
@@ -10033,8 +10022,8 @@ export function createAgentService(deps) {
       const found = deps.soundLibrary.listMusic({ mood: input.mood ?? names, energy: input.energy, bpm: input.bpm, search }, { seed: record.document.id });
       // No music answer in the brief yet: the person picks the feel first (or sends a song).
       const ask = fields.look_sound?.text ? "" : "The brief has no music answer (look_sound): ask the person for a mood or their own song before you pick.\n";
-      // The real-song line comes first; the bundled tracks follow it.
-      const songs = deps.soundtrack ? 'A real song fits most videos better (choose by fit: the person checks rights before they publish): library {topic:"soundtrack", song:"<title> by <artist>"}, search or explore:true.\n' : "";
+      // Point to Creative Commons soundtrack search as well as the built-in tracks.
+      const songs = deps.soundtrack ? 'For more Creative Commons music, search Openverse and Internet Archive (library {topic:"soundtrack", search:"<mood, tempo>"}), or import a song the person named (song:"<title> by <artist>").\n' : "";
       return { text: ask + songs + musicText(found), data: { music: found.results.slice(0, 8).map(({ url, sha256, bytes, credit, ...track }) => ({ ...track, id: `music:${track.id}` })) } };
     }
     if (topic === "sounds") {
@@ -10564,7 +10553,7 @@ export function createAgentService(deps) {
   // Returns {byId: {mediaId: lines}, missing} or null when there is nothing to say (take.mjs takeText).
   // Each entry is {lines, voice, lufs} (engine/speech.js readClipSound plus the clip's integrated
   // loudness): run 8 read 12 of 13 clips as "no speech heard" while every one had sound at -15.9
-  // to -43.1 LUFS (.scratch/run8/trace/audio.md L67), so every clip with sound gets its level.
+  // to -43.1 LUFS, so every clip with sound gets its level.
   async function hearClips(media, captions, document) {
     const byId = {};
     let missing = null;
@@ -11138,8 +11127,8 @@ export function createAgentService(deps) {
       });
     }
     if (input.song !== undefined) {
-      // A song the person named ("Melatonin by Tinashe", or a YouTube link): found on YouTube,
-      // marked picked (the person chose it), and measured in the background.
+      // A song the person named ("Night Drive by Example Artist", or a YouTube link): found via
+      // optional yt-dlp, marked picked (the person chose it), and measured in the background.
       if (!deps.soundtrack.findSong) throw new AgentError("failed", "Finding a song by name is not available here.");
       let hit;
       try { hit = await deps.soundtrack.findSong(input.song); } catch (error) { throw soundError(error); }

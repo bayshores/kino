@@ -54,7 +54,7 @@ const heardKey = (text) => String(text).toLowerCase().replace(/[^\p{L}\p{N}]+/gu
  * A reference's heard lines, each text once: [{at, text, times}] in time order. The voice measure
  * hears song lyrics as well as speech, and a sung hook (or whisper repeating itself) comes back as
  * the same text again and again: run 8's song gave one hook 8 times in 30 s
- * (.scratch/run8/wave/said-local-review/RESULT.md).
+ *.
  */
 export function heardLinesOnce(lines = []) {
   const byText = new Map();

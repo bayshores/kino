@@ -18,7 +18,7 @@
 // much. No measured references, no change. The photosensitivity gate (flashing) is never touched.
 // Why: in five shot-for-shot rebuilds of human edits, check blocked choices the reference itself
 // made (flash frames, type shown 0.3 to 0.47 s, 24 to 30 px labels, a caption near the edge):
-// .scratch/recreate/GAPS.md, Friction 2.
+// local study notes, Friction 2.
 
 /** Two references agreeing is a choice, not chance (the same count reference_range needs). */
 export const CHOICE_REFS = 2;

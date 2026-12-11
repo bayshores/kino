@@ -20,7 +20,7 @@ import { heavyDecodeSlot } from "../process-slots.mjs";
 export const SOUNDS_VERSION = 1;
 const RATE = 16000;
 // A guess: footage clips run seconds, a long take a few minutes; 10 minutes of 16 kHz floats is
-// 38 MB in the helper. The proof (.scratch/barwave/wave/scene-sounds/RESULT.md) read clips of 1 to
+// 38 MB in the helper. The proof read clips of 1 to
 // 10 s, so this cap was never reached there.
 export const DECODE_CAP = 600;
 

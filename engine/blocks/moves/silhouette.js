@@ -3,7 +3,7 @@
 // subject's center, a tick ring around its box and speed lines along its measured motion. Then the
 // shot's own frame comes back (the move ends inside the shot's bounds, never past its cut).
 //
-// What it is measured against (.scratch bar studies, frame by frame):
+// What it is measured against:
 // - one bar edit: cut-out on pure black 1 frame, then 1 impact frame (the hand a white silhouette
 //   with spiky white rays), then the cut-out again, at 24 to 25 fps (0.04 s a frame); its next
 //   made graphic puts about 24 radial ticks around the cut-out (ticks default 24 from it).

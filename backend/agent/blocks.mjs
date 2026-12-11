@@ -797,7 +797,7 @@ const TRANSLATE = {
     if (operation.layerId === undefined) throw problem("mark_subject needs layer, a video layer's name or code.");
     operation.layerId = layerRef(resolver, operation.layerId);
     // No t: the file second of the last look at this layer's source (a director sent it without t
-    // after a look, .scratch/ceiling/c/result.md friction 3); the apply step checks it is this file.
+    // after a look, local study notes friction 3); the apply step checks it is this file.
     const look = resolver.sourceLooks?.[operation.layerId];
     if (operation.t === undefined && Array.isArray(look?.at) && look.at.length && Number.isFinite(look.at.at(-1))) operation.lookedAt = { src: look.src, at: look.at.at(-1) };
   },
@@ -2582,7 +2582,7 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
       const size = { width: file.width, height: file.height };
       const samples = (await subjectSamples?.(layer)) ?? [];
       // Logos the footage finder found burned into the file: the crop keeps them out (a reset to the
-      // full frame brought one back in a director's draft, .scratch/ceiling/c/result.md friction 2).
+      // full frame brought one back in a director's draft, local study notes friction 2).
       const marks = Array.isArray(file.footage?.marks) ? file.footage.marks.filter((mark) => Array.isArray(mark?.box) && mark.box.length === 4) : [];
       let shot;
       try { shot = frameShot(scene, layer, { size, samples, taken: new Set(allIds()), marks }); }

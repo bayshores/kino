@@ -12,13 +12,10 @@ import { after, before, test } from "node:test";
 import { promisify } from "node:util";
 import { boardAsk } from "./agent/board-text.mjs";
 import { askText } from "./agent/stops.mjs";
-import { EDIT_KINDS, themesCalledFor } from "../engine/sfxFeatures.js";
-import { KIND_WORDS as SOUND_KIND_WORDS } from "../engine/soundActions.js";
+import { themesCalledFor } from "../engine/sfxFeatures.js";
 import { defaultSettings, mergeSettings } from "./agent/dashboard.mjs";
 import { startTestServer } from "./media.test.support.mjs";
 import { actionSoundsText, createSoundLibrary, curlBytes, librarySoundsText, musicDrop, reversedWav } from "./sound-library.mjs";
-import { createSoundKit, KIT_LIMITS } from "./sound-kit.mjs";
-import { kitHeardFor, kitHeardKey } from "./sound-heard.mjs";
 import { createSoundSearch, freesoundLicense } from "./sound-search.mjs";
 import { askedShape, junkSound, rankSounds, sfxPrompt } from "./sfx-rank.mjs";
 import { countOnsets } from "./inspire.mjs";
@@ -283,69 +280,15 @@ test("the cut's visible actions each get a library sound, low sounds only on imp
   assert.match(librarySoundsText(heardLib.searchSounds("swish")), /^sfx:air-1 0\.4s peak -1 dB: air swish \[whoosh: airy swish\]$/m);
   assert.deepEqual(heardLib.offerSounds("whoosh", { edit: ["whoosh"] }).map((sound) => sound.id), ["air-1"], "a sci-fi sound is never offered for a move");
   assert.match(actionSoundsText({ scene: "s1", actions: [{ id: "a1", at: 1, kind: "whoosh", tags: ["whip-pan"] }], offers: { a1: [air] } }), /sfx:air-1 \(whoosh: airy swish\)/);
-  // A free-text pick (place_sounds what:"click") with the brief's never line: a game or laser sound is hidden unless the brief asks, and the edit kit comes first.
-  const click = { id: "click-1", words: "click shutter", seconds: 0.2, lufs: -70, peak: -1, source: "edit-kit" };
+  // A free-text pick (place_sounds what:"click") with the brief's never line: a game or laser sound is hidden unless the brief asks.
+  const click = { id: "click-1", words: "click shutter", seconds: 0.2, lufs: -70, peak: -1, source: "themightyglider-camera" };
   const gameClick = { id: "ding-1", words: "click ding game", seconds: 0.2, lufs: -70, peak: -1, heard: heard("game ding", "game") };
   const laserClick = { id: "blast-1", words: "click laser blast", seconds: 0.2, lufs: -70, peak: -1 };
   const clickLib = createSoundLibrary({ directory: "/nowhere", catalog: { sources: {}, music: [], sounds: [gameClick, laserClick, click] } });
   assert.deepEqual(clickLib.offerSounds("click", { themes: [] }).map((sound) => sound.id), ["click-1"], "no game or laser sound without the brief asking");
-  assert.deepEqual(clickLib.offerSounds("click", { themes: ["game"] }).map((sound) => sound.id), ["click-1", "ding-1"], "the edit kit first, the asked family allowed");
+  assert.deepEqual(clickLib.offerSounds("click", { themes: ["game"] }).map((sound) => sound.id).sort(), ["click-1", "ding-1"], "the asked family is allowed");
   assert.deepEqual(themesCalledFor({ said: "a retro arcade ad", never: "no game sounds" }), { asked: [], refused: ["game"] });
   assert.deepEqual(themesCalledFor({ said: "no lasers, a funny ad", never: "" }), { asked: ["cartoon"], refused: ["sci-fi"] });
-  // An edit-kit cut's record is found by its pack and where it was cut, the same on any machine.
-  assert.equal(kitHeardKey("abcdefghijk", { from: 1.5, seconds: 0.25 }), "abcdefghijk:1500:1750");
-});
-
-test("the edit kit: fetched once, cut at silences, measured, credited, trimmed oldest first; a move never gets a game pack's sound or a tone; offline says why", async () => {
-  // A stub pack made in code (never played): a whoosh, a boom and a laser between silences.
-  const rate = 44100, samples = new Float32Array(rate * 4);
-  let state = 3, air = 0;
-  const noise = () => { state = (state * 16807) % 2147483647; return (state / 2147483647) * 2 - 1; };
-  for (let i = 0; i < 0.6 * rate; i += 1) { air = 0.85 * air + 0.15 * noise(); samples[Math.round(0.5 * rate) + i] = air * Math.sin((Math.PI * i) / (0.6 * rate)) ** 2 * 2; }
-  for (let i = 0; i < 0.8 * rate; i += 1) samples[Math.round(1.6 * rate) + i] = (noise() * 0.3 + Math.sin((2 * Math.PI * 55 * i) / rate) * 0.7) * Math.exp((-6 * i) / rate);
-  for (let i = 0; i < 0.3 * rate; i += 1) { const t = i / rate; samples[3 * rate + i] = Math.sin(2 * Math.PI * (2000 * t - 2500 * t * t)) * Math.exp(-t * 8) * 0.8; }
-  let downloads = 0, clock = 0;
-  const packs = [{ id: "abcdefghijk", key: "t1", title: "Edit SFX pack", channel: "someone" }, { id: "bcdefghijkl", key: "t2", title: "Second pack", channel: "other" }];
-  const stubs = { downloadAudio: async (id, dir) => { downloads += 1; const file = path.join(dir, "song.wav"); await writeFile(file, ""); return file; }, decode: async () => ({ samples, sampleRate: rate }), now: () => ++clock };
-  const kit = createSoundKit({ directory: path.join(folder, "kit"), packs: packs.slice(0, 1), ...stubs });
-  const game = { id: "laser-1", words: "laser zap impact", seconds: 0.3, lufs: -70, peak: -1, source: "kenney-scifi", fx: { kind: "impact", centroid: 2000 } };
-  const lib = createSoundLibrary({ directory: "/nowhere", catalog: { sources: {}, music: [], sounds: [game] }, kit, addMedia: async (file, options) => ({ name: options.name, credit: options.extra.credit }) });
-  // The call path never waits: the first need starts the fetch in the background and answers at once.
-  assert.deepEqual(lib.ensureKit(), { state: "downloading", have: 0, of: 1 });
-  assert.deepEqual(lib.ensureKit(), { state: "downloading", have: 0, of: 1 }, "one fetch at a time");
-  assert.deepEqual(await kit.ensure(), { fetched: 1, failed: [] });
-  assert.deepEqual(lib.ensureKit(), { state: "ready" });
-  assert.equal(downloads, 1, "kept for next time");
-  assert.deepEqual(lib.catalog().sounds.filter((sound) => sound.source === "edit-kit").map((sound) => sound.id), ["kit-whoosh-t1-1", "kit-impact-t1-1", "kit-tone-t1-1"]);
-  assert.deepEqual(lib.offerSounds("impact hit", { edit: ["impact", "hit"] }).map((sound) => sound.id), ["kit-impact-t1-1"]);
-  assert.deepEqual(lib.offerSounds("whoosh", { edit: ["whoosh"] }).map((sound) => sound.id), ["kit-whoosh-t1-1"]);
-  assert.equal(lib.searchSounds("laser").results[0].id, "laser-1", "still found by name");
-  assert.match(librarySoundsText(lib.searchSounds("whoosh")), /^1 of 1 library sounds \(1 from the edit kit, license unknown\) for "whoosh"[\s\S]*^sfx:kit-whoosh-t1-1 .* \(edit kit\)$/m);
-  const imported = await lib.importItem("sfx:kit-whoosh-t1-1");
-  assert.match(imported.credit.line, /^"kit-whoosh-t1-1" cut from "Edit SFX pack" by someone \(https:\/\/www\.youtube\.com\/watch\?v=abcdefghijk\), license unknown \(YouTube\)$/);
-  // A cut heard as a voice (a stub record: the AMV pack's giggle, which measured as a whoosh) is a
-  // voice: its own id and words, found by "laugh" with its label, never offered to any move's kinds
-  // (the automatic pass, place_sounds at:"all", picks only through those), and still importable.
-  const giggle = { words: "Giggling", family: "whoosh", clap: [["8-bit power up", 0.17]], facts: { kind: "whoosh" } };
-  const voiced = createSoundKit({ directory: path.join(folder, "kit"), packs: packs.slice(0, 1), ...stubs, heardFor: (pack, cut) => (cut.id === "kit-whoosh-t1-1" ? giggle : null) });
-  const voiceLib = createSoundLibrary({ directory: "/nowhere", catalog: { sources: {}, music: [], sounds: [] }, kit: voiced, addMedia: async (file, options) => ({ name: options.name, credit: options.extra.credit }) });
-  assert.deepEqual(voiceLib.catalog().sounds.filter((sound) => sound.source === "edit-kit").map((sound) => [sound.id, sound.fx.kind, sound.heard?.family ?? null]),
-    [["kit-voice-t1-1", "voice", "voice"], ["kit-impact-t1-1", "impact", null], ["kit-tone-t1-1", "tone", null]]);
-  for (const [kind, kinds] of Object.entries(EDIT_KINDS)) assert.equal(voiceLib.offerSounds(SOUND_KIND_WORDS[kind], { edit: kinds, count: 40 }).some((sound) => sound.id === "kit-voice-t1-1"), false, kind);
-  assert.deepEqual(voiceLib.searchSounds("whoosh").results.map((sound) => sound.id), [], "not found as the whoosh it measured");
-  assert.match(librarySoundsText(voiceLib.searchSounds("laugh")), /^sfx:kit-voice-t1-1 [\d.]+s peak -1 dB: voice giggling laugh \(edit kit\) \[voice: Giggling\]$/m);
-  assert.match((await voiceLib.importItem("sfx:kit-voice-t1-1")).credit.line, /^"kit-voice-t1-1" cut from "Edit SFX pack"/);
-  // The shipped record of the real giggle is found on a download that cut it 95 ms later (same length).
-  assert.equal(kitHeardFor("eCs8w3aAdSg", { from: 24.455, seconds: 0.97 })?.words, "Giggling");
-  assert.equal(kitHeardFor("eCs8w3aAdSg", { from: 24.9, seconds: 0.97 }), null, "too far from any record");
-  // Past the byte limit the pack fetched first goes, files and all.
-  const small = createSoundKit({ directory: path.join(folder, "kit-small"), packs, limits: { ...KIT_LIMITS, bytes: 1 }, ...stubs });
-  await small.ensure();
-  assert.deepEqual([small.file("kit-whoosh-t1-1"), Boolean(small.file("kit-whoosh-t2-1"))], [null, true]);
-  const offline = createSoundKit({ directory: path.join(folder, "kit-off"), packs, ...stubs, downloadAudio: async () => { throw new Error("yt-dlp failed: unable to download"); } });
-  await assert.rejects(offline.ensure(), /could not fetch its edit sound kit \(yt-dlp failed: unable to download\); until it can, the pass places only the library sounds that measure edit-grade/);
-  // After a failure the next pass does not try YouTube again at once; it says why.
-  assert.deepEqual(offline.start(), { state: "failed", have: 0, of: 2, reason: "yt-dlp failed: unable to download" });
 });
 
 test("place_sounds at:\"all\" sounds every visible action on its song hit, by kind, pumps the song under the hit and swells into the strong one", async () => {
@@ -473,7 +416,7 @@ test("soundtrack: search, measure against the intents, note, the person's use, i
   const refused = await agent("project", { action: "import", file: "yt:dQw4w9WgXcQ" });
   assert.equal(refused.isError, true);
   assert.match(refused.text, /yt:dQw4w9WgXcQ is not one of this video's songs yet\. As the song: library \{topic:\\"soundtrack\\", song:\\"yt:dQw4w9WgXcQ\\"\}/);
-  // A song the person named: found on YouTube by artist and title, picked, no rights talk.
+  // A song the person named: found via optional yt-dlp by artist and title, picked.
   const named = await agent("library", { topic: "soundtrack", song: "Never Knew by Apex" });
   assert.equal(named.isError, undefined, named.text);
   assert.match(named.text, /^found yt:r60ok-Za8cg 'Never Knew' by Apex · 200s for "Never Knew by Apex": picked/);

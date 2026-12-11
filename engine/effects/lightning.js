@@ -32,7 +32,7 @@ export const LIGHTNING_BLENDS = ["screen", "normal", "overlay"];
 
 export const LIGHTNING_FIELDS = Object.freeze({
   // Bolts and branches: the fan-fast reference frame (f150) shows 3 to 4 long arcs crossing the
-  // frame, each with a few short side strokes (.scratch/recreate/fan-fast/ref/f0150.jpg).
+  // frame, each with a few short side strokes.
   bolts: number("Bolts", 3, 1, 12, 1, "", { integer: true }),
   branches: number("Branches", 3, 0, 12, 1, "", { integer: true }),
   // Where every bolt starts and ends, as a share of the box (0..1, outside allowed). Unset: from
