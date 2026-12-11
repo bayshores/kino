@@ -17,7 +17,7 @@ const DARK_BG = "#101114";
 
 const labelFont = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../assets/fonts/Inter-600.ttf");
 let labelFontReady = false;
-export function ensureLabelFont() {
+function ensureLabelFont() {
   if (labelFontReady) return;
   try { GlobalFonts.registerFromPath(labelFont, "kino-label"); } catch { /* fall back to default font */ }
   labelFontReady = true;
@@ -40,7 +40,7 @@ function drawTileBadge(context, label, x, bottomY, height, padX, textOffsetY) {
   context.fillText(label, x + padX, bottomY - textOffsetY);
 }
 
-export async function decodePng(buffer) {
+async function decodePng(buffer) {
   const image = await loadImage(buffer);
   const canvas = createCanvas(image.width, image.height);
   const context = canvas.getContext("2d");

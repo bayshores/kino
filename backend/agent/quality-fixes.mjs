@@ -23,7 +23,7 @@ export function refOfItem(item, model, codes) {
 }
 
 /** The layer in the document a finding's item stands for, and the scene it is in. */
-export function sourceLayer(document, item) {
+function sourceLayer(document, item) {
   const source = item?.source;
   if (!source || source.sceneBackground || source.componentBackground) return null;
   const scene = document.scenes.find((entry) => entry.id === source.sceneId);

@@ -10,7 +10,7 @@ import { closest } from "./refs.mjs";
 
 export const round = (value) => Math.round(value * 1000) / 1000;
 export const PRINTABLE = Array.from({ length: 95 }, (_, index) => String.fromCharCode(32 + index)).join("");
-export const MAX_ASSERTIONS = 100;
+const MAX_ASSERTIONS = 100;
 export const COMPOSE_KEYS = ["format", "fps", "duration", "look", "brand", "feel", "type", "seed", "beats", "reduced"];
 export const EXTRA_KEYS = ["at", "dur", "look", "brand", "feel", "role", "reduced"];
 export const LEGACY_LOOK = "crisp";
@@ -18,7 +18,7 @@ export const MOVE_KEYS = ["at", "align", "dur", "seed", "reduced", "look", "bran
 export const MOVE_FIELDS = [...new Set(Object.values(MOVES).flatMap((move) => Object.keys(move.fields)))]
   .map((key) => (key === "layer" ? "layerId" : key === "layers" ? "layerIds" : key));
 export const moveFieldKey = (key) => (key === "layer" ? "layerId" : key === "layers" ? "layerIds" : key);
-export const RANDOM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-/i;
+const RANDOM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-/i;
 
 /** "top-left and bottom-right": where a file's burned-in marks sit. */
 export const markPlaces = (marks) => [...new Set(marks.map((mark) => mark.where).filter(Boolean))].join(" and ") || "corner";
