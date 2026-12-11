@@ -123,5 +123,10 @@ Gifski, kino-voice and kino-cutout tools under the ignored `.local/macos-tools` 
 `npm run desktop:pack`
 verifies that bundle and builds an ad-hoc signed app at `release/mac-arm64/kino.app`, with the
 media tools, their license texts and complete corresponding source (**Help → Bundled media
-licenses** and **Help → Bundled media source**). It is not notarized; first launch on a fresh Mac
-is unverified.
+licenses** and **Help → Bundled media source**). It is not notarized.
+
+`npm run desktop:release` builds the image to hand out: `release/kino-<version>-arm64.dmg`, signed
+with your Developer ID Application certificate and the hardened runtime, notarized by Apple and
+stapled. It needs that certificate in the keychain and notary credentials saved once with
+`xcrun notarytool store-credentials kino` (another profile name: `KINO_NOTARY_PROFILE`).
+`--no-notarize` stops after signing. First launch on a fresh Mac is unverified.
