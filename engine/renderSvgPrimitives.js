@@ -18,7 +18,7 @@ import { pathBounds, parsePath, serializePath } from "./vectorPath.js";
 import { IDENTITY, inverse, layerMatrix, multiply, pivotOf } from "./geometry.js";
 import { lineArtPathAt } from "./lineArt.js";
 
-export const BLEND_MODES = new Set([
+const BLEND_MODES = new Set([
   "normal",
   "multiply",
   "screen",
@@ -129,7 +129,7 @@ export function parentWorldMatrix(id, context) {
 
 // resvg 2.6.2 aborts in fit_to_rect when an offscreen clipping group's bounds do not
 // intersect its raster surface. Transparent geometry around the scene center keeps bounds valid.
-export function rasterClipRectangle(state, context, extraTransform = IDENTITY) {
+function rasterClipRectangle(state, context, extraTransform = IDENTITY) {
   if (context.canvas) return null;
   let matrix = multiply(multiply(parentWorldMatrix(state.parentId, context), layerMatrix(state)), extraTransform);
   if (context.captureInverse) matrix = multiply(context.captureInverse, matrix);
