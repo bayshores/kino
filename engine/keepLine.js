@@ -412,16 +412,10 @@ const MIX_CONFIG = {
   sceneLines,
 };
 
-/** Applies keep_line to `document` (changed in place). Returns the receipt. */
-export function applyKeepLine(document, operation, { fonts, reports } = {}) {
-  const scene = document.scenes.find((item) => item.id === operation.sceneId);
-  if (!scene) throw new Error(`Scene ${operation.sceneId} was not found.`);
+function validateKeepLineOp(scene, operation) {
   const layer = scene.layers.find((item) => item.id === operation.layerId);
   if (!layer) fail(`layer ${operation.layerId} was not found.`);
   if ((layer.type !== "audio" && layer.type !== "video") || !layer.src) fail(`"${layer.name}" is a ${layer.type} layer; give the audio or video layer that plays the clip.`);
-  // Every layer's level before this call, so the receipt says this line's level before and after and
-  // names any other line whose level moved.
-  const levelsBefore = new Map(scene.layers.map((item) => [item.id, Number.isFinite(item.voiceLevel) ? item.voiceLevel : null]));
   const timed = operation.from !== undefined || operation.to !== undefined;
   const bySound = operation.sound !== undefined;
   if (bySound && (operation.line !== undefined || timed)) fail("give one of sound (a sound the clip readout lists), line, or from and to.");
@@ -431,11 +425,18 @@ export function applyKeepLine(document, operation, { fonts, reports } = {}) {
   if (operation.level !== undefined && (typeof operation.level !== "number" || !(Math.abs(operation.level) <= 24))) fail("level is dB to add to this line's level, a number from -24 to 24 (level:3 is 3 dB louder).");
   if (operation.text !== undefined && (typeof operation.text !== "string" || !operation.text.trim())) fail("text is the subtitle's words, a string.");
   if (operation.dip !== undefined && (typeof operation.dip !== "number" || !(operation.dip >= 0 && operation.dip <= 1))) fail("dip is the music's volume under the line, a number from 0 to 1.");
+  if (operation.dropout !== undefined && typeof operation.dropout !== "boolean") fail("dropout is true (the music leaves for the line and comes back on the next downbeat) or false.");
+  if (operation.wait !== undefined && (typeof operation.wait !== "number" || !(operation.wait >= 0 && operation.wait <= 4))) fail("wait is how many seconds the music may stay out for the next downbeat, 0 to 4 (default half a bar; past it the music hits back on the next beat).");
+  if (operation.lift !== undefined && typeof operation.lift !== "boolean" && operation.lift !== "gain") fail("lift is true (the song stays untouched and the line is lifted over it), \"gain\" (the same, past the lift cap by a gain stage on this line, the limiter after it) or false.");
+  if (operation.even !== undefined && typeof operation.even !== "boolean") fail("even is true (the line's loud and quiet words come toward its median word) or false (kept as said).");
   // A voice cut into pieces (cut_speech) is one sound: the line may play on any piece, and every piece is silenced around it.
   const plays = speechPieces(scene, layer).map((piece) => ({ piece, play: mediaPlaybackRange(piece, scene.duration) })).filter((entry) => entry.play);
   if (!plays.length) fail(`"${layer.name}" does not play inside this scene.`);
   const range = { start: Math.min(...plays.map((entry) => entry.play.start)), end: Math.max(...plays.map((entry) => entry.play.end)) };
+  return { layer, bySound, plays, range };
+}
 
+function resolveKeepLineSpan(scene, layer, operation, bySound, plays, range) {
   // The words the scene plays, as captions read them (none when the clip was not transcribed or has none).
   // A sound tag glued to a word ("see.(laughs)") is left out, as clipLines shows the line.
   const spoken = operation.transcript?.words?.length ? speechWords(scene, checkSpeechLayer(scene, layer, "keep_line"), operation.transcript) : [];
@@ -474,28 +475,10 @@ export function applyKeepLine(document, operation, { fonts, reports } = {}) {
   // The line runs on past where the layer stops playing (its Hide, duration or trim): the words cut off,
   // the last word's end and how much longer the layer plays to keep the whole line.
   const cutSaid = bySound ? null : lineCutOff(plays, start, end, operation.transcript?.words);
+  return { start, end, said, lineNote, sound, cutSaid };
+}
 
-  // When the next kept line in the scene starts (before this one joins a close one): its subtitle's limit.
-  const nextLine = Math.min(Infinity, ...scene.layers.flatMap((item) => ((item.animations ?? []).some(isLineMark) ? keptRanges(item) : []))
-    .map((item) => item.start).filter((time) => time > end + 0.001));
-  // The sound: only the kept stretches (an earlier keep_line's too) at the layer's own volume.
-  // Each piece keeps the part of the line it plays; a piece that plays none is silent.
-  const kept = plays.map(({ piece, play }) => {
-    const from = Math.max(start, play.start);
-    const to = Math.min(end, play.end);
-    const volume = piece.volume > 0 ? piece.volume : 1;
-    const ranges = merged([...keptRanges(piece), ...(to - from > SHORTEST ? [{ start: from, end: to, ...(sound ? { sound: true } : {}) }] : [])]);
-    piece.volume = volume;
-    // An earlier line's "Line level" ramps stay; this line's are made again below.
-    const earlierLevel = (animation) => animation.name === LINE_NAMES.level && (animation.start + animation.duration < start - UP_PAD - 0.01 || animation.start > end + DOWN_PAD + 0.01);
-    piece.animations = [...(piece.animations ?? []).filter((animation) => !isLineMark(animation) || earlierLevel(animation)), ...silenceAround(ranges, volume, scene.duration)];
-    return { piece, play, ranges, volume };
-  });
-  const owner = kept.find((entry) => entry.play.start <= start + 0.001 && start < entry.play.end) ?? kept.find((entry) => entry.ranges.length) ?? kept[0];
-  const { volume, ranges } = owner;
-
-  // The subtitle, timed to the words (or to the line when the text is given).
-  const notes = lineNote ? [lineNote] : [];
+function applyKeepLineSubtitle(document, scene, operation, { start, end, said, sound, nextLine, notes, fonts }) {
   // What kino heard in the kept stretch, said next to the typed subtitle when they differ (one line, no refusal):
   // a typed text over audio heard as other words is how a wrong line gets kept.
   const heardText = said.map((item) => item.text).join(" ").trim();
@@ -544,42 +527,11 @@ export function applyKeepLine(document, operation, { fonts, reports } = {}) {
       notes.push("no words were heard in that stretch, so there is no subtitle: give text (what is said) to add one");
     }
   }
+  return { subtitle, standing, heardText, differs };
+}
 
-  // The music dips under the kept stretches only (the words of the other speech are silent now).
-  const music = musicOf(scene, layer, operation);
-  if (operation.dropout !== undefined && typeof operation.dropout !== "boolean") fail("dropout is true (the music leaves for the line and comes back on the next downbeat) or false.");
-  if (operation.wait !== undefined && (typeof operation.wait !== "number" || !(operation.wait >= 0 && operation.wait <= 4))) fail("wait is how many seconds the music may stay out for the next downbeat, 0 to 4 (default half a bar; past it the music hits back on the next beat).");
-  if (operation.lift !== undefined && typeof operation.lift !== "boolean" && operation.lift !== "gain") fail("lift is true (the song stays untouched and the line is lifted over it), \"gain\" (the same, past the lift cap by a gain stage on this line, the limiter after it) or false.");
-  const lifting = operation.lift === true || operation.lift === "gain";
-  // A given dip or dropout is kept as given; lift:true beside it is set aside, and a note says so.
-  if (lifting && (operation.dip !== undefined || operation.dropout === true)) notes.push(`lift:${JSON.stringify(operation.lift)} is set aside: the ${operation.dropout === true ? "dropout" : "dip"} given takes the music down under the line`);
-  // A gain stage an earlier keep_line set on these pieces goes when it was this line's (lift:"gain"
-  // sets it again below); another kept line on the layer keeps it, so that line stays where it was set.
-  const otherLine = kept.some((entry) => entry.ranges.some((item) => !item.sound && (item.end < start - 0.01 || item.start > end + 0.01)));
-  if (!otherLine) for (const entry of kept) {
-    delete entry.piece.voiceLift;
-    // A level over 0 LUFS (before a volume under 1) is reached only through a gain stage.
-    if (entry.piece.voiceLevel > 0) entry.piece.voiceLevel = 0;
-  }
-
-  let mixResult = { duck: null, mix: null, gainSaid: null, waysSaid: null, bedSaid: null, dropSaid: null, chainSaid: null, chainLink: null, returnLink: null, levelsLink: null };
-  if (music.layer) {
-    mixResult = mixLineWithMusic({ document, scene, operation, owner, kept, start, end, volume, sound, music, notes, config: MIX_CONFIG });
-  } else {
-    for (const entry of kept) delete entry.piece.voiceLevel;
-    notes.push(`the music does not dip: ${music.reason}`);
-  }
-  const { duck, gainSaid, waysSaid, bedSaid, dropSaid, chainSaid, chainLink, returnLink, levelsLink } = mixResult;
-  const { mix, levelSaid } = applyLevelShift({ scene, operation, owner, kept, start, end, volume, sound, otherLine, music, mix: mixResult.mix, notes });
-
-  // The line's own loud and quiet words, evened toward its median word (on unless even:false; a kept sound keeps its own level).
-  if (operation.even !== undefined && typeof operation.even !== "boolean") fail("even is true (the line's loud and quiet words come toward its median word) or false (kept as said).");
-  const even = !sound && operation.even !== false ? evenLine(scene, owner, said, start, end, operation.levels?.[owner.piece.id], operation.even === true) : null;
-  if (even?.bed) notes.push(`not evened: ${layer.name} plays at volume ${owner.volume}, under ${BED_VOLUME}, ${Number.isFinite(owner.piece.voiceLevel) ? `a bed; the export levels the line to its voiceLevel ${owner.piece.voiceLevel}` : "a bed the export does not level"}; its words spread ${even.spread} LU (measured) and ${even.bed} ${even.bed === 1 ? "place is" : "places are"} over ${LINE_EVEN_LU} LU off its median word; even:true evens them`);
-  if (even?.places.length) {
-    const shown = even.places.slice(0, 3).map(([from, to, delta]) => `${round(from, 2)}-${round(to, 2)} s ${delta > 0 ? "+" : ""}${delta} dB`).join(", ");
-    notes.push(`evened ${even.places.length} ${even.places.length === 1 ? "place" : "places"} toward the line's median word (${even.median} LUFS; its words spread ${even.spread} LU, measured; a word over ${LINE_EVEN_LU} LU off it comes back to ${LINE_EVEN_LU}, a guess): ${shown}${even.places.length > 3 ? `, +${even.places.length - 3} more` : ""}; even:false keeps them as said`);
-  }
+function buildKeepLineReceipt({ scene, layer, operation, owner, kept, levelsBefore, start, end, volume, ranges, said, sound, cutSaid, subtitle, standing, heardText, differs, music, mixResult, mix, levelSaid, even, notes }) {
+  const { duck, gainSaid, waysSaid, bedSaid, dropSaid, chainSaid } = mixResult;
   // This line's level before and after the call, and any other line whose level moved with it.
   const pieceIds = new Set(kept.map((entry) => entry.piece.id));
   const levelNow = (item) => (Number.isFinite(item.voiceLevel) ? item.voiceLevel : null);
@@ -594,12 +546,10 @@ export function applyKeepLine(document, operation, { fonts, reports } = {}) {
   const ownFloor = ownCurve ? noiseUnder(ownCurve, ownSpan) : null;
   const clipSound = Number.isFinite(ownLine) && Number.isFinite(ownFloor)
     ? { line: round(ownLine, 1), floor: ownFloor, under: round(ownLine - ownFloor, 1), share: Math.round(100 * 10 ** ((ownFloor - ownLine) / 10)) } : null;
-  // The song's factor under this line as it plays (rewritten when a later line in the edit moves it).
-  const songLink = music.layer ? { sceneId: scene.id, musicId: music.layer.id, layerId: owner.piece.id, start, end, asked: operation.dip } : null;
   const text = operation.text ?? (said.length ? said.map((item) => item.text).join(" ") : null);
   const fileFrom = round(mediaSoundTime(owner.piece, Math.max(start, owner.play.start)));
   const fileTo = round(mediaSoundTime(owner.piece, Math.min(end, owner.play.end)));
-  const receipt = {
+  return {
     layer: layer.name,
     line: text,
     scene: [start, end],
@@ -625,6 +575,78 @@ export function applyKeepLine(document, operation, { fonts, reports } = {}) {
     summary: `kept ${sound ? `${sound.label.replaceAll("_", " ")} (${sound.db} dB) ` : text ? `"${text.length > 60 ? `${text.slice(0, 60)}...` : text}" ` : ""}of ${layer.name} at ${start}-${end} s (file ${fileFrom}-${fileTo} s), the rest of its sound silenced; ${subtitle ? `subtitle ${subtitle.name}` : standing ? `subtitle ${standing.name} kept as it was` : "no subtitle"}; ${duck ? duck.summary : "no music dip"}${mix ? `; mix under the ${sound ? "sound" : "line"} ${mix.under} vs ${mix.around} LUFS in the 2 s around (${signed(mix.change)} LU)` : ""}`,
     ...(notes.length ? { notes } : {}),
   };
-  attachAndRefreshReceipts(document, reports, receipt, { returnLink, levelsLink, chainLink, songLink }, sceneLines);
+}
+
+/** Applies keep_line to `document` (changed in place). Returns the receipt. */
+export function applyKeepLine(document, operation, { fonts, reports } = {}) {
+  const scene = document.scenes.find((item) => item.id === operation.sceneId);
+  if (!scene) throw new Error(`Scene ${operation.sceneId} was not found.`);
+  // Every layer's level before this call, so the receipt says this line's level before and after and
+  // names any other line whose level moved.
+  const levelsBefore = new Map(scene.layers.map((item) => [item.id, Number.isFinite(item.voiceLevel) ? item.voiceLevel : null]));
+  const { layer, bySound, plays, range } = validateKeepLineOp(scene, operation);
+  const { start, end, said, lineNote, sound, cutSaid } = resolveKeepLineSpan(scene, layer, operation, bySound, plays, range);
+
+  // When the next kept line in the scene starts (before this one joins a close one): its subtitle's limit.
+  const nextLine = Math.min(Infinity, ...scene.layers.flatMap((item) => ((item.animations ?? []).some(isLineMark) ? keptRanges(item) : []))
+    .map((item) => item.start).filter((time) => time > end + 0.001));
+  // The sound: only the kept stretches (an earlier keep_line's too) at the layer's own volume.
+  // Each piece keeps the part of the line it plays; a piece that plays none is silent.
+  const kept = plays.map(({ piece, play }) => {
+    const from = Math.max(start, play.start);
+    const to = Math.min(end, play.end);
+    const volume = piece.volume > 0 ? piece.volume : 1;
+    const ranges = merged([...keptRanges(piece), ...(to - from > SHORTEST ? [{ start: from, end: to, ...(sound ? { sound: true } : {}) }] : [])]);
+    piece.volume = volume;
+    // An earlier line's "Line level" ramps stay; this line's are made again below.
+    const earlierLevel = (animation) => animation.name === LINE_NAMES.level && (animation.start + animation.duration < start - UP_PAD - 0.01 || animation.start > end + DOWN_PAD + 0.01);
+    piece.animations = [...(piece.animations ?? []).filter((animation) => !isLineMark(animation) || earlierLevel(animation)), ...silenceAround(ranges, volume, scene.duration)];
+    return { piece, play, ranges, volume };
+  });
+  const owner = kept.find((entry) => entry.play.start <= start + 0.001 && start < entry.play.end) ?? kept.find((entry) => entry.ranges.length) ?? kept[0];
+  const { volume, ranges } = owner;
+
+  const notes = lineNote ? [lineNote] : [];
+  const { subtitle, standing, heardText, differs } = applyKeepLineSubtitle(document, scene, operation, { start, end, said, sound, nextLine, notes, fonts });
+
+  // The music dips under the kept stretches only (the words of the other speech are silent now).
+  const music = musicOf(scene, layer, operation);
+  const lifting = operation.lift === true || operation.lift === "gain";
+  // A given dip or dropout is kept as given; lift:true beside it is set aside, and a note says so.
+  if (lifting && (operation.dip !== undefined || operation.dropout === true)) notes.push(`lift:${JSON.stringify(operation.lift)} is set aside: the ${operation.dropout === true ? "dropout" : "dip"} given takes the music down under the line`);
+  // A gain stage an earlier keep_line set on these pieces goes when it was this line's (lift:"gain"
+  // sets it again below); another kept line on the layer keeps it, so that line stays where it was set.
+  const otherLine = kept.some((entry) => entry.ranges.some((item) => !item.sound && (item.end < start - 0.01 || item.start > end + 0.01)));
+  if (!otherLine) for (const entry of kept) {
+    delete entry.piece.voiceLift;
+    // A level over 0 LUFS (before a volume under 1) is reached only through a gain stage.
+    if (entry.piece.voiceLevel > 0) entry.piece.voiceLevel = 0;
+  }
+
+  let mixResult = { duck: null, mix: null, gainSaid: null, waysSaid: null, bedSaid: null, dropSaid: null, chainSaid: null, chainLink: null, returnLink: null, levelsLink: null };
+  if (music.layer) {
+    mixResult = mixLineWithMusic({ document, scene, operation, owner, kept, start, end, volume, sound, music, notes, config: MIX_CONFIG });
+  } else {
+    for (const entry of kept) delete entry.piece.voiceLevel;
+    notes.push(`the music does not dip: ${music.reason}`);
+  }
+  const { mix, levelSaid } = applyLevelShift({ scene, operation, owner, kept, start, end, volume, sound, otherLine, music, mix: mixResult.mix, notes });
+
+  // The line's own loud and quiet words, evened toward its median word (on unless even:false; a kept sound keeps its own level).
+  const even = !sound && operation.even !== false ? evenLine(scene, owner, said, start, end, operation.levels?.[owner.piece.id], operation.even === true) : null;
+  if (even?.bed) notes.push(`not evened: ${layer.name} plays at volume ${owner.volume}, under ${BED_VOLUME}, ${Number.isFinite(owner.piece.voiceLevel) ? `a bed; the export levels the line to its voiceLevel ${owner.piece.voiceLevel}` : "a bed the export does not level"}; its words spread ${even.spread} LU (measured) and ${even.bed} ${even.bed === 1 ? "place is" : "places are"} over ${LINE_EVEN_LU} LU off its median word; even:true evens them`);
+  if (even?.places.length) {
+    const shown = even.places.slice(0, 3).map(([from, to, delta]) => `${round(from, 2)}-${round(to, 2)} s ${delta > 0 ? "+" : ""}${delta} dB`).join(", ");
+    notes.push(`evened ${even.places.length} ${even.places.length === 1 ? "place" : "places"} toward the line's median word (${even.median} LUFS; its words spread ${even.spread} LU, measured; a word over ${LINE_EVEN_LU} LU off it comes back to ${LINE_EVEN_LU}, a guess): ${shown}${even.places.length > 3 ? `, +${even.places.length - 3} more` : ""}; even:false keeps them as said`);
+  }
+  // The song's factor under this line as it plays (rewritten when a later line in the edit moves it).
+  const songLink = music.layer ? { sceneId: scene.id, musicId: music.layer.id, layerId: owner.piece.id, start, end, asked: operation.dip } : null;
+  const receipt = buildKeepLineReceipt({
+    scene, layer, operation, owner, kept, levelsBefore, start, end, volume, ranges,
+    said, sound, cutSaid, subtitle, standing, heardText, differs, music, mixResult, mix, levelSaid, even, notes,
+  });
+  attachAndRefreshReceipts(document, reports, receipt, {
+    returnLink: mixResult.returnLink, levelsLink: mixResult.levelsLink, chainLink: mixResult.chainLink, songLink,
+  }, sceneLines);
   return receipt;
 }

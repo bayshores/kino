@@ -1,9 +1,12 @@
-// kino Check View: the quality checker's unified view of a kino scene.
+// kino Check View: builds the quality checker's unified view of one kino scene.
 //
-// Expands components, evaluates every layer at sampled times (with parent transforms, opacity,
-// blur, text units, line wraps, and motion flags), and keeps direct O(1) access to kino's own
-// scene, raw layers, audio layers, cues, clip links, playback ranges, and media facts so every
-// quality rule reads one vocabulary instead of bypassing the view via ctx.scene.
+// The scene is first expanded with its linked components (expandComponents), so every layer the
+// video shows becomes an item. Every layer is evaluated at each sample time the same way the
+// renderer evaluates it: its box goes through every parent's transform, and its opacity is
+// multiplied by every parent's. Text with per-letter or per-word animation is evaluated per unit
+// (up to MAX_UNITS spread across the text) and counts as fully shown only when all units are.
+// The Check View also keeps direct O(1) access to kino's raw scene, layers, audio layers, cues,
+// clip links, and saved sources so rules read one vocabulary instead of bypassing via ctx.scene.
 import { evaluateLayer } from "../animation.js";
 import { enabledAnimations } from "../animationEnabled.js";
 import { effectsAt } from "../effects/animation.js";
@@ -28,303 +31,38 @@ import { totalUnitDelay, unitDelay } from "../textTiming.js";
 import { fontFacts, linesOf, wrapWidths } from "./textFacts.js";
 import { BLUR_EFFECTS, smearLength } from "../effects/motionBlurs.js";
 import { EDGE_EFFECTS } from "../effects/edges.js";
+import { hexRgba, isGradient, luminance, paintColors } from "./checkViewQueries.js";
+
+export * from "./checkViewQueries.js";
 
 const BLUR_KEYS = new Set(BLUR_EFFECTS.map((effect) => effect.key));
 const DRAWN_ONLY_EFFECTS = new Set([...BLUR_EFFECTS, ...EDGE_EFFECTS].map((effect) => effect.key));
 // Trim fields that move a stroke along its outline (a draw-on, a marching dash).
 const TRIM_MOTION_KEYS = new Set(["strokeStart", "strokeEnd", "strokeOffset", "dashOffset"]);
-// A box smear of length L spreads a picture as much as a Gaussian blur of L / sqrt(12).
+// A box smear of length L spreads a picture as much as a Gaussian blur of L / sqrt(12) (the same
+// standard deviation), so a directional, zoom or spin blur counts as that much blur.
 const SMEAR_TO_BLUR = 1 / Math.sqrt(12);
-const PLACE_KEYS = ["x", "y", "scaleX", "scaleY", "rotation"];
-// Footage behind a full-frame tint this dark or darker is wallpaper, not a shot.
-const DIMMED = 0.35;
-const FULL_FRAME = 0.9;
 
 export const DEFAULT_FPS = 30;
 // Above this many layer samples (layers x times) the samples are taken at 15 a second instead.
+// 1,000,000 keeps a 74 s trailer of 209 layers at the output's 30 fps (0.2 s warm, 0.6 s cold,
+// 20 MB of samples), so the motion rules see one- and two-frame events; a ten-minute scene of
+// 400 caption pages still drops to 15.
 const MAX_EVALUATIONS = 1_000_000;
 // Per-unit text is evaluated on at most this many units (first, last and some between).
 const MAX_UNITS = 6;
-// Still-sample reuse margin around animation start/end times (seconds).
+// Evaluating a layer (animation.js evaluateLayer) is most of the cost of the view, and a long
+// scene has many samples where a layer does not change: before, between and after its animations.
+// Those samples reuse what was evaluated at an earlier sample with the same standing (stillKey).
+// A layer is evaluated afresh while an animation runs, within STILL_MARGIN seconds of one
+// starting or ending, and while a text unit may still wait its turn.
 const STILL_MARGIN = 0.002;
+const MAX_EASING_CURVES = 512;
 
 const finite = (value, fallback = 0) => (Number.isFinite(value) ? value : fallback);
 const clamp01 = (value) => Math.max(0, Math.min(1, finite(value, 1)));
 const strokeWeight = (layer) => (layer.type === "text" ? 0 : Math.max(finite(layer.strokeWidth), finite(layer.penSize)));
 
-// ---------------------------------------------------------------- Geometry, runs, and colors
-
-/** Sample index of time `t`, clamped to the view's times. */
-export function frameAt(view, t) {
-  return Math.max(0, Math.min(view.times.length - 1, Math.round(t * view.fps)));
-}
-
-export function boxAt(item, index) {
-  const { x0, y0, x1, y1 } = item.samples;
-  return { x0: x0[index], y0: y0[index], x1: x1[index], y1: y1[index] };
-}
-
-/**
- * The part of the item's box that can be seen at a sample: its box cut by every group that clips
- * it and the mask over it, and for a mask group by its own mask.
- */
-export function visibleBoxAt(view, item, index) {
-  let box = boxAt(item, index);
-  for (const id of item.maskId ? [...(item.clipIds ?? []), item.maskId] : item.clipIds ?? []) {
-    const clip = itemById(view, id);
-    if (clip && !clip.maskInvert) box = intersection(box, boxAt(clip, index));
-  }
-  return box;
-}
-
-export function area(box) {
-  return Math.max(0, box.x1 - box.x0) * Math.max(0, box.y1 - box.y0);
-}
-
-export function intersection(a, b) {
-  return { x0: Math.max(a.x0, b.x0), y0: Math.max(a.y0, b.y0), x1: Math.min(a.x1, b.x1), y1: Math.min(a.y1, b.y1) };
-}
-
-export function overlapArea(a, b) {
-  return area(intersection(a, b));
-}
-
-/** The share of `box` (0 to 1) inside the frame. */
-export function insideShare(view, box) {
-  const whole = area(box);
-  if (!whole) return 0;
-  return overlapArea(box, { x0: 0, y0: 0, x1: view.width, y1: view.height }) / whole;
-}
-
-export const roundBox = (box) => [Math.round(box.x0), Math.round(box.y0), Math.round(box.x1 - box.x0), Math.round(box.y1 - box.y0)];
-
-/** Groups sample indexes where `test(index)` is true into back-to-back runs [{from, to, length}]. */
-export function runs(count, test) {
-  const found = [];
-  let from = -1;
-  for (let index = 0; index <= count; index += 1) {
-    const on = index < count && test(index);
-    if (on && from < 0) from = index;
-    if (!on && from >= 0) {
-      found.push({ from, to: index - 1, length: index - from });
-      from = -1;
-    }
-  }
-  return found;
-}
-
-export const longestRun = (list) => list.reduce((best, run) => (!best || run.length > best.length ? run : best), null);
-
-/** Relative luminance (WCAG) of [r, g, b] from 0 to 255. */
-export function luminance([red, green, blue]) {
-  const channel = (value) => {
-    const c = value / 255;
-    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  };
-  return 0.2126 * channel(red) + 0.7152 * channel(green) + 0.0722 * channel(blue);
-}
-
-export function contrastOf(lumA, lumB) {
-  const [light, dark] = lumA > lumB ? [lumA, lumB] : [lumB, lumA];
-  return (light + 0.05) / (dark + 0.05);
-}
-
-/** [r, g, b, a] (0 to 255) of a hex color, or null. */
-export function hexRgba(color) {
-  if (typeof color !== "string") return null;
-  const match = /^#([\da-f]{3,8})$/i.exec(color.trim());
-  if (!match) return null;
-  let digits = match[1];
-  if (digits.length === 3 || digits.length === 4) digits = [...digits].map((digit) => digit + digit).join("");
-  if (digits.length !== 6 && digits.length !== 8) return null;
-  const channel = (index) => Number.parseInt(digits.slice(index, index + 2), 16);
-  return [channel(0), channel(2), channel(4), digits.length === 8 ? channel(6) : 255];
-}
-
-/** The colors of a paint: one for a hex color, each stop's for a gradient. */
-export function paintColors(paint) {
-  if (typeof paint === "string") return hexRgba(paint) ? [paint] : [];
-  if (paint && typeof paint === "object" && Array.isArray(paint.stops)) return paint.stops.map((stop) => stop?.color).filter((color) => hexRgba(color));
-  return [];
-}
-
-/** The solid colors a text is drawn with at sample `index`: its animated fill, if the view has it. */
-export function fillColorsAt(item, index) {
-  return item.samples.colors ? item.samples.colors[index] ?? [] : paintColors(item.fill);
-}
-
-export const isGradient = (paint) => Boolean(paint && typeof paint === "object" && Array.isArray(paint.stops) && paint.stops.length >= 2);
-
-// ---------------------------------------------------------------- Item, tween, and kino scene queries
-
-export function itemById(view, id) {
-  if (!view || !id) return undefined;
-  view._byId ??= new Map(view.items.map((entry) => [entry.id, entry]));
-  return view._byId.get(id);
-}
-
-/** O(1) lookup of the non-component sampled item for a raw kino layer ID. */
-export function directItemOf(view, layerId, { allowComponent = false } = {}) {
-  if (!view || !layerId) return undefined;
-  if (!allowComponent) {
-    if (!view._directItems) {
-      view._directItems = new Map();
-      for (const entry of view.items) {
-        if (entry.source?.layerId && !entry.source?.componentPath && !entry.source?.instanceId && !view._directItems.has(entry.source.layerId)) {
-          view._directItems.set(entry.source.layerId, entry);
-        }
-      }
-    }
-    return view._directItems.get(layerId);
-  }
-  return directItemOf(view, layerId) ?? itemById(view, layerId);
-}
-
-/** The tweens of one item, by start time. */
-export function tweensOf(view, itemId) {
-  view._tweensByItem ??= view.tweens.reduce((map, tween) => {
-    if (!map.has(tween.itemId)) map.set(tween.itemId, []);
-    map.get(tween.itemId).push(tween);
-    return map;
-  }, new Map());
-  return view._tweensByItem.get(itemId) ?? [];
-}
-
-/** The item and every group it is inside. */
-export function chainOf(view, item) {
-  view._byId ??= new Map(view.items.map((entry) => [entry.id, entry]));
-  const chain = [item];
-  let parent = view._byId.get(item.parentId);
-  while (parent && chain.length < 64) {
-    chain.push(parent);
-    parent = view._byId.get(parent.parentId);
-  }
-  return chain;
-}
-
-/**
- * When the move that is under way at sample `index` started: the earliest start of a place, scale
- * or rotation tween (an entrance too, not an exit) of the item or a group it is in, or null when none runs.
- */
-export function moveStartedAt(view, item, index) {
-  const time = view.times[index];
-  let started = null;
-  for (const entry of chainOf(view, item))
-    for (const tween of tweensOf(view, entry.id))
-      if (tween.kind !== "out" && tween.keys.some((key) => PLACE_KEYS.includes(key))
-        && tween.start <= time + 1 / view.fps && tween.end > time && (started === null || tween.start < started)) started = tween.start;
-  return started;
-}
-
-/** True when the item is hidden just before sample `index` and its move there began no earlier than a frame before it. */
-export function startsWithCut(view, item, index) {
-  const hidden = index === 0 ? item.samples.opacity[0] > 0.05 : item.samples.opacity[index - 1] <= 0.05;
-  const started = moveStartedAt(view, item, index);
-  return hidden && started !== null && started >= view.times[index] - 2 / view.fps - 1e-6;
-}
-
-/** True while a tween of the item or one of its groups runs at time `t` (text units included). */
-export function movingAt(view, item, t, { keys = null } = {}) {
-  for (const entry of chainOf(view, item))
-    for (const tween of tweensOf(view, entry.id))
-      if (t > tween.start + 1e-6 && t < tween.end - 1e-6 && (!keys || tween.keys.some((key) => keys.has(key)))) return true;
-  return false;
-}
-
-export const isText = (item) => item.kind === "text" && Boolean(String(item.text ?? "").trim());
-export const isDecor = (item) => item.role === "decor" || item.role === "background";
-
-/** At sample `index`, the painted shapes covering the frame that tint a playing video under them at DIMMED or more. */
-export function tintsAt(view, index) {
-  const frame = view.width * view.height;
-  const videos = view.items.filter((item) => item.kind === "video" && item.samples.opacity[index] > 0.5);
-  if (!videos.length) return [];
-  return view.items.filter((item) => {
-    if (item.kind === "video" || item.kind === "image" || item.kind === "text" || item.isMask || !item.painted) return false;
-    const alpha = item.samples.opacity[index] * (item.paintAlpha ?? 1);
-    if (alpha < DIMMED) return false;
-    if (area(intersection(visibleBoxAt(view, item, index), { x0: 0, y0: 0, x1: view.width, y1: view.height })) < FULL_FRAME * frame) return false;
-    return videos.some((video) => video.z < item.z);
-  });
-}
-
-/** At sample `index`, a painted shape covering the frame tints a playing video under it at DIMMED or more. */
-export const dimmedAt = (view, index) => tintsAt(view, index).length > 0;
-
-// Cached Map<layerId, Layer> per scene.layers array so raw layer lookups stay O(1) even when
-// a caller passes a detached ctx.scene or calls a rule directly with view = null.
-const layerMaps = new WeakMap();
-const speechMaps = new WeakMap();
-
-/** The raw kino scene behind a Check View (or an explicit scene override in `ctx`). */
-export function sceneOf(view, ctx) {
-  return ctx?.scene ?? ctx?.speechScene ?? view?.scene ?? null;
-}
-
-/** The raw kino layers of the scene behind a Check View. */
-export function layersOf(view, ctx) {
-  return sceneOf(view, ctx)?.layers ?? [];
-}
-
-/** O(1) lookup of a raw kino layer by sampled item or layer ID. */
-export function layerOf(view, ctx, itemOrId) {
-  const id = typeof itemOrId === "string" ? itemOrId : itemOrId?.source?.layerId ?? itemOrId?.id;
-  if (!id) return null;
-  const scene = sceneOf(view, ctx);
-  if (!scene?.layers) return null;
-  if (scene === view?.scene && view._layersById) return view._layersById.get(id) ?? null;
-  let map = layerMaps.get(scene.layers);
-  if (!map) {
-    map = new Map(scene.layers.map((layer) => [layer.id, layer]));
-    layerMaps.set(scene.layers, map);
-  }
-  return map.get(id) ?? null;
-}
-
-/** Active audio layers with a media source in the scene. */
-export function audioLayersOf(view, ctx) {
-  const scene = sceneOf(view, ctx);
-  if (scene === view?.scene && view?.audioLayers) return view.audioLayers;
-  return (scene?.layers ?? []).filter((layer) => layer.type === "audio" && layer.src && layer.enabled !== false);
-}
-
-/** The valid {width, height} media size record for an item or layer from `ctx.mediaSizes`, or null. */
-export function mediaSizeOf(ctx, itemOrLayer) {
-  const src = typeof itemOrLayer === "string" ? itemOrLayer : itemOrLayer?.src;
-  const size = src ? ctx?.mediaSizes?.[src] : null;
-  return size?.width > 0 && size?.height > 0 ? size : null;
-}
-
-/** Document cues for the Check View: honors explicit `ctx` cue arrays, else filters `view.cues`. */
-export function cuesOf(view, ctx, kind = "all") {
-  if (kind === "marker") return ctx?.cues ?? (view?.cues ?? []).filter((cue) => cue.kind === "marker");
-  if (kind === "beat") return ctx?.beatCues ?? (view?.cues ?? []).filter((cue) => cue.kind === "beat" || cue.kind === "onset");
-  if (kind === "trigger") return ctx?.triggerCues ?? (view?.cues ?? []).filter((cue) => cue.kind === "marker" || cue.kind === "accent" || cue.kind === "onset" || cue.kind === "beat");
-  if (ctx?.triggerCues) return ctx.triggerCues;
-  if (ctx?.cues || ctx?.beatCues) return [...(ctx.cues ?? []), ...(ctx.beatCues ?? [])];
-  return view?.cues ?? [];
-}
-
-/** Synced clip links from `ctx` or the Check View's document. */
-export function clipLinksOf(view, ctx) {
-  return ctx?.clipLinks ?? view?.clipLinks ?? [];
-}
-
-/** Cached Map<layerId, speechEntry> for `ctx.speech`. */
-export function speechMapOf(ctx) {
-  const list = ctx?.speech;
-  if (!Array.isArray(list) || !list.length) return new Map();
-  let map = speechMaps.get(list);
-  if (!map) {
-    map = new Map(list.map((entry) => [entry.layer?.id, entry]));
-    speechMaps.set(list, map);
-  }
-  return map;
-}
-
-// ---------------------------------------------------------------- Check View builder
-
-const MAX_EASING_CURVES = 512;
 const easingCurves = new Map();
 // Whether an easing leaves 0 to 1 (bounce, elastic, overshoot) and whether it is a straight line.
 function curveOf(easing, intensity = 50) {
@@ -356,6 +94,8 @@ function curveOf(easing, intensity = 50) {
 
 function animationKeys(animation) {
   const keys = new Set([...Object.keys(animation.from ?? {}), ...Object.keys(animation.to ?? {})]);
+  // An effect's parameters (a lens flare's x and y, a glow's color) are not the layer's own
+  // properties, so they are named effect.<effect>.<parameter>: no rule takes them for a move or fade.
   if (animation.kind === "effect") return [...keys].map((key) => `effect.${animation.effect}.${key}`);
   if (animation.motionPath) { keys.add("x"); keys.add("y"); }
   if (animation.kind === "hide" || animation.kind === "show") keys.add("visible");
@@ -374,6 +114,7 @@ function unitSpread(layer, animation, fonts) {
   if (layer.type !== "text" || !(animation.stagger > 0 || animation.delays?.length) || !animation.unit || animation.unit === "layer") return 0;
   let count = 1;
   try { count = textUnits(layoutText(resizeTextLayer(layer, fonts), fonts), animation.unit).length; } catch { count = 1; }
+  // Each unit's own delay (caption words timed to speech): the spread is the longest.
   if (animation.delays?.length || !["forward", "reverse", undefined].includes(animation.order)) return totalUnitDelay(animation, count);
   if (count < 2) return 0;
   try { return Math.max(0, unitDelay(animation, count - 1, count), unitDelay(animation, 0, count)); } catch { return animation.stagger * (count - 1); }
@@ -395,6 +136,8 @@ function sourceOf(layer, byId, sceneId) {
   return { layerId: sourceLayerId, sceneId: sourceSceneId ?? sceneId, instanceId: layer.componentOwnerId, componentPath: layer.componentPath };
 }
 
+// Indexes of the units to evaluate: all of them up to MAX_UNITS, else the first, the last and
+// evenly spaced ones between.
 function sampledUnits(count) {
   if (count <= MAX_UNITS) return [...Array(count).keys()];
   const picks = new Set([0, count - 1]);
@@ -403,8 +146,11 @@ function sampledUnits(count) {
 }
 
 /**
- * The box around the glyphs' own outlines (not the font's line height), in the layer's own space,
- * as {x0, y0, x1, y1}, or null when it draws no line. look zoom crops to it too.
+ * The box around the glyphs' own outlines (not the font's line height), so two lines set close
+ * together do not count as overlapping when their letters do not touch. A line whose glyphs have
+ * no outlines (all missing) falls back to the font's ascent and descent. In the layer's own space,
+ * as {x0, y0, x1, y1}, or null when it draws no line. look zoom crops to it too, since letters
+ * can be drawn past the layer's box.
  */
 export function inkBox(state, fonts) {
   const layout = layoutText(state, fonts);
@@ -429,6 +175,7 @@ export function inkBox(state, fonts) {
   return Number.isFinite(x0) ? { x0, y0, x1, y1 } : null;
 }
 
+// Writes one sample of an item's arrays from what it drew.
 function writeSample(samples, index, result) {
   const { box } = result;
   samples.x0[index] = box.x0; samples.y0[index] = box.y0; samples.x1[index] = box.x1; samples.y1[index] = box.y1;
@@ -442,13 +189,20 @@ function writeSample(samples, index, result) {
   if (samples.lineSet) samples.lineSet[index] = result.lineSet;
 }
 
+// A cut_out copy's subject box at one sample, from what it drew there (its world matrix and box
+// size); the path is read at this time, so a still copy whose subject moves is not copied over.
 function writeSubject(item, index, result, time) {
   const box = cutoutSubjectBox(item._layer, time, result.matrix, result.size) ?? { x0: 0, y0: 0, x1: 0, y1: 0 };
   const { subject } = item.samples;
   subject.x0[index] = box.x0; subject.y0[index] = box.y0; subject.x1[index] = box.x1; subject.y1[index] = box.y1;
 }
 
-// Stretches of a layer's own clock in which it may change; null when never reusable.
+// The stretches of a layer's own clock in which it may change: one for each animation it evaluates,
+// from its start to its end plus the longest unit delay (stagger times characters is more than any
+// unit waits). Null when an animation has no finite time or loops (never reused). A Change text has
+// no duration of its own and a Counter's last step plays its effects after its duration: their Out
+// and In effects (each with its own stagger) are counted on top so transition samples are evaluated
+// afresh. An overshoot swings on for settle seconds after the end (behavior.js).
 function changeWindows(layer, flat) {
   if (flat.some(loops)) return null;
   const animations = enabledAnimations(layer.animations);
@@ -461,13 +215,17 @@ function changeWindows(layer, flat) {
     const length = animation.duration ?? 0;
     if (!Number.isFinite(start) || !Number.isFinite(length)) return null;
     const effects = animation.kind === "change-text" || animation.kind === "counter" ? effectWaits(animation.out) + effectWaits(animation.in) : 0;
+    // Units with their own delays (textTiming.js) change until the last one has.
     const spread = animation.delays?.length ? Math.max(0, ...animation.delays.map((delay) => finite(delay))) : Math.max(0, finite(animation.stagger)) * characters;
+    // An overshoot swings on for settle seconds after the end (behavior.js).
     const waits = spread + effects + Math.max(0, finite(animation.behavior?.overshoot?.settle));
     windows.push({ from: start - STILL_MARGIN, to: start + Math.max(0, length) + waits + STILL_MARGIN, start });
   }
   return windows;
 }
 
+// A layer's standing at scene time `time`: whether its component window and Play range show it,
+// and which of its animations have started. Null while it may be changing (inside a window).
 function stillKey(layer, windows, time) {
   if (!windows) return null;
   const clock = resolvePlayback(layer, time);
@@ -479,6 +237,7 @@ function stillKey(layer, windows, time) {
   return key;
 }
 
+// The blur a layer's active directional, zoom and spin blurs give it, in scene pixels.
 function smearBlur(layer, time, state, scale) {
   try { return smearLength(effectsAt(layer, time), { width: finite(state.width), height: finite(state.height) }) * scale * SMEAR_TO_BLUR; }
   catch { return 0; }
@@ -505,96 +264,12 @@ const fillAlpha = (paint, least = false) => {
   return 0;
 };
 
-// Marks in-place motion on `item.samples.moving` (and particle flicker rates): particle generators,
-// stroke trims, path morphs, and per-unit text reveals that animate without moving the layer box.
-function markItemMotion(items, tweensByItem, times, rate) {
-  const count = times.length;
-  for (const item of items) {
-    const layer = item._layer;
-    const itemTweens = tweensByItem.get(item.id) ?? [];
+// ---------------------------------------------------------------- Check View builder phases
 
-    // Particle generators: running clock counts as motion, twinkling feeds flashing.
-    if (enabledAnimations(layer.animations).some((animation) => animation.kind === "effect" && PARTICLE_LOOKS[animation.effect])) {
-      item.samples.moving = new Uint8Array(count);
-      item.samples.flickerHz = new Float32Array(count);
-      item.samples.flicker = new Float32Array(count);
-      let previous = null;
-      for (let index = 0; index < count; index += 1) {
-        let clock = null;
-        try {
-          const drawn = effectsAt(layer, times[index]).filter((frame) => PARTICLE_LOOKS[frame.effect.key] && frame.parameters.opacity > 0);
-          clock = drawn.map((frame) => frame.time).join(" ") || null;
-          for (const frame of drawn) {
-            const hz = frame.parameters.flicker > 0 ? PARTICLE_LOOKS[frame.effect.key].flickerHz[1] : 0;
-            const strength = frame.parameters.flicker * frame.parameters.opacity;
-            if (hz > item.samples.flickerHz[index] || (hz && hz === item.samples.flickerHz[index] && strength > item.samples.flicker[index])) {
-              item.samples.flickerHz[index] = hz;
-              item.samples.flicker[index] = strength;
-            }
-          }
-        } catch { clock = null; }
-        if (clock !== null && previous !== null && clock !== previous && item.samples.opacity[index] >= 0.05) item.samples.moving[index] = 1;
-        previous = clock;
-      }
-    }
-
-    // Stroke drawing on or marching dashes.
-    if (strokeWeight(layer) > 0) {
-      const trims = itemTweens.filter((tween) => tween.keys.some((key) => TRIM_MOTION_KEYS.has(key)));
-      if (trims.length) {
-        item.samples.moving ??= new Uint8Array(count);
-        for (let index = 0; index < count; index += 1) {
-          if (item.samples.opacity[index] >= 0.05 && trims.some((tween) => times[index] > tween.start && times[index] < tween.end)) item.samples.moving[index] = 1;
-        }
-      }
-    }
-
-    // Path morphs / pose keys.
-    const morphs = item._flat.filter((animation) => animationKeys(animation).includes("path"));
-    if (morphs.length) {
-      item.samples.moving ??= new Uint8Array(count);
-      for (let index = 0; index < count; index += 1) {
-        if (item.samples.opacity[index] >= 0.05 && morphs.some((animation) => times[index] > finite(animation.start)
-          && (loops(animation) || times[index] < finite(animation.start) + finite(animation.duration)))) item.samples.moving[index] = 1;
-      }
-    }
-
-    // Per-letter / per-word opacity reveals (type-on, write-on).
-    if (layer.type === "text") {
-      const near = (time) => item.samples.opacity[Math.max(0, Math.min(count - 1, Math.round(time * rate)))];
-      const reveals = itemTweens.filter((tween) => tween.spread > 0 && tween.unit !== "layer" && tween.keys.includes("opacity")
-        && Math.max(near(tween.start), near(tween.end), near(tween.end + 1 / rate)) >= 0.05);
-      if (reveals.length) {
-        item.samples.moving ??= new Uint8Array(count);
-        for (let index = 0; index < count; index += 1) {
-          if (reveals.some((tween) => times[index] > tween.start && times[index] < tween.end)) item.samples.moving[index] = 1;
-        }
-      }
-    }
-  }
-}
-
-/**
- * Builds the kino Check View for one scene of a kino document. `fps` is samples a second
- * (default 30, or 15 for very large scenes). `reuse: false` evaluates every layer at every sample.
- */
-export function createCheckView(document, sceneId, { fonts, fps, reuse = true } = {}) {
-  const source = document.scenes.find((scene) => scene.id === sceneId);
-  if (!source) throw new Error(`Scene ${sceneId} was not found.`);
-  const scene = expandComponents(document, sceneId, { fonts });
-  const layers = scene.layers.filter((layer) => layer.type !== "audio");
-  const duration = Math.max(0.05, finite(scene.duration, 1));
-  let rate = fps ?? DEFAULT_FPS;
-  if (!fps && layers.length * (Math.floor(duration * rate) + 1) > MAX_EVALUATIONS) rate = 15;
-  const count = Math.floor(duration * rate + 1e-6) + 1;
-  const times = Array.from({ length: count }, (_, index) => Math.min(duration, index / rate));
-  const byId = new Map(scene.layers.map((layer) => [layer.id, layer]));
-  const moveIds = (source.moves ?? []).map((entry) => entry.id);
-  const madeBy = (layer, animation) => layer.move?.instance ?? moveIds.find((id) => String(animation.id ?? "").startsWith(`${id}.`)) ?? null;
-  const carryIds = (source.moves ?? []).filter((entry) => entry.name === "carry").map((entry) => entry.id);
-  const isCarry = (animation) => carryIds.some((id) => String(animation.id ?? "").startsWith(`${id}.`));
-
-  // Paint order: parents first, then children, in array order (later draws on top).
+// Phase 1: build paint order (parents first, then children in array order) and resolve mask clips.
+// Group masks clip siblings above them; standalone masks clip the next sibling. Inverted masks
+// reveal everything outside themselves, so they clip no item box.
+function buildPaintOrderAndMasks(scene, layers, byId) {
   const children = new Map();
   for (const layer of layers) {
     const parent = byId.has(layer.parentId) ? layer.parentId : null;
@@ -608,7 +283,6 @@ export function createCheckView(document, sceneId, { fonts, fps, reuse = true } 
   };
   visit(null, 0);
 
-  // Masks: group masks clip siblings above them; standalone masks clip the next sibling.
   const maskOf = new Map();
   const groupMaskOf = new Map();
   const invertedMasks = new Set();
@@ -623,8 +297,12 @@ export function createCheckView(document, sceneId, { fonts, fps, reuse = true } 
       if (mask && !invertedMasks.has(mask)) maskOf.set(layer.id, mask);
     });
   }
+  return { order, maskOf, groupMaskOf, invertedMasks };
+}
 
-  const items = order.map((layer, z) => {
+// Phase 2: allocate item records and typed-array sample buffers for each layer in paint order.
+function buildViewItems(order, byId, { maskOf, groupMaskOf, invertedMasks }, sceneId, count, fonts, reuse) {
+  return order.map((layer, z) => {
     const isTextLayer = layer.type === "text";
     const changes = isTextLayer && hasTextChanges(layer);
     let plan = null;
@@ -642,14 +320,19 @@ export function createCheckView(document, sceneId, { fonts, fps, reuse = true } 
     const fill = isFillEnabled(layer) ? layer.fill : null;
     const media = layer.type === "image" || layer.type === "video";
     const flat = flattenAnimations(layer.animations, { enabledOnly: true });
+    // A clip whose color is keyed out (color-remover) is clear where that color was: what is under
+    // it shows, so it covers nothing (a silhouette keyed off its backdrop over a plate).
     const keyed = media && flat.some((animation) => animation.kind === "effect" && animation.effect === "color-remover");
     return {
       id: layer.id, name: layer.name ?? layer.id, kind: layer.type === "component" ? "group" : layer.type,
       role: layer.role ?? (layer.componentBackground ? "background" : null),
       perpetual: layer.perpetual === true, sceneCamera: layer.sceneCamera === true, loops: flat.some(loops),
       allowOverlap: layer.allowOverlap === true, blendMode: layer.blendMode ?? "normal", move: layer.move?.instance ?? null,
+      // A copy a move lays over your layer to color it (accent-hit, light-sweep): drawn as part of that layer.
       overlay: layer.move?.part === "overlay",
+      // The clip this layer was cut out of (cut_out): type between the two stands behind the subject.
       ...(layer.cutoutOf ? { cutoutOf: layer.cutoutOf } : {}),
+      // The subject's measured box in shares of the layer (cut_out), for type_covered.
       ...(layer.cutoutOf && Array.isArray(layer.subjectBox) ? { subjectBox: layer.subjectBox } : {}),
       z, parentId: byId.has(layer.parentId) ? layer.parentId : null, clipIds, maskId: groupMaskOf.get(layer.id) ?? null, isMask: layer.isMask === true,
       ...(invertedMasks.has(layer.id) ? { maskInvert: true } : {}),
@@ -657,20 +340,27 @@ export function createCheckView(document, sceneId, { fonts, fps, reuse = true } 
       counter: isTextLayer && hasCounters(layer),
       fontSize: isTextLayer ? finite(layer.fontSize, 48) : null, fontWeight: isTextLayer ? finite(layer.fontWeight, 400) : null,
       fontFamily: isTextLayer ? layer.fontFamily : null, textAlign: isTextLayer ? layer.textAlign : null,
+      // Letter spacing (percent of the font size) and case: page_chrome finds tracked caps labels.
       letterSpacing: isTextLayer ? finite(layer.letterSpacing) : null, textCase: isTextLayer ? layer.textCase ?? "normal" : null,
       sceneBackground: layer.sceneBackground === true,
       fill, painted: media || (fill != null && fillAlpha(fill) > 0.05) || (strokeWeight(layer) > 0),
       opaque: (media && !keyed) || (fill != null && fillAlpha(fill, true) >= 0.5),
       ...(keyed ? { keyed: true } : {}),
+      // The paint's clearest alpha: a scrim's fill alpha hides what is under it no more than its opacity would.
       ...(!media && fill != null ? { paintAlpha: fillAlpha(fill, true) } : {}),
+      // An outline's paint and width (accent_budget counts an accent stroke).
       stroke: strokeWeight(layer) > 0 ? { paint: layer.stroke ?? null, width: strokeWeight(layer) } : null,
+      // A hand-drawn look (the drawn rules): the pen's size and boil, a roughen's boil, and whether the path is traced line art.
       ...(drawnOf(layer) ? { drawn: drawnOf(layer) } : {}),
+      // What a doodle was drawn around ({layer, box: [left, top, right, bottom]}, engine/doodle.js): doodle_off_target.
       ...(layer.doodleFrom?.layer ? { doodleFrom: layer.doodleFrom } : {}),
       shadow: layer.shadow ? { blur: finite(layer.shadow.blur), x: finite(layer.shadow.x), y: finite(layer.shadow.y), color: layer.shadow.color ?? null } : null,
       blur: finite(layer.blur), radius: finite(layer.radius),
       restWidth: finite(layer.width), restHeight: finite(layer.height), restX: finite(layer.x), textResize: isTextLayer ? layer.textResize ?? "fixed" : null,
       src: media ? layer.src ?? null : null,
+      // A recording whose app drew its UI larger than normal (a video layer's uiZoom, 1 to 4): screen_unreadable.
       ...(layer.type === "video" && layer.uiZoom > 1 ? { uiZoom: layer.uiZoom } : {}),
+      // The face the renderer really draws the text with (font_fallback), and its lines (text_wrap).
       font: isTextLayer ? fontFacts(layer, fonts) : null, lineSets: isTextLayer ? [] : null,
       source: sourceOf(layer, byId, sceneId),
       samples: {
@@ -680,6 +370,8 @@ export function createCheckView(document, sceneId, { fonts, fps, reuse = true } 
         colors: isTextLayer ? new Array(count) : null,
         textIndex: changes ? new Int16Array(count) : null,
         lineSet: isTextLayer ? new Int16Array(count) : null,
+        // A cut_out copy's subject box in frame pixels at each time (engine/subjectRoom.js
+        // cutoutSubjectBox, the box place {around} measures too); type_covered reads it.
         ...(layer.cutoutOf && Array.isArray(layer.subjectBox)
           ? { subject: { x0: new Float32Array(count), y0: new Float32Array(count), x1: new Float32Array(count), y1: new Float32Array(count) } } : {}),
       },
@@ -688,11 +380,14 @@ export function createCheckView(document, sceneId, { fonts, fps, reuse = true } 
       _smear: enabledAnimations(layer.animations).some((animation) => animation?.kind === "effect" && BLUR_KEYS.has(animation.effect)),
     };
   });
-  const itemOf = new Map(items.map((item) => [item.id, item]));
+}
 
+// Phase 3: sample every item across `times`, reusing still samples whenever both the item's
+// standing (stillKey) and its parent's world result are stable (a caption page waits hidden for minutes).
+function sampleViewItems(items, times, fonts) {
   const TOP = { matrix: IDENTITY, alpha: 1, blur: 0, stable: true };
   const NOT_DRAWN = { matrix: IDENTITY, alpha: 0, blur: 0, stable: true };
-  for (let index = 0; index < count; index += 1) {
+  for (let index = 0; index < times.length; index += 1) {
     const time = times[index];
     const drawn = new Map();
     for (const item of items) {
@@ -701,6 +396,7 @@ export function createCheckView(document, sceneId, { fonts, fps, reuse = true } 
       const parentWorld = parent.matrix;
       const parentAlpha = parent.alpha;
       const parentBlur = parent.blur;
+      // What this layer was at an earlier sample with the same standing, when it is still.
       const key = stillKey(layer, item._windows, time);
       const still = key === null ? null : item._still.get(key);
       const copied = still && parent.stable ? still.results?.get(parent) : undefined;
@@ -729,6 +425,7 @@ export function createCheckView(document, sceneId, { fonts, fps, reuse = true } 
         state = { ...state, text };
       }
       state = resizeTextLayer(state, fonts);
+      // Where its lines break now: an index into item.lineSets (one entry per different set).
       let lineSet = 0;
       if (item.lineSets) {
         if (still && evaluated.lineSet !== undefined) lineSet = evaluated.lineSet;
@@ -747,9 +444,11 @@ export function createCheckView(document, sceneId, { fonts, fps, reuse = true } 
       let opacity = shown ? parentAlpha * clamp01(state.opacity) * (reveal >= 0.999 ? 1 : reveal) : 0;
       let box = null;
       let scale = Math.sqrt(Math.abs(matrix[0] * matrix[3] - matrix[1] * matrix[2]));
+      // The paints it is drawn with now, after its fill animations (text: one per sampled unit).
       let fills = [isFillEnabled(state) ? state.fill : null];
       if (item.kind === "text") {
         if (item._plan && shown) {
+          // Each sampled unit in its own state: the text is as shown as its least shown unit.
           let least = 1;
           let leastScale = Infinity;
           const unitFills = [];
@@ -780,6 +479,7 @@ export function createCheckView(document, sceneId, { fonts, fps, reuse = true } 
           box = ink ? worldBox(matrix, ink) : worldBox(matrix, { x0: 0, y0: 0, x1: finite(state.width), y1: finite(state.height) });
         }
       } else box = worldBox(matrix, { x0: 0, y0: 0, x1: finite(state.width), y1: finite(state.height) });
+      // How bright a solid fill is (for flashing); NaN for gradients, media and no fill.
       const rgba = item.kind !== "image" && item.kind !== "video" && isFillEnabled(state) ? hexRgba(state.fill) : null;
       const result = {
         matrix,
@@ -799,6 +499,14 @@ export function createCheckView(document, sceneId, { fonts, fps, reuse = true } 
       drawn.set(item.id, result);
     }
   }
+}
+
+// Phase 4: collect motion tweens, effect spans, wiggle/oscillate behaviors, and speed retimes.
+function collectViewRecords(document, items, source, fonts) {
+  const moveIds = (source.moves ?? []).map((entry) => entry.id);
+  const madeBy = (layer, animation) => layer.move?.instance ?? moveIds.find((id) => String(animation.id ?? "").startsWith(`${id}.`)) ?? null;
+  const carryIds = (source.moves ?? []).filter((entry) => entry.name === "carry").map((entry) => entry.id);
+  const isCarry = (animation) => carryIds.some((id) => String(animation.id ?? "").startsWith(`${id}.`));
 
   const tweens = [];
   const tweensByItem = new Map();
@@ -808,6 +516,7 @@ export function createCheckView(document, sceneId, { fonts, fps, reuse = true } 
   for (const item of items) {
     const layer = item._layer;
     const flat = item._flat;
+    // A component copy's animations have new IDs in the same order as the source layer's.
     const sourceLayer = item.source.componentPath
       ? document.scenes.find((entry) => entry.id === item.source.sceneId)?.layers.find((entry) => entry.id === item.source.layerId) : null;
     const sourceFlat = sourceLayer ? flattenAnimations(sourceLayer.animations, { enabledOnly: true }) : null;
@@ -817,15 +526,19 @@ export function createCheckView(document, sceneId, { fonts, fps, reuse = true } 
       const length = Math.max(0, finite(animation.duration));
       const end = start + length;
 
-      // Record effects, shake behaviors, and speed retimes (including blurs/edges skipped as tweens).
+      // Every effect animation (blurs and edges included, which are not tweens) and every Speed
+      // animation of a clip, for the technique finder (techniques.js): a zoom blur, particles or a
+      // speed ramp is a technique even where it is not a motion.
       if (animation.kind === "effect" && typeof animation.effect === "string") {
         let kind = null;
         try { kind = effectDefinition(animation.effect).kind; } catch { /* unknown effect: its window only */ }
+        // Whether the effect holds before its start / after its end (keepStill, effectsAt): a value effect stays on after its start.
         const hold = animation.keepStill ?? "both";
         const holdBefore = kind === "ranged" && ["start", "both"].includes(hold);
         const holdAfter = kind === "value" || (kind === "ranged" && ["end", "both"].includes(hold));
         effects.push({ itemId: item.id, animationId: animation.id ?? null, name: animation.name ?? null, effect: animation.effect, start, end, holdBefore, holdAfter, from: animation.from ?? {}, to: animation.to ?? {} });
       }
+      // A wiggle or oscillate of the layer's place: a shake when it is short (techniques.js).
       for (const kind of ["wiggle", "oscillate"]) {
         const spec = animation.behavior?.[kind];
         if (!spec) continue;
@@ -837,7 +550,10 @@ export function createCheckView(document, sceneId, { fonts, fps, reuse = true } 
         retimes.push({ itemId: item.id, start, end, from: Number.isFinite(animation.from?.speed) ? animation.from.speed : null, to: animation.to.speed });
       }
 
-      // Motion/visual tweens (sound, speed, drawn-only blur/edge effects, and steady ranged effects aside).
+      // A Volume, Speed, or Lowpass/Highpass animation changes sound or playback speed, not how
+      // the layer moves: none of them is a motion for the motion rules. A blur or edge effect
+      // (motionBlurs.js, edges.js) changes how the layer is drawn, not where it is, and a steady
+      // ranged effect (such as a constant glow) changes nothing over time.
       const keys = animationKeys(animation);
       if (keys.every((key) => key === "volume" || key === "speed" || key === "lowpass" || key === "highpass")) return;
       if (animation.kind === "effect" && DRAWN_ONLY_EFFECTS.has(animation.effect)) return;
@@ -852,6 +568,7 @@ export function createCheckView(document, sceneId, { fonts, fps, reuse = true } 
         kind: ["in", "out"].includes(animation.kind) ? animation.kind : animation.preset?.mode === "in" || animation.preset?.mode === "out" ? animation.preset.mode : animation.kind ?? "custom",
         easing, intensity, overshoots: curve.overshoots, linear: curve.linear, wobbles: curve.wobbles,
         unit: animation.unit ?? "layer", spread, stagger: finite(animation.stagger), textClip: Boolean(animation.textClip), preset: animation.preset?.id ?? null,
+        // Each unit's own delay (words timed to speech), so stagger_long judges the real times.
         delays: animation.delays?.length ? animation.delays.map((delay) => finite(delay)) : null,
         discrete: animation.discrete?.type ?? null, counter: animation.kind === "counter",
         move: madeBy(layer, animation), handoff: isCarry(animation),
@@ -862,25 +579,127 @@ export function createCheckView(document, sceneId, { fonts, fps, reuse = true } 
       tweensByItem.get(item.id).push(tween);
     });
   }
+  return { tweens, tweensByItem, effects, behaviors, retimes };
+}
 
-  markItemMotion(items, tweensByItem, times, rate);
-
-  // A text that the layout wraps gets the widths that would change its breaks (text_wrap's fix).
+// Marks in-place motion on `item.samples.moving` (and particle flicker rates): particle generators,
+// stroke trims, path morphs, and per-unit text reveals that animate without moving the layer box.
+function markItemMotion(items, tweensByItem, times, rate) {
+  const count = times.length;
   for (const item of items) {
-    if (!item.lineSets) continue;
-    item.lineSets = item.lineSets.map((entry) => entry.lines);
-    if (!item.lineSets.some((lines) => lines.some((line) => line.soft))) continue;
-    try { item.wrapWidths = wrapWidths(item._layer, fonts); } catch { item.wrapWidths = null; }
-  }
+    const layer = item._layer;
+    const itemTweens = tweensByItem.get(item.id) ?? [];
 
+    // A particle generator (engine/effects/particles.js) moves by itself while its clock runs and
+    // it draws something, so a title with snow falling around it is not standing still. Its
+    // particles may also twinkle: flickerHz is the fastest rate and flicker how strongly (flashing).
+    if (enabledAnimations(layer.animations).some((animation) => animation.kind === "effect" && PARTICLE_LOOKS[animation.effect])) {
+      item.samples.moving = new Uint8Array(count);
+      item.samples.flickerHz = new Float32Array(count);
+      item.samples.flicker = new Float32Array(count);
+      let previous = null;
+      for (let index = 0; index < count; index += 1) {
+        let clock = null;
+        try {
+          const drawn = effectsAt(layer, times[index]).filter((frame) => PARTICLE_LOOKS[frame.effect.key] && frame.parameters.opacity > 0);
+          clock = drawn.map((frame) => frame.time).join(" ") || null;
+          for (const frame of drawn) {
+            const hz = frame.parameters.flicker > 0 ? PARTICLE_LOOKS[frame.effect.key].flickerHz[1] : 0;
+            const strength = frame.parameters.flicker * frame.parameters.opacity;
+            if (hz > item.samples.flickerHz[index] || (hz && hz === item.samples.flickerHz[index] && strength > item.samples.flicker[index])) {
+              item.samples.flickerHz[index] = hz;
+              item.samples.flicker[index] = strength;
+            }
+          }
+        } catch { clock = null; }
+        if (clock !== null && previous !== null && clock !== previous && item.samples.opacity[index] >= 0.05) item.samples.moving[index] = 1;
+        previous = clock;
+      }
+    }
+
+    // A stroke drawing on, or a dash marching along (engine/strokeTrim.js), moves on screen while
+    // its box stays put, so a diagram whose lines draw themselves is not standing still.
+    if (strokeWeight(layer) > 0) {
+      const trims = itemTweens.filter((tween) => tween.keys.some((key) => TRIM_MOTION_KEYS.has(key)));
+      if (trims.length) {
+        item.samples.moving ??= new Uint8Array(count);
+        for (let index = 0; index < count; index += 1) {
+          if (item.samples.opacity[index] >= 0.05 && trims.some((tween) => times[index] > tween.start && times[index] < tween.end)) item.samples.moving[index] = 1;
+        }
+      }
+    }
+
+    // A path whose drawing changes (a path morph, pose keys: engine/poses.js) moves on screen
+    // while its box stays put; a looping one (a wiggling arrow) keeps changing until the scene ends.
+    const morphs = item._flat.filter((animation) => animationKeys(animation).includes("path"));
+    if (morphs.length) {
+      item.samples.moving ??= new Uint8Array(count);
+      for (let index = 0; index < count; index += 1) {
+        if (item.samples.opacity[index] >= 0.05 && morphs.some((animation) => times[index] > finite(animation.start)
+          && (loops(animation) || times[index] < finite(animation.start) + finite(animation.duration)))) item.samples.moving[index] = 1;
+      }
+    }
+
+    // Text revealed letter by letter or word by word (type-on, write-on) changes on screen while
+    // its box and opacity stay put. Its sampled opacity is the last letter's, so it reads the whole
+    // text's opacity only where every letter is in: a text unseen there is skipped.
+    if (layer.type === "text") {
+      const near = (time) => item.samples.opacity[Math.max(0, Math.min(count - 1, Math.round(time * rate)))];
+      const reveals = itemTweens.filter((tween) => tween.spread > 0 && tween.unit !== "layer" && tween.keys.includes("opacity")
+        && Math.max(near(tween.start), near(tween.end), near(tween.end + 1 / rate)) >= 0.05);
+      if (reveals.length) {
+        item.samples.moving ??= new Uint8Array(count);
+        for (let index = 0; index < count; index += 1) {
+          if (reveals.some((tween) => times[index] > tween.start && times[index] < tween.end)) item.samples.moving[index] = 1;
+        }
+      }
+    }
+  }
+}
+
+// Phase 5: compute text wrap widths, index non-component items by layerId, and strip build-time fields.
+function finalizeViewItems(items, fonts) {
   const directItems = new Map();
   for (const item of items) {
+    // A text that the layout wraps gets the widths that would change its breaks (text_wrap's fix).
+    if (item.lineSets) {
+      item.lineSets = item.lineSets.map((entry) => entry.lines);
+      if (item.lineSets.some((lines) => lines.some((line) => line.soft))) {
+        try { item.wrapWidths = wrapWidths(item._layer, fonts); } catch { item.wrapWidths = null; }
+      }
+    }
     if (item.source?.layerId && !item.source?.componentPath && !item.source?.instanceId && !directItems.has(item.source.layerId)) {
       directItems.set(item.source.layerId, item);
     }
     delete item._layer; delete item._flat; delete item._plan; delete item._units;
     delete item._changes; delete item._windows; delete item._still; delete item._smear;
   }
+  return directItems;
+}
+
+/**
+ * Builds the kino Check View for one scene of a kino document. `fps` is samples a second
+ * (default 30, or 15 for very large scenes). `reuse: false` evaluates every layer at every sample.
+ */
+export function createCheckView(document, sceneId, { fonts, fps, reuse = true } = {}) {
+  const source = document.scenes.find((scene) => scene.id === sceneId);
+  if (!source) throw new Error(`Scene ${sceneId} was not found.`);
+  const scene = expandComponents(document, sceneId, { fonts });
+  const layers = scene.layers.filter((layer) => layer.type !== "audio");
+  const duration = Math.max(0.05, finite(scene.duration, 1));
+  let rate = fps ?? DEFAULT_FPS;
+  if (!fps && layers.length * (Math.floor(duration * rate) + 1) > MAX_EVALUATIONS) rate = 15;
+  const count = Math.floor(duration * rate + 1e-6) + 1;
+  const times = Array.from({ length: count }, (_, index) => Math.min(duration, index / rate));
+  const byId = new Map(scene.layers.map((layer) => [layer.id, layer]));
+
+  const graph = buildPaintOrderAndMasks(scene, layers, byId);
+  const items = buildViewItems(graph.order, byId, graph, sceneId, count, fonts, reuse);
+  const itemOf = new Map(items.map((item) => [item.id, item]));
+  sampleViewItems(items, times, fonts);
+  const { tweens, tweensByItem, effects, behaviors, retimes } = collectViewRecords(document, items, source, fonts);
+  markItemMotion(items, tweensByItem, times, rate);
+  const directItems = finalizeViewItems(items, fonts);
 
   const rawLayers = source.layers ?? [];
   const layersById = new Map(rawLayers.map((layer) => [layer.id, layer]));
@@ -892,7 +711,7 @@ export function createCheckView(document, sceneId, { fonts, fps, reuse = true } 
     scene: source,
     cues: Array.isArray(document.cues) ? document.cues : [],
     clipLinks: Array.isArray(document.clipLinks) ? document.clipLinks : [],
-    sources: Array.isArray(document.sources) ? document.sources : [],
+    sources: Array.isArray(document.sources) ? document.sources : null,
     audioLayers,
     videoType: document.videoType ?? null, rhythm: document.rhythm ?? null,
     background: scene.backgroundEnabled === false ? null : scene.background ?? null,

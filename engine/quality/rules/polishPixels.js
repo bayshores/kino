@@ -13,8 +13,13 @@ const lumaAt = (frame, x, y) => {
 // ---------------------------------------------------------------- text_on_busy
 
 const BUSY_WIDTH = 384;
+// A pixel whose brightness jumps by this much to its right or lower neighbor is an edge.
 const EDGE_STEP = 0.08;
+// Over this share of edge pixels behind a text, the background is busy (fine UI, text, foliage
+// in sharp focus). Measured on a trailer and the golden scenes.
 export const BUSY_SHARE = 0.16;
+// Over a picture set in the frame (a phone, a card) the bar is lower: what crowds the words there
+// is its frame line and the small detail of its screen.
 const INSET_SHARE = 0.02;
 
 /** The share (0 to 1) of edge pixels in `box` (frame pixels) of a rendered frame. */
@@ -49,8 +54,11 @@ function measureTextBusy(model, frame, item, index, box) {
   return { share, limit, inset, ratio: share / limit };
 }
 
+// The texts that move together: the parts of one move (the chunks of one caption), else the text.
 const partsOf = (texts, item) => (item.move ? texts.filter((text) => text.move === item.move) : [item]);
 
+// The frames a calm place search reads: the start, middle and end of each part's longest readable
+// stretch ([{part, index}]), or null when there are none or too many.
 function calmChecks(model, item, texts) {
   const checks = [];
   for (const part of partsOf(texts, item)) {
@@ -61,6 +69,12 @@ function calmChecks(model, item, texts) {
   return !checks.length || checks.length > 60 ? null : checks;
 }
 
+/**
+ * The fix for text over busy detail: the nearest place in the safe area where every part of the
+ * text (all chunks of one caption) sits over calm pixels (under 80% of the bar) at the start,
+ * middle and end of each readable stretch, clear of the other texts; else a plate sized to the
+ * text, dark under light letters and light under dark ones. Null when neither is safe.
+ */
 function calmFix(model, item, texts, { frameAt }) {
   const parts = partsOf(texts, item);
   const others = texts.filter((text) => !parts.includes(text));
@@ -115,6 +129,7 @@ export async function textOnBusy(model, ctx) {
   }
   if (!picks.size) return [];
   const indexes = [...picks.keys()].sort((a, b) => a - b).slice(0, 80);
+  // The same frames the contrast check renders: the texts left out, so what is behind them shows.
   const hide = [...texts.map((item) => item.id), ...coveringItems(model, texts)];
   const frames = await ctx.renderFrames(indexes.map((index) => model.times[index]), { width: Math.min(BUSY_WIDTH, model.width), hide });
   const worst = new Map();
@@ -128,6 +143,8 @@ export async function textOnBusy(model, ctx) {
     }
   });
   const busy = [...worst.values()].filter(({ share, limit }) => share >= limit);
+  // The frames every calm place search reads, drawn in one call: one call a text took 2.3 s
+  // (its footage read and its script layers drawn again each time), 43 s for 19 texts.
   const searched = busy.filter(({ item }) => !(item.role === "caption" && !item.move));
   const calmTimes = [...new Set(searched.flatMap(({ item }) => (calmChecks(model, item, texts) ?? []).map(({ index }) => model.times[index])))];
   const calmFrames = new Map();
@@ -175,6 +192,8 @@ export function contentShare(frame) {
   return 1 - flat / total;
 }
 
+// The pictures shown at a sample: video, or images that are not just a small logo (a logo on a
+// flat color is a logo sting, not an empty frame).
 function picturesAt(model, index) {
   const shown = model.items.filter((item) => (item.kind === "video" || item.kind === "image") && !item.isMask && !["logo", "background"].includes(item.role)
     && item.samples.opacity[index] >= 0.3 && !coveredAt(model, item, index));
@@ -183,6 +202,7 @@ function picturesAt(model, index) {
   return shown.some((item) => item.kind === "video") || images.length >= 3 || imageShare >= 0.05 ? shown : [];
 }
 
+// The share of the frame the largest picture shown fills, inside its groups and masks.
 function largestPicture(model, index) {
   let best = 0;
   for (const item of picturesAt(model, index)) best = Math.max(best, shownShare(model, item, index) * area(boxAt(item, index)) / (model.width * model.height));
@@ -198,6 +218,8 @@ export async function smallOnEmpty(model, ctx) {
   if (!candidates.length) return [];
   const chosen = candidates.slice(0, 120);
   const frames = new Map();
+  // A frame another rule already rendered within half a step serves (the contrast frames
+  // leave the texts out, which changes little here); the rest are rendered small.
   const near = ctx.renderFrames.nearest;
   for (const index of chosen) {
     const found = near?.(model.times[index], EMPTY_STEP / 2);
@@ -212,13 +234,17 @@ export async function smallOnEmpty(model, ctx) {
   for (const index of chosen) {
     if (!frames.has(index)) continue;
     const share = contentShare(frames.get(index));
+    // Footage pillarboxed on a flat frame reads as empty even at a third of it.
     const limit = picturesAt(model, index).some((item) => item.kind === "video") ? EMPTY_FOOTAGE : EMPTY_CONTENT;
     if (share < limit) empty.set(index, { share, limit });
   }
+  // The picture to grow at a sample: the outermost holder (a card, a group) of the largest
+  // picture, short of a full-frame group.
   const holderAt = (index) => {
     const pictures = picturesAt(model, index);
     const largest = pictures.reduce((best, item) => (!best || area(boxAt(item, index)) > area(boxAt(best, index)) ? item : best), null);
     const holder = largest ? chainOf(model, largest).filter((entry) => frameShare(model, boxAt(entry, index)) < 0.9).at(-1) ?? largest : null;
+    // Loose pictures in one full-frame group (a ring or a field of tiles) count as that group.
     return holder?.parentId && !chainOf(model, holder).slice(1).some((entry) => frameShare(model, boxAt(entry, index)) < 0.9) ? itemById(model, holder.parentId) : holder;
   };
   const stretches = [];
@@ -265,6 +291,8 @@ export function slabShare(frame) {
   return loud / total;
 }
 
+// The update that softens an RGB split to 40% of its amount, or null when its animation is not found.
+// Not automatic: a split is a look someone chose; softening or deleting it is a creative choice.
 function softenSplit(model, effect) {
   const amount = Number(effect.to?.amount);
   if (!effect.animationId || !Number.isFinite(amount)) return null;
@@ -273,8 +301,10 @@ function softenSplit(model, effect) {
 
 export async function renderArtifact(model, ctx) {
   if (!ctx.renderFrames) return [];
+  // A split shorter than 0.3 s (a quick fade of one) passes too fast to read as a slab.
   const splits = (model.effects ?? []).filter((entry) => SPLIT_EFFECTS.includes(entry.effect) && entry.end - entry.start >= 0.3 && itemById(model, entry.itemId));
   if (!splits.length) return [];
+  // For each split: a frame just before it (the picture's own colors) and two while it runs (usually strongest late).
   const plan = splits.slice(0, 8).map((effect) => ({
     effect,
     before: Math.max(0, effect.start - 0.1),

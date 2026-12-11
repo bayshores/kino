@@ -11,7 +11,7 @@ import { area, boxAt, chainOf, intersection, isText, longestRun, mediaSizeOf, ro
 import { coveredAt } from "../techniques.js";
 import { CLIP_READABLE, clipPoints, looksLikeScreenClip } from "../../imageFacts.js";
 import { SOFT_BLUR } from "./footage.js";
-import { layerMovingAt, screenSize } from "./polish.js";
+import { layerMovingAt, screenSize } from "./polishShared.js";
 
 const FRAME = (model) => ({ x0: 0, y0: 0, x1: model.width, y1: model.height });
 const frameShare = (model, box) => area(intersection(box, FRAME(model))) / (model.width * model.height);

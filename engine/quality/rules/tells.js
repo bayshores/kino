@@ -11,7 +11,7 @@
 // blurred_backdrop off (SILENCED_BY in ../index.js), and same_entrance stays silent when the
 // entrance it sees is a wanted one.
 import { coversFrame, entrances, readingTexts, scaleOf, sec, sections, motions, speechTimed } from "../analysis.js";
-import { area, boxAt, intersection } from "../checkView.js";
+import { area, boxAt, intersection, sourcesOf } from "../checkView.js";
 import { TEXT_PRESET_TAGS } from "../techniques.js";
 import { contentWords, sourceVocabulary, stem } from "../../sources.js";
 
@@ -27,14 +27,15 @@ export const isCredit = (item) => CREDIT_LINE.test(textsOf(item).join(" "));
 
 /** On-screen text whose words are mostly in none of the saved sources. */
 export function ownWords(model, ctx) {
-  if (!Array.isArray(ctx.sources)) return [];
+  const sources = sourcesOf(model, ctx);
+  if (!Array.isArray(sources)) return [];
   const texts = readingTexts(model);
   if (!texts.length) return [];
-  if (!ctx.sources.length) {
+  if (!sources.length) {
     ctx.note('own_words: no source saved. Save the person\'s material (their message, README, script) with {op:"source", name, text}, and check names on-screen words that are in none of it.');
     return [];
   }
-  const known = sourceVocabulary(ctx.sources);
+  const known = sourceVocabulary(sources);
   const findings = [];
   for (const item of texts) {
     // A credit line (music, footage, license) names other people's work by design.

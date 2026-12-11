@@ -1,14 +1,22 @@
 // Polish rules: the things a viewer calls sloppy even when every gate passes:
-//   font_fallback (gate), text_wrap, text_collision (gate), text_ghost (gate), off_brand_font (here)
-//   cut_off_at_rest, held_static (polishStatic.js)
-//   text_on_busy, small_on_empty, render_artifact (polishPixels.js)
+//   font_fallback (gate)        a text drawn in another face than the one asked for
+//   text_wrap                   a short title that breaks, punctuation alone on a line, an orphan
+//   text_collision (gate)       two texts (or a text and another text's plate) touching on screen
+//   text_ghost (gate)           two texts crossfading in one place, so their letters mix
+//   cut_off_at_rest             a picture or device cut by, or crowding, the frame edge while still (polishStatic.js)
+//   held_static                 nothing moves on screen for more than 1.5 s (polishStatic.js)
+//   off_brand_font              text outside the brand's fonts, or 3+ type families with no brand
+//   text_on_busy (rendered)     text over fine detail (a phone screen, a busy recording) (polishPixels.js)
+//   small_on_empty (rendered)   the picture is a small island on a flat empty frame (polishPixels.js)
+//   render_artifact (rendered)  flat saturated slabs an RGB split draws over the picture (polishPixels.js)
+// The rendered rules share the frames the contrast check renders (ctx.renderFrames caches them).
 import { atFullOpacity, coversFrame, headlines, maxOpacity, readableFloor, readingTexts, sec, wordsOf } from "../analysis.js";
 import { area, boxAt, chainOf, intersection, longestRun, overlapArea, roundBox, runs, tweensOf, visibleBoxAt } from "../checkView.js";
 import { safeRect } from "./layout.js";
 import { anchorOf, brandFamilies, familyKey, frameShare, freeSpot, samplesIn, seconds, sharesBox, spanOf, unionOf } from "./polishShared.js";
 
-export { freeSpot };
-export { cutOffAtRest, fitInside, frozenAt, heldStatic, layerMovingAt, motionAt, screenSize } from "./polishStatic.js";
+export { freeSpot, frozenAt, layerMovingAt, motionAt, screenSize } from "./polishShared.js";
+export { cutOffAtRest, fitInside, heldStatic } from "./polishStatic.js";
 export { BUSY_SHARE, contentShare, edgeShare, renderArtifact, slabShare, smallOnEmpty, textOnBusy } from "./polishPixels.js";
 
 // ---------------------------------------------------------------- font_fallback
@@ -26,6 +34,7 @@ export function fontFallback(model, ctx) {
     const familyOff = !font.sameFamily;
     const weightOff = Math.abs(font.drawnWeight - font.weight) >= 100;
     const styleOff = font.drawnStyle !== font.style;
+    // Axes (fontAxes.js) the face drawn does not have: the variable face did not load.
     if (!familyOff && !weightOff && !styleOff && font.missingAxes?.length) {
       axesOff.push({ item, font });
       continue;
@@ -47,6 +56,8 @@ export function fontFallback(model, ctx) {
     const drawn = face(font.drawnFamily, font.drawnWeight, font.drawnStyle);
     const names = items.slice(0, 4).map((item) => ctx.name(item)).join(", ") + (items.length > 4 ? ` and ${items.length - 4} more` : "");
     const itemIds = items.map((item) => item.id);
+    // The automatic fix asks for a face kino has: the nearest loaded weight of the same family,
+    // else the brand's first font (at the nearest weight it has), else the face it draws now.
     const fix = !familyOff ? { kind: "font", itemIds, family: font.family, weight: font.drawnWeight, style: font.drawnStyle, auto: true, why: `the nearest weight loaded (${font.drawnWeight})` }
       : brand.length ? { kind: "font", itemIds, family: brand[0], weight: font.weight, nearest: true, auto: true, why: `the brand font ${brand[0]}` }
       : { kind: "font", itemIds, family: font.drawnFamily, weight: font.drawnWeight, style: font.drawnStyle, auto: true, why: `the face it draws in now (${drawn})` };
@@ -63,11 +74,15 @@ export function fontFallback(model, ctx) {
 
 const PUNCTUATION_ONLY = /^[\p{P}\p{S}]+$/u;
 
+// What is wrong with one set of lines, or null: a title of 1 to 3 words that the layout wraps,
+// a line that is only punctuation, or a last line of one short word under a much longer line.
 function wrapProblem(item, lines) {
   if (!lines.some((line) => line.soft)) return null;
   const words = wordsOf(item.text).length;
   const lone = lines.find((line, index) => index > 0 && lines[index - 1].soft && PUNCTUATION_ONLY.test(line.text));
   if (lone) return { kind: "punctuation", severity: "error", text: `"${lone.text}" alone on a line` };
+  // One word broken over lines is always wrong; a 2 or 3 word title stacked by the wrap may be
+  // on purpose (a slam title), so it is a warning.
   if (words <= 3) return { kind: "title", severity: words === 1 ? "error" : "warn", text: `a ${words}-word title broken over ${lines.length} lines` };
   for (let index = 1; index < lines.length; index += 1) {
     const [above, line] = [lines[index - 1], lines[index]];
@@ -78,6 +93,10 @@ function wrapProblem(item, lines) {
   return null;
 }
 
+// The fix for a wrapped text: the width that fits it on one line (inside the safe area), or the
+// narrowest width that balances its lines. A title of 1 to 3 words too wide for one line gets a
+// smaller size that fits when still above type_min. Applied automatically only when the layer's
+// own box is in frame pixels (no group around it, drawn at its own size).
 function wrapFix(model, item, run, safe) {
   const hint = { kind: "hint", text: "Make the text box wider, set fewer words per line, or put a line break where it reads best." };
   const widths = item.wrapWidths;
@@ -131,6 +150,8 @@ export function textWrap(model, ctx) {
 
 // ---------------------------------------------------------------- text_collision
 
+// A plate: a painted shape drawn just under a text that holds it (a pill, a tile, a card), no
+// more than 6 times the text's area and 15% of the frame. Its edge belongs to the text.
 function platesOf(model, text, index, shapes) {
   const box = boxAt(text, index);
   const size = area(box);
@@ -154,6 +175,8 @@ export function collisionMover(model, one, two) {
   return [two, one];
 }
 
+// The fix for a collision: move the mover (and a plate only it sits on) to the nearest free
+// place in the safe area; if there is none, end it before the collision, or start it after.
 function collisionFix(model, mover, run, at, { texts, platesFor }) {
   const scale = mover.samples.scale[at] || 1;
   const gap = Math.max(4, Math.round(0.25 * (mover.fontSize ?? 40) * scale));

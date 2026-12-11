@@ -172,6 +172,8 @@ const CUSTOM_PRESET_BUILDERS = {
   repeat(layer) {
     if (!REPEAT_LAYER_TYPES.has(layer.type))
       throw new TypeError("Repeater preset requires a rectangle, ellipse, star, path, text, or group layer");
+    // A burst: copies appear one after another. A layer without a repeater gets 8 copies a turn apart.
+    // Copies are placed by a move, a turn or a scale (the anchor only matters with a turn or scale).
     const copies = currentNumber(layer, "repeatCopies", 1);
     const placed = ["repeatX", "repeatY", "repeatRotation"].some((key) => currentNumber(layer, key) !== 0) ||
       currentNumber(layer, "repeatScale", 1) !== 1;
@@ -183,31 +185,39 @@ const CUSTOM_PRESET_BUILDERS = {
   color(layer) {
     if (!FILL_LAYER_TYPES.includes(layer.type))
       throw new TypeError("Color preset requires a rectangle, ellipse, star, path, text, or group layer");
+    // From is the layer's current fill; To starts as a visibly different paint of the same
+    // shape (contrastingPaint), ready to edit. The Fill's on/off box is never changed.
     const fill = isSolidPaint(layer.fill) || isGradientPaint(layer.fill) ? safeClone(layer.fill) : "#000000";
     return { from: { fill }, to: { fill: contrastingPaint(fill) } };
   },
   resize(layer) {
+    // From is the layer's current size and To 1.5 times it; the box grows around its center.
+    // Text that sizes itself, groups, audio and component instances are refused there.
     return { ...resizePresetValues(layer), anchor: DEFAULT_RESIZE_ANCHOR };
   },
   shadow(layer) {
     if (layer.type === "audio")
       throw new TypeError("Shadow preset requires a layer that is drawn; audio layers have no shadow");
+    // From is the layer's own shadow (or none); To lifts it (shadowPresetValues).
     const shadow = shadowPresetValues(layer.shadow);
     return { from: { shadow: shadow.from }, to: { shadow: shadow.to } };
   },
   speed(layer) {
     if (!SPEED_LAYER_TYPES.has(layer.type))
       throw new TypeError("Speed preset requires a video, audio or GIF image layer; only they play a file");
+    // A slow-motion ramp: from the clip's own speed (mediaSpeed) down to a quarter of it.
     const speed = Math.max(0, Math.min(MAX_MEDIA_SPEED, currentNumber(layer, "mediaSpeed", 1)));
     return { from: { speed }, to: { speed: Math.round(speed * 250) / 1000 } };
   },
   "letter-spacing"(layer) {
     if (layer.type !== "text")
       throw new TypeError("Letter spacing preset requires a text layer; only text has letter spacing");
+    // Without From, starts from the value the layer has when the animation begins; To adds 20% of font size.
     return { from: {}, to: { letterSpacing: Math.min(LETTER_SPACING_LIMIT, currentNumber(layer, "letterSpacing") + 20) } };
   },
   tilt(layer) {
     if (layer.type === "audio") throw new TypeError("Tilt preset requires a layer that is drawn");
+    // A flat layer tilts to a product-shot angle; a tilted one lies back flat.
     const rotateX = currentNumber(layer, "rotateX");
     const rotateY = currentNumber(layer, "rotateY");
     const perspective = currentNumber(layer, "perspective", DEFAULT_PERSPECTIVE);
@@ -221,6 +231,7 @@ const CUSTOM_PRESET_BUILDERS = {
   "line-height"(layer) {
     if (layer.type !== "text")
       throw new TypeError("Line height preset requires a text layer; only text has a line height");
+    // Without From, starts from the line height the text has when it starts (+0.4x font size).
     return { from: {}, to: { lineHeight: lineHeightPresetTo(layer) } };
   },
 };

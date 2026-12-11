@@ -152,9 +152,16 @@ function recordTextUnitBounds(layer, state, { bounds, drawn }, context) {
   context.drawnBounds.set(layer.id, mergeBounds([context.drawnBounds.get(layer.id), whole]));
 }
 
-// Text units drawn apart, each in its own state.
+// Text units drawn apart, each in its own state. Independently animated text units keep their
+// motion and blur, sampling the same layer-local field/clock before each unit's shadow/blur rather
+// than warping the parent coordinate system or applying its transform twice. A `strokes` list that
+// starts with outside strokes draws those under every unit's letters first, one stroke at a time
+// across all units, as on whole text (splitLetterStrokes). A solid first stroke casts the shadows;
+// otherwise the letters do.
 function unitsSvg(layer, items, context, label, helpers) {
   const drawn = items.map(({ unit, state }) => {
+    // The unit's own letters, laid out in its state: a Letter spacing, size or width change can
+    // wrap the text onto other lines (textLayout.js unitGlyphs).
     const layout = layoutText(state, context.fonts);
     const range = unitRange(unit);
     const current = layoutUnit(layout, range, () => unitGlyphs(layout, unit), context);
@@ -165,6 +172,8 @@ function unitsSvg(layer, items, context, label, helpers) {
     const unshadowed = { shadow: null, shadows: null };
     const shown = !split ? state : part === "under" ? { ...state, strokes: [split.under[entry]], ...(split.solid && !entry ? {} : unshadowed) }
       : { ...state, strokes: split.over, ...(split.solid ? unshadowed : {}) };
+    // With outside strokes drawn first, material print goes under the first of them, wear cuts
+    // every pass alike, and texture stays on the letters.
     const passes = !split ? {} : { reach: strokeReach(state), only: part === "under" ? (entry ? ["wear"] : ["wear", "print"]) : ["wear", "texture"] };
     const paths = part === "under" ? withMaterial(textListStrokes(current, shown, context), current, shown, context, passes)
       : helpers.backdropContent(withMaterial(layoutUnitPaths(layout, range, current, shown, context), current, shown, context, passes), layer, shown, context, { unit: current });
@@ -194,6 +203,8 @@ export function textSvg(layer, base, context, helpers) {
   })), context, true, helpers);
 }
 
+// A text layer with Change text operations (textChange.js): each string drawn at this time, with
+// each of its units in its own state (textChangeDraw.js), as one labelled image per string.
 export function changedTextSvg(layer, context, helpers) {
   return textDrawingsAt(layer, context.time, context.fonts).map((drawing) => {
     const units = unitsSvg(layer, drawing.units, context, false, helpers);
