@@ -37,18 +37,45 @@ import { endWithService } from "../child-exit.mjs";
 import { createSlots } from "../process-slots.mjs";
 import { makeTempFolder, removeTempFolder } from "../temp-folders.mjs";
 import { round } from "../../engine/numbers.js";
+import {
+  SAMPLE_RATE,
+  betterReadings,
+  chunks,
+  energyFrames,
+  markLoops,
+  mergePasses,
+  onsets,
+  saidToEnd,
+  silenceLevel,
+  silences,
+  snapWords,
+  unsureSentences,
+  withCuts,
+  withUnclear,
+  withoutSlips,
+} from "./words.mjs";
+
+export {
+  SAMPLE_RATE,
+  betterReadings,
+  chunks,
+  energyFrames,
+  markLoops,
+  mergePasses,
+  onsets,
+  saidToEnd,
+  silenceLevel,
+  silences,
+  snapWords,
+  unsureSentences,
+  withCuts,
+  withUnclear,
+  withoutSlips,
+};
 
 // 2: the second listen to unsure sentences. Version 1 files are still read, never made again:
 // a voice cut before then has its cut words as positions in them.
 export const TRANSCRIPT_VERSION = 2;
-export const SAMPLE_RATE = 16_000;
-const FRAME = 0.01; // seconds per loudness frame
-const FRAME_SAMPLES = SAMPLE_RATE * FRAME;
-// Whisper's attention times run about 0.14 s late; a start then moves to an onset from 0.15 s
-// earlier to 0.1 s later. Measured on four recorded voiceovers against a forced alignment.
-const DTW_SHIFT = -0.14;
-const SNAP_BEFORE = 0.15;
-const SNAP_AFTER = 0.1;
 // Asks whisper to write down fillers and repeats instead of tidying them away.
 const VERBATIM_PROMPT = "Um, uh, I I mean, like, we we went there.";
 // A sound shorter than this holds no words worth a transcript (a click or a swish): it gets an
@@ -61,16 +88,7 @@ const MIN_CHUNK_SECONDS = 1;
 const MAX_WHISPER_RUNS = 2;
 // How long a file whisper failed on waits before it is tried again (createTranscriptCache).
 const FAILED_RETRY_MS = 10 * 60_000;
-let whisperRuns = 0;
-const whisperQueue = [];
-async function whisperSlot(work) {
-  if (whisperRuns >= MAX_WHISPER_RUNS) await new Promise((resolve) => whisperQueue.push(resolve));
-  whisperRuns += 1;
-  try { return await work(); } finally {
-    whisperRuns -= 1;
-    whisperQueue.shift()?.();
-  }
-}
+const whisperSlot = createSlots(MAX_WHISPER_RUNS);
 
 /**
  * whisper's prompt: the verbatim one, then the project's names. Names after it work better than
@@ -176,141 +194,13 @@ export function whisperSetup({ env = process.env, home = homedir(), exists = exi
   return { command, model, modelName, dtw };
 }
 
-// ---- loudness ----------------------------------------------------------------------------------
-
-/** Loudness in dB of each 10 ms frame. */
-export function energyFrames(samples) {
-  const count = Math.floor(samples.length / FRAME_SAMPLES);
-  const db = new Float32Array(count);
-  for (let frame = 0; frame < count; frame += 1) {
-    let sum = 0;
-    for (let i = frame * FRAME_SAMPLES; i < (frame + 1) * FRAME_SAMPLES; i += 1) sum += samples[i] * samples[i];
-    db[frame] = 10 * Math.log10(sum / FRAME_SAMPLES + 1e-10);
-  }
-  return db;
-}
-
-function percentile(values, share) {
-  const sorted = Float32Array.from(values).sort();
-  return sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(share * sorted.length))] : -100;
-}
-
-/** The level under which a frame is silence: a third of the way from the noise floor to the voice. */
-export function silenceLevel(db) {
-  const floor = percentile(db, 0.1);
-  const voice = percentile(db, 0.9);
-  return floor + Math.max(6, (voice - floor) / 3);
-}
-
-/** The runs of silent frames, as [{start, end}] in seconds, each at least `min` seconds long. */
-export function silences(db, level, min = 0.1) {
-  const runs = [];
-  let from = null;
-  for (let frame = 0; frame <= db.length; frame += 1) {
-    const quiet = frame < db.length && db[frame] < level;
-    if (quiet && from === null) from = frame;
-    if (!quiet && from !== null) {
-      if ((frame - from) * FRAME >= min - 1e-9) runs.push({ start: from * FRAME, end: frame * FRAME });
-      from = null;
-    }
-  }
-  return runs;
-}
-
-/**
- * Where the sound starts after a quieter moment, in seconds: a frame that crosses `level` after at
- * least 30 ms below it, or a rise of 9 dB within 40 ms out of a dip inside speech.
- */
-export function onsets(db, level) {
-  const found = [];
-  let quietFor = 0;
-  for (let frame = 0; frame < db.length; frame += 1) {
-    if (db[frame] < level) { quietFor += 1; continue; }
-    if (quietFor >= 3) found.push(frame * FRAME);
-    else if (frame >= 1 && frame + 4 < db.length) {
-      const dip = db[frame - 1] <= db[frame] && db[frame - 1] < (frame >= 2 ? db[frame - 2] : Infinity);
-      if (dip && Math.max(db[frame + 1], db[frame + 2], db[frame + 3], db[frame + 4]) - db[frame - 1] >= 9) found.push(frame * FRAME);
-    }
-    quietFor = 0;
-  }
-  return found;
-}
-
-// ---- chunks ------------------------------------------------------------------------------------
-
-/**
- * Splits `duration` seconds at the middles of silences of `minSilence` seconds or longer into
- * [{start, end}] chunks: each grows to about `target` seconds, and one never passes `max` when a
- * silence lets it end sooner. Chunks that are all silence are left out.
- */
-export function chunks(duration, quiet, { minSilence = 0.2, target = 5, max = 15 } = {}) {
-  const cuts = quiet.filter((run) => run.end - run.start >= minSilence && run.start > 0 && run.end < duration)
-    .map((run) => ({ at: (run.start + run.end) / 2, length: run.end - run.start }));
-  const parts = [];
-  let start = 0;
-  // A leading silence is skipped: the first chunk starts 0.1 s before the first sound.
-  const lead = quiet.find((run) => run.start === 0);
-  if (lead) start = Math.max(0, lead.end - 0.1);
-  while (start < duration - 0.05) {
-    const ahead = cuts.filter((cut) => cut.at > start + 0.5);
-    // The first silence after `target` seconds, else the longest one before `max`.
-    let next = ahead.find((cut) => cut.at - start >= target && cut.at - start <= max);
-    if (!next) {
-      const within = ahead.filter((cut) => cut.at - start <= max);
-      next = within.length && duration - start > max ? within.reduce((a, b) => (b.length > a.length ? b : a)) : null;
-    }
-    const end = next ? next.at : duration;
-    parts.push({ start, end });
-    start = end;
-  }
-  // A chunk that is all silence (a long pause between two cuts) gives whisper nothing to hear.
-  return parts.filter((part) => !quiet.some((run) => run.start <= part.start + 0.02 && run.end >= part.end - 0.02));
-}
-
 // Chunks of about 5 s give whisper enough words around each one to spell names right; chunks of
 // one phrase (about 1.5 s) keep more of the slips, which whisper tends to tidy away in longer ones.
 const COARSE = { minSilence: 0.2, target: 5, max: 15 };
 const FINE = { minSilence: 0.15, target: 1.5, max: 8 };
 
-const plain = (text) => text.toLowerCase().replace(/[^\p{L}\p{N}']/gu, "");
-const FILLER_WORDS = new Set(["um", "uh", "er", "erm", "ah", "hmm", "mm", "uhm", "umm"]);
-
-/** The words without fillers and with each word or 2-3-word run said twice in a row said once. */
-export function withoutSlips(texts) {
-  let list = texts.map(plain).filter((word) => word && !FILLER_WORDS.has(word));
-  for (let changed = true; changed;) {
-    changed = false;
-    for (let size = 3; size >= 1 && !changed; size -= 1) {
-      for (let i = 0; i + 2 * size <= list.length; i += 1) {
-        if (list.slice(i, i + size).join(" ") === list.slice(i + size, i + 2 * size).join(" ")) {
-          list = [...list.slice(0, i), ...list.slice(i + size)];
-          changed = true;
-          break;
-        }
-      }
-    }
-  }
-  return list.join(" ");
-}
-
-/**
- * The coarse words, with each fine chunk's words used instead where the fine chunk heard the same
- * words plus slips the coarse pass left out (a repeat, an "um"): the content matches, so only the
- * slips are new.
- */
-export function mergePasses(coarse, fine, fineParts) {
-  let words = coarse;
-  for (const [index, part] of fineParts.entries()) {
-    const extra = fine[index];
-    const inside = (word) => word.at >= part.start && word.at < part.end;
-    const mine = words.filter(inside);
-    if (extra.length <= mine.length || withoutSlips(extra.map((word) => word.text)) !== withoutSlips(mine.map((word) => word.text))) continue;
-    const first = words.findIndex(inside);
-    words = first < 0 ? [...words.filter((word) => word.at < part.start), ...extra, ...words.filter((word) => word.at >= part.end)]
-      : [...words.slice(0, first), ...extra, ...words.slice(first + mine.length)];
-  }
-  return words;
-}
+// A saved transcript as it is read: whisper's loops marked (made before markLoops, or after).
+const asRead = (saved) => ({ ...saved, words: markLoops(saved.words), cached: true });
 
 // ---- whisper -----------------------------------------------------------------------------------
 
@@ -452,211 +342,6 @@ export async function whisperSegments(pieces, setup, { args = [], timeoutMs = 30
   }
 }
 
-// ---- word times --------------------------------------------------------------------------------
-
-/**
- * Final word times in seconds from whisper's: each start moves to the nearest onset from
- * SNAP_BEFORE earlier to SNAP_AFTER later (never before the previous word), a start inside
- * silence moves to where the sound comes back, and each end is where the sound stops before the
- * next word starts. `quiet` is the silence list.
- */
-export function snapWords(words, { db, level, quiet, duration }) {
-  const starts = onsets(db, level);
-  const silentAt = (time) => { const frame = Math.floor(time / FRAME); return frame < db.length && db[frame] < level; };
-  const out = [];
-  let floor = 0;
-  for (const word of words) {
-    let start = Math.max(floor, word.at + (word.dtw ? DTW_SHIFT : 0));
-    const near = starts.filter((time) => time >= Math.max(floor, start - SNAP_BEFORE) && time <= start + SNAP_AFTER);
-    if (near.length) start = near.reduce((best, time) => (Math.abs(time - start) < Math.abs(best - start) ? time : best));
-    else if (silentAt(start)) {
-      const run = quiet.find((item) => item.start <= start + 1e-9 && item.end > start);
-      if (run && run.end - start <= 1) start = run.end;
-    }
-    start = Math.min(duration, Math.max(floor, start));
-    out.push({ text: word.text, start, p: word.p });
-    floor = start + 0.05;
-  }
-  for (let i = 0; i < out.length; i += 1) {
-    const next = i + 1 < out.length ? out[i + 1].start : duration;
-    // Where the sound stops: the first silence of 0.1 s or more that starts before the next word.
-    const stop = quiet.find((run) => run.start > out[i].start + 0.05 && run.start < next);
-    out[i].end = Math.min(next, stop ? stop.start : next);
-    if (out[i].end - out[i].start < 0.05) out[i].end = Math.min(next, out[i].start + 0.05);
-  }
-  return out;
-}
-
-/**
- * Sound of 0.25 s or more, clearly above the silence level, that no word covers (a mumble, a
- * cough, a word whisper did not write down) becomes an entry {text: "(unclear)", unclear: true},
- * so it can be cut like a word.
- */
-export function withUnclear(words, { db, level, quiet, duration }) {
-  const loud = [];
-  let from = 0;
-  for (const run of [...quiet, { start: duration, end: duration }]) {
-    if (run.start - from >= 0.25) loud.push({ start: from, end: run.start });
-    from = run.end;
-  }
-  const extra = loud.filter((part) => !words.some((word) => word.start < part.end && word.end > part.start))
-    .filter((part) => {
-      let peak = -Infinity;
-      for (let frame = Math.floor(part.start / FRAME); frame < Math.min(db.length, Math.ceil(part.end / FRAME)); frame += 1) peak = Math.max(peak, db[frame]);
-      return peak >= level + 6;
-    })
-    .map((part) => ({ text: "(unclear)", start: part.start, end: part.end, p: 0, unclear: true }));
-  return [...words, ...extra].sort((a, b) => a.start - b.start);
-}
-
-/**
- * Adds each word's `cut`: the quietest 10 ms frame in the 0.12 s before its start (not before the
- * end of the word before, unless they touch), so a cut there lands in the gap and not in a sound.
- * The list's `tail` is the same point after the last word (within 0.3 s).
- */
-export function withCuts(words, { db, duration }) {
-  const quietest = (from, to) => {
-    let best = to;
-    let low = Infinity;
-    for (let frame = Math.max(0, Math.floor(from / FRAME)); frame <= Math.min(db.length - 1, Math.floor(to / FRAME)); frame += 1) {
-      if (db[frame] < low) { low = db[frame]; best = frame * FRAME + FRAME / 2; }
-    }
-    return Math.min(Math.max(best, from), to);
-  };
-  const out = words.map((word, index) => {
-    // Close to the word (0.12 s at most), so a cut keeps the pause before the words it removes.
-    let from = Math.max(index ? words[index - 1].end : 0, word.start - 0.12);
-    if (word.start - from < 0.05) from = Math.max(index ? words[index - 1].start + 0.02 : 0, word.start - 0.05);
-    return { ...word, cut: quietest(Math.max(0, from), word.start) };
-  });
-  const last = words.at(-1);
-  out.tail = last ? quietest(last.end, Math.min(duration, last.end + 0.3)) : duration;
-  return out;
-}
-
-// ---- loops -------------------------------------------------------------------------------------
-
-const LOOP_RUN = 4; // a word (or pair of words) this many times in a row may be whisper looping
-const LOOP_LONG = 7; // this many times in a row is a loop however sure whisper was
-const LOOP_SURE = 0.7; // a run under this mean confidence is a loop
-const LOOP_STEP = 0.15; // seconds: words closer together than this (median) are too fast to be said
-const PHRASE = 3; // a phrase of this many words or more (up to PHRASE_LONGEST) said
-const PHRASE_RUN = 3; // this many times in a row is a loop ("I think that's what we're talking about" x9)
-const PHRASE_LONGEST = 12;
-
-/**
- * Whisper, hearing noise (street sound, a crowd), can write one short word over and over ("Yeah.
- * Yeah. Yeah.", "Mm hmm. Mm hmm."), each time a little surer. A word or pair of words 4 or more
- * times in a row is such a loop when it runs 7 or more times, its mean confidence is under 0.7, or
- * its words come faster than one per 0.15 s. Its words become unclear sound ({text: "(unclear)",
- * unclear: true, heard: whisper's text}), which captions, speech checks and ducking leave out. A
- * real repeat ("no, no, no, no", sure and spaced) stays words. A phrase of 3 to 12 words 3 or
- * more times in a row is a loop however sure (whisper repeating a sentence over other speech).
- * Positions never change, so a cut voice's word indices still name the same words; saved
- * transcripts get it when they are read.
- */
-export function markLoops(words) {
-  const out = words.slice();
-  const key = (word) => (word?.unclear ? "" : plain(String(word?.text ?? "")));
-  const unitAt = (at, size) => words.slice(at, at + size).map(key);
-  for (let at = 0; at < words.length;) {
-    let best = null;
-    for (let size = 1; size <= PHRASE_LONGEST; size += 1) {
-      const unit = unitAt(at, size);
-      if (unit.length < size || unit.some((text) => !text) || (size === 2 && unit[0] === unit[1])) continue;
-      let count = 1;
-      while (unitAt(at + count * size, size).join(" ") === unit.join(" ")) count += 1;
-      if (count >= (size >= PHRASE ? PHRASE_RUN : LOOP_RUN) && (!best || count * size > best.length)) best = { count, length: count * size, phrase: size >= PHRASE };
-    }
-    if (!best) { at += 1; continue; }
-    const run = words.slice(at, at + best.length);
-    const mean = run.reduce((sum, word) => sum + (word.p ?? 1), 0) / run.length;
-    const steps = run.slice(1).map((word, index) => word.start - run[index].start).sort((a, b) => a - b);
-    const step = steps[Math.floor(steps.length / 2)];
-    if (best.phrase || best.count >= LOOP_LONG || mean < LOOP_SURE || step < LOOP_STEP) {
-      for (let index = at; index < at + best.length; index += 1) out[index] = { ...words[index], text: "(unclear)", unclear: true, heard: words[index].text };
-    }
-    at += best.length;
-  }
-  return out;
-}
-
-// A saved transcript as it is read: whisper's loops marked (made before markLoops, or after).
-const asRead = (saved) => ({ ...saved, words: markLoops(saved.words), cached: true });
-
-// ---- second listen -----------------------------------------------------------------------------
-
-const UNSURE_P = 0.5; // a word under this confidence makes its sentence worth hearing again
-const SENTENCE_GAP = 0.7; // a pause this long (seconds) ends a sentence without a full stop
-const REHEAR_MARGIN = 0.15; // seconds of sound kept around a sentence heard alone
-const REHEAR_SHORTEST = 0.5; // a shorter clip gives whisper too little to hear
-const REHEAR_LONGEST = 12; // a longer sentence was a chunk of its own already
-const LONG_FILE = 8; // a shorter file was heard as one clip already
-const KEEP_SHARE = 0.75; // a second reading keeps this share of the words (dropping words looks surer)
-const SAME_SHARE = 0.4; // and shares this many of them with the first (else it heard other sound)
-
-/**
- * The sentences of a long file worth hearing again alone: those with a word under 50% confidence
- * or unclear sound inside. `words` are snapped words, each heard one with `index` (its place in
- * the heard list; unclear entries have none). A sentence ends at . ? ! or a pause of 0.7 s.
- * Answers [{start, end, from, to}]: the clip in file seconds (a little margin, never into the
- * words around it) and the indices of its first and last heard word.
- */
-export function unsureSentences(words, duration) {
-  if (duration < LONG_FILE) return [];
-  const sentences = [];
-  let current = [];
-  for (const [i, word] of words.entries()) {
-    if (current.length && word.start - words[i - 1].end >= SENTENCE_GAP) { sentences.push(current); current = []; }
-    current.push(word);
-    if (!word.unclear && /[.?!]["'”]?$/.test(word.text)) { sentences.push(current); current = []; }
-  }
-  if (current.length) sentences.push(current);
-  return sentences.flatMap((sentence) => {
-    const heard = sentence.filter((word) => !word.unclear);
-    if (!heard.length || (!sentence.some((word) => word.unclear) && !heard.some((word) => word.p < UNSURE_P))) return [];
-    const before = words[words.indexOf(sentence[0]) - 1];
-    const after = words[words.indexOf(sentence.at(-1)) + 1];
-    const start = Math.max(0, before?.end ?? 0, sentence[0].start - REHEAR_MARGIN);
-    const end = Math.min(duration, after?.start ?? duration, sentence.at(-1).end + REHEAR_MARGIN);
-    return end - start > REHEAR_LONGEST || end - start < REHEAR_SHORTEST ? [] : [{ start, end, from: heard[0].index, to: heard.at(-1).index }];
-  });
-}
-
-/**
- * Puts each sentence's second reading (`readings[i]`, words in file seconds) in place of the
- * first in `heard` (the word list before snapping) when its mean confidence is higher, it keeps
- * at least 75% as many words and 40% of the first reading's words are in it (a reading with
- * other words heard noise as speech, often surely). A first reading that is mostly a whisper loop
- * (markLoops) is wrong whatever it says: a surer second reading with no loop of its own wins
- * without the word tests. Answers {heard, reheard: [{start, end, first, second, p: [first,
- * second], kept: "first" | "second"}]}.
- */
-export function betterReadings(heard, sentences, readings) {
-  const mean = (list) => (list.length ? list.reduce((sum, word) => sum + word.p, 0) / list.length : 0);
-  const textOf = (list) => list.map((word) => word.text).join(" ");
-  const shared = (first, second) => {
-    const left = second.map((word) => plain(word.text));
-    return first.filter((word) => { const at = left.indexOf(plain(word.text)); if (at >= 0) left.splice(at, 1); return at >= 0; }).length;
-  };
-  let words = heard;
-  const reheard = [];
-  // From the last sentence back, so the indices of the earlier ones stay right.
-  for (let i = sentences.length - 1; i >= 0; i -= 1) {
-    const sentence = sentences[i];
-    const first = heard.slice(sentence.from, sentence.to + 1);
-    const second = (readings[i] ?? []).filter((word) => word.at >= sentence.start - 0.05 && word.at < sentence.end);
-    const looped = (list) => markLoops(list).filter((word) => word.unclear).length;
-    const like = looped(first) * 2 >= first.length && first.length > 0 ? second.length > 0 && !looped(second)
-      : second.length >= Math.ceil(first.length * KEEP_SHARE) && shared(first, second) >= Math.ceil(first.length * SAME_SHARE);
-    const better = like && mean(second) > mean(first);
-    if (better) words = [...words.slice(0, sentence.from), ...second, ...words.slice(sentence.to + 1)];
-    reheard.unshift({ start: round(sentence.start, 2), end: round(sentence.end, 2), first: textOf(first), second: textOf(second),
-      p: [round(mean(first), 2), round(mean(second), 2)], kept: better ? "second" : "first" });
-  }
-  return { heard: words, reheard };
-}
-
 function clipOf(samples, part) {
   const clip = samples.subarray(Math.floor(part.start * SAMPLE_RATE), Math.ceil(part.end * SAMPLE_RATE));
   const least = MIN_CHUNK_SECONDS * SAMPLE_RATE;
@@ -744,19 +429,15 @@ async function transcribeInLanguage(samples, sound, setup, { names, language, fo
   return { heard, english };
 }
 
-/**
- * A segment-word (a language written without spaces) is a whole phrase: snapWords ends it at the
- * first 0.1 s pause, so it keeps the end whisper gave its last token (never past the next word).
- * Measured on run 8's F4.13: a 3 s sung phrase snapped to 0.08 s (7.83-7.91) and keep_line {line}
- * kept only that sliver (lines-any-language-review RESULT.md).
- */
-export function saidToEnd(snapped, heard, language, duration) {
-  if (!NO_SPACE.has(language)) return snapped;
-  return snapped.map((word, index) => {
-    const next = snapped[index + 1]?.start ?? duration;
-    const said = Number(heard[index]?.end);
-    return Number.isFinite(said) && said > word.end ? { ...word, end: Math.min(next, duration, said) } : word;
-  });
+function formatTranscriptWords(words) {
+  return markLoops(words.map((word) => ({
+    text: word.text,
+    start: round(word.start),
+    end: round(word.end),
+    p: round(word.p, 2),
+    cut: round(word.cut),
+    ...(word.unclear ? { unclear: true } : {}),
+  })));
 }
 
 async function transcribeFileNow(filename, setup, { decode = decodeMono, debug = false, names = [], language = "en" } = {}) {
@@ -768,25 +449,20 @@ async function transcribeFileNow(filename, setup, { decode = decodeMono, debug =
   const level = silenceLevel(db);
   const quiet = silences(db, level, 0.1);
   const sound = { db, level, quiet, duration };
-  if (language !== "en") {
-    const folder = await makeTempFolder("kino-speech-");
-    try {
+  const folder = await makeTempFolder("kino-speech-");
+  try {
+    if (language !== "en") {
       const { heard, english } = await transcribeInLanguage(samples, sound, setup, { names, language, folder });
       const words = withCuts(withUnclear(saidToEnd(snapWords(heard, sound), heard, language, duration), sound), { db, duration });
       return {
         version: TRANSCRIPT_VERSION, model: setup.modelName, language, duration: round(duration),
-        words: markLoops(words.map((word) => ({ text: word.text, start: round(word.start), end: round(word.end), p: round(word.p, 2), cut: round(word.cut), ...(word.unclear ? { unclear: true } : {}) }))),
+        words: formatTranscriptWords(words),
         tail: round(words.tail ?? duration), english, ...(names.length ? { names } : {}),
       };
-    } finally {
-      await removeTempFolder(folder);
     }
-  }
-  const parts = chunks(duration, quiet, COARSE);
-  const fineParts = chunks(duration, quiet, FINE);
-  const prompt = whisperPrompt(names);
-  const folder = await makeTempFolder("kino-speech-");
-  try {
+    const parts = chunks(duration, quiet, COARSE);
+    const fineParts = chunks(duration, quiet, FINE);
+    const prompt = whisperPrompt(names);
     const all = [...parts, ...fineParts];
     const files = [];
     for (const [index, part] of all.entries()) {
@@ -818,10 +494,7 @@ async function transcribeFileNow(filename, setup, { decode = decodeMono, debug =
     const words = withCuts(withUnclear(snapWords(heard, sound), sound), { db, duration });
     return {
       version: TRANSCRIPT_VERSION, model: setup.modelName, duration: round(duration),
-      words: markLoops(words.map((word) => ({
-        text: word.text, start: round(word.start), end: round(word.end), p: round(word.p, 2), cut: round(word.cut),
-        ...(word.unclear ? { unclear: true } : {}),
-      }))),
+      words: formatTranscriptWords(words),
       tail: round(words.tail ?? duration),
       ...(names.length ? { names } : {}),
       ...(reheard.length ? { reheard } : {}),
@@ -963,39 +636,37 @@ export function createTranscriptCache({
     if (!pending.has(key)) pending.set(key, readOrMake(filename, found, names, guess.language).finally(() => pending.delete(key)));
     return { ...(await pending.get(key)), language: guess.language, languageP: guess.p };
   }
+  async function readFirstSaved(filename, modelName, names, { exact = false, any = false, maxVersion = Infinity } = {}) {
+    const base = sidecarPath(filename, modelName);
+    const files = [sidecarPath(filename, modelName, names), ...(exact ? [] : [base])];
+    if (any && !exact) {
+      const prefix = `${path.basename(base)}-`;
+      const others = (await readdir(path.dirname(filename)).catch(() => []))
+        .filter((name) => name.startsWith(prefix) && !name.endsWith(".tmp")).sort();
+      files.push(...others.map((name) => path.join(path.dirname(filename), name)));
+    }
+    for (const file of new Set(files)) {
+      try {
+        const value = JSON.parse(await readFile(file, "utf8"));
+        if (value?.version >= 1 && value.version <= maxVersion && Array.isArray(value.words)) return asRead(value);
+      } catch { /* not made yet */ }
+    }
+    return null;
+  }
   async function saved(filename, { names = [], exact = false, any = false } = {}) {
     // A clip heard in its own language (heard) reads that way first.
     if (any && !exact) {
       const found = languages();
       const guess = found ? await guessOf(filename, found) : null;
       if (otherLanguage(guess)) {
-        // As for English below: one heard with other names (the brief's names changed since) counts too.
-        const prefix = `${path.basename(sidecarPath(filename, found.modelName))}-`;
-        const others = (await readdir(path.dirname(filename)).catch(() => [])).filter((name) => name.startsWith(prefix) && !name.endsWith(".tmp")).sort();
-        for (const file of new Set([sidecarPath(filename, found.modelName, names), sidecarPath(filename, found.modelName), ...others.map((name) => path.join(path.dirname(filename), name))])) {
-          try {
-            const value = JSON.parse(await readFile(file, "utf8"));
-            if (value?.version >= 1 && Array.isArray(value.words)) return { ...asRead(value), language: guess.language, languageP: guess.p };
-          } catch { /* not made yet */ }
-        }
+        const value = await readFirstSaved(filename, found.modelName, names, { any: true });
+        if (value) return { ...value, language: guess.language, languageP: guess.p };
       }
     }
     let found;
     try { found = setup(); } catch { return null; }
     if (!found?.modelName) return null;
-    const files = [sidecarPath(filename, found.modelName, names), ...(exact ? [] : [sidecarPath(filename, found.modelName)])];
-    if (any && !exact) {
-      const prefix = `${path.basename(sidecarPath(filename, found.modelName))}-`;
-      const others = await readdir(path.dirname(filename)).catch(() => []);
-      files.push(...others.filter((name) => name.startsWith(prefix) && !name.endsWith(".tmp")).sort().map((name) => path.join(path.dirname(filename), name)));
-    }
-    for (const file of new Set(files)) {
-      try {
-        const value = JSON.parse(await readFile(file, "utf8"));
-        if (value?.version >= 1 && value.version <= TRANSCRIPT_VERSION && Array.isArray(value.words)) return asRead(value);
-      } catch { /* not made yet */ }
-    }
-    return null;
+    return readFirstSaved(filename, found.modelName, names, { exact, any, maxVersion: TRANSCRIPT_VERSION });
   }
   return { get, saved, heard };
 }
