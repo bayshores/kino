@@ -100,7 +100,7 @@ test("dashboard/agents and readiness expose agent apps and cached tool readiness
 
   const readiness = await dashboard("readiness?fresh=1", { method: "GET", review: false });
   assert.equal(readiness.status, 200);
-  assert.deepEqual(Object.keys(readiness.body.tools).sort(), ["ffmpeg", "ffprobe", "gifski", "recorder"]);
+  assert.deepEqual(Object.keys(readiness.body.tools).sort(), ["ffmpeg", "ffprobe", "gifski", "platform", "recorder"]);
 
   const cube = await server.api("/api/media", {
     method: "POST",
