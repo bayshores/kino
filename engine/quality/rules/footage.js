@@ -34,7 +34,7 @@ import { sec } from "../analysis.js";
 import { isReversed } from "../../mediaTime.js";
 import { inPicture, positionAt } from "../../recording.js";
 import { looksLikeScreenClip } from "../../imageFacts.js";
-import { boxAt } from "../model.js";
+import { boxAt, layerOf, mediaSizeOf, sceneOf } from "../checkView.js";
 import { coveredAt } from "../techniques.js";
 import { peopleNear } from "./people.js";
 import { markHoldsSalient, sampleBoxes, SUBJECT_KEPT } from "../../footage/layout.js";
@@ -58,10 +58,6 @@ export const CROP_MAX = 8;
 const BOX_REACH = 0.5;
 const SHOWN = 0.3;
 
-const sizeOf = (ctx, item) => {
-  const size = item.src ? ctx.mediaSizes?.[item.src] : null;
-  return size?.width > 0 && size?.height > 0 ? size : null;
-};
 const soft = (item, index) => item.blur >= SOFT_BLUR || item.samples.blur[index] >= SOFT_BLUR;
 const onFrame = (model, box) => box.x1 > 0 && box.y1 > 0 && box.x0 < model.width && box.y0 < model.height;
 
@@ -113,7 +109,7 @@ export function softUpscale(model, ctx) {
   const byDrawing = new Map();
   for (const item of model.items) {
     if (item.kind !== "image" && item.kind !== "video") continue;
-    const size = sizeOf(ctx, item);
+    const size = mediaSizeOf(ctx, item);
     if (!size) continue;
     let worst = null;
     const samples = upscaledSamples(model, item, size);
@@ -315,14 +311,14 @@ const frameFix = (model, item, text, auto = true) => {
 
 /** crop_no_subject: footage drawn past the frame with no subject marked, or its subject cut off. */
 export function cropNoSubject(model, ctx) {
-  const scene = ctx.scene ?? ctx.speechScene;
+  const scene = sceneOf(model, ctx);
   if (!scene || !ctx.mediaSizes) return [];
   const findings = [];
   const step = Math.max(1, Math.round(model.fps / 10));
   for (const item of model.items) {
     if (item.kind !== "video" || item.source?.componentPath || item.blur >= SOFT_BLUR) continue;
-    const layer = scene.layers.find((entry) => entry.id === item.source?.layerId);
-    const size = sizeOf(ctx, item);
+    const layer = layerOf(model, ctx, item);
+    const size = mediaSizeOf(ctx, item);
     if (!layer || !size) continue;
     // A screen recording's subject is its pointer: a 10% box around where it was (recording.js).
     // A pointer outside a window recording's picture is no subject (null skips that moment).
@@ -500,14 +496,14 @@ export const NARROW_WINDOW = 40;
 
 /** narrow_window: footage seen through a window under 40% of its file's width with no face found. */
 export function narrowWindow(model, ctx) {
-  const scene = ctx.scene ?? ctx.speechScene;
+  const scene = sceneOf(model, ctx);
   if (!scene || !ctx.mediaSizes) return [];
   const findings = [];
   const step = Math.max(1, Math.round(model.fps / 10));
   for (const item of model.items) {
     if (item.kind !== "video" || item.source?.componentPath || item.blur >= SOFT_BLUR) continue;
-    const layer = scene.layers.find((entry) => entry.id === item.source?.layerId);
-    const size = sizeOf(ctx, item);
+    const layer = layerOf(model, ctx, item);
+    const size = mediaSizeOf(ctx, item);
     // A screen recording's detail crop is read by its pointer (screen_unreadable asks for them).
     if (!layer || !size || layer.recording) continue;
     const found = ctx.people?.[layer.src];
@@ -564,16 +560,16 @@ export function narrowWindow(model, ctx) {
  * is meant, or one a cover layer or a sticker hides, is waived or covered (covered layers are skipped).
  */
 export function burnedInMark(model, ctx) {
-  const scene = ctx.scene ?? ctx.speechScene;
+  const scene = sceneOf(model, ctx);
   if (!scene || !ctx.burnedMarks) return [];
   const findings = [];
   const step = Math.max(1, Math.round(model.fps / 10));
   for (const item of model.items) {
     if (item.kind !== "video" || item.source?.componentPath) continue;
     const marks = item.src ? ctx.burnedMarks[item.src] : null;
-    const layer = scene.layers.find((entry) => entry.id === item.source?.layerId);
+    const layer = layerOf(model, ctx, item);
     if (!marks?.length || !layer) continue;
-    const size = sizeOf(ctx, item);
+    const size = mediaSizeOf(ctx, item);
     const worst = new Map();
     for (let index = 0; index < model.times.length; index += step) {
       if (item.samples.opacity[index] < SHOWN || soft(item, index) || coveredAt(model, item, index)) continue;
@@ -667,7 +663,7 @@ export const screenLettering = (layer, size) => Boolean(layer.recording || size.
  * Each names the one crop call that takes the box out, its zoom and the share of the subject it cuts.
  */
 export function burnedText(model, ctx) {
-  const scene = ctx.scene ?? ctx.speechScene;
+  const scene = sceneOf(model, ctx);
   if (!scene || !ctx.burnedText) return [];
   const findings = [];
   const step = Math.max(1, Math.round(model.fps / 10));
@@ -675,8 +671,8 @@ export function burnedText(model, ctx) {
   for (const item of model.items) {
     if (item.kind !== "video" || item.source?.componentPath || !item.src) continue;
     const burned = ctx.burnedText[item.src];
-    const layer = scene.layers.find((entry) => entry.id === item.source?.layerId);
-    const size = sizeOf(ctx, item);
+    const layer = layerOf(model, ctx, item);
+    const size = mediaSizeOf(ctx, item);
     // A screen recording's own lettering (menus, its words) is its content, not a burned-in mark.
     if (!burned || !layer || !size || screenLettering(layer, size)) continue;
     const name = ctx.name(item);
@@ -834,15 +830,15 @@ function swapsFor(ctx, scene, layer, shot, claimed = []) {
  * not a subtitle (burned_in_mark, burned_text); the person who wants the dialogue shown waives it.
  */
 export function burnedSubtitles(model, ctx) {
-  const scene = ctx.scene ?? ctx.speechScene;
+  const scene = sceneOf(model, ctx);
   if (!scene || !ctx.burnedText) return [];
   const step = Math.max(1, Math.round(model.fps / 10));
   const shots = [];
   for (const item of model.items) {
     if (item.kind !== "video" || item.source?.componentPath || !item.src) continue;
     const burned = ctx.burnedText[item.src];
-    const layer = scene.layers.find((entry) => entry.id === item.source?.layerId);
-    const size = sizeOf(ctx, item);
+    const layer = layerOf(model, ctx, item);
+    const size = mediaSizeOf(ctx, item);
     if (!burned?.subtitles?.length || !layer || !size || screenLettering(layer, size)) continue;
     // Camera footage: only the lines that read as words (subtitleRanges keeps wordSubtitles), as word_load counts them.
     const ranges = subtitleRanges(burned);

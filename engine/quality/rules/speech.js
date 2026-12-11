@@ -22,7 +22,7 @@ import { effectiveMediaDuration, mediaPlaybackRange } from "../../playback.js";
 import { isRemapped } from "../../mediaTime.js";
 import { FILLERS, SOUND_TAG as TAG, cutWordsOf, plainWord, speechPieces } from "../../speech.js";
 import { drawnSize, readableRuns, readingTexts, sec } from "../analysis.js";
-import { hexRgba } from "../model.js";
+import { hexRgba, layerOf, sceneOf } from "../checkView.js";
 import { stringsOf } from "./text.js";
 import { LOUD_OVER, SILENT_UNDER, loudAtCut, pauseNear, peakBetween, soundLevels } from "../loudness.js";
 import { round as round3 } from "../../numbers.js";
@@ -237,8 +237,8 @@ function removedWords(scene, layer, range, transcript, pieces, siblings) {
 // between two pieces of one cut_speech voice, or with a clip of its take on the same clock).
 // `removed` holds the [start, end] file seconds of words left out on purpose; `carried(word)` is
 // true when a clip of the same take plays that word (the line goes on in the mix).
-export function heardEdges(ctx) {
-  const scene = ctx.speechScene;
+export function heardEdges(ctx, model = null) {
+  const scene = sceneOf(model, ctx);
   if (!scene) return [];
   const list = [];
   for (const entry of ctx.speech ?? []) {
@@ -274,7 +274,7 @@ export function heardEdges(ctx) {
 const bringsBack = (voice, from, to) => (voice.removed ?? []).some(([start, end]) => start < Math.max(from, to) && end > Math.min(from, to));
 
 // The heard layers with a transcript of two spoken words or more.
-const voices = (ctx) => heardEdges(ctx).filter((edge) => edge.words?.length >= 2);
+const voices = (ctx, model = null) => heardEdges(ctx, model).filter((edge) => edge.words?.length >= 2);
 
 // A sound effect: an audio file shorter than this (s), not music (sound.js soundEffectsOf counts the same).
 export const SFX_SECONDS = 3;
@@ -290,8 +290,8 @@ function untranscribedEffect(entry) {
 }
 
 /** Says in check's notes which heard sound the speech rules could not read. */
-function noteMissing(ctx, code) {
-  const scene = ctx.speechScene;
+function noteMissing(ctx, code, model = null) {
+  const scene = sceneOf(model, ctx);
   for (const entry of ctx.speech ?? []) {
     // A file with no sound, or a layer never heard (volume 0 or muted), has nothing to read: no note.
     if (untranscribedEffect(entry)) continue;
@@ -303,7 +303,7 @@ function noteMissing(ctx, code) {
 // ---------------------------------------------------------------- speech_cut
 
 // The out point: a word cut in half, or a sentence the file keeps saying.
-function outFinding(voice, ctx) {
+function outFinding(voice, ctx, model = null) {
   const { layer, transcript, range } = voice;
   const words = voice.words;
   const out = range.outSource;
@@ -335,13 +335,13 @@ function outFinding(voice, ctx) {
       : `"${layer.name}" stops mid-sentence: the voice goes on "${said(rest)}".`,
     measured,
     required: "end on a whole word, at the end of a sentence (or with the voice quiet for 0.6 s after it)",
-    fix: outFix(voice, ctx, { extend, out, words, rest }),
+    fix: outFix(voice, ctx, { extend, out, words, rest }, model),
   };
 }
 
-function outFix(voice, ctx, { extend, out, words, rest }) {
+function outFix(voice, ctx, { extend, out, words, rest }, model = null) {
   const { layer, range } = voice;
-  const scene = ctx.speechScene;
+  const scene = sceneOf(model, ctx);
   // Playing on would bring back a word left out on purpose (a muted swear): never offered.
   if (extend > 0 && extend <= MAX_MOVE && !bringsBack(voice, out, out + extend)) {
     const newEnd = range.heardEnd + extend;
@@ -369,7 +369,7 @@ function outFix(voice, ctx, { extend, out, words, rest }) {
 }
 
 // The in point: a word cut in half, or a start inside a sentence that began just before.
-function inFinding(voice, ctx) {
+function inFinding(voice, ctx, model = null) {
   const { layer, transcript, range } = voice;
   const words = voice.words;
   const at = range.inSource;
@@ -398,7 +398,7 @@ function inFinding(voice, ctx) {
     if (!(back > 0 && back <= MAX_MOVE) || bringsBack(voice, at - back, at)) return { kind: "hint", text: `Move the start of "${layer.name}" to the start of a sentence, or waive speech_cut if it is on purpose.` };
     const start = (layer.mediaStart ?? 0) - back;
     const properties = { mediaOffset: round3(Math.max(0, (layer.mediaOffset ?? 0) - back)), mediaStart: round3(Math.max(0, start)), ...(Number.isFinite(duration) && layer.mediaDuration > 0 ? { mediaDuration: round3(duration + back) } : {}) };
-    const crossed = cutCrossed(ctx.speechScene, layer, range.heardStart, range.heardStart - back);
+    const crossed = cutCrossed(sceneOf(model, ctx), layer, range.heardStart, range.heardStart - back);
     // A video drawn earlier would cover what is before it, so only a sound starts earlier by itself.
     const safe = layer.type === "audio" && start >= 0 && !range.faded && !(layer.playbackWindows ?? []).length && !crossed;
     // mediaStart is 0 or more (update_layer refuses less): the part of the shift before the scene start is
@@ -542,16 +542,16 @@ function loudInFinding(edge) {
 
 /** speech_cut: a voice clip that stops or starts inside a word or a sentence (gates). */
 export function speechCut(model, ctx) {
-  noteMissing(ctx, "speech_cut");
+  noteMissing(ctx, "speech_cut", model);
   const findings = [];
   const effects = new Set((ctx.speech ?? []).filter(untranscribedEffect).map((entry) => entry.layer));
-  for (const edge of heardEdges(ctx)) {
+  for (const edge of heardEdges(ctx, model)) {
     if (effects.has(edge.layer)) continue;
     const voice = edge.words?.length >= 2 ? edge : null;
     // A file that ends mid-sentence comes first: no move of the end inside the file fixes it.
     const fileEnds = edge.sound && edge.range.outSource >= edge.sound.duration - 0.05;
-    if (!edge.joinedIn) findings.push((voice && inFinding(voice, ctx)) || loudInFinding(edge));
-    if (!edge.joinedOut) findings.push((fileEnds && loudOutFinding(edge)) || (voice && outFinding(voice, ctx)) || loudOutFinding(edge));
+    if (!edge.joinedIn) findings.push((voice && inFinding(voice, ctx, model)) || loudInFinding(edge));
+    if (!edge.joinedOut) findings.push((fileEnds && loudOutFinding(edge)) || (voice && outFinding(voice, ctx, model)) || loudOutFinding(edge));
   }
   return findings.filter(Boolean);
 }
@@ -629,12 +629,12 @@ function mutedBetween(scene, layer, from, to) {
  * on purpose waives it with a reason.
  */
 export function speechUnplayed(model, ctx) {
-  const scene = ctx.speechScene;
+  const scene = sceneOf(model, ctx);
   const lines = (ctx.savedLines ?? []).filter((line) => line?.layerId && line.text && Number.isFinite(line.from) && Number.isFinite(line.to));
   if (!scene || !lines.length) return [];
-  const layerOf = (line) => scene.layers.find((layer) => layer.id === line.layerId);
-  const playing = lines.filter((line) => { const layer = layerOf(line); return layer && layer.enabled !== false; });
-  if (!playing.length || playing.some((line) => !mutedBetween(scene, layerOf(line), line.from, line.to))) return [];
+  const findLayer = (line) => layerOf(model, ctx, line.layerId);
+  const playing = lines.filter((line) => { const layer = findLayer(line); return layer && layer.enabled !== false; });
+  if (!playing.length || playing.some((line) => !mutedBetween(scene, findLayer(line), line.from, line.to))) return [];
   const count = (line) => String(line.text).split(/\s+/).filter(Boolean).length;
   const best = [...playing].sort((a, b) => (!!a.partial - !!b.partial) || (!!a.slowed - !!b.slowed) || (Math.min(12, count(b)) - Math.min(12, count(a))) || a.from - b.from)[0];
   const name = best.layer ?? best.layerId;
@@ -643,7 +643,7 @@ export function speechUnplayed(model, ctx) {
   const keep = JSON.stringify({ ops: [{ op: "keep_line", layer: name, ...what }] });
   const shown = playing.slice(0, 3).map((line) => `${line.layer ?? line.layerId} "${String(line.text).replaceAll('"', "'").slice(0, 60)}" ${sec(line.from)}-${sec(line.to)} s`).join(" · ");
   return [{
-    rule: "speech_unplayed", severity: "warn", layerId: layerOf(best).id, at: sec(best.from),
+    rule: "speech_unplayed", severity: "warn", layerId: findLayer(best).id, at: sec(best.from),
     message: `the clips say ${playing.length} line${playing.length === 1 ? "" : "s"} and the edit plays none: every clip is muted where it speaks.`,
     measured: `${shown}${playing.length > 3 ? ` +${playing.length - 3} more` : ""}`,
     required: "at least one line the clips say is heard, or a waiver saying the edit is silent on purpose",
@@ -657,15 +657,15 @@ export function speechUnplayed(model, ctx) {
  * keep_line, which plays only that line (and the text already shows it, so it adds no subtitle).
  */
 function mutedLines(model, ctx) {
-  const scene = ctx.speechScene;
+  const scene = sceneOf(model, ctx);
   const lines = (ctx.clipLines ?? []).filter((line) => line?.layerId && line.text && Number.isFinite(line.from) && Number.isFinite(line.to));
   if (!scene || !lines.length) return [];
   const strings = shownStrings(model);
   if (!strings.length) return [];
-  const heard = voices(ctx).flatMap(heardWords);
+  const heard = voices(ctx, model).flatMap(heardWords);
   const findings = [];
   for (const line of lines) {
-    const layer = scene.layers.find((other) => other.id === line.layerId);
+    const layer = layerOf(model, ctx, line.layerId);
     if (!layer || layer.type !== "video" || layer.enabled === false || !mutedBetween(scene, layer, line.from, line.to)) continue;
     const words = String(line.text).split(/\s+/).map(plainWord).filter(Boolean);
     if (words.length < 2) continue;
@@ -708,7 +708,7 @@ function mutedLines(model, ctx) {
 }
 
 function captionGaps(model, ctx) {
-  const voicesHere = voices(ctx);
+  const voicesHere = voices(ctx, model);
   if (!voicesHere.length) return [];
   const captions = captionStretches(model);
   if (!captions.length) return [];
@@ -788,7 +788,7 @@ function shownStrings(model) {
  * says, the spoken captions must look different: in quotes, or another font, style or color.
  */
 export function speechQuotes(model, ctx) {
-  const voicesHere = voices(ctx);
+  const voicesHere = voices(ctx, model);
   if (!voicesHere.length) return [];
   const heard = voicesHere.flatMap(heardWords);
   const speaking = voicesHere.map(({ range }) => ({ start: range.heardStart, end: range.heardEnd }));

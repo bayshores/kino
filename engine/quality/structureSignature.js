@@ -17,7 +17,7 @@
 //   title {at, x, y, size} | null  the first designed text: when (share), center and size (shares)
 //   colors [hex]                   the 3 colors kino painted most (quantized), by screen time and area
 import { coversFrame, readingTexts, speechTimed, sec } from "./analysis.js";
-import { boxAt, hexRgba, isGradient } from "./model.js";
+import { boxAt, hexRgba, isGradient } from "./checkView.js";
 import { techniquesUsed } from "./techniques.js";
 
 export const STRUCTURE_VERSION = 1;

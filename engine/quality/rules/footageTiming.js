@@ -5,7 +5,7 @@ import { SAME_SHOT } from "../returns.js";
 import { sec } from "../analysis.js";
 import { constantSpeed, isReversed } from "../../mediaTime.js";
 import { LOW_CONFIDENCE, lowRuns } from "../../pin.js";
-import { boxAt, itemById, visibleBoxAt } from "../model.js";
+import { boxAt, directItemOf, itemById, layerOf, sceneOf, visibleBoxAt } from "../checkView.js";
 import { coveredAt, plateChanges } from "../techniques.js";
 import { aloneFrames, lookDifference, SAME_FRAMING, SAME_LIGHT } from "./sourcePixels.js";
 import { breakAfter, heardEdges, heardWords } from "./speech.js";
@@ -89,10 +89,9 @@ export function jumpCut(model, ctx) {
 }
 
 function jumpCandidates(model, ctx) {
-  const scene = ctx.scene ?? ctx.speechScene;
+  const scene = sceneOf(model, ctx);
   if (!scene) return [];
   const findings = [];
-  const layersById = new Map((scene.layers ?? []).map((layer) => [layer.id, layer]));
   const diagonal = Math.hypot(model.width, model.height);
   const reach = Math.max(1, Math.round(JUMP_WINDOW * model.fps));
   // The shot changes the checker already finds: the top full-frame picture changing.
@@ -102,8 +101,8 @@ function jumpCandidates(model, ctx) {
     const before = Math.max(0, change.index - 1), at = change.index;
     // Black or a smaller picture between them (a phone screen on black) is a cutaway, not a jump.
     if (from.samples.opacity[before] < 0.9) continue;
-    const fromLayer = layersById.get(from.source?.layerId);
-    const toLayer = layersById.get(to.source?.layerId);
+    const fromLayer = layerOf(model, ctx, from);
+    const toLayer = layerOf(model, ctx, to);
     if (!fromLayer || !toLayer) continue;
     // The skip in the file: how much later the second shot is than the first would have played on to.
     const gap = mediaFrameState(toLayer, model.times[at]).sourceTime - mediaFrameState(fromLayer, model.times[before]).sourceTime - (model.times[at] - model.times[before]);
@@ -184,7 +183,7 @@ export function freezeCue(ctx, scene, time) {
 // where the clip starts). Cuts sit on hits and words, so a cue there proves nothing: it blocks.
 function frozenFinding(ctx, item, from, to, model, how, other = null, onCut = false) {
   const start = model.times[from], end = model.times[to] + 1 / model.fps;
-  const cue = onCut ? null : freezeCue(ctx, ctx.scene ?? ctx.speechScene, start);
+  const cue = onCut ? null : freezeCue(ctx, sceneOf(model, ctx), start);
   return {
     rule: "frozen_footage", severity: cue ? "warn" : "error", itemId: item.id, itemIds: other ? [other.id, item.id] : [item.id], at: sec(start),
     message: `${ctx.name(item)} shows a frozen picture from ${sec(start)} to ${sec(end)} s (${how})${cue ? `, placed on ${cue}: a designed freeze warns, an accidental stall blocks` : ""}.`,
@@ -226,13 +225,12 @@ export function nativeStill(holds, from, to) {
 
 /** frozen_footage: a clip on screen whose picture stops (a speed of 0, a held first or last frame, or a still of it). */
 export function frozenFootage(model, ctx) {
-  const scene = ctx.scene ?? ctx.speechScene;
+  const scene = sceneOf(model, ctx);
   if (!scene) return [];
   const findings = [];
-  const layersById = new Map((scene.layers ?? []).map((layer) => [layer.id, layer]));
   const back = Math.max(1, Math.round(FREEZE_WINDOW * model.fps));
   for (const item of model.items) {
-    const layer = item.kind === "video" ? layersById.get(item.source?.layerId) : null;
+    const layer = item.kind === "video" ? layerOf(model, ctx, item) : null;
     if (!layer) continue;
     const sourceAt = (index) => mediaFrameState(layer, model.times[index]).sourceTime;
     const stopped = (index) => {
@@ -292,21 +290,15 @@ export function frozenFootage(model, ctx) {
  * cut counts for as long as it is held.
  */
 export function sourceCut(model, ctx) {
-  const scene = ctx.scene;
+  const scene = sceneOf(model, ctx);
   if (!scene || !ctx.mediaShots) return [];
   const findings = [];
-  const directItems = new Map();
-  for (const entry of model.items) {
-    if (entry.source?.layerId && !entry.source?.componentPath && !directItems.has(entry.source.layerId)) {
-      directItems.set(entry.source.layerId, entry);
-    }
-  }
   for (const layer of scene.layers ?? []) {
     if (layer.type !== "video" || layer.visible === false || !layer.src) continue;
     const cuts = layerSpanCuts(layer, ctx.mediaShots[layer.src], scene.duration);
     const changes = cuts.length ? null : layerSpanChanges(layer, ctx.mediaShots[layer.src], scene.duration);
     if (!cuts.length && !changes) continue;
-    const item = directItems.get(layer.id);
+    const item = directItemOf(model, layer.id);
     const name = item ? ctx.name(item) : layer.name ?? layer.id;
     if (changes) { findings.push(changesFinding(name, layer, item, changes)); continue; }
     const cut = farthestCut(cuts);
@@ -368,20 +360,14 @@ function changesFinding(name, layer, item, { runs, move }) {
  * than 0.3 s; the layer holds its last good place there, so it may sit off the object.
  */
 export function trackLost(model, ctx) {
-  const scene = ctx.scene ?? ctx.speechScene;
+  const scene = sceneOf(model, ctx);
   if (!scene) return [];
   const findings = [];
-  const itemsByLayerId = new Map();
-  for (const entry of model.items) {
-    if (entry.source?.layerId && !entry.source.instanceId && !itemsByLayerId.has(entry.source.layerId)) {
-      itemsByLayerId.set(entry.source.layerId, entry);
-    }
-  }
   for (const layer of scene.layers ?? []) {
     if (!layer.pin) continue;
     const runs = lowRuns(layer.pin.path, 0.3);
     if (!runs.length) continue;
-    const item = itemsByLayerId.get(layer.id);
+    const item = directItemOf(model, layer.id);
     const where = runs.map((run) => `${sec(run.start)}-${sec(run.end)} s`).join(", ");
     findings.push({
       rule: "track_lost", severity: "warn", itemId: item?.id ?? layer.id, at: sec(runs[0].start),
@@ -426,8 +412,8 @@ function sameMoment(one, two) {
 }
 
 export function clipReuse(model, ctx) {
-  if (model.duration < REUSE_SECONDS || !ctx.scene) return [];
-  const layersById = new Map((ctx.scene.layers ?? []).map((layer) => [layer.id, layer]));
+  const scene = sceneOf(model, ctx);
+  if (model.duration < REUSE_SECONDS || !scene) return [];
   const videos = model.items.filter((item) => item.kind === "video" && item.src && !item.isMask);
   // The video that fills the frame at each sample: the topmost playing one covering 90% of it.
   const shown = model.times.map((_, index) => {
@@ -461,7 +447,7 @@ export function clipReuse(model, ctx) {
     // Group the shots by moment: a shot joins the first group it shows the same moment as.
     const groups = [];
     for (const shot of entry.shots) {
-      const layer = layersById.get(shot.item.source?.layerId ?? shot.item.id);
+      const layer = layerOf(model, ctx, shot.item);
       shot.range = shotRange(layer, model.times[shot.first], model.times[shot.last] + step);
       if (!shot.range) continue;
       const group = groups.find((other) => other.some((member) => sameMoment(member.range, shot.range)));

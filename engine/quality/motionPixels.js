@@ -12,7 +12,7 @@
 // Brightness is the mean Rec.709 luma of the encoded pixels (0 to 255), the number ffmpeg calls
 // YAVG. A plain dissolve moves it in a straight line; linear light would dip in every dissolve.
 import { cuts, sec } from "./analysis.js";
-import { area, boxAt, chainOf, frameAt, intersection, runs, tweensOf, visibleBoxAt } from "./model.js";
+import { area, boxAt, chainOf, frameAt, intersection, itemById, layerOf, runs, sceneOf, tweensOf, visibleBoxAt } from "./checkView.js";
 import { coveredAt, techniquesUsed, transitions } from "./techniques.js";
 import { CUE_WINDOW, cutInOf, freezeCue, frozenFootage, plannedFreeze } from "./rules/footage.js";
 import { mediaFrameState } from "../playback.js";
@@ -141,7 +141,7 @@ function wipedAt(model, item, index) {
 
 function wipedNow(model, item, index) {
   const chain = chainOf(model, item);
-  const masks = chain.map((entry) => entry.maskId).filter(Boolean).map((id) => model.items.find((entry) => entry.id === id)).filter(Boolean);
+  const masks = chain.map((entry) => entry.maskId).filter(Boolean).map((id) => itemById(model, id)).filter(Boolean);
   if (masks.some((mask) => boxMovingAt(model, mask, index))) return true;
   const box = visibleBoxAt(model, item, index);
   return model.items.some((other) => other.z > item.z && !chain.includes(other) && other.kind !== "audio" && !other.isMask
@@ -326,7 +326,7 @@ export async function lumaJump(model, ctx) {
       const over = high - Math.max(first, last), under = Math.min(first, last) - low;
       if (Math.max(over, under) > DIP_LEVELS) {
         const peak = points.find((point) => point.level === (over >= under ? high : low));
-        const item = model.items.find((entry) => entry.id === window.transition.itemId);
+        const item = itemById(model, window.transition.itemId);
         add({
           rule: "luma_jump", severity: "error", itemId: window.transition.itemId, at: sec(peak.time), until: sec(points.at(-1).time),
           measured: `brightness ${round(first)} to ${round(over >= under ? high : low)} to ${round(last)} (0-255) in the ${tag ?? "transition"} at ${sec(window.transition.at)}s`,
@@ -350,7 +350,7 @@ export async function lumaJump(model, ctx) {
         if (near(cutTimes, points[j].time - tolerance, points[i].time + tolerance)) continue;
         // A pop explains only the step it is in; the rest of its window is the footage's own.
         if (window.pop && !(points[j].time <= window.at[1] + tolerance && points[i].time >= window.at[0] - tolerance)) continue;
-        const how = window.transition ? `during the ${tag ?? "transition"} into ${ctx.name(model.items.find((entry) => entry.id === window.transition.itemId))}`
+        const how = window.transition ? `during the ${tag ?? "transition"} into ${ctx.name(itemById(model, window.transition.itemId))}`
           : window.item ? `as ${ctx.name(window.item)} ${windowKind(model, window)}` : "";
         add({
           rule: "luma_jump", severity: "error", itemId: window.transition?.itemId ?? window.item?.id, at: sec(points[j].time), until: sec(points[i].time),
@@ -384,7 +384,7 @@ function opacitySpan(model, item, at) {
 // fades (its opacity times its share of the frame moves under 2%).
 const SHOTS_COVER = 0.97;
 function shotsOnly(model, window) {
-  const shots = [window.transition.from, window.transition.itemId].map((id) => model.items.find((item) => item.id === id)).filter(Boolean);
+  const shots = [window.transition.from, window.transition.itemId].map((id) => itemById(model, id)).filter(Boolean);
   if (shots.length < 2) return false;
   const inShots = new Set(shots.flatMap((shot) => chainOf(model, shot)));
   const frame = { x0: 0, y0: 0, x1: model.width, y1: model.height };
@@ -481,11 +481,11 @@ export async function frozenPicture(model, ctx) {
   const known = (() => { try { return frozenFootage(model, ctx); } catch { return []; } })();
   const findings = [];
   let unmeasured = false;
-  const layerOf = (item) => ctx.scene?.layers?.find((layer) => layer.id === item.source?.layerId) ?? null;
+  const scene = sceneOf(model, ctx);
   for (const span of spans) {
     const points = frames.filter(({ time }) => time >= span.from - 1e-6 && time <= span.to + 1e-6);
     if (points.length < 2) { unmeasured = true; continue; }
-    const layer = layerOf(span.item);
+    const layer = layerOf(model, ctx, span.item);
     const sourceAt = (time) => (layer ? mediaFrameState(layer, time).sourceTime : null);
     // A screen recording with its pointer moving over a still app is not frozen: only the
     // stretches where the recorded pointer also stays put are reported.
@@ -503,7 +503,7 @@ export async function frozenPicture(model, ctx) {
     };
     const reportStill = (from, to) => {
       if (to - from < FREEZE_MIN - 1e-6) return;
-      if (layer && plannedFreeze(ctx.scene, layer.id, from, to)) return;
+      if (layer && plannedFreeze(scene, layer.id, from, to)) return;
       // Something moves on or over the held picture all through the hold: alive, not frozen.
       if (aliveDuring(model, span.item, from, to)) return;
       if (known.some((finding) => (finding.itemIds ?? [finding.itemId]).includes(span.item.id) && finding.at <= to + 0.1 && finding.at >= from - 1)) return;
@@ -511,7 +511,7 @@ export async function frozenPicture(model, ctx) {
       // A still placed on a sound hit or a spoken line is a designed beat: it warns. Not at the
       // shot's own cut-in: cuts sit on hits and words, and a stall there is an accident.
       const onCut = from - cutInOf(model, span.item, frameAt(model, from)) <= CUE_WINDOW;
-      const cue = onCut ? null : freezeCue(ctx, ctx.scene ?? ctx.speechScene, from);
+      const cue = onCut ? null : freezeCue(ctx, scene, from);
       findings.push({
         rule: "frozen_picture", severity: cue ? "warn" : "error", itemId: span.item.id, at: sec(from), until: sec(to),
         measured: `picture inside the layer changes under ${FREEZE_DIFF * 100}% for ${sec(to - from)} s${source}`,

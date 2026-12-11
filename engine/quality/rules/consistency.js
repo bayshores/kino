@@ -23,7 +23,7 @@ import { CUT_TIMING_TAGS, PLAIN_TAGS } from "../../techniques.js";
 import { cuts, designedTexts, drawnSize, readableAt, readingTexts, sec, speechTimed, typeLimits } from "../analysis.js";
 import { textSlideSamples } from "./style.js";
 import { isCredit } from "./tells.js";
-import { area, chainOf, fillColorsAt, hexRgba, intersection, isDecor, isGradient, longestRun, runs, visibleBoxAt } from "../model.js";
+import { area, chainOf, cuesOf, fillColorsAt, hexRgba, intersection, isDecor, isGradient, layerOf, layersOf, longestRun, mediaSizeOf, runs, sceneOf, visibleBoxAt } from "../checkView.js";
 import { mediaFrameState, mediaPlaybackRange } from "../../playback.js";
 import { subjectOnScene } from "../../sourceView.js";
 import { boxNear } from "./footage.js";
@@ -263,9 +263,9 @@ function logoOpacity(model, item, index) {
 // What makes two logo layers look different: the file or the drawing, a glow, and an outline
 // drawn in place of a fill. A color swap (a dark mark on a light card) and a reveal mask are the
 // same mark: viewers read them as one.
-function logoLook(item, ctx) {
-  // The raw layer (ctx.scene) holds the drawing: a path's points, a stroke.
-  const layer = ctx.scene?.layers?.find((entry) => entry.id === item.source?.layerId) ?? {};
+function logoLook(model, item, ctx) {
+  // The raw layer holds the drawing: a path's points, a stroke.
+  const layer = layerOf(model, ctx, item) ?? {};
   const shape = item.src ?? (item.kind === "text" ? `${familyKey(item.fontFamily)}|${String(item.text).trim().toLowerCase()}` : JSON.stringify(layer.path ?? layer.points ?? layer.d ?? item.kind));
   const glow = item.shadow?.blur > 8 ? "glow" : "";
   const outline = !paintShows(item.fill) && layer.strokeWidth > 0 ? "outline" : "";
@@ -297,7 +297,7 @@ export function brandConsistency(model, ctx) {
   }
   const looks = new Map();
   for (const item of logos) {
-    const look = logoLook(item, ctx);
+    const look = logoLook(model, item, ctx);
     if (!looks.has(look)) looks.set(look, []);
     looks.get(look).push(item);
   }
@@ -541,8 +541,8 @@ const PACE_HOLD = 12;
 // The story and music turns where the pace may change: marker cues (set_cues), the start and end
 // of each sound layer's play, and the spine's beat edges.
 function paceTurns(model, ctx) {
-  const turns = (ctx.cues ?? []).filter((cue) => cue.kind === "marker").map((cue) => cue.time);
-  for (const layer of ctx.scene?.layers ?? []) {
+  const turns = cuesOf(model, ctx, "marker").filter((cue) => cue.kind === "marker").map((cue) => cue.time);
+  for (const layer of layersOf(model, ctx)) {
     if (layer.type !== "audio") continue;
     const range = mediaPlaybackRange(layer, model.duration);
     if (range) turns.push(range.start, range.end);
@@ -804,18 +804,17 @@ function deliberateType(model, ctx, item) {
  * (ctx.people, people.js): a warning then, since a detector can be wrong.
  */
 export function overlayCoversSubject(model, ctx) {
-  const scene = ctx.scene;
+  const scene = sceneOf(model, ctx);
   if (!scene) return [];
-  const byId = new Map(scene.layers.map((layer) => [layer.id, layer]));
   const findings = [];
   for (const item of model.items) {
-    const layer = item.kind === "video" && !item.source?.componentPath ? byId.get(item.source?.layerId) : null;
+    const layer = item.kind === "video" && !item.source?.componentPath ? layerOf(model, ctx, item) : null;
     if (!layer) continue;
     const marked = layer.subjectBoxes?.src === layer.src && layer.subjectBoxes.boxes.length > 0;
     const found = marked ? null : ctx.people?.[layer.src];
     if (!marked && !found?.samples?.length) continue;
-    const size = ctx.mediaSizes?.[layer.src];
-    const aspect = size?.width > 0 && size?.height > 0 ? size.width / size.height : 16 / 9;
+    const size = mediaSizeOf(ctx, layer);
+    const aspect = size ? size.width / size.height : 16 / 9;
     const chain = chainOf(model, item);
     // Overlays: drawn layers above the footage, not its frame or a scrim over all of it.
     // An outline (a focus ring around the subject) leaves it in view: only filled shapes count.

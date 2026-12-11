@@ -10,7 +10,7 @@
 //    m mono 0 or 1, n words bucket (0: 1 word, 1: 2-3, 2: 4-7, 3: 8+), d designed type or logo 0 or 1,
 //    o 1 on type drawn under a cut-out of a subject (cut_out, cutoutOf), left out otherwise}.
 import { cuts, designedTexts, sec, speechTimed } from "./analysis.js";
-import { area, frameAt, insideShare, isDecor, isText, overlapArea, visibleBoxAt } from "./model.js";
+import { area, frameAt, insideShare, isDecor, isText, overlapArea, visibleBoxAt } from "./checkView.js";
 
 // A picture or clip covering this share of the frame is the backdrop.
 const BACKDROP = 0.6;

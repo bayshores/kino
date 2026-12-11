@@ -4,7 +4,7 @@
 // at those times, `width` pixels wide, with the items in `hide` left out (with `solo`, only those
 // items over a plain `background` color), and resolves to [{time, pixels (RGBA bytes), width, height}].
 import { drawnSize, readableAt, readingTexts, scaleOf, sec } from "./analysis.js";
-import { area, boxAt, contrastOf, fillColorsAt, hexRgba, insideShare, luminance, overlapArea, paintColors, roundBox, runs, tweensOf } from "./model.js";
+import { area, boxAt, contrastOf, fillColorsAt, hexRgba, insideShare, luminance, overlapArea, paintColors, roundBox, runs, tweensOf } from "./checkView.js";
 
 const CONTRAST_FRAMES = 60;
 const CONTRAST_WIDTH = 384;

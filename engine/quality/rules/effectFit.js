@@ -25,7 +25,7 @@
 import { cueMotives, SNAP_FRAMES } from "../../blocks/moves/impact.js";
 import { mediaFrameState } from "../../playback.js";
 import { sec } from "../analysis.js";
-import { itemById } from "../model.js";
+import { cuesOf, itemById, layerOf } from "../checkView.js";
 import { plateChanges, punches, techniquesUsed, textEntrances } from "../techniques.js";
 import { peopleNear } from "./people.js";
 import { soundEffectsOf } from "./sound.js";
@@ -154,7 +154,7 @@ function removal(model, use) {
 // A face in the clip talking at `time`: the clip's own voice says a word, or a face is found in
 // it while any word is heard.
 function talkingFace(model, ctx, item, time) {
-  const layer = item && ctx.scene?.layers?.find((entry) => entry.id === item.source?.layerId);
+  const layer = item && layerOf(model, ctx, item);
   if (!layer || layer.type !== "video") return false;
   const near = (word) => word.start <= time + 0.3 && word.end >= time - 0.2;
   let heard = false;
@@ -191,7 +191,7 @@ const oneEach = (entries) => {
 };
 
 export function effectFit(model, ctx) {
-  const cues = ctx.triggerCues ?? [];
+  const cues = cuesOf(model, ctx, "trigger");
   if (!musicEdit(cues)) return [];
   const findings = [];
   const finding = (reason, at, measured, required, message, hint, extra = {}) => findings.push({
@@ -254,7 +254,7 @@ export function effectFit(model, ctx) {
   // A hit at a raw time that a cut explains is the same one effect, on the time its first part lands.
   const hits = [...(model.moves ?? []).filter((move) => move.trigger?.kind === "hit").map((move) => ({ id: move.id, time: cues.find((cue) => cue.name === move.trigger.cue)?.time ?? move.trigger.at })),
     ...effects.filter((entry) => entry.hitKind === "hit").flatMap((entry) => [{ id: entry.move, time: entry.hitAt }, { id: entry.move, time: entry.cutAt }])];
-  const sounds = soundEffectsOf(ctx).filter((entry) => !hits.some((hit) => onCue(entry.at, hit.time)));
+  const sounds = soundEffectsOf(ctx, model).filter((entry) => !hits.some((hit) => onCue(entry.at, hit.time)));
   const whatOf = (entry) => (hits.some((hit) => hit.id === entry.move) ? "hit" : TAG_WORDS[entry.tag]);
   const all = [...oneEach(effects).map((entry) => ({ at: entry.at, what: whatOf(entry) })), ...texts.map((entry) => ({ at: entry.at, what: entry.tag })),
     ...sounds.map((entry) => ({ at: entry.at, what: `sound ${entry.layer.name ?? entry.layer.id}` }))].sort((a, b) => a.at - b.at);
@@ -267,7 +267,7 @@ export function effectFit(model, ctx) {
   }
 
   // a text animation or sound effect needs something under it too: a cue, a shot change or a word.
-  const words = heardEdges(ctx).filter((edge) => edge.words?.length).flatMap((edge) => heardWords({ words: edge.words, range: edge.range }).map((word) => word.start));
+  const words = heardEdges(ctx, model).filter((edge) => edge.words?.length).flatMap((edge) => heardWords({ words: edge.words, range: edge.range }).map((word) => word.start));
   const placed = (at) => cues.some((cue) => cue.kind !== "onset" && cue.kind !== "beat" && onCue(at, cue.time) && (cue.kind !== "marker" || !SONG.test(cue.name ?? "") || fitted(cue)))
     || changes.some((time) => Math.abs(time - at) <= EARLY + step) || words.some((time) => Math.abs(time - at) <= 0.1);
   // Text may start 0.1 to 0.3 s after a cut or the scene's start (first_entrance asks for that delay).

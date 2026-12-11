@@ -8,6 +8,7 @@
 import { cropOnSource } from "../../sourceView.js";
 import { mediaFrameState } from "../../playback.js";
 import { sec } from "../analysis.js";
+import { layerOf, mediaSizeOf, sceneOf } from "../checkView.js";
 import { coveredAt } from "../techniques.js";
 
 // A person counts when their box is this tall a share of the picture shown (a passer-by far away does not).
@@ -88,16 +89,16 @@ function headless(sample, bounds) {
 
 /** head_cut_off: a person's head is out of the picture inside a clip for a second or more. */
 export function headCutOff(model, ctx) {
-  const scene = ctx.scene;
+  const scene = sceneOf(model, ctx);
   if (!scene || !ctx.people) return [];
   const findings = [];
   const step = Math.max(1, Math.round(model.fps / 10));
   for (const item of model.items) {
     if (item.kind !== "video" || item.source?.componentPath) continue;
-    const layer = scene.layers.find((entry) => entry.id === item.source?.layerId);
+    const layer = layerOf(model, ctx, item);
     const found = layer && ctx.people[layer.src];
     if (!found?.samples?.length) continue;
-    const size = ctx.mediaSizes?.[layer.src] ?? null;
+    const size = mediaSizeOf(ctx, layer);
     let run = null, worst = null;
     const close = () => {
       if (run && run.to - run.from >= CUT_SECONDS - 1e-6 && (!worst || run.to - run.from > worst.to - worst.from)) worst = run;

@@ -2,7 +2,7 @@
 import { charactersOf, drawnSize, readableFloor, readableRuns, readingTexts, recommendedHold, sec, typeLimits, wordsOf } from "../analysis.js";
 
 export { typeLimits };
-import { boxAt, longestRun, roundBox, runs, tweensOf } from "../model.js";
+import { boxAt, longestRun, roundBox, runs, tweensOf } from "../checkView.js";
 
 // A text layer's name and what it says, once when its name is already its text.
 function labelOf(ctx, item, text) {

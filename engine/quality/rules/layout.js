@@ -1,7 +1,7 @@
 // Layout rules. Gates: overlap, safe_zone. Warnings: centered_run, card_grid, accent_stripe,
 // glow_blob_pill.
 import { atFullOpacity, coversFrame, isPortrait, primaryItems, readingTexts, scaleOf, sec, sections } from "../analysis.js";
-import { area, boxAt, chainOf, frameAt, insideShare, intersection, itemById, longestRun, movingAt, overlapArea, roundBox, runs, tweensOf, visibleBoxAt } from "../model.js";
+import { area, boxAt, chainOf, frameAt, insideShare, intersection, itemById, longestRun, movingAt, overlapArea, roundBox, runs, tweensOf, visibleBoxAt } from "../checkView.js";
 
 /**
  * Safe zones, as insets from each edge in shares of the frame. Each says where its numbers come

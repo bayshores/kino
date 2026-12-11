@@ -5,7 +5,7 @@
 // the deblock effect's parameters from it. Pure: the frames come from the caller `draw`, which
 // renders the layer alone at full scene size (check: ctx.renderFrames with solo; the
 // deblock_upscaled edit: backend/agent/upscale-blocks.mjs).
-import { area, intersection, visibleBoxAt } from "./model.js";
+import { area, intersection, itemById, mediaSizeOf, visibleBoxAt } from "./checkView.js";
 import { blockiness, blockStep, deblockFor, sourceGrid } from "./liftDark.js";
 import { sourceAcross, upscaledSamples, UPSCALE_MAX } from "./rules/footage.js";
 
@@ -80,8 +80,8 @@ export async function addUpscaleBlocks(model, ctx, findings) {
   const wanted = findings.filter((finding) => finding.rule === "soft_upscale" && finding.itemId);
   let measured = 0;
   for (const finding of wanted) {
-    const item = model.items.find((entry) => entry.id === finding.itemId);
-    const shot = item && upscaleShot(model, item, ctx.mediaSizes[item.src]);
+    const item = itemById(model, finding.itemId);
+    const shot = item && upscaleShot(model, item, mediaSizeOf(ctx, item));
     if (!shot) continue;
     if (measured >= MAX_MEASURED) { ctx.note(`soft_upscale: block steps measured on the first ${MAX_MEASURED} shots; deblock_upscaled measures the rest.`); break; }
     measured += 1;

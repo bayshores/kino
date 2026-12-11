@@ -15,6 +15,7 @@ import { mediaPlaybackRange, mediaSoundTime } from "../../playback.js";
 import { FOLLOW_LAGS, musicFollow, withoutCuts } from "../../musicDrive.js";
 import { songPlays } from "../../songPlay.js";
 import { sec } from "../analysis.js";
+import { sceneOf } from "../checkView.js";
 
 const BANDS = ["low", "mid", "high"];
 // The best band's lift under this reads as motion that ignores the music.
@@ -89,7 +90,7 @@ export const followWords = (bands) => BANDS.filter((band) => bands[band]).map((b
 
 /** music_follow: the picture ignores the song (no band lifts it 15%), or its motion trails the hits. */
 export function musicIgnored(model, ctx) {
-  const scene = ctx.speechScene ?? ctx.scene;
+  const scene = sceneOf(model, ctx);
   const found = sceneMusicFollow(model, scene, ctx.musicBands);
   if (!found) return [];
   const [band, driver] = Object.entries(found.bands).sort((a, b) => b[1].lift - a[1].lift)[0];

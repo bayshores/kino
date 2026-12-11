@@ -1,5 +1,5 @@
 // Measurements several rules share: what is readable when, sections and cuts, and motions.
-import { area, boxAt, chainOf, insideShare, intersection, isDecor, isText, itemById, runs, tweensOf, visibleBoxAt } from "./model.js";
+import { area, boxAt, chainOf, insideShare, intersection, isDecor, isText, itemById, runs, tweensOf, visibleBoxAt } from "./checkView.js";
 
 /** Sizes in the rules are for 1080 px on the short side; this scales them to the frame. */
 export const scaleOf = (model) => Math.min(model.width, model.height) / 1080;

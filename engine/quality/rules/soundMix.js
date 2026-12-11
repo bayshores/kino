@@ -5,6 +5,7 @@ import { enabledAnimations } from "../../animationEnabled.js";
 import { mediaPlaybackRange } from "../../playback.js";
 import { isRemapped } from "../../mediaTime.js";
 import { sec } from "../analysis.js";
+import { cuesOf, sceneOf } from "../checkView.js";
 import { isPump } from "../../soundActions.js";
 import { levelBetween, soundLevels } from "../loudness.js";
 import { FRAGMENT_WORDS, TALKING_BEFORE, breakAfter, continues, heardEdges, isFiller } from "./speech.js";
@@ -54,9 +55,9 @@ const DUCKED = 0.25;
 
 /** speech_fragment: a layer that starts on the dangling end of a sentence said before it. */
 export function speechFragment(model, ctx) {
-  const scene = ctx.speechScene;
+  const scene = sceneOf(model, ctx);
   if (!scene) return [];
-  const edges = heardEdges(ctx);
+  const edges = heardEdges(ctx, model);
   const findings = [];
   for (const edge of edges) {
     const { layer, transcript, range, words } = edge;
@@ -135,10 +136,10 @@ const volumeKeys = (animation) => animation?.to && typeof animation.to.volume ==
 
 /** mute_word: a mute or duck ramp on a voice that lets part of the word it hides be heard. */
 export function muteWord(model, ctx) {
-  const scene = ctx.speechScene;
+  const scene = sceneOf(model, ctx);
   if (!scene) return [];
   const findings = [];
-  for (const edge of heardEdges(ctx)) {
+  for (const edge of heardEdges(ctx, model)) {
     const { layer, range, words } = edge;
     if (!words?.length) continue;
     const timed = words.map((word) => ({ word, start: range.start + (word.start - range.offset), end: range.start + (word.end - range.offset) }))
@@ -216,7 +217,7 @@ const LAST_SAMPLE = 0.002;
 
 // A hit at `time`: a marker cue, or a beat of the project's rhythm, within a frame.
 function onHit(model, ctx, time) {
-  if ((ctx.cues ?? []).some((cue) => Math.abs(cue.time - time) <= FRAME)) return true;
+  if (cuesOf(model, ctx, "marker").some((cue) => Math.abs(cue.time - time) <= FRAME)) return true;
   const rhythm = model.rhythm;
   if (!(rhythm?.bpm > 0)) return false;
   const beat = 60 / rhythm.bpm;
@@ -248,7 +249,7 @@ function fitJoin(scene, layer, time, edge) {
 
 /** music_hard_stop: a song that stops while loud, with no fade out. */
 export function musicHardStop(model, ctx) {
-  const scene = ctx.speechScene;
+  const scene = sceneOf(model, ctx);
   if (!scene) return [];
   const findings = [];
   for (const { layer, sound, range } of measuredSongs(ctx, scene)) {
@@ -324,9 +325,9 @@ const BED_SECONDS = 3;
 
 // The spoken lines of each voice with levels: [{layer, text, start, end (scene s), lufs, heard}],
 // measured by mixLevels.js voiceLines (duck_audio sets its depth from the same numbers).
-function spokenLines(ctx) {
+function spokenLines(model, ctx) {
   const lines = [];
-  for (const edge of heardEdges(ctx)) {
+  for (const edge of heardEdges(ctx, model)) {
     const entry = (ctx.speech ?? []).find((item) => item.layer === edge.layer);
     // A bed (a layer under BED_VOLUME, such as street sound) is no line: the export leaves it unleveled.
     if (!entry?.levels || !(edge.words?.length >= 2) || edge.range.remapped || !leveledVoice(edge.layer)) continue;
@@ -359,10 +360,10 @@ const names = (beds) => beds.map((bed) => bed.layer.name ?? bed.layer.id).join("
  * other sound of 3 s or more), or two words in a row of it less than 3 LU over them.
  */
 export function voiceUnderBed(model, ctx) {
-  const scene = ctx.speechScene;
+  const scene = sceneOf(model, ctx);
   if (!scene) return [];
   const findings = [];
-  for (const line of spokenLines(ctx)) {
+  for (const line of spokenLines(model, ctx)) {
     const beds = measuredBeds(ctx, scene, { except: line.layer }).filter((bed) => bed.range.start < line.end && bed.range.end > line.start);
     const bed = bedLoudness(beds, line.start, line.end);
     if (bed === null) continue;
@@ -415,7 +416,7 @@ const JUMP_ATTACK = 0.1;
 
 /** bed_jump: the beds together rise more than 8 LU across a bed's in point or a sudden volume step (the first 0.1 s after against the 0.3 s before). */
 export function bedJump(model, ctx) {
-  const scene = ctx.speechScene;
+  const scene = sceneOf(model, ctx);
   if (!scene) return [];
   const beds = measuredBeds(ctx, scene, { voices: false });
   if (!beds.length) return [];
@@ -530,8 +531,8 @@ export function churnRun(layer, scene) {
 
 /** voice_level_spread: spoken lines that differ by more than 3 dB as heard. */
 export function voiceLevelSpread(model, ctx) {
-  if (!ctx.speechScene) return [];
-  const lines = spokenLines(ctx);
+  if (!sceneOf(model, ctx)) return [];
+  const lines = spokenLines(model, ctx);
   if (lines.length < 2) return [];
   const loud = lines.reduce((a, b) => (b.lufs > a.lufs ? b : a));
   const quiet = lines.reduce((a, b) => (b.lufs < a.lufs ? b : a));

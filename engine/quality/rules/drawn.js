@@ -1,7 +1,7 @@
 // Advice for hand-drawn strokes (never a gate): pen strokes and boiling edges (engine/pen.js,
 // shapeModifiers.js) that read as weak drawing. Each reads the model (no render): a layer's `drawn`
 // facts (kinoTimeline.js) and its sampled opacity and scale.
-import { boxAt, longestRun, runs } from "../model.js";
+import { boxAt, itemById, longestRun, runs } from "../checkView.js";
 import { sec } from "../analysis.js";
 
 // Under this many pixels at output size a pen line reads as a hairline, not a hand stroke.
@@ -101,7 +101,7 @@ export function doodleOffTarget(model, ctx) {
   const hold = Math.max(1, Math.round(THIN_HOLD * model.fps));
   for (const item of model.items) {
     const placed = item.doodleFrom?.box;
-    const target = placed && model.items.find((entry) => entry.id === item.doodleFrom.layer);
+    const target = placed && itemById(model, item.doodleFrom.layer);
     if (!target || target === item || placed.length !== 4) continue;
     const [left, top, right, bottom] = placed;
     const tolerance = Math.max(OFF_TARGET_PX, OFF_TARGET_SHARE * Math.min(right - left, bottom - top));

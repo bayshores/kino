@@ -7,7 +7,7 @@
 // video is a screen recording when kino recorded it or a frame's facts say so (looksLikeScreenClip).
 // The agent service hands them in with ctx.mediaSizes.
 import { sec } from "../analysis.js";
-import { area, boxAt, chainOf, intersection, isText, longestRun, roundBox, runs, tweensOf } from "../model.js";
+import { area, boxAt, chainOf, intersection, isText, longestRun, mediaSizeOf, roundBox, runs, tweensOf } from "../checkView.js";
 import { coveredAt } from "../techniques.js";
 import { CLIP_READABLE, clipPoints, looksLikeScreenClip } from "../../imageFacts.js";
 import { SOFT_BLUR } from "./footage.js";
@@ -141,7 +141,7 @@ const UI_POINTS = 13;
 
 /** The facts of a video that is a screen recording (kino recorded it, or a frame reads as UI), or null. */
 export function screenClipSize(ctx, item) {
-  const size = item.kind === "video" && item.src ? ctx.mediaSizes?.[item.src] : null;
+  const size = item.kind === "video" ? mediaSizeOf(ctx, item) : null;
   if (!size) return null;
   return size.screen || looksLikeScreenClip(size) || (size.named && !Array.isArray(size.busy)) ? size : null;
 }

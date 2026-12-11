@@ -14,7 +14,7 @@
 // a final-render gate here would fight plain_beats, which still asks for moves on plain shots.
 import { techniqueOf } from "../../techniques.js";
 import { readingTexts, sec } from "../analysis.js";
-import { tweensOf } from "../model.js";
+import { itemById, layersOf, tweensOf } from "../checkView.js";
 import { brightness } from "../motionPixels.js";
 import { plateChanges, techniquesUsed, textEntrances, transitions } from "../techniques.js";
 import { mediaPlaybackRange } from "../../playback.js";
@@ -91,7 +91,7 @@ function editVocabulary(model, ctx) {
   }
   // Text entrances no move made (a move made the layer, or one of its animations), by kind;
   // a plain cut-in is no look of its own.
-  const byMove = (itemId) => Boolean(model.items.find((item) => item.id === itemId)?.move) || tweensOf(model, itemId).some((tween) => tween.move);
+  const byMove = (itemId) => Boolean(itemById(model, itemId)?.move) || tweensOf(model, itemId).some((tween) => tween.move);
   for (const entry of textEntrances(model)) if (entry.tag && entry.tag !== "type-cut" && !byMove(entry.itemId)) add(looks, entry.tag, entry.at);
   const families = [...new Set(readingTexts(model).map((item) => item.fontFamily).filter(Boolean))];
   const uses = [...moves.map((move) => move.start).filter((at) => !signature(at)), ...Object.values(devices).flat()];
@@ -217,8 +217,8 @@ function stackedGrades(model) {
   return found;
 }
 
-function reusedMoments(ctx, duration) {
-  const clips = (ctx.scene?.layers ?? []).filter((layer) => layer.type === "video" && layer.src && layer.visible !== false).map((layer) => {
+function reusedMoments(model, ctx, duration) {
+  const clips = layersOf(model, ctx).filter((layer) => layer.type === "video" && layer.src && layer.visible !== false).map((layer) => {
     const range = mediaPlaybackRange(layer, duration);
     if (!range || range.remapped) return null;
     const speed = Math.abs(layer.mediaSpeed ?? 1) || 1;
@@ -266,17 +266,17 @@ export function restraint(model, ctx) {
   });
   for (const stack of stackedGrades(model)) warn({
     itemId: stack.itemId, at: sec(stack.at), measured: `${stack.effects.join(" + ")} on one layer at ${sec(stack.at)} s`, required: "one grade at a time: a new look replaces the old one",
-    message: `${ctx.name(model.items.find((item) => item.id === stack.itemId))} has two grades at once (${stack.effects.join(" and ")}); stacked looks muddy the picture.`,
+    message: `${ctx.name(itemById(model, stack.itemId))} has two grades at once (${stack.effects.join(" and ")}); stacked looks muddy the picture.`,
     fix: { kind: "hint", text: "End the first grade where the second starts, or keep one and set its values." },
   });
-  for (const reuse of reusedMoments(ctx, model.duration)) warn({
+  for (const reuse of reusedMoments(model, ctx, model.duration)) warn({
     itemIds: reuse.ids, at: sec(reuse.at), measured: `${reuse.ids.join(" and ")} show the same ${sec(reuse.overlap)} s of their file (from ${reuse.file} s)`, required: "each footage moment used once",
     message: `The same footage moment plays twice in ${ctx.sceneName} (${reuse.ids.join(", ")}); a viewer notices the repeat.`,
     fix: { kind: "hint", text: "Give the second use another part of the file (mediaOffset) or another clip." },
   });
   for (const bar of letterboxed(model)) warn({
     itemId: bar.itemId, at: sec(bar.at), measured: `footage ${Math.round(bar.wide * 100)}% wide, ${Math.round(bar.tall * 100)}% tall for ${BAR_SECONDS} s+`, required: "B-roll fills the frame (no bars)",
-    message: `${ctx.name(model.items.find((item) => item.id === bar.itemId))} leaves bars at ${sec(bar.at)} s: letterboxed B-roll looks unfinished.`,
+    message: `${ctx.name(itemById(model, bar.itemId))} leaves bars at ${sec(bar.at)} s: letterboxed B-roll looks unfinished.`,
     fix: { kind: "hint", text: "Fill the frame (fit cover, then mark_subject so the crop keeps it), or put a blurred copy of the clip behind it." },
   });
   return findings;

@@ -3,7 +3,7 @@ import { coversFrame, drawnSize, readingTexts } from "../analysis.js";
 import { toneClasses, typeOffers } from "../typeClasses.js";
 import { KINO_OWN_FAMILIES } from "../../footage/treatments.js";
 import { namesFamily } from "../../styleSpec.js";
-import { hexRgba, isGradient, luminance, paintColors } from "../model.js";
+import { hexRgba, isGradient, luminance, paintColors } from "../checkView.js";
 import { typeLabelWords } from "./referenceKinds.js";
 
 // Fonts so common that a video set in them looks like a default. A choice makes it a look instead:

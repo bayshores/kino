@@ -1,5 +1,5 @@
 import { drawnSize, readableRuns, readingTexts, sec, shownShare } from "../analysis.js";
-import { area, boxAt, chainOf, fillColorsAt, hexRgba, intersection, itemById, longestRun, luminance, overlapArea, roundBox } from "../model.js";
+import { area, boxAt, chainOf, fillColorsAt, hexRgba, intersection, itemById, longestRun, luminance, overlapArea, roundBox } from "../checkView.js";
 import { coveredAt } from "../techniques.js";
 import { coveringItems } from "../pixels.js";
 import { frameShare, freeSpot, importantPictures, padded, percent, pictureShown, samplesIn, shifted, spanOf } from "./polishShared.js";

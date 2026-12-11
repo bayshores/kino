@@ -29,7 +29,7 @@ import { effectDefaults } from "../../effects/catalog.js";
 import { PARTICLE_LOOKS } from "../../effects/particles.js";
 import { readingTexts } from "../analysis.js";
 import { referenceRanges } from "../referenceCompare.js";
-import { area, boxAt, frameAt, intersection, visibleBoxAt } from "../model.js";
+import { area, boxAt, frameAt, intersection, layersOf, sceneOf, visibleBoxAt } from "../checkView.js";
 
 export const KINDS = Object.freeze(["type", "overlay", "composite", "color", "made", "spoken"]);
 const PICTURE_KINDS = KINDS.filter((kind) => kind !== "spoken");
@@ -117,16 +117,16 @@ function backs(item, box, reading) {
 
 // Whether what is heard is not known: the clips are not transcribed yet (a quick check) or there is no
 // speech model. Spoken is then neither counted as shown nor as missing.
-function heardUnknown(ctx) {
+function heardUnknown(model, ctx) {
   if (!Array.isArray(ctx.speech) || ctx.speech.some((entry) => entry.missing && !entry.music)) return true;
   // A playing clip with no entry at all (no transcriber wired) is unknown too.
   const known = new Set(ctx.speech.map((entry) => entry.layer?.id));
-  return (ctx.speechScene ?? ctx.scene)?.layers?.some((layer) => (layer.type === "audio" || layer.type === "video") && layer.src && layer.enabled !== false && Number(layer.volume ?? 1) > 0 && !known.has(layer.id)) ?? false;
+  return layersOf(model, ctx).some((layer) => (layer.type === "audio" || layer.type === "video") && layer.src && layer.enabled !== false && Number(layer.volume ?? 1) > 0 && !known.has(layer.id));
 }
 
 // The seconds of the scene where a clip with a heard word plays, as [from, to] pairs.
 function heardWords(model, ctx) {
-  const scene = ctx.speechScene ?? ctx.scene;
+  const scene = sceneOf(model, ctx);
   const found = [];
   if (!scene) return found;
   for (const entry of ctx.speech ?? []) {
@@ -303,7 +303,7 @@ export function referenceKinds(model, ctx) {
   // The missing-kind advice's place: one free moment for every kind (a guess, see freeMoment).
   const free = freeMoment(moments);
   const advice = "Advice, never a gate: your own shape, image or cutout there counts as made; plain on purpose is fine.";
-  const unknownSpoken = heardUnknown(ctx);
+  const unknownSpoken = heardUnknown(model, ctx);
   // The references' measured voice: 2 or more with a voice before their loudest change, and most of those that were heard.
   const voice = referenceRanges(ctx.seenRefs ?? []).voice;
   const voiced = voice.before >= MIN_REFS && voice.before / voice.n > VOICE_MAJORITY;

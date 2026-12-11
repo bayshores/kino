@@ -17,7 +17,7 @@
 // Left alone: a logo, a text readable for half the video or more (a logo bug, a status line),
 // and the end card (the last section, when it starts in the second half of the video).
 import { charactersOf, drawnSize, readableAt, readableRuns, readingTexts, sec, sections, wordsOf } from "../analysis.js";
-import { area, boxAt, runs } from "../model.js";
+import { area, boxAt, runs } from "../checkView.js";
 import { stringsOf } from "./text.js";
 
 // Characters a second the texts on screen together may ask for (the subtitle limit of 20, plus 20%).

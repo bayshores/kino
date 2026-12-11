@@ -12,6 +12,7 @@
 // found and imported), ctx.ownFootage (the person put a clip of their own in the project) and
 // ctx.sourceLooks ({layerId: {src, at: [file seconds]}}).
 import { sec } from "../analysis.js";
+import { sceneOf } from "../checkView.js";
 import { mediaPlaybackRange, mediaSceneTime } from "../../playback.js";
 import { LOOK_REACH } from "./footage.js";
 
@@ -74,7 +75,7 @@ export function askLine(scene, origin, sourceLooks, { board = null, own = false,
 /** ask_unmet: no shot the scene plays is marked, after a look at its source, as showing the word the person's subject is known by. */
 export function askUnmet(model, ctx) {
   const words = originWords(ctx.origin);
-  const scene = ctx.scene ?? ctx.speechScene;
+  const scene = sceneOf(model, ctx);
   if (!words.length || !scene || ctx.ownFootage || ctx.videoScene === false) return [];
   if (askShown(scene, words.map((entry) => entry.word), ctx.sourceLooks)) return [];
   const [{ word, count, of }] = words;

@@ -6,7 +6,7 @@
 // They came from a trailer that had to be fixed by eye: the phone grew over a still dark plate,
 // its bezel lingered as bars at the frame edge. Thresholds come from measured motion signals.
 import { scaleOf, sec, speedAt } from "../analysis.js";
-import { area, boxAt, chainOf, intersection, itemById, moveStartedAt, movingAt, runs, startsWithCut, visibleBoxAt } from "../model.js";
+import { area, boxAt, chainOf, intersection, itemById, moveStartedAt, movingAt, runs, startsWithCut, visibleBoxAt } from "../checkView.js";
 import { plateChanges } from "../techniques.js";
 
 const FRAME = (model) => ({ x0: 0, y0: 0, x1: model.width, y1: model.height });

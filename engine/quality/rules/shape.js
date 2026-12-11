@@ -9,6 +9,7 @@
 // scene) and ctx.playsOn (the brief's plays_on line {text, by, quote, named} or null).
 import { shapeOf } from "../../footage/layout.js";
 import { sec } from "../analysis.js";
+import { sceneOf } from "../checkView.js";
 
 const size = (width, height) => `${Math.round(width)}x${Math.round(height)}`;
 
@@ -118,7 +119,7 @@ function followCall(scene, model, footage) {
  * scene should have it.
  */
 export function shapeGuess(model, ctx) {
-  const scene = ctx.scene ?? ctx.speechScene;
+  const scene = sceneOf(model, ctx);
   // Only the video's scene: a format variant is another shape on purpose.
   if (!scene || !ctx.mediaSizes || ctx.videoScene === false) return [];
   const footage = footageShape(scene, ctx.mediaSizes);

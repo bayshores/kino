@@ -3,7 +3,7 @@
 //   cut_off_at_rest, held_static (polishStatic.js)
 //   text_on_busy, small_on_empty, render_artifact (polishPixels.js)
 import { atFullOpacity, coversFrame, headlines, maxOpacity, readableFloor, readingTexts, sec, wordsOf } from "../analysis.js";
-import { area, boxAt, chainOf, intersection, longestRun, overlapArea, roundBox, runs, tweensOf, visibleBoxAt } from "../model.js";
+import { area, boxAt, chainOf, intersection, longestRun, overlapArea, roundBox, runs, tweensOf, visibleBoxAt } from "../checkView.js";
 import { safeRect } from "./layout.js";
 import { anchorOf, brandFamilies, familyKey, frameShare, freeSpot, samplesIn, seconds, sharesBox, spanOf, unionOf } from "./polishShared.js";
 

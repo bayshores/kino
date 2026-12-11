@@ -14,6 +14,7 @@ import { readingTexts } from "../analysis.js";
 import { CONTRAST_GAP, CONTRAST_RATIO, MOTION_WIDTH, brightness, frameContrast } from "../motionPixels.js";
 import { speechWords } from "../../speech.js";
 import { backgroundLuma, plateChanges, plates, techniquesUsed, transitions } from "../techniques.js";
+import { cuesOf, sceneOf } from "../checkView.js";
 import { hasMusic } from "./sound.js";
 
 export const PAIR_SPACING = 0.5;
@@ -101,16 +102,16 @@ function lookOf(samples, spacing, duration) {
  * not the intro or outro), else the music layer's saved song shape (`change` on its ctx.speech
  * entry: the played section with the most weight), so a hand-cut edit has one too.
  */
-function loudestChange(ctx) {
-  const cues = (ctx.cues ?? []).filter((cue) => /^song-/.test(cue.name ?? "") && !/^song-(intro|outro)-/.test(cue.name) && Number.isFinite(cue.weight));
+function loudestChange(model, ctx) {
+  const cues = cuesOf(model, ctx, "marker").filter((cue) => /^song-/.test(cue.name ?? "") && !/^song-(intro|outro)-/.test(cue.name) && Number.isFinite(cue.weight));
   const cue = cues.sort((a, b) => b.weight - a.weight || a.time - b.time)[0];
   if (cue) return cue;
   return (ctx.speech ?? []).map((entry) => entry.change).filter((change) => Number.isFinite(change?.time)).sort((a, b) => a.time - b.time)[0] ?? null;
 }
 
 /** Whether a clip's own speech (a heard word, not a song) starts before `time`: true or false, or null when a heard clip has no transcript yet. */
-function speechBefore(ctx, time) {
-  const scene = ctx.speechScene ?? ctx.scene;
+function speechBefore(model, ctx, time) {
+  const scene = sceneOf(model, ctx);
   let unknown = false;
   for (const entry of ctx.speech ?? []) {
     if (entry.music) continue;
@@ -218,11 +219,11 @@ export async function referenceRange(model, ctx) {
   // speech plays there in the edit (the song's singer does not count: the edit's voice is its
   // footage's). A reference's voice is whisper's, which hears singing and speech alike.
   // Advice only: whisper agreed with hand notes on 3 of 5 measured references.
-  const change = loudestChange(ctx);
+  const change = loudestChange(model, ctx);
   const voice = ranges.voice;
   if (change && voice.pending) {
     ctx.note?.(`reference_range: ${voice.pending} saved reference${voice.pending === 1 ? " is" : "s are"} not measured yet for a voice before the loudest change (measuring in the background); the next check includes it.`);
-  } else if (change && voice.n >= RANGE_REFS && voice.before / voice.n > VOICE_MAJORITY && speechBefore(ctx, change.time) === false) {
+  } else if (change && voice.n >= RANGE_REFS && voice.before / voice.n > VOICE_MAJORITY && speechBefore(model, ctx, change.time) === false) {
     const at = near(change.time);
     // keep_line needs a layer at speed 1, so a slowed clip's line is named but never the call.
     const lines = ctx.clipLines ?? [];
@@ -407,10 +408,10 @@ function orderAt(devices, order) {
 }
 
 // A music edit: the song's seams are marked (fit_music), a music layer plays, or references are saved.
-function musicEdit(ctx) {
+function musicEdit(model, ctx) {
   if ((ctx.closeRefs ?? []).length) return true;
-  if ((ctx.cues ?? []).some((cue) => String(cue.name ?? "").startsWith("song-"))) return true;
-  const scene = ctx.speechScene ?? ctx.scene;
+  if (cuesOf(model, ctx, "marker").some((cue) => String(cue.name ?? "").startsWith("song-"))) return true;
+  const scene = sceneOf(model, ctx);
   return Boolean(scene?.layers) && hasMusic(scene, ctx.speech ?? []);
 }
 
@@ -430,7 +431,7 @@ export function referenceCloseness(model, ctx) {
       fix: { kind: "hint", text: `Cut on this song's seams and the footage's own action instead; borrow_rhythm {ref:"${ref.id}"} lends its section pace in a new order.` },
     });
   }
-  if (!musicEdit(ctx)) return findings;
+  if (!musicEdit(model, ctx)) return findings;
   const devices = profileDevices(model);
   const kinds = new Set(devices.map((entry) => entry.device));
   const order = POOLED_PROFILE.orders.map((list) => ({ list, at: orderAt(devices, list) })).find((entry) => entry.at !== null);

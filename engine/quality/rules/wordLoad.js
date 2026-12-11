@@ -26,7 +26,7 @@
 // the count is partial (the backend reads it in the background). Script layers draw their own text,
 // which kino cannot read: a note says so.
 import { drawnSize, readableFloor, readableRuns, readingTexts, sec } from "../analysis.js";
-import { boxAt } from "../model.js";
+import { boxAt, layerOf, mediaSizeOf, sceneOf } from "../checkView.js";
 import { coveredAt } from "../techniques.js";
 import { mediaFrameState } from "../../playback.js";
 import { tickKey, wordCount, wordsKey } from "../../footage/burned.js";
@@ -94,16 +94,16 @@ function wordsOnScreen(model, ctx, step) {
     for (const run of readableRuns(model, item)) readable.fill(1, run.from, run.to + 1);
     return { item, readable };
   });
-  const scene = ctx.scene ?? ctx.speechScene;
+  const scene = sceneOf(model, ctx);
   const videos = [];
   const unread = [];
   for (const item of model.items) {
     if (item.kind !== "video" || item.isMask || !item.src || item.source?.componentPath) continue;
     if (!item.samples.opacity.some((value) => value >= SHOWN)) continue;
     const read = ctx.burnedText?.[item.src];
-    const layer = scene?.layers?.find((entry) => entry.id === item.source?.layerId);
+    const layer = layerOf(model, ctx, item);
     if (!Array.isArray(read?.words) || !layer) { unread.push(ctx.name(item)); continue; }
-    const size = ctx.mediaSizes?.[item.src];
+    const size = mediaSizeOf(ctx, item);
     if (read.words.length) videos.push({ item, layer, frames: read.words, step: Math.max(0.25, Number(read.step) || 0.25), size, screen: screenLettering(layer, size ?? {}) });
   }
   const samples = [];

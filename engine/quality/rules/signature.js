@@ -8,7 +8,7 @@
 import { signatureRanges } from "../../styleSpec.js";
 import { techniqueOf } from "../../techniques.js";
 import { readingTexts, sec } from "../analysis.js";
-import { area, intersection, visibleBoxAt } from "../model.js";
+import { area, intersection, layersOf, visibleBoxAt } from "../checkView.js";
 import { coveredAt, techniquesUsed } from "../techniques.js";
 import { seamCuts, textSlideSamples } from "./style.js";
 
@@ -63,9 +63,9 @@ function designedIn(model, ctx, from, to) {
     if (places.some((place) => place.at >= from - LEAD && place.at <= to)) return tag;
   }
   // A plain cut locked to a song seam is designed (style.js seamCuts).
-  if (seamCuts(techniquesUsed(model), ctx, model.fps).some((place) => place.at >= from - LEAD && place.at <= to)) return "cut on a song seam";
+  if (seamCuts(techniquesUsed(model), ctx, model.fps, model).some((place) => place.at >= from - LEAD && place.at <= to)) return "cut on a song seam";
   const [first, last] = [indexOf(model, from), indexOf(model, to)];
-  const moved = new Map((ctx.scene?.layers ?? []).filter((layer) => layer.move?.name).map((layer) => [layer.id, layer.move.name]));
+  const moved = new Map(layersOf(model, ctx).filter((layer) => layer.move?.name).map((layer) => [layer.id, layer.move.name]));
   for (const item of model.items) {
     if (item.isMask || item.source?.sceneBackground) continue;
     for (let index = first; index <= last; index += 1) {

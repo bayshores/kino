@@ -7,12 +7,13 @@
 import { placeholdersIn } from "../../placeholderText.js";
 import { mediaPlaybackRange } from "../../playback.js";
 import { readingTexts, sec } from "../analysis.js";
+import { audioLayersOf, itemById, sceneOf } from "../checkView.js";
 
 const SEEN = 0.05; // opacity that counts as on screen
 
 // The audio layer the words could come from: a song kino heard a beat in (ctx.speech music entry), else the longest sound.
-function soundOf(scene, ctx) {
-  const sounds = (scene?.layers ?? []).filter((layer) => layer.type === "audio" && layer.src && layer.enabled !== false);
+function soundOf(model, scene, ctx) {
+  const sounds = audioLayersOf(model, ctx);
   const music = sounds.find((layer) => (ctx.speech ?? []).some((entry) => entry.layer?.id === layer.id && entry.music));
   const length = (layer) => { const range = mediaPlaybackRange(layer, scene.duration); return range ? range.end - range.start : 0; };
   return music ?? [...sounds].sort((a, b) => length(b) - length(a))[0] ?? null;
@@ -32,10 +33,10 @@ export function placeholderText(model, ctx) {
   if (!found.length) return [];
   const at = (entry) => stands.find((stand) => stand.id === entry.id && stand.text === entry.text)?.at ?? 0;
   const byTime = [...found].sort((a, b) => at(a) - at(b));
-  const first = model.items.find((item) => item.id === byTime[0].id);
-  const names = byTime.slice(0, 6).map((entry) => `${ctx.name(model.items.find((item) => item.id === entry.id))} "${ctx.quote(entry.text)}"`).join(", ");
-  const scene = ctx.scene ?? ctx.speechScene;
-  const sound = soundOf(scene, ctx);
+  const first = itemById(model, byTime[0].id);
+  const names = byTime.slice(0, 6).map((entry) => `${ctx.name(itemById(model, entry.id))} "${ctx.quote(entry.text)}"`).join(", ");
+  const scene = sceneOf(model, ctx);
+  const sound = soundOf(model, scene, ctx);
   const sceneRef = scene?.name ?? scene?.id ?? "<scene>";
   const call = sound
     ? `edit ${JSON.stringify({ ops: [{ op: "add_captions", scene: sceneRef, song: sound.name ?? sound.id, replace: "placeholders" }] })}: the words sung or said by "${sound.name ?? sound.id}" go on those layers, in their style and time (kino transcribes it once and keeps the words beside the file); song lyrics on screen are the person's own choice. Without a song or voice, write the real words from the brief and the sources with update_layer.`
