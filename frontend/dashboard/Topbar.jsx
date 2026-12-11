@@ -100,7 +100,7 @@ export function ProjectSwitcher({ projectName, projectId, projects, currentScree
           role="menu"
           aria-label="Projects and actions"
           style={popover.style}
-          onKeyDown={handleMenuKeyDown(menuRef.current, close, { stopAll: true, tabRefocus: true })}
+          onKeyDown={handleMenuKeyDown(close, { stopAll: true, tabRefocus: true })}
         >
           {recent.length > 0 ? (
             <>

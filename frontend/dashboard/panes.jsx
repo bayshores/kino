@@ -6,7 +6,7 @@ import { createPortal } from "react-dom";
 import { tickWhileShown } from "./visibleClock.js";
 import { Tooltip } from "./tooltip.jsx";
 import { handleMenuKeyDown, portalRootFor, useAnchoredPopover } from "./popover.js";
-import { bytes, clock, SPINNER, timeOfDay, tokens } from "./format.js";
+import { clock, SPINNER, timeOfDay, tokens } from "./format.js";
 import { activeAgents, activeAgentsText, agentRows, otherStops, stopName, trafficTokens, turnRows, waitingStopOf } from "./state.js";
 import { displayAgentName } from "./agentLabels.js";
 import { AgentMark } from "./agentMark.jsx";
@@ -153,7 +153,7 @@ export function Menu({ id, label, ariaLabel, listLabel, title, shortcut = "", va
       <Tooltip label={title || ""} shortcut={shortcut} disabled={disabled || !title || active}>{trigger}</Tooltip>
       {active && placed && root ? createPortal(
         <div ref={listRef} className={`menu${placed.above ? " is-above" : ""}`} role="menu" aria-label={listLabel ?? ariaLabel}
-          style={placed.style} onKeyDown={handleMenuKeyDown(listRef.current, close, { stopAll: true, tabRefocus: true })}>
+          style={placed.style} onKeyDown={handleMenuKeyDown(close, { stopAll: true, tabRefocus: true })}>
           {options.map((option) => (
             <button key={option.value} type="button" role="menuitemradio" tabIndex={-1} aria-checked={option.value === value} className="tb menu-item"
               onClick={() => { close(true); onPick(option.value); }}>{option.label}</button>
@@ -238,5 +238,3 @@ function RestartChip({ desktop = globalThis.kinoDesktop }) {
     ? <button type="button" className="tb tb-box restart-chip" title={title} aria-label={title} onClick={() => desktop.relaunch()}>restart to update</button>
     : <span className="restart-chip" title={title}>restart to update</span>;
 }
-
-export { bytes };

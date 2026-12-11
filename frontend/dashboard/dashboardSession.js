@@ -25,6 +25,8 @@ export const INITIAL_BUSY = Object.freeze({
   share: false,
 });
 
+const desktopBridge = () => globalThis.kinoDesktop ?? globalThis.window?.kinoDesktop ?? null;
+
 /** Production adapter backed by the live kino HTTP/SSE server and optional desktop preload bridge. */
 export function createServerSessionAdapter(overrides = {}) {
   return {
@@ -34,14 +36,15 @@ export function createServerSessionAdapter(overrides = {}) {
     openStream: (handlers) => openStream(handlers),
     onServiceStatus: (listener) => {
       try {
-        return globalThis.kinoDesktop?.onServiceStatus?.(listener);
+        return desktopBridge()?.onServiceStatus?.(listener);
       } catch {
         return undefined;
       }
     },
     restartService: async () => {
-      if (globalThis.window?.kinoDesktop?.restartService) {
-        const reply = await globalThis.window.kinoDesktop.restartService();
+      const bridge = desktopBridge();
+      if (bridge?.restartService) {
+        const reply = await bridge.restartService();
         if (reply && reply.ok === false) throw new Error(reply.error || "Could not restart local service.");
         return reply;
       }
@@ -286,7 +289,7 @@ export function createDashboardSession({
   let statusTimer = null;
   let reloadTimer = null;
   let started = false;
-  let stopped = false;
+  let runId = 0;
   let stopStream = () => {};
   let unsubscribeService = null;
 
@@ -323,7 +326,7 @@ export function createDashboardSession({
   };
 
   const syncBehindFetch = (nextData) => {
-    if (stopped || !nextData?.behind || !nextData.projectId) {
+    if (!started || !nextData?.behind || !nextData.projectId) {
       cancelBehindFetch();
       return;
     }
@@ -331,17 +334,20 @@ export function createDashboardSession({
     if (key === behindKey) return;
     cancelBehindFetch();
     behindKey = key;
+    const fetchRun = runId;
     const controller = new AbortController();
     behindController = controller;
     const fetchWithRetry = (attempt) => {
       adapter.projectRecord(nextData.projectId, { signal: controller.signal })
         .then((record) => {
-          if (controller.signal.aborted || stopped) return;
+          if (controller.signal.aborted || runId !== fetchRun) return;
           updateRawData((current) => withRecord(current, record));
         })
         .catch(() => {
-          if (controller.signal.aborted || stopped || attempt >= retryDelaysMs.length) return;
-          behindTimer = setTimeout(() => fetchWithRetry(attempt + 1), retryDelaysMs[attempt]);
+          if (controller.signal.aborted || runId !== fetchRun || attempt >= retryDelaysMs.length) return;
+          behindTimer = setTimeout(() => {
+            if (runId === fetchRun && !controller.signal.aborted) fetchWithRetry(attempt + 1);
+          }, retryDelaysMs[attempt]);
         });
     };
     fetchWithRetry(0);
@@ -361,23 +367,23 @@ export function createDashboardSession({
     syncBehindFetch(labeled);
   };
 
-  const showStatus = (connState, text, settle = false) => {
+  const showStatus = (connState, text, settle = false, expectedRun = runId) => {
     clearTimeout(statusTimer);
     commit({ connection: { state: connState, text } });
     if (settle) {
       statusTimer = setTimeout(() => {
-        if (!stopped) commit({ connection: { state: "live", text: "live" } });
+        if (runId === expectedRun && started) commit({ connection: { state: "live", text: "live" } });
       }, statusSettleMs);
     }
   };
 
-  /** Loads a snapshot for projectId (or active project); stale tickets are dropped safely. */
-  const load = async (projectId = activeProjectId, followed = false) => {
+  /** Loads a snapshot for projectId (or active project); stale tickets and stopped runs are dropped safely. */
+  const load = async (projectId = activeProjectId, followed = false, expectedRun = runId) => {
     const ticket = { followed: followed ? projectId : null };
     loadingTicket = ticket;
     try {
       const value = await adapter.snapshot(projectId);
-      if (stopped || loadingTicket !== ticket) return null;
+      if (runId !== expectedRun || loadingTicket !== ticket) return null;
       loadingTicket = null;
       position = { seq: value.seq, boot: value.boot };
       activeProjectId = value.projectId;
@@ -385,7 +391,7 @@ export function createDashboardSession({
       updateRawData((previous) => withBuffered(fromSnapshot(value, previous), buffer), { error: "" });
       return state.data;
     } catch (cause) {
-      if (!stopped && loadingTicket === ticket) {
+      if (runId === expectedRun && loadingTicket === ticket) {
         loadingTicket = null;
         commit({ error: cause?.message ?? String(cause) });
       }
@@ -396,31 +402,33 @@ export function createDashboardSession({
   const start = async () => {
     if (started) return;
     started = true;
-    stopped = false;
+    const myRun = ++runId;
+    const isActive = () => started && runId === myRun;
 
     const unsub = adapter.onServiceStatus?.((status) => {
+      if (!isActive()) return;
       const line = desktopServiceLine(status);
       const wasStopped = serviceStopped;
       serviceStopped = line !== null;
-      if (line) showStatus(line.state, line.text);
-      else if (wasStopped) showStatus("reconnecting", "reconnecting…");
+      if (line) showStatus(line.state, line.text, false, myRun);
+      else if (wasStopped) showStatus("reconnecting", "reconnecting…", false, myRun);
     });
     if (typeof unsub === "function") unsubscribeService = unsub;
 
     try {
       await adapter.startSession();
     } catch (cause) {
-      if (!stopped) commit({ error: cause?.message ?? String(cause) });
+      if (isActive()) commit({ error: cause?.message ?? String(cause) });
     }
-    if (stopped) return;
+    if (!isActive()) return;
 
-    await load(null);
-    if (stopped) return;
+    await load(null, false, myRun);
+    if (!isActive()) return;
 
     stopStream = adapter.openStream({
       position: () => position,
       onEvent(event) {
-        if (stopped) return;
+        if (!isActive()) return;
         if (Number.isSafeInteger(event.seq) && event.seq > position.seq) {
           position = { ...position, seq: event.seq };
         }
@@ -428,7 +436,7 @@ export function createDashboardSession({
         if (buffer.length > EVENTS_BUFFERED) buffer.shift();
         if (event.type === "projects" || event.type === "lifecycle") {
           clearTimeout(reloadTimer);
-          reloadTimer = setTimeout(() => { if (!stopped) load(); }, reloadDebounceMs);
+          reloadTimer = setTimeout(() => { if (isActive()) load(activeProjectId, false, myRun); }, reloadDebounceMs);
         }
         if (event.type === "readiness") {
           adapter.onReadiness?.();
@@ -436,35 +444,36 @@ export function createDashboardSession({
         updateRawData((current) => (current ? applyEvent(current, event) : current));
       },
       onResync() {
-        if (stopped) return;
+        if (!isActive()) return;
         buffer = [];
-        load().then(() => {
-          if (stopped) return;
-          if (dropped) showStatus("live", "reconnected, re-read everything", true);
+        load(activeProjectId, false, myRun).then((loaded) => {
+          if (!isActive() || !loaded) return;
+          if (dropped) showStatus("live", "reconnected, re-read everything", true, myRun);
           dropped = false;
         });
       },
       onStatus(status) {
-        if (stopped) return;
+        if (!isActive()) return;
         if (status.state === "reconnecting") {
           dropped = true;
-          if (!serviceStopped) showStatus("reconnecting", "reconnecting…");
+          if (!serviceStopped) showStatus("reconnecting", "reconnecting…", false, myRun);
           return;
         }
         if (status.replayed !== undefined && dropped) {
           dropped = false;
-          showStatus("live", `reconnected, replayed ${status.replayed} events`, true);
+          showStatus("live", `reconnected, replayed ${status.replayed} events`, true, myRun);
           return;
         }
-        if (!dropped) showStatus("live", "live");
+        if (!dropped) showStatus("live", "live", false, myRun);
       },
     });
   };
 
   const stop = () => {
-    stopped = true;
+    runId += 1;
     started = false;
     loadingTicket = null;
+    pointQueue.next = null;
     stopStream();
     stopStream = () => {};
     if (typeof unsubscribeService === "function") {
@@ -474,17 +483,6 @@ export function createDashboardSession({
     clearTimeout(statusTimer);
     clearTimeout(reloadTimer);
     cancelBehindFetch();
-  };
-
-  /** Synchronous busy guard preventing double-sends across concurrent clicks or keypresses. */
-  const withBusy = async (key, work) => {
-    if (state.busy[key]) return undefined;
-    commit({ busy: { ...state.busy, [key]: true } });
-    try {
-      return await work();
-    } finally {
-      commit({ busy: { ...state.busy, [key]: false } });
-    }
   };
 
   /** Runs a busy-guarded action, returning { skipped: true } on concurrent double-sends. */
@@ -513,17 +511,21 @@ export function createDashboardSession({
     pointQueue.next = body;
     if (pointQueue.busy) return Promise.resolve();
     pointQueue.busy = true;
+    const pointRun = runId;
     return (async () => {
-      while (pointQueue.next) {
-        const { project, sceneId, layerIds, range } = pointQueue.next;
-        pointQueue.next = null;
-        try {
-          await adapter.point(project, sceneId, layerIds, range);
-        } catch (cause) {
-          onError?.(cause);
+      try {
+        while (pointQueue.next && runId === pointRun) {
+          const { project, sceneId, layerIds, range } = pointQueue.next;
+          pointQueue.next = null;
+          try {
+            await adapter.point(project, sceneId, layerIds, range);
+          } catch (cause) {
+            if (runId === pointRun) onError?.(cause);
+          }
         }
+      } finally {
+        pointQueue.busy = false;
       }
-      pointQueue.busy = false;
     })();
   };
 
@@ -543,11 +545,7 @@ export function createDashboardSession({
       if (reply.isError) throw new Error(reply.text);
       return reply.data?.note;
     },
-    sendNoteGuarded: (projectId, text, extra = {}) => guarded("note", async () => {
-      const reply = await adapter.act("notes", { action: "add", project: projectId, text, ...extra });
-      if (reply.isError) throw new Error(reply.text);
-      return reply.data?.note;
-    }),
+    sendNoteGuarded: (projectId, text, extra = {}) => guarded("note", () => actions.sendNote(projectId, text, extra)),
     noteAct: async (projectId, payload) => {
       const reply = await adapter.act("notes", { project: projectId, ...payload });
       if (reply.isError) throw new Error(reply.text);
@@ -586,7 +584,6 @@ export function createDashboardSession({
     stop,
     load,
     followed,
-    withBusy,
     restartService,
     sendPoint,
     isPointingBusy: () => pointQueue.busy,

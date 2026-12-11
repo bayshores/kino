@@ -292,7 +292,7 @@ export function PromptMenus({
           role="menu"
           aria-label="The agent app kino starts"
           style={agentPlace.style}
-          onKeyDown={handleMenuKeyDown(agentMenuRef.current, closeAgentMenu)}
+          onKeyDown={handleMenuKeyDown(closeAgentMenu)}
         >
           {found.map((entry) => (
             <button
@@ -396,7 +396,7 @@ export function PromptMenus({
           role="menu"
           aria-label="Frame rate"
           style={fpsPlace.style}
-          onKeyDown={handleMenuKeyDown(fpsMenuRef.current, closeFpsMenu)}
+          onKeyDown={handleMenuKeyDown(closeFpsMenu)}
         >
           {EXPORT_FPS.map((rate) => {
             const selected = sameFps(activeSpec.fps, rate);

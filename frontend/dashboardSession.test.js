@@ -408,3 +408,134 @@ test("agent labels stay stable within a project and reset cleanly on project swi
 
   session.stop();
 });
+
+test("start -> stop -> start while first startSession or snapshot is pending opens only one stream", async () => {
+  // Phase 1: stop + restart while startSession() is still pending.
+  const firstStart = deferred();
+  const secondStart = deferred();
+  const run2Snap = deferred();
+  let startCount = 0;
+  let streamOpens = 0;
+
+  const mem = createMemorySessionAdapter({
+    handlers: {
+      startSession: () => {
+        startCount += 1;
+        return startCount === 1 ? firstStart.promise : secondStart.promise;
+      },
+      snapshot: () => run2Snap.promise,
+    },
+  });
+  const baseOpenStream = mem.adapter.openStream;
+  mem.adapter.openStream = (h) => {
+    streamOpens += 1;
+    return baseOpenStream(h);
+  };
+
+  const session = createDashboardSession({ adapter: mem.adapter });
+  const run1 = session.start();
+  session.stop();
+  const run2 = session.start();
+
+  secondStart.resolve({ ok: true });
+  await flushMicrotasks();
+  run2Snap.resolve(makeSnapshot({ projectId: "p2", name: "Run 2", seq: 20 }));
+  await run2;
+  assert.equal(streamOpens, 1);
+  assert.equal(session.getState().data.projectId, "p2");
+
+  // Resolving stale run1's startSession must bail without calling snapshot() or opening a 2nd stream.
+  firstStart.resolve({ ok: true });
+  await run1;
+  assert.equal(streamOpens, 1, "stale run1 must not open a duplicate SSE stream");
+  assert.equal(session.getState().data.projectId, "p2");
+  session.stop();
+
+  // Phase 2: stop + restart while initial snapshot() is still pending.
+  const snapA = deferred();
+  const snapB = deferred();
+  let snapIndex = 0;
+  let streamOpens2 = 0;
+  const mem2 = createMemorySessionAdapter({
+    handlers: {
+      snapshot: () => {
+        snapIndex += 1;
+        return snapIndex === 1 ? snapA.promise : snapB.promise;
+      },
+    },
+  });
+  const baseOpen2 = mem2.adapter.openStream;
+  mem2.adapter.openStream = (h) => {
+    streamOpens2 += 1;
+    return baseOpen2(h);
+  };
+
+  const session2 = createDashboardSession({ adapter: mem2.adapter });
+  const rA = session2.start();
+  await flushMicrotasks(); // rA is now awaiting snapA
+  session2.stop();
+  const rB = session2.start();
+  await flushMicrotasks(); // rB is now awaiting snapB
+
+  snapB.resolve(makeSnapshot({ projectId: "pB", name: "Run B", seq: 30 }));
+  await rB;
+  assert.equal(streamOpens2, 1);
+  assert.equal(session2.getState().data.projectId, "pB");
+
+  snapA.resolve(makeSnapshot({ projectId: "pA", name: "Stale A", seq: 5 }));
+  await rA;
+  assert.equal(streamOpens2, 1, "stale snapshot run must not open a duplicate SSE stream");
+  assert.equal(session2.getState().data.projectId, "pB");
+  session2.stop();
+});
+
+test("stop drops queued trailing pointing updates and failed onResync keeps dropped status", async () => {
+  const firstPoint = deferred();
+  const sentPoints = [];
+  let failNextSnapshot = false;
+  let snapCalls = 0;
+
+  const mem = createMemorySessionAdapter({
+    handlers: {
+      snapshot: () => {
+        snapCalls += 1;
+        if (failNextSnapshot) {
+          failNextSnapshot = false;
+          return Promise.reject(new Error("resync 503"));
+        }
+        return makeSnapshot({ projectId: "p1", seq: snapCalls * 10 });
+      },
+      point: (project, sceneId, layerIds, range) => {
+        sentPoints.push({ project, sceneId, layerIds, range });
+        if (sentPoints.length === 1) return firstPoint.promise;
+        return Promise.resolve({ ok: true });
+      },
+    },
+  });
+
+  const session = createDashboardSession({ adapter: mem.adapter });
+  await session.start();
+
+  // Failed onResync must NOT claim "reconnected, re-read everything" or clear dropped state.
+  mem.emitStatus({ state: "reconnecting" });
+  failNextSnapshot = true;
+  mem.emitResync();
+  await flushMicrotasks();
+  assert.equal(session.getState().connection.state, "reconnecting");
+  assert.equal(session.getState().error, "resync 503");
+
+  // Subsequent successful onResync still reports recovery because dropped stayed true.
+  mem.emitResync();
+  await flushMicrotasks();
+  assert.equal(session.getState().connection.text, "reconnected, re-read everything");
+
+  // Queue a second pointing update while the first is in flight, then stop() before first resolves.
+  const p1 = session.sendPoint({ project: "p1", sceneId: "s1", layerIds: ["L1"], range: [0, 1] });
+  session.sendPoint({ project: "p1", sceneId: "s1", layerIds: ["L2"], range: [1, 2] });
+  session.stop();
+  firstPoint.resolve({ ok: true });
+  await p1;
+
+  assert.equal(sentPoints.length, 1, "trailing queued pointing update must be dropped on stop()");
+  assert.equal(session.isPointingBusy(), false);
+});
