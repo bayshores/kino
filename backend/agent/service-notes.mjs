@@ -542,35 +542,46 @@ export function createServiceNotes(ctx) {
     const codes = await ctx.syncCodes(projectId, record.document);
     const resolver = createResolver(record.document, codes);
     const describe = (note) => `${note.id} ${note.status}${note.always ? " always" : ""}${note.time != null ? ` @${note.time}` : ""}${note.layerId ? ` ${refName(note.layerId, codes)}` : ""} "${note.text}"${note.replies.length ? ` · reply: "${note.replies.at(-1).text}"` : ""}`;
+    const alwaysHandler = () => notesAlways(projectId, input, meta, action, resolver, codes, record.document);
+    const replyOrResolve = () => (action === "resolve" && input.id === "reactions"
+      ? notesReactions(record, { read: true }, { ...meta, by: "agent" }, codes)
+      : notesReplyOrResolve(projectId, input, meta, action, describe));
 
-    if (action === "brief") return ctx.notesBrief(projectId, input, meta, await ctx.directionFacts(record.document), record.document);
-    if (action === "deck") return ctx.notesDeck(projectId, record.document, input);
-    if (action === "publish") return notesPublish(projectId, record.document, input, codes);
-    if (action === "intents") return ctx.notesIntents(record, input, codes);
-    if (action === "viewer") return ctx.notesViewer(record, input, codes);
-    if (action === "critique") return ctx.notesCritique(record, input, codes);
-    if (action === "verdict") return ctx.notesVerdict(record, input, meta);
-    if (action === "needs") return ctx.notesNeeds(record, input, meta, resolver, codes);
-    if (action === "checkpoint" || action === "answer") return ctx.notesStop(projectId, input, meta);
-    if (action === "set_plan") return notesSetPlan(projectId, input);
-    if (action === "add") return notesAdd(record, input, meta, resolver, codes);
-    if (action === "reactions") return notesReactions(record, input, meta, codes);
-    if (action === "helper" || action === "release") return notesCrew(projectId, input, meta, action);
-    if (action === "judge") return notesJudge(record, input, meta);
-    if (action === "radio") return notesRadio(record, input, meta);
-    if (action === "try") return notesTry(record, unwrapMcpFields(input, input.options === undefined && input.fields?.options !== undefined), meta);
-    if (action === "ask") return notesAsk(record, unwrapMcpFields(input, input.options === undefined && input.questions === undefined), meta);
-    if (action === "withdraw") return notesWithdraw(record, input);
-    if (action === "list") {
-      const state = await agentState.read(projectId);
-      const open = state.notes.filter((note) => note.status !== "resolved");
-      const lines = [`${plural(open.length, "open note")}${state.notes.length > open.length ? ` · ${state.notes.length - open.length} resolved` : ""}`, ...open.slice(-20).map(describe)];
-      return ctx.done(projectId, { text: lines.join("\n"), data: { notes: open } });
-    }
-    if (["reopen", "always", "keep", "stopped"].includes(action)) return notesAlways(projectId, input, meta, action, resolver, codes, record.document);
-    // resolve {id:"reactions"}: the agent read the person's reactions (reactions.mjs).
-    if (action === "resolve" && input.id === "reactions") return notesReactions(record, { read: true }, { ...meta, by: "agent" }, codes);
-    if (action === "reply" || action === "resolve") return notesReplyOrResolve(projectId, input, meta, action, describe);
+    const NOTE_HANDLERS = {
+      brief: async () => ctx.notesBrief(projectId, input, meta, await ctx.directionFacts(record.document), record.document),
+      deck: () => ctx.notesDeck(projectId, record.document, input),
+      publish: () => notesPublish(projectId, record.document, input, codes),
+      intents: () => ctx.notesIntents(record, input, codes),
+      viewer: () => ctx.notesViewer(record, input, codes),
+      critique: () => ctx.notesCritique(record, input, codes),
+      verdict: () => ctx.notesVerdict(record, input, meta),
+      needs: () => ctx.notesNeeds(record, input, meta, resolver, codes),
+      checkpoint: () => ctx.notesStop(projectId, input, meta),
+      answer: () => ctx.notesStop(projectId, input, meta),
+      set_plan: () => notesSetPlan(projectId, input),
+      add: () => notesAdd(record, input, meta, resolver, codes),
+      reactions: () => notesReactions(record, input, meta, codes),
+      helper: () => notesCrew(projectId, input, meta, action),
+      release: () => notesCrew(projectId, input, meta, action),
+      judge: () => notesJudge(record, input, meta),
+      radio: () => notesRadio(record, input, meta),
+      try: () => notesTry(record, unwrapMcpFields(input, input.options === undefined && input.fields?.options !== undefined), meta),
+      ask: () => notesAsk(record, unwrapMcpFields(input, input.options === undefined && input.questions === undefined), meta),
+      withdraw: () => notesWithdraw(record, input),
+      list: async () => {
+        const state = await agentState.read(projectId);
+        const open = state.notes.filter((note) => note.status !== "resolved");
+        const lines = [`${plural(open.length, "open note")}${state.notes.length > open.length ? ` · ${state.notes.length - open.length} resolved` : ""}`, ...open.slice(-20).map(describe)];
+        return ctx.done(projectId, { text: lines.join("\n"), data: { notes: open } });
+      },
+      reopen: alwaysHandler,
+      always: alwaysHandler,
+      keep: alwaysHandler,
+      stopped: alwaysHandler,
+      reply: replyOrResolve,
+      resolve: replyOrResolve,
+    };
+    if (Object.hasOwn(NOTE_HANDLERS, action)) return NOTE_HANDLERS[action]();
     throw new AgentError("bad_input", `Unknown notes action "${action}".`, { didYouMean: closest(action, NOTES_ACTIONS) });
   }
 

@@ -103,7 +103,9 @@ export function createServiceSoundtrack(ctx) {
           else item.failed = failed;
         });
       }
-    }).catch(() => {});
+    }).catch(() => {}).finally(() => {
+      if (exploring.get(projectId) === job) exploring.delete(projectId);
+    });
     exploring.set(projectId, job);
     return job;
   }
@@ -340,6 +342,131 @@ export function createServiceSoundtrack(ctx) {
 
   const embedBackfills = new Set();
 
+  async function soundtrackChoice(sc, used) {
+    const yes = used[1].toLowerCase() === "use";
+    if (!byYou()) throw new AgentError("chat_only", `Only the person marks a song ${yes ? "to use" : "as no"}, on the inspire screen. Note your verdict with library {topic:"soundtrack", note:{id, why, verdict}}.`);
+    const entry = sc.find(used[2]);
+    if (!entry) throw new AgentError("not_found", `${used[2]} is not one of this video's soundtrack candidates.`);
+    // Kept as the person's taste across projects: more like the liked ones, fewer like the rest.
+    if (deps.songTaste) sc.taste = await (yes ? deps.songTaste.like(entry) : deps.songTaste.reject(entry));
+    const text = !yes
+      ? `you said no to ${entry.id} '${entry.title}': songs like it now rank lower (library {topic:"soundtrack"})`
+      : entry.source === "youtube"
+        ? `you liked ${entry.id} '${entry.title}' for the soundtrack: project {action:"import", file:"${entry.id}"}, or more like it (library {topic:"soundtrack", like:"${entry.id}"})`
+        : `you picked ${entry.id} '${entry.title}' for the soundtrack: project {action:"import", file:"${entry.id}"}`;
+    await agentState.update(sc.projectId, (draft) => { draft.inbox.push({ kind: "soundtrack", text }); });
+    const next = sc.kept.map((item) => (yes ? { ...item, picked: item.id === entry.id, ...(item.id === entry.id ? { rejected: false } : {}) }
+      : item.id === entry.id ? { ...item, picked: false, rejected: true } : item));
+    return sc.save(next, { text: yes ? `Marked ${entry.title} to use: the agent hears it on its next call.` : `No to ${entry.title}: songs like it rank lower.`, data: { [yes ? "picked" : "rejected"]: entry.id } });
+  }
+
+  async function soundtrackNote(sc, input) {
+    if (byYou()) throw new AgentError("chat_only", "The agent writes why a song fits; you mark one to use.");
+    const note = input.note ?? {};
+    const entry = sc.find(note.id);
+    if (!entry) throw new AgentError("not_found", "note.id is one of this video's candidates (library {topic:\"soundtrack\"} lists them).");
+    if (!["pick", "maybe", "no"].includes(note.verdict)) throw new AgentError("bad_input", 'note.verdict is "pick", "maybe" or "no".');
+    const why = String(note.why ?? "").replace(/\s+/g, " ").trim();
+    if (why.length < 8 || why.length > 300) throw new AgentError("bad_input", "note.why says in 8 to 300 characters why the song fits this story or not (where its drop lands, how its energy follows the beats).");
+    const next = sc.kept.map((item) => (item.id === entry.id ? { ...item, note: { verdict: note.verdict, why } } : item));
+    return sc.save(next, { text: `${entry.id}: ${note.verdict} saved. The person sees it on the inspire screen.`, data: { id: entry.id, verdict: note.verdict } });
+  }
+
+  async function soundtrackMeasure(sc, input) {
+    const entry = sc.find(input.measure);
+    if (!entry) throw new AgentError("not_found", `${input.measure} is not a candidate yet: library {topic:"soundtrack", search} finds some.`);
+    let measure;
+    try { measure = await deps.soundtrack.measure(entry); } catch (error) { throw soundError(error); }
+    const measured = { ...entry, measure };
+    const compare = compareToStory(measure, sc.story);
+    const next = sc.kept.map((item) => (item.id === entry.id ? measured : item));
+    const sections = measure.sections.map((part) => `${part.kind} ${part.at}s`).join(", ") || "no clear sections";
+    const { fit } = (await sc.rankAll(next)).find((item) => item.id === entry.id);
+    const f = measure.features;
+    const sound = f ? `  sound: ${f.groove} · bass ${f.bass} · bright ${f.brightness} · dense ${f.density} · dynamic ${f.dynamics} · vocals ${f.vocals}${measure.vocalsBy === "guess" ? " (guessed: whisper is not installed)" : ""}: ${measure.vocals.map(([from, to]) => `${from}-${to}s`).slice(0, 8).join(", ") || "none"}` : null;
+    return sc.save(next, {
+      text: [`measured ${entry.id}: ${measure.bpm ? `${Math.round(measure.bpm)} bpm (beat confidence ${measure.confidence})` : "no steady beat"} · ${measure.seconds}s · ${sections}`, sound, sc.storyLine, compareText(measured, compare), sc.fitWords({ fit }),
+        `Write why it fits or not: library {topic:"soundtrack", note:{id:"${entry.id}", why, verdict:"pick"|"maybe"|"no"}}.`].filter(Boolean).join("\n"),
+      data: { id: entry.id, bpm: measure.bpm, sections: measure.sections, features: measure.features, vocals: measure.vocals, compare, fit },
+    });
+  }
+
+  async function soundtrackSong(sc, input) {
+    // A song the person named ("Melatonin by Tinashe", or a YouTube link): found on YouTube,
+    // marked picked (the person chose it), and measured in the background.
+    if (!deps.soundtrack.findSong) throw new AgentError("failed", "Finding a song by name is not available here.");
+    let hit;
+    try { hit = await deps.soundtrack.findSong(input.song); } catch (error) { throw soundError(error); }
+    const old = sc.find(hit.id);
+    const entry = { ...(old ?? hit), picked: true, rejected: false, named: String(input.song).trim().slice(0, 120), ...(old?.measure ? {} : { queued: true }) };
+    const next = [...sc.kept.filter((item) => item.id !== entry.id).map((item) => ({ ...item, picked: false })), entry];
+    const text = [`found ${entry.id} '${entry.title}' by ${entry.creator} · ${entry.seconds}s for "${entry.named}": picked, since the person named it.`,
+      `Import it: project {action:"import", file:"${entry.id}"}${old?.measure ? "" : `; its beats and drop are measured in the background (library {topic:"soundtrack"} shows them)`}.`].join("\n");
+    const reply = await sc.save(next, { text, data: { picked: entry.id, title: entry.title, creator: entry.creator, seconds: entry.seconds }, nextCall: nextOf("project", { action: "import", file: entry.id }) });
+    if (!old?.measure) measureQueued(sc.projectId, [entry.id]);
+    return reply;
+  }
+
+  async function soundtrackLike(sc, input) {
+    // More like a song: YouTube's mix for it, or for the person's liked YouTube songs.
+    const asked = typeof input.like === "string" ? input.like.trim() : "";
+    const seeds = asked ? [asked] : sc.taste.liked.filter((entry) => entry.source === "youtube" || /^yt:/.test(entry.id)).slice(0, 3).map((entry) => entry.id);
+    if (!seeds.length) throw new AgentError("bad_input", 'like is a YouTube song id (like:"yt:<id>"); with no id it uses the songs the person marked "use", and there are none yet.');
+    const skip = new Set([...sc.kept.map((entry) => entry.id), ...sc.taste.rejected.map((entry) => entry.id), ...seeds]);
+    const fresh = [];
+    const notes = [];
+    for (const seed of seeds) {
+      let found;
+      try { found = await deps.soundtrack.mix(seed); } catch (error) { if (asked) throw soundError(error); notes.push(`${seed}: ${error.message}`); continue; }
+      for (const entry of found) if (!skip.has(entry.id)) { skip.add(entry.id); fresh.push({ ...entry, like: seed }); }
+    }
+    const lines = [`${plural(fresh.length, "new song")} like ${seeds.join(", ")} (YouTube's mix):`,
+      ...fresh.map((entry) => `${entry.id} '${entry.title}' by ${entry.creator} · ${entry.seconds}s`), ...notes,
+      fresh.length ? 'Measure the likely ones (library {topic:"soundtrack", measure:"<id>"}): measured songs rank by fit to the person\'s taste and the story.' : "Nothing new: try another seed song."];
+    return sc.save([...sc.kept, ...fresh], { text: lines.join("\n"), data: { seeds, results: fresh.map(({ url, filetype, ...entry }) => entry), notes } });
+  }
+
+  async function soundtrackExplore(sc, input) {
+    // Songs by lane from a music catalog (ListenBrainz genre tags, found on YouTube by artist and
+    // title), then measured in the background one at a time so the music tab shows previews.
+    if (!deps.soundtrack.explore) throw new AgentError("failed", "Explore is not available here.");
+    const excluded = [...new Set(sc.kept.filter((entry) => entry.fit?.excluded && entry.fit.lane).map((entry) => entry.fit.lane))];
+    let scores = null;
+    const vectors = sc.brief ? await sc.textFor(sc.kept) : null;
+    if (vectors && vectors.length > LANES.length) {
+      const want = vectors[LANES.length];
+      const nots = vectors.slice(LANES.length + 1);
+      scores = Object.fromEntries(LANES.map((lane, index) => [lane.id, dot(vectors[index], want) - Math.max(0, ...nots.map((not) => dot(vectors[index], not)))]));
+    }
+    const lanes = exploreLanes({ brief: sc.brief, scores, excluded, count: Number(input.explore?.lanes) || 5 });
+    const perLane = Math.max(2, Math.min(3, Number(input.explore?.per) || 2));
+    const skip = new Set([...sc.kept.map((entry) => entry.id), ...sc.kept.map((entry) => `${entry.creator} - ${entry.title}`.toLowerCase()), ...sc.taste.rejected.map((entry) => entry.id)]);
+    let found;
+    try { found = await deps.soundtrack.explore(lanes, { perLane, skip }); } catch (error) { throw soundError(error); }
+    const fresh = found.results.filter((entry) => !sc.find(entry.id)).map((entry) => ({ ...entry, queued: true }));
+    const lines = [`explored ${lanes.join(", ")}${excluded.length ? ` (closed: ${excluded.join(", ")})` : ""}: ${plural(fresh.length, "song")} queued to measure:`,
+      ...fresh.map((entry) => `${entry.id} '${entry.title}' by ${entry.creator} · ${entry.lane} (${entry.tags.join(", ")})`), ...found.notes.slice(0, 6),
+      fresh.length ? `Measuring in the background, one at a time (about 20 s each). Wait, then list them ranked: library {topic:"soundtrack"}; a song still "not measured" is not done yet.` : "Nothing new: explore again with other lanes, or a brief."];
+    const reply = await sc.save([...sc.kept, ...fresh], { text: lines.join("\n"), data: { lanes, queued: fresh.map((entry) => entry.id), notes: found.notes } });
+    measureQueued(sc.projectId, fresh.map((entry) => entry.id));
+    return reply;
+  }
+
+  async function soundtrackSearch(sc, input, search) {
+    let found;
+    try { found = await deps.soundtrack.search(search, { source: input.source }); } catch (error) { throw soundError(error); }
+    const fresh = found.results.filter((entry) => !sc.find(entry.id));
+    const lines = [`${plural(found.results.length, "song")} for "${found.query}":`,
+      ...found.results.map((entry) => `${entry.id} '${entry.title}' by ${entry.creator} · ${entry.seconds}s${licenseTag(entry)}`),
+      ...found.notes,
+      found.results.length ? 'Measure the likely ones: library {topic:"soundtrack", measure:"<id>"}.' : 'Try other mood, genre or tempo words, or a song by name (song:"<title> by <artist>").'];
+    if (found.results.some((entry) => entry.source === "openverse")) lines.push("Made using Openverse. Not endorsed or certified by Openverse.");
+    // No song in the project yet: next measures one, as the line above says.
+    const measureNext = found.results.length && sc.state.brief?.treatments?.picked && (await ctx.songNeeded(sc.record.document))
+      ? { nextCall: { tool: "library", input: { topic: "soundtrack", measure: "<id of the likeliest song above>" } } } : {};
+    return sc.save([...sc.kept, ...fresh], { ...measureNext, text: lines.join("\n"), data: { results: found.results.map(({ url, filetype, ...entry }) => entry), notes: found.notes } });
+  }
+
   async function soundtrack(input, name, search) {
     if (!deps.soundtrack) throw new AgentError("failed", "Soundtrack search is not available here.");
     const record = await ctx.projectFor(input);
@@ -363,14 +490,14 @@ export function createServiceSoundtrack(ctx) {
       const wanted = String(id ?? "").trim();
       return kept.find((entry) => entry.id === wanted || entry.id === wanted.toLowerCase());
     };
-    let taste = deps.songTaste ? await deps.songTaste.read() : { liked: [], rejected: [] };
+    const sc = { record, projectId, state, story, kept, find, taste: deps.songTaste ? await deps.songTaste.read() : { liked: [], rejected: [] } };
     // Songs measured (or marked) before embeddings existed get one from their kept preview, once, so
     // earlier likes and rejects count by sound too.
     // Off the call (each song waits in the measuring queue, and the model may still be loading): the
     // call answers at once, and the ranking counts the embeddings from the next call.
     let backfillLine = null;
     if (deps.soundtrack?.embedSaved && deps.musicEmbed && !deps.musicEmbed.failed?.()) {
-      const missing = [...new Set([...kept.filter((entry) => entry.measure && !entry.measure.embedding), ...taste.liked, ...taste.rejected]
+      const missing = [...new Set([...kept.filter((entry) => entry.measure && !entry.measure.embedding), ...sc.taste.liked, ...sc.taste.rejected]
         .filter((entry) => !(entry.measure ? entry.measure.embedding : entry.embedding)).map((entry) => entry.id))].slice(0, 30);
       if (missing.length && !embedBackfills.has(projectId)) {
         embedBackfills.add(projectId);
@@ -401,6 +528,7 @@ export function createServiceSoundtrack(ctx) {
       if (briefInput !== null && !want) throw new AgentError("bad_input", 'brief is {want:"upbeat, playful, modern electronic", not:["cinematic", "vocals"]}: want is the sound in words (a lane, mood, instruments), each not one thing to avoid. brief:null clears it.');
       brief = briefInput === null ? null : { want, not };
     }
+    sc.brief = brief;
     // Lane and brief vectors from CLAP's text model (backend/music-embed.mjs); null when it is off.
     // The text model loads only once a song has an embedding to compare with.
     const embed = deps.musicEmbed ?? null;
@@ -408,8 +536,8 @@ export function createServiceSoundtrack(ctx) {
     let scored = false;
     // The lanes' vectors ship with kino (answered at once); the brief's words may wait for the text
     // model, so the lanes alone come back (length LANES.length) until it has loaded.
-    const textFor = (list) => {
-      const any = [...list.map((entry) => entry.measure?.embedding), ...taste.liked.map((entry) => entry.embedding), ...taste.rejected.map((entry) => entry.embedding)].some(Boolean);
+    sc.textFor = (list) => {
+      const any = [...list.map((entry) => entry.measure?.embedding), ...sc.taste.liked.map((entry) => entry.embedding), ...sc.taste.rejected.map((entry) => entry.embedding)].some(Boolean);
       if (!embed || !any) return Promise.resolve(null);
       textJob ??= (async () => {
         const lanes = await embed.text(LANES.map((lane) => lane.prompt));
@@ -421,14 +549,14 @@ export function createServiceSoundtrack(ctx) {
     };
     // Every measured song's fit and the shortlist's order (backend/songTaste.mjs rankSongs): taste,
     // lane and brief first, story fit inside that.
-    const rankAll = async (list) => {
-      const vectors = await textFor(list);
+    sc.rankAll = async (list) => {
+      const vectors = await sc.textFor(list);
       const lanes = vectors ? LANES.map((lane, index) => ({ id: lane.id, vector: vectors[index] })) : null;
       scored = Boolean(vectors && brief && vectors.length > LANES.length);
       const briefVectors = scored ? { want: vectors[LANES.length], not: vectors.slice(LANES.length + 1) } : null;
-      return rankSongs(list, { taste, compare: (measure) => compareToStory(measure, story), spoken, length: story.length, lanes, brief: briefVectors });
+      return rankSongs(list, { taste: sc.taste, compare: (measure) => compareToStory(measure, story), spoken, length: story.length, lanes, brief: briefVectors });
     };
-    const fitWords = (entry) => (entry.fit ? `  fit ${entry.fit.fit}${entry.fit.why ? ` (${entry.fit.why})` : ""}` : null);
+    sc.fitWords = (entry) => (entry.fit ? `  fit ${entry.fit.fit}${entry.fit.why ? ` (${entry.fit.why})` : ""}` : null);
     // Said once when the model could not load (no network on first use).
     // Also said: the brief's words are still loading their model, and earlier songs' embeddings are being made.
     const withNotice = (reply) => {
@@ -436,145 +564,35 @@ export function createServiceSoundtrack(ctx) {
       return lines.length ? { ...reply, text: `${reply.text}\n${lines.join("\n")}` } : reply;
     };
     // shared: the person's "use" and "no" are saved too (the list is theirs as much as the agent's).
-    const save = async (candidates, reply) => {
-      const ranked = await rankAll(keepCandidates(candidates));
+    sc.save = async (candidates, reply) => {
+      const ranked = await sc.rankAll(keepCandidates(candidates));
       return ctx.done(projectId, withNotice(reply), { shared: true, change(draft) {
         draft.soundtrack = { candidates: ranked, story, ...(brief ? { brief } : {}) };
       } });
     };
-    const storyLine = `story: ${story.beats.length ? `${plural(story.beats.length, "beat")} from notes intents` : "no intents yet, so the whole scene is one beat"} · ${story.length}s`;
+    sc.storyLine = `story: ${story.beats.length ? `${plural(story.beats.length, "beat")} from notes intents` : "no intents yet, so the whole scene is one beat"} · ${story.length}s`;
     const briefLine = () => (brief ? `brief: want "${brief.want}"${brief.not.length ? `, not ${brief.not.map((word) => `"${word}"`).join(", ")}` : ""}${scored ? "" : " (scored once songs are measured with embeddings)"}` : null);
+
     if (input.brief !== undefined) {
-      return save(kept, { text: brief ? `brief saved: want "${brief.want}"${brief.not.length ? `, not ${brief.not.map((word) => `"${word}"`).join(", ")}` : ""}. Measured songs rank by it; search with its words.` : "Brief cleared.", data: { brief } });
+      return sc.save(kept, { text: brief ? `brief saved: want "${brief.want}"${brief.not.length ? `, not ${brief.not.map((word) => `"${word}"`).join(", ")}` : ""}. Measured songs rank by it; search with its words.` : "Brief cleared.", data: { brief } });
     }
-    // The person marks one "use" on the inspire screen: the agent hears it in its inbox.
     const used = /^(use|no)\s+(\S+)$/i.exec(String(name ?? "").trim());
-    if (used) {
-      const yes = used[1].toLowerCase() === "use";
-      if (!byYou()) throw new AgentError("chat_only", `Only the person marks a song ${yes ? "to use" : "as no"}, on the inspire screen. Note your verdict with library {topic:"soundtrack", note:{id, why, verdict}}.`);
-      const entry = find(used[2]);
-      if (!entry) throw new AgentError("not_found", `${used[2]} is not one of this video's soundtrack candidates.`);
-      // Kept as the person's taste across projects: more like the liked ones, fewer like the rest.
-      if (deps.songTaste) taste = await (yes ? deps.songTaste.like(entry) : deps.songTaste.reject(entry));
-      const text = !yes
-        ? `you said no to ${entry.id} '${entry.title}': songs like it now rank lower (library {topic:"soundtrack"})`
-        : entry.source === "youtube"
-          ? `you liked ${entry.id} '${entry.title}' for the soundtrack: project {action:"import", file:"${entry.id}"}, or more like it (library {topic:"soundtrack", like:"${entry.id}"})`
-          : `you picked ${entry.id} '${entry.title}' for the soundtrack: project {action:"import", file:"${entry.id}"}`;
-      await agentState.update(projectId, (draft) => { draft.inbox.push({ kind: "soundtrack", text }); });
-      const next = kept.map((item) => (yes ? { ...item, picked: item.id === entry.id, ...(item.id === entry.id ? { rejected: false } : {}) }
-        : item.id === entry.id ? { ...item, picked: false, rejected: true } : item));
-      return save(next, { text: yes ? `Marked ${entry.title} to use: the agent hears it on its next call.` : `No to ${entry.title}: songs like it rank lower.`, data: { [yes ? "picked" : "rejected"]: entry.id } });
-    }
-    if (input.note !== undefined) {
-      if (byYou()) throw new AgentError("chat_only", "The agent writes why a song fits; you mark one to use.");
-      const note = input.note ?? {};
-      const entry = find(note.id);
-      if (!entry) throw new AgentError("not_found", "note.id is one of this video's candidates (library {topic:\"soundtrack\"} lists them).");
-      if (!["pick", "maybe", "no"].includes(note.verdict)) throw new AgentError("bad_input", 'note.verdict is "pick", "maybe" or "no".');
-      const why = String(note.why ?? "").replace(/\s+/g, " ").trim();
-      if (why.length < 8 || why.length > 300) throw new AgentError("bad_input", "note.why says in 8 to 300 characters why the song fits this story or not (where its drop lands, how its energy follows the beats).");
-      const next = kept.map((item) => (item.id === entry.id ? { ...item, note: { verdict: note.verdict, why } } : item));
-      return save(next, { text: `${entry.id}: ${note.verdict} saved. The person sees it on the inspire screen.`, data: { id: entry.id, verdict: note.verdict } });
-    }
-    if (input.measure !== undefined) {
-      const entry = find(input.measure);
-      if (!entry) throw new AgentError("not_found", `${input.measure} is not a candidate yet: library {topic:"soundtrack", search} finds some.`);
-      let measure;
-      try { measure = await deps.soundtrack.measure(entry); } catch (error) { throw soundError(error); }
-      const measured = { ...entry, measure };
-      const compare = compareToStory(measure, story);
-      const next = kept.map((item) => (item.id === entry.id ? measured : item));
-      const sections = measure.sections.map((part) => `${part.kind} ${part.at}s`).join(", ") || "no clear sections";
-      const { fit } = (await rankAll(next)).find((item) => item.id === entry.id);
-      const f = measure.features;
-      const sound = f ? `  sound: ${f.groove} · bass ${f.bass} · bright ${f.brightness} · dense ${f.density} · dynamic ${f.dynamics} · vocals ${f.vocals}${measure.vocalsBy === "guess" ? " (guessed: whisper is not installed)" : ""}: ${measure.vocals.map(([from, to]) => `${from}-${to}s`).slice(0, 8).join(", ") || "none"}` : null;
-      return save(next, {
-        text: [`measured ${entry.id}: ${measure.bpm ? `${Math.round(measure.bpm)} bpm (beat confidence ${measure.confidence})` : "no steady beat"} · ${measure.seconds}s · ${sections}`, sound, storyLine, compareText(measured, compare), fitWords({ fit }),
-          `Write why it fits or not: library {topic:"soundtrack", note:{id:"${entry.id}", why, verdict:"pick"|"maybe"|"no"}}.`].filter(Boolean).join("\n"),
-        data: { id: entry.id, bpm: measure.bpm, sections: measure.sections, features: measure.features, vocals: measure.vocals, compare, fit },
-      });
-    }
-    if (input.song !== undefined) {
-      // A song the person named ("Melatonin by Tinashe", or a YouTube link): found on YouTube,
-      // marked picked (the person chose it), and measured in the background.
-      if (!deps.soundtrack.findSong) throw new AgentError("failed", "Finding a song by name is not available here.");
-      let hit;
-      try { hit = await deps.soundtrack.findSong(input.song); } catch (error) { throw soundError(error); }
-      const old = find(hit.id);
-      const entry = { ...(old ?? hit), picked: true, rejected: false, named: String(input.song).trim().slice(0, 120), ...(old?.measure ? {} : { queued: true }) };
-      const next = [...kept.filter((item) => item.id !== entry.id).map((item) => ({ ...item, picked: false })), entry];
-      const text = [`found ${entry.id} '${entry.title}' by ${entry.creator} · ${entry.seconds}s for "${entry.named}": picked, since the person named it.`,
-        `Import it: project {action:"import", file:"${entry.id}"}${old?.measure ? "" : `; its beats and drop are measured in the background (library {topic:"soundtrack"} shows them)`}.`].join("\n");
-      const reply = await save(next, { text, data: { picked: entry.id, title: entry.title, creator: entry.creator, seconds: entry.seconds }, nextCall: nextOf("project", { action: "import", file: entry.id }) });
-      if (!old?.measure) measureQueued(projectId, [entry.id]);
-      return reply;
-    }
-    if (input.like !== undefined) {
-      // More like a song: YouTube's mix for it, or for the person's liked YouTube songs.
-      const asked = typeof input.like === "string" ? input.like.trim() : "";
-      const seeds = asked ? [asked] : taste.liked.filter((entry) => entry.source === "youtube" || /^yt:/.test(entry.id)).slice(0, 3).map((entry) => entry.id);
-      if (!seeds.length) throw new AgentError("bad_input", 'like is a YouTube song id (like:"yt:<id>"); with no id it uses the songs the person marked "use", and there are none yet.');
-      const skip = new Set([...kept.map((entry) => entry.id), ...taste.rejected.map((entry) => entry.id), ...seeds]);
-      const fresh = [];
-      const notes = [];
-      for (const seed of seeds) {
-        let found;
-        try { found = await deps.soundtrack.mix(seed); } catch (error) { if (asked) throw soundError(error); notes.push(`${seed}: ${error.message}`); continue; }
-        for (const entry of found) if (!skip.has(entry.id)) { skip.add(entry.id); fresh.push({ ...entry, like: seed }); }
-      }
-      const lines = [`${plural(fresh.length, "new song")} like ${seeds.join(", ")} (YouTube's mix):`,
-        ...fresh.map((entry) => `${entry.id} '${entry.title}' by ${entry.creator} · ${entry.seconds}s`), ...notes,
-        fresh.length ? 'Measure the likely ones (library {topic:"soundtrack", measure:"<id>"}): measured songs rank by fit to the person\'s taste and the story.' : "Nothing new: try another seed song."];
-      return save([...kept, ...fresh], { text: lines.join("\n"), data: { seeds, results: fresh.map(({ url, filetype, ...entry }) => entry), notes } });
-    }
-    if (input.explore !== undefined && input.explore !== false) {
-      // Songs by lane from a music catalog (ListenBrainz genre tags, found on YouTube by artist and
-      // title), then measured in the background one at a time so the music tab shows previews.
-      if (!deps.soundtrack.explore) throw new AgentError("failed", "Explore is not available here.");
-      const excluded = [...new Set(kept.filter((entry) => entry.fit?.excluded && entry.fit.lane).map((entry) => entry.fit.lane))];
-      let scores = null;
-      const vectors = brief ? await textFor(kept) : null;
-      if (vectors && vectors.length > LANES.length) {
-        const want = vectors[LANES.length];
-        const nots = vectors.slice(LANES.length + 1);
-        scores = Object.fromEntries(LANES.map((lane, index) => [lane.id, dot(vectors[index], want) - Math.max(0, ...nots.map((not) => dot(vectors[index], not)))]));
-      }
-      const lanes = exploreLanes({ brief, scores, excluded, count: Number(input.explore?.lanes) || 5 });
-      const perLane = Math.max(2, Math.min(3, Number(input.explore?.per) || 2));
-      const skip = new Set([...kept.map((entry) => entry.id), ...kept.map((entry) => `${entry.creator} - ${entry.title}`.toLowerCase()), ...taste.rejected.map((entry) => entry.id)]);
-      let found;
-      try { found = await deps.soundtrack.explore(lanes, { perLane, skip }); } catch (error) { throw soundError(error); }
-      const fresh = found.results.filter((entry) => !find(entry.id)).map((entry) => ({ ...entry, queued: true }));
-      const lines = [`explored ${lanes.join(", ")}${excluded.length ? ` (closed: ${excluded.join(", ")})` : ""}: ${plural(fresh.length, "song")} queued to measure:`,
-        ...fresh.map((entry) => `${entry.id} '${entry.title}' by ${entry.creator} · ${entry.lane} (${entry.tags.join(", ")})`), ...found.notes.slice(0, 6),
-        fresh.length ? `Measuring in the background, one at a time (about 20 s each). Wait, then list them ranked: library {topic:"soundtrack"}; a song still "not measured" is not done yet.` : "Nothing new: explore again with other lanes, or a brief."];
-      const reply = await save([...kept, ...fresh], { text: lines.join("\n"), data: { lanes, queued: fresh.map((entry) => entry.id), notes: found.notes } });
-      measureQueued(projectId, fresh.map((entry) => entry.id));
-      return reply;
-    }
-    if (search) {
-      let found;
-      try { found = await deps.soundtrack.search(search, { source: input.source }); } catch (error) { throw soundError(error); }
-      const fresh = found.results.filter((entry) => !find(entry.id));
-      const lines = [`${plural(found.results.length, "song")} for "${found.query}":`,
-        ...found.results.map((entry) => `${entry.id} '${entry.title}' by ${entry.creator} · ${entry.seconds}s${licenseTag(entry)}`),
-        ...found.notes,
-        found.results.length ? 'Measure the likely ones: library {topic:"soundtrack", measure:"<id>"}.' : 'Try other mood, genre or tempo words, or a song by name (song:"<title> by <artist>").'];
-      if (found.results.some((entry) => entry.source === "openverse")) lines.push("Made using Openverse. Not endorsed or certified by Openverse.");
-      // No song in the project yet: next measures one, as the line above says.
-      const measureNext = found.results.length && state.brief?.treatments?.picked && (await ctx.songNeeded(record.document))
-        ? { nextCall: { tool: "library", input: { topic: "soundtrack", measure: "<id of the likeliest song above>" } } } : {};
-      return save([...kept, ...fresh], { ...measureNext, text: lines.join("\n"), data: { results: found.results.map(({ url, filetype, ...entry }) => entry), notes: found.notes } });
-    }
-    const measuredRows = (await rankAll(kept)).filter((entry) => entry.fit).sort((a, b) => a.fit.order - b.fit.order);
-    const rows = measuredRows.map((entry) => [compareText(entry, compareToStory(entry.measure, story)), fitWords(entry)].join("\n"));
-    const tasteLine = `taste: ${plural(taste.liked.length, "liked song")}, ${plural(taste.rejected.length, "rejected song")}${taste.liked.length ? ` (more like them: library {topic:"soundtrack", like:""})` : ""}`;
+    if (used) return soundtrackChoice(sc, used);
+    if (input.note !== undefined) return soundtrackNote(sc, input);
+    if (input.measure !== undefined) return soundtrackMeasure(sc, input);
+    if (input.song !== undefined) return soundtrackSong(sc, input);
+    if (input.like !== undefined) return soundtrackLike(sc, input);
+    if (input.explore !== undefined && input.explore !== false) return soundtrackExplore(sc, input);
+    if (search) return soundtrackSearch(sc, input, search);
+
+    const measuredRows = (await sc.rankAll(kept)).filter((entry) => entry.fit).sort((a, b) => a.fit.order - b.fit.order);
+    const rows = measuredRows.map((entry) => [compareText(entry, compareToStory(entry.measure, story)), sc.fitWords(entry)].join("\n"));
+    const tasteLine = `taste: ${plural(sc.taste.liked.length, "liked song")}, ${plural(sc.taste.rejected.length, "rejected song")}${sc.taste.liked.length ? ` (more like them: library {topic:"soundtrack", like:""})` : ""}`;
     // No song in the project yet: the list's own next call measures, waits or imports, and one
     // line says the same (song-step.mjs). Before the pick the sketch round is the step instead.
     const move = state.brief?.treatments?.picked && (await ctx.songNeeded(record.document)) === "pick" ? songListMove(kept, measuredRows) : null;
     const unmeasured = (entry) => `${entry.id} '${entry.title}'${licenseTag(entry)} · ${entry.failed ? `could not be fetched (${String(entry.failed).slice(0, 80)})` : entry.queued ? "measuring" : "not measured"}`;
-    return ctx.done(projectId, withNotice({ ...(move ? { nextCall: move.call } : {}), text: kept.length ? [storyLine, briefLine(), tasteLine, ...rows, ...kept.filter((entry) => !entry.measure).map(unmeasured), move?.line].filter(Boolean).join("\n")
+    return ctx.done(projectId, withNotice({ ...(move ? { nextCall: move.call } : {}), text: kept.length ? [sc.storyLine, briefLine(), tasteLine, ...rows, ...kept.filter((entry) => !entry.measure).map(unmeasured), move?.line].filter(Boolean).join("\n")
       : 'No soundtrack candidates yet: library {topic:"soundtrack", song:"<title> by <artist>"} (a song the person named), search:"<mood, genre, tempo words>", explore:true or like:"yt:<a song the person likes>".', data: { candidates: kept.length, measured: rows.length, ...(brief ? { brief } : {}), ranked: measuredRows.map((entry) => ({ id: entry.id, fit: entry.fit.fit, ...(entry.fit.lane ? { lane: entry.fit.lane } : {}) })) } }));
   }
 

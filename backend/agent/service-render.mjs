@@ -428,299 +428,293 @@ export function createServiceRender(ctx) {
     return parts.join(" · ");
   }
 
-  async function render(input) {
-    await loadRenderState();
-    const action = input.action ?? "start";
-    if (action === "queue") {
-      const record = await ctx.projectFor(input);
-      const projectJobs = [...renders.values()].filter(job => job.projectId === record.document.id);
-      const activeJobs = projectJobs.filter(isRenderActive);
-      const recentFinished = projectJobs.filter(job => !isRenderActive(job)).slice(-Math.max(0, 20 - activeJobs.length));
-      const shownIds = new Set([...activeJobs, ...recentFinished].map(job => job.id));
-      const jobs = projectJobs.filter(job => shownIds.has(job.id));
-      for (const job of jobs) await finishRender(job);
-      const stillActive = jobs.filter(isRenderActive);
-      const lines = jobs.map(job => {
-        const data = renderData(job);
-        const pct = isRenderActive(job) && data.progress != null ? ` ${Math.round(data.progress * 100)}%` : "";
-        return `${job.id} ${job.quality} rev ${job.rev} ${job.format} ${data.status}${pct}${data.queuePosition ? ` · queue ${data.queuePosition}` : ""}${job.files ? ` · ${job.files.length} file(s), ${job.cachedScenes?.length ?? 0} reused` : ""}${data.error ? ` · ${data.error.slice(0, 180)}` : ""}`;
-      });
-      const header = stillActive.length ? `Active renders (${stillActive.length}): ${stillActive.map(formatActiveRender).join(", ")}\n` : "";
-      return ctx.done(record.document.id, { text: lines.length ? `${header}${lines.join("\n")}` : "No render jobs yet.",
-        data: { activeCount: stillActive.length, jobs: jobs.map(job => { const data = renderData(job); return { job: data.job, rev: job.rev, quality: job.quality, format: job.format, status: data.status, stage: data.stage, queuePosition: data.queuePosition, progress: data.progress }; }) } });
-    }
-    if (action === "start") {
-      const initialRecord = await ctx.projectFor(input);
-      const projectId = initialRecord.document.id;
-      const started = await serializeRenderStart(projectId, async () => {
-        const record = await ctx.projectFor({ project: projectId });
-        const codes = await ctx.syncCodes(projectId, record.document);
-        const scenes = input.scene === "all" ? record.document.scenes.filter(scene => !scene.isComponent) : [ctx.sceneFor(record.document, codes, input.scene)];
-        if (!scenes.length || scenes.length > 20) throw new AgentError("bad_input", "Render between 1 and 20 scenes at a time.");
-        const scene = scenes[0];
-        const quality = input.quality ?? "draft";
-        if (!["draft", "final"].includes(quality)) throw new AgentError("bad_input", "quality is draft or final.");
-        if (input.options != null && (typeof input.options !== "object" || Array.isArray(input.options)))
-          throw new AgentError("bad_input", "options must be an export-settings object.");
-        checkOutFolder(input.out);
-        // Your export defaults from the dashboard settings fill in what the agent leaves out.
-        const defaults = deps.renderDefaults?.() ?? {};
-        let fast;
-        try { fast = fastPreviewOptions(input, defaults); }
-        catch (error) { throw new AgentError("bad_input", error.message); }
-        const format = input.options?.profile ? exportProfile(input.options.profile).format : input.format ?? input.options?.format ?? defaults.format ?? "mp4";
-        if (!["mp4", "webm", "mov", "gif", "png", "jpeg", "apng", "png-sequence", "lottie"].includes(format)) throw new AgentError("bad_input", "Use mp4, webm, mov, gif, png, jpeg, apng, png-sequence or lottie.");
-        // Ordinary drafts retain motion fidelity. An explicit fast review trades that for a
-        // 15fps cap; source timing stays unchanged. fps may be fractional (frameRate.js).
-        // The project's own rate comes before the person's export default: a 20 fps edit drafts at
-        // 20, not 30 (recreate GAPS item 3); render's own fps still wins.
-        const asked = readFps(input.fps ?? input.options?.fps ?? (input.preview === "fast" ? 15 : record.document.fps ?? defaults.fps ?? 30), (message) => new AgentError("bad_input", message));
-        const fps = quality === "draft" ? Math.min(input.preview === "fast" ? 15 : 30, asked) : asked;
-        // width, height or size given beside quality (`kino render quality=draft width=1920`) is read
-        // as options gives it: a draft renders at that size (export-batches.mjs askedDraftScale).
-        // loudness beside quality is options.loudness too (it was ignored, so the render used "auto").
-        const sized = Object.fromEntries(["width", "height", "size", "loudness"].filter((key) => input[key] !== undefined && input.options?.[key] === undefined).map((key) => [key, input[key]]));
-        const options = { ...input.options, ...sized, format, renderQuality: quality, fps, ...(format === "png-sequence" ? { sequenceArchive: true } : {}),
-          ...(quality === "draft" && defaults.draftWidth && input.options?.draftWidth === undefined ? { draftWidth: defaults.draftWidth } : {}),
-          ...(quality === "draft" ? { draftFps: fps } : {}),
-          ...(input.motionBlur !== undefined ? { motionBlur: input.motionBlur } : {}), ...(input.dither !== undefined ? { dither: input.dither } : {}),
-          ...fast, ...(input.preview === "fast" ? { shutterAngle: 0 } : {}),
-          ...(input.from !== undefined ? { from: input.from } : {}), ...(input.to !== undefined ? { to: input.to } : {}) };
-        let range;
-        try {
-          range = renderRange(scene, options);
-          if (range && scenes.length !== 1) throw new Error("Choose one scene for a render range.");
-        } catch (error) { throw new AgentError("bad_input", error.message); }
-        const outFolder = input.out ?? (defaults.folder || null);
-        const directory = outFolder ? path.resolve(String(outFolder)) : path.join(agentDirectory, "renders", encodeURIComponent(projectId));
-        const startKey = JSON.stringify([projectId, record.revision, quality, format, scenes.map((entry) => entry.id), range ?? null, fps, directory]);
-        const activeMatch = activeRendersFor(projectId).find((entry) => entry.startKey === startKey);
-        if (activeMatch) return { existing: activeMatch };
-        const fonts = await ctx.fontsFor(record.document);
-        // Loudness "auto" (the default) follows the saved references' measured LUFS (export.mjs planMasterLimiter).
-        delete options.referenceLoudness;
-        if ((options.loudness ?? "auto") === "auto") {
-          const references = await ctx.referenceLoudness(projectId);
-          if (references.length) options.referenceLoudness = references;
+  async function renderQueue(input) {
+    const record = await ctx.projectFor(input);
+    const projectJobs = [...renders.values()].filter(job => job.projectId === record.document.id);
+    const activeJobs = projectJobs.filter(isRenderActive);
+    const recentFinished = projectJobs.filter(job => !isRenderActive(job)).slice(-Math.max(0, 20 - activeJobs.length));
+    const shownIds = new Set([...activeJobs, ...recentFinished].map(job => job.id));
+    const jobs = projectJobs.filter(job => shownIds.has(job.id));
+    for (const job of jobs) await finishRender(job);
+    const stillActive = jobs.filter(isRenderActive);
+    const lines = jobs.map(job => {
+      const data = renderData(job);
+      const pct = isRenderActive(job) && data.progress != null ? ` ${Math.round(data.progress * 100)}%` : "";
+      return `${job.id} ${job.quality} rev ${job.rev} ${job.format} ${data.status}${pct}${data.queuePosition ? ` · queue ${data.queuePosition}` : ""}${job.files ? ` · ${job.files.length} file(s), ${job.cachedScenes?.length ?? 0} reused` : ""}${data.error ? ` · ${data.error.slice(0, 180)}` : ""}`;
+    });
+    const header = stillActive.length ? `Active renders (${stillActive.length}): ${stillActive.map(formatActiveRender).join(", ")}\n` : "";
+    return ctx.done(record.document.id, { text: lines.length ? `${header}${lines.join("\n")}` : "No render jobs yet.",
+      data: { activeCount: stillActive.length, jobs: jobs.map(job => { const data = renderData(job); return { job: data.job, rev: job.rev, quality: job.quality, format: job.format, status: data.status, stage: data.stage, queuePosition: data.queuePosition, progress: data.progress }; }) } });
+  }
+
+  async function renderStart(input) {
+    const initialRecord = await ctx.projectFor(input);
+    const projectId = initialRecord.document.id;
+    const started = await serializeRenderStart(projectId, async () => {
+      const record = await ctx.projectFor({ project: projectId });
+      const codes = await ctx.syncCodes(projectId, record.document);
+      const scenes = input.scene === "all" ? record.document.scenes.filter(scene => !scene.isComponent) : [ctx.sceneFor(record.document, codes, input.scene)];
+      if (!scenes.length || scenes.length > 20) throw new AgentError("bad_input", "Render between 1 and 20 scenes at a time.");
+      const scene = scenes[0];
+      const quality = input.quality ?? "draft";
+      if (!["draft", "final"].includes(quality)) throw new AgentError("bad_input", "quality is draft or final.");
+      if (input.options != null && (typeof input.options !== "object" || Array.isArray(input.options)))
+        throw new AgentError("bad_input", "options must be an export-settings object.");
+      checkOutFolder(input.out);
+      // Your export defaults from the dashboard settings fill in what the agent leaves out.
+      const defaults = deps.renderDefaults?.() ?? {};
+      let fast;
+      try { fast = fastPreviewOptions(input, defaults); }
+      catch (error) { throw new AgentError("bad_input", error.message); }
+      const format = input.options?.profile ? exportProfile(input.options.profile).format : input.format ?? input.options?.format ?? defaults.format ?? "mp4";
+      if (!["mp4", "webm", "mov", "gif", "png", "jpeg", "apng", "png-sequence", "lottie"].includes(format)) throw new AgentError("bad_input", "Use mp4, webm, mov, gif, png, jpeg, apng, png-sequence or lottie.");
+      // Ordinary drafts retain motion fidelity. An explicit fast review trades that for a
+      // 15fps cap; source timing stays unchanged. fps may be fractional (frameRate.js).
+      // The project's own rate comes before the person's export default: a 20 fps edit drafts at
+      // 20, not 30 (recreate GAPS item 3); render's own fps still wins.
+      const asked = readFps(input.fps ?? input.options?.fps ?? (input.preview === "fast" ? 15 : record.document.fps ?? defaults.fps ?? 30), (message) => new AgentError("bad_input", message));
+      const fps = quality === "draft" ? Math.min(input.preview === "fast" ? 15 : 30, asked) : asked;
+      // width, height or size given beside quality (`kino render quality=draft width=1920`) is read
+      // as options gives it: a draft renders at that size (export-batches.mjs askedDraftScale).
+      // loudness beside quality is options.loudness too (it was ignored, so the render used "auto").
+      const sized = Object.fromEntries(["width", "height", "size", "loudness"].filter((key) => input[key] !== undefined && input.options?.[key] === undefined).map((key) => [key, input[key]]));
+      const options = { ...input.options, ...sized, format, renderQuality: quality, fps, ...(format === "png-sequence" ? { sequenceArchive: true } : {}),
+        ...(quality === "draft" && defaults.draftWidth && input.options?.draftWidth === undefined ? { draftWidth: defaults.draftWidth } : {}),
+        ...(quality === "draft" ? { draftFps: fps } : {}),
+        ...(input.motionBlur !== undefined ? { motionBlur: input.motionBlur } : {}), ...(input.dither !== undefined ? { dither: input.dither } : {}),
+        ...fast, ...(input.preview === "fast" ? { shutterAngle: 0 } : {}),
+        ...(input.from !== undefined ? { from: input.from } : {}), ...(input.to !== undefined ? { to: input.to } : {}) };
+      let range;
+      try {
+        range = renderRange(scene, options);
+        if (range && scenes.length !== 1) throw new Error("Choose one scene for a render range.");
+      } catch (error) { throw new AgentError("bad_input", error.message); }
+      const outFolder = input.out ?? (defaults.folder || null);
+      const directory = outFolder ? path.resolve(String(outFolder)) : path.join(agentDirectory, "renders", encodeURIComponent(projectId));
+      const startKey = JSON.stringify([projectId, record.revision, quality, format, scenes.map((entry) => entry.id), range ?? null, fps, directory]);
+      const activeMatch = activeRendersFor(projectId).find((entry) => entry.startKey === startKey);
+      if (activeMatch) return { existing: activeMatch };
+      const fonts = await ctx.fontsFor(record.document);
+      // Loudness "auto" (the default) follows the saved references' measured LUFS (export.mjs planMasterLimiter).
+      delete options.referenceLoudness;
+      if ((options.loudness ?? "auto") === "auto") {
+        const references = await ctx.referenceLoudness(projectId);
+        if (references.length) options.referenceLoudness = references;
+      }
+      // A draft waits for the storyboard too (never asked), for the agent's calls only.
+      if (quality === "draft") await ctx.refuseDraftBeforeBoard(record);
+      // The final render's gates, in the order they refuse. A refusal keeps its code and next call
+      // and names every gate still open, in finalGates' order, so the agent plans them at once.
+      let versusText = "";
+      // What a final render no longer waits on, said on its receipt: taste warnings, the review,
+      // viewer and critic passes still open, and critic lines about something deleted since.
+      const openNotes = [];
+      const fold = async (step) => {
+        try { await step(); } catch (error) {
+          if (!(error instanceof AgentError) || !ctx.FOLDED_GATES.includes(error.code)) throw error;
+          openNotes.push(`${error.code.replace(/_(needed|open)$/, "")}: ${String(error.message).split(/(?<=\.)\s/)[0].replace(/\.$/, "").slice(0, 200)}`);
         }
-        // A draft waits for the storyboard too (never asked), for the agent's calls only.
-        if (quality === "draft") await ctx.refuseDraftBeforeBoard(record);
-        // The final render's gates, in the order they refuse. A refusal keeps its code and next call
-        // and names every gate still open, in finalGates' order, so the agent plans them at once.
-        let versusText = "";
-        // What a final render no longer waits on, said on its receipt: taste warnings, the review,
-        // viewer and critic passes still open, and critic lines about something deleted since.
-        const openNotes = [];
-        const fold = async (step) => {
-          try { await step(); } catch (error) {
-            if (!(error instanceof AgentError) || !ctx.FOLDED_GATES.includes(error.code)) throw error;
-            openNotes.push(`${error.code.replace(/_(needed|open)$/, "")}: ${String(error.message).split(/(?<=\.)\s/)[0].replace(/\.$/, "").slice(0, 200)}`);
-          }
-        };
-        if (quality === "final") try {
-          // The direction lock comes before the stops: they are judged against the locked story.
-          await ctx.refuseWithoutLock(record, { format });
-          await ctx.refuseFinalWhileStopsOpen(record);
-          // The final-render gate: no final render while an error is open (not fixed, not waived with
-          // a reason), nor in a real edit a warning. Advice (info) does not hold it. A still (one PNG
-          // frame) is held as a sketch is: the video's motion warnings are not in it.
-          const real = !isStillFormat(format) && await ctx.isRealEdit(record.document);
-          for (const scene of scenes) {
-            const { findings } = await ctx.findingsFor(record.document, { fonts, codes, sceneId: scene.id, pixels: true, outputFps: fps });
-            const blocking = findings.filter((finding) => blocksFinal(finding, real));
-            if (blocking.length)
-              throw new AgentError("check_failed", `${plural(blocking.length, "open finding")} in ${refName(scene.id, codes)} block a final render (fix each):\n${openFindingLines(blocking).map((line) => `  ${line}`).join("\n")}`, {
-                next: 'check {fix:"auto"} applies the safe fixes; fix the rest with edit. A draft render is allowed now.',
-              });
-            const taste = tasteNotes(findings);
-            if (taste) openNotes.push(`taste: ${taste}`);
-          }
-          // The review, viewer and critic passes fold into the final render (run 8: they held it with
-          // the clock running out; run 8 trace, critic notes): what they still ask is on the receipt.
-          await fold(() => ctx.refuseUnreviewed(record, scenes, { fonts, codes, format, options }));
-          await fold(() => ctx.refuseWithoutViewer(record, scenes, { codes, format, options }));
-          await fold(() => ctx.refuseOpenCritique(record, scenes, { codes, format, options }));
-          openNotes.push(...(await ctx.staleCriticNotes(record, scenes)));
-          // The needs gate: every need answered and done (notes needs).
-          await ctx.refuseWithoutNeeds(record, scenes, { format, options });
-          // The reference gate, last: your frames beside the saved references. When this revision
-          // was not seen beside them, kino runs look versus here and the answer carries its lines.
-          versusText = (await ctx.refuseWithoutReference(record, scenes, { format, options })) ?? "";
-        } catch (error) {
-          throw await ctx.withOpenGates(error, record, scenes, options);
+      };
+      if (quality === "final") try {
+        // The direction lock comes before the stops: they are judged against the locked story.
+        await ctx.refuseWithoutLock(record, { format });
+        await ctx.refuseFinalWhileStopsOpen(record);
+        // The final-render gate: no final render while an error is open (not fixed, not waived with
+        // a reason), nor in a real edit a warning. Advice (info) does not hold it. A still (one PNG
+        // frame) is held as a sketch is: the video's motion warnings are not in it.
+        const real = !isStillFormat(format) && await ctx.isRealEdit(record.document);
+        for (const scene of scenes) {
+          const { findings } = await ctx.findingsFor(record.document, { fonts, codes, sceneId: scene.id, pixels: true, outputFps: fps });
+          const blocking = findings.filter((finding) => blocksFinal(finding, real));
+          if (blocking.length)
+            throw new AgentError("check_failed", `${plural(blocking.length, "open finding")} in ${refName(scene.id, codes)} block a final render (fix each):\n${openFindingLines(blocking).map((line) => `  ${line}`).join("\n")}`, {
+              next: 'check {fix:"auto"} applies the safe fixes; fix the rest with edit. A draft render is allowed now.',
+            });
+          const taste = tasteNotes(findings);
+          if (taste) openNotes.push(`taste: ${taste}`);
         }
-        // Your approval (D3): a final render above the frame limit, or one that overwrites a file.
-        const id = allocateRenderId();
-        try {
-          const extension = { "png-sequence": "zip", lottie: "json", jpeg: "jpg" }[format] ?? format;
-          // The same names finishRender gives the files.
-          const targets = scenes.map((entry, index) => path.join(directory, `${projectId}-r${record.revision}-${quality}-${id}${scenes.length > 1 ? `-${index + 1}` : ""}.${extension}`));
-          // The frames the exporter will draw, with options.duration and playback direction.
-          const frames = quality === "final" ? scenes.reduce((sum, entry) => sum + plannedFrameCount(entry, options), 0) : 0;
-          const frameLimit = deps.approvals?.limits?.().finalRenderFrames ?? Infinity;
-          const existing = [];
-          for (const target of targets) if (await access(target).then(() => true, () => false)) existing.push(target);
-          const waiting = await ctx.approvalFor([
-            quality === "final" && frames > frameLimit ? { kind: "final-render", summary: `a final ${format} of ${scenes.length > 1 ? plural(scenes.length, "scene") : refName(scene.id, codes)} at rev ${record.revision} (${frames} frames, over ${frameLimit})`,
-              // What the dashboard's action strip says about the render it asks for ("02:50 1080p60 mp4").
-              spec: { seconds: Math.round((frames / fps) * 100) / 100, frames, fps, format, width: scenes[0].width, height: scenes[0].height, scenes: scenes.length } } : null,
-            existing.length ? { kind: "overwrite-export", summary: `overwriting ${existing.join(", ")} with rev ${record.revision}` } : null,
-          ], projectId, "render", input, record.revision);
-          if (waiting) return { waiting };
-          // Starting a newer revision's render cancels superseded older-revision renders on this project
-          // so stale drafts never keep burning CPU/GPU beside the new export.
-          const canceledSuperseded = [];
-          for (const older of activeRendersFor(projectId)) {
-            if (older.rev < record.revision && (older.quality === "draft" || older.quality === quality)) {
-              if (await cancelRenderJob(older)) canceledSuperseded.push({ job: older.id, rev: older.rev, quality: older.quality });
-            }
+        // The review, viewer and critic passes fold into the final render (run 8: they held it with
+        // the clock running out; run 8 trace, critic notes): what they still ask is on the receipt.
+        await fold(() => ctx.refuseUnreviewed(record, scenes, { fonts, codes, format, options }));
+        await fold(() => ctx.refuseWithoutViewer(record, scenes, { codes, format, options }));
+        await fold(() => ctx.refuseOpenCritique(record, scenes, { codes, format, options }));
+        openNotes.push(...(await ctx.staleCriticNotes(record, scenes)));
+        // The needs gate: every need answered and done (notes needs).
+        await ctx.refuseWithoutNeeds(record, scenes, { format, options });
+        // The reference gate, last: your frames beside the saved references. When this revision
+        // was not seen beside them, kino runs look versus here and the answer carries its lines.
+        versusText = (await ctx.refuseWithoutReference(record, scenes, { format, options })) ?? "";
+      } catch (error) {
+        throw await ctx.withOpenGates(error, record, scenes, options);
+      }
+      // Your approval (D3): a final render above the frame limit, or one that overwrites a file.
+      const id = allocateRenderId();
+      try {
+        const extension = { "png-sequence": "zip", lottie: "json", jpeg: "jpg" }[format] ?? format;
+        // The same names finishRender gives the files.
+        const targets = scenes.map((entry, index) => path.join(directory, `${projectId}-r${record.revision}-${quality}-${id}${scenes.length > 1 ? `-${index + 1}` : ""}.${extension}`));
+        // The frames the exporter will draw, with options.duration and playback direction.
+        const frames = quality === "final" ? scenes.reduce((sum, entry) => sum + plannedFrameCount(entry, options), 0) : 0;
+        const frameLimit = deps.approvals?.limits?.().finalRenderFrames ?? Infinity;
+        const existing = [];
+        for (const target of targets) if (await access(target).then(() => true, () => false)) existing.push(target);
+        const waiting = await ctx.approvalFor([
+          quality === "final" && frames > frameLimit ? { kind: "final-render", summary: `a final ${format} of ${scenes.length > 1 ? plural(scenes.length, "scene") : refName(scene.id, codes)} at rev ${record.revision} (${frames} frames, over ${frameLimit})`,
+            // What the dashboard's action strip says about the render it asks for ("02:50 1080p60 mp4").
+            spec: { seconds: Math.round((frames / fps) * 100) / 100, frames, fps, format, width: scenes[0].width, height: scenes[0].height, scenes: scenes.length } } : null,
+          existing.length ? { kind: "overwrite-export", summary: `overwriting ${existing.join(", ")} with rev ${record.revision}` } : null,
+        ], projectId, "render", input, record.revision);
+        if (waiting) return { waiting };
+        // Starting a newer revision's render cancels superseded older-revision renders on this project
+        // so stale drafts never keep burning CPU/GPU beside the new export.
+        const canceledSuperseded = [];
+        for (const older of activeRendersFor(projectId)) {
+          if (older.rev < record.revision && (older.quality === "draft" || older.quality === quality)) {
+            if (await cancelRenderJob(older)) canceledSuperseded.push({ job: older.id, rev: older.rev, quality: older.quality });
           }
-          const remainingActive = activeRendersFor(projectId);
-          // A final render's publish line and credits text, read from the files' stored credits (publish.mjs).
-          const videoFile = ["mp4", "webm", "mov"].includes(format);
-          const sources = await ctx.renderSources(record.document, scenes, range);
-          const publish = quality === "final" ? await ctx.finalSources(record.document, sources.all, videoFile ? `${path.basename(targets[0]).replace(/\.[a-z0-9]+$/i, "")}.credits.txt` : "") : null;
-          // Every render of one picture or video file (a draft too) lists the credits of what it plays in a .credits.json beside it
-          // (publish.mjs renderCreditsFile): importing the file into another project brings them along.
-          const creditsJson = {};
-          if (["mp4", "webm", "mov", "gif", "apng", "png", "jpeg"].includes(format)) for (const entry of scenes) if (sources.byScene[entry.id].sources.length)
-            creditsJson[entry.id] = renderCreditsFile(sources.byScene[entry.id], { project: projectId, rev: record.revision, render: id });
-          // Captions in each scene also go into .srt and .vtt files beside its video (caption-export.mjs),
-          // cut at options.duration. Only videos get them: a still, GIF, APNG or Lottie file has no
-          // caption track, and a reversed or boomerang GIF does not follow the scene's clock.
-          const writesCaptions = ["mp4", "webm", "mov"].includes(format) && (options.playbackDirection ?? "normal") === "normal";
-          let captions = null;
-          const captionWarnings = [];
-          if (writesCaptions) for (const entry of scenes) {
-            try {
-              const events = rangeCaptions(captionEvents(record.document, entry.id, { fonts, fps, duration: range?.to ?? options.duration }), range);
-              if (events.length) (captions ??= {})[entry.id] = events;
-            } catch (error) { captionWarnings.push(`caption files not made for ${refName(entry.id, codes)}: ${error.message}`); }
-          }
-          // The song's turn (board pace facts), for the cut facts' brightness ranges before and after it.
-          // Read before exportBatches.create so zero awaits sit between batch creation and renders.set.
-          let turn = null;
-          if (["mp4", "webm", "mov"].includes(format) && !range) {
-            const foundTurn = (await ctx.boardPaceFor(record.document).catch(() => null))?.turn;
-            if (foundTurn) turn = { at: foundTurn.at, scene: mainScene(record.document)?.id };
-          }
-          const batch = await exportBatches.create({ document: record.document, sceneIds: scenes.map(scene => scene.id), options, fonts, grantId: null });
-          let job;
+        }
+        const remainingActive = activeRendersFor(projectId);
+        // A final render's publish line and credits text, read from the files' stored credits (publish.mjs).
+        const videoFile = ["mp4", "webm", "mov"].includes(format);
+        const sources = await ctx.renderSources(record.document, scenes, range);
+        const publish = quality === "final" ? await ctx.finalSources(record.document, sources.all, videoFile ? `${path.basename(targets[0]).replace(/\.[a-z0-9]+$/i, "")}.credits.txt` : "") : null;
+        // Every render of one picture or video file (a draft too) lists the credits of what it plays in a .credits.json beside it
+        // (publish.mjs renderCreditsFile): importing the file into another project brings them along.
+        const creditsJson = {};
+        if (["mp4", "webm", "mov", "gif", "apng", "png", "jpeg"].includes(format)) for (const entry of scenes) if (sources.byScene[entry.id].sources.length)
+          creditsJson[entry.id] = renderCreditsFile(sources.byScene[entry.id], { project: projectId, rev: record.revision, render: id });
+        // Captions in each scene also go into .srt and .vtt files beside its video (caption-export.mjs),
+        // cut at options.duration. Only videos get them: a still, GIF, APNG or Lottie file has no
+        // caption track, and a reversed or boomerang GIF does not follow the scene's clock.
+        const writesCaptions = ["mp4", "webm", "mov"].includes(format) && (options.playbackDirection ?? "normal") === "normal";
+        let captions = null;
+        const captionWarnings = [];
+        if (writesCaptions) for (const entry of scenes) {
           try {
-            const snapshot = exportBatches.snapshot(batch).jobs[0];
-            job = { id, batchId: batch.id, projectId, rev: record.revision, quality, format, startedAt: now(), status: "queued",
-              width: snapshot.width, height: snapshot.height, fps: snapshot.fps ?? fps, duration: snapshot.duration, ...(range ? { range } : {}), out: outFolder ? directory : null,
-              by: caller.getStore()?.by === "you" ? "you" : "agent", client: caller.getStore()?.client ?? null,
-              ...(publish || Object.keys(creditsJson).length ? { publish: { ...(publish ? { line: publish.line } : {}), ...(publish && videoFile ? { credits: publish.credits } : {}), ...(Object.keys(creditsJson).length ? { creditsJson } : {}) } } : {}),
-              ...(captions ? { captions } : {}),
-              ...(captionWarnings.length ? { captionWarnings } : {}),
-              ...(turn ? { turn } : {}),
-              startKey };
-            renders.set(job.id, job);
-            reservedRenderIds.delete(job.id);
-            forgetOldRenders();
-          } catch (error) {
-            await exportBatches.action(batch, { type: "cancel" }).catch(() => {});
-            await exportBatches.remove(batch.id).catch(() => {});
-            throw error;
-          }
-          deps.onRenderChange?.("start", job);
-          await saveRenderState();
-          // Save finished files even when the client disconnects before calling wait.
-          void Promise.resolve(batch.running).then(() => finishRender(job)).catch(async error => {
-            job.status = "failed"; job.error = `Could not save the rendered files: ${error.message}`;
-            await saveRenderState().catch(() => {});
-          });
-          // Learned from this computer's last finished renders of this project, else of renders drawn
-          // the same way (render-estimate.mjs); wait then says the time left from this render's own speed.
-          const estimate = renderEstimate([...renders.values()], { quality, seconds: scenes.reduce((sum, scene) => sum + scene.duration, 0), fps: job.fps,
-            width: job.width, height: job.height, projectId, chromium: scenes.some(sceneNeedsChromium) }).seconds;
-          const others = record.document.scenes.filter(entry => !scenes.some(scene => entry.id === scene.id) && !entry.isComponent).length;
-          const note = (others ? ` The other ${plural(others, "scene")} ${others === 1 ? "is" : "are"} not in this file; scene:"all" exports each scene as its own file.` : scenes.length > 1 ? " Each scene produces its own file." : "")
-            + (canceledSuperseded.length ? ` Canceled superseded ${plural(canceledSuperseded.length, "render")}: ${canceledSuperseded.map((entry) => `${entry.job} (${entry.quality} rev ${entry.rev})`).join(", ")}.` : "")
-            + (remainingActive.length ? ` Also active on this project: ${remainingActive.map(formatActiveRender).join(", ")}.` : "")
-            + (quality === "final" ? (job.publish?.line ? ` ${job.publish.line}` : "") + await ctx.waivedNote(record.document) : "")
-            + (openNotes.length ? `\nOpen notes (not gates; fix what you agree with and render again): ${openNotes.join(" · ")}.` : "")
-            + (versusText ? `\nkino ran look versus for rev ${record.revision} (the reference gate):\n${versusText}` : "");
-          return { job, quality, format, estimate, range, others, canceledSuperseded, remainingActive, note };
-        } finally {
-          reservedRenderIds.delete(id);
+            const events = rangeCaptions(captionEvents(record.document, entry.id, { fonts, fps, duration: range?.to ?? options.duration }), range);
+            if (events.length) (captions ??= {})[entry.id] = events;
+          } catch (error) { captionWarnings.push(`caption files not made for ${refName(entry.id, codes)}: ${error.message}`); }
         }
-      });
-      if (started.waiting) return started.waiting;
-      if (started.existing) {
-        const existing = started.existing;
-        if (input.wait === true) {
-          const waited = await render({ ...input, action: "wait", job: existing.id });
-          return { ...waited, data: { ...waited.data, alreadyRunning: true } };
+        // The song's turn (board pace facts), for the cut facts' brightness ranges before and after it.
+        // Read before exportBatches.create so zero awaits sit between batch creation and renders.set.
+        let turn = null;
+        if (["mp4", "webm", "mov"].includes(format) && !range) {
+          const foundTurn = (await ctx.boardPaceFor(record.document).catch(() => null))?.turn;
+          if (foundTurn) turn = { at: foundTurn.at, scene: mainScene(record.document)?.id };
         }
-        const data = renderData(existing);
-        return ctx.done(projectId, {
-          text: `${existing.id} is already running: ${renderText(existing)}. render {action:"wait", job:"${existing.id}"} returns checked files.`,
-          data: { job: existing.id, alreadyRunning: true, status: data.status, ...(data.stage ? { stage: data.stage } : {}), ...(data.queuePosition != null ? { queuePosition: data.queuePosition } : {}), ...(existing.range ? { range: existing.range } : {}) },
+        const batch = await exportBatches.create({ document: record.document, sceneIds: scenes.map(scene => scene.id), options, fonts, grantId: null });
+        let job;
+        try {
+          const snapshot = exportBatches.snapshot(batch).jobs[0];
+          job = { id, batchId: batch.id, projectId, rev: record.revision, quality, format, startedAt: now(), status: "queued",
+            width: snapshot.width, height: snapshot.height, fps: snapshot.fps ?? fps, duration: snapshot.duration, ...(range ? { range } : {}), out: outFolder ? directory : null,
+            by: caller.getStore()?.by === "you" ? "you" : "agent", client: caller.getStore()?.client ?? null,
+            ...(publish || Object.keys(creditsJson).length ? { publish: { ...(publish ? { line: publish.line } : {}), ...(publish && videoFile ? { credits: publish.credits } : {}), ...(Object.keys(creditsJson).length ? { creditsJson } : {}) } } : {}),
+            ...(captions ? { captions } : {}),
+            ...(captionWarnings.length ? { captionWarnings } : {}),
+            ...(turn ? { turn } : {}),
+            startKey };
+          renders.set(job.id, job);
+          reservedRenderIds.delete(job.id);
+          forgetOldRenders();
+        } catch (error) {
+          await exportBatches.action(batch, { type: "cancel" }).catch(() => {});
+          await exportBatches.remove(batch.id).catch(() => {});
+          throw error;
+        }
+        deps.onRenderChange?.("start", job);
+        await saveRenderState();
+        // Save finished files even when the client disconnects before calling wait.
+        void Promise.resolve(batch.running).then(() => finishRender(job)).catch(async error => {
+          job.status = "failed"; job.error = `Could not save the rendered files: ${error.message}`;
+          await saveRenderState().catch(() => {});
         });
+        // Learned from this computer's last finished renders of this project, else of renders drawn
+        // the same way (render-estimate.mjs); wait then says the time left from this render's own speed.
+        const estimate = renderEstimate([...renders.values()], { quality, seconds: scenes.reduce((sum, scene) => sum + scene.duration, 0), fps: job.fps,
+          width: job.width, height: job.height, projectId, chromium: scenes.some(sceneNeedsChromium) }).seconds;
+        const others = record.document.scenes.filter(entry => !scenes.some(scene => entry.id === scene.id) && !entry.isComponent).length;
+        const note = (others ? ` The other ${plural(others, "scene")} ${others === 1 ? "is" : "are"} not in this file; scene:"all" exports each scene as its own file.` : scenes.length > 1 ? " Each scene produces its own file." : "")
+          + (canceledSuperseded.length ? ` Canceled superseded ${plural(canceledSuperseded.length, "render")}: ${canceledSuperseded.map((entry) => `${entry.job} (${entry.quality} rev ${entry.rev})`).join(", ")}.` : "")
+          + (remainingActive.length ? ` Also active on this project: ${remainingActive.map(formatActiveRender).join(", ")}.` : "")
+          + (quality === "final" ? (job.publish?.line ? ` ${job.publish.line}` : "") + await ctx.waivedNote(record.document) : "")
+          + (openNotes.length ? `\nOpen notes (not gates; fix what you agree with and render again): ${openNotes.join(" · ")}.` : "")
+          + (versusText ? `\nkino ran look versus for rev ${record.revision} (the reference gate):\n${versusText}` : "");
+        return { job, quality, format, estimate, range, others, canceledSuperseded, remainingActive, note };
+      } finally {
+        reservedRenderIds.delete(id);
       }
-      const { job, quality, format, estimate, range, others, canceledSuperseded, remainingActive, note } = started;
-      // wait:true: one call starts the render and answers like wait (up to 55 s); a render that is
-      // still running then says so, and render {action:"wait", job} picks it up.
+    });
+    if (started.waiting) return started.waiting;
+    if (started.existing) {
+      const existing = started.existing;
       if (input.wait === true) {
-        const waited = await render({ ...input, action: "wait", job: job.id });
-        const running = !["done", "failed", "canceled"].includes(job.status) && !renderSummary(job).terminal;
-        const extra = [running ? `Still running: render {action:"wait", job:"${job.id}"} returns the files.` : "", note.trim()].filter(Boolean);
-        return extra.length ? { ...waited, text: `${waited.text}\n${extra.join(" ")}` } : waited;
+        const waited = await render({ ...input, action: "wait", job: existing.id });
+        return { ...waited, data: { ...waited.data, alreadyRunning: true } };
       }
-      return ctx.done(projectId, { text: `${job.id} queued: ${quality} ${format} ${job.width}×${job.height}, ${estimateWords(estimate)}. render {action:"wait", job:"${job.id}"} returns checked files.${note}`,
-        data: { job: job.id, eta_s: estimate, ...(range ? { range } : {}), ...(others ? { otherScenes: others } : {}), ...(canceledSuperseded.length ? { canceled: canceledSuperseded } : {}), ...(remainingActive.length ? { otherActive: remainingActive.map((entry) => entry.id) } : {}) } });
+      const data = renderData(existing);
+      return ctx.done(projectId, {
+        text: `${existing.id} is already running: ${renderText(existing)}. render {action:"wait", job:"${existing.id}"} returns checked files.`,
+        data: { job: existing.id, alreadyRunning: true, status: data.status, ...(data.stage ? { stage: data.stage } : {}), ...(data.queuePosition != null ? { queuePosition: data.queuePosition } : {}), ...(existing.range ? { range: existing.range } : {}) },
+      });
     }
-    // wait blocks up to timeout_s (55 s at most) for the job, or for the person's answer first.
-    let waitUntil = null;
-    if (action === "wait") {
-      const timeout = Number(input.timeout_s ?? 55);
-      if (!Number.isFinite(timeout) || timeout < 0) throw new AgentError("bad_input", "timeout_s must be a nonnegative number.");
-      waitUntil = now() + Math.min(timeout * 1000, RENDER_WAIT_MS);
+    const { job, quality, format, estimate, range, others, canceledSuperseded, remainingActive, note } = started;
+    // wait:true: one call starts the render and answers like wait (up to 55 s); a render that is
+    // still running then says so, and render {action:"wait", job} picks it up.
+    if (input.wait === true) {
+      const waited = await render({ ...input, action: "wait", job: job.id });
+      const running = !["done", "failed", "canceled"].includes(job.status) && !renderSummary(job).terminal;
+      const extra = [running ? `Still running: render {action:"wait", job:"${job.id}"} returns the files.` : "", note.trim()].filter(Boolean);
+      return extra.length ? { ...waited, text: `${waited.text}\n${extra.join(" ")}` } : waited;
     }
-    if (/^q\d+$/i.test(String(input.job ?? "")) && deps.approvals?.get) {
-      let approval = deps.approvals.get(String(input.job));
-      if (!approval) throw new AgentError("not_found", `No approval ${input.job}.`);
-      // wait on a request the person has not answered: block until they answer (or it is allowed
-      // and its render starts), instead of answering at once. The server log showed agents polling
-      // one request hundreds of times; only the person's click moves it.
-      const unanswered = (entry) => entry.status === "pending" || (entry.status === "allowed" && !entry.result);
-      while (waitUntil !== null && unanswered(approval) && now() < waitUntil) {
-        await new Promise((resolve) => setTimeout(resolve, 250));
-        approval = deps.approvals.get(approval.id) ?? approval;
-      }
-      // Cancel withdraws a request that still waits for the person: the dashboard stops asking.
-      if (action === "cancel" && approval.status === "pending") {
-        const canceled = await deps.approvals.cancel?.(approval.id);
-        if (canceled) return ctx.done(approval.projectId, { text: `${approval.id} canceled: the person is no longer asked about ${approval.summary}.`, data: { id: approval.id, status: "canceled" } });
-        approval = deps.approvals.get(approval.id);
-      }
-      if (approval.status !== "allowed" || !approval.result?.job || !renders.has(approval.result.job)) {
-        // Nothing renders for it (yet): say why, and leave a share link's URL for wait.
-        if (action === "cancel") {
-          const why = approval.status === "allowed" && !approval.result ? "was just allowed and its call is still starting; cancel it again in a moment"
-            : `is ${approval.status}${approval.result ? ` (${approval.result.text})` : ""}`;
-          return ctx.done(approval.projectId, { text: `Nothing to cancel: ${approval.id} ${why}.`, data: { id: approval.id, status: approval.status } });
-        }
-        const data = { id: approval.id, status: approval.status === "pending" ? "awaiting_approval" : approval.status, summary: approval.summary,
-          ...(approval.rev === undefined ? {} : { rev: approval.rev }),
-          ...(approval.note ? { note: approval.note } : {}), ...(approval.result ? { result: approval.result.text } : {}) };
-        if (approval.status === "pending") {
-          const asked = Date.parse(approval.createdAt ?? "");
-          const minutes = Number.isFinite(asked) ? Math.max(0, Math.round((now() - asked) / 60_000)) : null;
-          data.next = `Only the person can answer it, in the kino app or in the chat${minutes === null ? "" : ` (asked ${minutes} min ago)`}; asking again does not speed it up. Tell them it waits for them, then keep working or end your turn: the answer arrives in your inbox. When they answer in the chat, record their words: notes {action:"answer", id:"${approval.id}", words:"<their words>", read_as:"approve"}. Do not poll; one wait blocks up to 55 s.`;
-        }
-        // An allowed share link: this answer is the one place its URL appears (it is never saved).
-        if ((approval.kinds ?? [approval.kind]).includes("share-link") && approval.result && !approval.result.isError) {
-          const link = deps.approvals.takeShareLink?.(approval.id);
-          if (link) Object.assign(data, link);
-          else data.next = `Its URL is given once, in the first wait answer, and not kept after a restart. If it was lost: project {action:"manage", id:"${approval.projectId}", options:{resource:"shares", action:"list"}}, revoke that link, and ask for a new one.`;
-        }
-        return ctx.done(approval.projectId, { text: compact(data), data });
-      }
-      input = { ...input, job: approval.result.job };
+    return ctx.done(projectId, { text: `${job.id} queued: ${quality} ${format} ${job.width}×${job.height}, ${estimateWords(estimate)}. render {action:"wait", job:"${job.id}"} returns checked files.${note}`,
+      data: { job: job.id, eta_s: estimate, ...(range ? { range } : {}), ...(others ? { otherScenes: others } : {}), ...(canceledSuperseded.length ? { canceled: canceledSuperseded } : {}), ...(remainingActive.length ? { otherActive: remainingActive.map((entry) => entry.id) } : {}) } });
+  }
+
+  async function renderApproval(action, input, waitUntil) {
+    let approval = deps.approvals.get(String(input.job));
+    if (!approval) throw new AgentError("not_found", `No approval ${input.job}.`);
+    // wait on a request the person has not answered: block until they answer (or it is allowed
+    // and its render starts), instead of answering at once. The server log showed agents polling
+    // one request hundreds of times; only the person's click moves it.
+    const unanswered = (entry) => entry.status === "pending" || (entry.status === "allowed" && !entry.result);
+    while (waitUntil !== null && unanswered(approval) && now() < waitUntil) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      approval = deps.approvals.get(approval.id) ?? approval;
     }
+    // Cancel withdraws a request that still waits for the person: the dashboard stops asking.
+    if (action === "cancel" && approval.status === "pending") {
+      const canceled = await deps.approvals.cancel?.(approval.id);
+      if (canceled) return { reply: await ctx.done(approval.projectId, { text: `${approval.id} canceled: the person is no longer asked about ${approval.summary}.`, data: { id: approval.id, status: "canceled" } }) };
+      approval = deps.approvals.get(approval.id);
+    }
+    if (approval.status !== "allowed" || !approval.result?.job || !renders.has(approval.result.job)) {
+      // Nothing renders for it (yet): say why, and leave a share link's URL for wait.
+      if (action === "cancel") {
+        const why = approval.status === "allowed" && !approval.result ? "was just allowed and its call is still starting; cancel it again in a moment"
+          : `is ${approval.status}${approval.result ? ` (${approval.result.text})` : ""}`;
+        return { reply: await ctx.done(approval.projectId, { text: `Nothing to cancel: ${approval.id} ${why}.`, data: { id: approval.id, status: approval.status } }) };
+      }
+      const data = { id: approval.id, status: approval.status === "pending" ? "awaiting_approval" : approval.status, summary: approval.summary,
+        ...(approval.rev === undefined ? {} : { rev: approval.rev }),
+        ...(approval.note ? { note: approval.note } : {}), ...(approval.result ? { result: approval.result.text } : {}) };
+      if (approval.status === "pending") {
+        const asked = Date.parse(approval.createdAt ?? "");
+        const minutes = Number.isFinite(asked) ? Math.max(0, Math.round((now() - asked) / 60_000)) : null;
+        data.next = `Only the person can answer it, in the kino app or in the chat${minutes === null ? "" : ` (asked ${minutes} min ago)`}; asking again does not speed it up. Tell them it waits for them, then keep working or end your turn: the answer arrives in your inbox. When they answer in the chat, record their words: notes {action:"answer", id:"${approval.id}", words:"<their words>", read_as:"approve"}. Do not poll; one wait blocks up to 55 s.`;
+      }
+      // An allowed share link: this answer is the one place its URL appears (it is never saved).
+      if ((approval.kinds ?? [approval.kind]).includes("share-link") && approval.result && !approval.result.isError) {
+        const link = deps.approvals.takeShareLink?.(approval.id);
+        if (link) Object.assign(data, link);
+        else data.next = `Its URL is given once, in the first wait answer, and not kept after a restart. If it was lost: project {action:"manage", id:"${approval.projectId}", options:{resource:"shares", action:"list"}}, revoke that link, and ask for a new one.`;
+      }
+      return { reply: await ctx.done(approval.projectId, { text: compact(data), data }) };
+    }
+    return { jobId: approval.result.job };
+  }
+
+  async function renderJobAction(action, input, waitUntil) {
     const job = renders.get(String(input.job ?? [...renders.keys()].at(-1) ?? ""));
     if (!job) throw new AgentError("not_found", input.job ? `No render job ${input.job}.` : "No render jobs yet.", { didYouMean: input.job ? closest(String(input.job), [...renders.keys()]) : [] });
     if (action === "cancel") {
@@ -753,6 +747,26 @@ export function createServiceRender(ctx) {
     }
     return ctx.done(job.projectId, { text: `${steps ? `${renderText(job)} · ${steps}` : renderText(job)}${otherActiveText}`, data: replyData },
       finalDone ? { change(draft) { draft.stepLog = finishLog(draft.stepLog, new Date(now()).toISOString()); } } : undefined);
+  }
+
+  async function render(input) {
+    await loadRenderState();
+    const action = input.action ?? "start";
+    if (action === "queue") return renderQueue(input);
+    if (action === "start") return renderStart(input);
+    // wait blocks up to timeout_s (55 s at most) for the job, or for the person's answer first.
+    let waitUntil = null;
+    if (action === "wait") {
+      const timeout = Number(input.timeout_s ?? 55);
+      if (!Number.isFinite(timeout) || timeout < 0) throw new AgentError("bad_input", "timeout_s must be a nonnegative number.");
+      waitUntil = now() + Math.min(timeout * 1000, RENDER_WAIT_MS);
+    }
+    if (/^q\d+$/i.test(String(input.job ?? "")) && deps.approvals?.get) {
+      const resolved = await renderApproval(action, input, waitUntil);
+      if (resolved.reply) return resolved.reply;
+      input = { ...input, job: resolved.jobId };
+    }
+    return renderJobAction(action, input, waitUntil);
   }
 
   return { activeRendersFor, cancelProjectRenders, formatActiveRender, loadRenderState, projectCreateDefaults, render, renderData, renderJobs, renders };

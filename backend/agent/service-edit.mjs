@@ -35,7 +35,7 @@ import { testDrawScriptLayers } from "../script-layer-frames.mjs";
 import { changedStretches, newFindingsLine } from "./review.mjs";
 import { shutterNote } from "./shutter-notes.mjs";
 import { call as nextOf, callText, opWithName } from "./next-call.mjs";
-import { AgentError, dryRunOfOps, effectSettingRetry, exampleOf, MISSING_LIST, notMade, plural, ranges, RECEIPT_LIST, REFUSAL_LIST, REFUSED_KEEP_MS, REFUSED_KEPT, rulesFor, TIMES_LIST, valueFix } from "./service-help.mjs";
+import { AgentError, capCache, dryRunOfOps, effectSettingRetry, exampleOf, MISSING_LIST, notMade, plural, ranges, RECEIPT_LIST, REFUSAL_LIST, REFUSED_KEEP_MS, REFUSED_KEPT, rulesFor, TIMES_LIST, valueFix } from "./service-help.mjs";
 
 export function createServiceEdit(ctx) {
   const { agentState, byYou, deps, fontCatalog, now, operationContext, store } = ctx;
@@ -143,9 +143,10 @@ export function createServiceEdit(ctx) {
   // Keeps a refused edit's operations so `edit {retry, fix}` can send them again.
   function rememberRefused(projectId, ops) {
     const cutoff = now() - REFUSED_KEEP_MS;
-    for (const [code, entry] of refused) if (entry.at < cutoff || refused.size >= REFUSED_KEPT) refused.delete(code);
+    for (const [code, entry] of refused) if (entry.at < cutoff) refused.delete(code);
     const code = `E${++refusedCount}`;
     refused.set(code, { projectId, ops: structuredClone(ops), at: now() });
+    capCache(refused, REFUSED_KEPT);
     return code;
   }
 
@@ -536,6 +537,169 @@ export function createServiceEdit(ctx) {
     finally { if (!made.saved && made.ids.length) await dropMadeMedia(deps.mediaRoot, made.ids); }
   }
 
+  // Opaque full-frame footage this edit added over words that show at the same time goes under them
+  // (silent-receipts.mjs liftFootage); a layer an order op of this edit names stays where it put it.
+  async function liftOpaqueFootage(before, after, translation, codes, resolver, work) {
+    const lifted = new Set();
+    const kept = new Set(translation.operations.filter((operation) => ["move_layers", "reorder_layer"].includes(operation.type))
+      .flatMap((operation) => [...(operation.layerIds ?? []), operation.layerId, operation.referenceId]).filter(Boolean));
+    let lift = liftFootage(before, after, { kept });
+    const unread = lift.sources.slice(0, 12);
+    const clearFiles = new Set();
+    for (const src of unread) if (await seeThrough(deps.mediaRoot, src).catch(() => false)) clearFiles.add(src);
+    if (clearFiles.size) lift = liftFootage(before, after, { kept, seeThrough: clearFiles });
+    // A default never fails the edit: a reorder the engine refuses (a mask that would stop
+    // masking its layer) is left out, and the cover notes still name the pair with the call.
+    let moved = null;
+    if (lift.ops.length) {
+      try {
+        moved = parseDocument(applyOperations(after, lift.ops, await operationContext(after, lift.ops)));
+      } catch {
+        moved = null;
+      }
+    }
+    if (moved) {
+      after = moved;
+      for (const move of lift.moves) lifted.add(move.footage);
+      const liftCodes = assignCodes(codes, after, resolver.reserved);
+      work.notes.push(...liftNotes(lift.moves, (id) => refName(id, liftCodes)));
+    }
+    return { after, lifted };
+  }
+
+  // Collects post-edit diagnostics (fonts, findings, silent hits, cover/under notes, waivers,
+  // script checks) and builds the compact receipt object for editOnce().
+  async function collectEditReceipt({ projectId, record, input, ops, before, after, codes, resolver, translation, work, editBag, lifted, stale }) {
+    const changes = documentChanges(before, after);
+    const fonts = await ctx.fontsFor(after);
+    const afterCodes = assignCodes(codes, after, resolver.reserved);
+    // A face this edit named that is not loaded: the face drawn now and the one call that loads it,
+    // said here rather than first at the render (face-at-call.mjs); a face held locally is set at once.
+    const fontWas = new Map((before.scenes ?? []).flatMap((scene) => scene.layers ?? []).map((layer) => [layer.id, ["fontFamily", "fontWeight", "fontStyle", "fontSource"].map((field) => layer[field] ?? "").join("|")]));
+    const namedFaces = (after.scenes ?? []).flatMap((scene) => scene.layers ?? []).filter((layer) => layer.type === "text"
+      && fontWas.get(layer.id) !== ["fontFamily", "fontWeight", "fontStyle", "fontSource"].map((field) => layer[field] ?? "").join("|"));
+    // A catalog face at exactly the weight a layer names is loaded here (set_font's own load), not left to a second call.
+    const loadFace = async (layer, off) => (await prepareFontPatches([layer], { family: off.family, weight: off.weight, style: off.style }, { fonts, catalog: fontCatalog }))[0];
+    work.notes.push(...await faceAtCallNotes(namedFaces, { fonts, catalog: fontCatalog, nameOf: (layer) => refName(layer.id, afterCodes), load: loadFace }));
+    const { findings, unchecked, stale: staleWaivers, uses } = await ctx.findingsFor(after, { fonts, codes: afterCodes, lookMoves: work.pictureMoves });
+    // Moves this edit made or changed that land on the song's hits with no sound (silent-hits.mjs):
+    // one line, and the call that sounds them all as the next unless something outranks it.
+    const silent = input.dry_run === true ? null : await ctx.silentMovesOf(before, after, changes, uses, afterCodes).catch(() => null);
+    const soundNext = silent && !findings.some((finding) => finding.severity === "error" && !finding.waived) ? soundsCall(silent.scene) : null;
+    // mark_subject: whether crop_no_subject still holds for each layer this edit marked, and what it needs.
+    for (const [layerId, mark] of work.marks ?? []) {
+      const open = findings.find((finding) => finding.rule === "crop_no_subject" && !finding.waived && finding.ref === refName(layerId, afterCodes));
+      const tail = !open ? "crop_no_subject: not flagged for this layer in the check just now"
+        : `crop_no_subject: still ${open.severity}, ${open.markNeeds ?? `at ${open.at} s: ${open.message}`}`;
+      work.notes[mark.index] = `${work.notes[mark.index]}; ${tail}`;
+    }
+    // The findings this edit brought into the stretch it changed, so a regression shows at once.
+    const removedLayers = (before.scenes ?? []).flatMap((scene) => (scene.layers ?? []).filter((layer) => changes.removed.includes(layer.id)).map((layer) => ({ sceneId: scene.id, layerId: layer.id })));
+    const stretches = changedStretches(before, after, [...touchedLayers(before, after), ...removedLayers], changes.changed);
+    const newFindings = stretches.size ? newFindingsLine((await ctx.findingsFor(before, { fonts, codes })).findings, findings, stretches) : null;
+    const created = createdNames(after, changes.created, afterCodes);
+    const timed = animationTimes(before, after, [...changes.created, ...changes.changed], afterCodes);
+    const frameNote = projectFrameNote(before, after, timed.times, afterCodes);
+    if (frameNote) work.notes.push(frameNote);
+    // A value update_layer set that an animation draws over (opacity 0 under a fade-in).
+    const covered = new Set();
+    const hides = [];
+    const overridden = overriddenValues(after, translation.operations, (id) => refName(id, afterCodes), before, covered, hides);
+    if (overridden.length) (work.warnings ??= []).push(...overridden);
+    // Opacity 0 that shows nothing: the receipt's next call is the one edit that hides the layer.
+    const hideCall = hides.length ? nextOf("edit", { ops: hides }) : null;
+    // cut_outs still being made: the ops that waited for them were not applied; the call sends them again.
+    const deferred = work.deferred?.length ? deferredReceipt(work.deferred) : null;
+    const deferredCall = deferred ? nextOf("edit", { ops: deferred.indexes.map((index) => ops[index]) }) : null;
+    // An animation this edit added or changed that starts away from where its layer is drawn
+    // (not on a place a line above already joins).
+    const jumps = animationJumps(after, translation.operations, (id) => refName(id, afterCodes), before, covered);
+    if (jumps.length) (work.warnings ??= []).push(...jumps);
+    const handEdits = moveHandEdits(after, translation.operations, (id) => refName(id, afterCodes));
+    if (handEdits.length) (work.warnings ??= []).push(...handEdits);
+    // A scale or turn this edit added says where it pivots (pivot-notes.mjs).
+    work.notes.push(...pivotNotes(after, translation.operations, (id) => refName(id, afterCodes), before));
+    // Things that show nothing or cover something, said once in the receipt (silent-receipts.mjs).
+    const nameOf = (id) => refName(id, afterCodes);
+    const unseen = unseenPresetNotes(after, translation.operations, nameOf);
+    if (unseen.length) (work.warnings ??= []).push(...unseen);
+    const svgNames = importedNames(after, translation.operations, changes.created, nameOf);
+    if (svgNames) (work.notes ??= []).push(svgNames);
+    // A made clip or picture with an alpha channel lets what is under it show: no cover note for it.
+    const madeIds = new Set(changes.created);
+    const madeFiles = [...new Set((after.scenes ?? []).flatMap((scene) => scene.layers ?? []).filter((layer) => madeIds.has(layer.id) && (layer.type === "video" || layer.type === "image") && layer.src).map((layer) => layer.src))];
+    const clear = new Set();
+    for (const src of madeFiles.slice(0, 12)) if (await seeThrough(deps.mediaRoot, src).catch(() => false)) clear.add(src);
+    for (const { note } of coverNotes(before, after, changes.created, nameOf, { seeThrough: clear, lifted })) (work.notes ??= []).push(note);
+    // Words this edit made or gave a new span, under footage that was already there (the fact and the one call).
+    let under = textUnderNotes(before, after, changes.created, nameOf, { seeThrough: clear });
+    const unread = [...new Set(under.flatMap((entry) => entry.sources))].filter((src) => src && !clear.has(src)).slice(0, 12);
+    for (const src of unread) if (await seeThrough(deps.mediaRoot, src).catch(() => false)) clear.add(src);
+    if (unread.some((src) => clear.has(src))) under = textUnderNotes(before, after, changes.created, nameOf, { seeThrough: clear });
+    for (const { note } of under) (work.notes ??= []).push(note);
+    // A rule this edit waived past the limit is likely kino's mistake: say so in the receipt.
+    const waivedCodes = translation.operations.filter((operation) => operation.type === "waive_check").map((operation) => operation.code);
+    const waiverNote = waivedCodes.length ? waiverNotes(liveWaivers(after.checkWaivers, staleWaivers), { codes: waivedCodes }) : [];
+    // A jump_cut waiver on either piece of a pair waives the pair: the receipt names the pair it silenced.
+    if (waivedCodes.includes("jump_cut")) work.notes.push(...pairWaiverNotes(findings, translation.operations, (id) => refName(id, afterCodes)));
+    // Spoken lines of the footage that no layer plays: named once, here or in status (linesToName).
+    const lineNote = await ctx.linesToName(after, afterCodes, await agentState.read(projectId));
+    if (lineNote) work.notes.push(lineNote.text);
+    // Motion blur: what the project's shutter does once set, or one line on a fast move while it is off.
+    const shutter = shutterNote(before, after, translation.operations, changes.created);
+    if (shutter) work.notes.push(shutter);
+    work.notes.push(...await ctx.glowThresholdNotes(after, [...changes.created, ...changes.changed], nameOf));
+    // A footage layer whose span of its file runs across the file's own cut (saved shots only).
+    work.notes.push(...await spanCutNotes({ before, after, ids: [...changes.created, ...changes.changed], nameOf, fileShots: async (src) => (await ctx.fileShots(src, { saved: true })).shots }));
+    // A footage layer slowed over drawn footage: its interpolation, why, and the measured hold.
+    work.notes.push(...await drawnSpeedNotes({ before, after, ids: [...changes.created, ...changes.changed], nameOf, holdsOf: async (src) => (await ctx.mediaRecord(src))?.holds ?? null }));
+    // Bare background at the end of a scene given another length, and a picture this edit moved or scaled so that it leaves a strip uncovered (engine/quality/bareGaps.js).
+    const touched = new Set([...changes.created, ...changes.changed]);
+    for (const scene of after.scenes ?? []) {
+      const was = (before.scenes ?? []).find((item) => item.id === scene.id);
+      if (was && was.duration !== scene.duration) work.notes.push(...await ctx.bareGapLines(scene, afterCodes, { only: "end" }));
+      if (touched.size && scene.layers?.some((layer) => touched.has(layer.id))) work.notes.push(...ctx.bareStripLines(scene, afterCodes, { ids: touched, than: was }));
+      // How much the scene repeats itself, when this edit added, removed or moved a shot (a fact, never a finding).
+      if (shotsChanged(was, scene)) { const variety = await ctx.varietyLineFor(after, scene, { onlyNarrow: true }); if (variety) work.notes.push(variety); }
+    }
+    // The song joins this edit made or changed: bar phase, phrase edges, energy step, key, click risk (music map).
+    work.notes.push(...await ctx.songJoinNotes(before, after, new Set([...changes.created, ...changes.changed]), nameOf).catch(() => []));
+    // A script layer this edit added or changed is drawn at 3 times; a failure or an empty
+    // picture is one line (script-layer-frames.mjs testDrawScriptLayers). Silent when it drew fine.
+    const scriptLines = await testDrawScriptLayers(before, after, { renderer: deps.scriptRenderer,
+      readImage: (src, label) => readMediaSource(src, deps.mediaRoot, label) });
+    if (scriptLines.length) (work.warnings ??= []).push(...scriptLines);
+    const receipt = {
+      ...(input.dry_run ? { dryRun: true, wouldBeRev: record.revision + 1 } : {}),
+      created: created.named,
+      ...(created.unnamed ? { createdCodes: created.unnamed } : {}),
+      ...(created.more ? { createdMore: created.more } : {}),
+      ...renamedNames(resolver.renamed, after),
+      changed: changes.changed.slice(0, RECEIPT_LIST).map((id) => refName(id, afterCodes)),
+      ...listedMore("changed", changes),
+      removed: changes.removed.slice(0, RECEIPT_LIST).map((id) => refName(id, codes)),
+      ...listedMore("removed", changes),
+      ...(Object.keys(timed.times).length ? { times: timed.times } : {}),
+      ...(Object.keys(timed.kinds).length ? { kinds: timed.kinds } : {}),
+      ...(timed.more ? { timesMore: timed.more } : {}),
+      ...animationKeyCounts(after, [...changes.created, ...changes.changed], afterCodes),
+      ...(resolver.fixes.length ? { fixed: [...new Set(resolver.fixes)] } : {}),
+      ...(work.notes.length || resolver.notes.length || waiverNote.length ? { notes: [...work.notes, ...new Set(resolver.notes), ...waiverNote] } : {}),
+      // compose {footage}: the plan in words (all of it in a dry run).
+      ...(work.plan ? { plan: input.dry_run ? work.plan : work.plan.slice(0, 2) } : {}),
+      ...(work.finished ? { finished: work.finished } : {}),
+      ...(deferred ? { deferred: deferred.shown } : {}),
+      ...(stale ? { rebased: true } : {}),
+      ...reportFields(editBag.reports, afterCodes, translation.operations),
+      check: checkSummary(findings, { unchecked, real: await ctx.isRealEdit(after) }),
+      ...(newFindings ? { newFindings } : {}),
+      ...(silent ? { sound: silentLine(silent.count, silent.scene, silent.songMoves) } : {}),
+      ...(work.warnings?.length ? { warnings: [...new Set(work.warnings)] } : {}),
+      ...(work.summaries?.length ? { summaries: work.summaries.map((summary) => ({ ...summary, ...(input.dry_run ? { preview: true } : {}) })) } : {}),
+    };
+    return { changes, receipt, lineNote, deferredCall, hideCall, soundNext };
+  }
+
   async function editOnce(input, made) {
     let record = await ctx.projectFor(input);
     const projectId = record.document.id;
@@ -618,34 +782,8 @@ export function createServiceEdit(ctx) {
         }
         throw error;
       }
-      // Opaque full-frame footage this edit added over words that show at the same time goes under them
-      // (silent-receipts.mjs liftFootage); a layer an order op of this edit names stays where it put it.
-      const lifted = new Set();
-      {
-        const kept = new Set(translation.operations.filter((operation) => ["move_layers", "reorder_layer"].includes(operation.type))
-          .flatMap((operation) => [...(operation.layerIds ?? []), operation.layerId, operation.referenceId]).filter(Boolean));
-        let lift = liftFootage(before, after, { kept });
-        const unread = lift.sources.slice(0, 12);
-        const clearFiles = new Set();
-        for (const src of unread) if (await seeThrough(deps.mediaRoot, src).catch(() => false)) clearFiles.add(src);
-        if (clearFiles.size) lift = liftFootage(before, after, { kept, seeThrough: clearFiles });
-        // A default never fails the edit: a reorder the engine refuses (a mask that would stop
-        // masking its layer) is left out, and the cover notes still name the pair with the call.
-        let moved = null;
-        if (lift.ops.length) {
-          try {
-            moved = parseDocument(applyOperations(after, lift.ops, await operationContext(after, lift.ops)));
-          } catch {
-            moved = null;
-          }
-        }
-        if (moved) {
-          after = moved;
-          for (const move of lift.moves) lifted.add(move.footage);
-          const liftCodes = assignCodes(codes, after, resolver.reserved);
-          work.notes.push(...liftNotes(lift.moves, (id) => refName(id, liftCodes)));
-        }
-      }
+      let lifted;
+      ({ after, lifted } = await liftOpaqueFootage(before, after, translation, codes, resolver, work));
       // The idea before the template (brief.mjs orderStep): on a briefed video, an edit that adds
       // visual layers or animations waits for the references, the treatments and the signature.
       // Only the first build waits: a video already built (before this order existed, or by the
@@ -664,133 +802,9 @@ export function createServiceEdit(ctx) {
       // A layer an always note keeps stays: the person decides (notes stopped).
       await ctx.keptLayersCheck(projectId, before, after, codes, { dryRun: input.dry_run === true });
 
-      const changes = documentChanges(before, after);
-      const fonts = await ctx.fontsFor(after);
-      const afterCodes = assignCodes(codes, after, resolver.reserved);
-      // A face this edit named that is not loaded: the face drawn now and the one call that loads it,
-      // said here rather than first at the render (face-at-call.mjs); a face held locally is set at once.
-      const fontWas = new Map((before.scenes ?? []).flatMap((scene) => scene.layers ?? []).map((layer) => [layer.id, ["fontFamily", "fontWeight", "fontStyle", "fontSource"].map((field) => layer[field] ?? "").join("|")]));
-      const namedFaces = (after.scenes ?? []).flatMap((scene) => scene.layers ?? []).filter((layer) => layer.type === "text"
-        && fontWas.get(layer.id) !== ["fontFamily", "fontWeight", "fontStyle", "fontSource"].map((field) => layer[field] ?? "").join("|"));
-      // A catalog face at exactly the weight a layer names is loaded here (set_font's own load), not left to a second call.
-      const loadFace = async (layer, off) => (await prepareFontPatches([layer], { family: off.family, weight: off.weight, style: off.style }, { fonts, catalog: fontCatalog }))[0];
-      work.notes.push(...await faceAtCallNotes(namedFaces, { fonts, catalog: fontCatalog, nameOf: (layer) => refName(layer.id, afterCodes), load: loadFace }));
-      const { findings, unchecked, stale: staleWaivers, uses } = await ctx.findingsFor(after, { fonts, codes: afterCodes, lookMoves: work.pictureMoves });
-      // Moves this edit made or changed that land on the song's hits with no sound (silent-hits.mjs):
-      // one line, and the call that sounds them all as the next unless something outranks it.
-      const silent = input.dry_run === true ? null : await ctx.silentMovesOf(before, after, changes, uses, afterCodes).catch(() => null);
-      const soundNext = silent && !findings.some((finding) => finding.severity === "error" && !finding.waived) ? soundsCall(silent.scene) : null;
-      // mark_subject: whether crop_no_subject still holds for each layer this edit marked, and what it needs.
-      for (const [layerId, mark] of work.marks ?? []) {
-        const open = findings.find((finding) => finding.rule === "crop_no_subject" && !finding.waived && finding.ref === refName(layerId, afterCodes));
-        const tail = !open ? "crop_no_subject: not flagged for this layer in the check just now"
-          : `crop_no_subject: still ${open.severity}, ${open.markNeeds ?? `at ${open.at} s: ${open.message}`}`;
-        work.notes[mark.index] = `${work.notes[mark.index]}; ${tail}`;
-      }
-      // The findings this edit brought into the stretch it changed, so a regression shows at once.
-      const removedLayers = (before.scenes ?? []).flatMap((scene) => (scene.layers ?? []).filter((layer) => changes.removed.includes(layer.id)).map((layer) => ({ sceneId: scene.id, layerId: layer.id })));
-      const stretches = changedStretches(before, after, [...touchedLayers(before, after), ...removedLayers], changes.changed);
-      const newFindings = stretches.size ? newFindingsLine((await ctx.findingsFor(before, { fonts, codes })).findings, findings, stretches) : null;
-      const created = createdNames(after, changes.created, afterCodes);
-      const timed = animationTimes(before, after, [...changes.created, ...changes.changed], afterCodes);
-      const frameNote = projectFrameNote(before, after, timed.times, afterCodes);
-      if (frameNote) work.notes.push(frameNote);
-      // A value update_layer set that an animation draws over (opacity 0 under a fade-in).
-      const covered = new Set();
-      const hides = [];
-      const overridden = overriddenValues(after, translation.operations, (id) => refName(id, afterCodes), before, covered, hides);
-      if (overridden.length) (work.warnings ??= []).push(...overridden);
-      // Opacity 0 that shows nothing: the receipt's next call is the one edit that hides the layer.
-      const hideCall = hides.length ? nextOf("edit", { ops: hides }) : null;
-      // cut_outs still being made: the ops that waited for them were not applied; the call sends them again.
-      const deferred = work.deferred?.length ? deferredReceipt(work.deferred) : null;
-      const deferredCall = deferred ? nextOf("edit", { ops: deferred.indexes.map((index) => ops[index]) }) : null;
-      // An animation this edit added or changed that starts away from where its layer is drawn
-      // (not on a place a line above already joins).
-      const jumps = animationJumps(after, translation.operations, (id) => refName(id, afterCodes), before, covered);
-      if (jumps.length) (work.warnings ??= []).push(...jumps);
-      const handEdits = moveHandEdits(after, translation.operations, (id) => refName(id, afterCodes));
-      if (handEdits.length) (work.warnings ??= []).push(...handEdits);
-      // A scale or turn this edit added says where it pivots (pivot-notes.mjs).
-      work.notes.push(...pivotNotes(after, translation.operations, (id) => refName(id, afterCodes), before));
-      // Things that show nothing or cover something, said once in the receipt (silent-receipts.mjs).
-      const nameOf = (id) => refName(id, afterCodes);
-      const unseen = unseenPresetNotes(after, translation.operations, nameOf);
-      if (unseen.length) (work.warnings ??= []).push(...unseen);
-      const svgNames = importedNames(after, translation.operations, changes.created, nameOf);
-      if (svgNames) (work.notes ??= []).push(svgNames);
-      // A made clip or picture with an alpha channel lets what is under it show: no cover note for it.
-      const madeIds = new Set(changes.created);
-      const madeFiles = [...new Set((after.scenes ?? []).flatMap((scene) => scene.layers ?? []).filter((layer) => madeIds.has(layer.id) && (layer.type === "video" || layer.type === "image") && layer.src).map((layer) => layer.src))];
-      const clear = new Set();
-      for (const src of madeFiles.slice(0, 12)) if (await seeThrough(deps.mediaRoot, src).catch(() => false)) clear.add(src);
-      for (const { note } of coverNotes(before, after, changes.created, nameOf, { seeThrough: clear, lifted })) (work.notes ??= []).push(note);
-      // Words this edit made or gave a new span, under footage that was already there (the fact and the one call).
-      let under = textUnderNotes(before, after, changes.created, nameOf, { seeThrough: clear });
-      const unread = [...new Set(under.flatMap((entry) => entry.sources))].filter((src) => src && !clear.has(src)).slice(0, 12);
-      for (const src of unread) if (await seeThrough(deps.mediaRoot, src).catch(() => false)) clear.add(src);
-      if (unread.some((src) => clear.has(src))) under = textUnderNotes(before, after, changes.created, nameOf, { seeThrough: clear });
-      for (const { note } of under) (work.notes ??= []).push(note);
-      // A rule this edit waived past the limit is likely kino's mistake: say so in the receipt.
-      const waivedCodes = translation.operations.filter((operation) => operation.type === "waive_check").map((operation) => operation.code);
-      const waiverNote = waivedCodes.length ? waiverNotes(liveWaivers(after.checkWaivers, staleWaivers), { codes: waivedCodes }) : [];
-      // A jump_cut waiver on either piece of a pair waives the pair: the receipt names the pair it silenced.
-      if (waivedCodes.includes("jump_cut")) work.notes.push(...pairWaiverNotes(findings, translation.operations, (id) => refName(id, afterCodes)));
-      // Spoken lines of the footage that no layer plays: named once, here or in status (linesToName).
-      const lineNote = await ctx.linesToName(after, afterCodes, await agentState.read(projectId));
-      if (lineNote) work.notes.push(lineNote.text);
-      // Motion blur: what the project's shutter does once set, or one line on a fast move while it is off.
-      const shutter = shutterNote(before, after, translation.operations, changes.created);
-      if (shutter) work.notes.push(shutter);
-      work.notes.push(...await ctx.glowThresholdNotes(after, [...changes.created, ...changes.changed], nameOf));
-      // A footage layer whose span of its file runs across the file's own cut (saved shots only).
-      work.notes.push(...await spanCutNotes({ before, after, ids: [...changes.created, ...changes.changed], nameOf, fileShots: async (src) => (await ctx.fileShots(src, { saved: true })).shots }));
-      // A footage layer slowed over drawn footage: its interpolation, why, and the measured hold.
-      work.notes.push(...await drawnSpeedNotes({ before, after, ids: [...changes.created, ...changes.changed], nameOf, holdsOf: async (src) => (await ctx.mediaRecord(src))?.holds ?? null }));
-      // Bare background at the end of a scene given another length, and a picture this edit moved or scaled so that it leaves a strip uncovered (engine/quality/bareGaps.js).
-      const touched = new Set([...changes.created, ...changes.changed]);
-      for (const scene of after.scenes ?? []) {
-        const was = (before.scenes ?? []).find((item) => item.id === scene.id);
-        if (was && was.duration !== scene.duration) work.notes.push(...await ctx.bareGapLines(scene, afterCodes, { only: "end" }));
-        if (touched.size && scene.layers?.some((layer) => touched.has(layer.id))) work.notes.push(...ctx.bareStripLines(scene, afterCodes, { ids: touched, than: was }));
-        // How much the scene repeats itself, when this edit added, removed or moved a shot (a fact, never a finding).
-        if (shotsChanged(was, scene)) { const variety = await ctx.varietyLineFor(after, scene, { onlyNarrow: true }); if (variety) work.notes.push(variety); }
-      }
-      // The song joins this edit made or changed: bar phase, phrase edges, energy step, key, click risk (music map).
-      work.notes.push(...await ctx.songJoinNotes(before, after, new Set([...changes.created, ...changes.changed]), nameOf).catch(() => []));
-      // A script layer this edit added or changed is drawn at 3 times; a failure or an empty
-      // picture is one line (script-layer-frames.mjs testDrawScriptLayers). Silent when it drew fine.
-      const scriptLines = await testDrawScriptLayers(before, after, { renderer: deps.scriptRenderer,
-        readImage: (src, label) => readMediaSource(src, deps.mediaRoot, label) });
-      if (scriptLines.length) (work.warnings ??= []).push(...scriptLines);
-      const receipt = {
-        ...(input.dry_run ? { dryRun: true, wouldBeRev: record.revision + 1 } : {}),
-        created: created.named,
-        ...(created.unnamed ? { createdCodes: created.unnamed } : {}),
-        ...(created.more ? { createdMore: created.more } : {}),
-        ...renamedNames(resolver.renamed, after),
-        changed: changes.changed.slice(0, RECEIPT_LIST).map((id) => refName(id, afterCodes)),
-        ...listedMore("changed", changes),
-        removed: changes.removed.slice(0, RECEIPT_LIST).map((id) => refName(id, codes)),
-        ...listedMore("removed", changes),
-        ...(Object.keys(timed.times).length ? { times: timed.times } : {}),
-        ...(Object.keys(timed.kinds).length ? { kinds: timed.kinds } : {}),
-        ...(timed.more ? { timesMore: timed.more } : {}),
-        ...animationKeyCounts(after, [...changes.created, ...changes.changed], afterCodes),
-        ...(resolver.fixes.length ? { fixed: [...new Set(resolver.fixes)] } : {}),
-        ...(work.notes.length || resolver.notes.length || waiverNote.length ? { notes: [...work.notes, ...new Set(resolver.notes), ...waiverNote] } : {}),
-        // compose {footage}: the plan in words (all of it in a dry run).
-        ...(work.plan ? { plan: input.dry_run ? work.plan : work.plan.slice(0, 2) } : {}),
-        ...(work.finished ? { finished: work.finished } : {}),
-        ...(deferred ? { deferred: deferred.shown } : {}),
-        ...(stale ? { rebased: true } : {}),
-        ...reportFields(editBag.reports, afterCodes, translation.operations),
-        check: checkSummary(findings, { unchecked, real: await ctx.isRealEdit(after) }),
-        ...(newFindings ? { newFindings } : {}),
-        ...(silent ? { sound: silentLine(silent.count, silent.scene, silent.songMoves) } : {}),
-        ...(work.warnings?.length ? { warnings: [...new Set(work.warnings)] } : {}),
-        ...(work.summaries?.length ? { summaries: work.summaries.map((summary) => ({ ...summary, ...(input.dry_run ? { preview: true } : {}) })) } : {}),
-      };
+      const { changes, receipt, lineNote, deferredCall, hideCall, soundNext } = await collectEditReceipt({
+        projectId, record, input, ops, before, after, codes, resolver, translation, work, editBag, lifted, stale,
+      });
       if (input.dry_run) {
         const finish = await ctx.finishCall(projectId);
         return { receipt: true, project: projectId, data: { ...receipt, rev: record.revision, turn: finish.turn, inbox: finish.inbox } };

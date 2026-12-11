@@ -30,7 +30,7 @@ import { mediaIdFromSource } from "../../engine/replaceMedia.js";
 import { measureLoudnessCurve } from "../loudness-curve.mjs";
 import { clipLinesText } from "../../engine/speech.js";
 import { call as nextOf } from "./next-call.mjs";
-import { AgentError, soundError } from "./service-help.mjs";
+import { AgentError, capCache, soundError } from "./service-help.mjs";
 
 export function createServiceEditSound(ctx) {
   const { agentState, audioPeaks, deps, loudnessCurves, operationContext, transcripts } = ctx;
@@ -182,7 +182,7 @@ export function createServiceEditSound(ctx) {
     const { size, mtimeMs } = await stat(file);
     const key = `${file}:${size}:${mtimeMs}`;
     if (!songBrightness.has(key)) {
-      if (songBrightness.size >= SONG_BRIGHTNESS_LIMIT) songBrightness.delete(songBrightness.keys().next().value);
+      capCache(songBrightness, SONG_BRIGHTNESS_LIMIT - 1);
       songBrightness.set(key, decodeMono(file).then(({ samples, sampleRate }) => centroidTrack(samples, sampleRate)).catch((error) => { songBrightness.delete(key); throw error; }));
     }
     return songBrightness.get(key);

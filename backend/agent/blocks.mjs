@@ -63,6 +63,7 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
     return mediaFinder(work.mediaList, document.id);
   }
 
+  // The brand kit for an op: the one named, or the only one (null when there are none).
   function brandOf(document, name) {
     const brands = document.brands ?? [];
     if (name === undefined || name === null) return brands.length === 1 ? brands[0] : null;
@@ -71,6 +72,8 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
     return found;
   }
 
+  // The type the project picked, read on every build so a block made again keeps it: the brand
+  // kit's fonts, else the style spec's as [display, body], else none. {fonts, note (for the receipt)}.
   async function typeFor(document, brand) {
     if (brand?.fonts?.length) return { fonts: brand.fonts, note: `type from the brand kit ${brand.name}` };
     const spec = await styleType?.(document);
@@ -80,15 +83,21 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
       const body = style.caption?.family ? style.caption : face;
       return { fonts: [{ family: face.family }, { family: body.family }], note: `type from the style spec: ${face.family}${body.family === face.family ? "" : ` and ${body.family}`}` };
     }
+    // A type direction written before any reference type label is the agent's guess: the note says so,
+    // and points at the references' lettering (library fonts lists faces from the labels first).
+    // With labels (run 8 had two when this note came, and the agent then searched the catalog by name),
+    // the note names the fonts call that ranks faces from them.
     if (spec?.type) return { fonts: null, note: `the picked type is ${spec.typeLabeled === false ? "a guess (no reference type label yet) " : ""}'${spec.type}': set style.fonts or set_font to a face for it${spec.typeLabeled === false ? '; label a reference moment type, then library {topic:"fonts"} ranks faces from it' : spec.typeLabeled ? '; library {topic:"fonts"} ranks faces from your reference type labels' : ""}` };
     return { fonts: null, note: null };
   }
 
+  // The look for an op that was given none: the project's seed picks it. {look, note (which look and why)}.
   function lookPick(document, type) {
     const look = seededLook(projectSeed(document.id));
     return { look, note: `look ${look} (seeded${type.note ? `; ${type.note}` : ": no type picked yet; pick from your references"})` };
   }
 
+  // The receipt says which look was picked and why, once for each answer.
   function noteLook(work, who, pick) {
     work.lookNotes ??= new Set();
     if (work.lookNotes.has(pick.note)) return;
@@ -96,6 +105,7 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
     work.notes.push(`${who}: ${pick.note}`);
   }
 
+  // The fonts as faces ready to draw (the brand kit's, else `fontList`), downloading them first when needed.
   async function facesOf(document, brand, lookName, text, work, fontList = brand?.fonts) {
     if (!fontList?.length) return null;
     const fonts = await fontsOf(document, work);
@@ -113,6 +123,7 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
     } catch (error) { throw problem(`${brand?.fonts === fontList ? `Brand ${brand.name}'s` : "The style spec's"} font: ${error.message}`); }
   }
 
+  // A font family a move's font field asks for, ready to draw, or null when kino has none by that name.
   async function askedFace(document, family, text, work, weight = 700) {
     const fonts = await fontsOf(document, work);
     const layer = { id: "move-font", type: "text", text: `${PRINTABLE}${text}`, fontFamily: family, fontWeight: weight, fontStyle: "normal", fontSource: "", animations: [], textStyleRanges: [] };
@@ -122,6 +133,7 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
     } catch { return null; }
   }
 
+  // The alpha grids of the pictures a move names, and of the pictures inside a group it names.
   async function alphasOf(scene, input) {
     const named = new Set(Object.values(input).filter((value) => typeof value === "string"));
     const grids = new Map();
@@ -166,6 +178,7 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
     const fonts = await fontsOf(document, work);
     const settings = incoming.find((layer) => !layer.recipe.part)?.recipe.settings ?? {};
     const composition = scene.composition ?? {};
+    // The look the incoming recipe saved (a new recipe always saves one; none is an older document).
     const look = settings.look ?? composition.look ?? LEGACY_LOOK;
     const brand = brandOf(document, settings.brand ?? composition.brand);
     const reduced = operation.reduced ?? settings.reduced ?? composition.reduced ?? false;
@@ -194,6 +207,7 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
       throw problem(`${operation.id} is a layer no recipe made here; give the recipe a new id.`);
     if (main && main.recipe.name !== operation.name)
       throw problem(`${operation.id} was made by recipe ${main.recipe.name}; use name "${main.recipe.name}" to change it, or give a new id.`);
+    // A beat of a composition is changed in the composition, which is composed again.
     const beatIndex = scene.composition?.beats?.findIndex((beat) => beat.id === operation.id) ?? -1;
     if (beatIndex >= 0) {
       const extra = ["at", "look", "brand", "feel", "role", "reduced"].filter((key) => operation[key] !== undefined);
@@ -213,6 +227,8 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
       const value = operation[key] !== undefined ? operation[key] : stored[key];
       if (value !== undefined && value !== null) raw[key] = value;
     }
+    // A new recipe without a seed takes the project's seed, so two projects get different layouts
+    // (a recipe made before this keeps its old default, 1, and its layout).
     if (raw.seed === undefined && !main) raw.seed = projectSeed(document.id);
     const settings = settingsFrom(definition, raw);
     const extras = {};
@@ -222,6 +238,10 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
     }
     const composition = scene.composition ?? {};
     const brand = brandOf(document, extras.brand ?? composition.brand);
+    // No look anywhere: a recipe made before looks were seeded stays crisp; a new one takes the
+    // brand's or the style spec's type, else the project's seed picks (and the recipe saves it).
+    // The picked type is read on every build (a saved look does not stop it); a legacy recipe keeps
+    // only its brand's fonts.
     let look = extras.look ?? composition.look;
     const legacy = !look && main;
     const type = await typeFor(document, brand);
@@ -283,6 +303,8 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
     return { at, cues: document.cues ?? [], events };
   }
 
+  // A move builds a set piece from the scene's layers (engine/blocks/move.js). The same id again
+  // removes what it made before and makes it again from its saved settings plus the changes.
   async function applyMove(document, operation, work) {
     const scene = sceneOf(document, operation.sceneId);
     const definition = moveOf(operation.name);
@@ -291,6 +313,8 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
       throw problem(`The move ${operation.id} is in another scene; give scene, or a new id.`);
     if (stored && (MOVES[stored.name]?.name ?? stored.name) !== definition.name)
       throw problem(`${operation.id} was made by move ${stored.name}; use name "${stored.name}" to change it, or give a new id.`);
+    // The cues a move wrote (roll: <id>.1, <id>.2, ... <id>.land) go with it and come back with it.
+    // Only the names on its record go, so a cue the agent set itself (hook.hit) stays.
     const dropMoveCues = () => {
       if (!document.cues?.length || !stored?.cues?.length) return;
       document.cues = withCues(document.cues, [], { names: stored.cues });
@@ -311,9 +335,11 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
     const input = readMoveInput(definition, Object.fromEntries(Object.keys(definition.fields).filter((key) => settings[key] !== undefined).map((key) => [key, settings[key]])));
     if (definition.needsAt && settings.at === undefined) throw problem(`${definition.name} needs at: when it starts.`);
 
+    // What the move made before is taken away first, so it times itself against the rest.
     removeMove(scene, operation.id);
     const composition = scene.composition ?? {};
     const brand = brandOf(document, settings.brand ?? composition.brand);
+    // No look anywhere: a move made before looks were seeded stays crisp; a new one is seeded and saves it.
     let look = settings.look ?? composition.look;
     const legacy = !look && stored;
     const type = await typeFor(document, brand);
@@ -325,27 +351,39 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
     }
     const media = await mediaOf(document, work);
     const fonts = await fontsOf(document, work);
+    // A move writes in the brand's fonts, else in the font the project's own text uses (captions
+    // and titles match the rest of the video), else the style spec's, else in the look's fonts.
     const faces = await facesOf(document, brand, look, copyText(input), work) ?? projectFaces(document) ?? (legacy ? null : await facesOf(document, brand, look, copyText(input), work, type.fonts));
     const frame = { width: scene.width, height: scene.height };
     const style = styleFor({ look, brand, frame, faces, feel: settings.feel ?? composition.feel ?? null });
     const start = resolveAt(settings.at ?? "auto", ops.timeLookup(document, scene, fonts, work));
+    // A move at a cue (a beat, hit, accent or song section) lands on it: its peak, impact or cut
+    // sits on the cue's time, so it starts that much earlier (motion that started on hits trailed
+    // them by 3 to 4 frames). align:"start" keeps it starting there; seconds start there unless align says.
     const align = settings.align ?? (definition.lands && typeof settings.at === "string" && /^\s*cue:/.test(settings.at) ? "land" : "start");
     const alphas = await alphasOf(scene, input);
+    // The faces measured in each named clip's file, so a pane or an inset is cropped on them.
     const subjects = new Map();
     const namedIds = Object.values(input).flatMap((value) => (Array.isArray(value) ? value : [value])).filter((value) => typeof value === "string");
+    // impact-accent hit reads the hue and subject of its shot, often not named: the top-level clips and pictures playing at its start.
     const hitShot = definition.name === "impact-accent" && input.kind === "hit";
     if (hitShot && !input.layer) for (const layer of scene.layers) if ((layer.type === "video" || layer.type === "image") && !layer.parentId && !layer.cutoutOf
       && (layer.type === "image" || ((layer.mediaStart ?? 0) <= start + 1e-6 && (!(layer.mediaDuration > 0) || start < (layer.mediaStart ?? 0) + layer.mediaDuration)))) namedIds.push(layer.id);
     for (const layer of scene.layers) if (layer.type === "video" && namedIds.includes(layer.id) && subjectSamples) subjects.set(layer.id, (await subjectSamples(layer).catch(() => null)) ?? []);
+    // The dominant hue of each named clip or picture at the move's start (backdrop-flash color "auto").
     const hues = new Map();
+    // A color field set to "auto" measures; one with auto:true measures when no color is given (auto:"asked" only when set to "auto").
     const asksHue = settings.color === "auto" || (definition.fields.color?.auto === true && settings.color == null) || hitShot;
     if (asksHue && shotColor)
       for (const layer of scene.layers) if ((layer.type === "video" || layer.type === "image") && namedIds.includes(layer.id) && !layer.cutoutOf) hues.set(layer.id, await shotColor(layer, start).catch(() => null));
+    // font (push-through-type, a display face at 700) or fontFamily (caption-words, body text at
+    // 600); a fontWeight alone loads that weight of the body font the move would use.
     const weightFamily = typeof input.fontFamily === "string" ? input.fontFamily
       : typeof input.fontWeight === "number" ? style.fonts.body?.fontFamily : undefined;
     const fontFaces = typeof input.font === "string" ? { [input.font]: await askedFace(document, input.font, copyText(input), work) }
       : typeof weightFamily === "string" ? { [weightFamily]: await askedFace(document, weightFamily, copyText(input), work, input.fontWeight ?? 600) } : {};
     const cueFacts = definition.needsCue ? await cueFactsOf(document, scene, settings.at) : null;
+    // A move that picks by how a clip holds its drawings (velocity) reads the library records.
     if (definition.readsHolds) work.mediaList ??= await listMedia();
     let made;
     try {
@@ -370,19 +408,26 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
     if (made.cues.length) document.cues = withCues(document.cues, made.cues.map((cue) => ({ name: cue.name, time: round(cue.time), kind: "marker" })));
     const touched = [...new Set(made.animations.map((entry) => entry.layerId))];
     const cueNote = made.cues.length ? `; cues ${made.cues[0].name} to ${made.cues.at(-1).name} (a sound on each: at "cue:${made.cues[0].name}")` : "";
+    // Only the cut-outs that were made (an optional one is skipped where no engine or subject is found).
     const cutsMade = (operation.cutoutMade ?? []).filter((cut) => scene.layers.some((layer) => layer.id === cut.id)).map((cut) => cut.text);
     const cutNote = cutsMade.length ? `; made the subject ${cutsMade.join(", ")}` : "";
+    // Which layers the move made (up to 6 by name), so the receipt need not be read from the outline.
     const madeIds = made.added.map((entry) => entry.layer.id);
     const madeNames = madeIds.length ? ` (${madeIds.slice(0, 6).join(", ")}${madeIds.length > 6 ? `, +${madeIds.length - 6} more` : ""})` : "";
     const again = stored ? (operation.replaces ? " (replaced: the same move on the same layers at the same time)" : " (made again)") : "";
     const earlier = operation.earlier;
     const earlierNote = earlier && !stored ? `; ${earlier.id} on the same layers stays${earlier.settings?.at !== undefined ? ` at ${JSON.stringify(earlier.settings.at)}` : ""} (to move it instead: {op:"move", name:"${definition.name}", id:"${earlier.id}", at:${JSON.stringify(settings.at ?? made.start)}}, then {op:"move", name:"${definition.name}", id:"${operation.id}", remove:true})` : "";
+    // The three times worth a look, as a ready call (GAPS friction 3: a director looked one time
+    // at a time): the start, the middle (a guess at the peak: the move's own timing has no
+    // single peak) and the end, side by side in one look. Left out for a move under 0.1 s.
     const span = Number(made.end) - Number(made.start);
+    // A landed move's middle frame is its landing point, the one moment that must read on the hit.
     const landing = made.landing;
     const middleTime = landing ? round(landing.at + (landing.late ?? 0)) : round(Number(made.start) + span / 2);
     const lookNote = span >= 0.1 ? `; look {"mode":"frame","times":[${[made.start, middleTime, made.end].join(",")}]}` : "";
     const landNote = landing ? `; lands on ${round(landing.at)} s (${definition.lands.on}; starts ${landing.offset} s before it)` : "";
     work.notes.push(`move ${operation.id}${again}: ${made.start}–${made.end} s${landNote}; ${made.added.length} new layer${made.added.length === 1 ? "" : "s"}${madeNames}${touched.length ? `, animates ${touched.join(", ")}` : ""}${cutNote}; ${made.tags.join(", ")}${made.notes.length ? `; ${made.notes.join("; ")}` : ""}${cueNote}${earlierNote}${lookNote}`);
+    // Once per edit: how many moves were landed on their hits, and how to start one there instead.
     if (landing) {
       const landed = (work.landed ??= { count: 0, index: work.notes.length });
       if (landed.count === 0) work.notes.push("");
@@ -397,8 +442,12 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
     if (existing && !existing.composition && existing.layers.length)
       throw problem(`Scene ${existing.id} already has layers that compose did not make. Compose into a new scene (leave scene out and give id), or delete its layers first.`);
     const input = compositionInput(operation, existing);
+    // A new composition without a seed takes the project's seed (engine/deck.js projectSeed).
     if (input.seed === undefined) input.seed = projectSeed(document.id);
     const reduced = Boolean(input.reduced);
+    // No look given (and none saved on the scene): the project's seed picks the look, saved on the
+    // scene so making it again keeps it. The picked type (brand kit, else style spec) is read on
+    // every build, so composing again keeps it too.
     const type = await typeFor(document, brandOf(document, input.brand));
     const pick = input.look === undefined ? lookPick(document, type) : null;
     if (pick) input.look = pick.look;
@@ -408,6 +457,7 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
     const fonts = await fontsOf(document, work);
     const faces = await facesOf(document, brand, composition.look, copyText(composition.beats), work, brand?.fonts?.length ? brand.fonts : type.fonts);
     const sceneId = existing?.id ?? operation.newSceneId;
+    // The project's first, empty scene takes the video type as its name ("Promo").
     if (existing && !existing.composition && operation.name === undefined && composition.type) existing.name = composition.type[0].toUpperCase() + composition.type.slice(1);
     const base = existing ? idBase(existing) : sceneId;
     const old = existing?.composition;
@@ -438,6 +488,8 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
     return made;
   }
 
+  // A format's compose, made longer where its copy needs more reading time, then its music
+  // under the whole video and a cue at each section (engine/blocks/videoFormats.js).
   async function applyFormat(document, operation, work) {
     const { formatName, formatMusic, formatCues, ...rest } = operation;
     const plan = Object.fromEntries(COMPOSE_KEYS.filter((key) => key !== "type" && rest[key] !== undefined).map((key) => [key, rest[key]]));
@@ -464,6 +516,10 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
     work.notes.push(`format ${formatName}: cues ${cues.map((cue) => `${cue.name} ${cue.time}`).join(", ")}${formatMusic ? "; music under it" : ""}${longer}`);
   }
 
+  // A whole edit from footage (engine/footage/): the service measures the material (footageFacts),
+  // plan.js plans the edit, ops.js writes it as ordinary ops, and runOps applies them, so every
+  // layer is one an agent can change. Composing the scene again replaces what it made before and
+  // keeps the agent's own layers. Returns the new document.
   async function applyFootage(document, operation, work) {
     if (!footageFacts || !runOps) throw problem("compose {footage} needs kino's agent service.");
     const existing = operation.sceneId ? sceneOf(document, operation.sceneId) : null;
@@ -476,6 +532,7 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
       if (value !== undefined && value !== null) input[key] = value;
     }
     const facts = await footageFacts(document, input);
+    // Subjects marked on these files anywhere in the project frame the crops (plan.js).
     const marks = markedSubjects(document);
     for (const clip of facts.clips) if (marks.has(clip.src)) clip.subjects = marks.get(clip.src);
     const sized = existing && !existing.footage && FORMATS[`${existing.width}x${existing.height}`] ? `${existing.width}x${existing.height}` : "16:9";
@@ -495,14 +552,17 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
     const treatment = treatmentNamed(input.treatment) ?? treatmentFromPick(dealt?.pick) ?? guessTreatment({ speechShare: facts.voice ? 1 : speechSeconds / Math.max(1, Math.min(60, footageSeconds)), bpm: facts.music?.analysis?.bpm ?? null, deck, seed });
     const brand = brandOf(document, undefined);
     const titleText = input.title ?? brand?.logos?.find((logo) => logo.text)?.text ?? brand?.name ?? projectTitle(document.name);
+    // endRoom: seconds the end card's recipe needs to enter and be read (measured below); left out, the plan keeps its usual end.
     const planFor = (endRoom) => {
       try {
+        // The person's saved words (source {name, text}) lift the spoken lines that share them (engine/footage/lines.js).
         const message = (document.sources ?? []).map((entry) => entry.text).join(" ");
         return planEdit({ clips: facts.clips, music: facts.music, voice: facts.voice, frame, duration: input.duration, treatment, deck, seed, title: titleText, end: input.end ?? null, pace: input.pace ?? null, accents: input.accents, cards: input.cards, cardGap: input.cardGap, lines: input.lines, message, endRoom });
       } catch (error) { throw problem(error.message); }
     };
     let plan = planFor(undefined);
 
+    // The scene: new, or emptied of what compose {footage} made in it before.
     let scene = existing;
     if (!scene) {
       scene = createScene({ ...nextScenePosition(document.scenes), id: operation.newSceneId, name: operation.name ?? "Edit" });
@@ -511,6 +571,7 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
       const moveLayers = scene.layers.filter((layer) => layer.move && (saved.moves ?? []).includes(layer.move.instance)).map((layer) => layer.id);
       for (const id of saved.moves ?? []) removeMove(scene, id);
       const gone = new Set([...(saved.made ?? []), ...moveLayers]);
+      // What check {fix:"auto"} added for those layers goes too (a plate "<layer>-plate", a backdrop).
       const made = [...gone];
       for (const layer of scene.layers) if (made.some((id) => layer.id.startsWith(`${id}-`))) gone.add(layer.id);
       for (let grew = true; grew;) {
@@ -525,7 +586,11 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
     const keptMoves = new Set((scene.moves ?? []).map((entry) => entry.id));
     scene.footage = { ...input, treatment: plan.treatment, made: [], moves: [] };
     const clips = new Map(facts.clips.map((clip) => [clip.key, clip]));
+    // Beside another footage scene, its names take a suffix (a format variant's own, or the scene's id).
     const elsewhere = new Set(document.scenes.filter((item) => item !== scene).flatMap((item) => item.layers.map((layer) => layer.id)));
+    // Without a brand kit, the edit gets one from its treatment: fonts that are not a default, an
+    // accent; titles, captions and the end card use it (set_brand can change it later).
+    // With saved references the kit keeps colors and motion but no fonts: the type comes from what they show.
     const fromRefs = brand ? false : Boolean((await savedRefs?.(document))?.length);
     const opsOf = (forPlan) => {
       let list = footageOps(forPlan, clips, { scene: document.scenes.length > 1 ? scene.id : null });
@@ -558,34 +623,45 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
     try { next = await runOps(parseDocument(document), opsList); }
     catch (error) { throw problem(`compose {footage} could not build its plan: ${error.message}`); }
     const built = next.scenes.find((item) => item.id === scene.id);
+    // The song's seams and rests (fitted, as fit_music writes them) and the end card's moment as
+    // cues. The end card's cue is where its first entrance really starts (the recipe's own lead).
     const endStarts = (built.layers.find((layer) => layer.id === `end-card${suffix}`)?.animations ?? []).map((animation) => animation.start).filter(Number.isFinite);
     const planned = footageCues(plan, { suffix, endCardStart: endStarts.length ? Math.min(...endStarts) : null });
     if (planned.length) next.cues = withCues(next.cues, planned, plan.song && !suffix ? { kinds: ["marker"], prefix: "song-" } : {});
     built.footage.made = built.layers.filter((layer) => !kept.has(layer.id) && !layer.parentId).map((layer) => layer.id);
     built.footage.moves = (built.moves ?? []).map((entry) => entry.id).filter((id) => !keptMoves.has(id));
+    // The new shots carry those marks, so check (crop_no_subject) sees whether each crop keeps its subject.
     for (const layer of built.layers)
       if (layer.type === "video" && !layer.subjectBoxes && marks.has(layer.src)) layer.subjectBoxes = { src: layer.src, boxes: marks.get(layer.src) };
     const label = sceneLabel(built);
     work.notes.push(`compose ${label} from footage: ${frame.width}×${frame.height} ${plan.duration} s, ${plan.treatment}${plan.pace ? `, ${plan.pace} pace` : ""}, ${plan.shots.length} shots, ${plan.captions.length} caption runs${plan.title ? ", title" : ""}${plan.endCard.text ? ", end card" : ""}${plan.music ? ", music ducked under speech" : ""}`);
     work.notes.push(...cardLines(plan.cards));
     work.notes.push(...facts.notes);
+    // The spoken lines heard and left out, each with the call that keeps it (the plan shows only 2 lines outside a dry run).
     work.notes.push(...(plan.spokenLines ?? []));
     work.plan = plan.words;
+    // match:false keeps the footage's own exposure (compose matches it to the references by default).
     work.footage = { sceneId: built.id, match: operation.match !== false };
     return parseDocument(next);
   }
 
+  // variants {vary:"format"} of a compose {footage} scene: the same footage, music and treatment
+  // composed again in each format as a new scene beside it; the service then runs check
+  // {fix:"auto"} on each (work.finishScenes).
   async function applyFootageFormats(document, operation, work) {
     const source = sceneOf(document, operation.sceneId);
     if (source.variant && source.variant.of !== source.id) throw problem(`${sceneLabel(source)} is a variant of ${source.variant.of}; make variants of ${source.variant.of}.`);
     const set = newVariantSet(document, source, "format");
     const saved = source.footage;
     const prefix = idBase(source);
+    // Your own layers (not made by compose {footage} or a move) come along, in proportion to the
+    // new frame; moves you added are left out and the note names them.
     const made = new Set(saved.made ?? []);
     const byId = new Map(source.layers.map((layer) => [layer.id, layer]));
     const rootOf = (layer) => { while (layer.parentId && byId.has(layer.parentId)) layer = byId.get(layer.parentId); return layer; };
     const own = source.layers.filter((layer) => { const root = rootOf(layer); return !made.has(root.id) && !root.move; });
     const movesLeft = (source.moves ?? []).map((entry) => entry.id).filter((id) => !(saved.moves ?? []).includes(id));
+    // A compose {footage} earlier in this same edit keeps its own finish report (work.footage).
     const { footage: composed, plan: words } = work;
     let next = document;
     const scenes = [];
@@ -598,6 +674,7 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
       const op = { type: "compose", footage: saved.footage, format, newSceneId: id, name: `${source.name} · ${label}`.slice(0, 120), suffix };
       for (const key of ["music", "voice", "treatment", "pace", "accents", "cards", "cardGap", "duration", "seed", "title", "end", "lines"]) if (saved[key] !== undefined && saved[key] !== null) op[key] = saved[key];
       next = structuredClone(await applyFootage(next, op, work));
+      // Beside the original, in format order.
       const scene = next.scenes.find((item) => item.id === id);
       next.scenes.splice(next.scenes.indexOf(scene), 1);
       next.scenes.splice(next.scenes.findIndex((item) => item.id === source.id) + 1 + index, 0, scene);
@@ -637,11 +714,13 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
       const current = base.feel ?? brandOf(document, base.brand)?.motion ?? lookOf(base.look ?? "crisp").feel;
       for (const feel of Object.keys(FEELS).filter((name) => name !== current).slice(0, operation.count)) changes.push({ label: `Feel: ${feel}`, input: { ...base, feel } });
     } else if (vary === "deck") {
+      // Each variant is the composition made again with one of the project's next decks.
       const deals = deckDeals ? await deckDeals(document, operation.count) : [];
       if (!deals.length) throw problem('vary "deck" needs the project\'s deck: notes {action:"deck"} deals one.');
       for (const deck of deals) {
         const { input, applied } = deckComposition(base, deck);
         const names = [...deck.cards.map((card) => card.tag), ...(deck.setPiece ? [deck.setPiece.name] : [])];
+        // A label is at most 80 characters: whole card names, then "+N".
         let label = `Deck ${deck.seed}: ${names.join(", ")}`;
         for (let kept = names.length - 1; label.length > 80 && kept > 0; kept -= 1) label = `Deck ${deck.seed}: ${names.slice(0, kept).join(", ")} +${names.length - kept}`;
         changes.push({ label, input, deck, applied, names });
@@ -675,6 +754,7 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
       let finish = null;
       try {
         if (change.deck) {
+          // A beat whose recipe does not offer the deck's entrance keeps its own.
           ({ result } = composeLenient({ ...composition, ...(brand ? { brand: brand.name } : {}) }, (input) => composeScene(input, { ...env, taken: new Set(taken) })));
           const used = new Set([...taken, ...idsInLayers(result.layers)]);
           finish = deckFinish(result.layers, change.deck, { frame: result.frame, duration: result.duration, id: `${prefix}-deck${suffix}`, taken: used });
@@ -688,6 +768,7 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
       }
       const backdrop = result.layers.filter((layer) => !layer.recipe).map((layer) => layer.id);
       if (vary === "format") {
+        // Your own layers keep their place in proportion to the new frame; check says if one no longer fits.
         for (const layer of copies.filter((item) => !item.parentId)) {
           layer.x = Math.round((layer.x + layer.width / 2) * result.frame.width / source.width - layer.width / 2);
           layer.y = Math.round((layer.y + layer.height / 2) * result.frame.height / source.height - layer.height / 2);
@@ -744,6 +825,7 @@ export function createBlockRunner({ fontsFor, listMedia, fontCatalog, operationC
 
   return {
     handles(operation) { return isBlockOperation(operation?.type) || needsTiming(operation); },
+    /** Runs one op on a copy of `document` and returns the checked result. */
     async apply(document, operation, work) {
       work.notes ??= [];
       const next = structuredClone(document);

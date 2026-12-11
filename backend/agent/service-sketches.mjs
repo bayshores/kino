@@ -23,6 +23,7 @@ import { drawnSize } from "../../engine/quality/analysis.js";
 import { kinoTimeline } from "../../engine/quality/kinoTimeline.js";
 import { coverBox } from "../../engine/footage/layout.js";
 import { isLibraryId } from "../sound-library.mjs";
+import { capCache } from "./service-help.mjs";
 
 export function createServiceSketches(ctx) {
   const { agentDirectory, agentState, beatAnalysis, deps, fontCatalog, loadFonts, look, songShapes } = ctx;
@@ -197,6 +198,7 @@ export function createServiceSketches(ctx) {
   // agent's own edit path on an empty scene, nothing saved. Kept once built; an entry the sample
   // cannot build answers null (a video format), or the reason it was refused.
   const samples = new Map();
+  const LIBRARY_SAMPLES_KEPT = 64;
 
   // A move's card shows the middle of the move (a transition halfway through), not its end, or
   // the share of it the sample names.
@@ -225,49 +227,66 @@ export function createServiceSketches(ctx) {
   const libraryWarm = () => { if (deps.mediaRoot) libraryMedia(deps.mediaRoot).catch(() => {}); };
 
   async function librarySample(kind, name) {
+    const sample = sampleOps(kind, name);
+    if (!sample) return null;
     const key = `${kind}:${name}`;
-    if (!samples.has(key)) samples.set(key, (async () => {
-      const sample = sampleOps(kind, name);
-      if (!sample) return null;
-      const scene = createScene({ id: "library-scene", name: "sample", ...SAMPLE_FRAME, duration: sample.duration, background: "#0B0E12" });
-      const before = parseDocument(createDocument({ id: "library-sample", name: "sample", scenes: [scene] }));
-      const resolver = createResolver(before, assignCodes({}, before));
-      const translation = translateAll(sample.ops, resolver, before);
-      const problems = translation.problems.map(ctx.translationProblem);
-      try {
+    if (!samples.has(key)) {
+      const task = (async () => {
+        const scene = createScene({ id: "library-scene", name: "sample", ...SAMPLE_FRAME, duration: sample.duration, background: "#0B0E12" });
+        const before = parseDocument(createDocument({ id: "library-sample", name: "sample", scenes: [scene] }));
+        const resolver = createResolver(before, assignCodes({}, before));
+        const translation = translateAll(sample.ops, resolver, before);
+        const problems = translation.problems.map(ctx.translationProblem);
         // The samples' own pictures and clip (library-media.mjs) stand in for uploads.
         const mediaList = deps.mediaRoot ? await libraryMedia(deps.mediaRoot) : [];
         const document = await ctx.applyAll(before, translation.operations, sample.ops, { resolver, notes: [], reports: new Map(), mediaList }, problems, translation.blocked);
         return problems.length ? { document: null, reason: problems[0].message ?? String(problems[0]) }
           : { document, still: moveMiddle(document, sample.share) ?? sample.still, loop: sampleLoop(document), ...(sample.strip ? { strip: sample.strip } : {}) };
-      } catch (error) { return { document: null, reason: error.message }; }
-    })());
+      })().then((result) => {
+        if (!result?.document && samples.get(key) === task) samples.delete(key);
+        return result;
+      }, (error) => {
+        if (samples.get(key) === task) samples.delete(key);
+        return { document: null, reason: error.message };
+      });
+      samples.set(key, task);
+      capCache(samples, LIBRARY_SAMPLES_KEPT);
+    }
     return samples.get(key);
   }
 
   // A card's still, drawn by the export renderer (effects included), 480 px wide. Kept on disk by
   // the sample's content (about 0.5 s to draw), so a changed sample is drawn again.
   const stills = new Map();
+  const LIBRARY_STILLS_KEPT = 48;
 
   async function libraryStill(kind, name) {
+    if (!sampleOps(kind, name)) return null;
     const key = `${kind}:${name}`;
-    if (!stills.has(key)) stills.set(key, (async () => {
-      const sample = await librarySample(kind, name);
-      if (!sample?.document) return null;
-      const { document } = sample;
-      // Animation ids are new on each build, so they are left out of the key.
-      const content = JSON.stringify([sample.still, sample.strip ?? null, document], (field, value) => (field === "id" && /^[0-9a-f-]{36}$/.test(value) ? undefined : value));
-      const file = path.join(agentDirectory, "library", `${createHash("sha256").update(content).digest("hex").slice(0, 24)}.png`);
-      const kept = await readFile(file).catch(() => null);
-      if (kept) return kept;
-      const prepared = await ctx.prepare(document, document.scenes[0].id, await ctx.fontsFor(document));
-      // A cut cannot show in one frame: a strip of slices, one per moment, side by side.
-      const png = sample.strip ? await stripPng(await Promise.all(sample.strip.map(async (time) => (await look.frame(prepared, time, 480)).png)))
-        : (await look.frame(prepared, sample.still, 480)).png;
-      await mkdir(path.dirname(file), { recursive: true });
-      await writeFile(file, png);
-      return png;
-    })().catch(() => null));
+    if (!stills.has(key)) {
+      const task = (async () => {
+        const sample = await librarySample(kind, name);
+        if (!sample?.document) return null;
+        const { document } = sample;
+        // Animation ids are new on each build, so they are left out of the key.
+        const content = JSON.stringify([sample.still, sample.strip ?? null, document], (field, value) => (field === "id" && /^[0-9a-f-]{36}$/.test(value) ? undefined : value));
+        const file = path.join(agentDirectory, "library", `${createHash("sha256").update(content).digest("hex").slice(0, 24)}.png`);
+        const kept = await readFile(file).catch(() => null);
+        if (kept) return kept;
+        const prepared = await ctx.prepare(document, document.scenes[0].id, await ctx.fontsFor(document));
+        // A cut cannot show in one frame: a strip of slices, one per moment, side by side.
+        const png = sample.strip ? await stripPng(await Promise.all(sample.strip.map(async (time) => (await look.frame(prepared, time, 480)).png)))
+          : (await look.frame(prepared, sample.still, 480)).png;
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, png);
+        return png;
+      })().catch(() => null).then((png) => {
+        if (!png && stills.get(key) === task) stills.delete(key);
+        return png;
+      });
+      stills.set(key, task);
+      capCache(stills, LIBRARY_STILLS_KEPT);
+    }
     return stills.get(key);
   }
 
@@ -300,7 +319,7 @@ export function createServiceSketches(ctx) {
     const found = await labelTypes(labels, { fonts: await loadFonts(), catalog: fontCatalog, referenceFrames, readText: deps.readPictureText ?? readPictureText })
       .catch(() => Object.assign([], { retry: true, skipped: [] }));
     const answer = { measured: [...found], skipped: found.skipped ?? [] };
-    if (!found.retry) labelTypeCache.set(key, answer);
+    if (!found.retry) { labelTypeCache.set(key, answer); capCache(labelTypeCache, 128); }
     return answer;
   }
 

@@ -18,41 +18,75 @@ import { sec } from "./describe.mjs";
 export const RENDERER_VERSION = "a6.2";
 export const SHEET_FRAMES = 12;
 export const TILE_LONG_EDGE = 240;
+// look zoom draws a crop at most this many px on its long edge, at up to 2x: a 950x250 headline
+// crop comes back 1024 px wide (look frame's default is 480 px across the whole scene).
 export const ZOOM_EDGE = 1024;
 export const STRIP_TILES = 6;
+// look frames (and strip every:true): every output frame at FRAME_RATE, at most FRAMES_MOST a
+// call, 6 to a row (a row is 0.2 s).
 export const FRAME_RATE = 30;
 export const FRAMES_MOST = 36;
+// look frames with chosen times or every:<n> (GAPS friction 3: 28 to 57 one-frame looks a build):
+// up to TIMES_MOST times in one call, laid out as pages of labeled tiles. A page is at most
+// PAGE_WIDTH px wide (1,568 px is the edge Claude reads without scaling an image down) and
+// PAGE_PIXELS px in all (a guess: about 1,700 image tokens, near the board page's 1,521), and a
+// call draws at most PAGES_MOST pages, so the answer stays near 5,000 image tokens however many
+// times were asked; the times left over come back as a ready call.
 export const TIMES_MOST = 60;
 export const PAGE_WIDTH = 1568;
 export const PAGE_PIXELS = 1_300_000;
 export const PAGES_MOST = 3;
 export const TILE_GAP = 4;
+// look review's seam strips: 5 frames across each cut (SEAM_OFFSETS seconds), SEAM_EDGE px each.
 export const SEAM_OFFSETS = [-0.2, -0.1, 0, 0.1, 0.2];
 export const SEAM_EDGE = 200;
+// A layer shown or hidden this close to a cut (seconds) shares its seam strip.
 export const SEAM_MERGE = 0.1;
+// The long edge of each picture in look versus (6 pairs stay near a sheet's image size).
 export const VERSUS_EDGE = 320;
+// look review: each frame's long edge (px), the grid of a page and how many finding lines a
+// frame's strip shows.
 export const REVIEW_EDGE = 1280;
 export const REVIEW_ROWS = 2;
+// A review page is at most this wide (Claude's largest image edge), so 1280 px frames sit 2
+// across and 560 px ones 4 across.
 export const REVIEW_PAGE_WIDTH = 2576;
 export const REVIEW_GAP = 8;
+// The line around each review tile (the frame's edge on the dark page), drawn in a margin this
+// wide so the tiles at the page's edges are outlined on every side too.
 export const REVIEW_OUTLINE = "#8a8f99";
 export const REVIEW_MARGIN = 2;
+// The grey thumbnail that finds near-duplicate frames (16:9 at 48 x 27 cells).
 export const REVIEW_THUMB = { width: 48, height: 27 };
 export const REVIEW_NOTE_LINES = 3;
+/** How many review frames `width` px wide fit across one page. */
 export const reviewColumns = (width) => Math.max(1, Math.floor((REVIEW_PAGE_WIDTH - 2 * REVIEW_MARGIN + REVIEW_GAP) / (width + REVIEW_GAP)));
+// look source: the source panel's long edge (px), by default and at the least and most.
 export const SOURCE_EDGE = 640;
 export const SOURCE_EDGE_RANGE = [320, 1280];
+// look board: the page is BOARD_WIDTH px wide and each shot a BOARD_ROW px row (4 rows make a
+// 1092 px square, 1,521 image tokens: one per 28 × 28 patch). A row holds the source frame in a
+// 439 × 239 box, the cropped still in a 200 × 239 box and a column of words.
 export const BOARD_WIDTH = 1092;
 export const BOARD_ROW = 273;
 export const BOARD_SOURCE = { width: 439, height: 239 };
 export const BOARD_STILL = { width: 200, height: 239 };
+// The colors of the board's words: plain lines, kino's flags and the agent's reason.
 export const BOARD_INK = { line: "#ffffff", flag: "#ffd23f", why: "#b8bcc4" };
+// look changed (GAPS round 4): the probe times across a scene and the spans where two versions
+// differ. `flags[i]` says the picture at `times[i]` differs; a run of them is one span, from its
+// first probe to one probe step after its last (at most `last`). A probe step is the scene over
+// CHANGED_PROBES (a guess: fine enough to see a 0.3 s change in a 14 s scene), never under 0.1 s.
 export const CHANGED_PROBES = 60;
 
 const MEMORY_FRAMES = 160;
 const MEMORY_BYTES = 128 * 1024 * 1024;
 const DISK_FRAMES = 4000;
+// The most bytes of answered look pictures kept on disk (trimOutPictures).
 const OUT_PICTURE_BYTES = 512 * 1024 * 1024;
+// look zoom grid:true: how many columns (letters) and rows (numbers) divide a box `width` x
+// `height` in the layer's own units: the long side in 8, the short side in as many square-ish
+// cells as fit (at least 1), so A-H by 1-8 at most.
 const GRID_LONG = 8;
 const GRID_LETTERS = "ABCDEFGH";
 const gridNumber = (value) => String(Number(value.toFixed(1)));
@@ -63,6 +97,7 @@ export function createFrameCache(directory, { maxMemoryBytes = MEMORY_BYTES, max
   const memory = new Map();
   let memoryBytes = 0;
   let writes = 0;
+  // The most bytes the disk cache may hold (set from the dashboard's compute settings).
   let maxBytes = Infinity;
   const file = (key) => path.join(directory, `${key}.png`);
 
@@ -115,6 +150,7 @@ export function createFrameCache(directory, { maxMemoryBytes = MEMORY_BYTES, max
     if (++writes % 200 === 0) await prune().catch(() => {});
   }
 
+  // Keeps the newest frames on disk: at most DISK_FRAMES files and at most maxBytes.
   async function prune() {
     const names = await frameFiles();
     if (names.length <= DISK_FRAMES && maxBytes === Infinity) return;
@@ -138,6 +174,7 @@ export function createFrameCache(directory, { maxMemoryBytes = MEMORY_BYTES, max
     catch (error) { if (error.code === "ENOENT") return []; throw error; }
   }
 
+  // How many frames the disk cache holds and their total size.
   async function usage() {
     const names = await frameFiles();
     let bytes = 0;
@@ -145,12 +182,14 @@ export function createFrameCache(directory, { maxMemoryBytes = MEMORY_BYTES, max
     return { frames: names.length, bytes, limitBytes: Number.isFinite(maxBytes) ? maxBytes : null };
   }
 
+  // Removes every cached frame (they are made again when needed).
   async function clear() {
     memory.clear();
     memoryBytes = 0;
     for (const name of await frameFiles()) await rm(path.join(directory, name), { force: true });
   }
 
+  // Sets the size limit in bytes (0 or less: no limit) and trims the cache to it.
   async function limit(bytes) {
     maxBytes = Number.isFinite(bytes) && bytes > 0 ? bytes : Infinity;
     await prune();
@@ -159,11 +198,13 @@ export function createFrameCache(directory, { maxMemoryBytes = MEMORY_BYTES, max
   return { get, set, prune, usage, clear, limit, memoryUsage: () => ({ frames: memory.size, bytes: memoryBytes }) };
 }
 
+// What a rendered scene depends on besides its JSON: fonts it would draw with a fallback.
 export function sceneKey(scene, fonts) {
   const missing = missingDocumentFonts({ scenes: [scene] }, fonts).map((entry) => `${entry.fontFamily}/${entry.fontWeight}/${entry.fontStyle}`);
   return hash(`${RENDERER_VERSION}\n${JSON.stringify(scene)}\n${missing.join(",")}`).slice(0, 32);
 }
 
+// The tile size for a scene: its long edge is `longEdge` pixels.
 export function tileSize(scene, longEdge = TILE_LONG_EDGE) {
   const scale = longEdge / Math.max(scene.width, scene.height);
   return { width: Math.max(2, Math.round(scene.width * scale)), height: Math.max(2, Math.round(scene.height * scale)), scale };
@@ -174,6 +215,10 @@ export function evenTimes(start, end, count) {
   return Array.from({ length: count }, (_, index) => sec(start + ((end - start) * index) / (count - 1)));
 }
 
+// Every output frame from `start` to `end` (seconds), at most FRAMES_MOST; `rest` is the time of
+// the first frame left out (null when all fit).
+// `fps` is the project's rate (frameRate.js projectFps); frame times come from its exact fraction,
+// so frame 36 at 23.976 is 1.5015 s, not 1.5.
 export function everyFrame(start, end, most = FRAMES_MOST, fps = FRAME_RATE) {
   const { num, den } = frameRateFraction(fps);
   const first = Math.floor((start * num) / den + 1e-6), last = Math.floor((end * num) / den + 1e-6);
@@ -182,6 +227,8 @@ export function everyFrame(start, end, most = FRAMES_MOST, fps = FRAME_RATE) {
   return { times, rest: count > most ? sec(((first + most) * den) / num) : null };
 }
 
+// Every `every`-th output frame from `start` to `end` (seconds), at most `most`; `rest` is the
+// time of the first frame left out (null when all fit). every 1 is everyFrame.
 export function everyNth(start, end, every, most = TIMES_MOST, rate = FRAME_RATE) {
   const step = Math.max(1, Math.round(every));
   const first = Math.floor(start * rate + 1e-6), last = Math.floor(end * rate + 1e-6);
@@ -190,6 +237,9 @@ export function everyNth(start, end, every, most = TIMES_MOST, rate = FRAME_RATE
   return { times, rest: count > most ? sec((first + most * step) / rate) : null };
 }
 
+// How chosen times lay out as pages of `tile` sized tiles: { columns, perPage (tiles on the
+// fullest page), pages, shown (how many of `count` this call draws) }. Pages are balanced, so 40
+// tiles that fit 36 a page come as two of 20, not 36 and 4.
 export function timesPlan(count, tile, { pageWidth = PAGE_WIDTH, pagePixels = PAGE_PIXELS, pagesMost = PAGES_MOST } = {}) {
   const fit = Math.max(1, Math.floor((pageWidth + TILE_GAP) / (tile.width + TILE_GAP)));
   const width = fit * (tile.width + TILE_GAP) - TILE_GAP;
@@ -197,9 +247,13 @@ export function timesPlan(count, tile, { pageWidth = PAGE_WIDTH, pagePixels = PA
   const shown = Math.max(0, Math.min(count, fit * rows * pagesMost));
   const pages = Math.max(1, Math.ceil(shown / (fit * rows)));
   const perPage = Math.max(1, Math.ceil(shown / pages));
+  // Rows evenly filled, as columnsFor spreads a sheet: 4 tiles that fit 3 a row come 2 and 2.
   return { columns: Math.ceil(perPage / Math.ceil(perPage / fit)), perPage, pages, shown };
 }
 
+// The tile a times look draws for a scene (or a layer's `crop`): `width` px wide, else `longEdge`
+// on its long edge. A whole frame is drawn at most at the scene's size; a crop at most 2x (as zoom
+// draws it). Returns { tile, scale }.
 export function timesTile(scene, crop, { longEdge = TILE_LONG_EDGE, width } = {}) {
   const box = crop ?? { width: scene.width, height: scene.height };
   const wanted = width ? width / box.width : longEdge / Math.max(box.width, box.height);
@@ -207,6 +261,11 @@ export function timesTile(scene, crop, { longEdge = TILE_LONG_EDGE, width } = {}
   return { tile: { width: Math.max(2, Math.round(box.width * scale)), height: Math.max(2, Math.round(box.height * scale)) }, scale };
 }
 
+// The default long edge of a times look's tiles when no width is asked: the largest of 480 down
+// to 240 px (in 40 px steps) that still draws all `count` times on one page. A 1920 px frame's 60
+// px headline is 7.5 px tall in a 240 px tile, too small to read letters (seen on the product-film
+// proof sheet, 2026-11-11), so a few times get bigger tiles; 25 or more of a 16:9 frame stay at
+// 240 (the frames look's tile). The steps are a guess.
 export function timesEdge(count, scene, crop = null) {
   for (let edge = 480; edge > TILE_LONG_EDGE; edge -= 40) {
     const plan = timesPlan(count, timesTile(scene, crop, { longEdge: edge }).tile);
@@ -215,10 +274,15 @@ export function timesEdge(count, scene, crop = null) {
   return TILE_LONG_EDGE;
 }
 
+// The largest label of a times page, in px. Measured on a review sheet (2026-11-11): a title
+// cropped to a 475x480 tile got a 43 px label whose 65 px bar hid the bottom of its last line,
+// while the crop's own margin (24 scene px) was 31 px there. So a label is at most 18 px (a
+// guess that still reads at full size) and, on a crop, its bar fits inside the margin.
 export function timesLabel(scale, cropped) {
   return cropped ? Math.max(10, Math.min(18, Math.floor((24 * scale) / 1.5))) : 18;
 }
 
+// Sheet times: evenly spread, but never exactly at the end (the last frame is just before it).
 export function sheetTimes(duration, count = SHEET_FRAMES) {
   const last = Math.max(0, duration - Math.min(0.05, duration / 100));
   return evenTimes(0, last, count);
@@ -242,6 +306,10 @@ export function spansOfFlags(times, flags, step, last) {
   return spans;
 }
 
+// Which frames to draw for changed spans: at most `limit`. Every span gets one frame at its
+// middle (the earliest `limit` spans when there are more), the rest go one at a time to the span
+// with the most seconds per frame, never more than one frame per 0.1 s of a span. Spans that
+// the limit cuts come back as `left`.
 export function spanPicks(spans, limit) {
   const shown = spans.slice(0, limit);
   const counts = shown.map(() => 1);
@@ -261,12 +329,16 @@ export function spanPicks(spans, limit) {
   return { picks, left: spans.slice(limit) };
 }
 
+// The call that draws the spans the frame limit left out: one frame at the middle of each (of the
+// first one's scene, at most TIMES_MOST), as look frames times. A from-to stretch would draw only
+// FRAMES_MOST frames in a row from the first span and miss the later ones.
 export function leftOutCall(left, sceneField = "") {
   const same = left.filter((span) => span.scene === left[0]?.scene).slice(0, TIMES_MOST);
   const times = same.map((span) => sec((span.from + span.to) / 2));
   return { call: `look {mode:"frames"${sceneField}, times:[${times.join(", ")}]}`, count: same.length };
 }
 
+// The times and labels of seam rows: SEAM_OFFSETS frames across each cut ([{n, time}]).
 export function seamTimes(prepared, cuts) {
   const times = [], labels = [];
   for (const cut of cuts) for (const offset of SEAM_OFFSETS) {
@@ -281,6 +353,11 @@ export function columnsFor(count, tile) {
   return Math.ceil(count / Math.ceil(count / most));
 }
 
+// The part of a layer that is on screen at `time` (after its own and its groups' move, scale and
+// rotation), 24 px of margin around it, clipped to the scene: { left, top, right, bottom } (empty
+// when right - left < 1), `at` (the layer's state then) and the corner points `xs`, `ys` before
+// clipping. A text layer's part is its box and its letters, which can be drawn past the box (the
+// quality model measures text by its letters too). look zoom and look frames with a layer use it.
 export function layerBounds(prepared, layer, time) {
   const scene = prepared.scene;
   const evaluate = (item) => evaluateLayer(item, time);
@@ -289,6 +366,7 @@ export function layerBounds(prepared, layer, time) {
   let local = { x0: 0, y0: 0, x1: at.width ?? 0, y1: at.height ?? 0 };
   if (layer.type === "text") {
     try {
+      // As the quality model and the renderer lay it out: the text shown then, resized.
       let state = evaluateLayer(layer, time, { unitIndex: 0, unitCount: 1, fonts: prepared.fonts });
       if (hasTextChanges(layer)) state = { ...state, text: shownTextAt(layer, time, prepared.fonts) };
       state = resizeTextLayer(state, prepared.fonts);
@@ -313,6 +391,8 @@ export function gridCells(width, height) {
   return width >= height ? { columns: GRID_LONG, rows: count } : { columns: count, rows: GRID_LONG };
 }
 
+// The words that map a grid label to the layer's own coordinates (a path's points and a layer's
+// x, y, width and height use them), with one worked cell.
 export function gridText({ width, height, columns, rows }) {
   const cellWidth = width / columns, cellHeight = height / rows;
   const column = Math.min(2, columns - 1), row = Math.min(1, rows - 1);
@@ -320,6 +400,12 @@ export function gridText({ width, height, columns, rows }) {
   return `grid ${GRID_LETTERS[0]}-${GRID_LETTERS[columns - 1]} × 1-${rows} over the layer's own box ${gridNumber(width)}×${gridNumber(height)} (0,0 is its top left; a path's points use these units), cells ${gridNumber(cellWidth)}×${gridNumber(cellHeight)}: cell ${GRID_LETTERS[column]}${row + 1} is x ${span(column, cellWidth, columns)}, y ${span(row, cellHeight, rows)}. Letters run left to right (x), numbers top to bottom (y). Drawn on this picture only.`;
 }
 
+/**
+ * Keeps the pictures kino answered looks with (<agent>/out/<project>/*.png) within `maxBytes`
+ * (AGENTS.md, Efficiency rules: nothing grows on disk without a limit): the oldest go first, over
+ * all projects, and never one written in the last `keepMs` (an agent may still be reading it).
+ * A picture that went can be drawn again by the same look. Returns how many were deleted.
+ */
 export async function trimOutPictures(outDirectory, { maxBytes = OUT_PICTURE_BYTES, keepMs = 10 * 60 * 1000, now = Date.now() } = {}) {
   let folders;
   try { folders = await readdir(outDirectory); }

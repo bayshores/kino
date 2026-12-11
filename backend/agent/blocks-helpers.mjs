@@ -12,12 +12,18 @@ export const round = (value) => Math.round(value * 1000) / 1000;
 export const PRINTABLE = Array.from({ length: 95 }, (_, index) => String.fromCharCode(32 + index)).join("");
 const MAX_ASSERTIONS = 100;
 export const COMPOSE_KEYS = ["format", "fps", "duration", "look", "brand", "feel", "type", "seed", "beats", "reduced"];
+// What a recipe op may give besides its copy (SETTING_KEYS, from recipe.js), and what is saved
+// with it so it can be made again.
 export const EXTRA_KEYS = ["at", "dur", "look", "brand", "feel", "role", "reduced"];
+// A recipe, move or transition saved with no look was made before looks were seeded: it was crisp.
 export const LEGACY_LOOK = "crisp";
+// What every move op may give besides the move's own fields (saved with it, like a recipe's).
 export const MOVE_KEYS = ["at", "align", "dur", "seed", "reduced", "look", "brand", "feel"];
+// Every field any move has: `layer` and `layers` arrive as layerId and layerIds (FIELD_ALIASES).
 export const MOVE_FIELDS = [...new Set(Object.values(MOVES).flatMap((move) => Object.keys(move.fields)))]
   .map((key) => (key === "layer" ? "layerId" : key === "layers" ? "layerIds" : key));
 export const moveFieldKey = (key) => (key === "layer" ? "layerId" : key === "layers" ? "layerIds" : key);
+// The start of the IDs made for a scene: its ID, or its name when the ID is a random one.
 const RANDOM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-/i;
 
 /** "top-left and bottom-right": where a file's burned-in marks sit. */
@@ -47,13 +53,16 @@ export function idBase(scene) {
   return slug(scene.name) || "scene";
 }
 
+// How notes name a scene: its ID, or its name in quotes when the ID is a random one.
 export const sceneLabel = (scene) => (RANDOM_ID.test(scene.id) ? `'${scene.name}'` : scene.id);
 
+// What compose builds from: the op's fields over the scene's saved composition.
 export function compositionInput(operation, scene) {
   const stored = { ...(scene?.composition ?? {}) };
   delete stored.backdrop;
   const input = {};
   for (const key of COMPOSE_KEYS) {
+    // The op's own `type` is "compose": the video type comes as videoType.
     const given = key === "type" ? operation.videoType : operation[key];
     const value = given !== undefined ? given : stored[key];
     if (value !== undefined && value !== null) input[key] = value;
@@ -102,6 +111,7 @@ export function moveInputOf(definition, operation) {
   return input;
 }
 
+// The roles of layers the agent made itself (compose counts their logo or hero).
 export const rolesOf = (layers) => new Set(layers.map((layer) => layer.role).filter(Boolean));
 
 export function idsInLayers(layers) {
@@ -141,11 +151,13 @@ export function mediaFinder(list, projectId) {
     if (!found) throw problem(`No uploaded picture or video "${text}".${images.length ? "" : ' Import one first: project {action:"import", file}.'}`, closest(text, images.map((item) => item.name)));
     if (!(found.width > 0 && found.height > 0)) throw problem(`The picture "${text}" has no known size; import it again.`);
     const video = String(found.mime).startsWith("video/") ? { kind: "video", duration: Number(found.duration) || 0 } : {};
+    // footage.marks: logos the footage finder's scan found burned into the file (frame_shot keeps them out).
     return { id: found.id, src: found.src ?? `/api/media/${found.id}`, width: found.width, height: found.height, name: found.name, ...video, ...(Array.isArray(found.busy) ? { busy: found.busy, edges: found.edges, flat: found.flat } : {}),
       ...(Array.isArray(found.footage?.marks) && found.footage.marks.length ? { footage: { marks: found.footage.marks } } : {}) };
   };
 }
 
+// The text a brand's fonts must draw: plain ASCII and every copy text the op gives.
 export function copyText(value, depth = 0) {
   if (typeof value === "string") return value;
   if (typeof value === "number") return String(value);
@@ -153,6 +165,7 @@ export function copyText(value, depth = 0) {
   return Object.values(value).map((entry) => copyText(entry, depth + 1)).join("");
 }
 
+// The name a new set of variants of `source` shares: "<scene>-<vary>", numbered when taken.
 export function newVariantSet(document, source, vary) {
   let set = `${idBase(source)}-${vary}`;
   const sets = new Set(document.scenes.map((scene) => scene.variant?.set).filter(Boolean));
@@ -160,6 +173,9 @@ export function newVariantSet(document, source, vary) {
   return set;
 }
 
+// compose {footage} ops (engine/footage/ops.js) with `suffix` on every name they make and every
+// reference to one (shot-1 → shot-1-v2): a layer name belongs to the whole project, so a second
+// footage scene cannot reuse the first one's.
 export function suffixFootageOps(ops, suffix) {
   const naming = (op) => op.op === "add_layer" || op.op === "group_layers";
   const made = new Set(ops.flatMap((op) => (naming(op) ? [op.name] : op.op === "move" || op.op === "recipe" ? [op.id] : [])).filter(Boolean));
@@ -172,6 +188,7 @@ export function suffixFootageOps(ops, suffix) {
   });
 }
 
+// The subject boxes marked (mark_subject) on each video file in the project: src → [{at, box, by}].
 export function markedSubjects(document) {
   const marks = new Map();
   for (const scene of document.scenes)
@@ -185,6 +202,7 @@ export function markedSubjects(document) {
   return marks;
 }
 
+// The copy an op gives (copy plus copy fields given on their own) over `base`.
 export function rawCopyFields(definition, operation, base) {
   const keys = (definition.copy ?? []).map((field) => field.key);
   const first = keys[0] ?? "text";
@@ -208,6 +226,8 @@ export function setAssertions(scene, list) {
   scene.assertions = unique;
 }
 
+// Copies of layers with `suffix` on every layer and animation ID (and the IDs they point at):
+// "title" → "title-t2", and its "title.in" → "title-t2.in".
 export function copiedIds(layers, suffix) {
   const map = new Map(layers.map((layer) => [layer.id, `${layer.id}${suffix}`]));
   for (const layer of layers)
@@ -234,6 +254,7 @@ export function copyLayers(layers, suffix, taken = new Set()) {
   });
 }
 
+// The start and end of each beat of a composed scene, from its main layers' entrances.
 export function composedBeats(scene) {
   const beats = scene.composition.beats;
   const starts = beats.map((beat) => {

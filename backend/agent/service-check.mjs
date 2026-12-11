@@ -28,7 +28,7 @@ import { cropLine } from "../../engine/quality/rules/footage.js";
 import { describeMixFix, describeMixPeaks, restCallFor } from "../audio-levels.mjs";
 import { cueListText, isCueTarget } from "./cue-list.mjs";
 import { cutTargetFrom, isCutTarget } from "./cut-list.mjs";
-import { AgentError, alwaysLine, compact, FIRST_LINES, plural, SPEECH_BUDGET, SPEECH_BUDGET_MIN, SPEECH_BUDGET_ONE, SPEECH_TARGET, TAKE_SHOWN } from "./service-help.mjs";
+import { AgentError, alwaysLine, capCache, compact, FIRST_LINES, plural, SPEECH_BUDGET, SPEECH_BUDGET_MIN, SPEECH_BUDGET_ONE, SPEECH_TARGET, TAKE_SHOWN } from "./service-help.mjs";
 
 export function createServiceCheck(ctx) {
   const { agentState, audioPeaks, beatAnalysis, byYou, caller, deps, fontCatalog, loudnessCurves, now, peopleCache, quality, songShapes, soundBands, store, transcripts, usableSubjects } = ctx;
@@ -410,7 +410,7 @@ export function createServiceCheck(ctx) {
     // with {rules:true}. The dashboard's own checks (by you) do not count.
     if (input.rules === true || !checkRulesShown.has(projectId)) {
       lines.push(report.rules);
-      if (!byYou()) checkRulesShown.add(projectId);
+      if (!byYou()) { checkRulesShown.add(projectId); capCache(checkRulesShown, 256); }
     }
     // A full check by the agent (every scene and rule, pixels on) is what a stop shows: it is
     // saved for this revision, after any auto fixes. The person's own checks (by you) are not.
@@ -447,7 +447,7 @@ export function createServiceCheck(ctx) {
     const last = lastChecks.get(key);
     const at = now();
     lastChecks.set(key, { ask, rev, body, at: last?.ask === ask && last.rev === rev && last.body === body ? last.at : at });
-    if (lastChecks.size > 200) lastChecks.delete(lastChecks.keys().next().value);
+    capCache(lastChecks, 200);
     if (!last || last.ask !== ask || last.rev !== rev || last.body !== body || at - last.at > REPEAT_CHECK_MS) return null;
     return `Unchanged since your same check ${Math.max(1, Math.round((at - last.at) / 1000))} s ago at this rev: the same findings. check {rules:true} lists them again.`;
   }
