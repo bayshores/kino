@@ -401,7 +401,7 @@ export function createServiceVersusGates(ctx) {
     if (meta.approved || meta.by === "you") return null;
     const state = await agentState.read(projectId);
     if (!hasBrief(state.brief)) return null;
-    if (!openStops(state, await ctx.videoFactsFor(document), ctx.stopRulesNow()).some((stop) => stop.kind === "board")) return null;
+    if (!openStops(state, await ctx.videoFactsFor(document), ctx.stops.rules()).some((stop) => stop.kind === "board")) return null;
     const passedOnce = (state.stops ?? []).some((round) => round.kind === "board" && (round.status === "allowed" || (round.status === "answered" && String(round.answer?.read_as).startsWith("approve"))));
     if (passedOnce) return null;
     return boardFacts(saved).board

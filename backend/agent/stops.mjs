@@ -1,900 +1,497 @@
-// The stops (direction plan §6): the points in a video where the agent shows the person the work
-// and waits for their answer before it goes on. In order: the storyboard (board), the rough cut,
-// the color pass and the sound pass. The agent asks with notes {action:"checkpoint", id:"rough"},
-// and kino decides: the video has no such stop (skipped), the person's settings let it pass
-// (allowed), it already passed (passed), or it waits for the person (waiting_for_you, with the ask
-// the agent sends them). The person answers in the chat, and the agent records the reply word for
-// word with notes {action:"answer"}; or they answer on the dashboard's stop card
-// (dashboardAnswerStep), and the agent hears it in its inbox. On the card they can also reopen an
-// answer that is not what they meant (reopenStep): the agent asks that stop again. While a stop
-// waits, the project's writes are refused (service.mjs). Nothing here approves itself, and render
-// approvals (Q…) are never answered here.
-//
-// Plain data in and out, like brief.mjs: the service saves the rounds (one per ask) in the
-// project's agent state (state.stops), so a waiting stop survives a restart. A stop passes by the
-// person's answer or settings, because the video has no such stop, or (ask_limit) because the
-// person already gave 10 replies. Nothing the agent saves switches one off, not even a brief
-// that says no one can answer.
-//
-// The storyboard's stop (B4a) asks about the board saved in the document (engine/board.js): it
-// needs one with no gap, and its open items answered or left to the agent ("your call": the
-// agent then writes its decisions in the board's calls); kino writes its ask (board-text.mjs),
-// and every way a board round passes (an answer, the person's settings) freezes a copy of the
-// board (board.mjs) that later edits are measured against.
-import { createHash } from "node:crypto";
-import { closest } from "./refs.mjs";
-import { joinList, plural, sec } from "./describe.mjs";
-import { applyBrief, directionLines, guessedBans, hasBrief, nextMove, REPLY_LIMIT, replyCount, shapeAsk } from "./brief.mjs";
-import { namedShape } from "../../engine/quality/rules/shape.js";
-import { activeApproval, boardSummary, freezeBoard, namedShots } from "./board.mjs";
-import { pickLines } from "./treatments.mjs";
-import { withControls } from "./controls.mjs";
-import { boardCheckpoint as runBoardCheckpoint, boardWaiting as runBoardWaiting, namedWords, recordBoardAnswer, shotNotes, shownIds, yourCallAnswer } from "./stops-board.mjs";
-import { DEFAULT_STOP_RULES, STOP_KINDS, STOP_SKIP_FIELDS, stopRules } from "../../engine/settings.js";
+// Deep Stops module: owns the complete stop lifecycle in one place (rules, steady clock,
+// per-project FIFO serialization, persistence, waiter wakeups, dashboard publish, and refusal
+// recovery). Pure state transitions live in stops-steps.mjs and stops-board.mjs; all public
+// pure helpers and constants are re-exported here so existing callers and tests keep working.
+import { uptime } from "node:os";
+import { settleBoard } from "./board.mjs";
+import { knownAgent } from "./live.mjs";
+import { addRejected } from "./style.mjs";
+import {
+  ANSWER_GAP_MS,
+  CRITIQUE_STOP,
+  DEFAULT_STOP_RULES,
+  FRESH,
+  READ_AS,
+  SKIP_FIELDS,
+  STOP_KINDS,
+  STOP_LABELS,
+  SWITCHABLE,
+  StopError,
+  answerStep,
+  askText,
+  checkpointStep,
+  critiqueAsk,
+  dashboardAnswerStep,
+  finalRefusal,
+  keepAsking as keepAskingStep,
+  openStops,
+  openWords,
+  reopenStep,
+  reviseWaitingBoard as reviseWaitingBoardStep,
+  settleWaiting,
+  statusLines,
+  statusMove,
+  stopPlan,
+  stopRules,
+  stopWaitReply,
+  stopsSummary,
+  topRules,
+  waitingData,
+  waitingStop,
+  waivedLine,
+  workPrint,
+} from "./stops-steps.mjs";
 
-// The stop kinds, the person's defaults (every stop asks; the board from 8 s, the others from
-// 15 s), the settings fields each is saved in, and stopRules live in engine/settings.js, which
-// the settings screen reads too.
-export { DEFAULT_STOP_RULES, STOP_KINDS, stopRules };
-export const SKIP_FIELDS = STOP_SKIP_FIELDS;
-// The stops "stop asking" may switch to allow for one video. Never the board or an approval.
-export const SWITCHABLE = Object.freeze(["rough", "color", "sound"]);
-// The critic's stop: after the last critic round a scene's open P0 lines go to the person as one
-// ask (critique.mjs). It is not in the video's ordered stops: kino asks it only while lines are open.
-export const CRITIQUE_STOP = "critique";
-export const STOP_LABELS = Object.freeze({ board: "the storyboard", rough: "the rough cut", color: "the color pass", sound: "the sound pass", critique: "the critic's open lines" });
-// How the agent read the person's reply (notes answer read_as).
-export const READ_AS = Object.freeze(["approve", "approve with notes", "redo", "stop asking"]);
-// An answer recorded sooner than this after the ask is refused (too_fast): nobody reads a stop
-// that fast, so it is the agent's own reply, not the person's.
-export const ANSWER_GAP_MS = 5000;
-const HEADLINES = { board: "The storyboard is ready", rough: "The rough cut is ready", color: "The color pass is ready", sound: "The sound pass is ready", critique: "A fresh critic still sees problems" };
-const PASSING_READS = ["approve", "approve with notes", "stop asking"];
-const WORDS_LIMIT = 2000;
-const ROUNDS_SHOWN = 20;
-// The fresh-eyes check the agent reports with the board's ask (notes checkpoint fresh).
-export const FRESH = Object.freeze(["ran", "skipped"]);
-// The answers after which the next board ask says what changed since (B4b).
-const REDONE_READS = ["redo", "approve with notes"];
-
-/** A stop call the agent must change. `code` is a stable word (F7 of the B2a design). */
-export class StopError extends Error {
-  constructor(code, message, details = {}) {
-    super(message);
-    this.name = "StopError";
-    this.code = code;
-    this.details = details;
-  }
-}
-
-const clock = (at) => String(at ?? "").slice(11, 16);
-const stopAskingOn = (state) => Boolean(state?.stopAsking && !state.stopAsking.undoneAt);
-const latestRound = (state, kind) => (state?.stops ?? []).findLast((round) => round.kind === kind) ?? null;
-// Of two kinds, the one a video meets first: "rough" before "color".
-const firstKind = (a, b) => (STOP_KINDS.indexOf(a) <= STOP_KINDS.indexOf(b) ? a : b);
-// The stop to ask again after the person reopened `reopenedId`, which closed `round`: the
-// earlier of the two kinds, since stops are asked in order.
-const askAfterReopen = (state, round, reopenedId) => firstKind(round.kind, (state?.stops ?? []).find((entry) => entry.id === reopenedId)?.kind ?? round.kind);
-// "check, " before asking a stop again: the storyboard is shown before anything is built, so it
-// is asked again without a check.
-const checkFirst = (kind) => (kind === "board" ? "" : "check, ");
-const checkThen = (kind) => (kind === "board" ? "" : "check, then ");
-
-/**
- * The work a stop shows, as a short fingerprint of the project's document without its name.
- * Moving the project to Trash and back, or renaming it, raises the revision but leaves the work
- * as it was, so a stop asked on it still stands.
- */
-export function workPrint(document) {
-  return createHash("sha256").update(JSON.stringify({ ...document, name: null })).digest("hex").slice(0, 16);
-}
-
-// The project moved on from the work `round` showed: another revision, unless its fingerprint
-// (`work`, from workPrint) is the same as when the round was asked.
-const movedOn = (round, rev, work) => round.rev !== rev && !(work && round.work === work);
-
-// Why this video has no such stop, or null: every stop needs the video to be at least its
-// skip-under length (0 never skips). The storyboard is asked with or without footage: a
-// graphics-only video's board has shots with media "none" (engine/board.js), and the person
-// sees its order and words before anything is built.
-function skipReason(kind, video, rules) {
-  const under = rules.skipUnder[kind];
-  return (video?.seconds ?? 0) < under ? `under ${under} s` : null;
-}
-
-// The rules for this video: the person's settings with the brief's controls laid over them
-// (controls.mjs). Laying them over twice gives the same rules, so every entry point may call it.
-const rulesOf = (state, rules) => withControls(rules, state?.brief?.controls);
-// Who let a stop through without the person: their brief's controls, or their settings.
-const allowedByOf = (rules, kind) => rules.by?.[kind] ?? "settings";
-
-const skippedText = (kind, reason, video) => `${kind} skipped: this video is ${sec(video.seconds ?? 0)} s, ${reason}.`;
-
-// A round passed: the person's settings allowed it, or the person approved it. A round allowed by
-// "stop asking" passes only while that is on: once the person undoes it, the stop asks again.
-// "stop asking" passes only rough, color and sound: it never approves the storyboard. A
-// storyboard round passes only with its frozen copy (board.mjs), and stops counting once the
-// board changed past kino's tolerances.
-function roundPassed(round, state) {
-  if (round.kind === "board") {
-    const frozen = (state?.boards ?? []).findLast((entry) => entry.stop === round.id);
-    if (!frozen || frozen.lapsed) return false;
-  }
-  // A round the brief's controls let through passes only while they still say "go".
-  if (round.status === "allowed" && round.allowedBy === "controls") return state?.brief?.controls?.stops?.[round.kind] === "go";
-  // A round that passed with another one stands while that one does.
-  if (round.status === "allowed" && round.allowedBy === "same-work") {
-    const covered = (state?.stops ?? []).find((entry) => entry.id === round.covers);
-    return Boolean(covered) && roundPassed(covered, state);
-  }
-  if (round.status === "allowed") return round.allowedBy !== "chat" || stopAskingOn(state);
-  const read = round.answer?.read_as;
-  return round.status === "answered" && PASSING_READS.includes(read) && (read !== "stop asking" || SWITCHABLE.includes(round.kind));
-}
-
-/**
- * This video's stops in order: [{kind, skipped?, passed, round?}]. A kind is passed when it is
- * skipped, its latest round passed, or (ask_limit) it is switchable, was never asked and the
- * person already gave REPLY_LIMIT replies: then the agent makes that call itself.
- */
-export function stopPlan(state, video = {}, given = DEFAULT_STOP_RULES) {
-  const rules = rulesOf(state, given);
-  const replies = replyCount(state).count;
-  return STOP_KINDS.map((kind) => {
-    const skipped = skipReason(kind, video, rules);
-    if (skipped) return { kind, skipped, passed: true };
-    const round = latestRound(state, kind);
-    if (round) return { kind, passed: roundPassed(round, state), round };
-    return { kind, passed: SWITCHABLE.includes(kind) && replies >= REPLY_LIMIT };
-  });
-}
-
-/**
- * The stops a final render waits for (direction plan B2c): this video's stops that have not
- * passed, [{kind, round?}] in order. A kind the person's settings allow, or one "stop asking"
- * switched off, does not wait. A video without a brief has no stops (a stop checks the work
- * against the brief, so none can be asked): nothing waits. Drafts never wait.
- */
-export function openStops(state, video = {}, given = DEFAULT_STOP_RULES) {
-  const rules = rulesOf(state, given);
-  if (!hasBrief(state?.brief)) return [];
-  const released = (kind) => rules.policy[kind] === "allow" || (SWITCHABLE.includes(kind) && stopAskingOn(state));
-  return stopPlan(state, video, rules).filter((entry) => !entry.passed && !released(entry.kind)).map(({ kind, round }) => (round ? { kind, round } : { kind }));
-}
-
-// How an open stop stands, for the final-render refusal: "rough (C3 waiting)", "board (C1
-// lapsed)", or just "color" when it was never asked.
-// An allowed round open again was let through by "stop asking", which the person undid.
-const ROUND_WORDS = { waiting: "waiting", lapsed: "lapsed", reopened: "reopened", allowed: "asking again" };
-export const openWords = ({ kind, round }) => {
-  if (!round) return kind;
-  const words = round.status === "answered" && round.answer?.read_as === "redo" ? "redo" : ROUND_WORDS[round.status] ?? (kind === "board" ? "changed since approved" : round.status);
-  return `${kind} (${round.id} ${words})`;
+export {
+  ANSWER_GAP_MS,
+  CRITIQUE_STOP,
+  DEFAULT_STOP_RULES,
+  FRESH,
+  READ_AS,
+  SKIP_FIELDS,
+  STOP_KINDS,
+  STOP_LABELS,
+  SWITCHABLE,
+  StopError,
+  answerStep,
+  askText,
+  checkpointStep,
+  critiqueAsk,
+  dashboardAnswerStep,
+  finalRefusal,
+  keepAskingStep as keepAsking,
+  openStops,
+  openWords,
+  reopenStep,
+  reviseWaitingBoardStep as reviseWaitingBoard,
+  settleWaiting,
+  statusLines,
+  statusMove,
+  stopPlan,
+  stopRules,
+  stopWaitReply,
+  stopsSummary,
+  topRules,
+  waitingData,
+  waitingStop,
+  waivedLine,
+  workPrint,
 };
 
-/**
- * The refusal of a final render while stops are open: { message, next, stops }. `byYou` is a
- * render the person started on the dashboard: they answer the stops (or allow them in settings);
- * an agent asks them in order.
- */
-export function finalRefusal(open, { byYou = false } = {}) {
-  const listed = open.map(openWords).join(", ");
-  const waiting = open.find((entry) => entry.round?.status === "waiting");
-  const message = `A final render waits for this video's stops: ${listed}. A draft render works now.`;
-  const next = byYou ? "Answer them when your agent asks, or set them to allow in settings › stops."
-    : waiting ? `${waiting.round.id} waits for the person's answer: end your turn.`
-      : `Ask them in order: notes {action:"checkpoint", id:"${open[0].kind}"}.`;
-  return { message, next, stops: open.map(({ kind, round }) => ({ kind, ...(round ? { id: round.id, status: round.status } : {}) })) };
-}
-
-/** The round waiting for the person's answer, or null (at most one waits at a time). */
-export function waitingStop(state) {
-  return (state?.stops ?? []).findLast((round) => round.status === "waiting") ?? null;
-}
+const BOOT_TOLERANCE_MS = 120_000;
 
 /**
- * Closes the waiting round when it no longer stands for what the person would answer, and
- * returns it (else null): the project moved on from the work it showed (the person undid or
- * changed it; `work` is the project's workPrint now, so Trash and back or a new name do not
- * count), or the video has no such stop now (shorter, footage removed, a longer skip-under
- * length): lapsed; or the person's settings now allow it: allowed (a storyboard round freezes
- * the board it showed, `board` being boardFacts(document): the work did not move on, so it is
- * the board now). Without `video`, only the work is compared. The service runs this before a
- * stop blocks a write and before status, checkpoint and answer read it, so a stop nobody can
- * answer any more never stays. Nothing the agent saves (a brief, a note) closes one.
+ * Thrown when an agent write reaches its save after a stop was asked on the same project.
+ * The service turns it into a normal waiting refusal so nothing reaches the project.
  */
-export function settleWaiting(draft, { video = null, rules: given = DEFAULT_STOP_RULES, rev, work = null, now = Date.now(), board = null }) {
-  const rules = rulesOf(draft, given);
-  const round = waitingStop(draft);
-  if (!round) return null;
-  const at = new Date(now).toISOString();
-  const skipped = video ? skipReason(round.kind, video, rules) : null;
-  if (movedOn(round, rev, work) || skipped) Object.assign(round, { status: "lapsed", lapsedAt: at, lapsedRev: rev, ...(skipped ? { lapsedFor: skipped } : {}) });
-  else if (video && rules.policy[round.kind] === "allow" && !forThePerson(draft, round.kind).length) {
-    const by = allowedByOf(rules, round.kind);
-    Object.assign(round, { status: "allowed", allowedBy: by, allowedAt: at });
-    if (by === "controls") draft.inbox?.push({ kind: "stops", text: `${round.id} ${round.kind} goes on: the brief's controls say go ("${draft.brief.controls.quote}").` });
-    if (round.kind === "board") freezeBoard(draft, round, { board, by: "settings", now });
-  } else return null;
-  return round;
-}
-
-// What only the person can answer in a stop's ask: the treatments to pick (until one is picked)
-// and, on the storyboard, the bans the agent guessed. A stop their settings allow still waits
-// while any is open: the settings pass the work, not a question nobody else can answer.
-const forThePerson = (draft, kind) => [...pickLines(draft.brief, draft.origin), ...(kind === "board" ? guessedBans(draft.brief) : [])];
-const HELD_LINE = "Your settings pass this stop: it waits only for the question above.";
-
-// "the sound check", "the color and sound checks", "the rough, color and sound checks".
-const offerWords = (offer) => `the ${joinList(offer)} check${offer.length > 1 ? "s" : ""}`;
-
-// The stops "stop asking" would switch off, offered on the first of rough, color and sound this
-// video asks: those after it that would ask. Never on the storyboard, which the person always
-// answers themselves; [] on any other stop, or when none would ask.
-function offerFor(kind, video, rules, state) {
-  const asks = (entry) => !skipReason(entry, video, rules) && rules.policy[entry] === "ask" && !stopAskingOn(state);
-  const asking = SWITCHABLE.filter(asks);
-  return asking[0] === kind ? asking.slice(1) : [];
-}
-
-/**
- * "39 waived (crop_no_subject 17, held_static 9)": the project's waivers (document.checkWaivers) by
- * rule, the top 3, so a stop shows how many findings the agent called fine. A rule waived on "*" shows
- * "all" (subject rules refuse "*", so a count per rule is one target each). "" when none.
- */
-export function waivedLine(waivers = []) {
-  const byRule = new Map();
-  for (const waiver of Array.isArray(waivers) ? waivers : []) {
-    if (!waiver?.code) continue;
-    const entry = byRule.get(waiver.code) ?? { count: 0, all: false };
-    entry.count += 1;
-    entry.all ||= waiver.target === "*";
-    byRule.set(waiver.code, entry);
+export class StopWaits extends Error {
+  constructor(waiting) {
+    super(waitingData(waiting.round).next);
+    this.name = "StopWaits";
+    this.waiting = waiting;
   }
-  if (!byRule.size) return "";
-  const total = [...byRule.values()].reduce((sum, entry) => sum + entry.count, 0);
-  const top = [...byRule].sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0])).slice(0, 3);
-  return `${total} waived (${top.map(([code, entry]) => `${code} ${entry.all ? "all" : entry.count}`).join(", ")})`;
 }
+
+const roundOf = (draft, id) => draft.stops?.find((round) => round.id.toLowerCase() === String(id ?? "").trim().toLowerCase());
 
 /**
- * The open findings' 3 most frequent rules, from a full check's byRule ({rule: {errors, warnings}}):
- * [[rule, count]], most first, then by name. A stop names them, so the person sees what is open.
+ * Creates the stateful Stops controller for one kino workspace.
+ *
+ * Dependencies:
+ * - store: { getProject(id), listProjects() }
+ * - agentState: { read(id), update(id, mutator) }
+ * - getRules(): normalized stop rules (from engine/settings.js stopRules)
+ * - readProjectFacts(record, { mode, kind }): coarse adapter returning { video, board, ... }
+ * - serialize(projectId, fn): optional shared per-project FIFO queue (defaults to an internal one)
+ * - publish({ type: "stops", projectId, stops }): optional dashboard event publisher
+ * - look: optional { save(projectId, kind, png) } for storyboard style frames
+ * - onAfterDashboardStop(projectId): optional callback after a dashboard stop mutation
+ * - onBeforeCheckOpen(record): optional hook before open-stop checks (e.g. settleBoardNow)
+ * - now / steadyNow: optional clocks for tests (wall clock jumps never affect steady timing)
+ * - liveBoot: optional server boot id recorded on rounds asked by a known live agent
  */
-export function topRules(byRule = {}) {
-  return Object.entries(byRule ?? {}).map(([rule, row]) => [rule, (row?.errors ?? 0) + (row?.warnings ?? 0)]).filter(([, count]) => count > 0)
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 3);
-}
+export function createStops(deps) {
+  const {
+    store,
+    agentState,
+    getRules = () => DEFAULT_STOP_RULES,
+    readProjectFacts = async () => ({ video: {}, board: null }),
+    publish = null,
+    look = null,
+    onAfterDashboardStop = null,
+    onBeforeCheckOpen = null,
+    liveBoot = null,
+  } = deps;
 
-// " (shape_guess 2, ask_unmet 1)": the open rules a full check saved (checked.top); "" for none.
-const openRulesText = (checked) => (Array.isArray(checked?.top) && checked.top.length ? ` (${checked.top.map(([rule, count]) => `${rule} ${count}`).join(", ")})` : "");
+  const now = deps.now ?? Date.now;
+  // too_fast and afterSeconds measure time since an ask on the steady clock, saved on the round as
+  // { at, boot }: wall-clock jumps cannot refuse a real answer or pass an instant one. After a
+  // reboot (boot moved beyond BOOT_TOLERANCE_MS) askedAt is used instead.
+  const steadyNow = deps.steadyNow ?? deps.now ?? (() => Number(process.hrtime.bigint() / 1_000_000n));
+  const bootedAt = deps.steadyNow || deps.now ? 0 : Date.now() - uptime() * 1000;
+  const sameBoot = (boot) => Number.isFinite(boot) && Math.abs(boot - bootedAt) < BOOT_TOLERANCE_MS;
 
-// "Checked: 0 errors · 3 warnings (shape_guess 2, ask_unmet 1) · 49 waived (narrow_window 24, ...)."
-function checkedLine(checked, waivers) {
-  const waived = waivedLine(waivers);
-  return `Checked: ${plural(checked?.errors ?? 0, "error")} · ${plural(checked?.warnings ?? 0, "warning")}${openRulesText(checked)}${waived ? ` · ${waived}` : ""}.`;
-}
+  // Per-project FIFO queue when used standalone; service.mjs shares its own save/stop queue here.
+  const queues = new Map();
+  const serialize = deps.serialize ?? ((projectId, run) => {
+    const result = (queues.get(projectId) ?? Promise.resolve()).then(run);
+    const ended = result.catch(() => {});
+    queues.set(projectId, ended);
+    ended.then(() => { if (queues.get(projectId) === ended) queues.delete(projectId); });
+    return result;
+  });
 
-/**
- * What the agent sends the person (one line each, no revision numbers). The storyboard's ask is
- * its headline and reply lines: the agent puts its shot list (kino's numbers from B4a) after
- * the first line, so plan §12's 120 tokens leave room for it.
- */
-export function askText({ id, kind, video = {}, checked, offer = [], idea = null, pick = [], music = null, waivers = [], brief = null }) {
-  const frame = video.width && video.height ? `, ${video.width}×${video.height}` : "";
-  return [
-    `${HEADLINES[kind]} (${id}): ${sec(video.seconds ?? 0)} s${frame}.`,
-    // The shape the video guessed against its footage, and the crops kino measured (the service fills cropLine).
-    shapeAsk(brief, video)?.line ?? "",
-    typeof video.cropLine === "string" ? video.cropLine : "",
-    // What the person's ask points to and which shot shows it (the service fills askLine).
-    kind === "rough" && typeof video.askLine === "string" ? video.askLine : "",
-    idea ? `Idea: ${idea}` : "",
-    // The treatments to pick from (treatments.mjs), until the person picked one.
-    ...pick,
-    kind === "board" ? "" : checkedLine(checked, waivers),
-    // A sound stop with no music says so, with the person's choices (checkpointStep).
-    music ?? "",
-    // The sound stop's fact: effects placed on the visible actions found (the service fills effectsLine).
-    kind === "sound" && typeof video.effectsLine === "string" ? video.effectsLine : "",
-    kind === "board" ? "" : "What did you notice, and what would you change?",
-    "Reply: approve · approve with notes: ... · redo: ...",
-    offer.length ? `Or say "stop asking" to skip ${offerWords(offer)} for this video.` : "",
-  ].filter(Boolean).join("\n");
-}
-
-/**
- * The critique stop's ask: the open lines, then the two answers (fix as the critic says, or keep),
- * and the critic's ideas that would raise the edit (its UP lines), so they are not lost.
- */
-export function critiqueAsk({ id, video = {}, scene, lines = [], question = false, ideas = [] }) {
-  return [
-    question
-      ? `The critic would cut or flatten a designed moment (${id}): ${scene}, ${sec(video.seconds ?? 0)} s. Your call:`
-      : `${HEADLINES.critique} (${id}): ${scene}, ${sec(video.seconds ?? 0)} s, after two critic rounds.`,
-    ...lines.slice(0, 6).map((line, index) => `${index + 1}. ${line}`),
-    lines.length > 6 ? `and ${lines.length - 6} more` : "",
-    "Reply: fix (all, or the numbers) · keep: <why they stay>",
-    ideas.length ? `The critic's ideas to raise it:\n${ideas.slice(0, 3).map((idea) => `- ${idea}`).join("\n")}` : "",
-  ].filter(Boolean).join("\n");
-}
-
-// What the agent does with a waiting stop: send the ask, end its turn, record the reply. Kept
-// short (plan §12: 120 tokens and 35 a shot listed for the board's answer, 200 for the others);
-// the direction and storyboard guides say what to add and how to read the reply.
-function askNext(round) {
-  if (round.kind === "board") return `send it as written, end your turn, then notes {action:"answer", id:"${round.id}", rev:${round.rev}, words, read_as}.`;
-  if (round.kind === CRITIQUE_STOP) return `send it as written, end your turn, then notes {action:"answer", id:"${round.id}", rev:${round.rev}, words, read_as:"redo" (fix) or "approve" (keep)}.`;
-  return `send the ask (up to 3 lines of yours after its first; attach look {mode:"sheet"} if you can), end your turn, then notes {action:"answer", id:"${round.id}", rev:${round.rev}, words, read_as}.`;
-}
-
-// `ask` is the round's own (a storyboard asked again with all:true lists every shot); `board`
-// is the storyboard's {rev, shots, listed, flagged}.
-function waitingAnswer(round, ask = round.ask, board = round.board) {
-  const next = askNext(round);
-  // A storyboard ask carries one style frame (board-look.mjs styleFrameFacts): the picked type
-  // direction over a real frame of the first footage shot. No question goes with it.
-  const frame = round.styleFrame ? { shot: round.styleFrame.shot, type: round.styleFrame.type } : null;
-  return {
-    text: [`waiting_for_you ${round.id} ${round.kind} · rev ${round.rev}`, "ask:", ask, frame ? `style frame (${frame.type}): attached; send it with the ask, no question about it.` : "", `step: ${next}`].filter(Boolean).join("\n"),
-    data: { status: "waiting_for_you", id: round.id, kind: round.kind, rev: round.rev, ask, offer: round.offer ?? [], next, ...(board ? { board } : {}), ...(frame ? { styleFrame: frame } : {}) },
-    nextCall: answerCall(round),
+  // Waiters registered by notes { action: "ask", id: "C..." }; woken after any stop change.
+  const waiters = new Map();
+  const wake = (projectId) => {
+    for (const notify of waiters.get(projectId) ?? []) notify();
   };
-}
 
-/** The answer to a write while a stop waits (and to a stop asked while another waits). */
-export function waitingData(round) {
-  // The storyboard's one write that still saves: a revised board refreshes this same ask.
-  const board = round.kind === "board" ? " A revised board (an edit of board ops only, music by a sound's src or id included) saves and refreshes this ask." : "";
-  return { waiting: round.id, kind: round.kind,
-    next: `Nothing was changed. ${round.id} (${STOP_LABELS[round.kind]}) waits for the person's answer: end your turn. Reads, look, check and notes still work.${board}` };
-}
-
-// How a passed round passed, for the passed and answered refusals: "approve, 14:05", or
-// "approve in kino, 14:05" when the person answered on the dashboard.
-function howPassed(round) {
-  if (round.status === "allowed" && round.allowedBy === "same-work") return `passed with ${round.covers}, ${clock(round.allowedAt ?? round.askedAt)}`;
-  if (round.status === "allowed") return `${round.allowedBy === "chat" ? "allowed in chat" : round.allowedBy === "controls" ? "allowed by the person's controls" : "allowed by the person's settings"}, ${clock(round.allowedAt ?? round.askedAt)}`;
-  return `${round.answer?.read_as ?? round.status}${round.answer?.via === "dashboard" ? " in kino" : ""}${round.answer?.silent ? `, ${SILENT}` : ""}, ${clock(round.answer?.at)}`;
-}
-
-/**
- * What a wait on a stop (notes {action:"ask", id:"C3"}) answers once the round is no longer
- * waiting, or while it still waits: { text, data }. `told` is the text the dashboard answer put
- * in the agent's inbox (it has the person's note, per shot too, and the step to take); without
- * it the line is built from the round. The agent never answers, withdraws or skips a stop here.
- */
-export function stopWaitReply(round, told = null) {
-  const { id, kind, rev } = round;
-  const ask = `Ask again: notes {action:"checkpoint", id:"${kind}"}.`;
-  const base = { id, kind, rev };
-  if (round.status === "waiting")
-    return { text: `still waiting for ${id} (${labelOf(kind)}) in the app: the person answers it there, or in the chat (record that with notes {action:"answer", id:"${id}", rev:${rev}, words, read_as}).`, data: { status: "waiting", ...base, waiting: [id] } };
-  if (round.status === "answered") {
-    const { read_as: readAs, words = null, via = null, shots } = round.answer ?? {};
-    return {
-      text: told ?? `${id} ${kind}: the person answered ${readAs}${via === "dashboard" ? " in kino" : " (recorded from the chat)"}${words ? `: "${words}"` : ""}. ${nextFor(readAs, kind)}`,
-      data: { status: "answered", ...base, read_as: readAs, ...(words ? { words } : {}), ...(shots ? { shots } : {}), passed: PASSING_READS.includes(readAs) },
-    };
-  }
-  if (round.status === "allowed") return { text: `${id} ${kind} allowed (${howPassed(round)}). Go on.`, data: { status: "allowed", ...base, passed: true } };
-  if (round.status === "reopened") return { text: `${id} ${kind} was reopened by the person in kino: no answer comes for it. ${ask}`, data: { status: "reopened", ...base } };
-  return { text: `${id} ${kind} no longer waits (${round.lapsedBy ? `the person reopened ${round.lapsedBy}` : round.lapsedFor ?? "the work changed after it was asked"}): no answer comes. ${ask}`, data: { status: "lapsed", ...base } };
-}
-
-// The step after an answer the agent reads from a wait (the dashboard answer's inbox line says the same in full).
-const nextFor = (readAs, kind) => ({
-  approve: "Go on.",
-  "approve with notes": "Make those changes, then go on.",
-  redo: `Fix only what they named, then ask again: notes {action:"checkpoint", id:"${kind}"}.`,
-  "stop asking": "Go on without stopping for rough, color and sound.",
-}[readAs] ?? "Go on.");
-
-// The sound stop of a video with no music (video.music false; no_music says the same).
-// No song search here: the ask offers the person's three choices, and a plain approval records
-// SILENT, so the final message says whose call the silence was (also after the measured songs).
-// waive_check {code:"no_music"} (service musicIn) is the way out of both. Song search (songSearch:
-// YouTube songs need no switch): the stop waits until the agent found and measured MEASURED_SONGS
-// songs (library soundtrack).
-const SILENT = "silent by the person's call";
-const MEASURED_SONGS = 2;
-const NO_MUSIC_ASK = "No music yet: name a song or artist, send a track, or keep it silent.";
-
-/**
- * notes {action:"checkpoint", id:<kind>}, applied to a draft of the agent state (state.update):
- * returns { text, data } or throws StopError. `rev` is the project's revision now and `work` its
- * workPrint, saved with a new round. A waiting stop that no longer stands (settleWaiting: the
- * project moved on, the video has no such stop now, or the person's settings allow it) is
- * closed first; that change stays even when a later rule refuses the call, so the project's
- * writes work again.
- */
-export function checkpointStep(draft, { kind: wanted, video = {}, rules: given = DEFAULT_STOP_RULES, rev, work = null, now = Date.now(), client = null, board = null, all = false, words, soundFiles = false, soundSearch = false, songSearch = soundSearch, fresh = null, critique = null, styleFrame = null, waivers = video.waivers ?? [] }) {
-  const kind = typeof wanted === "string" ? wanted.trim().toLowerCase() : "";
-  const rules = rulesOf(draft, given);
-  if (!STOP_KINDS.includes(kind) && kind !== CRITIQUE_STOP)
-    throw new StopError("bad_input", "id is board, rough, color, sound or critique.", { didYouMean: closest(String(wanted ?? ""), [...STOP_KINDS, CRITIQUE_STOP]) });
-  if (fresh != null && kind !== "board") throw new StopError("bad_input", "fresh goes with the storyboard stop.");
-  if (fresh != null && !FRESH.includes(fresh))
-    throw new StopError("bad_input", 'fresh is "ran" (a second agent checked the board) or "skipped" (your app cannot start one).');
-  draft.stops ??= [];
-  const at = new Date(now).toISOString();
-  const closed = settleWaiting(draft, { video, rules, rev, work, now, board });
-  const skipped = skipReason(kind, video, rules);
-  if (skipped) {
-    const text = `${skippedText(kind, skipped, video)}${closed?.kind === kind ? ` ${closed.id} no longer waits.` : ""}`;
-    return { text, data: { status: "skipped", kind, reason: skipped } };
-  }
-  if (kind !== CRITIQUE_STOP && !hasBrief(draft.brief)) throw new StopError("brief_first", "Save the brief first (library guide direction): a stop checks the work against it.");
-
-  // A round still waiting shows this revision (settleWaiting closed any other).
-  // A storyboard asked again while it waits: every shot with all:true, and the fresh-eyes check
-  // when the agent reports it now.
-  const waiting = waitingStop(draft);
-  if (waiting && waiting.kind === kind) {
-    if (kind === "board" && styleFrame) waiting.styleFrame = styleFrame;
-    if (kind !== "board" || !(all || fresh) || !board?.board) return waitingAnswer(waiting);
-    if (fresh) waiting.fresh = fresh;
-    return runBoardWaiting(draft, waiting, board, { all, soundFiles, soundSearch, video: { ...video, waivers }, waivedLine, waitingAnswer });
-  }
-  if (waiting) {
-    const data = waitingData(waiting);
-    return { text: JSON.stringify(data), data };
-  }
-  if (kind === CRITIQUE_STOP) return critiqueCheckpoint(draft, { critique, video, rev, at, client, work });
-
-  const plan = stopPlan(draft, video, rules);
-  const first = plan.slice(0, STOP_KINDS.indexOf(kind)).find((entry) => !entry.passed);
-  if (first) throw new StopError("out_of_order", `${kind} refused: ${first.kind} is not approved yet; run notes checkpoint {id:"${first.kind}"} first.`, { first: first.kind });
-  if (kind === "board") return boardCheckpoint(draft, { facts: board, rules, rev, work, now, client, all, words, soundFiles, soundSearch, fresh, styleFrame, video: { ...video, waivers } });
-  const latest = latestRound(draft, kind);
-  if (latest && latest.rev === rev && roundPassed(latest, draft)) {
-    return { text: `${latest.id} ${kind} passed at rev ${rev} (${howPassed(latest)}); nothing changed since. Go on.`, data: { status: "passed", id: latest.id, kind, rev } };
-  }
-  // The person already approved another of rough, color and sound on this same work: one answer
-  // covers them. The board never merges, and a stop whose work changed asks on its own. An approve
-  // with notes asked for changes (the same work means none was made), and a sound stop with no
-  // music has its own question (music_first and the person's choice of silence), so neither merges.
-  const silentSound = kind === "sound" && (video.music === false || (video.music === "waived" && (draft.soundtrack?.candidates ?? []).length > 0));
-  const covered = SWITCHABLE.includes(kind) && work && !silentSound ? draft.stops.findLast((round) => round.kind !== kind && SWITCHABLE.includes(round.kind) && round.status === "answered" && round.answer?.read_as === "approve"
-    && round.rev === rev && round.work === work && roundPassed(round, draft)) : null;
-  if (covered) {
-    const round = { id: `C${draft.nextStop}`, kind, rev, askedAt: at, client, status: "allowed", allowedBy: "same-work", allowedAt: at, covers: covered.id, offer: [], ask: null, answer: null, work };
-    draft.nextStop += 1;
-    draft.stops.push(round);
-    const text = `${round.id} ${kind} passed with ${covered.id} ${covered.kind}: the person answered this same revision (rev ${rev}) and nothing changed since. Change the ${kind} first to ask it on its own.`;
-    draft.inbox?.push({ kind: "stops", text });
-    return { text, data: { status: "passed", id: round.id, kind, rev, covers: covered.id } };
-  }
-
-  // The agent checks its own work before it shows it: a full check of this revision, no errors.
-  const checked = draft.checked;
-  if (!checked || checked.rev !== rev)
-    throw new StopError("check_first", `Run check first: a stop shows work kino checked on this revision (rev ${rev}; ${checked ? `last full check: rev ${checked.rev}` : "no full check yet"}).`, { rev, checked: checked ?? null });
-  if (checked.errors)
-    throw new StopError("check_first", `check found ${plural(checked.errors, "error")} on rev ${rev}: fix it first, then check again.`, { rev, checked });
-  // An agent's own no_music waiver (video.music "waived") does not count while the search found songs.
-  const found = (draft.soundtrack?.candidates ?? []).length;
-  const noMusic = kind === "sound" && (video.music === false || (video.music === "waived" && found > 0));
-  const measured = (draft.soundtrack?.candidates ?? []).filter((entry) => entry.measure).length;
-  if (noMusic && songSearch && measured < MEASURED_SONGS) {
-    const next = measured || draft.soundtrack?.candidates?.length ? 'library {topic:"soundtrack", measure:"<id>"}' : 'library {topic:"soundtrack", search:"<mood, tempo>"}';
-    throw new StopError("music_first", `sound refused: the video has no music. Find and measure ${MEASURED_SONGS} songs first (${measured} measured), import the best fit, check, then ask again. Next: ${next}. If the search finds nothing: waive_check {code:"no_music", target:"*", reason}; if the person asked for silence, add quote (their words).`, { measured, next });
-  }
-
-  const switched = SWITCHABLE.includes(kind) && stopAskingOn(draft);
-  const passes = rules.policy[kind] === "allow" || switched;
-  if (passes && !forThePerson(draft, kind).length) {
-    const by = rules.policy[kind] === "allow" ? allowedByOf(rules, kind) : "chat";
-    const round = { id: `C${draft.nextStop}`, kind, rev, askedAt: at, client, status: "allowed", allowedBy: by, offer: [], ask: null, answer: null };
-    draft.nextStop += 1;
-    draft.stops.push(round);
-    // The person sees in their inbox that a stop went on by their controls, with their words.
-    if (by === "controls") draft.inbox?.push({ kind: "stops", text: `${round.id} ${kind} goes on: the brief's controls say go ("${draft.brief.controls.quote}").` });
-    const next = "say in one line what you checked, then go on.";
-    // A sound stop passed with no music: the final message says why the video is silent.
-    if (noMusic) round.noMusic = songSearch ? "search" : true;
-    return {
-      text: [`${round.id} ${kind} allowed (${by === "chat" ? "set in chat" : by === "controls" ? "the person's controls" : "the person's settings"}) · checked: ${plural(checked.errors, "error")} · ${plural(checked.warnings, "warning")}${openRulesText(checked)}`,
-        noMusic ? `No music: silent because ${songSearch ? "no measured song was imported" : "no track was sent and no song search is available"}. Your final message says so; never that they asked for silence.` : "",
-        kind === "sound" && typeof video.effectsLine === "string" ? video.effectsLine : "", `step: ${next}`].filter(Boolean).join("\n"),
-      data: { status: "allowed", id: round.id, kind, rev, by, next },
-    };
-  }
-  const { count } = replyCount(draft);
-  if (SWITCHABLE.includes(kind) && !latest && count >= REPLY_LIMIT)
-    throw new StopError("ask_limit", `${count} of ${REPLY_LIMIT} replies used: kino does not ask the person about ${kind} for this video.`,
-      { kind, replies: count, next: `Make the ${kind} call yourself, say "my call: …" in your message, and go on.` });
-
-  const id = `C${draft.nextStop}`;
-  const offer = offerFor(kind, video, rules, draft);
-  const music = noMusic ? (songSearch ? `No music yet: ${measured} songs measured; name one to use, or keep it silent.` : NO_MUSIC_ASK) : null;
-  const asked = askText({ id, kind, video, checked, offer, idea: draft.brief?.fields?.idea?.text ?? null, pick: pickLines(draft.brief, draft.origin), music, waivers, brief: draft.brief });
-  const shape = shapeAsk(draft.brief, video)?.round;
-  const round = { id, kind, rev, askedAt: at, client, status: "waiting", offer, ask: passes ? `${asked}\n${HELD_LINE}` : asked, answer: null, ...(shape ? { shape } : {}), ...(work ? { work } : {}), ...(noMusic ? { noMusic: songSearch ? "search" : true } : {}) };
-  draft.nextStop += 1;
-  draft.stops.push(round);
-  return waitingAnswer(round);
-}
-
-// notes checkpoint {id:"critique"}: the open P0 lines of a scene that had its last critic round
-// (`critique` is {sceneId, scene, rev, lines}, from the service) wait for the person as one ask.
-function critiqueCheckpoint(draft, { critique, video, rev, at, client, work }) {
-  if (!critique?.lines?.length)
-    throw new StopError("nothing_open", "No critic lines wait for the person: a critique stop is asked only after the last critic round left a P0 open. Go on.");
-  const id = `C${draft.nextStop}`;
-  const round = { id, kind: CRITIQUE_STOP, rev, askedAt: at, client, status: "waiting", offer: [], scene: critique.sceneId,
-    ask: critiqueAsk({ id, video, scene: critique.scene, lines: critique.lines, question: critique.question === true, ideas: critique.ideas ?? [] }), answer: null, ...(work ? { work } : {}) };
-  draft.nextStop += 1;
-  draft.stops.push(round);
-  return waitingAnswer(round);
-}
-
-function boardCheckpoint(draft, options) {
-  return runBoardCheckpoint(draft, { ...options, StopError, howPassed, allowedByOf, forThePerson, waivedLine, waitingAnswer });
-}
-
-export function reviseWaitingBoard(draft, { facts, rev, work = null, now = Date.now(), soundFiles = false, soundSearch = false, video = {}, styleFrame = null }) {
-  const round = waitingStop(draft);
-  if (!round || round.kind !== "board" || !facts?.board) return null;
-  Object.assign(round, { rev, revisedAt: new Date(now).toISOString(), revisions: (round.revisions ?? 0) + 1, ...(work ? { work } : {}) });
-  if (styleFrame) round.styleFrame = styleFrame;
-  else delete round.styleFrame;
-  return runBoardWaiting(draft, round, facts, { soundFiles, soundSearch, video, waivedLine, waitingAnswer });
-}
-
-// read_as as the agent may write it: trimmed, any case, "_" and "-" for spaces.
-const readAsWords = (value) => (typeof value === "string" ? value.trim().toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ") : "");
-
-/**
- * notes {action:"answer", id, rev, words, read_as}: the person's chat reply to a waiting stop, as
- * the agent recorded it. Applied to a draft; returns { text, data } or throws StopError. `rev` is
- * the project's revision now and `work` its workPrint. `waited` is the milliseconds since the ask when the caller measured
- * them on a steady clock (the wall clock can jump: WSL 2 steps it by seconds); without it, the
- * time since askedAt. The words are saved, never sent back to the agent. The service refuses
- * by:"you", a missing id and approval ids (Q…) before this. `video` and `rules` close a waiting
- * stop that no longer stands first (settleWaiting), as checkpointStep does.
- */
-export function answerStep(draft, { input = {}, video = null, rules = DEFAULT_STOP_RULES, rev, work = null, now = Date.now(), client = null, waited: measured = null, board = null }) {
-  const asked = String(input.id ?? "").trim();
-  const stops = draft.stops ?? [];
-  // "your call": the person leaves the board's open items or the treatment pick to the agent.
-  if (readAsWords(input.read_as) === "your call") return yourCallAnswer(draft, input, { board, now, client, StopError });
-  // The id (C1), or the stop's name as the docs write it (board): the one waiting, else the latest asked.
-  const ofKind = stops.filter((entry) => entry.kind === asked.toLowerCase());
-  const round = stops.find((entry) => entry.id.toLowerCase() === asked.toLowerCase()) ?? ofKind.findLast((entry) => entry.status === "waiting") ?? ofKind.at(-1);
-  if (!round) throw new StopError("not_found", `kino never asked ${asked} in this project.${stops.length ? ` Asked so far: ${stops.map((entry) => `${entry.id} (${entry.kind})`).join(", ")}.` : ""}`, { didYouMean: closest(asked, stops.map((entry) => entry.id)) });
-  settleWaiting(draft, { video, rules, rev, work, now, board });
-  const askAgain = `Ask again: notes {action:"checkpoint", id:"${round.kind}"}.`;
-  if (round.status === "answered" || round.status === "allowed")
-    throw new StopError("answered", `${round.id} is already answered (${howPassed(round).replace("allowed by the person's settings", "allowed")}). If they changed their mind, make the change and ask again.`);
-  // The person pressed reopen on the dashboard: the answer recorded was not what they meant.
-  if (round.status === "reopened") throw new StopError("reopened", `${round.id} was reopened by the person in kino. ${askAgain}`);
-  // It waited when the person reopened an answer before it: they answer again in order.
-  if (round.status === "lapsed" && round.lapsedBy)
-    throw new StopError("reopened", `${round.id} no longer waits: the person reopened ${round.lapsedBy} in kino. Ask again: notes {action:"checkpoint", id:"${askAfterReopen(draft, round, round.lapsedBy)}"}.`);
-  if (round.status === "lapsed" && round.lapsedFor)
-    throw new StopError("stale_rev", `${round.id} no longer waits: this video has no ${round.kind} stop now (${round.lapsedFor}). Nothing to record; go on.`, { asked: round.rev, now: rev });
-  if (round.status === "lapsed")
-    throw new StopError("stale_rev", `${round.id} showed rev ${round.rev}, and the project is rev ${rev} now. ${askAgain}`, { asked: round.rev, now: rev });
-  const { words } = input;
-  if (typeof words !== "string" || !words.trim())
-    throw new StopError("bad_input", `words is the person's reply to ${round.id}, word for word (1–${WORDS_LIMIT} characters).`);
-  if (words.length > WORDS_LIMIT)
-    throw new StopError("bad_input", `words is at most ${WORDS_LIMIT} characters (it has ${words.length}): record the part of their reply that answers ${round.id}, word for word.`);
-  const readAs = readAsWords(input.read_as);
-  if (!READ_AS.includes(readAs))
-    throw new StopError("bad_input", `read_as is ${READ_AS.slice(0, -1).join(", ")} or ${READ_AS.at(-1)}: how you read their reply.`, { didYouMean: closest(readAs || String(input.read_as ?? ""), READ_AS) });
-  if (!Number.isInteger(input.rev))
-    throw new StopError("bad_input", `rev is the revision ${round.id} showed (rev ${round.rev}, in its waiting_for_you answer).`);
-  // An answer covers only the version the person was shown.
-  const moved = movedOn(round, rev, work);
-  if (input.rev !== round.rev || moved) {
-    const message = moved ? `${round.id} showed rev ${round.rev}, and the project is rev ${rev} now. ${askAgain}`
-      : `${round.id} showed rev ${round.rev}, not rev ${input.rev}: record their reply with rev:${round.rev}.`;
-    throw new StopError("stale_rev", message, { asked: round.rev, now: rev });
-  }
-  const waited = Number.isFinite(measured) ? measured : now - Date.parse(round.askedAt);
-  if (waited < ANSWER_GAP_MS) {
-    const seconds = Math.max(0, Math.floor(waited / 1000));
-    throw new StopError("too_fast", `${round.id} was asked ${seconds} s ago: nobody reads a stop that fast. Send the ask and record the reply they send.`, { seconds });
-  }
-  if (readAs === "stop asking" && !round.offer?.length)
-    throw new StopError("not_offered", `${round.id} did not offer "stop asking" (only the first of rough, color and sound does). Read their reply as approve, approve with notes or redo, or ask once what they meant.`);
-
-  const at = new Date(now).toISOString();
-  const afterSeconds = Math.floor(waited / 1000);
-  // The shots a storyboard redo or approve with notes names: the next ask says which changed.
-  const shown = round.kind === "board" ? shownIds(round, board) : [];
-  const named = round.kind === "board" && REDONE_READS.includes(readAs) ? namedShots(words, shown) : [];
-  const which = named.length ? ` (${namedWords(named, shown)})` : "";
-  round.status = "answered";
-  // A plain approval of a sound stop with no music keeps the video silent:
-  // kino records whose call that was, so it is never reported as something they asked for.
-  const silent = Boolean(round.noMusic) && (readAs === "approve" || readAs === "stop asking");
-  round.answer = { via: "chat", words, read_as: readAs, at, client, afterSeconds, ...(named.length ? { named } : {}), ...(silent ? { silent: true } : {}) };
-  if (readAs === "stop asking") draft.stopAsking = { stop: round.id, words, at, client, undoneAt: null };
-  recordBoardAnswer(draft, round, readAs, { board, by: "chat", now });
-  // The ask also put the footage's shape to the person: their answer is the plays_on line.
-  const shaped = round.shape ? saveShape(draft, round, words.trim(), { now, client }) : null;
-  const shapeSaid = shaped?.line ?? "";
-  const replies = replyCount(draft);
-  const next = {
-    approve: 'say "Read as: approve" in one line, then go on.',
-    "approve with notes": `say "Read as: approve with notes (<what>)" in one line, make those changes${which}, then go on.`,
-    redo: `say "Read as: redo (<what>)" in one line; fix only what they named${which}, ${checkFirst(round.kind)}then ask again: notes {action:"checkpoint", id:"${round.kind}"}.`,
-    "stop asking": "say in one line that you go on without stopping for rough, color and sound; go on.",
-  }[readAs];
-  // The critique stop: a fix is made once (no critic round after), a keep stands as their waiver.
-  const critiqueNext = readAs === "redo" ? "make each change they asked for (only those), then check and go on: their answer clears the lines."
-    : "the lines stay as they are, in their words; go on to the final render.";
-  const said = round.kind === CRITIQUE_STOP ? critiqueNext : next;
-  return {
-    text: [
-      `${round.id} ${round.kind}: ${readAs}, recorded ${afterSeconds} s after asking · replies ${replies.count} of ${replies.limit}`,
-      readAs === "stop asking" ? "rough, color and sound are set to allow for this video (set in chat, recorded by the agent; the person can undo it in kino)." : "",
-      silent ? `No music: ${SILENT} (${round.noMusic === "search" ? "they picked none of the measured songs" : "they sent no track and sound search is off"}). Your final message says so; never that they asked for silence.` : "",
-      shapeSaid,
-      `step: ${said}`,
-    ].filter(Boolean).join("\n"),
-    data: { id: round.id, kind: round.kind, rev: round.rev, read_as: readAs, passed: PASSING_READS.includes(readAs), afterSeconds, replies, next: said, ...(silent ? { silent: SILENT } : {}) },
-    ...(REDONE_READS.includes(readAs) || readAs === "redo" ? { nextCall: fixCall } : {}),
-    // The shape the scene takes now (the service runs it: update_scene plus frame_shot), not sent to the agent.
-    ...(shaped?.follow ? { shapeFollow: shaped.follow } : {}),
+  const defaultCommit = async (projectId, change) => {
+    await agentState.update(projectId, (draft) => { change(draft); });
+    return null;
   };
-}
 
-/**
- * Saves the person's answer to a stop's shape question as the brief's plays_on line (applyBrief,
- * so brief.rev stays right) and returns the line the answer text adds. Their words name a shape
- * (namedShape): the line holds the sentence that names it. Else they left it to kino, which
- * follows the footage. A line that is already saved this way changes nothing.
- */
-function saveShape(draft, round, words, { now, client }) {
-  const shape = namedShape(words, { reply: true });
-  const sentence = shape ? words.split(/(?<=[.!?])\s+|\n+/).find((part) => namedShape(part, { reply: true }) === shape) ?? words : words;
-  const quote = sentence.trim().slice(0, 200);
-  const line = shape ? { text: `${shape} (their words)`, by: "you", quote, named: shape } : { text: `${round.shape.footage}, like the footage`, by: "you", quote, named: false };
-  const before = draft.brief?.fields?.plays_on;
-  const same = before && before.by === "you" && before.text === line.text && before.quote === line.quote && before.named === line.named;
-  // The person said this line themselves in the stop: a brief they confirmed stays confirmed
-  // (no second playback for their own answer).
-  const confirmed = draft.brief?.rev > 0 && draft.brief.confirmedRev === draft.brief.rev;
-  if (!same) applyBrief(draft, { lines: [{ name: "plays_on", line }], log: [], noPlayback: null }, { now, client });
-  if (!same && confirmed) draft.brief.confirmedRev = draft.brief.rev;
-  // follow: the shape the service then gives the scene (the named one, or null: the footage's),
-  // so a reply with no shape word never leaves the frame a guess for the agent to fix.
-  if (shape) return { line: `shape: they named ${shape}; saved as plays_on (brief r${draft.brief.rev})`, follow: { shape } };
-  if (round.shape.followed) return { line: `shape: no shape named: it stays ${round.shape.footage} like the footage; saved as plays_on (brief r${draft.brief.rev})`, follow: null };
-  return { line: `shape: no shape named: kino follows the footage (${round.shape.footage})`, follow: { shape: null } };
-}
+  const rules = () => getRules();
 
-/**
- * The person undoes "stop asking" (dashboard): rough, color and sound ask again for this video,
- * and the agent hears it in its inbox. Throws StopError when stops were not turned off in chat.
- */
-export function keepAsking(draft, { now = Date.now() } = {}) {
-  if (!stopAskingOn(draft)) throw new StopError("nothing_to_undo", "Nothing to undo: stops were not turned off in chat for this video.");
-  draft.stopAsking.undoneAt = new Date(now).toISOString();
-  draft.inbox.push({ kind: "stops", text: `you turned the rough, color and sound stops back on for this video (undid "stop asking" from ${draft.stopAsking.stop})` });
-  draft.turnBreak = true;
-  return stopsSummary(draft);
-}
-
-// What the person answers on the dashboard: "stop asking" is said in the chat only.
-const DASHBOARD_READS = ["approve", "approve with notes", "redo"];
-// A stop as the dashboard names it: "rough cut", "color pass".
-const labelOf = (kind) => STOP_LABELS[kind].replace(/^the /, "");
-
-// The round the dashboard names (input.id), or a StopError (bad_input, not_found).
-function namedRound(draft, input) {
-  const asked = typeof input?.id === "string" ? input.id.trim() : "";
-  if (!asked) throw new StopError("bad_input", "Choose a stop: id is its C id, such as C2.");
-  const round = (draft.stops ?? []).find((entry) => entry.id.toLowerCase() === asked.toLowerCase());
-  if (!round) throw new StopError("not_found", `kino never asked ${asked} in this project.`);
-  return round;
-}
-
-// How a round the person can no longer answer passed, in their words: "approve, in chat".
-function answeredFor(round) {
-  if (round.status === "allowed") return round.allowedBy === "chat" ? 'allowed by "stop asking"' : round.allowedBy === "same-work" ? `answered with ${round.covers}` : "allowed by your settings";
-  return `${round.answer?.read_as}, ${round.answer?.via === "dashboard" ? "on the dashboard" : "in chat"}`;
-}
-
-/**
- * The person answers a waiting stop on the dashboard's stop card (POST /api/dashboard/stops
- * {action:"answer", id, rev, read_as, words?, shots?}): approve (no note), approve with notes or
- * redo (with a note; on a storyboard, notes on single shots, shots: [{id, words}], may stand in
- * for it or go with it). Applied to a draft; returns stopsSummary(draft) or throws StopError: bad_input,
- * not_found, not_waiting or stale_rev, with the message the dashboard shows as it is. The
- * waiting round is settled first (settleWaiting), as for the agent's answer; when that closed
- * one, the refusal carries the new summary (details.stops) so the dashboard can show it. `waited`
- * is the milliseconds since the ask on the steady clock, as for answerStep. No too_fast here:
- * the person is at the screen. The agent hears the answer in its inbox with its next call, which
- * marks it answer.heardAt. An approved storyboard (approve, or approve with notes) freezes the
- * board it showed, as a chat answer does (`board` is boardFacts(document); by "dashboard").
- */
-export function dashboardAnswerStep(draft, { input = {}, video = null, rules = DEFAULT_STOP_RULES, rev, work = null, now = Date.now(), waited: measured = null, board = null }) {
-  const round = namedRound(draft, input);
-  const readAs = readAsWords(input.read_as);
-  if (readAs === "stop asking") throw new StopError("bad_input", '"Stop asking" is said in the chat. In kino, set a stop to allow in settings.');
-  if (!DASHBOARD_READS.includes(readAs)) throw new StopError("bad_input", "read_as is approve, approve with notes or redo.");
-  // The note as typed, without spaces around it; null when words is not text at all.
-  const words = typeof input.words === "string" ? input.words.trim() : input.words == null ? "" : null;
-  const notes = shotNotes(input, round, readAs, board, StopError);
-  if (notes.length && (words ?? "").length + notes.reduce((sum, note) => sum + note.words.length, 0) > WORDS_LIMIT)
-    throw new StopError("bad_input", `The notes together are at most ${WORDS_LIMIT} characters.`);
-  if (readAs === "approve" && words !== "") throw new StopError("bad_input", "approve takes no note: send approve with notes.");
-  if (readAs !== "approve" && (words === null || (!words && !notes.length) || words.length > WORDS_LIMIT))
-    throw new StopError("bad_input", readAs === "redo" ? `A redo needs a note: say what to change (1–${WORDS_LIMIT} characters).` : `approve with notes needs a note (1–${WORDS_LIMIT} characters).`);
-  if (!Number.isInteger(input.rev)) throw new StopError("bad_input", `rev is the revision ${round.id} showed (rev ${round.rev}).`);
-
-  const closed = settleWaiting(draft, { video, rules, rev, work, now, board });
-  const refuse = (code, message) => new StopError(code, message, closed ? { stops: stopsSummary(draft) } : {});
-  const { id } = round;
-  if (round.status === "allowed" && round.allowedBy === "settings") throw refuse("not_waiting", `${id} no longer waits: your settings allow the ${labelOf(round.kind)} now.`);
-  if (round.status === "answered" || round.status === "allowed") throw refuse("not_waiting", `${id} no longer waits: it is already answered (${answeredFor(round)}).`);
-  if (round.status === "lapsed" && round.lapsedBy) throw refuse("not_waiting", `${id} no longer waits: you reopened ${round.lapsedBy}. The agent asks again.`);
-  if (round.status === "lapsed" && round.lapsedFor) throw refuse("not_waiting", `${id} no longer waits: this video has no ${labelOf(round.kind)} stop now (${round.lapsedFor}).`);
-  if (round.status === "lapsed") throw refuse("not_waiting", `${id} no longer waits: the work changed after it was asked (rev ${round.rev}, now rev ${rev}). The agent asks again.`);
-  if (round.status === "reopened") throw refuse("not_waiting", `${id} was reopened: the agent asks again with a new id.`);
-  // An answer covers only the version the person was shown.
-  if (input.rev !== round.rev) throw refuse("stale_rev", `${id} showed rev ${round.rev}, not rev ${input.rev}: look again.`);
-
-  const waited = Number.isFinite(measured) ? measured : now - Date.parse(round.askedAt);
-  // The shots the note names and those noted one by one, in board order: the next ask says
-  // which changed.
-  const shown = round.kind === "board" ? shownIds(round, board) : [];
-  const noted = new Set(notes.map((note) => note.id));
-  const named = round.kind === "board" && readAs !== "approve" ? shown.filter((shotId) => noted.has(shotId) || namedShots(words, shown).includes(shotId)) : [];
-  round.status = "answered";
-  round.answer = { via: "dashboard", words: readAs === "approve" || !words ? null : words, read_as: readAs, at: new Date(now).toISOString(), client: "dashboard", afterSeconds: Math.max(0, Math.floor(waited / 1000)),
-    ...(notes.length ? { shots: notes } : {}), ...(named.length ? { named } : {}), ...(round.noMusic && readAs === "approve" ? { silent: true } : {}) };
-  recordBoardAnswer(draft, round, readAs, { board, by: "dashboard", now });
-  const stop = `${id} ${round.kind}`;
-  // Their note, then each shot's: "warmer"; on shot 3 (S3): "tighter".
-  const said = [words ? `"${words}"` : "", ...notes.map((note) => `on shot ${note.n} (${note.id}): "${note.words}"`)].filter(Boolean).join("; ");
-  const which = named.length ? ` (${namedWords(named, shown)})` : "";
-  const text = {
-    approve: `${stop} approved by the person in kino. Go on.`,
-    "approve with notes": `${stop} approved by the person in kino, with notes: ${said}. Make those changes${which}, then go on.`,
-    redo: `${stop}: the person asked for a redo in kino: ${said}. Fix only what they named${which}, ${checkFirst(round.kind)}then ask again: notes {action:"checkpoint", id:"${round.kind}"}.`,
-  }[readAs];
-  // stopId: when the agent's next call takes this, the answer is marked heard (heardAt, service.mjs).
-  draft.inbox.push({ kind: "stop", stopId: id, text });
-  draft.turnBreak = true;
-  return stopsSummary(draft);
-}
-
-/**
- * The person reopens an answered stop on the dashboard (POST /api/dashboard/stops
- * {action:"reopen", id}): the answer the agent recorded from the chat, or their own on the
- * dashboard, is not what they meant. The round becomes reopened and keeps its answer. It no
- * longer passes, so the agent asks that stop again (a new id), and later stops answer
- * out_of_order until then; the agent's writes are not refused meanwhile. A stop waiting now
- * closes (lapsed, lapsedBy: this id): the person goes back to this one, and the agent asks the
- * stops again in order (a later stop builds on the work reopened). Reopening a "stop
- * asking" answer also undoes it. Only the latest round of a kind can be reopened. Applied to a
- * draft; returns stopsSummary(draft) or throws StopError: bad_input, not_found, not_answered or
- * superseded. The agent hears it in its inbox with its next call.
- */
-export function reopenStep(draft, { input = {}, now = Date.now() } = {}) {
-  const round = namedRound(draft, input);
-  const { id } = round;
-  if (round.status === "waiting") throw new StopError("not_answered", `${id} is not answered yet: answer it instead.`);
-  if (round.status === "lapsed") throw new StopError("not_answered", `${id} lapsed: nothing to reopen.`);
-  if (round.status === "reopened") throw new StopError("not_answered", `${id} is already reopened.`);
-  if (round.status === "allowed" && round.allowedBy === "chat") throw new StopError("not_answered", `${id} was allowed by "stop asking": use keep asking.`);
-  if (round.status === "allowed" && round.allowedBy === "same-work") throw new StopError("not_answered", `${id} passed with ${round.covers}: reopen ${round.covers} instead.`);
-  if (round.status === "allowed") throw new StopError("not_answered", `${id} was allowed by your settings: set the ${labelOf(round.kind)} to ask in settings.`);
-  const newer = latestRound(draft, round.kind);
-  if (newer !== round) throw new StopError("superseded", `${id} has a newer round (${newer.id}) of ${STOP_LABELS[round.kind]}: reopen that one.`);
-
-  const at = new Date(now).toISOString();
-  const { answer } = round;
-  const waiting = waitingStop(draft);
-  round.status = "reopened";
-  round.reopenedAt = at;
-  if (waiting) Object.assign(waiting, { status: "lapsed", lapsedAt: at, lapsedBy: id });
-  const askKind = waiting ? askAfterReopen(draft, waiting, id) : round.kind;
-  const undid = answer.read_as === "stop asking" && stopAskingOn(draft) && draft.stopAsking.stop === id;
-  if (undid) draft.stopAsking.undoneAt = at;
-  const words = answer.words?.length > 200 ? `${answer.words.slice(0, 200)}…` : answer.words;
-  const why = answer.via === "dashboard" ? `they take back their answer (${answer.read_as})` : `your record "${words}" (${answer.read_as}) is not what they meant`;
-  const closed = waiting ? ` ${waiting.id} ${waiting.kind} no longer waits.` : "";
-  draft.inbox.push({ kind: "stop", text: `${id} ${round.kind} reopened by the person in kino: ${why}.${closed} Ask again: notes {action:"checkpoint", id:"${askKind}"}.${undid ? " Rough, color and sound ask again for this video." : ""}` });
-  draft.turnBreak = true;
-  return stopsSummary(draft);
-}
-
-/**
- * The two lines status shows after its header, [direction, step], at most 40 tokens. Before any
- * stop they are the brief's (directionLines), whose step names the first stop to ask once the
- * brief is settled; after, they follow the latest round. The service settles a waiting round
- * first (settleWaiting), so "waiting" means the person still has that stop in front of them.
- */
-export function statusLines(state, video = {}, rules = DEFAULT_STOP_RULES) {
-  const { direction, step } = statusMove(state, video, rules);
-  return [direction, `step: ${step}`];
-}
-
-// The calls a stop's step leads to ({tool, input}); <angle brackets> are the agent's to fill in.
-const askCall = (kind) => ({ tool: "notes", input: { action: "checkpoint", id: kind } });
-const checkCall = { tool: "check", input: { fix: "auto" } };
-const fixCall = { tool: "edit", input: { ops: [{ op: "update_layer", layer: "<the layer they named>", properties: { "<field>": "<new value>" } }] } };
-const answerCall = (round) => ({ tool: "notes", input: { action: "answer", id: round.id, rev: round.rev, words: "<their reply, word for word>", read_as: "approve" } });
-
-/**
- * What status says comes next: { direction, step, call }. `direction` and `step` are its two
- * lines' words; `call` the exact call for the step, or null when the step is building (the
- * service's build steps say which call: check, review, the stop, render).
- */
-export function statusMove(state, video = {}, rules = DEFAULT_STOP_RULES) {
-  const plan = stopPlan(state, video, rules);
-  const open = plan.find((entry) => !entry.passed);
-  // The latest round, unless nothing waits and the first stop still open is one the person
-  // reopened: asking it again is what comes next.
-  // A critique round counts here only while it waits (buildNext follows the person's answer).
-  const latest = (state?.stops ?? []).findLast((entry) => entry.kind !== CRITIQUE_STOP || entry.status === "waiting");
-  const round = latest?.status !== "waiting" && open?.round?.status === "reopened" ? open.round : latest;
-  if (!round) {
-    const stop = hasBrief(state?.brief) ? open?.kind : null;
-    const [direction] = directionLines(state, video, stop);
-    const { step, call } = nextMove(state, video, stop);
-    return { direction, step, call };
+  /**
+   * Returns the waiting stop on `record`, or null. Closes and saves a waiting stop that no longer
+   * stands (work changed, video no longer has this stop, or settings allow it) and wakes waiters.
+   */
+  async function live(record) {
+    const projectId = record.document.id;
+    if (!waitingStop(await agentState.read(projectId))) return null;
+    const facts = await readProjectFacts(record, { mode: "light" });
+    const step = {
+      video: facts.video ?? {},
+      rules: getRules(),
+      rev: record.revision,
+      work: workPrint(record.document),
+      now: now(),
+      board: facts.board ?? null,
+    };
+    const still = await agentState.update(projectId, (draft) => {
+      settleWaiting(draft, step);
+      return structuredClone(waitingStop(draft));
+    });
+    if (!still) wake(projectId);
+    return still;
   }
-  const { count, limit } = replyCount(state);
-  // The approved storyboard changed past kino's tolerances (board.mjs): ask it again, unless
-  // the video has no storyboard stop now (under its skip-under length).
-  const approval = activeApproval(state);
-  const boardSkipped = plan.find((entry) => entry.kind === "board")?.skipped;
-  if (approval?.lapsed && !boardSkipped && !waitingStop(state)) return { direction: `direction: ${approval.stop} board lapsed · replies ${count}/${limit}`, step: "ask board again (changed shots)", call: askCall("board") };
-  // What comes after a stop that is done: the next stop this video has, or the brief's next.
-  // The storyboard comes before building (footage added after a later stop passed).
-  const onward = open?.kind === "board" ? { step: "ask board, then follow the plan", call: askCall("board") }
-    : open ? { step: `follow the plan, then ask ${open.kind}`, call: null } : nextMove(state, video);
-  // An earlier stop that is open now comes first (footage added after the storyboard stop was
-  // skipped makes it due, and notes checkpoint refuses the later one until it passes).
-  const roundAt = plan.findIndex((entry) => entry.kind === round.kind);
-  const earlier = open && open.kind !== round.kind && roundAt >= 0 && plan.indexOf(open) < roundAt ? open.kind : null;
-  const askAgain = (kind) => (earlier ? `ask ${earlier}, then ${kind}` : `ask ${kind} again`);
-  // Check first (not for the storyboard), then ask: the call is the first of the two.
-  const checkThenAsk = (kind) => ({ step: `${checkThen(kind)}${askAgain(kind)}`, call: checkThen(kind) ? checkCall : askCall(earlier ?? kind) });
-  let words, move;
-  if (round.status === "waiting") [words, move] = [`waiting since ${clock(round.askedAt)}`, { step: "end your turn until they answer", call: answerCall(round) }];
-  // A stop the video no longer has lapsed: nothing to ask again.
-  else if (round.status === "lapsed") [words, move] = ["lapsed", plan.find((entry) => entry.kind === round.kind)?.skipped ? onward : checkThenAsk(round.kind)];
-  else if (round.status === "answered" && round.answer?.read_as === "redo") [words, move] = ["redo", { step: `fix what they named, ${checkFirst(round.kind)}${askAgain(round.kind)}`, call: fixCall }];
-  // The person reopened the answer on the dashboard: it no longer counts (a storyboard's approval
-  // with it: board.mjs activeApproval).
-  else if (round.status === "reopened") [words, move] = ["reopened", checkThenAsk(round.kind)];
-  else {
-    const read = round.answer?.read_as;
-    words = round.status === "allowed" ? (round.allowedBy === "chat" ? "allowed in chat" : "allowed")
-      : read === "stop asking" ? "allowed in chat" : read === "approve with notes" ? "approved (notes)" : "approved";
-    move = onward;
-  }
-  return { direction: `direction: ${round.id} ${round.kind} ${words} · replies ${count}/${limit}`, step: move.step, call: move.call };
-}
 
-/**
- * What the dashboard shows: the waiting stop (with the ask the agent sends, which the stop card
- * shows, and the stops it offers to switch off; a storyboard's also its board {rev, shots,
- * listed, flagged}, so the card shows the board's pages), the last rounds (without their ask) and
- * "stop asking".
- */
-export function stopsSummary(state) {
-  const waiting = waitingStop(state);
-  const stopAsking = state?.stopAsking;
+  /**
+   * Waits up to `ms` for stop `id` on `recordOrId` to leave "waiting". Settles stale stops first,
+   * wakes immediately on any mutation, and never polls the state file.
+   */
+  async function wait(recordOrId, id, ms = 0) {
+    const record = typeof recordOrId === "string" ? await store.getProject(recordOrId).catch(() => null) : recordOrId;
+    const projectId = typeof recordOrId === "string" ? recordOrId : record.document.id;
+    const wanted = String(id ?? "").trim().toLowerCase();
+    if (record && !record.trashedAt) await live(record);
+    const read = async () => {
+      const state = await agentState.read(projectId);
+      return {
+        round: state.stops?.find((entry) => entry.id.toLowerCase() === wanted) ?? null,
+        known: (state.stops ?? []).map(({ id: each, kind }) => ({ id: each, kind })),
+      };
+    };
+    let found = await read();
+    let over = false;
+    let notify = () => {};
+    const timer = setTimeout(() => { over = true; notify(); }, ms);
+    timer.unref?.();
+    try {
+      while (found.round?.status === "waiting" && ms > 0 && !over) {
+        const woken = new Promise((resolve) => { notify = resolve; });
+        const mine = notify;
+        let set = waiters.get(projectId);
+        if (!set) { set = new Set(); waiters.set(projectId, set); }
+        set.add(mine);
+        try {
+          await woken;
+        } finally {
+          set.delete(mine);
+          if (!set.size) waiters.delete(projectId);
+        }
+        found = await read();
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+    return found;
+  }
+
+  /**
+   * Closes a project's waiting stop if it no longer stands (caller already holds `serialize`).
+   * Returns the new stopsSummary when a stop closed, else null.
+   */
+  async function settleUnlocked(projectId, { publish: shouldPublish = false } = {}) {
+    if (!waitingStop(await agentState.read(projectId))) return null;
+    const known = await store.getProject(projectId).catch(() => null);
+    if (!known || known.trashedAt || await live(known)) return null;
+    const summary = stopsSummary(await agentState.read(projectId));
+    if (shouldPublish) await publish?.({ type: "stops", projectId, stops: summary });
+    return summary;
+  }
+
+  /** Serialized settle for one project; returns the new stopsSummary when a stop closed, else null. */
+  function settle(projectId, options = {}) {
+    return serialize(projectId, () => settleUnlocked(projectId, options));
+  }
+
+  /**
+   * Re-checks waiting stops across all projects when dashboard stop rules change, publishing a
+   * `{ type: "stops" }` update for each project whose waiting stop closed.
+   */
+  async function settleIfRulesChanged(beforeSettings, afterSettings) {
+    const before = stopRules(beforeSettings?.approvals, beforeSettings?.limits);
+    const after = stopRules(afterSettings?.approvals, afterSettings?.limits);
+    if (JSON.stringify(before) === JSON.stringify(after)) return [];
+    const settled = [];
+    for (const project of await store.listProjects()) {
+      const summary = await settle(project.id, { publish: true });
+      if (summary) settled.push({ projectId: project.id, stops: summary });
+    }
+    return settled;
+  }
+
+  /** Map of `{ [projectId]: waitingStop }` for snapshot `waitingStops` across active projects. */
+  async function waitingMap(projects, ids) {
+    const known = [...new Set(ids)].filter((id) => id && projects.some((project) => project.id === id));
+    const found = await Promise.all(known.map(async (id) => [id, stopsSummary(await agentState.read(id)).waiting]));
+    return Object.fromEntries(found.filter(([, waiting]) => waiting));
+  }
+
+  /** Open stops for `record` in order, using light project facts unless `video` is supplied. */
+  async function open(record, { video = null } = {}) {
+    const facts = video ? { video } : await readProjectFacts(record, { mode: "light" });
+    return openStops(await agentState.read(record.document.id), facts.video ?? {}, getRules());
+  }
+
+  /** Final-render stop gate: settles stale stops and board approvals, then returns refusal or null. */
+  async function finalGate(record, { byYou = false } = {}) {
+    await live(record);
+    await onBeforeCheckOpen?.(record);
+    const list = await open(record);
+    return list.length ? finalRefusal(list, { byYou }) : null;
+  }
+
+  /**
+   * Refreshes the waiting board stop after a revised storyboard saved (called inside saveDocument's
+   * active serialization, or standalone).
+   */
+  async function reviseWaitingBoard(projectId, saved) {
+    const document = saved.document;
+    const facts = await readProjectFacts(saved, { mode: "revise", kind: "board" });
+    const steady = { at: steadyNow(), boot: bootedAt };
+    const answer = await agentState.update(projectId, (draft) => {
+      const revised = reviseWaitingBoardStep(draft, {
+        facts: facts.board ?? null,
+        rev: saved.revision,
+        work: workPrint(document),
+        now: now(),
+        soundFiles: facts.soundFiles ?? false,
+        soundSearch: facts.soundSearch ?? false,
+        video: facts.video ?? {},
+        styleFrame: facts.styled?.facts ?? null,
+      });
+      // The person reads the new ask: an answer under 5 s after it is too fast again.
+      if (revised) waitingStop(draft).steady = steady;
+      return revised;
+    });
+    if (!answer?.data?.styleFrame || !facts.styled || !look) return answer;
+    return { ...answer, styleFile: await look.save(projectId, "style", facts.styled.png), stylePng: facts.styled.png };
+  }
+
+  // Runs a dashboard stop step atomically under per-project serialization. Any StopError is
+  // thrown after saving (keeping settled state), waking waiters, and publishing details.stops.
+  async function runDashboardStep(projectId, prepare) {
+    let result;
+    try {
+      result = await serialize(projectId, async () => {
+        const step = await prepare();
+        return agentState.update(projectId, (draft) => {
+          try {
+            return { stops: step(draft) };
+          } catch (error) {
+            if (error instanceof StopError) return { refused: error };
+            throw error;
+          }
+        });
+      });
+    } finally {
+      wake(projectId);
+    }
+    if (result.refused) {
+      if (result.refused.details?.stops) await publish?.({ type: "stops", projectId, stops: result.refused.details.stops });
+      throw result.refused;
+    }
+    await publish?.({ type: "stops", projectId, stops: result.stops });
+    await onAfterDashboardStop?.(projectId);
+    return result.stops;
+  }
+
+  /** Dashboard answer to a waiting stop (approve, approve with notes, redo). */
+  function answerFromDashboard(projectId, input = {}) {
+    return runDashboardStep(projectId, async () => {
+      const steady = steadyNow();
+      const record = await store.getProject(projectId);
+      if (!record || record.trashedAt) throw new StopError("not_found", "This project could not be found.");
+      const facts = await readProjectFacts(record, { mode: "light" });
+      const step = {
+        input,
+        video: facts.video ?? {},
+        rules: getRules(),
+        rev: record.revision,
+        work: workPrint(record.document),
+        now: now(),
+        board: facts.board ?? null,
+      };
+      return (draft) => {
+        const asked = roundOf(draft, input.id)?.steady;
+        return dashboardAnswerStep(draft, { ...step, waited: asked && sameBoot(asked.boot) ? steady - asked.at : null });
+      };
+    });
+  }
+
+  /** Dashboard reopen of the latest answered stop of a kind. */
+  function reopen(projectId, input = {}) {
+    return runDashboardStep(projectId, () => (draft) => reopenStep(draft, { input, now: now() }));
+  }
+
+  /** Dashboard undo of "stop asking" for this project (serialized, wakes waiters, publishes). */
+  function keepAsking(projectId) {
+    return runDashboardStep(projectId, () => (draft) => keepAskingStep(draft, { now: now() }));
+  }
+
+  /**
+   * Agent checkpoint ask (`notes { action: "checkpoint", id }`), serialized per project and
+   * committed in one atomic state update (using optional `commit` so service turn accounting stays
+   * in the same write).
+   */
+  async function checkpoint(projectId, input = {}, meta = {}, { commit = null, formatError = null } = {}) {
+    try {
+      return await serialize(projectId, async () => {
+        const steady = steadyNow();
+        const record = await store.getProject(projectId);
+        if (!record || record.trashedAt) throw new StopError("not_found", "This project could not be found.");
+        const kind = String(input.id ?? "").trim().toLowerCase();
+        const facts = await readProjectFacts(record, { mode: "checkpoint", kind });
+        const video = { ...(facts.video ?? {}) };
+        const activeRules = getRules();
+        const board = facts.board ?? null;
+        const step = { rev: record.revision, work: workPrint(record.document), now: now(), client: meta.client ?? null, board };
+        let answer;
+        let refused;
+        const finished = await (commit ?? defaultCommit)(projectId, (draft) => {
+          try {
+            if (board) settleBoard(draft, { ...board, rev: step.rev, now: step.now });
+            if (draft.checked?.rev === step.rev && draft.checked.cropLine) video.cropLine = draft.checked.cropLine;
+            if (draft.checked?.rev === step.rev && draft.checked.askLine) video.askLine = draft.checked.askLine;
+            answer = checkpointStep(draft, {
+              ...step,
+              kind: input.id,
+              video,
+              rules: activeRules,
+              all: input.all === true,
+              words: input.words,
+              soundFiles: facts.soundFiles ?? false,
+              soundSearch: facts.soundSearch ?? false,
+              songSearch: facts.songSearch ?? facts.soundSearch ?? false,
+              fresh: input.fresh,
+              critique: facts.critique ?? null,
+              styleFrame: facts.styled?.facts ?? null,
+            });
+            const asked = answer.data.status === "waiting_for_you" ? roundOf(draft, answer.data.id) : null;
+            if (asked && !asked.steady) asked.steady = { at: steady, boot: bootedAt };
+            if (asked && knownAgent(meta.live?.agent) && !meta.live.replay && !asked.agentId) {
+              asked.agentId = meta.live.agent.id;
+              asked.agentBoot = liveBoot ?? null;
+            }
+          } catch (error) {
+            if (!(error instanceof StopError)) throw error;
+            refused = error;
+          }
+        });
+        if (facts.styled && !refused && answer?.data?.status === "waiting_for_you" && answer.data.styleFrame && look) {
+          const file = await look.save(projectId, "style", facts.styled.png);
+          answer = {
+            ...answer,
+            text: `${answer.text}\nimage ${file}`,
+            images: [{ path: file, mime: "image/png", data: input.inline === false ? undefined : facts.styled.png.toString("base64") }],
+          };
+        }
+        if (refused) {
+          if (formatError) return { ...(finished ?? {}), ...formatError(refused) };
+          throw refused;
+        }
+        return finished ? { ...finished, ...answer } : answer;
+      });
+    } finally {
+      wake(projectId);
+    }
+  }
+
+  /**
+   * Agent recording a chat reply (`notes { action: "answer", id, rev, words, read_as }`),
+   * serialized per project and committed in one atomic state update.
+   */
+  async function answerFromChat(projectId, input = {}, meta = {}, { commit = null, formatError = null } = {}) {
+    try {
+      return await serialize(projectId, async () => {
+        const steady = steadyNow();
+        const record = await store.getProject(projectId);
+        if (!record || record.trashedAt) throw new StopError("not_found", "This project could not be found.");
+        const facts = await readProjectFacts(record, { mode: "answer" });
+        const video = { ...(facts.video ?? {}) };
+        const activeRules = getRules();
+        const board = facts.board ?? null;
+        const step = { rev: record.revision, work: workPrint(record.document), now: now(), client: meta.client ?? null, board };
+        let answer;
+        let refused;
+        const finished = await (commit ?? defaultCommit)(projectId, (draft) => {
+          try {
+            if (board) settleBoard(draft, { ...board, rev: step.rev, now: step.now });
+            const asked = roundOf(draft, input.id)?.steady;
+            // Text the person turned down in this reply joins the never list; validate on a scratch
+            // brief first so a bad list refuses the whole answer cleanly.
+            if (input.rejected != null) {
+              try { addRejected({}, input.rejected); } catch (error) { throw new StopError("bad_input", error.message); }
+            }
+            answer = answerStep(draft, { ...step, input, video, rules: activeRules, waited: asked && sameBoot(asked.boot) ? steady - asked.at : null });
+            const dropped = input.rejected != null ? addRejected(draft, input.rejected) : [];
+            if (dropped.length && answer?.data) answer.data.rejectedDropped = `style.rejected keeps the newest 12; dropped: ${dropped.map((text) => `"${text}"`).join(", ")}`;
+          } catch (error) {
+            if (!(error instanceof StopError)) throw error;
+            refused = error;
+          }
+        });
+        if (refused) {
+          if (formatError) return { ...(finished ?? {}), ...formatError(refused) };
+          throw refused;
+        }
+        return finished ? { ...finished, ...answer } : answer;
+      });
+    } finally {
+      wake(projectId);
+    }
+  }
+
   return {
-    waiting: waiting ? { id: waiting.id, kind: waiting.kind, rev: waiting.rev, askedAt: waiting.askedAt, client: waiting.client ?? null, ask: waiting.ask, offer: waiting.offer ?? [],
-      // The agent that asked (live.mjs), with the server run it asked in.
-      ...(waiting.agentId ? { agentId: waiting.agentId, agentBoot: waiting.agentBoot ?? null } : {}),
-      ...(waiting.board ? { board: waiting.board } : {}) } : null,
-    // steady is the service's clock stamp for too_fast and work the fingerprint of what the
-    // round showed, not things to show; a storyboard's shown and redone are on the board screen
-    // (GET /api/dashboard/board-data).
-    rounds: (state?.stops ?? []).slice(-ROUNDS_SHOWN).map(({ ask, steady, work, shown, redone, styleFrame, ...round }) => round),
-    stopAsking: stopAsking ? { stop: stopAsking.stop, words: stopAsking.words, at: stopAsking.at, undoneAt: stopAsking.undoneAt ?? null } : null,
-    board: boardSummary(state),
+    rules,
+    live,
+    wait,
+    wake,
+    open,
+    finalGate,
+    waitingMap,
+    reviseWaitingBoard,
+    settle,
+    settleUnlocked,
+    settleIfRulesChanged,
+    checkpoint,
+    answerFromChat,
+    answerFromDashboard,
+    reopen,
+    keepAsking,
   };
 }

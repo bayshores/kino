@@ -1,6 +1,5 @@
-// Checkpoints, storyboard stops, dashboard stop answers, board pages/shots, and brief/origin setup.
+// Checkpoints, storyboard stops, board pages/shots, and brief/origin setup.
 import path from "node:path";
-import { uptime } from "node:os";
 import { NEEDS_WAIVER } from "./needs.mjs";
 import { isFoundClip } from "../footage-finder/actions.mjs";
 import { FOOTAGE_WAIVER, footageLed, footageStepOn } from "../footage-finder/step.mjs";
@@ -9,11 +8,9 @@ import { parseDocument } from "../../engine/model.js";
 import { documentChanges } from "../../engine/documentChanges.js";
 import { mediaAllowedIn } from "../media-use.mjs";
 import { closest } from "./refs.mjs";
-import { knownAgent } from "./live.mjs";
 import { refName } from "./describe.mjs";
 import { applyBrief, asksOf, aspectLabel, briefChanges, briefData, BriefError, briefText, hasBrief, notBuilt, plainWordsProblem, REFERENCES_WANTED, referenceSearches, savedText, songTitleOf, storedQuoteProblem, SUBJECT_SLOT, TREATMENTS_WAIVER, videoFacts } from "./brief.mjs";
-import { answerStep, checkpointStep, dashboardAnswerStep, finalRefusal, openStops, reopenStep, reviseWaitingBoard, settleWaiting, StopError, stopRules, stopsSummary, waitingData, waitingStop, workPrint } from "./stops.mjs";
-import { addRejected } from "./style.mjs";
+import { createStops, stopRules, waitingData, waitingStop } from "./stops.mjs";
 import { pickedType } from "./treatments.mjs";
 import { activeApproval, boardFacts, boardPrint, laterAnswer, reframeApproved, settleBoard } from "./board.mjs";
 import { reframeBoard } from "../../engine/board.js";
@@ -33,23 +30,64 @@ import { AgentError, BRIEF_KEYS, capCache, compact, errorReply, ORIGIN_RETRY_MS,
 
 export function createServiceStops(ctx) {
   const { agentState, appSeenWithin, beatAnalysis, byYou, deps, footageActions, footageStepShown, look, now, songShapes, store } = ctx;
-  // ---- stops (stops.mjs, direction plan §6) -------------------------------------------------
-  // The person's stop rules: ask or allow, and the skip-under lengths, from their settings.
-  const stopRulesNow = () => stopRules(deps.approvals?.rules?.(), deps.approvals?.limits?.());
+  // ---- stops (deep module in stops.mjs, direction plan §6) ----------------------------------
+  // One coarse project-facts adapter for createStops: light facts on hot paths (live, settle,
+  // dashboard answers, final gate) and full direction/board/sound facts for checkpoints/revisions.
+  async function readProjectFacts(record, { mode = "light", kind = "" } = {}) {
+    const document = record.document;
+    const projectId = document.id;
+    const board = boardFacts(document);
+    if (mode === "light") return { video: await videoFactsFor(document), board };
+    if (mode === "answer") {
+      const video = { ...(await directionFacts(document)), waivers: document.checkWaivers ?? [], credits: [] };
+      return { video, board };
+    }
+    if (mode === "revise") {
+      const video = { ...(await directionFacts(document)), waivers: await ctx.waiversInUse(document) };
+      const talking = videoScene(document);
+      if (talking) video.clipLines = (await ctx.sceneLines(talking, document, await ctx.syncCodes(projectId, document))).map(({ layer, text, from, heard }) => ({ layer, text, from, heard }));
+      return {
+        video,
+        board,
+        soundFiles: await ctx.soundFilesFor(document),
+        soundSearch: ctx.soundSearchOn(),
+        styled: await styleFrameFor(projectId, document),
+      };
+    }
+    const video = {
+      ...(await directionFacts(document)),
+      waivers: await ctx.waiversInUse(document),
+      ...(kind === "sound"
+        ? { credits: await ctx.soundCredits(document), music: await ctx.musicIn(document), effectsLine: await ctx.effectsLineOf(document) }
+        : { credits: [] }),
+    };
+    // Each shot's file name: move_needed offers a screen recording UI moves (engine/movePicks.js).
+    if (board.board) board.mediaNames = await ctx.shotFileNames(board.board);
+    // The lines the video's clips say, from saved transcripts, for the board ask's one "none is heard" line.
+    if (kind === "board") {
+      const talking = videoScene(document);
+      if (talking) video.clipLines = (await ctx.sceneLines(talking, document, await ctx.syncCodes(projectId, document))).map(({ layer, text, from, heard }) => ({ layer, text, from, heard }));
+    }
+    const soundFiles = await ctx.soundFilesFor(document);
+    const critique = kind === "critique" ? await ctx.critiqueToAsk(record) : null;
+    const styled = kind === "board" ? await styleFrameFor(projectId, document) : null;
+    return { video, board, soundFiles, soundSearch: ctx.soundSearchOn(), songSearch: ctx.songSearchOn(), critique, styled };
+  }
 
-  // too_fast measures the time since an ask on the computer's steady clock, saved with the round
-  // as {at, boot}: the wall clock can jump by seconds (on the Windows PC, WSL 2 steps it back half
-  // a second every few seconds and spikes 8 s ahead), which would refuse a real answer or let a
-  // quick one through. The steady clock counts from boot, so it holds across a kino restart;
-  // after a reboot (boot moved) the round's askedAt is used. Tests with their own clock use it,
-  // or their own steady clock (deps.steadyNow) to show a wall clock jump changes nothing.
-  const steadyNow = deps.steadyNow ?? deps.now ?? (() => Number(process.hrtime.bigint() / 1_000_000n));
-
-  const bootedAt = deps.steadyNow || deps.now ? 0 : Date.now() - uptime() * 1000;
-
-  const sameBoot = (boot) => Math.abs(boot - bootedAt) < 120_000;
-
-  const roundOf = (draft, id) => draft.stops?.find((round) => round.id.toLowerCase() === String(id ?? "").trim().toLowerCase());
+  const stops = createStops({
+    store,
+    agentState,
+    getRules: () => stopRules(deps.approvals?.rules?.(), deps.approvals?.limits?.()),
+    readProjectFacts,
+    serialize: ctx.oneAtATime,
+    publish: ({ projectId, stops: summary }) => deps.emit?.(projectId, { kind: "stops", stops: summary }),
+    look,
+    onAfterDashboardStop: (projectId) => ctx.afterYourStop(projectId),
+    onBeforeCheckOpen: settleBoardNow,
+    now: deps.now,
+    steadyNow: deps.steadyNow,
+    liveBoot: deps.live?.boot ?? null,
+  });
 
   // The stop a write would go past: { projectId, round } when the call's project has a stop
   // waiting for the person's answer, else null. The call's project is the one it names (project
@@ -61,21 +99,8 @@ export function createServiceStops(ctx) {
     if (!projectId) return null;
     const known = await store.getProject(projectId).catch(() => null);
     if (!known || known.trashedAt) return null;
-    const round = await liveStop(known);
+    const round = await stops.live(known);
     return round ? { projectId: known.document.id, round } : null;
-  }
-
-  // The stop waiting on this project (`record` from the store), or null. A waiting stop that no
-  // longer stands is closed and saved first (settleWaiting: the person undid or changed the work
-  // it showed, the video has no such stop now, or their settings allow it), so the agent is not
-  // told to wait for an answer kino would refuse.
-  async function liveStop(record) {
-    const projectId = record.document.id;
-    if (!waitingStop(await agentState.read(projectId))) return null;
-    const facts = { video: await videoFactsFor(record.document), rules: stopRulesNow(), rev: record.revision, work: workPrint(record.document), now: now(), board: boardFacts(record.document) };
-    const still = await agentState.update(projectId, (draft) => { settleWaiting(draft, facts); return structuredClone(waitingStop(draft)); });
-    if (!still) ctx.wakeStopWaiters(projectId);
-    return still;
   }
 
   // videoFacts, where footage also counts clips uploaded to the project but not placed yet, so
@@ -298,19 +323,11 @@ export function createServiceStops(ctx) {
     return resolver;
   }
 
-  // A final render waits for the video's open stops (stops.mjs openStops, direction plan B2c),
+  // A final render waits for the video's open stops (stops.finalGate, direction plan B2c),
   // on every path: render, project exports, the dashboard's own render keys and the older
-  // export-batches route. A waiting stop that no longer stands is closed first (liveStop).
-  // Answers { message, next, stops } or null; drafts are never refused.
-  async function finalStopsOpen(record) {
-    await liveStop(record);
-    await settleBoardNow(record);
-    const open = openStops(await agentState.read(record.document.id), await videoFactsFor(record.document), stopRulesNow());
-    return open.length ? finalRefusal(open, { byYou: byYou() }) : null;
-  }
-
+  // export-batches route. Drafts are never refused.
   async function refuseFinalWhileStopsOpen(record) {
-    const refused = await finalStopsOpen(record);
+    const refused = await stops.finalGate(record, { byYou: byYou() });
     if (!refused) return;
     const first = refused.stops[0];
     const state = first?.status === "waiting" ? await agentState.read(record.document.id) : null;
@@ -319,10 +336,10 @@ export function createServiceStops(ctx) {
     throw Object.assign(new AgentError("stops_open", refused.message, { stops: refused.stops, next: refused.next }), { nextCall });
   }
 
-  // For the export-batches route (index.mjs): the refusal's words, or null.
+  // For the export-batches route (api-routes.mjs): the refusal's words, or null.
   async function finalRefused(projectId) {
     const known = await store.getProject(String(projectId)).catch(() => null);
-    const refused = known && !known.trashedAt ? await finalStopsOpen(known) : null;
+    const refused = known && !known.trashedAt ? await stops.finalGate(known, { byYou: byYou() }) : null;
     return refused ? `${refused.message} ${refused.next}` : null;
   }
 
@@ -360,64 +377,6 @@ export function createServiceStops(ctx) {
       next: `${approval} approved the board as it was; ${settled.earlier ? "that approval has lapsed" : "this change lapses that approval"}: ask again (notes checkpoint {id:"board"}); kino lists only the changed shots.` };
     if (settled.stands) return { rev, approval, revisions: few(settled.revisions), next: `the board covers the ${settled.approval.copy.music === "none" ? "video" : "music"} again within kino's tolerances: ${approval} stands; no need to ask again.` };
     return { rev, approval, revisions: few(settled.revisions) };
-  }
-
-  // The waiting board round after a revised board saved (stops.mjs reviseWaitingBoard): its ask
-  // written again from the new board, with the facts a board checkpoint uses. The waiting answer.
-  async function reviseBoardStop(projectId, saved) {
-    const document = saved.document;
-    const video = { ...(await directionFacts(document)), waivers: await ctx.waiversInUse(document) };
-    const talking = videoScene(document);
-    if (talking) video.clipLines = (await ctx.sceneLines(talking, document, await ctx.syncCodes(projectId, document))).map(({ layer, text, from, heard }) => ({ layer, text, from, heard }));
-    const facts = boardFacts(document);
-    const soundFiles = await ctx.soundFilesFor(document);
-    // The style frame of the new board (the old one may show a shot that changed or left).
-    const styled = await styleFrameFor(projectId, document);
-    const steady = { at: steadyNow(), boot: bootedAt };
-    const answer = await agentState.update(projectId, (draft) => {
-      const revised = reviseWaitingBoard(draft, { facts, rev: saved.revision, work: workPrint(document), now: now(), soundFiles, soundSearch: ctx.soundSearchOn(), video, styleFrame: styled?.facts ?? null });
-      // The person reads the new ask: an answer under 5 s after it is too fast again.
-      if (revised) waitingStop(draft).steady = steady;
-      return revised;
-    });
-    if (!answer?.data?.styleFrame || !styled) return answer;
-    return { ...answer, styleFile: await look.save(projectId, "style", styled.png), stylePng: styled.png };
-  }
-
-  // Closes this project's waiting stop when it no longer stands (liveStop), after your write or a
-  // change to your stop settings. Returns the new stops summary when it closed one, else null.
-  async function settleStopUnlocked(projectId) {
-    if (!waitingStop(await agentState.read(projectId))) return null;
-    const known = await store.getProject(projectId).catch(() => null);
-    if (!known || known.trashedAt || await liveStop(known)) return null;
-    return stopsSummary(await agentState.read(projectId));
-  }
-
-  function settleStop(projectId) {
-    return ctx.oneAtATime(projectId, () => settleStopUnlocked(projectId));
-  }
-
-  // The person answers a waiting stop on the dashboard, or reopens an answer (POST
-  // /api/dashboard/stops, stops.mjs dashboardAnswerStep and reopenStep). These are not agent
-  // calls: no turn, no call event; the agent hears them in its inbox. They run after the agent's
-  // saves on this project (oneAtATime), on the project as it is then, and answer the dashboard's
-  // stops summary or throw the StopError. A refusal still keeps what settling the waiting stop
-  // changed (it lapsed because the work moved on), as notesStop does.
-  async function answerStop(projectId, input = {}) {
-    return ctx.oneAtATime(projectId, async () => {
-      const steady = steadyNow();
-      const record = await store.getProject(projectId);
-      // board: an approved storyboard freezes the board it showed (stops.mjs, board.mjs).
-      const step = { input, video: await videoFactsFor(record.document), rules: stopRulesNow(), rev: record.revision, work: workPrint(record.document), now: now(), board: boardFacts(record.document) };
-      return dashboardStopUpdate(projectId, (draft) => {
-        const asked = roundOf(draft, input.id)?.steady;
-        return dashboardAnswerStep(draft, { ...step, waited: asked && sameBoot(asked.boot) ? steady - asked.at : null });
-      });
-    });
-  }
-
-  function reopenStop(projectId, input = {}) {
-    return ctx.oneAtATime(projectId, () => dashboardStopUpdate(projectId, (draft) => reopenStep(draft, { input, now: now() })));
   }
 
   // One page of the storyboard as the agent's look {mode:"board", page} draws it (board-look.mjs),
@@ -490,31 +449,8 @@ export function createServiceStops(ctx) {
     }
   }
 
-  // Runs a dashboard stop step in one saved update. Its StopError is thrown after the save, so
-  // what the step changed before it stays.
-  async function dashboardStopUpdate(projectId, step) {
-    const { stops, refused } = await agentState.update(projectId, (draft) => {
-      try { return { stops: step(draft) }; } catch (error) {
-        if (error instanceof StopError) return { refused: error };
-        throw error;
-      }
-    });
-    ctx.wakeStopWaiters(projectId);
-    if (refused) throw refused;
-    return stops;
-  }
-
-  // A write that reached its save after a stop was asked (saveDocument): call() answers it as a
-  // write refused while the stop waits.
-  class StopWaits extends Error {
-    constructor(waiting) {
-      super(waitingData(waiting.round).next);
-      this.waiting = waiting;
-    }
-  }
-
   // While a board round waits, an edit of board ops only (no dry run) is a revised storyboard: it
-  // saves, and the round shows it (saveDocument, reviseBoardStop). Every other write stays held.
+  // saves, and the round shows it (saveDocument, stops.reviseWaitingBoard). Every other write stays held.
   // A refused board resent with edit {retry, fix} counts too (its ops are the refused edit's).
   function revisesBoard(verb, input, { projectId, round } = {}) {
     if (verb !== "edit" || round?.kind !== "board" || input.dry_run === true) return false;
@@ -571,6 +507,13 @@ export function createServiceStops(ctx) {
     return ctx.done(projectId, { text: `${what}\nnext: ${next}`, data: { approval: answered.id, status: answered.status, ...(job ? { job } : {}), next } });
   }
 
+  async function finalGatesLine(projectId, passed) {
+    if (!passed) return "";
+    const record = await store.getProject(projectId);
+    if (!record || record.trashedAt || !ctx.hasLayers(record.document)) return "";
+    return (await stops.open(record)).length ? "" : await ctx.finalGates(record).then(ctx.toFinalLine, () => "");
+  }
+
   async function notesStop(projectId, input, meta) {
     const checkpoint = input.action === "checkpoint";
     if (meta.by === "you")
@@ -581,93 +524,25 @@ export function createServiceStops(ctx) {
       const approval = /^Q\d+$/i.test(id) ? await deps.approvals?.get?.(id.toUpperCase()) : null;
       if (approval) return answerApproval(projectId, approval, input);
     }
-    const reply = await stopTurn(projectId, input, meta, checkpoint);
-    if (!reply.shapeFollow) return reply;
-    // The person's answer settled the shape: kino gives the scene that shape itself, in one revision
-    // (after the stop line ends, since the edit saves through it), then says what is left.
-    const { shapeFollow, ...answer } = reply;
-    const line = await followShape(projectId, shapeFollow.shape).catch((error) => `shape: kino could not change the scene (${String(error?.message ?? error).split("\n")[0].slice(0, 160)}); next: the check's shape_guess fix.`);
-    const record = await store.getProject(projectId);
-    const gates = answer.data?.passed && ctx.hasLayers(record.document) && !openStops(await agentState.read(projectId), await directionFacts(record.document), stopRulesNow()).length
-      ? await ctx.finalGates(record).then(ctx.toFinalLine, () => "") : "";
-    return { ...answer, text: [answer.text, line, gates].filter(Boolean).join("\n") };
-  }
-
-  // The FIFO part of notesStop: a checkpoint or answer recorded under the project's stop line.
-  async function stopTurn(projectId, input, meta, checkpoint) {
-    try { return await stopTurnLine(projectId, input, meta, checkpoint); } finally { ctx.wakeStopWaiters(projectId); }
-  }
-
-  async function stopTurnLine(projectId, input, meta, checkpoint) {
-    return ctx.oneAtATime(projectId, async () => {
-      const steady = steadyNow();
-      const record = await store.getProject(projectId);
-      // The document's waivers in use go in the facts so a stop's ask says how many findings were waived.
-      const video = { ...(await directionFacts(record.document)), waivers: checkpoint ? await ctx.waiversInUse(record.document) : record.document.checkWaivers ?? [], ...(checkpoint && input.id === "sound" ? { credits: await ctx.soundCredits(record.document), music: await ctx.musicIn(record.document), effectsLine: await ctx.effectsLineOf(record.document) } : { credits: [] }) };
-      const rules = stopRulesNow();
-      const board = boardFacts(record.document);
-      // Each shot's file name: move_needed offers a screen recording UI moves (engine/movePicks.js).
-      if (checkpoint && board.board) board.mediaNames = await ctx.shotFileNames(board.board);
-      // The lines the video's clips say, from saved transcripts, for the board ask's one "none is heard" line (board-text.mjs unheardLinesLine).
-      if (checkpoint && String(input.id ?? "").trim().toLowerCase() === "board") {
-        const talking = videoScene(record.document);
-        if (talking) video.clipLines = (await ctx.sceneLines(talking, record.document, await ctx.syncCodes(projectId, record.document))).map(({ layer, text, from, heard }) => ({ layer, text, from, heard }));
-      }
-      const soundFiles = checkpoint ? await ctx.soundFilesFor(record.document) : false;
-      const critique = checkpoint && String(input.id ?? "").trim().toLowerCase() === "critique" ? await ctx.critiqueToAsk(record) : null;
-      const step = { rev: record.revision, work: workPrint(record.document), now: now(), client: meta.client ?? null, board };
-      // A storyboard ask carries one style frame of the picked type direction (null: no footage, no picked type).
-      const styled = checkpoint && String(input.id ?? "").trim().toLowerCase() === "board" ? await styleFrameFor(projectId, record.document) : null;
-      let answer, refused;
-      const finished = await ctx.done(projectId, {}, { change(draft) {
-        try {
-          // The approved storyboard is compared with the board now before the stops decide.
-          settleBoard(draft, { ...board, rev: step.rev, now: step.now });
-          if (checkpoint) {
-            // The crops the check of this revision counted (draft.checked.cropLine), shown in the ask.
-            if (draft.checked?.rev === step.rev && draft.checked.cropLine) video.cropLine = draft.checked.cropLine;
-            // What the person's ask points to (the origin word) and which shot shows it: the video
-            // scene's line from the check of this revision, which knows own footage and waivers.
-            if (draft.checked?.rev === step.rev && draft.checked.askLine) video.askLine = draft.checked.askLine;
-            answer = checkpointStep(draft, { ...step, kind: input.id, video, rules, all: input.all === true, words: input.words, soundFiles, soundSearch: ctx.soundSearchOn(), songSearch: ctx.songSearchOn(), fresh: input.fresh, critique, styleFrame: styled?.facts ?? null });
-            const asked = answer.data.status === "waiting_for_you" ? roundOf(draft, answer.data.id) : null;
-            if (asked && !asked.steady) asked.steady = { at: steady, boot: bootedAt };
-            // Which agent asked it, for the dashboard (live.mjs); older rounds, and rounds asked by
-            // an agent without a session (matched by its client), have no agentId.
-            if (asked && knownAgent(meta.live?.agent) && !meta.live.replay && !asked.agentId) {
-              asked.agentId = meta.live.agent.id;
-              asked.agentBoot = deps.live.boot ?? null;
-            }
-          } else {
-            const asked = roundOf(draft, input.id)?.steady;
-            // Text the person turned down in this reply joins the never list (rejected_text gates
-            // it); checked on a scratch brief first so a bad list refuses the whole answer.
-            if (input.rejected != null) {
-              try { addRejected({}, input.rejected); } catch (error) { throw new StopError("bad_input", error.message); }
-            }
-            answer = answerStep(draft, { ...step, input, video, rules, waited: asked && sameBoot(asked.boot) ? steady - asked.at : null });
-            // The never list keeps the newest 12: say which older texts left it.
-            const dropped = input.rejected != null ? addRejected(draft, input.rejected) : [];
-            if (dropped.length && answer?.data) answer.data.rejectedDropped = `style.rejected keeps the newest 12; dropped: ${dropped.map((text) => `"${text}"`).join(", ")}`;
-          }
-        } catch (error) {
-          if (!(error instanceof StopError)) throw error;
-          refused = new AgentError(error.code, error.message, error.details);
-        }
-      } });
-      // The last stop answered on a built video: every gate left before the final render, at once.
-      if (!checkpoint && !refused && answer?.data?.passed && !answer.shapeFollow && ctx.hasLayers(record.document)) {
-        const after = await agentState.read(projectId);
-        const line = openStops(after, video, rules).length ? "" : await ctx.finalGates(await store.getProject(projectId)).then(ctx.toFinalLine, () => "");
-        if (line) answer = { ...answer, text: `${answer.text}\n${line}` };
-      }
-      // The style frame goes with the ask as one image (saved beside the look images).
-      if (styled && !refused && answer?.data?.status === "waiting_for_you" && answer.data.styleFrame) {
-        const file = await look.save(projectId, "style", styled.png);
-        answer = { ...answer, text: `${answer.text}\nimage ${file}`, images: [{ path: file, mime: "image/png", data: input.inline === false ? undefined : styled.png.toString("base64") }] };
-      }
-      return { ...finished, ...(refused ? errorReply(refused) : answer) };
-    });
+    const turn = {
+      commit: (pid, change) => ctx.done(pid, {}, { change }),
+      formatError: (error) => errorReply(new AgentError(error.code, error.message, error.details)),
+    };
+    const reply = checkpoint
+      ? await stops.checkpoint(projectId, input, meta, turn)
+      : await stops.answerFromChat(projectId, input, meta, turn);
+    if (checkpoint || reply.isError) return reply;
+    if (reply.shapeFollow) {
+      // The person's answer settled the shape: kino gives the scene that shape itself, in one revision
+      // (after the stop line ends, since the edit saves through it), then says what is left.
+      const { shapeFollow, ...answer } = reply;
+      const line = await followShape(projectId, shapeFollow.shape).catch((error) => `shape: kino could not change the scene (${String(error?.message ?? error).split("\n")[0].slice(0, 160)}); next: the check's shape_guess fix.`);
+      const gates = await finalGatesLine(projectId, Boolean(answer.data?.passed));
+      return { ...answer, text: [answer.text, line, gates].filter(Boolean).join("\n") };
+    }
+    // The last stop answered on a built video: every gate left before the final render, at once.
+    const gates = await finalGatesLine(projectId, Boolean(reply.data?.passed));
+    return gates ? { ...reply, text: `${reply.text}\n${gates}` } : reply;
   }
 
   /**
@@ -881,5 +756,5 @@ export function createServiceStops(ctx) {
     } catch { /* the origin is advice: a failure here must not lose the brief save */ }
   }
 
-  return { answerStop, boardData, boardPage, boardShot, directionFacts, finalRefused, findSearchFor, liveStop, notesBrief, notesStop, productPicture, referenceLoudness, refuseFinalWhileStopsOpen, reopenStop, reviseBoardStop, revisesBoard, saidElsewhere, savedIds, settleBoardAfter, settleBoardNow, settleStop, settleStopUnlocked, shapeAtImport, shapeBeforeBoard, songFreeTwin, songNeeded, songTitleFor, stopRulesNow, StopWaits, videoFactsFor, waitingFor, waitingReply, waiverReferences, withRevisedAsk };
+  return { boardData, boardPage, boardShot, directionFacts, finalRefused, findSearchFor, notesBrief, notesStop, productPicture, referenceLoudness, refuseFinalWhileStopsOpen, revisesBoard, saidElsewhere, savedIds, settleBoardAfter, settleBoardNow, shapeAtImport, shapeBeforeBoard, songFreeTwin, songNeeded, songTitleFor, stops, videoFactsFor, waitingFor, waitingReply, waiverReferences, withRevisedAsk };
 }
