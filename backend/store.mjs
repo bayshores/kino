@@ -20,48 +20,39 @@ import {
   publicComment,
   publicComments,
   removeComment,
-  validStoredComments,
 } from "./comments.mjs";
-import { migrateDocument } from "../engine/documentMigration.js";
 import { copyProjectDocument } from "../engine/projectFiles.js";
 import { documentMediaIds } from "./media-use.mjs";
-import { checkedEasingValue } from "../engine/easing.js";
-import { normalizeSavedTextEffect } from "../engine/savedTextEffects.js";
 import { createProjectHistory } from "./project-history.mjs";
-import { isRecord } from "../engine/numbers.js";
+import {
+  ConflictError,
+  HISTORY_LIMIT,
+  MAX_EASINGS,
+  MAX_FOLDER_NAME,
+  MAX_PROJECT_NAME,
+  MAX_TEXT_EFFECTS,
+  REQUEST_LIMIT,
+  StoreError,
+  assertTextEffectSize,
+  cloneJson,
+  emptyState,
+  migrateProjects,
+  newEasingRecord,
+  newTextEffectRecord,
+  validOperationRequest,
+  validateDocument,
+  validateEasingName,
+  validateFolderId,
+  validateId,
+  validateLoadedState,
+  validateName,
+  validateTextEffectName,
+} from "./store-validation.mjs";
+
+export { ConflictError, StoreError };
 
 const STORE_FILE = "store.json";
-const STORE_VERSION = 1;
-const MAX_PROJECT_NAME = 120;
-const MAX_FOLDER_NAME = 80;
-const MAX_EASING_NAME = 120;
-const MAX_EASINGS = 500;
-const MAX_TEXT_EFFECTS = 1_000;
-const MAX_TEXT_EFFECT_RECORD_BYTES = 256 * 1024;
-const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
-const HISTORY_ID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const REQUEST_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
-const HISTORY_LIMIT = 50;
-const REQUEST_LIMIT = 100;
-
 const rootQueues = new Map();
-
-export class StoreError extends Error {
-  constructor(message, code = "ERR_STORE") {
-    super(message);
-    this.name = "StoreError";
-    this.code = code;
-  }
-}
-
-export class ConflictError extends StoreError {
-  constructor(currentEntry) {
-    super("The project changed since it was loaded.", "ERR_REVISION_CONFLICT");
-    this.name = "ConflictError";
-    this.current = cloneJson(currentEntry);
-    this.currentEntry = this.current;
-  }
-}
 
 /** How often this process parsed and wrote a store file (backend/perf-budget.test.mjs). */
 export const storeCounters = { parses: 0, writes: 0, bytesWritten: 0, documentTexts: 0 };
@@ -110,302 +101,6 @@ export function stateText(state) {
   }).join(",")}}`;
   const projectText = (project) => fields(project, (key, held) => (key === "document" && held && typeof held === "object" ? textOfDocument(held) : JSON.stringify(held)));
   return fields(state, (key, held) => (key === "projects" && Array.isArray(held) ? `[${held.map(projectText).join(",")}]` : JSON.stringify(held)));
-}
-
-function cloneJson(value) {
-  try {
-    return JSON.parse(JSON.stringify(value));
-  } catch {
-    throw new StoreError(
-      "The value must contain only JSON data.",
-      "ERR_INVALID_DATA",
-    );
-  }
-}
-
-function validateId(id, label = "ID") {
-  if (typeof id !== "string" || !ID_PATTERN.test(id)) {
-    throw new StoreError(
-      `${label} must contain 1 to 128 letters, numbers, underscores, or hyphens.`,
-      "ERR_INVALID_ID",
-    );
-  }
-  return id;
-}
-
-function validateName(value, label, maxLength) {
-  if (typeof value !== "string") {
-    throw new StoreError(`${label} must be a string.`, "ERR_INVALID_NAME");
-  }
-  const name = value.trim();
-  if (
-    !name ||
-    name.length > maxLength ||
-    /[\\/\u0000-\u001F\u007F]/.test(name)
-  ) {
-    throw new StoreError(
-      `${label} must be 1 to ${maxLength} characters and cannot contain slashes or control characters.`,
-      "ERR_INVALID_NAME",
-    );
-  }
-  return name;
-}
-
-function validateEasingName(value) {
-  if (typeof value !== "string")
-    throw new StoreError("Saved easing name must be a string.", "ERR_INVALID_NAME");
-  const name = value.trim();
-  if (!name || name.length > MAX_EASING_NAME)
-    throw new StoreError(
-      `Saved easing name must be 1 to ${MAX_EASING_NAME} characters.`,
-      "ERR_INVALID_NAME",
-    );
-  return name;
-}
-
-function validateTextEffectName(value) {
-  if (typeof value !== "string")
-    throw new StoreError("Saved text effect name must be a string.", "ERR_INVALID_TEXT_EFFECT");
-  const name = value.trim();
-  if (!name || name.length > 120)
-    throw new StoreError("Saved text effect name must be 1 to 120 characters.", "ERR_INVALID_TEXT_EFFECT");
-  return name;
-}
-
-function validOperationRequest(request) {
-  return isRecord(request) && typeof request.id === "string" && REQUEST_ID_PATTERN.test(request.id) &&
-    (request.scope === "owner" || HISTORY_ID_PATTERN.test(request.scope)) &&
-    typeof request.fingerprint === "string" && /^[a-f0-9]{64}$/.test(request.fingerprint);
-}
-
-function validateEasingValue(easing, intensity, hasIntensity) {
-  try {
-    return cloneJson(checkedEasingValue({
-      easing,
-      ...(hasIntensity ? { intensity } : {}),
-    }));
-  } catch (error) {
-    throw new StoreError(`Invalid easing value: ${error.message}`, "ERR_INVALID_EASING");
-  }
-}
-
-function validateEasingInput(input, allowedKeys, label = "Saved easing") {
-  if (!isRecord(input))
-    throw new StoreError(`${label} must be an object.`, "ERR_INVALID_EASING");
-  const unexpected = Object.keys(input).filter((key) => !allowedKeys.includes(key));
-  if (unexpected.length)
-    throw new StoreError(`${label} cannot contain ${unexpected.join(", ")}.`, "ERR_INVALID_EASING");
-  return input;
-}
-
-function newEasingRecord(input) {
-  validateEasingInput(input, ["name", "easing", "intensity"]);
-  if (!Object.hasOwn(input, "name") || !Object.hasOwn(input, "easing"))
-    throw new StoreError("Saved easing needs a name and an easing value.", "ERR_INVALID_EASING");
-  const name = validateEasingName(input.name);
-  const value = validateEasingValue(input.easing, input.intensity, Object.hasOwn(input, "intensity"));
-  return { id: randomUUID(), name, ...value };
-}
-
-function newTextEffectRecord(input) {
-  if (!isRecord(input))
-    throw new StoreError("Saved text effect must be an object.", "ERR_INVALID_TEXT_EFFECT");
-  const unexpected = Object.keys(input).filter((key) => !["name", "animation", "rest"].includes(key));
-  if (unexpected.length)
-    throw new StoreError(`Saved text effect cannot contain ${unexpected.join(", ")}.`, "ERR_INVALID_TEXT_EFFECT");
-  let portable;
-  try {
-    portable = normalizeSavedTextEffect(input);
-  } catch (error) {
-    throw new StoreError(error.message, "ERR_INVALID_TEXT_EFFECT");
-  }
-  const record = { id: randomUUID(), ...portable };
-  if (Buffer.byteLength(JSON.stringify(record), "utf8") > MAX_TEXT_EFFECT_RECORD_BYTES)
-    throw new StoreError(`A saved text effect cannot exceed ${MAX_TEXT_EFFECT_RECORD_BYTES} bytes.`, "ERR_TEXT_EFFECT_TOO_LARGE");
-  return record;
-}
-
-function validateDocument(document) {
-  // A document of an older version is stored as the current version (documentMigration.js).
-  const copy = migrateDocument(cloneJson(document));
-  if (!copy || typeof copy !== "object" || Array.isArray(copy)) {
-    throw new StoreError(
-      "Project document must be a JSON object.",
-      "ERR_INVALID_DOCUMENT",
-    );
-  }
-  validateId(copy.id, "Project ID");
-  copy.name = validateName(copy.name, "Project name", MAX_PROJECT_NAME);
-  return copy;
-}
-
-function validateFolderId(folderId) {
-  return folderId === null ? null : validateId(folderId, "Folder ID");
-}
-
-function emptyState() {
-  return { version: STORE_VERSION, folders: [], projects: [], easings: [], textEffects: [] };
-}
-
-function validateLoadedState(state) {
-  if (
-    !state ||
-    state.version !== STORE_VERSION ||
-    !Array.isArray(state.folders) ||
-    !Array.isArray(state.projects)
-  ) {
-    throw new StoreError(
-      "The project store has an unsupported or invalid format.",
-      "ERR_CORRUPT_STORE",
-    );
-  }
-
-  // Older version-1 stores contain only projects and folders. Keep those stores readable
-  // without changing their file until the next successful mutation.
-  if (!Object.hasOwn(state, "easings")) state.easings = [];
-  if (!Array.isArray(state.easings) || state.easings.length > MAX_EASINGS)
-    throw new StoreError(
-      "The project store contains an invalid saved easing list.",
-      "ERR_CORRUPT_STORE",
-    );
-  const easingIds = new Set();
-  for (const record of state.easings) {
-    try {
-      if (!isRecord(record) || ["id", "name", "easing"].some((key) => !Object.hasOwn(record, key)))
-        throw new Error("Invalid easing record.");
-      if (Object.keys(record).some((key) => !["id", "name", "easing", "intensity"].includes(key)))
-        throw new Error("Unexpected saved easing field.");
-      validateId(record.id, "Easing ID");
-      if (easingIds.has(record.id)) throw new Error("Duplicate saved easing ID.");
-      record.name = validateEasingName(record.name);
-      const value = validateEasingValue(record.easing, record.intensity, Object.hasOwn(record, "intensity"));
-      record.easing = value.easing;
-      if (Object.hasOwn(value, "intensity")) record.intensity = value.intensity;
-      else delete record.intensity;
-      easingIds.add(record.id);
-    } catch {
-      throw new StoreError(
-        "The project store contains an invalid saved easing.",
-        "ERR_CORRUPT_STORE",
-      );
-    }
-  }
-
-  if (!Object.hasOwn(state, "textEffects")) state.textEffects = [];
-  if (!Array.isArray(state.textEffects) || state.textEffects.length > MAX_TEXT_EFFECTS)
-    throw new StoreError("The project store contains an invalid saved text effect list.", "ERR_CORRUPT_STORE");
-  const textEffectIds = new Set();
-  for (const record of state.textEffects) {
-    try {
-      if (!isRecord(record) || ["id", "name", "animation", "rest"].some((key) => !Object.hasOwn(record, key)))
-        throw new Error("Invalid text effect record.");
-      if (Object.keys(record).some((key) => !["id", "name", "animation", "rest"].includes(key)))
-        throw new Error("Unexpected saved text effect field.");
-      validateId(record.id, "Text effect ID");
-      if (textEffectIds.has(record.id)) throw new Error("Duplicate saved text effect ID.");
-      const portable = normalizeSavedTextEffect(record);
-      record.name = portable.name;
-      record.animation = portable.animation;
-      record.rest = portable.rest;
-      if (Buffer.byteLength(JSON.stringify(record), "utf8") > MAX_TEXT_EFFECT_RECORD_BYTES)
-        throw new Error("Saved text effect exceeds its size limit.");
-      textEffectIds.add(record.id);
-    } catch {
-      throw new StoreError("The project store contains an invalid saved text effect.", "ERR_CORRUPT_STORE");
-    }
-  }
-
-  const folderIds = new Set();
-  for (const folder of state.folders) {
-    if (!folder || typeof folder !== "object")
-      throw new StoreError(
-        "The project store contains an invalid folder.",
-        "ERR_CORRUPT_STORE",
-      );
-    validateId(folder.id, "Folder ID");
-    validateName(folder.name, "Folder name", MAX_FOLDER_NAME);
-    if (folderIds.has(folder.id))
-      throw new StoreError(
-        "The project store contains duplicate folders.",
-        "ERR_CORRUPT_STORE",
-      );
-    if (typeof folder.createdAt !== "string")
-      throw new StoreError(
-        "The project store contains an invalid folder timestamp.",
-        "ERR_CORRUPT_STORE",
-      );
-    folderIds.add(folder.id);
-  }
-
-  const projectIds = new Set();
-  for (const project of state.projects) {
-    if (!project || typeof project !== "object")
-      throw new StoreError(
-        "The project store contains an invalid project.",
-        "ERR_CORRUPT_STORE",
-      );
-    const document = validateDocument(project.document);
-    if (projectIds.has(document.id))
-      throw new StoreError(
-        "The project store contains duplicate project IDs.",
-        "ERR_CORRUPT_STORE",
-      );
-    if (
-      !Number.isSafeInteger(project.revision) ||
-      project.revision < 1 ||
-      typeof project.createdAt !== "string" ||
-      typeof project.updatedAt !== "string" ||
-      !Array.isArray(project.comments)
-    ) {
-      throw new StoreError(
-        "The project store contains invalid project metadata.",
-        "ERR_CORRUPT_STORE",
-      );
-    }
-    if ((project.historyId !== undefined && !HISTORY_ID_PATTERN.test(project.historyId)) ||
-        (project.historyRevisions !== undefined && (!Array.isArray(project.historyRevisions) ||
-          !project.historyId || project.historyRevisions.length >= HISTORY_LIMIT ||
-          new Set(project.historyRevisions).size !== project.historyRevisions.length ||
-          project.historyRevisions.some((revision) => !Number.isSafeInteger(revision) || revision < 1 || revision >= project.revision))) ||
-        (project.operationReceipts !== undefined && (!Array.isArray(project.operationReceipts) ||
-          project.operationReceipts.length > REQUEST_LIMIT || project.operationReceipts.some((receipt) =>
-            !validOperationRequest(receipt) || !Number.isSafeInteger(receipt.revision) || receipt.revision < 1 ||
-            receipt.revision > project.revision || !isRecord(receipt.result) || receipt.result.revision !== receipt.revision)))) {
-      throw new StoreError("The project store contains invalid revision history.", "ERR_CORRUPT_STORE");
-    }
-    if (project.folderId !== null && !folderIds.has(project.folderId))
-      throw new StoreError(
-        "The project store refers to a missing folder.",
-        "ERR_CORRUPT_STORE",
-      );
-    if (project.trashedAt !== null && typeof project.trashedAt !== "string")
-      throw new StoreError(
-        "The project store contains an invalid trash timestamp.",
-        "ERR_CORRUPT_STORE",
-      );
-    // Comment fields and reply links are checked in comments.mjs.
-    if (!validStoredComments(project.comments)) {
-      throw new StoreError(
-        "The project store contains an invalid comment.",
-        "ERR_CORRUPT_STORE",
-      );
-    }
-    projectIds.add(document.id);
-  }
-  return state;
-}
-
-// Brings every project's document up to the current document version (documentMigration.js), so
-// a project saved by an older kino opens and draws the same. Returns whether any changed.
-function migrateProjects(state) {
-  let changed = false;
-  for (const project of state.projects) {
-    const document = migrateDocument(project.document);
-    if (document === project.document) continue;
-    project.document = document;
-    changed = true;
-  }
-  return changed;
 }
 
 async function readState(storePath) {
@@ -483,10 +178,7 @@ async function writeState(storePath, state, directory) {
 function enqueue(root, operation) {
   const previous = rootQueues.get(root) ?? Promise.resolve();
   const result = previous.then(operation);
-  const tail = result.then(
-    () => undefined,
-    () => undefined,
-  );
+  const tail = result.then(() => undefined, () => undefined);
   rootQueues.set(root, tail);
   tail.finally(() => {
     if (rootQueues.get(root) === tail) rootQueues.delete(root);
@@ -494,18 +186,36 @@ function enqueue(root, operation) {
   return result;
 }
 
-// The project whose comments a write changes. A trashed project's comments stay as they are
-// until it is restored.
-function commentProject(state, projectId) {
+function requireProject(state, projectId) {
   const project = state.projects.find((entry) => entry.document.id === projectId);
-  if (!project)
-    throw new StoreError("Project does not exist.", "ERR_PROJECT_NOT_FOUND");
-  if (project.trashedAt !== null)
-    throw new StoreError(
-      "A trashed project's comments cannot change. Restore the project first.",
-      "ERR_PROJECT_TRASHED",
-    );
+  if (!project) throw new StoreError("Project does not exist.", "ERR_PROJECT_NOT_FOUND");
   return project;
+}
+
+function requireActiveProject(state, projectId, trashedMessage = "A trashed project's comments cannot change. Restore the project first.") {
+  const project = requireProject(state, projectId);
+  if (project.trashedAt !== null) throw new StoreError(trashedMessage, "ERR_PROJECT_TRASHED");
+  return project;
+}
+
+function requireFolderExists(state, folderId) {
+  if (folderId !== null && !state.folders.some((folder) => folder.id === folderId))
+    throw new StoreError("Target folder does not exist.", "ERR_FOLDER_NOT_FOUND");
+}
+
+function newProjectRecord(document, folderId, now) {
+  return {
+    document,
+    revision: 1,
+    historyId: randomUUID(),
+    historyRevisions: [],
+    operationReceipts: [],
+    folderId,
+    updatedAt: now,
+    createdAt: now,
+    comments: [],
+    trashedAt: null,
+  };
 }
 
 function projectEntry(project) {
@@ -542,9 +252,7 @@ function projectSummary(project) {
     name: project.document.name,
     folderId: project.folderId,
     updatedAt: project.updatedAt,
-    sceneCount: Array.isArray(project.document.scenes)
-      ? project.document.scenes.length
-      : 0,
+    sceneCount: Array.isArray(project.document.scenes) ? project.document.scenes.length : 0,
     revision: project.revision,
   };
 }
@@ -663,11 +371,70 @@ export async function openStore(root) {
     });
   }
 
+  function savedCollection({ key, idLabel, max, limitMessage, limitCode, notFoundMessage, notFoundCode, makeRecord, validateItemName, checkRenamed }) {
+    return {
+      async list() { return read((state) => state[key].map((record) => cloneJson(record))); },
+      async save(input) {
+        const record = makeRecord(input);
+        return mutate((state) => {
+          if (state[key].length >= max) throw new StoreError(limitMessage, limitCode);
+          state[key].push(record);
+          return record;
+        });
+      },
+      async rename(id, name) {
+        validateId(id, idLabel);
+        const validatedName = validateItemName(name);
+        return mutate((state) => {
+          const record = state[key].find((entry) => entry.id === id);
+          if (!record) throw new StoreError(notFoundMessage, notFoundCode);
+          checkRenamed?.({ ...record, name: validatedName });
+          record.name = validatedName;
+          return record;
+        });
+      },
+      async remove(id) {
+        validateId(id, idLabel);
+        return mutate((state) => {
+          const index = state[key].findIndex((entry) => entry.id === id);
+          if (index < 0) throw new StoreError(notFoundMessage, notFoundCode);
+          state[key].splice(index, 1);
+          return { deleted: id };
+        });
+      },
+    };
+  }
+
+  const easings = savedCollection({
+    key: "easings",
+    idLabel: "Easing ID",
+    max: MAX_EASINGS,
+    limitMessage: `The workspace can store at most ${MAX_EASINGS} easings.`,
+    limitCode: "ERR_EASING_LIMIT",
+    notFoundMessage: "Saved easing does not exist.",
+    notFoundCode: "ERR_EASING_NOT_FOUND",
+    makeRecord: newEasingRecord,
+    validateItemName: validateEasingName,
+  });
+
+  const textEffects = savedCollection({
+    key: "textEffects",
+    idLabel: "Text effect ID",
+    max: MAX_TEXT_EFFECTS,
+    limitMessage: `The workspace can store at most ${MAX_TEXT_EFFECTS} text effects.`,
+    limitCode: "ERR_TEXT_EFFECT_LIMIT",
+    notFoundMessage: "Saved text effect does not exist.",
+    notFoundCode: "ERR_TEXT_EFFECT_NOT_FOUND",
+    makeRecord: newTextEffectRecord,
+    validateItemName: validateTextEffectName,
+    checkRenamed: assertTextEffectSize,
+  });
+
   async function updateComment(projectId, commentId, patch, actor = LOCAL_OWNER) {
     validateId(projectId, "Project ID");
     validateId(commentId, "Comment ID");
     return mutate((state) => {
-      const project = commentProject(state, projectId);
+      const project = requireActiveProject(state, projectId);
       const comment = project.comments.find((entry) => entry.id === commentId);
       if (!comment) throw commentNotFound();
       changeComment(comment, patch, { document: project.document, actor });
@@ -678,11 +445,7 @@ export async function openStore(root) {
 
   return {
     async listProjects() {
-      return read((state) =>
-        state.projects
-          .filter((project) => project.trashedAt === null)
-          .map(projectSummary),
-      );
+      return read((state) => state.projects.filter((project) => project.trashedAt === null).map(projectSummary));
     },
 
     async listTrashedProjects() {
@@ -702,9 +465,7 @@ export async function openStore(root) {
     async getProject(id) {
       validateId(id, "Project ID");
       return read((state) => {
-        const project = state.projects.find(
-          (entry) => entry.document.id === id,
-        );
+        const project = state.projects.find((entry) => entry.document.id === id);
         return project ? projectEntry(project) : null;
       });
     },
@@ -712,9 +473,7 @@ export async function openStore(root) {
     async getProjectReadonly(id) {
       validateId(id, "Project ID");
       return read((state) => {
-        const project = state.projects.find(
-          (entry) => entry.document.id === id,
-        );
+        const project = state.projects.find((entry) => entry.document.id === id);
         return project ? projectEntryReadonly(project) : null;
       });
     },
@@ -733,118 +492,27 @@ export async function openStore(root) {
     async getOperationResult(id, request) {
       validateId(id, "Project ID");
       if (!validOperationRequest(request)) throw new StoreError("Invalid operation request.", "ERR_INVALID_REQUEST");
-      return read(async (state) => operationResult(commentProject(state, id), request));
+      return read(async (state) => operationResult(requireActiveProject(state, id), request));
     },
 
-    async listEasings() {
-      return read((state) => state.easings.map((record) => cloneJson(record)));
-    },
+    listEasings: easings.list,
+    saveEasing: easings.save,
+    renameEasing: easings.rename,
+    deleteEasing: easings.remove,
 
-    async saveEasing(input) {
-      const record = newEasingRecord(input);
-      return mutate((state) => {
-        if (state.easings.length >= MAX_EASINGS)
-          throw new StoreError(`The workspace can store at most ${MAX_EASINGS} easings.`, "ERR_EASING_LIMIT");
-        state.easings.push(record);
-        return record;
-      });
-    },
-
-    async renameEasing(id, name) {
-      validateId(id, "Easing ID");
-      const validatedName = validateEasingName(name);
-      return mutate((state) => {
-        const record = state.easings.find((entry) => entry.id === id);
-        if (!record) throw new StoreError("Saved easing does not exist.", "ERR_EASING_NOT_FOUND");
-        record.name = validatedName;
-        return record;
-      });
-    },
-
-    async deleteEasing(id) {
-      validateId(id, "Easing ID");
-      return mutate((state) => {
-        const index = state.easings.findIndex((entry) => entry.id === id);
-        if (index < 0) throw new StoreError("Saved easing does not exist.", "ERR_EASING_NOT_FOUND");
-        state.easings.splice(index, 1);
-        return { deleted: id };
-      });
-    },
-
-    async listTextEffects() {
-      return read((state) => state.textEffects.map((record) => cloneJson(record)));
-    },
-
-    async saveTextEffect(input) {
-      const record = newTextEffectRecord(input);
-      return mutate((state) => {
-        if (state.textEffects.length >= MAX_TEXT_EFFECTS)
-          throw new StoreError(`The workspace can store at most ${MAX_TEXT_EFFECTS} text effects.`, "ERR_TEXT_EFFECT_LIMIT");
-        state.textEffects.push(record);
-        return record;
-      });
-    },
-
-    async renameTextEffect(id, name) {
-      validateId(id, "Text effect ID");
-      const validatedName = validateTextEffectName(name);
-      return mutate((state) => {
-        const record = state.textEffects.find((entry) => entry.id === id);
-        if (!record) throw new StoreError("Saved text effect does not exist.", "ERR_TEXT_EFFECT_NOT_FOUND");
-        const renamed = { ...record, name: validatedName };
-        if (Buffer.byteLength(JSON.stringify(renamed), "utf8") > MAX_TEXT_EFFECT_RECORD_BYTES)
-          throw new StoreError(`A saved text effect cannot exceed ${MAX_TEXT_EFFECT_RECORD_BYTES} bytes.`, "ERR_TEXT_EFFECT_TOO_LARGE");
-        record.name = validatedName;
-        return record;
-      });
-    },
-
-    async deleteTextEffect(id) {
-      validateId(id, "Text effect ID");
-      return mutate((state) => {
-        const index = state.textEffects.findIndex((entry) => entry.id === id);
-        if (index < 0) throw new StoreError("Saved text effect does not exist.", "ERR_TEXT_EFFECT_NOT_FOUND");
-        state.textEffects.splice(index, 1);
-        return { deleted: id };
-      });
-    },
+    listTextEffects: textEffects.list,
+    saveTextEffect: textEffects.save,
+    renameTextEffect: textEffects.rename,
+    deleteTextEffect: textEffects.remove,
 
     async createProject(document, folderId = null) {
       const validatedDocument = validateDocument(document);
       const validatedFolderId = validateFolderId(folderId);
       return mutate((state) => {
-        if (
-          state.projects.some(
-            (project) => project.document.id === validatedDocument.id,
-          )
-        ) {
-          throw new StoreError(
-            `Project "${validatedDocument.id}" already exists.`,
-            "ERR_DUPLICATE_PROJECT",
-          );
-        }
-        if (
-          validatedFolderId !== null &&
-          !state.folders.some((folder) => folder.id === validatedFolderId)
-        ) {
-          throw new StoreError(
-            "Target folder does not exist.",
-            "ERR_FOLDER_NOT_FOUND",
-          );
-        }
-        const now = new Date().toISOString();
-        const project = {
-          document: validatedDocument,
-          revision: 1,
-          historyId: randomUUID(),
-          historyRevisions: [],
-          operationReceipts: [],
-          folderId: validatedFolderId,
-          updatedAt: now,
-          createdAt: now,
-          comments: [],
-          trashedAt: null,
-        };
+        if (state.projects.some((project) => project.document.id === validatedDocument.id))
+          throw new StoreError(`Project "${validatedDocument.id}" already exists.`, "ERR_DUPLICATE_PROJECT");
+        requireFolderExists(state, validatedFolderId);
+        const project = newProjectRecord(validatedDocument, validatedFolderId, new Date().toISOString());
         state.projects.push(project);
         return projectEntry(project);
       });
@@ -854,32 +522,13 @@ export async function openStore(root) {
       validateId(id, "Project ID");
       const validatedDocument = validateDocument(document);
       if (validatedDocument.id !== id)
-        throw new StoreError(
-          "Document ID must match the project ID.",
-          "ERR_INVALID_DOCUMENT",
-        );
-      if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) {
-        throw new StoreError(
-          "Expected revision must be a positive integer.",
-          "ERR_INVALID_REVISION",
-        );
-      }
+        throw new StoreError("Document ID must match the project ID.", "ERR_INVALID_DOCUMENT");
+      if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1)
+        throw new StoreError("Expected revision must be a positive integer.", "ERR_INVALID_REVISION");
       if (request !== undefined && !validOperationRequest(request))
         throw new StoreError("Invalid operation request.", "ERR_INVALID_REQUEST");
       return mutate(async (state) => {
-        const project = state.projects.find(
-          (entry) => entry.document.id === id,
-        );
-        if (!project)
-          throw new StoreError(
-            "Project does not exist.",
-            "ERR_PROJECT_NOT_FOUND",
-          );
-        if (project.trashedAt !== null)
-          throw new StoreError(
-            "A trashed project must be restored before it can be updated.",
-            "ERR_PROJECT_TRASHED",
-          );
+        const project = requireActiveProject(state, id, "A trashed project must be restored before it can be updated.");
         if (request) {
           const firstResult = await operationResult(project, request);
           if (firstResult) return firstResult;
@@ -918,14 +567,8 @@ export async function openStore(root) {
       validateId(id, "Project ID");
       const copyName = name == null ? undefined : validateName(name, "Project name", MAX_PROJECT_NAME);
       return mutate((state) => {
-        const source = commentProject(state, id);
-        const now = new Date().toISOString();
-        const project = {
-          document: copyProjectDocument(source.document, randomUUID(), copyName),
-          revision: 1, folderId: source.folderId, createdAt: now, updatedAt: now,
-          historyId: randomUUID(), historyRevisions: [], operationReceipts: [],
-          comments: [], trashedAt: null,
-        };
+        const source = requireActiveProject(state, id);
+        const project = newProjectRecord(copyProjectDocument(source.document, randomUUID(), copyName), source.folderId, new Date().toISOString());
         state.projects.unshift(project);
         return projectEntry(project);
       });
@@ -935,7 +578,7 @@ export async function openStore(root) {
       validateId(id, "Project ID");
       const validatedName = validateName(name, "Project name", MAX_PROJECT_NAME);
       return mutate((state) => {
-        const project = commentProject(state, id);
+        const project = requireActiveProject(state, id);
         project.document = { ...project.document, name: validatedName };
         project.revision += 1;
         project.updatedAt = new Date().toISOString();
@@ -946,19 +589,7 @@ export async function openStore(root) {
     async trashProject(id) {
       validateId(id, "Project ID");
       return mutate((state) => {
-        const project = state.projects.find(
-          (entry) => entry.document.id === id,
-        );
-        if (!project)
-          throw new StoreError(
-            "Project does not exist.",
-            "ERR_PROJECT_NOT_FOUND",
-          );
-        if (project.trashedAt !== null)
-          throw new StoreError(
-            "Project is already in the trash.",
-            "ERR_PROJECT_TRASHED",
-          );
+        const project = requireActiveProject(state, id, "Project is already in the trash.");
         project.trashedAt = new Date().toISOString();
         project.updatedAt = project.trashedAt;
         project.revision += 1;
@@ -969,19 +600,9 @@ export async function openStore(root) {
     async restoreProject(id) {
       validateId(id, "Project ID");
       return mutate((state) => {
-        const project = state.projects.find(
-          (entry) => entry.document.id === id,
-        );
-        if (!project)
-          throw new StoreError(
-            "Project does not exist.",
-            "ERR_PROJECT_NOT_FOUND",
-          );
+        const project = requireProject(state, id);
         if (project.trashedAt === null)
-          throw new StoreError(
-            "Project is not in the trash.",
-            "ERR_PROJECT_NOT_TRASHED",
-          );
+          throw new StoreError("Project is not in the trash.", "ERR_PROJECT_NOT_TRASHED");
         project.trashedAt = null;
         if (!state.folders.some((folder) => folder.id === project.folderId)) project.folderId = null;
         project.revision += 1;
@@ -1003,19 +624,13 @@ export async function openStore(root) {
     },
 
     async listFolders() {
-      return read((state) =>
-        state.folders.map(({ id, name }) => ({ id, name })),
-      );
+      return read((state) => state.folders.map(({ id, name }) => ({ id, name })));
     },
 
     async createFolder(name) {
       const validatedName = validateName(name, "Folder name", MAX_FOLDER_NAME);
       return mutate((state) => {
-        const folder = {
-          id: randomUUID(),
-          name: validatedName,
-          createdAt: new Date().toISOString(),
-        };
+        const folder = { id: randomUUID(), name: validatedName, createdAt: new Date().toISOString() };
         state.folders.push(folder);
         return { id: folder.id, name: folder.name };
       });
@@ -1026,11 +641,7 @@ export async function openStore(root) {
       const validatedName = validateName(name, "Folder name", MAX_FOLDER_NAME);
       return mutate((state) => {
         const folder = state.folders.find((entry) => entry.id === id);
-        if (!folder)
-          throw new StoreError(
-            "Folder does not exist.",
-            "ERR_FOLDER_NOT_FOUND",
-          );
+        if (!folder) throw new StoreError("Folder does not exist.", "ERR_FOLDER_NOT_FOUND");
         folder.name = validatedName;
         return { id: folder.id, name: folder.name };
       });
@@ -1040,11 +651,7 @@ export async function openStore(root) {
       validateId(id, "Folder ID");
       return mutate((state) => {
         const index = state.folders.findIndex((entry) => entry.id === id);
-        if (index < 0)
-          throw new StoreError(
-            "Folder does not exist.",
-            "ERR_FOLDER_NOT_FOUND",
-          );
+        if (index < 0) throw new StoreError("Folder does not exist.", "ERR_FOLDER_NOT_FOUND");
         state.folders.splice(index, 1);
         const now = new Date().toISOString();
         const trashedProjectIds = [];
@@ -1067,28 +674,8 @@ export async function openStore(root) {
       validateId(id, "Project ID");
       const validatedFolderId = validateFolderId(folderId);
       return mutate((state) => {
-        const project = state.projects.find(
-          (entry) => entry.document.id === id,
-        );
-        if (!project)
-          throw new StoreError(
-            "Project does not exist.",
-            "ERR_PROJECT_NOT_FOUND",
-          );
-        if (project.trashedAt !== null)
-          throw new StoreError(
-            "A trashed project cannot be moved.",
-            "ERR_PROJECT_TRASHED",
-          );
-        if (
-          validatedFolderId !== null &&
-          !state.folders.some((folder) => folder.id === validatedFolderId)
-        ) {
-          throw new StoreError(
-            "Target folder does not exist.",
-            "ERR_FOLDER_NOT_FOUND",
-          );
-        }
+        const project = requireActiveProject(state, id, "A trashed project cannot be moved.");
+        requireFolderExists(state, validatedFolderId);
         if (project.folderId !== validatedFolderId) {
           project.folderId = validatedFolderId;
           project.updatedAt = new Date().toISOString();
@@ -1104,7 +691,7 @@ export async function openStore(root) {
     async addComment(projectId, input, actor = LOCAL_OWNER) {
       validateId(projectId, "Project ID");
       return mutate((state) => {
-        const project = commentProject(state, projectId);
+        const project = requireActiveProject(state, projectId);
         const comment = newComment(input, {
           projectId,
           document: project.document,
@@ -1125,7 +712,7 @@ export async function openStore(root) {
       validateId(projectId, "Project ID");
       validateId(commentId, "Comment ID");
       return mutate((state) => {
-        const project = commentProject(state, projectId);
+        const project = requireActiveProject(state, projectId);
         const { remaining, deleted } = removeComment(project.comments, commentId, { actor });
         project.comments = remaining;
         project.updatedAt = new Date().toISOString();
