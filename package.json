@@ -40,12 +40,12 @@
     "react": "19.2.0",
     "react-dom": "19.2.0",
     "unicode-properties": "1.4.1",
-    "vite": "6.4.2",
+    "vite": "6.4.6",
     "ws": "^8.18.3",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "electron": "44.7.1",
+    "electron": "44.12.2",
     "electron-builder": "26.15.3",
     "playwright-core": "1.64.0",
     "three": "0.187.0"
