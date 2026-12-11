@@ -23,7 +23,8 @@
     "mcpb:pack": "node scripts/mcpb-pack.mjs",
     "desktop:tools": "nice -n 10 node scripts/build-macos-tools.mjs --build",
     "desktop:cutout": "mkdir -p .local/macos-tools/helpers && xcrun swiftc -O -o .local/macos-tools/helpers/kino-cutout backend/cutout/kino-cutout.swift",
-    "desktop:pack": "node scripts/build-macos-tools.mjs --verify && npm run build && electron-builder --mac --dir"
+    "desktop:pack": "node scripts/build-macos-tools.mjs --verify && npm run build && electron-builder --mac --dir",
+    "desktop:release": "nice -n 10 node scripts/release-mac.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^1.7.5",
