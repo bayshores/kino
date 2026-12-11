@@ -23,7 +23,7 @@ How to read it:
 - **Real sessions**: no real Claude Code session watched answering a brief, stop or storyboard from
   the phone (needs a person).
 - **Crew**: run only with stub programs, never the real `claude` or `codex`.
-- **Mac app**: not notarized (ad-hoc signature), no Intel build, never run on a fresh Mac; menus not
+- **Mac app**: no Intel build, never run on a fresh Mac, the notarized image not yet published; menus not
   clicked by hand since the editor was removed.
 - **Real footage**: cut-out, flow interpolation and shot detection tested on generated clips and one
   3D trailer, not real camera footage or drawn animation.
@@ -2546,7 +2546,10 @@ edit by hand. Dark and light, no purple. Main tests: `backend/dashboard.test.mjs
   `backend/desktop-dialogs.test.mjs`, `backend/desktop-menu.test.mjs`,
   `backend/desktop-edit-commands.test.mjs`, `frontend/dashboardModules.test.js`.
 - **Packaged Mac app**: Partly verified. `npm run desktop:pack` bundles FFmpeg, ffprobe and Gifski
-  (`docs/bundled-tools.md`) and passes a deep strict ad-hoc signature check. Gaps: not notarized; no Intel build; not run on a fresh Mac;
+  (`docs/bundled-tools.md`) and passes a deep strict ad-hoc signature check. `npm run desktop:release` signs it with a Developer ID
+  certificate and the hardened runtime, has Apple notarize the app and its disk image, staples both and
+  checks them with `spctl` (run 2026-12-10: "accepted, Notarized Developer ID"). Gaps: the notarized app
+  not launched; no Intel build; not run on a fresh Mac;
   menus and shortcuts not clicked by hand; bundle not
   rebuilt with the cut-out helper; Dock icon not looked at.
 - **Checkout updated while kino runs**: Test-verified, and run with real Electron workers. At start the server

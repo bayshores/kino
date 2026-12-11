@@ -76,6 +76,7 @@ npm run desktop      # builds and opens the Mac app
 | `npm run dev` | Browser development path: http://127.0.0.1:4173 (the server runs on port 4781) |
 | `npm run build && npm start` | Production build at http://127.0.0.1:4781 |
 | `npm run desktop:pack` | Builds `release/mac-arm64/kino.app` (run `npm run desktop:tools` once first) |
+| `npm run desktop:release` | Builds a signed, notarized `release/kino-<version>-arm64.dmg` (needs a Developer ID certificate) |
 
 The app opens on the dashboard, which shows what the agent is doing. Nobody edits by hand: you
 answer approvals and stops, leave notes on the frame, hold agent writes, or undo an agent's turn.
@@ -156,7 +157,7 @@ left: [docs/agent-first-plan.md](docs/agent-first-plan.md).
 **Not done or not verified yet:** VoiceOver; 27 of 93 rows in the
 [reachability audit](COMPATIBILITY.md#reachability-audit) (16 have a working agent path without every
 combination proven, 11 are keyboard, focus or Mac-system behavior no agent operation
-reproduces); Apple notarization and first launch on a fresh Mac (the app is ad-hoc signed);
+reproduces); first launch of the notarized app on a fresh Mac;
 direct sign-in to AI providers (agents keep their own login); moving projects between the Mac
 app and browser data folders.
 
