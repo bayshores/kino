@@ -46,7 +46,7 @@ import { settleDeletedMoves } from "./moveLeftovers.js";
 import { BOARD_FOLLOW, boardSpanBefore, followBoardLength, followLastLayers, followSceneLength } from "./sceneLength.js";
 import { ID_PATTERN } from "./validate.js";
 import {
-  addLayerAnimation, applyAnimationGroupOp, deleteLayerAnimation, isAnimationGroupOp,
+  ANIMATION_GROUP_OP_TYPES, addLayerAnimation, applyAnimationGroupOp, deleteLayerAnimation, isAnimationGroupOp,
   renameSceneAnimation, staggerSceneAnimations, updateLayerAnimation, updateSceneAnimations,
 } from "./operationAnimations.js";
 
@@ -333,6 +333,16 @@ const LAYER_OPS = {
 };
 
 // ---- Main dispatcher ----
+
+export const ENGINE_OPERATION_TYPES = Object.freeze([
+  ...Object.keys(DOCUMENT_OPS),
+  ...AUDIO_CAPTION_OPS,
+  ...Object.keys(SCENE_OPS),
+  ...ANIMATION_GROUP_OP_TYPES,
+  ...Object.keys(LAYER_OPS),
+  "update_animation",
+  "delete_animation",
+]);
 
 export function applyOperations(source, operations, { fonts, mediaBySrc, mediaById, reports, soundLevels } = {}) {
   if (!Array.isArray(operations) || operations.length > 1000)
