@@ -196,12 +196,12 @@ export function createServiceStops(ctx) {
     // The pick: someone at the app picks from sketches of the project's own clips (sketch-step.mjs).
     if (!brief?.treatments?.picked) {
       facts.appSeen = appSeenWithin();
-      if (facts.appSeen && deps.soundtrack) facts.songFinder = true;
+      if (facts.appSeen && deps.soundtrack && ctx.songSearchOn()) facts.songFinder = true;
       if (facts.appSeen) facts.files = ((await deps.listMedia?.().catch(() => [])) ?? [])
         .filter((item) => mediaAllowedIn(item, document.id) && /^(video|image)\//.test(item.mime ?? "") && typeof item.name === "string").map((item) => item.name);
     }
     // The song is a step of its own before the plan when nothing chose one (nextMove).
-    if (deps.soundtrack && brief?.treatments?.picked && notBuilt(document)) facts.songNeeded = await songNeeded(document);
+    if (deps.soundtrack && ctx.songSearchOn() && brief?.treatments?.picked && notBuilt(document)) facts.songNeeded = await songNeeded(document);
     // Sound first (radio.mjs): a song is in the project, nothing is cut yet and someone is at the app.
     if (brief?.treatments?.picked && !facts.songNeeded && notBuilt(document) && appSeenWithin() && ctx.radioSongOf(document)) facts.radio = radioPhase(await agentState.read(document.id));
     // A measured song puts the drafted payoff on its drop (draftSpine); read only while the spine is next.

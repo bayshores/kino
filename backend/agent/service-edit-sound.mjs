@@ -273,14 +273,6 @@ export function createServiceEditSound(ctx) {
     const entries = everything ? [] : (Array.isArray(operation.at) ? operation.at : [operation.at]).map((entry) => (entry && typeof entry === "object" ? entry : { at: entry }));
     const needsActions = everything || entries.some((entry) => typeof entry.at === "string");
     const { all = [] } = needsActions ? await sceneSoundActions(document, scene) : {};
-    // The edit kit downloads in the background on the first placement by action (sound-kit.mjs
-    // start, never awaited): this pass uses what is on disk now, and the receipt says so.
-    let kitNote = null;
-    if (needsActions && all.length) {
-      const kit = deps.soundLibrary?.ensureKit?.();
-      if (kit?.state === "downloading") kitNote = `edit kit downloading (${kit.have} of ${kit.of} packs so far): the next pass uses it`;
-      else if (kit?.state === "failed") kitNote = `edit kit not fetched (${kit.reason}); ${kit.have} of ${kit.of} packs on disk, tried again in 30 min`;
-    }
     const media = (await deps.listMedia?.()) ?? [];
     const offered = needsActions ? offersForActions(all, document, scene, media) : {};
     const taken = new Set();
@@ -301,9 +293,7 @@ export function createServiceEditSound(ctx) {
         const peaks = await audioPeaks.get(fileOnDisk).catch(() => null);
         // An effect (3 s or shorter) is measured with 0.4 s of silence after it, so its loudest 400 ms
         // window is read even when the sound is shorter than one. The plain curve misses that window
-        // (a 0.3 s file reads [null, null, -12.5]), and the catalog peak less a guessed 12 dB stood in:
-        // the run 8 render then heard the effects 0 to 0.7 LU over the song's momentary reading
-        // (.scratch/barwave/wave/sounds-on-actions-review/RESULT.md has the before and after).
+        // (a 0.3 s file reads [null, null, -12.5]), so padding keeps short hits accurate against the mix.
         const curve = await (!(Number(file.duration) > 3) ? measureLoudnessCurve(fileOnDisk, undefined, { pad: 0.4 }) : Promise.reject(new Error("long")))
           .catch(() => loudnessCurves.get(fileOnDisk)).catch(() => null);
         measured.set(src, { peaks, curve });
@@ -399,7 +389,6 @@ export function createServiceEditSound(ctx) {
     const next = parseDocument(applyOperations(document, [resolved], context));
     const capped = await roomForPlaced(document, scene, next.scenes.find((item) => item.id === scene.id));
     const report = work.reports?.get(resolved);
-    if (report && kitNote) report.summary += ` · ${kitNote}`;
     if (report && capped.length) {
       report.peaks = capped;
       report.summary += ` · peak: ${capped.map(roomLine).join("; ")}; so the mix stays under the limiter (${LIMITER_CEILING_DB} dBFS)`;

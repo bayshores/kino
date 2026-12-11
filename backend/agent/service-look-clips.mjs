@@ -37,8 +37,8 @@ export function createServiceLookClips(ctx) {
   // Whether the person turned on sound search in Settings (backend/sound-search.mjs).
   const soundSearchOn = () => Boolean(deps.soundSearch?.enabled?.());
 
-  // Songs can be found without the web search switch (YouTube through yt-dlp; index.mjs sets
-  // songSearch), so the no-music fix and the sound stop push a real song.
+  // Song search follows the web search switch in Settings (Openverse and Internet Archive), unless
+  // deps.songSearch overrides it in tests.
   const songSearchOn = () => Boolean(deps.songSearch?.()) || soundSearchOn();
 
   // Whether a need may offer found footage: the footage finder is here, its topic is offered and

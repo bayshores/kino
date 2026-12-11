@@ -126,7 +126,7 @@ export function createServiceNotes(ctx) {
     const projectId = record.document.id;
     if (input.apply !== undefined) return radioApply(record, input);
     const found = radioSongOf(record.document, input.scene === undefined ? null : record.document.scenes.find((each) => each.id === input.scene || each.name === input.scene));
-    if (!found) throw new AgentError("bad_input", 'radio needs a song in the video: import one first (library {topic:"soundtrack"} finds real songs).', { safeToRetry: true });
+    if (!found) throw new AgentError("bad_input", 'radio needs a song in the video: import one first (library {topic:"soundtrack"} searches Creative Commons music, or library {topic:"music"} lists built-in tracks).', { safeToRetry: true });
     const { scene, layer } = found;
     const length = input.length === undefined ? null : Number(input.length);
     if (length !== null && !(length >= 5 && length <= 600)) throw new AgentError("bad_input", "length is the video's length in seconds, 5 to 600.");
