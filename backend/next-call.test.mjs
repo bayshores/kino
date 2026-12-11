@@ -153,6 +153,12 @@ test("the pick: someone at the app gets a filled sketch round (also under just s
   const other = { ...brief, treatments: { ...treatments, list: list.map((entry) => ({ ...entry, idea: `${entry.idea}, again` })) } };
   assert.match(statusMove({ brief: other, tries: [round("none")] }, { ...video, appSeen: true }).step, /^show sketches: their pick in the app/);
   assert.equal(statusMove({ brief, tries: [round("waiting")] }, video).step, "pick a treatment, with why", "the app went away");
+  // A reply in chat after the sketches were shown ends the wait, and other treatments written after it get no second round.
+  const asked = { ...round("waiting"), createdAt: "2026-12-11T04:35:00.000Z" };
+  const reply = (at) => ({ ...brief, log: [{ q: "Which treatment (A, B or C)?", a: "none. use real recordings", at }] });
+  assert.match(statusMove({ brief: reply("2026-12-11T05:18:00.000Z"), tries: [asked] }, { ...video, appSeen: true }).step, /^they answered the sketches in chat: "none\. use real recordings": save the treatment/);
+  assert.match(statusMove({ brief: reply("2026-12-11T04:00:00.000Z"), tries: [asked] }, { ...video, appSeen: true }).step, /their sketch pick in the app/, "a reply from before these sketches does not answer them");
+  assert.equal(statusMove({ brief: { ...other, log: reply("2026-12-11T05:18:00.000Z").log }, tries: [asked] }, { ...video, appSeen: true }).step, "pick a treatment, with why");
   const yourCall = { ...brief, log: [{ q: "Which treatment (A, B or C)?", a: "your call" }] };
   assert.equal(statusMove({ brief: yourCall }, { ...video, appSeen: true }).step, "pick a treatment, with why");
   // The sketch round's answer ends the turn when someone is at the app; with no one there the agent goes on.

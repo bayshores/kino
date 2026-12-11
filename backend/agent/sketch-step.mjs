@@ -53,6 +53,18 @@ export function sketchCall(treatments, files = []) {
 }
 
 // While a round waits for their pick: recording a reply in words ("your call") moves on.
+// They answered the sketches in the chat, in words that are not "your call": the sketch round
+// stops waiting (a run stayed locked after "none, use real recordings" and left kino).
+export const CHAT_STEP = "they answered the sketches in chat";
+const chatStep = (words) => `${CHAT_STEP}: "${words.length > 120 ? `${words.slice(0, 117)}...` : words}": save the treatment their words name ({pick, quote}), your own pick when they left it open ({pick, why}), or 5 other treatments when they want none of these`;
+/** Their last reply in words to the pick question since the newest sketch round was shown, or "". */
+export function chatReply(state, replies = []) {
+  const shown = (state?.tries ?? []).findLast((round) => round?.sketch);
+  if (!shown) return "";
+  const reply = replies.findLast((entry) => String(entry?.a ?? "").trim() && (!entry.at || !shown.createdAt || entry.at >= shown.createdAt));
+  return reply ? String(reply.a).trim() : "";
+}
+
 export const WAIT_CALL = { tool: "notes", input: { action: "brief", log: [{ q: PICK_QUESTION, a: "<their reply>" }] } };
 
 /**
@@ -60,13 +72,19 @@ export const WAIT_CALL = { tool: "notes", input: { action: "brief", log: [{ q: P
  * never asked again: once it ended without a pick (skipped, failed) or the app went away, the
  * pick is the agent's own. "None of these" is an answer, not a missing pick: other treatments
  * come next (`otherCall` saves them), and a new set of treatments gets its own round.
- * `own` is true under "just start" or a pick left to the agent.
+ * `own` is true under "just start" or a pick left to the agent. `replies` are the brief log's
+ * answers to the pick question: one given in chat after the sketches were shown ends the wait,
+ * and treatments written after it get no second round (the chat is where they answer now).
  */
-export function pickStep(state, treatments, { appSeen = false, own = false, files = [], leftToAgent = false, songCall = null, otherCall = null } = {}) {
+export function pickStep(state, treatments, { appSeen = false, own = false, files = [], leftToAgent = false, songCall = null, otherCall = null, replies = [] } = {}) {
   const ownPick = { step: "pick a treatment, with why", call: { tool: "notes", input: { action: "brief", fields: { treatments: { ...OWN_PICK_CALL } } } } };
   if (leftToAgent) return ownPick;
   const round = sketchRoundFor(state, treatments);
+  const said = chatReply(state, replies);
+  if (said && !round) return ownPick;
   if (round) {
+    if (said && appSeen && (round.status === "rendering" || round.status === "waiting"))
+      return { step: chatStep(said), call: { tool: "notes", input: { action: "brief", fields: { treatments: { pick: "<A, B or C>", quote: "<their words>" } } } } };
     if (appSeen && (round.status === "rendering" || round.status === "waiting")) return { step: `their sketch pick in the app (${round.id}): end your turn`, call: WAIT_CALL };
     // Their note (typed with the answer) rides on the step: an agent reads `next:` before the inbox.
     if (round.status === "none" && otherCall) return { step: round.words ? `${OTHER_STEP}; their note: "${round.words}"` : OTHER_STEP, call: otherCall };
@@ -83,9 +101,9 @@ export function pickStep(state, treatments, { appSeen = false, own = false, file
  * "wait" (their pick is waiting in the app), "other" (they liked none: other treatments first) or null (no round: the pick is asked or the agent's own).
  * The treatments text (treatments.mjs treatmentsText) says the same thing as the step.
  */
-export function sketchPhase(state, treatments, { appSeen = false, leftToAgent = false, songCall = null } = {}) {
+export function sketchPhase(state, treatments, { appSeen = false, leftToAgent = false, songCall = null, replies = [] } = {}) {
   if (!treatments?.list || treatments.picked) return null;
-  const step = pickStep(state, treatments, { appSeen, own: true, leftToAgent, songCall, otherCall: {} })?.step ?? "";
+  const step = pickStep(state, treatments, { appSeen, own: true, leftToAgent, songCall, otherCall: {}, replies })?.step ?? "";
   return step === SONG_FIRST_STEP ? "songs" : step.startsWith(OTHER_STEP) ? "other" : step.startsWith(SKETCH_STEP) ? "show" : step.startsWith("their sketch pick") ? "wait" : null;
 }
 
