@@ -6,7 +6,11 @@
 // - A chat goes on with `--resume <session id>`, run in the same folder as its first turn.
 // - `stream: true` prints one JSON line per event (stream-json), which readClaudeLine turns into
 //   kino's turn events. Without it the answer is one JSON object whose `result` is the final message.
+// - Signed in: `claude auth status` (its exit code and `loggedIn`; nothing else of its answer is
+//   read or kept). kino reads no token or credential file.
 import path from "node:path";
+import { AGENT_APPS } from "../../../engine/agentApps.js";
+import { isSignedOutText, parseJsonObject, UNKNOWN_COMMAND } from "./output.mjs";
 
 export const READ_TOOLS = Object.freeze(["Read", "Glob", "Grep", "WebSearch", "WebFetch"]);
 
@@ -52,3 +56,23 @@ export function readClaudeLine(line) {
   }
   return [];
 }
+
+/** Signed in, from `claude auth status`: true, false, or null when it did not say. */
+async function checkSignedIn({ program, env, run }) {
+  const { code, out } = await run(program, ["auth", "status"], { env });
+  if (UNKNOWN_COMMAND.test(out)) return null;
+  const parsed = parseJsonObject(out);
+  if (parsed && typeof parsed.loggedIn === "boolean") return parsed.loggedIn;
+  if (isSignedOutText(out)) return false;
+  if (code === 1) return false;
+  if (code === 0 && /\blogged in\b|\bauthenticated\b/i.test(out)) return true;
+  return null;
+}
+
+/** Claude Code behind the adapter seam (providers/index.mjs). */
+export const adapter = Object.freeze({
+  meta: AGENT_APPS["claude-code"],
+  command: ({ program, prompt, folder, session, model, tools, stream }) => ({ program, args: claudeArgs({ prompt, folder, session, model, tools, stream }), env: {}, files: [] }),
+  readLine: readClaudeLine,
+  checkSignedIn,
+});

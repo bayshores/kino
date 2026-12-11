@@ -3,17 +3,14 @@
 // Shared across PromptBox, ChatView, Voice, Crew, Settings, and Dashboard SSE readiness events so
 // a single recheck updates every view immediately with zero idle polling.
 import { useCallback, useEffect, useState } from "react";
+import { agentApp, AGENT_APP_LIST } from "../../engine/agentApps.js";
 import { agentApps } from "./api.js";
 
 const APPS_KEPT_MS = 60_000;
 const FOCUS_RECHECK_MIN_MS = 2_000;
 
-/** Built-in agent apps kino can launch directly, with official install pages and sign-in commands. */
-export const AGENT_APP_DIRECTORY = Object.freeze([
-  Object.freeze({ kind: "claude-code", label: "Claude Code", signIn: "claude auth login", installUrl: "https://code.claude.com/docs/en/overview" }),
-  Object.freeze({ kind: "codex", label: "Codex", signIn: "codex login", installUrl: "https://github.com/openai/codex" }),
-  Object.freeze({ kind: "agy", label: "Antigravity", signIn: "agy", installUrl: "https://antigravity.google/download" }),
-]);
+/** Built-in agent apps kino can launch directly, with official install pages and sign-in commands (engine/agentApps.js). */
+export { AGENT_APP_LIST };
 
 let known = null;
 let asking = null;
@@ -65,7 +62,7 @@ export function refreshAgentApps(fresh = true) {
 
 /** Opens the official install page for a built-in agent app (Mac desktop IPC or browser tab). */
 export async function openInstallForAgent(kind) {
-  const entry = AGENT_APP_DIRECTORY.find((item) => item.kind === kind);
+  const entry = agentApp(kind);
   if (!entry) return { ok: false, error: "Unknown agent app." };
   if (globalThis.window?.kinoDesktop?.openInstallPage) {
     return globalThis.window.kinoDesktop.openInstallPage(kind);

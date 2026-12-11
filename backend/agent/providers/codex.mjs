@@ -8,7 +8,10 @@
 // - A chat goes on with `codex exec resume <session id> <prompt>`.
 // - `stream: true` prints one JSON line per event (--json), which readCodexLine turns into kino's
 //   turn events. The final message is also written to <folder>/last.txt (-o).
+// - Signed in: `codex login status` (its exit code). kino reads no token or credential file.
 import path from "node:path";
+import { AGENT_APPS } from "../../../engine/agentApps.js";
+import { isSignedOutText, UNKNOWN_COMMAND } from "./output.mjs";
 
 const tomlString = (text) => JSON.stringify(String(text));
 const tomlTable = (values) => `{${Object.entries(values).map(([key, value]) => `${key}=${tomlString(value)}`).join(",")}}`;
@@ -48,3 +51,19 @@ export function readCodexLine(line) {
   if (line?.type === "error" && line.message) return [{ type: "problem", text: String(line.message) }];
   return [];
 }
+
+/** Signed in, from `codex login status`: true, false, or null when it did not say. */
+async function checkSignedIn({ program, env, run }) {
+  const { code, out } = await run(program, ["login", "status"], { env });
+  if (code == null || UNKNOWN_COMMAND.test(out)) return null;
+  if (isSignedOutText(out)) return false;
+  return code === 0;
+}
+
+/** Codex behind the adapter seam (providers/index.mjs). */
+export const adapter = Object.freeze({
+  meta: AGENT_APPS.codex,
+  command: ({ program, prompt, folder, mcp, session, model, tools, stream }) => ({ program, args: codexArgs({ prompt, folder, mcp, session, model, tools, stream }), env: {}, files: [] }),
+  readLine: readCodexLine,
+  checkSignedIn,
+});

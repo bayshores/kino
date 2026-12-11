@@ -4,7 +4,8 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { agentLog, boxChat, isWorking, rowSentence } from "./agentView.js";
-import { AGENT_APP_DIRECTORY, openSignInTerminal, pickedApp, useAgentApps } from "./agentApps.js";
+import { agentApp } from "../../engine/agentApps.js";
+import { openSignInTerminal, pickedApp, useAgentApps } from "./agentApps.js";
 import { copyText } from "./copyText.js";
 import { noteState, timeOfDay } from "./format.js";
 import { needsYouRows } from "./state.js";
@@ -42,7 +43,7 @@ function parseTimeMs(iso, fallback = 0) {
 const SIGN_IN_ERROR_TEXT = /not (logged|signed) in|logged out|sign in|log ?in|unauthenticated|authentication/i;
 
 function signInMetaFor(kind, label = "") {
-  const known = AGENT_APP_DIRECTORY.find((entry) => entry.kind === kind);
+  const known = agentApp(kind);
   if (known) return { kind: known.kind, label: label || known.label, signIn: known.signIn };
   return { kind: kind || null, label: label || "Agent", signIn: "" };
 }

@@ -2,59 +2,43 @@
 // kino shows no login of its own and reads no token or credential file: each app is started as
 // the program it is, and signs itself in the way it always does.
 //
+// The apps themselves are listed once in engine/agentApps.js. Each has one adapter module here
+// (claude-code.mjs, codex.mjs, agy.mjs) with the same interface:
+//   meta                   its entry in engine/agentApps.js
+//   command(options)       → {program, args, env, files} for one turn (the files go in the agent's folder)
+//   readLine(parsed)       → kino's turn events from one JSON line the turn's process printed
+//   checkSignedIn(context) → true, false, or null when the app did not say
+// Adding a fourth app is one catalog entry and one adapter module.
+//
 // One turn of any of them is one process that prints JSON lines:
-//   turnCommand(kind, options) → {program, args, env, files} (the files go in the agent's folder)
+//   turnCommand(kind, options) → {program, args, env, files}
 //   createTurnReader(kind)     → turns what the process prints into kino's turn events:
 //     {type:"session", id}          the chat's id at the agent app (the next turn continues it)
 //     {type:"words", text}          a piece of a message, as it is written
 //     {type:"said", text}           a finished message
 //     {type:"tool", name}           a tool call began
 //     {type:"end", ok, text, error} the turn's end: the final message, or one sentence why it failed
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { claudeArgs, readClaudeLine } from "./claude-code.mjs";
-import { codexArgs, readCodexLine } from "./codex.mjs";
-import { ACP_SERVER } from "./acp.mjs";
+import { AGENT_APP_KINDS, AGENT_APPS } from "../../../engine/agentApps.js";
+import { adapter as claudeCode } from "./claude-code.mjs";
+import { adapter as codex } from "./codex.mjs";
+import { adapter as agy } from "./agy.mjs";
+import { isSignedOutText } from "./output.mjs";
 
-export const ACP_RUN = path.join(path.dirname(fileURLToPath(import.meta.url)), "acp-run.mjs");
+export { ACP_RUN } from "./agy.mjs";
+export { isSignedOutText };
 
-// `tools`: how the agent is told to name kino's tools. `signIn`: the command that signs it in.
-// `installUrl`: official installation page shown when the app is not installed yet.
-export const PROVIDERS = Object.freeze({
-  "claude-code": Object.freeze({
-    kind: "claude-code",
-    label: "Claude Code",
-    program: "claude",
-    variable: "KINO_CLAUDE",
-    signIn: "claude auth login",
-    installUrl: "https://code.claude.com/docs/en/overview",
-    tools: "mcp__kino__*",
-  }),
-  codex: Object.freeze({
-    kind: "codex",
-    label: "Codex",
-    program: "codex",
-    variable: "KINO_CODEX",
-    signIn: "codex login",
-    installUrl: "https://github.com/openai/codex",
-    tools: "the tools of the kino MCP server",
-  }),
-  agy: Object.freeze({
-    kind: "agy",
-    label: "Antigravity",
-    program: "agy",
-    variable: "KINO_AGY",
-    signIn: "agy",
-    installUrl: "https://antigravity.google/download",
-    tools: `mcp_${ACP_SERVER}_*`,
-  }),
-});
-export const PROVIDER_KINDS = Object.freeze(Object.keys(PROVIDERS));
+const ADAPTERS = Object.freeze({ [claudeCode.meta.kind]: claudeCode, [codex.meta.kind]: codex, [agy.meta.kind]: agy });
+for (const kind of AGENT_APP_KINDS) if (!ADAPTERS[kind]) throw new Error(`engine/agentApps.js lists "${kind}" but no adapter starts it.`);
 
-const SIGNED_OUT_TEXT = /not (logged|signed) in|logged out|log ?in required|please (run )?.{0,40}log ?in|sign in to|unauthori[sz]ed|unauthenticated|authentication|invalid api key|no credentials|credentials?\b|\b401\b/i;
+/** The agent apps by kind (engine/agentApps.js): label, program, variable, signIn, installUrl, tools. */
+export const PROVIDERS = AGENT_APPS;
+export const PROVIDER_KINDS = AGENT_APP_KINDS;
 
-/** True when agent output indicates the app is signed out or missing authentication. */
-export const isSignedOutText = (text) => SIGNED_OUT_TEXT.test(String(text ?? ""));
+function adapterOf(kind, what) {
+  const adapter = Object.hasOwn(ADAPTERS, kind) ? ADAPTERS[kind] : null;
+  if (!adapter) throw new Error(`kino cannot ${what} "${kind}".`);
+  return adapter;
+}
 
 /**
  * The command of one turn.
@@ -66,18 +50,18 @@ export const isSignedOutText = (text) => SIGNED_OUT_TEXT.test(String(text ?? "")
  * - stream: print events as they happen (a chat) instead of one answer at the end
  */
 export function turnCommand(kind, { program, prompt, folder, mcp, node = { command: process.execPath, env: {} }, session = null, model = null, tools = "kino", stream = false }) {
-  if (kind === "claude-code") return { program, args: claudeArgs({ prompt, folder, session, model, tools, stream }), env: {}, files: [] };
-  if (kind === "codex") return { program, args: codexArgs({ prompt, folder, mcp, session, model, tools, stream }), env: {}, files: [] };
-  if (kind === "agy") {
-    // The prompt goes in a private file, not on a command line; acp-run.mjs talks to `agy acp`.
-    const turn = { program, args: ["acp"], cwd: path.join(folder, "work"), mcp, prompt, session, model, tools, label: PROVIDERS.agy.label, last: path.join(folder, "last.txt") };
-    return { program: node.command, args: [ACP_RUN, path.join(folder, "turn.json")], env: node.env ?? {}, files: [{ name: "turn.json", text: JSON.stringify(turn) }] };
-  }
-  throw new Error(`kino cannot start "${kind}".`);
+  return adapterOf(kind, "start").command({ program, prompt, folder, mcp, node, session, model, tools, stream });
 }
 
-const EVENT_TYPES = ["session", "words", "said", "tool", "problem", "end"];
-const READERS = { "claude-code": readClaudeLine, codex: readCodexLine, agy: (line) => (EVENT_TYPES.includes(line?.type) ? [line] : []) };
+/**
+ * Whether the app is signed in: true, false, or null when it did not say (it took too long, or is
+ * too old to have the command). `context` is {program, env, cwd, run, acp}: `run(program, args,
+ * {env})` answers {code, out}; `acp` replaces Antigravity's ACP check (tests).
+ */
+export function checkSignedIn(kind, context) {
+  return adapterOf(kind, "check").checkSignedIn(context);
+}
+
 const NOISE_KEPT = 2000;
 
 /** One plain sentence about why an agent app stopped, from what it printed last. */
@@ -101,8 +85,7 @@ export function failureWords(kind, output, code = null) {
  * final message (the last thing the agent said) or a plain sentence why it failed.
  */
 export function createTurnReader(kind) {
-  const read = READERS[kind];
-  if (!read) throw new Error(`kino cannot read "${kind}".`);
+  const read = adapterOf(kind, "read").readLine;
   let buffer = "";
   let noise = "";
   let lastSaid = "";

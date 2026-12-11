@@ -4,7 +4,6 @@
 // and Send. All three popovers portal into .dash via popover.js so overflow containers never clip them.
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  AGENT_APP_DIRECTORY,
   ffmpegCommandInfo,
   needsReadinessAttention,
   openInstallForAgent,
@@ -25,7 +24,6 @@ import { fpsLabel } from "../../engine/frameRate.js";
 import "./promptBox.css";
 
 export {
-  AGENT_APP_DIRECTORY,
   ffmpegCommandInfo,
   needsReadinessAttention,
   openInstallForAgent,
