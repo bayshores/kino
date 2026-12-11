@@ -56,9 +56,7 @@ export function createCollaborationHub({
     if (rosterChanged) presence(projectId);
   }
 
-  function broadcast(projectId, message, options = {}) {
-    const except = options && typeof options === "object" && "readyState" in options ? options : options?.except;
-    const focus = options && typeof options === "object" && !("readyState" in options) ? options.focus ?? null : null;
+  function broadcast(projectId, message, { except = null, focus = null } = {}) {
     if (message.type === "document") {
       reconcilePresence(projectId, message.document);
       dashboard.publish({ type: "document", projectId, rev: message.revision, actor: message.actor ?? null, focus });

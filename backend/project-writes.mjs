@@ -1,6 +1,7 @@
 // Deep Project Writes module: owns the serialized write sequence (file mutation lock, store update,
 // media-use retention, edit-focus calculation, WebSocket broadcast, presence reconciliation, and
 // dashboard publishing) for every project, folder, and share write across HTTP routes and agents.
+import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { mkdir } from "node:fs/promises";
 import { documentChanges } from "../engine/documentChanges.js";
@@ -45,14 +46,17 @@ export function createProjectWrites({
   cancelProjectRenders = async () => {},
   operationContext = async () => ({}),
 }) {
-  async function withLock(locked, work) {
-    if (locked) return work();
+  const lockContext = new AsyncLocalStorage();
+
+  /** Runs `work` under the file mutation lock; reentrant within the same async execution tree. */
+  async function runLocked(work) {
+    if (lockContext.getStore() === true) return work();
     const release = await acquireFileMutation();
-    try { return await work(); } finally { release(); }
+    try { return await lockContext.run(true, work); } finally { release(); }
   }
 
-  function createProject(document, { folderId = null, access = OWNER_ACCESS, publishProjects = false, locked = false } = {}) {
-    return withLock(locked, async () => {
+  function createProject(document, { folderId = null, access = OWNER_ACCESS, publishProjects = false } = {}) {
+    return runLocked(async () => {
       const created = await store.createProject(document, folderId);
       await media.rememberMediaUse(document.id, [document], access);
       if (publishProjects) dashboard.publish({ type: "projects" });
@@ -60,8 +64,8 @@ export function createProjectWrites({
     });
   }
 
-  function duplicateProject(id, { name, access = OWNER_ACCESS, publishProjects = false, locked = false } = {}) {
-    return withLock(locked, async () => {
+  function duplicateProject(id, { name, access = OWNER_ACCESS, publishProjects = false } = {}) {
+    return runLocked(async () => {
       const duplicate = await store.duplicateProject(id, name);
       await media.rememberMediaUse(duplicate.document.id, [duplicate.document], access);
       if (publishProjects) dashboard.publish({ type: "projects" });
@@ -70,8 +74,8 @@ export function createProjectWrites({
   }
 
   /** Saves an agent document edit, records media use, computes edit focus, and broadcasts. */
-  function saveAgentDocument(projectId, before, document, expectedRevision, { request, actor = "mcp", resultMetadata, locked = false } = {}) {
-    return withLock(locked, async () => {
+  function saveAgentDocument(projectId, before, document, expectedRevision, { request, actor = "mcp", resultMetadata } = {}) {
+    return runLocked(async () => {
       const updated = await store.updateProject(projectId, document, expectedRevision, { request, resultMetadata });
       if (updated.document) {
         await media.rememberMediaUse(projectId, [before, updated.document], OWNER_ACCESS);
@@ -86,8 +90,8 @@ export function createProjectWrites({
   }
 
   /** Saves a full-document HTTP PUT with 3-way merge, media access check, media use, and broadcast. */
-  function saveProjectDocument(id, { record, document, revision, actor, access = OWNER_ACCESS, locked = false }) {
-    return withLock(locked, async () => {
+  function saveProjectDocument(id, { record, document, revision, actor, access = OWNER_ACCESS }) {
+    return runLocked(async () => {
       const parsed = parseDocument(document);
       if (parsed.id !== id) throw new Error("Project ID cannot change.");
       await media.assertMediaAccess(parsed, access);
@@ -115,8 +119,8 @@ export function createProjectWrites({
   }
 
   /** Applies an HTTP operations request with idempotency, rebase, media checks, and broadcast. */
-  function applyProjectOperations(id, { record, input, access = OWNER_ACCESS, locked = false }) {
-    return withLock(locked, async () => {
+  function applyProjectOperations(id, { record, input, access = OWNER_ACCESS }) {
+    return runLocked(async () => {
       if (!Number.isSafeInteger(input.revision) || input.revision < 1)
         throw new Error("Expected revision must be a positive integer.");
       const request = createOperationRequest(input, access.grantId || "owner");
@@ -150,20 +154,20 @@ export function createProjectWrites({
     });
   }
 
-  function renameProject(id, name, { locked = false } = {}) {
-    return withLock(locked, async () => {
+  function renameProject(id, name) {
+    return runLocked(async () => {
       const updated = await store.renameProject(id, name);
       collaboration.broadcast(id, { type: "document", document: updated.document, revision: updated.revision, actor: "workspace" });
       return updated;
     });
   }
 
-  function moveProject(id, folderId, { locked = false } = {}) {
-    return withLock(locked, () => store.moveProject(id, folderId));
+  function moveProject(id, folderId) {
+    return runLocked(() => store.moveProject(id, folderId));
   }
 
-  function archiveProject(id, { locked = false } = {}) {
-    return withLock(locked, async () => {
+  function archiveProject(id) {
+    return runLocked(async () => {
       await cancelProjectRenders(id).catch(() => {});
       const result = await store.trashProject(id);
       collaboration.projectUnavailable(id, "trashed");
@@ -171,12 +175,12 @@ export function createProjectWrites({
     });
   }
 
-  function restoreProject(id, { locked = false } = {}) {
-    return withLock(locked, () => store.restoreProject(id));
+  function restoreProject(id) {
+    return runLocked(() => store.restoreProject(id));
   }
 
-  function deleteFolder(id, { locked = false } = {}) {
-    return withLock(locked, async () => {
+  function deleteFolder(id) {
+    return runLocked(async () => {
       const result = await store.deleteFolder(id);
       for (const projectId of result.trashedProjectIds) {
         await cancelProjectRenders(projectId).catch(() => {});
@@ -186,16 +190,16 @@ export function createProjectWrites({
     });
   }
 
-  function revokeShare(projectId, grantId, { locked = false } = {}) {
-    return withLock(locked, async () => {
+  function revokeShare(projectId, grantId) {
+    return runLocked(async () => {
       const result = await shares.revoke(projectId, grantId);
       collaboration.revokeGrantSockets(projectId, grantId);
       return result;
     });
   }
 
-  function deleteProjectForever(id, confirm, { record: existingRecord = null, locked = false } = {}) {
-    return withLock(locked, async () => {
+  function deleteProjectForever(id, confirm, { record: existingRecord = null } = {}) {
+    return runLocked(async () => {
       if (confirm !== true) throw new Error("Deleting a file forever requires confirm: true.");
       const record = existingRecord ?? await store.getProject(id);
       if (!record?.trashedAt) throw new Error("Move this project to Trash before deleting it forever.");
@@ -222,6 +226,7 @@ export function createProjectWrites({
   }
 
   return {
+    runLocked,
     createProject,
     duplicateProject,
     saveAgentDocument,

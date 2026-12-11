@@ -5,13 +5,13 @@ import { checkedEasingValue } from "../engine/easing.js";
 import { normalizeSavedTextEffect } from "../engine/savedTextEffects.js";
 import { isRecord } from "../engine/numbers.js";
 
-export const STORE_VERSION = 1;
+const STORE_VERSION = 1;
 export const MAX_PROJECT_NAME = 120;
 export const MAX_FOLDER_NAME = 80;
-export const MAX_EASING_NAME = 120;
+const MAX_EASING_NAME = 120;
 export const MAX_EASINGS = 500;
 export const MAX_TEXT_EFFECTS = 1_000;
-export const MAX_TEXT_EFFECT_RECORD_BYTES = 256 * 1024;
+const MAX_TEXT_EFFECT_RECORD_BYTES = 256 * 1024;
 export const HISTORY_LIMIT = 50;
 export const REQUEST_LIMIT = 100;
 
@@ -75,7 +75,7 @@ export function validateName(value, label, maxLength) {
   return name;
 }
 
-export function validateTrimmedName(value, label, maxLength, code) {
+function validateTrimmedName(value, label, maxLength, code) {
   if (typeof value !== "string")
     throw new StoreError(`${label} must be a string.`, code);
   const name = value.trim();

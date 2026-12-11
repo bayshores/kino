@@ -151,7 +151,7 @@ async function audioChannelCount(path, signal) {
 }
 
 /** How many seconds of a clip play in an export `duration` seconds long. */
-export function clipLength(audio, duration) {
+function clipLength(audio, duration) {
   return Math.min(audio.duration > 0 ? audio.duration : duration, duration - audio.start);
 }
 

@@ -38,7 +38,7 @@ export function createApiRoutes({
   media, projectWrites, collaboration, dashboard, dashboardRoutes, agentService,
   exportBatches, exportProgress, activeExports, audioPeaks, mediaPosters, ownerSessions,
   machineSettings, videoDefaults, noteRender,
-  authorize, requireOwner, requireProject, requireEdit, acquireFileMutation, safeId,
+  authorize, requireOwner, requireProject, requireEdit, safeId,
 }) {
   async function exportInput(input, access) {
     if (!access.canExport) forbidden("This link does not permit exporting.");
@@ -207,35 +207,35 @@ export function createApiRoutes({
     if (!record) return json(res, 404, { error: "This project could not be found." });
     if (parts.length === 3 && method === "GET") return json(res, 200, { ...record, access });
     if (parts.length === 4 && parts[3] === "duplicate" && method === "POST")
-      return json(res, 201, await projectWrites.duplicateProject(id, { access, locked: true }));
+      return json(res, 201, await projectWrites.duplicateProject(id, { access }));
     if (parts.length === 4 && parts[3] === "permanent" && method === "DELETE") {
       const input = await body(req);
-      return json(res, 200, await projectWrites.deleteProjectForever(id, input?.confirm, { record, locked: true }));
+      return json(res, 200, await projectWrites.deleteProjectForever(id, input?.confirm, { record }));
     }
     if (parts[3] === "shares") {
       requireOwner(access);
       if (parts.length === 4 && method === "GET") return json(res, 200, { shares: await shares.list(id) });
       if (parts.length === 4 && method === "POST") return json(res, 201, await shares.create(id, await body(req)));
-      if (parts.length === 5 && method === "DELETE") return json(res, 200, await projectWrites.revokeShare(id, parts[4], { locked: true }));
+      if (parts.length === 5 && method === "DELETE") return json(res, 200, await projectWrites.revokeShare(id, parts[4]));
     }
     if (parts.length === 3 && method === "PUT") {
       requireEdit(access);
       const input = await body(req);
       return json(res, 200, await projectWrites.saveProjectDocument(id, {
-        record, document: input.document, revision: input.revision, actor: input.actor, access, locked: true,
+        record, document: input.document, revision: input.revision, actor: input.actor, access,
       }));
     }
     if (parts[3] === "operations" && method === "POST") {
       requireEdit(access);
-      return json(res, 200, await projectWrites.applyProjectOperations(id, { record, input: await body(req), access, locked: true }));
+      return json(res, 200, await projectWrites.applyProjectOperations(id, { record, input: await body(req), access }));
     }
     if (parts.length === 3 && method === "DELETE") {
       requireOwner(access);
-      return json(res, 200, await projectWrites.archiveProject(id, { locked: true }));
+      return json(res, 200, await projectWrites.archiveProject(id));
     }
     if (parts.length === 4 && parts[3] === "restore" && method === "POST") {
       requireOwner(access);
-      return json(res, 200, await projectWrites.restoreProject(id, { locked: true }));
+      return json(res, 200, await projectWrites.restoreProject(id));
     }
     if (parts.length === 3 && method === "PATCH") {
       requireOwner(access);
@@ -243,8 +243,8 @@ export function createApiRoutes({
       if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).length !== 1 ||
           !["name", "folderId"].some((key) => Object.hasOwn(input, key)))
         throw new Error("Supply either name to rename a file, or folderId to move it.");
-      if (Object.hasOwn(input, "name")) return json(res, 200, await projectWrites.renameProject(id, input.name, { locked: true }));
-      return json(res, 200, await projectWrites.moveProject(id, input.folderId, { locked: true }));
+      if (Object.hasOwn(input, "name")) return json(res, 200, await projectWrites.renameProject(id, input.name));
+      return json(res, 200, await projectWrites.moveProject(id, input.folderId));
     }
     if (parts[3] === "comments" && method === "GET") return json(res, 200, { comments: record.comments });
     if (parts[3] === "comments" && ["POST", "PATCH", "DELETE"].includes(method)) {
@@ -324,18 +324,16 @@ export function createApiRoutes({
       ...(model ? { model } : {}),
       ...(projectId ? { projectId } : {}),
     };
-    let release;
     try {
-      release = await acquireFileMutation();
-      requireEdit(await authorize(req, url));
-      const project = projectId ? await store.getProject(projectId) : null;
-      if (projectId && (!project || project.trashedAt)) throw httpError(410, "The upload's project was moved to Trash or deleted meanwhile.");
-      await writeMediaRecord(mediaRoot, id, metadata);
+      await projectWrites.runLocked(async () => {
+        requireEdit(await authorize(req, url));
+        const project = projectId ? await store.getProject(projectId) : null;
+        if (projectId && (!project || project.trashedAt)) throw httpError(410, "The upload's project was moved to Trash or deleted meanwhile.");
+        await writeMediaRecord(mediaRoot, id, metadata);
+      });
     } catch (error) {
       await rm(path.join(mediaRoot, id), { force: true });
       throw error;
-    } finally {
-      release?.();
     }
     return json(res, 201, metadata);
   }
@@ -403,6 +401,13 @@ export function createApiRoutes({
     return false;
   }
 
+  async function loadSharedProject(access) {
+    if (!access.projectId) forbidden("Open a file capability link to use this endpoint.");
+    const record = await store.getProject(access.projectId);
+    if (!record || record.trashedAt) forbidden("This shared file is unavailable.");
+    return record;
+  }
+
   async function handle(req, res, url, parts, access) {
     const method = req.method;
     const exported = await handleExportRoutes(req, res, url, parts, method, access);
@@ -429,16 +434,11 @@ export function createApiRoutes({
       });
     }
     if (url.pathname === "/api/shared-project" && method === "GET") {
-      if (!access.projectId) forbidden("Open a file capability link to use this endpoint.");
-      const record = await store.getProject(access.projectId);
-      if (!record || record.trashedAt) forbidden("This shared file is unavailable.");
+      const record = await loadSharedProject(access);
       return json(res, 200, { ...record, access });
     }
     if (url.pathname === "/api/shared-fonts" && method === "GET") {
-      if (!access.projectId) forbidden("Open a file capability link to use this endpoint.");
-      const record = await store.getProject(access.projectId);
-      if (!record || record.trashedAt) forbidden("This shared file is unavailable.");
-      const { document } = record;
+      const { document } = await loadSharedProject(access);
       const fonts = await loadProjectFonts({ catalog: fontCatalog, mediaRoot, allowedIds: await media.allowedMedia(access) });
       const errors = await ensureDocumentFonts(document, fontCatalog, { allowMissing: true, fonts });
       requireProject(await authorize(req, url), document.id);
@@ -490,7 +490,7 @@ export function createApiRoutes({
       requireOwner(access);
       const input = await body(req);
       const document = parseDocument(input.document || createDocument());
-      return json(res, 201, await projectWrites.createProject(document, { folderId: input.folderId ?? null, access, locked: true }));
+      return json(res, 201, await projectWrites.createProject(document, { folderId: input.folderId ?? null, access }));
     }
     const projectHandled = await handleProjectRoutes(req, res, parts, method, access);
     if (projectHandled !== false) return true;
@@ -498,7 +498,7 @@ export function createApiRoutes({
       requireOwner(access);
       if (parts.length === 2 && method === "POST") return json(res, 201, await store.createFolder((await body(req)).name));
       if (parts.length === 3 && method === "PATCH") return json(res, 200, await store.renameFolder(parts[2], (await body(req)).name));
-      if (parts.length === 3 && method === "DELETE") return json(res, 200, await projectWrites.deleteFolder(parts[2], { locked: true }));
+      if (parts.length === 3 && method === "DELETE") return json(res, 200, await projectWrites.deleteFolder(parts[2]));
     }
     const mediaHandled = await handleMediaRoutes(req, res, url, parts, method, access);
     if (mediaHandled !== false) return true;

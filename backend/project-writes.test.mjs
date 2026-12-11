@@ -118,3 +118,102 @@ test("openProjectWrites deleteFolder trashes contained projects and cancels thei
   assert.deepEqual(spy.cancelledRenders, ["in-folder"]);
   assert.deepEqual(spy.unavailable, [{ projectId: "in-folder", state: "trashed" }]);
 });
+
+test("openProjectWrites handles saveProjectDocument 3-way merge, applyProjectOperations idempotency/rebase, rename/move/restore, and reentrant serialization", async (t) => {
+  const dataRoot = await mkdtemp(path.join(tmpdir(), "kino-project-writes-ops-"));
+  t.after(() => rm(dataRoot, { recursive: true, force: true }));
+  const spy = makeRecorder();
+  const writes = await openProjectWrites({
+    dataRoot,
+    dashboard: spy.dashboard,
+    collaboration: spy.collaboration,
+    cancelProjectRenders: spy.cancelProjectRenders,
+  });
+
+  const doc = createDocument({ id: "proj-ops", name: "Initial" });
+  const sceneId = doc.scenes[0].id;
+  doc.scenes[0].layers.push(
+    { id: "box-a", type: "rectangle", name: "Box A", x: 10, y: 10, width: 100, height: 100, fill: "#111111" },
+    { id: "box-b", type: "rectangle", name: "Box B", x: 200, y: 10, width: 100, height: 100, fill: "#222222" },
+  );
+  const created = await writes.createProject(doc);
+
+  // saveProjectDocument: rev 1 -> rev 2 moves box-a, then a stale PUT based on rev 1 moves box-b and 3-way merges both edits.
+  const rev2Doc = structuredClone(created.document);
+  rev2Doc.scenes[0].layers[0].x = 55;
+  const rev2 = await writes.saveProjectDocument("proj-ops", {
+    record: created, document: rev2Doc, revision: 1, actor: "alice",
+  });
+  assert.equal(rev2.revision, 2);
+  assert.equal(spy.broadcasts.at(-1).message.revision, 2);
+
+  const staleDoc = structuredClone(created.document);
+  staleDoc.scenes[0].layers[1].x = 333;
+  const merged = await writes.saveProjectDocument("proj-ops", {
+    record: rev2, document: staleDoc, revision: 1, actor: "bob",
+  });
+  assert.equal(merged.revision, 3);
+  assert.equal(merged.document.scenes[0].layers[0].x, 55, "3-way merge preserves rev 2 box-a edit");
+  assert.equal(merged.document.scenes[0].layers[1].x, 333, "3-way merge applies concurrent box-b edit");
+  assert.equal(spy.broadcasts.at(-1).message.revision, 3);
+
+  // applyProjectOperations: applies op, replays idempotently on same requestId, and rebases stale revision.
+  const opInput = {
+    revision: 3,
+    requestId: "req-1",
+    actor: "mcp",
+    operations: [{ type: "update_layers", sceneId, layerIds: ["box-a"], properties: { y: 77 } }],
+  };
+  const applied = await writes.applyProjectOperations("proj-ops", { record: merged, input: opInput });
+  assert.equal(applied.revision, 4);
+  assert.equal(applied.document.scenes[0].layers[0].y, 77);
+  assert.equal(spy.broadcasts.at(-1).message.author, "An agent");
+
+  const broadcastsBeforeReplay = spy.broadcasts.length;
+  const replayed = await writes.applyProjectOperations("proj-ops", { record: applied, input: opInput });
+  assert.equal(replayed.revision, 4, "idempotent replay returns the original result without bumping revision");
+  assert.equal(spy.broadcasts.length, broadcastsBeforeReplay);
+
+  const rebased = await writes.applyProjectOperations("proj-ops", {
+    record: applied,
+    input: {
+      revision: 3,
+      actor: "mcp",
+      operations: [{ type: "update_layers", sceneId, layerIds: ["box-b"], properties: { y: 88 } }],
+    },
+  });
+  assert.equal(rebased.revision, 5);
+  assert.equal(rebased.rebased, true);
+  assert.equal(rebased.document.scenes[0].layers[1].y, 88);
+
+  // renameProject, moveProject, archiveProject, and restoreProject.
+  const folder = await writes.store.createFolder("Active");
+  const moved = await writes.moveProject("proj-ops", folder.id);
+  assert.equal(moved.folderId, folder.id);
+
+  // Nested reentrant locking: calling renameProject inside runLocked must not deadlock.
+  const renamed = await writes.runLocked(() => writes.renameProject("proj-ops", "Renamed"));
+  assert.equal(renamed.document.name, "Renamed");
+  assert.equal(spy.broadcasts.at(-1).message.actor, "workspace");
+
+  await writes.archiveProject("proj-ops");
+  assert.ok((await writes.store.getProject("proj-ops")).trashedAt);
+  const restored = await writes.restoreProject("proj-ops");
+  assert.equal(restored.trashedAt ?? null, null);
+
+  // Concurrent runLocked calls from separate async trees still serialize strictly without overlap.
+  const events = [];
+  await Promise.all([
+    writes.runLocked(async () => {
+      events.push("a:start");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      await writes.runLocked(async () => { events.push("a:nested"); });
+      events.push("a:end");
+    }),
+    writes.runLocked(async () => {
+      events.push("b:start");
+      events.push("b:end");
+    }),
+  ]);
+  assert.deepEqual(events, ["a:start", "a:nested", "a:end", "b:start", "b:end"]);
+});

@@ -32,7 +32,7 @@ import { inBackground } from "./render-activity.mjs";
 import { rasterizeSvgAsset } from "./svg-asset.mjs";
 import { checkProxy } from "./check-proxy.mjs";
 
-export const MIME_BY_EXT = {
+const MIME_BY_EXT = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
@@ -55,7 +55,7 @@ export const MIME_BY_EXT = {
 
 const missingLocalMedia = new WeakMap();
 
-export function markMissingLocalMedia(error, mediaId) {
+function markMissingLocalMedia(error, mediaId) {
   if (error?.code === "ENOENT" && error && typeof error === "object")
     missingLocalMedia.set(error, mediaId);
   return error;
@@ -78,7 +78,7 @@ export const aborted = (signal) => {
   throw error;
 };
 
-export function mapGet(map, layer) {
+function mapGet(map, layer) {
   if (!map) return undefined;
   return map instanceof Map
     ? (map.get(layer.id) ?? map.get(layer.src))
@@ -234,14 +234,14 @@ export async function resolveLocalMediaPath(source, mediaRoot, label) {
   return filePath;
 }
 
-export function toDataUrl({ buffer, mime }) {
+function toDataUrl({ buffer, mime }) {
   if (!/^image\/(?:png|jpeg|jpg|webp|gif|avif)$/i.test(mime))
     throw new Error(`Only raster images can be embedded in these exports (received ${mime}).`);
   return `data:${mime};base64,${buffer.toString("base64")}`;
 }
 
 let transparentMediaSampleCache;
-export function transparentMediaSample() {
+function transparentMediaSample() {
   if (!transparentMediaSampleCache) {
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>';
     transparentMediaSampleCache = {
@@ -277,7 +277,7 @@ async function mediaStep(signal, step) {
   }
 }
 
-export async function webmDecoderArgs(path, signal) {
+async function webmDecoderArgs(path, signal) {
   const result = await remembered("webm-alpha", path, () => runProcess(
     process.env.KINO_FFPROBE ?? process.env.OPEN_MOTION_FFPROBE ?? "ffprobe",
     ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name:stream_tags=alpha_mode", "-of", "json", path],
@@ -320,7 +320,7 @@ function gifFramesShown(layer, durations, sceneTimes, design = false, clocks = [
 }
 
 /** GIF problems found before decoding (too large, or not decodable by browsers), from gifDecode.js. */
-export function isGifError(error) {
+function isGifError(error) {
   return error?.code === "GIF_TOO_LARGE" || error?.code === "GIF_UNREADABLE";
 }
 

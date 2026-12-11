@@ -488,14 +488,13 @@ const apiRoutes = createApiRoutes({
   media, projectWrites, collaboration, dashboard, dashboardRoutes, agentService,
   exportBatches, exportProgress, activeExports, audioPeaks, mediaPosters, ownerSessions,
   machineSettings, videoDefaults, noteRender,
-  authorize, requireOwner, requireProject, requireEdit, acquireFileMutation, safeId,
+  authorize, requireOwner, requireProject, requireEdit, safeId,
 });
 
 const server = http.createServer(async (req, res) => {
   let url;
   try { url = new URL(req.url || "/", `http://${host}:${port}`); } catch { return json(res, 400, { error: "Invalid request URL." }); }
   const parts = url.pathname.split("/").filter(Boolean);
-  let releaseFileMutation;
   try {
     if (parts[0] === "api") {
       if (url.pathname === SCRIPT_FRAME_PATH && ["GET", "HEAD"].includes(req.method)) return sendScriptFrame(req, res);
@@ -508,37 +507,42 @@ const server = http.createServer(async (req, res) => {
       let access = await authorize(req, url);
       if (url.pathname === "/api/access" && method === "GET") return json(res, 200, { access });
       const upload = parts[1] === "media" && parts.length === 2 && method === "POST";
+      const runApi = async () => {
+        if (parts[1] === "fonts" && parts[2] === "ensure" && parts.length === 3 && method === "POST") {
+          const input = await body(req);
+          let document;
+          if (access.projectId && !access.canEdit) document = (await store.getProject(access.projectId)).document;
+          else document = parseDocument(input.document);
+          requireProject(access, document.id);
+          const fonts = await loadProjectFonts({ catalog: fontCatalog, mediaRoot, allowedIds: await media.allowedMedia(access) });
+          const errors = await ensureDocumentFonts(document, fontCatalog, { allowMissing: input.allowMissing === true, fonts });
+          return json(res, 200, { ready: errors.length === 0, errors });
+        }
+        if (parts[1] === "fonts" && parts.length === 2 && method === "GET") {
+          const fonts = await loadProjectFonts({catalog: fontCatalog, mediaRoot, allowedIds: await media.allowedMedia(access)});
+          // A share link's viewer gets no legacy machine-only cached face; the owner's own window gets all.
+          return json(res, 200, access.projectId ? withoutMachineOnly(fonts.entries(), fonts.errors) : {fonts: fonts.entries(), errors: fonts.errors});
+        }
+        if (parts[1] === "fonts" && parts.length === 3 && ["GET", "HEAD"].includes(method)) {
+          const name = parts[2];
+          const entry = bundledFontRegistry.entries().find((font) => font.src === `/api/fonts/${encodeURIComponent(name)}`);
+          if (entry) return await sendFile(req, res, path.join(root, "assets/fonts", name), MIME_TYPES[path.extname(name)], false);
+          if (access.projectId && await fontCatalog.machineOnly(name)) return json(res, 403, {error: "This font is licensed for use on the owner's machine only, so it is not sent to a share link."});
+          const cached = await fontCatalog.file(name);
+          if (cached) return await sendFile(req, res, cached.path, cached.mime, false);
+          return json(res, 404, {error: "This local font was not found."});
+        }
+        const handled = await apiRoutes.handle(req, res, url, parts, access);
+        if (handled !== false) return;
+        return json(res, 404, { error: "This endpoint could not be found." });
+      };
       if (["projects", "folders", "media"].includes(parts[1]) && ["POST", "PUT", "PATCH", "DELETE"].includes(method) && !upload) {
-        releaseFileMutation = await acquireFileMutation();
-        access = await authorize(req, url);
+        return await projectWrites.runLocked(async () => {
+          access = await authorize(req, url);
+          return await runApi();
+        });
       }
-      if (parts[1] === "fonts" && parts[2] === "ensure" && parts.length === 3 && method === "POST") {
-        const input = await body(req);
-        let document;
-        if (access.projectId && !access.canEdit) document = (await store.getProject(access.projectId)).document;
-        else document = parseDocument(input.document);
-        requireProject(access, document.id);
-        const fonts = await loadProjectFonts({ catalog: fontCatalog, mediaRoot, allowedIds: await media.allowedMedia(access) });
-        const errors = await ensureDocumentFonts(document, fontCatalog, { allowMissing: input.allowMissing === true, fonts });
-        return json(res, 200, { ready: errors.length === 0, errors });
-      }
-      if (parts[1] === "fonts" && parts.length === 2 && method === "GET") {
-        const fonts = await loadProjectFonts({catalog: fontCatalog, mediaRoot, allowedIds: await media.allowedMedia(access)});
-        // A share link's viewer gets no legacy machine-only cached face; the owner's own window gets all.
-        return json(res, 200, access.projectId ? withoutMachineOnly(fonts.entries(), fonts.errors) : {fonts: fonts.entries(), errors: fonts.errors});
-      }
-      if (parts[1] === "fonts" && parts.length === 3 && ["GET", "HEAD"].includes(method)) {
-        const name = parts[2];
-        const entry = bundledFontRegistry.entries().find((font) => font.src === `/api/fonts/${encodeURIComponent(name)}`);
-        if (entry) return await sendFile(req, res, path.join(root, "assets/fonts", name), MIME_TYPES[path.extname(name)], false);
-        if (access.projectId && await fontCatalog.machineOnly(name)) return json(res, 403, {error: "This font is licensed for use on the owner's machine only, so it is not sent to a share link."});
-        const cached = await fontCatalog.file(name);
-        if (cached) return await sendFile(req, res, cached.path, cached.mime, false);
-        return json(res, 404, {error: "This local font was not found."});
-      }
-      const handled = await apiRoutes.handle(req, res, url, parts, access);
-      if (handled !== false) return;
-      return json(res, 404, { error: "This endpoint could not be found." });
+      return await runApi();
     }
     const dist = path.join(root, "dist/client");
     const relative = decodeURIComponent(url.pathname).replace(/^\/+/, "");
@@ -558,8 +562,6 @@ const server = http.createServer(async (req, res) => {
     const storeStatus = ["ERR_STORE_IO", "ERR_CORRUPT_STORE"].includes(error.code) ? 500 : error.code === "ERR_PROJECT_TRASHED" ? 410
       : ["ERR_PROJECT_NOT_FOUND", "ERR_FOLDER_NOT_FOUND", "ERR_EASING_NOT_FOUND", "ERR_TEXT_EFFECT_NOT_FOUND"].includes(error.code) ? 404 : 400;
     json(res, error.status || storeStatus, { error: error.message || "The operation could not be completed." });
-  } finally {
-    releaseFileMutation?.();
   }
 });
 
