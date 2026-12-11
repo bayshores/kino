@@ -24,11 +24,13 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createLocks, LOCK_QUIET_MS } from "./crew-locks.mjs";
 import { NAMES, PALETTE } from "./live.mjs";
+import { AGENT_APP_LIST, matchAgentAppKind } from "../../engine/agentApps.js";
 import { PROVIDER_KINDS, PROVIDERS } from "./providers/index.mjs";
 
 export const LAUNCH_KINDS = PROVIDER_KINDS;
 const KIND_LIST = `${LAUNCH_KINDS.slice(0, -1).join(", ")} or ${LAUNCH_KINDS.at(-1)}`;
-export const KIND_WORDS = Object.freeze({ "claude-code": "claude code", codex: "codex", agy: "antigravity", other: "agent" });
+// Each app's name in lower case ("claude code"), and "agent" for any other MCP client.
+export const KIND_WORDS = Object.freeze({ ...Object.fromEntries(AGENT_APP_LIST.map((app) => [app.kind, app.label.toLowerCase()])), other: "agent" });
 export const MAY_WORDS = Object.freeze({ all: "everything", look: "look and search only; no edits" });
 export const STATE_WORDS = Object.freeze({
   working: "editing", looking: "looking", "needs-you": "needs you", held: "held", asleep: "asleep", stopped: "stopped", done: "done", idle: "idle",
@@ -117,13 +119,9 @@ function loadRules(stored) {
   return rules;
 }
 
-/** The kind of agent from its client name: claude-code, codex, agy or other. */
+/** The kind of agent from its client name: claude-code, codex, agy (engine/agentApps.js) or other. */
 export function crewKind(kind) {
-  const text = String(kind ?? "").toLowerCase();
-  if (text.includes("claude")) return "claude-code";
-  if (text.includes("codex")) return "codex";
-  if (text.includes("antigravity") || text === "agy") return "agy";
-  return "other";
+  return matchAgentAppKind(kind) ?? "other";
 }
 
 /**
@@ -714,7 +712,7 @@ export async function createCrew({ directory, now = Date.now, publish = () => nu
         held: rows.filter((row) => row.state === "held").length,
         atWork: members.filter((member) => atWork(member, at)).length,
       },
-      canStart: launcher ? launcher.available() : { "claude-code": false, codex: false },
+      canStart: launcher ? launcher.available() : Object.fromEntries(LAUNCH_KINDS.map((kind) => [kind, false])),
     };
   }
 

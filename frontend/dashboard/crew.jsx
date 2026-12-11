@@ -20,9 +20,9 @@ import { agentCalls, agentLog, asSentence, verbKind, voiceLine } from "./agentVi
 import { Btn, Icon, Segmented, Stepper } from "./controls.jsx";
 import { crewCard, crewDetail, crewHolds, crewLaneRows, crewLanesSummary, crewState, crewTable, planOf, withSavedAgents } from "./crewRows.js";
 import { useAgentApps } from "./agentApps.js";
+import { AGENT_APP_KINDS, AGENT_APPS } from "../../engine/agentApps.js";
 
-const KIND_LABELS = { "claude-code": "claude code", codex: "codex", agy: "antigravity" };
-const PROGRAMS = { "claude-code": "claude", codex: "codex", agy: "agy" };
+const kindWords = (kind) => AGENT_APPS[kind]?.label.toLowerCase();
 const capital = (words) => String(words ?? "").charAt(0).toUpperCase() + String(words ?? "").slice(1);
 const ENDED = ["stopped", "done"];
 
@@ -39,7 +39,7 @@ function Check({ checked, disabled = false, onChange, children, title }) {
 // Why an agent of this kind cannot start here, or "".
 function cannotStart(canStart, kind, apps = null) {
   if (!canStart) return "This kino cannot start agents.";
-  if (!canStart[kind]) return `${PROGRAMS[kind]} was not found on this computer: install ${KIND_LABELS[kind]}, or pick another.`;
+  if (!canStart[kind]) return `${AGENT_APPS[kind]?.program} was not found on this computer: install ${kindWords(kind)}, or pick another.`;
   const entry = (apps ?? []).find((item) => item.kind === kind);
   if (entry?.state === "signed-out") {
     return `${entry.label} is not signed in. Run ${entry.signIn} in a terminal, then try again.`;
@@ -51,7 +51,7 @@ function cannotStart(canStart, kind, apps = null) {
 function StartForm({ timer, rules, canStart, projectId, onDone, onCancel, fail, say }) {
   const [apps] = useAgentApps(!timer);
   const [task, setTask] = useState("");
-  const firstKind = canStart?.[rules?.kind] ? rules.kind : Object.keys(KIND_LABELS).find((kind) => canStart?.[kind]) ?? rules?.kind ?? "claude-code";
+  const firstKind = canStart?.[rules?.kind] ? rules.kind : AGENT_APP_KINDS.find((kind) => canStart?.[kind]) ?? rules?.kind ?? "claude-code";
   const [kind, setKind] = useState(firstKind);
   const [may, setMay] = useState("all");
   const [when, setWhen] = useState("daily");
@@ -72,7 +72,7 @@ function StartForm({ timer, rules, canStart, projectId, onDone, onCancel, fail, 
         onDone(member.id);
       } else {
         const { member } = await server.startAgent({ kind, task: task.trim(), may, project: projectId ?? undefined });
-        say(`Agent started (${KIND_LABELS[member.kind] ?? member.kind}).`);
+        say(`Agent started (${kindWords(member.kind) ?? member.kind}).`);
         onDone(member.id);
       }
     } catch (cause) { fail(cause); } finally { setBusy(false); }
@@ -91,10 +91,10 @@ function StartForm({ timer, rules, canStart, projectId, onDone, onCancel, fail, 
           placeholder={timer ? "What should it do each time?" : "What should the agent do?"} />
       </label>
       <div className="crew-start-row">
-        {seg("kind", "Which agent", kind, setKind, Object.entries(KIND_LABELS).map(([key, words]) => {
+        {seg("kind", "Which agent", kind, setKind, AGENT_APP_KINDS.map((key) => {
           const entry = (apps ?? []).find((item) => item.kind === key);
           const suffix = !canStart?.[key] ? " (not found)" : entry?.state === "signed-out" ? " (signed out)" : "";
-          return [key, `${capital(words)}${suffix}`];
+          return [key, `${capital(kindWords(key))}${suffix}`];
         }))}
         {seg("may", "What it may do", may, setMay, [["all", "Everything"], ["look", "Look only"]])}
         {timer ? <>
@@ -177,7 +177,7 @@ function AgentRow({ data, row, member, plan, lane, nameOf, selected, holdOn, sti
     .filter((part) => !data?.projectId || !part.projectId || part.projectId === data.projectId)
     .map((part) => part.label);
   const role = member.role === "lead" ? "Lead" : member.role === "timer" ? capital(detail.started) : `Started by ${row.startedBy || "you"}`;
-  const about = [capital(KIND_LABELS[member.kind] ?? member.kindWords ?? member.kind), detail.because, detail.title].filter(Boolean).join("\n");
+  const about = [capital(kindWords(member.kind) ?? member.kindWords ?? member.kind), detail.because, detail.title].filter(Boolean).join("\n");
   const facts = [
     detail.spent.callsText,
     detail.spent.timeText ? `${detail.spent.timeText}${detail.spent.timeText.includes("min") ? "" : " min"}` : "",

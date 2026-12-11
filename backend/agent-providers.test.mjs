@@ -11,12 +11,37 @@ import path from "node:path";
 import { test } from "node:test";
 import { searchFolders } from "./agent/launcher.mjs";
 import { mayRun } from "./agent/providers/acp.mjs";
-import { ACP_RUN, createTurnReader, failureWords, turnCommand } from "./agent/providers/index.mjs";
+import { adapter as agyAdapter } from "./agent/providers/agy.mjs";
+import { adapter as claudeAdapter } from "./agent/providers/claude-code.mjs";
+import { adapter as codexAdapter } from "./agent/providers/codex.mjs";
+import { ACP_RUN, checkSignedIn, createTurnReader, failureWords, PROVIDER_KINDS, PROVIDERS, turnCommand } from "./agent/providers/index.mjs";
+import { AGENT_APP_KINDS, AGENT_APPS } from "../engine/agentApps.js";
 import { createReady, loginPath, versionOf } from "./agent/ready.mjs";
 import { writeStubPrograms } from "./crew-stub-agent.test.support.mjs";
 
 const lines = (...objects) => objects.map((object) => `${JSON.stringify(object)}\n`).join("");
 const mcp = { command: "/usr/bin/node", args: ["/kino/backend/crew-mcp.mjs", "/data/chat/agent.json"], env: { ELECTRON_RUN_AS_NODE: "1" } };
+
+test("every app in engine/agentApps.js has one complete adapter, and the providers are the catalog", async () => {
+  const adapters = { "claude-code": claudeAdapter, codex: codexAdapter, agy: agyAdapter };
+  assert.deepEqual(Object.keys(adapters), [...AGENT_APP_KINDS]);
+  for (const kind of AGENT_APP_KINDS) {
+    const adapter = adapters[kind];
+    assert.equal(adapter.meta, AGENT_APPS[kind], `${kind} adapter meta is the catalog entry, not a copy`);
+    for (const method of ["command", "readLine", "checkSignedIn"]) assert.equal(typeof adapter[method], "function", `${kind}.${method}`);
+    assert.ok(Object.isFrozen(adapter));
+  }
+  assert.equal(PROVIDERS, AGENT_APPS);
+  assert.equal(PROVIDER_KINDS, AGENT_APP_KINDS);
+  // The seam: sign-in goes to the app's own adapter; Antigravity's ACP check can be replaced.
+  const run = async (program, args) => ({ code: 0, out: args.join(" ") === "auth status" ? '{"loggedIn":false}' : "" });
+  assert.equal(await checkSignedIn("claude-code", { program: "claude", env: {}, run }), false);
+  assert.equal(await checkSignedIn("codex", { program: "codex", env: {}, run }), true);
+  assert.equal(await checkSignedIn("agy", { program: "agy", env: {}, cwd: "/tmp", acp: async () => true }), true);
+  assert.throws(() => checkSignedIn("evil", {}), /kino cannot check "evil"/);
+  assert.throws(() => turnCommand("evil", { program: "x", prompt: "p", folder: "/f", mcp }), /kino cannot start "evil"/);
+  assert.throws(() => createTurnReader("toString"), /kino cannot read "toString"/);
+});
 
 test("command lines: kino's tools only by default, reading with tools \"read\", and a chat that goes on", () => {
   const base = { program: "/bin/x", prompt: "make it", folder: "/data/chat", mcp };

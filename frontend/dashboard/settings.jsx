@@ -18,25 +18,19 @@ import { VIDEO_ASPECTS, VIDEO_RESOLUTIONS } from "../../engine/blocks/formats.js
 import { notificationsAllowed } from "./notify.js";
 import { agentRows, appsThatCalled } from "./state.js";
 import { cursorInstallLink, vscodeInstallLink } from "../../engine/agentLinks.js";
+import { AGENT_APP_LIST } from "../../engine/agentApps.js";
 import { Screen } from "./screens.jsx";
 import { Btn, Icon, Switch } from "./controls.jsx";
 import { ffmpegCommandInfo, openInstallForAgent, openScreenRecordingSettings, openSignInTerminal, useAgentApps } from "./agentApps.js";
 import { APPROVAL_KINDS, APPROVAL_WORDS, DRAFT_WIDTHS, EXPORT_FORMATS, EXPORT_FPS, FRAMES_AT_ONCE, VIDEO_ENCODER_WORDS, VIDEO_QUALITY_WORDS } from "./words.js";
 
-// The built-in agent apps kino can launch directly, in display order.
-const KNOWN_AGENT_APPS = Object.freeze([
-  { kind: "claude-code", label: "Claude Code", signIn: "claude auth login" },
-  { kind: "codex", label: "Codex", signIn: "codex login" },
-  { kind: "agy", label: "Antigravity", signIn: "agy" },
-]);
-
-/** Normalizes live agent app status for Settings > Agents (Claude Code, Codex, Antigravity). */
+/** Normalizes live agent app status for Settings > Agents (engine/agentApps.js, in display order). */
 export function installedAppRows(installedApps) {
   if (installedApps === null) {
-    return KNOWN_AGENT_APPS.map(({ kind, label }) => ({ kind, label, tone: "checking", status: "Checking…", hint: "" }));
+    return AGENT_APP_LIST.map(({ kind, label }) => ({ kind, label, tone: "checking", status: "Checking…", hint: "" }));
   }
   const byKind = new Map((installedApps ?? []).map((entry) => [entry.kind, entry]));
-  return KNOWN_AGENT_APPS.map((base) => {
+  return AGENT_APP_LIST.map((base) => {
     const entry = byKind.get(base.kind);
     const label = entry?.label || base.label;
     if (!entry || entry.state === "missing") return { kind: base.kind, label, tone: "missing", status: "Not installed", hint: "" };

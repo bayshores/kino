@@ -7,16 +7,11 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { PROVIDERS } from "../backend/agent/providers/index.mjs";
+import { agentApp } from "../engine/agentApps.js";
 
 const LINK_FORMS = ["cursor://anysphere.cursor-deeplink/mcp/install?", "vscode:mcp/install?"];
 const SYSTEM_SETTINGS_URLS = Object.freeze({
   "screen-recording": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
-});
-const SIGN_IN_COMMANDS = Object.freeze({
-  "claude-code": { label: "Claude Code", command: "claude auth login" },
-  codex: { label: "Codex", command: "codex login" },
-  agy: { label: "Antigravity", command: "agy" },
 });
 const AUTOMATION_REFUSED = "kino runs under automation, so nothing opens outside the app.";
 
@@ -36,7 +31,7 @@ export async function openAgentLink({ shell, trusted, url }) {
 /** Opens the official install page for a known built-in agent app ("claude-code", "codex", "agy"). */
 export async function openInstallPage({ shell, trusted, kind }) {
   if (!trusted) return { ok: false, error: "This request is not allowed." };
-  const provider = typeof kind === "string" ? PROVIDERS[kind] : null;
+  const provider = agentApp(kind);
   if (!provider?.installUrl) return { ok: false, error: "Unknown agent app." };
   try {
     await shell.openExternal(provider.installUrl, { activate: true });
@@ -76,10 +71,10 @@ function defaultLaunchTerminal(scriptPath) {
  */
 export async function openAgentSignIn({ shell, trusted, kind, scriptDir, platform = process.platform, launchTerminal = defaultLaunchTerminal }) {
   if (!trusted) return { ok: false, error: "This request is not allowed." };
-  const entry = typeof kind === "string" ? SIGN_IN_COMMANDS[kind] : null;
-  if (!entry) return { ok: false, error: "Unknown agent app." };
+  const app = agentApp(kind);
+  if (!app) return { ok: false, error: "Unknown agent app." };
   if (shell?.automated) return { ok: false, error: AUTOMATION_REFUSED };
-  if (platform !== "darwin") return { ok: false, error: `Open a terminal and run: ${entry.command}` };
+  if (platform !== "darwin") return { ok: false, error: `Open a terminal and run: ${app.signIn}` };
   if (!scriptDir) return { ok: false, error: "Sign-in helper folder is unavailable." };
   try {
     await mkdir(scriptDir, { recursive: true, mode: 0o700 });
@@ -88,8 +83,8 @@ export async function openAgentSignIn({ shell, trusted, kind, scriptDir, platfor
       "#!/bin/sh",
       'export PATH="$HOME/.local/bin:$HOME/.claude/local:$HOME/.npm-global/bin:$HOME/.bun/bin:$HOME/.volta/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"',
       "clear",
-      `printf "Signing in to ${entry.label} for kino...\\n\\n"`,
-      entry.command,
+      `printf "Signing in to ${app.label} for kino...\\n\\n"`,
+      app.signIn,
       "status=$?",
       'printf "\\n"',
       'if [ "$status" -eq 0 ]; then',
@@ -104,7 +99,7 @@ export async function openAgentSignIn({ shell, trusted, kind, scriptDir, platfor
     await launchTerminal(scriptPath);
     return { ok: true };
   } catch (error) {
-    return { ok: false, error: error?.message || `Could not open Terminal. Copy and run: ${entry.command}` };
+    return { ok: false, error: error?.message || `Could not open Terminal. Copy and run: ${app.signIn}` };
   }
 }
 

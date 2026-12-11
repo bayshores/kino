@@ -1,6 +1,6 @@
 // Icons, readiness banners, and portaled picker menus for PromptBox (promptBox.jsx).
 import { createPortal } from "react-dom";
-import { AGENT_APP_DIRECTORY, ffmpegCommandInfo } from "./agentApps.js";
+import { AGENT_APP_LIST, ffmpegCommandInfo } from "./agentApps.js";
 import { handleMenuKeyDown } from "./popover.js";
 import { EXPORT_FPS } from "./words.js";
 import { VIDEO_ASPECTS, VIDEO_RESOLUTIONS } from "../../engine/blocks/formats.js";
@@ -161,7 +161,7 @@ export function PromptReadinessBanners({
           rechecking={rechecking}
           onRecheck={onRecheck}
         >
-          {AGENT_APP_DIRECTORY.map((entry, idx) => (
+          {AGENT_APP_LIST.map((entry, idx) => (
             <button
               key={entry.kind}
               ref={idx === 0 ? onboardingActionRef : undefined}

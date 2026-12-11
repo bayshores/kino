@@ -9,9 +9,10 @@
 // kino's own tools are allowed, with tools "read" so are reads, searches and fetches, and
 // everything else is refused (mayRun). What the person already allowed in the agent app's own
 // settings is not asked here, so it still runs.
+import { ACP_SERVER } from "../../../engine/agentApps.js";
 
-/** The name kino's MCP server has in an ACP session: not "kino", which the person's own config may use. */
-export const ACP_SERVER = "kino_app";
+/** The name kino's MCP server has in an ACP session (engine/agentApps.js): not "kino", which the person's own config may use. */
+export { ACP_SERVER };
 const AUTH_REQUIRED = -32000;
 const METHOD_NOT_FOUND = -32601;
 const CHANGING_KINDS = ["execute", "edit", "delete", "move"];
