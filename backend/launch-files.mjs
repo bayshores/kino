@@ -17,7 +17,7 @@
 // and a worker still cannot start, explainStartFailure says so plainly and the dashboard shows
 // "restart to update" (restartNeeded).
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,6 +51,18 @@ let restartListener = null;
 const digest = (bytes) => bytes === null ? null : createHash("sha256").update(bytes).digest("hex");
 function readOrNull(file) {
   try { return readFileSync(file); } catch { return null; }
+}
+
+/** Finds the nearest existing node_modules directory at or above `root` (supporting git worktrees). */
+export function resolveNodeModules(root = ROOT) {
+  let directory = path.resolve(root);
+  for (;;) {
+    const candidate = path.join(directory, "node_modules");
+    if (existsSync(candidate)) return candidate;
+    const parent = path.dirname(directory);
+    if (parent === directory) return path.join(root, "node_modules");
+    directory = parent;
+  }
 }
 
 /** Each entry and the kino files it loads by a relative path: Map<relative path, bytes>. */
@@ -97,15 +109,21 @@ export async function pinLaunchFiles({ root = ROOT, tempRoot } = {}) {
       bytes += content.length;
     }
     // package.json makes engine's .js files ES modules; packages resolve through the link.
+    const nodeModules = resolveNodeModules(root);
     await writeFile(path.join(folder, "package.json"), await readFile(path.join(root, "package.json")));
-    await symlink(path.join(root, "node_modules"), path.join(folder, "node_modules"), "dir");
+    await symlink(nodeModules, path.join(folder, "node_modules"), "dir");
   } catch (error) {
     await removeTempFolder(made);
     throw error;
   }
+  const nodeModules = resolveNodeModules(root);
   const hashes = new Map([...files].map(([relative, content]) => [relative, digest(content)]));
-  for (const relative of WATCHED) hashes.set(relative, digest(readOrNull(path.join(root, relative))));
-  pinned = { root, made, folder, hashes, summary: { folder, files: files.size, bytes } };
+  const watchedPaths = new Map([
+    ["package.json", path.join(root, "package.json")],
+    ["node_modules/.package-lock.json", path.join(nodeModules, ".package-lock.json")],
+  ]);
+  for (const [relative, filePath] of watchedPaths) hashes.set(relative, digest(readOrNull(filePath)));
+  pinned = { root, made, folder, hashes, watchedPaths, summary: { folder, files: files.size, bytes } };
   return pinned.summary;
 }
 
@@ -128,7 +146,8 @@ export function launchPath(relative) {
 export function launchFilesChanged() {
   if (!pinned || changed) return changed;
   for (const [relative, hash] of pinned.hashes) {
-    if (digest(readOrNull(path.join(pinned.root, relative))) !== hash) return (changed = true);
+    const filePath = pinned.watchedPaths?.get(relative) ?? path.join(pinned.root, relative);
+    if (digest(readOrNull(filePath)) !== hash) return (changed = true);
   }
   return false;
 }
