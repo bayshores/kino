@@ -16,7 +16,7 @@ import { fileSecondsPlayed, isRemapped } from "../../mediaTime.js";
 import { effectiveMediaDuration, mediaFrameState, mediaSoundTime } from "../../playback.js";
 import { audibleRanges, heardAt, shownWithGroups } from "../../videoSound.js";
 import { sec } from "../analysis.js";
-import { area, intersection, runs, visibleBoxAt } from "../model.js";
+import { area, clipLinksOf, intersection, layerOf, runs, sceneOf, visibleBoxAt } from "../checkView.js";
 import { coveredAt } from "../techniques.js";
 
 // How far apart (seconds of file) the line and the picture may be before they read as two moments.
@@ -36,8 +36,8 @@ const plays = (layer) => (layer.type === "audio" || layer.type === "video") && B
 
 /** out_of_sync: the sound of one file over the picture of a file filmed with it, from another moment. */
 export function outOfSync(model, ctx) {
-  const links = ctx.clipLinks ?? [];
-  const scene = ctx.scene;
+  const links = clipLinksOf(model, ctx);
+  const scene = sceneOf(model, ctx);
   if (!links.length || !scene) return [];
   const frame = { x0: 0, y0: 0, x1: model.width, y1: model.height };
   const frameArea = model.width * model.height;
@@ -46,7 +46,7 @@ export function outOfSync(model, ctx) {
     .map((layer) => ({ layer, ranges: audibleRanges(scene.layers, layer, scene.duration) }))
     .filter((entry) => entry.ranges.length);
   const shown = model.items.filter((item) => item.kind === "video" && linked.has(item.src) && !item.source?.componentPath)
-    .map((item) => ({ item, layer: scene.layers.find((layer) => layer.id === item.source?.layerId) }))
+    .map((item) => ({ item, layer: layerOf(model, ctx, item) }))
     .filter((entry) => entry.layer?.src);
   const pairs = [];
   for (const sound of heard) for (const picture of shown) {

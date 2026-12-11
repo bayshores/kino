@@ -12,7 +12,7 @@
 import { constantSpeed, mediaFrameRateOf, mediaInterpolationOf } from "../../mediaTime.js";
 import { mediaFrameState } from "../../playback.js";
 import { sec } from "../analysis.js";
-import { area, boxAt, chainOf, intersection, visibleBoxAt } from "../model.js";
+import { area, boxAt, chainOf, intersection, layerOf, sceneOf, visibleBoxAt } from "../checkView.js";
 import { brightness, frameDiff } from "../motionPixels.js";
 import { coveredAt } from "../techniques.js";
 
@@ -25,7 +25,6 @@ const SHOWN = 0.5;
 const SOFT_BLUR = 16;
 
 const frameShare = (model, box) => area(intersection(box, { x0: 0, y0: 0, x1: model.width, y1: model.height })) / (model.width * model.height);
-const layerOf = (ctx, item) => (ctx.scene ?? ctx.speechScene)?.layers?.find((layer) => layer.id === item.source?.layerId) ?? null;
 const shownAt = (model, item, index) => item.samples.opacity[index] >= SHOWN && frameShare(model, visibleBoxAt(model, item, index)) >= LARGE;
 
 /** Frames of `item` drawn alone (its parents and masks kept) at `times`, `MEDIA_WIDTH` wide. */
@@ -74,7 +73,7 @@ function edgeWindows(model, ctx) {
   const list = [];
   for (const item of model.items) {
     if (item.kind !== "video" || item.isMask || item.blur >= SOFT_BLUR) continue;
-    const layer = layerOf(ctx, item);
+    const layer = layerOf(model, ctx, item);
     if (layer && newFramesPerSecond(layer) < 2 * LOW_FPS) continue;
     let first = -1, last = -1, share = 0;
     model.times.forEach((_, index) => {
@@ -101,7 +100,7 @@ export async function sourceJump(model, ctx) {
     // One render for both edges: one decoding run of the clip.
     const rendered = await aloneFrames(model, ctx, item, all.map((index) => model.times[index]));
     const frameOf = new Map(all.map((index, k) => [index, rendered[k]]));
-    const layer = layerOf(ctx, item);
+    const layer = layerOf(model, ctx, item);
     const fileAt = (index) => (layer ? mediaFrameState(layer, model.times[index]).sourceTime : model.times[index]);
     for (const { edge, indexes } of windows) findings.push(...edgeJump(model, ctx, item, layer, edge, indexes, indexes.map((index) => frameOf.get(index)), fileAt));
   }
@@ -304,13 +303,13 @@ function lowFpsFinding(ctx, item, layer, fps, at, how) {
 
 /** low_fps_motion: a large clip at under LOW_FPS new frames a second while it or its footage moves. */
 export function lowFpsMotion(model, ctx) {
-  const scene = ctx.scene ?? ctx.speechScene;
+  const scene = sceneOf(model, ctx);
   if (!scene) return [];
   const findings = [];
   const still = [];
   for (const item of model.items) {
     if (item.kind !== "video" || item.isMask || item.blur >= SOFT_BLUR) continue;
-    const layer = layerOf(ctx, item);
+    const layer = layerOf(model, ctx, item);
     const fps = layer ? newFramesPerSecond(layer) : Infinity;
     if (!(fps < LOW_FPS)) continue;
     const shown = model.times.map((_, index) => index).filter((index) => shownAt(model, item, index));

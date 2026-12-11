@@ -6,7 +6,7 @@
 // of those times. The backend draws and compares the pictures (backend/script-layer-frames.mjs
 // scriptPictureChanges). Plain JavaScript: no Node or DOM APIs.
 import { inRest } from "./analysis.js";
-import { runs } from "./model.js";
+import { runs } from "./checkView.js";
 import { motionAt } from "./rules/polish.js";
 
 /**

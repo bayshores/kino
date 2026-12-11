@@ -14,7 +14,7 @@
 // (readable text between a clip and the cut-out of that clip, cutoutOf, over it).
 import { PARTICLE_LOOKS } from "../effects/particles.js";
 import { coversFrame, cuts, drawnSize, entrances, maxOpacity, motions, readingTexts, scaleOf, sec, speechTimed, speedAt } from "./analysis.js";
-import { area, boxAt, chainOf, intersection, itemById, overlapArea } from "./model.js";
+import { area, boxAt, chainOf, intersection, itemById, overlapArea } from "./checkView.js";
 
 // ---------------------------------------------------------------- shared measures
 

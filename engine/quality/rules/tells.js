@@ -11,7 +11,7 @@
 // blurred_backdrop off (SILENCED_BY in ../index.js), and same_entrance stays silent when the
 // entrance it sees is a wanted one.
 import { coversFrame, entrances, readingTexts, scaleOf, sec, sections, motions, speechTimed } from "../analysis.js";
-import { area, boxAt, intersection } from "../model.js";
+import { area, boxAt, intersection } from "../checkView.js";
 import { TEXT_PRESET_TAGS } from "../techniques.js";
 import { contentWords, sourceVocabulary, stem } from "../../sources.js";
 

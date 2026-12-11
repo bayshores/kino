@@ -22,6 +22,7 @@
 import { hasDesigned, layoutDistance, layoutMoments, layoutSignature, SIGNATURE_VERSION, signatureDistance, withoutUnder } from "../layoutSignature.js";
 import { partWords, sameStructure, STRUCTURE_VERSION, structureAlike, structureSignature } from "../structureSignature.js";
 import { sameType, TYPE_PARTS, TYPE_VERSION, typeAlike, typeSignature } from "../typeSignature.js";
+import { cuesOf } from "../checkView.js";
 
 // Under this distance (layoutDistance: places and sizes, or the coarse shape) two moments read as
 // the same layout. Calibrated on kino's own projects: one end card in two videos 0.1, a chart or
@@ -92,7 +93,7 @@ function structureHit(model, ctx) {
   if (ctx.videoScene !== true) return [];
   const house = (ctx.house ?? []).filter((entry) => entry.structure && entry.structVersion === STRUCTURE_VERSION);
   if (!house.length) return [];
-  const mine = structureSignature(model, { markers: ctx.cues ?? [], beats: ctx.beatCues ?? [] });
+  const mine = structureSignature(model, { markers: cuesOf(model, ctx, "marker"), beats: cuesOf(model, ctx, "beat") });
   if (!mine) return [];
   const best = house.map((entry) => ({ entry, ...structureAlike(mine, entry.structure) })).filter(sameStructure)
     .sort((a, b) => b.alike.length / b.compared.length - a.alike.length / a.compared.length)[0];

@@ -1,7 +1,7 @@
 // Pacing and promise rules. Gates: promo_basics, assertions.
 // Warnings: scene_lengths, no_rhythm, transitions_dense, static_scene, off_beat (near misses of a beat only).
 import { atFullOpacity, coversFrame, cuts, drawnSize, firstEntrances, goodEntranceDelay, inRest, isPerpetual, motions, primaryItems, readableAt, readingTexts, recommendedHold, sec, sections, shownShare } from "../analysis.js";
-import { area, boxAt, chainOf, fillColorsAt, frameAt, hexRgba, insideShare, intersection, isDecor, itemById, luminance, paintColors, startsWithCut, visibleBoxAt } from "../model.js";
+import { area, boxAt, chainOf, directItemOf, fillColorsAt, frameAt, hexRgba, insideShare, intersection, isDecor, itemById, luminance, paintColors, startsWithCut, visibleBoxAt } from "../checkView.js";
 import { paceCounts, referencePace } from "../referenceCompare.js";
 import { typeLimits } from "./text.js";
 import { isHoldMotion } from "./motion.js";
@@ -104,8 +104,7 @@ export function promoBasics(model, ctx) {
 
 // The item an assertion's target means: the layer with that ID in the scene (not a copy).
 function assertionItem(model, layerId) {
-  return model.items.find((item) => item.source?.layerId === layerId && !item.source.instanceId)
-    ?? model.items.find((item) => item.id === layerId);
+  return directItemOf(model, layerId, { allowComponent: true });
 }
 
 // The brief's length (notes brief fields.length) comes in as ctx.length {seconds, tolerance,

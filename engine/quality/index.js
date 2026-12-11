@@ -1,6 +1,7 @@
-// The quality checker: every rule, and the function that runs them on a model
-// (engine/quality/model.js). Gates are errors that block a final render; warnings are shown only.
-// Data rules read the model; pixel rules also render frames (ctx.renderFrames).
+// The quality checker: every rule, and the function that runs them on a kino Check View
+// (engine/quality/checkView.js). Gates are errors that block a final render; warnings are shown only.
+// Data rules read the Check View; pixel rules also render frames (ctx.renderFrames).
+export { createCheckView } from "./checkView.js";
 import { contrast, flashing } from "./pixels.js";
 import { frozenPicture, lumaJump } from "./motionPixels.js";
 import { addUpscaleBlocks } from "./upscaleBlocks.js";
@@ -45,7 +46,7 @@ import { requestUnmet } from "./rules/request.js";
 import { effectFit } from "./rules/effectFit.js";
 import { styleContext } from "../styleSpec.js";
 import { sec } from "./analysis.js";
-import { chainOf } from "./model.js";
+import { chainOf, itemById } from "./checkView.js";
 
 // askOnly: a costly rule that runs only when check names it (check {rules:["source_jump"]}).
 // final: a warning while editing that blocks a final render (FINAL_GATES).
@@ -363,7 +364,7 @@ function keepLayouts(model, found) {
     const fix = finding.fix;
     if (!fix?.auto) continue;
     const ids = fix.kind === "group" ? (fix.changes ?? []).filter((change) => PLACING.has(change.kind)).map((change) => change.itemId) : PLACING.has(fix.kind) ? [fix.itemId] : [];
-    const held = ids.map((id) => model.items.find((entry) => entry.id === id)).find((item) => item && laidOut(model, item));
+    const held = ids.map((id) => itemById(model, id)).find((item) => item && laidOut(model, item));
     if (!held) continue;
     finding.fix = { ...fix, auto: false };
     finding.message = `${finding.message} Its fix is not applied: ${held.name ?? held.id} is part of a split_image layout placed on purpose; move it by hand if it should move.`;

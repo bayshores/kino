@@ -9,7 +9,7 @@
 // made a whole half second "made" (93% printed on a cut where 16% of the time was made).
 import { PARTICLE_LOOKS } from "../effects/particles.js";
 import { designedTexts, drawnSize, speechTimed } from "./analysis.js";
-import { area, frameAt, intersection, visibleBoxAt } from "./model.js";
+import { area, frameAt, intersection, visibleBoxAt } from "./checkView.js";
 import { turnedBox } from "./pixels.js";
 import { onscreenKinds } from "./rules/referenceKinds.js";
 

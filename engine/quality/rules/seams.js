@@ -14,7 +14,7 @@
 // frame the seam is heard in against the first frame that shows the change.
 import { techniqueOf } from "../../techniques.js";
 import { isMoveTween, motions, sec, speedAt } from "../analysis.js";
-import { itemById } from "../model.js";
+import { cuesOf, itemById, layerOf } from "../checkView.js";
 import { techniquesUsed } from "../techniques.js";
 
 // A change this many frames from a seam is on it.
@@ -44,7 +44,7 @@ const SONG = /^song-(.+)-(\d+)$/;
 /** The song cues inside the video, as seams [{name, kind, at}] in time order. */
 function songSeams(model, ctx) {
   const step = 1 / model.fps;
-  return (ctx.cues ?? []).map((cue) => {
+  return cuesOf(model, ctx, "marker").map((cue) => {
     const match = SONG.exec(String(cue?.name ?? ""));
     return match && Number.isFinite(cue.time) ? { name: cue.name, kind: match[1], at: cue.time } : null;
   }).filter((seam) => seam && !NOT_SEAMS.has(seam.kind) && seam.at > step && seam.at < model.duration - step).sort((a, b) => a.at - b.at);
@@ -69,10 +69,9 @@ const shownFrom = (time, fps) => Math.ceil(time * fps - 1e-3);
  */
 function pictureChanges(model, ctx) {
   const step = 1 / model.fps;
-  const starts = new Map((ctx.scene?.layers ?? []).map((layer) => [layer.id, layer.start]));
   const timed = (at, itemId) => {
     const sample = Math.round(at * model.fps) / model.fps;
-    const start = starts.get(itemId);
+    const start = layerOf(model, ctx, itemId)?.start;
     return Number.isFinite(start) && start > sample - step - 1e-6 && start <= sample + 1e-6 ? start : sample;
   };
   const found = [];

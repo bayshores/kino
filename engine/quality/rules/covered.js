@@ -2,7 +2,7 @@
 // above it hides for all of that time (a flash or fade-to-black added before the footage, so the
 // footage was stacked above it and the render never shows it). Rendering shows nothing wrong, so
 // this is found from the layer order and the boxes.
-import { area, boxAt, intersection, roundBox, tweensOf, visibleBoxAt } from "../model.js";
+import { area, boxAt, intersection, roundBox, tweensOf, visibleBoxAt } from "../checkView.js";
 import { coversFrame, isHelperLayer, sec } from "../analysis.js";
 
 const SEEN = 0.05; // the layer's opacity (its parents' included) from which it shows

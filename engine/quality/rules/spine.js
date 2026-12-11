@@ -3,6 +3,7 @@
 // person turned down never comes back on screen (rejected_text). Both read ctx.style
 // (engine/styleSpec.js styleContext) and stay silent without a spine or a rejected list.
 import { readingTexts, sec } from "../analysis.js";
+import { sceneOf } from "../checkView.js";
 import { audibleRanges } from "../../videoSound.js";
 
 const GAP = 2; // seconds of timeline no beat covers
@@ -37,13 +38,14 @@ function layersNamed(model, name, ctx) {
 
 // The stretches in which the audio layers a spine name stands for are heard (sound belongs in a
 // beat too): audio layers of that name or file, from the raw scene (the model draws no audio).
-function soundsNamed(name, ctx) {
-  const layers = ctx.scene?.layers ?? [];
+function soundsNamed(model, name, ctx) {
+  const scene = sceneOf(model, ctx);
+  const layers = scene?.layers ?? [];
   const wanted = name.toLowerCase();
   const sounds = layers.filter((layer) => layer.type === "audio" && !layer.muted && (layer.volume ?? 1) > 0);
   const named = sounds.filter((layer) => String(layer.name ?? "").toLowerCase() === wanted);
   return (named.length ? named : sounds.filter((layer) => fileNamed(layer.src, wanted, ctx)))
-    .flatMap((layer) => audibleRanges(layers, layer, ctx.scene.duration ?? Infinity));
+    .flatMap((layer) => audibleRanges(layers, layer, scene.duration ?? Infinity));
 }
 
 // The first time one of these layers is on screen or heard (at or after `from` seconds), or null.
@@ -103,7 +105,7 @@ export function spineDrift(model, ctx) {
   for (const beat of spine) {
     for (const name of beat.uses ?? []) {
       const layers = layersNamed(model, name, ctx);
-      const heard = soundsNamed(name, ctx);
+      const heard = soundsNamed(model, name, ctx);
       const seen = firstSeen(model, layers, 0, heard);
       const where = `${name} in ${beat.role} (${sec(beat.from)}-${sec(beat.to)}s)`;
       if (seen === null) {

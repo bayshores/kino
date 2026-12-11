@@ -6,7 +6,7 @@
 // percentile of the text color over the pixels behind it) and text_on_busy (polish.js, under
 // BUSY_SHARE edge pixels around the letters, a scrim included). Used where kino sets a text itself
 // over a picture it did not choose for it (a built sketch's line, backend/agent/sketches.mjs).
-import { contrastOf, hexRgba, luminance } from "./model.js";
+import { contrastOf, hexRgba, luminance } from "./checkView.js";
 import { contrastOver, HALO, HALO_COVER, haloShadow, pixelsBehind, requiredRatio, SCRIM_ALPHAS, through } from "./pixels.js";
 import { BUSY_SHARE, edgeShare } from "./rules/polish.js";
 

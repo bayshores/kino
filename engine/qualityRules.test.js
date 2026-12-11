@@ -2752,7 +2752,7 @@ test("reference_kinds: spoken is not judged while the clips are not transcribed;
   const notYet = await check("reference_kinds", scene({ layers: [footage("a")] }), { ...context, speech: [{ layer: { id: "a" }, transcript: null, missing: "not transcribed yet (check with pixels transcribes it)" }] });
   assert.deepEqual(notYet.findings.filter((finding) => /at 0 of/.test(finding.message)), []);
   assert.match(notYet.findings.find((finding) => finding.severity === "info").message, /spoken is not judged yet.*check \{pixels:true\}/);
-  const heard = await check("reference_kinds", scene({ layers: [footage("a")] }), { ...context, speech: [] });
+  const heard = await check("reference_kinds", scene({ layers: [footage("a")] }), { ...context, speech: [{ layer: { id: "a" }, transcript: { words: [] } }] });
   assert.equal(heard.findings.find((finding) => finding.severity === "info").fix.call.tool, "library");
 });
 
@@ -2761,17 +2761,17 @@ test("reference_kinds: references with a measured voice and an edit with no hear
   const voiced = ["a", "b"].map((letter) => ({ ...seenRef(`yt:${letter.repeat(11)}`, [1.8, 5.4, 9, 12.6, 16.2, 19.8].map((at) => [at, ["plain"], "bare clip"])), heard: { change: { at: 10 }, voice: [[2.5, 4]] } }));
   const clipLines = [{ layer: "a", text: "I am done", from: 1, to: 2.4 }, { layer: "a", text: "Hello there", from: 3, to: 4 }];
   const context = { sceneName: "s1", seenRefs: voiced, speech: [], clipLines };
-  const [none] = (await check("reference_kinds", scene({ layers: [footage("a")] }), context)).findings.filter((finding) => finding.severity === "info");
+  const [none] = (await check("reference_kinds", scene({ layers: [footage("a", { volume: 0 })] }), context)).findings.filter((finding) => finding.severity === "info");
   assert.match(none.message, /^reference_kinds: your edit shows spoken at 0 of 8 moments; your references show it at 2 of 2 with a voice before their loudest change \(yt:aaaaaaaaaaa @2\.5\)\.$/);
   assert.equal(none.at, undefined, "a kept line plays where the clip says it: no free moment");
   assert.deepEqual(none.fix.call, { tool: "edit", input: { ops: [{ op: "keep_line", layer: "a", line: "I am done" }, { op: "isolate_voice", layer: "a" }] } });
   assert.match(none.fix.text, /^edit \{"ops":\[\{"op":"keep_line","layer":"a","line":"I am done"\}.*your clips say a "I am done" 1-2\.4 s · a "Hello there" 3-4 s/);
   // One reference with a voice is not two; a slowed clip's line is no call (keep_line needs speed 1).
-  const lone = (await check("reference_kinds", scene({ layers: [footage("a")] }), { ...context, seenRefs: voiced.slice(0, 1) })).findings.filter((finding) => finding.severity === "info");
+  const lone = (await check("reference_kinds", scene({ layers: [footage("a", { volume: 0 })] }), { ...context, seenRefs: voiced.slice(0, 1) })).findings.filter((finding) => finding.severity === "info");
   assert.deepEqual(lone, []);
   // No clip line keep_line can keep (slowed, none at all, or only the song's sung words): nothing in the edit fixes it, so no error.
   for (const lines of [clipLines.map((line) => ({ ...line, slowed: true })), [], [{ layer: "song", layerId: "song", text: "la la", from: 1, to: 2 }]]) {
-    const errors = (await check("reference_kinds", scene({ layers: [footage("a")] }), { ...context, clipLines: lines, speech: [{ layer: { id: "song" }, music: true }] })).findings.filter((finding) => finding.severity === "info");
+    const errors = (await check("reference_kinds", scene({ layers: [footage("a", { volume: 0 })] }), { ...context, clipLines: lines, speech: [{ layer: { id: "song" }, music: true }] })).findings.filter((finding) => finding.severity === "info");
     assert.deepEqual(errors, []);
   }
 });

@@ -5,7 +5,7 @@
 // (cut_out stores it on the copy as subjectBox, shares of the layer around every shown frame),
 // not by the layer box and not by pixels.
 import { readingTexts, sec } from "../analysis.js";
-import { area, boxAt, overlapArea, roundBox } from "../model.js";
+import { area, boxAt, overlapArea, roundBox } from "../checkView.js";
 import { frameScale, safeArea } from "../../blocks/formats.js";
 import { roomLine, subjectRoom } from "../../subjectRoom.js";
 

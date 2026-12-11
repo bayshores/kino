@@ -6,22 +6,22 @@
 // A note with none of them is listed for the agent to confirm by looking, never guessed.
 // A concrete miss holds the final render (waive_check request_unmet when the person changed their mind).
 import { readingTexts, sec } from "../analysis.js";
+import { layersOf } from "../checkView.js";
 
 const fold = (text) => String(text ?? "").toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
 const QUOTED = /["“”]([^"“”]{2,80})["“”]/g;
 const NEGATE = "(?:no|remove|without|drop|delete|lose|cut|kill|get rid of)";
 
-const layersOf = (ctx) => ctx.scene?.layers ?? [];
 const named = (layer, pattern) => pattern.test(`${layer.name ?? ""} ${layer.role ?? ""}`.toLowerCase());
-const audio = (ctx) => layersOf(ctx).filter((layer) => layer.type === "audio" && layer.enabled !== false && layer.visible !== false);
+const audio = (model, ctx) => layersOf(model, ctx).filter((layer) => layer.type === "audio" && layer.enabled !== false && layer.visible !== false);
 
 // What each kind of item looks for in the document: true when present.
 const KINDS = [
-  { kind: "music", words: "music|song|soundtrack|track|beat", has: (model, ctx) => (ctx.speech ?? []).some((entry) => entry.music) || audio(ctx).some((layer) => !named(layer, /voice|vo\b|narrat|sfx|whoosh|hit/)) },
-  { kind: "voice", words: "voiceover|voice over|voice-over|narration|narrator|vo", has: (model, ctx) => (ctx.speech ?? []).some((entry) => !entry.music && entry.words?.length) || audio(ctx).some((layer) => named(layer, /voice|vo\b|narrat/)) },
-  { kind: "captions", words: "captions?|subtitles?|subs", has: (model, ctx) => layersOf(ctx).some((layer) => layer.type === "text" && named(layer, /caption|subtitle/)) },
-  { kind: "logo", words: "logo|wordmark", has: (model, ctx) => layersOf(ctx).some((layer) => named(layer, /logo|wordmark|\bmark\b/)) },
-  { kind: "sound effects", words: "sound effects?|sfx|whoosh(?:es)?", has: (model, ctx) => audio(ctx).some((layer) => named(layer, /sfx|whoosh|hit|swoosh|click|riser|impact/)) },
+  { kind: "music", words: "music|song|soundtrack|track|beat", has: (model, ctx) => (ctx.speech ?? []).some((entry) => entry.music) || audio(model, ctx).some((layer) => !named(layer, /voice|vo\b|narrat|sfx|whoosh|hit/)) },
+  { kind: "voice", words: "voiceover|voice over|voice-over|narration|narrator|vo", has: (model, ctx) => (ctx.speech ?? []).some((entry) => !entry.music && entry.words?.length) || audio(model, ctx).some((layer) => named(layer, /voice|vo\b|narrat/)) },
+  { kind: "captions", words: "captions?|subtitles?|subs", has: (model, ctx) => layersOf(model, ctx).some((layer) => layer.type === "text" && named(layer, /caption|subtitle/)) },
+  { kind: "logo", words: "logo|wordmark", has: (model, ctx) => layersOf(model, ctx).some((layer) => named(layer, /logo|wordmark|\bmark\b/)) },
+  { kind: "sound effects", words: "sound effects?|sfx|whoosh(?:es)?", has: (model, ctx) => audio(model, ctx).some((layer) => named(layer, /sfx|whoosh|hit|swoosh|click|riser|impact/)) },
   { kind: "end card", words: "end card|end screen|call to action|cta", has: (model) => readingTexts(model).some((item) => model.times.some((time, index) => time >= model.duration * 0.8 && item.samples.opacity[index] >= 0.3)) },
 ];
 

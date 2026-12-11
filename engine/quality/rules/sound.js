@@ -20,7 +20,7 @@
 import { animatesVolume, volumeAt } from "../../animation.js";
 import { mediaPlaybackRange } from "../../playback.js";
 import { cuts, sec } from "../analysis.js";
-import { area, dimmedAt, intersection, visibleBoxAt } from "../model.js";
+import { area, audioLayersOf, cuesOf, dimmedAt, intersection, sceneOf, speechMapOf, visibleBoxAt } from "../checkView.js";
 import { coveredAt, techniquesUsed } from "../techniques.js";
 import { elementPlaces, SAME_PLACE } from "../returns.js";
 import { ACTION_KINDS } from "../../soundActions.js";
@@ -39,9 +39,9 @@ export { speechFragment, muteWord, musicHardStop, voiceUnderBed, bedJump, volume
 
 /** volume_churn: a song or bed whose volume changes direction 3 times or more within 10 s. */
 export function volumeChurn(model, ctx) {
-  const scene = ctx.speechScene ?? ctx.scene;
+  const scene = sceneOf(model, ctx);
   if (!scene) return [];
-  const heard = new Map((ctx.speech ?? []).map((entry) => [entry.layer?.id, entry]));
+  const heard = speechMapOf(ctx);
   const findings = [];
   for (const layer of scene.layers) {
     if (!animatesVolume(layer) || !layer.src || layer.enabled === false) continue;
@@ -73,7 +73,7 @@ const RING_REACH = 1.5;
 
 /** end_on_fade: the video ends with a fade while the song is still mid-phrase. */
 export function endOnFade(model, ctx) {
-  const scene = ctx.speechScene;
+  const scene = sceneOf(model, ctx);
   if (!scene) return [];
   const findings = [];
   for (const { layer, sound, range } of measuredSongs(ctx, scene)) {
@@ -93,10 +93,11 @@ export function endOnFade(model, ctx) {
     if (sound.duration - out <= OWN_ENDING) continue;
     if (levelBetween(sound, out - 0.5, out) < medianLevel(sound) - STILL_GOING) continue;
     // On a section cue, or on a phrase line of the rhythm: a fade there closes the phrase.
-    if (sectionCues(ctx.cues).some((cue) => Math.abs(cue.time - end) <= 0.25)) continue;
+    const cues = cuesOf(model, ctx, "marker");
+    if (sectionCues(cues).some((cue) => Math.abs(cue.time - end) <= 0.25)) continue;
     // fit_music's ending: a phrase end it moved the end to (song-end), or the song's last hit
     // ringing out to the end (song-ring, the volume still full on the hit).
-    if ((ctx.cues ?? []).some((cue) => (/^song-end-\d+$/.test(cue.name) && Math.abs(cue.time - end) <= FRAME)
+    if (cues.some((cue) => (/^song-end-\d+$/.test(cue.name) && Math.abs(cue.time - end) <= FRAME)
       || (/^song-ring-\d+$/.test(cue.name) && cue.time < end && end - cue.time <= RING_REACH && volumeAt(layer, cue.time) >= earlier * 0.9))) continue;
     const bpm = model.rhythm?.bpm;
     if (bpm > 0) {
@@ -123,7 +124,7 @@ const ONSET_RISE_DB = 6;
  */
 function onsetJustBefore(at, { model, ctx, sound, range }) {
   const near = (time) => time <= at + 1e-6 && at - time <= HARD_STOP + 1e-6;
-  if ((ctx.cues ?? []).some((cue) => (cue.kind === "onset" || cue.kind === "beat") && near(cue.time))) return true;
+  if (cuesOf(model, ctx).some((cue) => (cue.kind === "onset" || cue.kind === "beat") && near(cue.time))) return true;
   const bpm = model.rhythm?.bpm;
   if (bpm > 0) {
     const beat = 60 / bpm, offset = model.rhythm.offset ?? 0;
@@ -175,9 +176,9 @@ export function isMusicLayer(layer, scene, entry = null) {
 
 /** no_music: a video of 10 s or more with no music; ctx.soundSearch (song search is available) picks the fix. */
 export function noMusic(model, ctx) {
-  const scene = ctx.speechScene ?? ctx.scene;
+  const scene = sceneOf(model, ctx);
   if (!scene || !(scene.duration >= MUSIC_FROM) || hasMusic(scene, ctx.speech ?? [])) return [];
-  const sounds = scene.layers.filter((layer) => layer.type === "audio" && layer.src && layer.enabled !== false).length;
+  const sounds = audioLayersOf(model, ctx).length;
   return [{
     rule: "no_music", severity: "warn", at: 0, until: sec(scene.duration),
     message: `This ${sec(scene.duration)} s video has no music${sounds ? `: its ${sounds} sound layer${sounds > 1 ? "s are" : " is"} short or voice` : ": no sound layer at all"}.`,
@@ -201,13 +202,13 @@ const SFX_REPEATS = 3;
 
 /** sfx_restraint: sound effects more than about one every 4 s in a stretch, or one sound repeated on repeated motions. A sound on a visible action, or one file on each return of one element, is not counted. */
 /** The sound effects of the scene (sound layers under SFX_SECONDS, not music, not a voice), as [{layer, at}] by time. */
-export function soundEffectsOf(ctx) {
-  const scene = ctx.speechScene ?? ctx.scene;
+export function soundEffectsOf(ctx, model = null) {
+  const scene = sceneOf(model, ctx);
   if (!scene) return [];
-  const heard = new Map((ctx.speech ?? []).map((entry) => [entry.layer?.id, entry]));
+  const heard = speechMapOf(ctx);
   const effects = [];
-  for (const layer of scene.layers) {
-    if (layer.type !== "audio" || !layer.src || layer.enabled === false || isMusicLayer(layer, scene, heard.get(layer.id))) continue;
+  for (const layer of audioLayersOf(model, ctx)) {
+    if (isMusicLayer(layer, scene, heard.get(layer.id))) continue;
     if (heard.get(layer.id)?.transcript?.words?.length) continue;
     const range = mediaPlaybackRange(layer, scene.duration);
     if (range && range.duration < SFX_SECONDS) effects.push({ layer, at: range.start, duration: range.duration });
@@ -246,9 +247,9 @@ function soundsOnPurpose(model, scene, effects) {
 }
 
 export function sfxRestraint(model, ctx) {
-  const scene = ctx.speechScene ?? ctx.scene;
+  const scene = sceneOf(model, ctx);
   if (!scene) return [];
-  const all = soundEffectsOf(ctx);
+  const all = soundEffectsOf(ctx, model);
   const onPurpose = soundsOnPurpose(model, scene, all);
   const effects = all.filter((item) => !onPurpose.has(item));
   const findings = [];
@@ -296,8 +297,8 @@ const ON_HIT_FRAMES = 3;
 
 /** silent_edit: a video of 8 s or more with music, 4 or more visible actions (cuts and designed moves) and no sound effect. Advice. */
 export function silentEdit(model, ctx) {
-  const scene = ctx.speechScene ?? ctx.scene;
-  if (!scene || !(scene.duration >= SILENT_FROM) || !hasMusic(scene, ctx.speech ?? []) || soundEffectsOf(ctx).length) return [];
+  const scene = sceneOf(model, ctx);
+  if (!scene || !(scene.duration >= SILENT_FROM) || !hasMusic(scene, ctx.speech ?? []) || soundEffectsOf(ctx, model).length) return [];
   // The designed moves place_sounds offers (soundActions.js ACTION_KINDS) and the plain shot cuts it does not.
   const found = techniquesUsed(model);
   const moments = (tags) => {
@@ -311,7 +312,7 @@ export function silentEdit(model, ctx) {
   // place_sounds {at:"all"} sounds only the moves (and clips' measured impacts and light); a cut-led
   // edit's plain cuts and custom position or scale moves need their times (a cut on a song hit first).
   const reach = ON_HIT_FRAMES / (model.fps > 0 ? model.fps : 30) + 1e-6;
-  const hits = (ctx.cues ?? []).filter((cue) => (cue?.kind === "onset" || cue?.kind === "accent") && Number.isFinite(cue.time)).map((cue) => cue.time);
+  const hits = cuesOf(model, ctx).filter((cue) => (cue?.kind === "onset" || cue?.kind === "accent") && Number.isFinite(cue.time)).map((cue) => cue.time);
   const onHit = plain.filter((time) => hits.some((hit) => Math.abs(hit - time) <= reach));
   const picks = (onHit.length ? onHit : plain).slice(0, 4);
   const timed = picks.length ? `edit {ops:[{op:"place_sounds", at:[${picks.map((time) => `{at:${time}, what:"<the sound of what happens on screen>"}`).join(", ")}]}]}` : "";
@@ -338,7 +339,7 @@ const STALL = 2.5;
 const SHOT_SHARE = 0.4;
 
 export function musicStall(model, ctx) {
-  const scene = ctx.speechScene;
+  const scene = sceneOf(model, ctx);
   if (!scene || model.duration < 8) return [];
   const songs = measuredSongs(ctx, scene);
   const count = model.times.length;
@@ -402,7 +403,7 @@ const SILENT_DB = -60;
 const TURN_TOTAL_DB = 10;
 
 export function musicTurn(model, ctx) {
-  const scene = ctx.speechScene;
+  const scene = sceneOf(model, ctx);
   const turns = (ctx.style?.spine ?? []).filter((beat) => beat?.role === "turn" && Number.isFinite(beat.from));
   if (!scene || !turns.length) return [];
   const songs = measuredSongs(ctx, scene);
@@ -434,7 +435,7 @@ export function musicTurn(model, ctx) {
   };
   const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
   const head = songs.find((song) => !song.layer.fitMusic)?.layer ?? songs[0].layer;
-  const songCues = (ctx.cues ?? []).filter((cue) => String(cue.name ?? "").startsWith("song-") && Number.isFinite(cue.time));
+  const songCues = cuesOf(model, ctx, "marker").filter((cue) => String(cue.name ?? "").startsWith("song-") && Number.isFinite(cue.time));
   // A song fit_music already cut: running it again gives the same cut (one drop, or the turn's
   // drop on a bar line away from the turn), so the hint moves the turn to a drop instead.
   const fitted = Boolean(head.fitMusic) || scene.layers.some((other) => other.fitMusic === head.id) || songCues.length > 0;

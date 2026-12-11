@@ -16,7 +16,7 @@ import { sectionCues } from "../../mixLevels.js";
 import { KEY_ROLES, boardPicks, pickOp, pickWords } from "../../movePicks.js";
 import { heardEdges, heardWords } from "./speech.js";
 import { designedTexts, readableAt, primaryItems, scaleOf, sec, sections, speedAt } from "../analysis.js";
-import { area, boxAt, intersection, tintsAt, movingAt, tweensOf, visibleBoxAt } from "../model.js";
+import { area, boxAt, cuesOf, intersection, layerOf, movingAt, tintsAt, tweensOf, visibleBoxAt } from "../checkView.js";
 import { backgroundLuma, coveredAt, plateChanges, plates, pulses, techniquesUsed, textEntrances, transitions } from "../techniques.js";
 
 const FRAME = (model) => ({ x0: 0, y0: 0, x1: model.width, y1: model.height });
@@ -209,8 +209,8 @@ export const PLAIN_BEAT_TAGS = Object.freeze([...PLAIN_TAGS, ...CUT_TIMING_TAGS,
  * on the cut is a designed choice, so plain_beats and signature_missing count it; it needs no
  * accent on top. `used` is techniquesUsed(model).
  */
-export function seamCuts(used, ctx, fps) {
-  const seams = (ctx.cues ?? []).filter((cue) => cue?.time > 0 && (String(cue.name ?? "").startsWith("song-") || sectionCues([cue]).length)).map((cue) => cue.time);
+export function seamCuts(used, ctx, fps, model = null) {
+  const seams = cuesOf(model, ctx, "marker").filter((cue) => cue?.time > 0 && (String(cue.name ?? "").startsWith("song-") || sectionCues([cue]).length)).map((cue) => cue.time);
   if (!seams.length) return [];
   const frame = 1 / (fps || 30) + 1e-3;
   return (used.cut ?? []).filter((use) => seams.some((time) => Math.abs(time - use.at) <= frame)).map((use) => ({ tag: "seam-cut", at: use.at }));
@@ -286,7 +286,7 @@ function footageOnly(model, from, to) {
 export function plainBeats(model, ctx) {
   if (model.duration < EDIT_SECONDS) return [];
   const used = techniquesUsed(model);
-  const designed = [...Object.entries(used).filter(([tag]) => !PLAIN_BEAT_TAGS.includes(tag)).flatMap(([tag, list]) => list.map((use) => ({ tag, at: use.at }))), ...seamCuts(used, ctx, model.fps)];
+  const designed = [...Object.entries(used).filter(([tag]) => !PLAIN_BEAT_TAGS.includes(tag)).flatMap(([tag, list]) => list.map((use) => ({ tag, at: use.at }))), ...seamCuts(used, ctx, model.fps, model)];
   const keys = keyBeatsOf(model, ctx).map((beat) => ({ ...beat,
     plain: !designed.some((use) => use.at >= beat.from - BEAT_EDGE && use.at <= beat.to + BEAT_EDGE) && footageOnly(model, beat.from, beat.to) }));
   const plain = keys.filter((beat) => beat.plain);
@@ -398,11 +398,10 @@ export function techniqueRepeat(model, ctx) {
   // One literal move over and over: a picture or card sliding the same way, the same distance
   // (its way in and its way out count as one move), on any layer.
   const moves = new Map();
-  // The raw animations (ctx.scene) hold where a slide starts and ends; samples miss its ends.
-  const layers = new Map((ctx.scene?.layers ?? []).map((layer) => [layer.id, layer]));
+  // The raw animations hold where a slide starts and ends; samples miss its ends.
   for (const item of model.items) {
     if (item.kind === "text" || item.kind === "audio" || item.isMask || item.perpetual || item.loops) continue;
-    const layer = layers.get(item.source?.layerId);
+    const layer = layerOf(model, ctx, item);
     for (const tween of tweensOf(model, item.id)) {
       if (!(tween.duration > 0) || !tween.keys.some((key) => key === "x" || key === "y") || tween.keys.some((key) => key.startsWith("scale") || key === "width")) continue;
       const animation = layer?.animations?.find((entry) => entry.id === tween.source?.animationId);
@@ -529,7 +528,7 @@ function motionPeaks(model) {
  */
 export function cutReasons(model, ctx) {
   const frame = 1 / (ctx.outputFps ?? 30) + 1e-3;
-  const cueTimes = [...(ctx.cues ?? []), ...(ctx.beatCues ?? [])].map((cue) => cue.time).filter(Number.isFinite);
+  const cueTimes = [...cuesOf(model, ctx, "marker"), ...cuesOf(model, ctx, "beat")].map((cue) => cue.time).filter(Number.isFinite);
   // The grid in half beats: a cut on the "and" is syncopated, a technique (techniquesUsed), not loose.
   const half = model.rhythm?.bpm > 0 ? 30 / model.rhythm.bpm : null;
   const offset = model.rhythm?.offset ?? 0;

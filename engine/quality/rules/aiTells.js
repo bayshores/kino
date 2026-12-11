@@ -5,7 +5,7 @@
 // labels or a progress bar left on screen (page_chrome). Each is a warning with a measured
 // value: one use is a choice, the same default everywhere is the template.
 import { maxOpacity, neverShown, scaleOf, sec } from "../analysis.js";
-import { area, chainOf, insideShare, isText, runs, tweensOf, visibleBoxAt } from "../model.js";
+import { area, chainOf, insideShare, isText, runs, tweensOf, visibleBoxAt } from "../checkView.js";
 import { shotBounds } from "./style.js";
 import { referencePace } from "../referenceCompare.js";
 

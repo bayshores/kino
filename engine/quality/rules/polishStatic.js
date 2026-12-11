@@ -1,5 +1,5 @@
 import { atFullOpacity, coversFrame, inMask, inRest, isHelperLayer, sec } from "../analysis.js";
-import { area, boxAt, chainOf, intersection, itemById, longestRun, roundBox, runs, tweensOf, visibleBoxAt } from "../model.js";
+import { area, boxAt, chainOf, intersection, itemById, longestRun, mediaSizeOf, roundBox, runs, sceneOf, tweensOf, visibleBoxAt } from "../checkView.js";
 import { coveredAt } from "../techniques.js";
 import { looksLikeScreen } from "../../imageFacts.js";
 import { frozenStretches } from "./screens.js";
@@ -110,7 +110,7 @@ const TEXT_MOTIONS = ["type-kinetic", "drift"];
 
 /** The file facts of a picture that reads as a screenshot (engine/imageFacts.js), or null. */
 export function screenSize(ctx, item) {
-  const size = item.kind === "image" && item.src ? ctx.mediaSizes?.[item.src] : null;
+  const size = item.kind === "image" ? mediaSizeOf(ctx, item) : null;
   return size && looksLikeScreen(size) ? size : null;
 }
 
@@ -159,7 +159,7 @@ function easedHoldTravel(model, box, duration) {
 }
 
 function soundIn(model, ctx, from, to) {
-  const scene = ctx.scene ?? ctx.speechScene;
+  const scene = sceneOf(model, ctx);
   if (!scene) return { heard: Boolean(model.audio), changes: false };
   let heard = false;
   let changes = false;
