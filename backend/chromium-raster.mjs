@@ -7,6 +7,7 @@ import { explainStartFailure, launchPath, noteRestartNeeded } from "./launch-fil
 import { graphicsCacheInput, graphicsLaunch, graphicsNeedsCards, hostPlatform, listGraphics } from "./render-devices.mjs";
 import { lowerIfBackground } from "./render-activity.mjs";
 import { endWithService } from "./child-exit.mjs";
+import { createChromiumRasterPool } from "./chromium-raster-pool.mjs";
 
 const MAX_ACTIVE_CLIENTS = 2;
 // An export's extra workers (createChromiumRasterizer `workers`) start only while fewer than this
@@ -24,12 +25,6 @@ const FRAME_TIMEOUT_MS = 45_000;
 const FRAME_TIMEOUT_PIXELS = 1920 * 1080;
 // The longest time limit the worker accepts (desktop/raster-worker.cjs checks the same number).
 const MAX_FRAME_TIMEOUT_MS = 24 * 60 * 60 * 1000;
-// A frame is drawn at most this many times: once more, by another worker, after the worker drawing
-// it stopped or ran out of time (createPool): one retry is enough when a worker crashes.
-const MAX_DRAWS = 2;
-// An export starts at most this many workers in place of ones that stopped, so an export whose
-// workers keep stopping ends instead of starting Electron again for frame after frame.
-const MAX_NEW_WORKERS = 8;
 const TERMINATE_GRACE_MS = 1_000;
 // The worker's ready message gives this; desktop/raster-worker.cjs must send the same number.
 // Version 3: the page paints from an IPC message (no longer from JavaScript source), may load the
@@ -601,6 +596,18 @@ class ChromiumRasterClient {
     return mediaLink(this.mediaDirectory, file);
   }
 
+  enqueueRequest(payload, { width, height, pixels, draft = false, media, job, label, timeoutMs }) {
+    return new Promise((resolve, reject) => {
+      this.requests.push({ ...payload, width, height, pixels, draft: draft === true, media, job, timeoutMs, label: typeof label === "string" ? label.slice(0, 120) : null, resolve, reject });
+      this.pump();
+    });
+  }
+
+  validateMediaFolder(media) {
+    if (media !== undefined && (typeof media !== "string" || !path.isAbsolute(media)))
+      throw new TypeError("The Chromium media folder must be an absolute path.");
+  }
+
   // Answers { buffer, width, height } with a PNG file, or with `pixels: true`
   // { pixels, width, height }: RGBA bytes with premultiplied alpha, row by row. `label` names the
   // frame (for example "frame 151 at 5.033 s") in a time-limit error. `draft` (check and look
@@ -609,15 +616,13 @@ class ChromiumRasterClient {
   // still call it belongs to (dropWaiting).
   render(svg, width, height, { pixels = false, label, draft = false, media, job } = {}) {
     if (this.closing || this.closed) return Promise.reject(new Error("Chromium rasterizer is closed."));
-    try { validateFrame(svg, width, height); }
-    catch (error) { return Promise.reject(error); }
-    if (media !== undefined && (typeof media !== "string" || !path.isAbsolute(media))) return Promise.reject(new TypeError("The Chromium media folder must be an absolute path."));
+    try {
+      validateFrame(svg, width, height);
+      this.validateMediaFolder(media);
+    } catch (error) { return Promise.reject(error); }
     rasterFrameCounts[pixels ? "pixels" : "png"] += 1;
     const timeoutMs = frameTimeLimitMs(width, height, this.dependencies.frameTimeoutMs ?? FRAME_TIMEOUT_MS);
-    return new Promise((resolve, reject) => {
-      this.requests.push({ svg, width, height, pixels, draft: draft === true, media, job, timeoutMs, label: typeof label === "string" ? label.slice(0, 120) : null, resolve, reject });
-      this.pump();
-    });
+    return this.enqueueRequest({ svg }, { width, height, pixels, draft, media, job, label, timeoutMs });
   }
 
   // Several frames of one size in one paint (raster-worker.cjs batchLayout): answers
@@ -630,16 +635,13 @@ class ChromiumRasterClient {
       if (!Array.isArray(svgs) || svgs.length < 1 || svgs.length > MAX_BATCH_FRAMES) throw new RangeError(`A Chromium batch holds 1 to ${MAX_BATCH_FRAMES} frames.`);
       for (const svg of svgs) validateFrame(svg, width, height);
       if (svgs.reduce((sum, svg) => sum + Buffer.byteLength(svg, "utf8"), 0) > MAX_SVG_BYTES) throw new RangeError("A Chromium batch's SVG must be no larger than 64 MiB in all.");
+      this.validateMediaFolder(media);
     } catch (error) { return Promise.reject(error); }
-    if (media !== undefined && (typeof media !== "string" || !path.isAbsolute(media))) return Promise.reject(new TypeError("The Chromium media folder must be an absolute path."));
     rasterFrameCounts.pixels += svgs.length;
     rasterFrameCounts.batches += 1;
     // Each frame's time limit, for all of them together.
     const timeoutMs = Math.min(MAX_FRAME_TIMEOUT_MS, svgs.length * frameTimeLimitMs(width, height, this.dependencies.frameTimeoutMs ?? FRAME_TIMEOUT_MS));
-    return new Promise((resolve, reject) => {
-      this.requests.push({ svgs, width, height, pixels: true, draft: draft === true, media, job, timeoutMs, label: typeof label === "string" ? label.slice(0, 120) : null, resolve, reject });
-      this.pump();
-    });
+    return this.enqueueRequest({ svgs }, { width, height, pixels: true, draft, media, job, label, timeoutMs });
   }
 
   // Takes the frames that wait (not the one being drawn) for which `test(request)` is true out of
@@ -745,6 +747,21 @@ class ChromiumRasterClient {
     this.finalize(reason ?? new Error("Chromium rasterizer is closed."));
   }
 
+  clearPending(failure) {
+    this.clearTimer(this.startupTimer);
+    this.clearTimer(this.frameTimer);
+    this.startupTimer = null;
+    this.frameTimer = null;
+    this.signal?.removeEventListener("abort", this.signalHandler);
+    removeWaiting(this);
+    if (this.inFlight) {
+      if (this.inFlight.onDrain) this.child?.stdin?.removeListener("drain", this.inFlight.onDrain);
+      this.inFlight.reject(failure);
+      this.inFlight = null;
+    }
+    for (const request of this.requests.splice(0)) request.reject(failure);
+  }
+
   finalize(reason) {
     if (this.finalized) return;
     this.finalized = true;
@@ -752,20 +769,9 @@ class ChromiumRasterClient {
     this.awaitingPixelsEnd = null;
     this.closing = true;
     this.closed = true;
-    this.clearTimer(this.startupTimer);
-    this.clearTimer(this.frameTimer);
-    this.startupTimer = null;
-    this.frameTimer = null;
-    this.signal?.removeEventListener("abort", this.signalHandler);
-    removeWaiting(this);
     const failure = reason instanceof Error ? reason : new Error("Chromium rasterizer is closed.");
+    this.clearPending(failure);
     this.settleStartupFailure(failure);
-    if (this.inFlight) {
-      if (this.inFlight.onDrain) this.child?.stdin?.removeListener("drain", this.inFlight.onDrain);
-      this.inFlight.reject(failure);
-      this.inFlight = null;
-    }
-    for (const request of this.requests.splice(0)) request.reject(failure);
     if (this.child) {
       this.child.stdout?.removeListener("data", this.onStdout);
       this.child.stderr?.removeListener("data", this.onStderr);
@@ -792,20 +798,9 @@ class ChromiumRasterClient {
     if (this.stopPromise) return this.stopPromise;
     this.stopReason = reason instanceof Error ? reason : new Error(String(reason));
     this.closing = true;
-    this.clearTimer(this.startupTimer);
-    this.clearTimer(this.frameTimer);
-    this.startupTimer = null;
-    this.frameTimer = null;
-    this.signal?.removeEventListener("abort", this.signalHandler);
-    removeWaiting(this);
     // During startup the caller has no close() handle yet. Its rejection must
     // wait for the child to exit so the caller can safely remove the profile.
-    if (this.inFlight) {
-      if (this.inFlight.onDrain) this.child?.stdin?.removeListener("drain", this.inFlight.onDrain);
-      this.inFlight.reject(this.stopReason);
-      this.inFlight = null;
-    }
-    for (const request of this.requests.splice(0)) request.reject(this.stopReason);
+    this.clearPending(this.stopReason);
 
     if (!this.child || this.closed) {
       this.finalize(this.stopReason);
@@ -866,228 +861,6 @@ function startClient(options, dependencies) {
   return { client, ready };
 }
 
-// One or several workers that draw frames at the same time. Each request waits in one queue and
-// goes to the first worker that is free, so the answers can come back in another order than the
-// requests (export.mjs orderedFrames puts the frames back in order for FFmpeg). Every worker is the
-// same Electron with the same switches, and each paint decodes its pictures afresh
-// (desktop/raster-page.cjs paintLinks) and shows a frame only once it is ready (paintSvg), so
-// pictures have the same pixels whichever worker draws them. Not every frame does yet when the
-// graphics processor draws: what it draws depends a little on what that worker drew before and
-// when (most likely the caches its process keeps from one frame to the next, one set per worker).
-// On a 640x360 test scene of 60 frames (final quality, motion blur; a large group with zoom blur,
-// glow, RGB shift and curves; nested groups with spin blur; a mask; fog, embers and grain; video,
-// GIF, PNG and JPEG pictures), measured on 2026-10-20 on a Mac:
-// - 4 workers gave 6 to 12 frames away from 1 worker's in each of 5 runs (1 to 3 pixels by 1 level
-//   of 255 in each frame, where counted); each paint that differed, by 1 to 4 pixels and at most 2
-//   levels;
-// - 1 worker gave 1 or 2 frames 1 level away from its own first run in 3 of 7 runs (once 247 pixels);
-// - one frame's SVG drawn after other frames came out 2 ways with the graphics processor (after the
-//   same 8 frames, once each way), and 1 way after every history without it (KINO_RASTER_GPU=off,
-//   10 paints); without it 4 workers gave 1 worker's pixels in 2 of 2 runs, but 4 times slower
-//   (214.6 s for 1 worker, 121.5 to 126.2 s for 4, against 51.8 to 55.4 s and 47.5 to 49.6 s).
-// - 1 worker on a transparent scene (a blurred, glowing, rotated group holding a JPEG, partly off the
-//   scene) gave 1 to 11 pixels 1 level away in 6 of 35 runs; kino before the fresh decodes gave the
-//   same bytes in 36 of 36, so that drift comes with the fresh decodes, not the graphics processor
-//   alone. Its cause is not found yet.
-// So exports use one worker unless KINO_RASTER_WORKERS asks for more (raster-workers.mjs).
-//
-// The first worker is already ready; the others start now and join when ready. One that cannot
-// start is left out.
-// A worker that stops for a reason another worker may get past (it crashed, its page's renderer
-// was gone, or a frame ran out of time; `retryable` marks these) is left out, and the frame it was
-// drawing goes back to the front of the queue for another worker. When no worker is left, a new
-// one starts (at most MAX_NEW_WORKERS for the export). A frame that fails that way a second time
-// (MAX_DRAWS), or any other stop (cancel, close, a broken answer), stops every worker with that
-// reason, so the error names the frame that caused it. A frame the worker answers with an error of
-// its own (an SVG that does not parse) fails alone, as before. `onWorkerStopped({ reason, label })`
-// is called for each worker that was left out this way, with the label of the frame drawn again
-// (null when it was drawing none). Workers are not restarted after some number of frames: a new
-// worker can draw a frame 1 level of 255 away with the graphics processor (above), so each
-// restart could change pixels, and only a worker that failed is replaced.
-function createPool(first, options, dependencies) {
-  const { directory, signal, mediaDirectory, graphics, graphicsKey, workers: count, claim, onWorkerStopped } = options;
-  const workers = [];
-  const clients = [first.client];
-  const queue = [];
-  let failure = null;
-  let closing = false;
-  // Workers asked for that are not ready yet and have not failed to start.
-  let starting = 0;
-  // Workers started in place of ones that stopped, and the folder number of the next worker.
-  let newWorkers = 0;
-  let nextFolder = 1;
-  // Why the last worker that stopped did, for the error when no new worker can take its place.
-  let lastStop = null;
-  // The most workers that were ready at the same time (one started in place of a stopped one
-  // does not add to it), for the answer's "N frames at once".
-  let mostAtOnce = 0;
-
-  function fail(reason) {
-    if (failure) return;
-    failure = reason instanceof Error ? reason : new Error("Chromium rasterizer is closed.");
-    signal?.removeEventListener("abort", onAbort);
-    for (const request of queue.splice(0)) request.reject(failure);
-    for (const client of clients) void client.stop(failure);
-  }
-  const onAbort = () => fail(abortError(signal?.reason));
-  const live = () => workers.filter((worker) => !worker.client.closing);
-
-  function add(client, handle) {
-    const worker = { client, handle, busy: false, request: null, reported: false };
-    client.onStop = (reason) => stopped(worker, reason);
-    workers.push(worker);
-    mostAtOnce = Math.max(mostAtOnce, live().length);
-  }
-
-  // A worker has stopped. Its frame, when it was drawing one, comes back through drawFailed (just
-  // before or just after this), which also reports it.
-  function stopped(worker, reason) {
-    if (closing || failure) return;
-    if (!reason?.retryable) return fail(reason);
-    lastStop = reason;
-    if (!worker.request && !worker.reported) {
-      worker.reported = true;
-      onWorkerStopped?.({ reason, label: null });
-    }
-    dispatch();
-  }
-
-  function dispatch() {
-    if (closing || failure) return;
-    for (const worker of workers) {
-      if (!queue.length) return;
-      if (worker.busy || worker.client.closing) continue;
-      draw(worker, queue.shift());
-    }
-    // Frames are waiting and no worker is left to draw them: start a new one.
-    if (queue.length && starting === 0 && live().length === 0) replace();
-  }
-
-  function draw(worker, request) {
-    worker.busy = true;
-    worker.request = request;
-    request.draws += 1;
-    const render = request.pixels ? worker.handle.renderPixels : worker.handle.render;
-    render(request.svg, request.width, request.height, { label: request.label, draft: request.draft })
-      .then(request.resolve, (error) => drawFailed(worker, request, error))
-      .finally(() => {
-        worker.busy = false;
-        worker.request = null;
-        dispatch();
-      });
-  }
-
-  function drawFailed(worker, request, error) {
-    if (failure) return request.reject(failure);
-    if (closing || !error?.retryable) return request.reject(error);
-    if (request.draws >= MAX_DRAWS) {
-      const final = new Error(`${error.message.slice(0, 440)} This was the frame's second try, on another worker.`);
-      fail(final);
-      return request.reject(final);
-    }
-    lastStop = error;
-    // A worker that answered that the frame did not show in time is still running: it stops too.
-    if (!worker.client.closing) void worker.client.stop(error);
-    worker.reported = true;
-    onWorkerStopped?.({ reason: error, label: request.label ?? null });
-    // .finally() above calls dispatch(), which gives it to another worker or starts a new one.
-    queue.unshift(request);
-  }
-
-  // Starts a worker in a folder of its own. `replacing`: it takes the place of workers that stopped.
-  function start(replacing) {
-    starting += 1;
-    const folder = path.join(directory, `worker-${nextFolder++}`);
-    // Called once if the worker will not draw. `started`: its Electron was started, and it gives
-    // back its place in the claim itself.
-    const gaveUp = (error, started) => {
-      starting -= 1;
-      if (!started && !replacing) claim?.(1);
-      if (closing || failure) return;
-      // A pool draws with the workers it has; when none is left to take a stopped one's place,
-      // the export ends.
-      if (replacing) fail(new Error(`${(lastStop?.message ?? "A Chromium raster worker stopped.").slice(0, 300)} A new worker could not start: ${String(error?.message).slice(0, 150)}`));
-      else dispatch();
-    };
-    void mkdir(folder, { recursive: true, mode: 0o700 }).then(() => {
-      if (closing || failure) return gaveUp(null, false);
-      const { client, ready } = startClient({ directory: folder, signal, mediaDirectory, graphics, extra: true, claim: replacing ? undefined : claim }, dependencies);
-      clients.push(client);
-      ready.then((handle) => {
-        starting -= 1;
-        // A worker that became ready after a cancel or close was stopped with the others.
-        if (closing || failure) return;
-        add(client, handle);
-        dispatch();
-      }, (error) => gaveUp(error, true));
-    }, (error) => gaveUp(error, false));
-  }
-
-  function replace() {
-    if (newWorkers >= MAX_NEW_WORKERS) {
-      return fail(new Error(`${(lastStop?.message ?? "Chromium raster workers stopped.").slice(0, 400)} ${MAX_NEW_WORKERS} new workers had already been started for this export.`));
-    }
-    newWorkers += 1;
-    start(true);
-  }
-
-  add(first.client, first.handle);
-  if (signal) signal.addEventListener("abort", onAbort, { once: true });
-  if (signal?.aborted) {
-    onAbort();
-  } else {
-    for (let number = 1; number < count; number += 1) start(false);
-  }
-
-  const render = (pixels) => (svg, width, height, { label, draft } = {}) => {
-    if (closing) return Promise.reject(new Error("Chromium rasterizer is closed."));
-    if (failure) return Promise.reject(failure);
-    return new Promise((resolve, reject) => {
-      queue.push({ svg, width, height, pixels, label, draft, draws: 0, resolve, reject });
-      dispatch();
-    });
-  };
-
-  return {
-    render: render(false),
-    renderPixels: render(true),
-    mediaUrl: (file) => first.handle.mediaUrl(file),
-    // The graphics setting, KINO_RASTER_GPU, the card variables and whether the display is WSLg's
-    // (render-devices.mjs graphicsCacheInput): frames drawn with another are not the same pixels,
-    // so frame caches keep them apart.
-    graphicsKey,
-    // How many workers draw now or are starting (export.mjs keeps one frame more than this in hand).
-    get workers() { return live().length + starting; },
-    // The renderers' memory (KB) added up over the workers: after their last frames (the workers
-    // still running) and the most (every worker). `workers`: the most that drew at once.
-    memory: () => {
-      const all = workers.map((worker) => ({ ...worker.handle.memory(), live: !worker.client.closing }));
-      const add = (key, entries = all) => entries.some((entry) => entry[key] != null) ? entries.reduce((sum, entry) => sum + (entry[key] ?? 0), 0) : null;
-      return { frames: add("frames") ?? 0, rendererKB: add("rendererKB", all.filter((entry) => entry.live)), peakRendererKB: add("peakRendererKB"), workers: mostAtOnce };
-    },
-    // What the workers drew with, each different renderer once ({ renderer, card }, in the order
-    // the workers became ready; a worker that did not say gives renderer null).
-    renderers: () => {
-      const seen = [];
-      for (const worker of workers) {
-        const drawing = worker.handle.drawing?.() ?? { renderer: null, card: null };
-        if (!seen.some((entry) => entry.renderer === drawing.renderer)) seen.push(drawing);
-      }
-      return seen;
-    },
-    close: async () => {
-      closing = true;
-      signal?.removeEventListener("abort", onAbort);
-      for (const request of queue.splice(0)) request.reject(new Error("Chromium rasterizer is closed."));
-      // A worker that is still starting is stopped too (its folder must be free to delete).
-      for (let settled = 0; settled < clients.length;) {
-        settled = clients.length;
-        await Promise.all(clients.map((client) => client.close()));
-      }
-    },
-  };
-}
-
 /**
  * What a graphics setting ("auto", "processor" or a card's name) starts a worker with:
  * { graphics: {env, args} (graphicsLaunch), graphicsKey (graphicsCacheInput: frames drawn with
@@ -1145,8 +918,8 @@ export async function createChromiumRasterizer(options = {}) {
     }
     // Extra workers give back their places in the claim as they start or give up (createPool).
     if (workers === 1) claim?.(Infinity);
-    return createPool({ client, handle }, { directory, signal, mediaDirectory, graphics, graphicsKey,
-      workers, claim, onWorkerStopped }, dependencies);
+    return createChromiumRasterPool({ client, handle }, { directory, signal, mediaDirectory, graphics, graphicsKey,
+      workers, claim, onWorkerStopped }, dependencies, { startClient, abortError });
   } catch (error) {
     // No worker of this export starts any more: every place still claimed goes back.
     claim?.(Infinity);
