@@ -73,6 +73,8 @@ const GROUP_COMPOSITION_OPS = {
   convert_to_actions: (document, sceneId, ids) => convertSceneAnimations(document, sceneId, ids),
 };
 
+export const ANIMATION_GROUP_OP_TYPES = Object.freeze(Object.keys(GROUP_COMPOSITION_OPS));
+
 export function isAnimationGroupOp(type) {
   return Object.hasOwn(GROUP_COMPOSITION_OPS, type);
 }

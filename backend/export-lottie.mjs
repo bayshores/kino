@@ -696,7 +696,8 @@ function lottieAnimation(scene, options, media, dimensions, fontRegistry, warnin
     };
     layers.unshift({
       ddd: 0, ind: nextIndex(), ty: 4, nm: "Background", sr: 1,
-      ks: staticTransform(), ao: 0, shapes: [bgShape], ip: 0, op: frameCount, st: 0, bm: 0,
+      ks: { o: { a: 0, k: 100 }, r: { a: 0, k: 0 }, p: { a: 0, k: [0, 0, 0] }, a: { a: 0, k: [0, 0, 0] }, s: { a: 0, k: [100, 100, 100] } },
+      ao: 0, shapes: [bgShape], ip: 0, op: frameCount, st: 0, bm: 0,
     });
   }
   if (isBackgroundEnabled(scene) && !backgroundIsStaticSolid) {

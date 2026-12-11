@@ -474,6 +474,7 @@ export function createDashboardSession({
     started = false;
     loadingTicket = null;
     pointQueue.next = null;
+    holdInFlight = null;
     stopStream();
     stopStream = () => {};
     if (typeof unsubscribeService === "function") {
@@ -534,6 +535,24 @@ export function createDashboardSession({
     drop: () => { loadingTicket = null; },
   };
 
+  // Hold toggle serialization: double-presses for the same target state are skipped while in
+  // flight, while an opposite toggle (e.g. pressing h right after SSE shows On hold from H)
+  // queues behind the in-flight request so the user's release is never dropped.
+  let holdInFlight = null;
+  const setHold = (on, note = "") => {
+    const target = Boolean(on);
+    if (holdInFlight) {
+      if (holdInFlight.on === target) return Promise.resolve({ skipped: true, value: undefined });
+      const holdRun = runId;
+      return holdInFlight.done.catch(() => {}).then(() => (runId === holdRun ? setHold(target, note) : { skipped: true, value: undefined }));
+    }
+    const done = guarded("hold", () => adapter.setHold(target, note)).finally(() => {
+      if (holdInFlight?.done === done) holdInFlight = null;
+    });
+    holdInFlight = { on: target, done };
+    return done;
+  };
+
   // High-level server actions (busy-guarded actions return { skipped, value }).
   const actions = {
     act: (tool, input, opts) => adapter.act(tool, input, opts),
@@ -557,7 +576,7 @@ export function createDashboardSession({
     reopenStop: (projectId, id) => adapter.reopenStop(projectId, id),
     keepAsking: (projectId) => guarded("stop", () => adapter.keepAsking(projectId)),
     undoTurn: (projectId, turnId) => adapter.undoTurn(projectId, turnId),
-    setHold: (on, note = "") => guarded("hold", () => adapter.setHold(on, note)),
+    setHold,
     stopRecording: () => guarded("recording", () => adapter.stopRecording()),
     startRender: ({ projectId, sceneId, quality = "final", format }) => guarded("render", () => adapter.act("render", {
       project: projectId, scene: sceneId, quality, ...(format ? { format } : {}),

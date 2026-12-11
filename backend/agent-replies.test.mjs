@@ -1,20 +1,14 @@
 // Milestone A1: agents read the operation guide on demand, in short answers, and exports
 // size videos so the encoder accepts them.
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { ENGINE_OPERATION_TYPES } from "../engine/operations.js";
 import { getOutputSize } from "./export.mjs";
 import { describeOperation, guideTopics, OPERATION_TYPES, topicAnswer } from "./operation-guide.mjs";
 import { estimateTextTokens } from "./meter.mjs";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-
-test("the operation guide lists exactly the operations the engine runs", async () => {
-  const source = await readFile(path.join(here, "../engine/operations.js"), "utf8");
-  const engine = new Set([...source.matchAll(/operation\.type === "([a-z_]+)"/g)].map((match) => match[1]));
-  assert.deepEqual([...OPERATION_TYPES].sort(), [...engine].sort());
+test("the operation guide lists exactly the operations the engine runs", () => {
+  assert.deepEqual([...OPERATION_TYPES].sort(), [...ENGINE_OPERATION_TYPES].sort());
   const index = describeOperation();
   for (const type of OPERATION_TYPES) assert.match(index, new RegExp(`- ${type} `), `${type} has a signature line`);
 });

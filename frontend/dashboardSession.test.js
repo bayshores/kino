@@ -344,6 +344,42 @@ test("busy guards prevent concurrent double-sends and release cleanly after succ
   session.stop();
 });
 
+test("setHold skips duplicate same-state requests but queues an opposite toggle behind in-flight hold", async () => {
+  const firstHold = deferred();
+  const secondHold = deferred();
+  const calls = [];
+  const mem = createMemorySessionAdapter({
+    snapshots: { __default__: makeSnapshot({ projectId: "p1" }) },
+    handlers: {
+      setHold: (on, note) => {
+        calls.push({ on, note });
+        return calls.length === 1 ? firstHold.promise : secondHold.promise;
+      },
+    },
+  });
+
+  const session = createDashboardSession({ adapter: mem.adapter });
+  await session.start();
+
+  const holdOn = session.actions.setHold(true, "pause");
+  // Duplicate hold-on while in flight is skipped.
+  assert.deepEqual(await session.actions.setHold(true, "pause"), { skipped: true, value: undefined });
+  // Opposite hold-off queues behind the in-flight hold-on instead of being dropped.
+  const holdOff = session.actions.setHold(false, "");
+  assert.equal(calls.length, 1);
+
+  firstHold.resolve({ hold: { on: true, note: "pause" } });
+  assert.deepEqual(await holdOn, { skipped: false, value: { hold: { on: true, note: "pause" } } });
+  await flushMicrotasks();
+  assert.deepEqual(calls, [{ on: true, note: "pause" }, { on: false, note: "" }]);
+
+  secondHold.resolve({ hold: { on: false, note: "" } });
+  assert.deepEqual(await holdOff, { skipped: false, value: { hold: { on: false, note: "" } } });
+  assert.equal(session.getState().busy.hold, false);
+
+  session.stop();
+});
+
 test("pointing queue coalesces rapid updates to first in-flight and latest trailing value", async () => {
   const firstPoint = deferred();
   const sent = [];
