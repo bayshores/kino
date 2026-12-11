@@ -3,6 +3,7 @@
 // changes are made. The no-argument mode only prints the plan; downloads/builds require --build.
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
+import { tmpdir } from "node:os";
 import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, readlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { spawn } from "node:child_process";
@@ -381,8 +382,20 @@ function requireSystemZlib(dependencies, label = "FFmpeg") {
 }
 
 async function verifyFfmpegSignature({ archive, signature, key, gpgHome }) {
-  await mkdir(gpgHome, { recursive: true, mode: 0o700 });
+  // gpg's agent socket path has a short length limit, so its folder is in the system temp
+  // folder (a deep checkout path made gpg fail with "File name too long").
+  gpgHome = await mkdtemp(join(tmpdir(), "kino-gpg-"));
+  await chmod(gpgHome, 0o700);
   const env = { ...process.env, GNUPGHOME: gpgHome };
+  try {
+    return await verifyWithGpg({ archive, signature, key, env });
+  } finally {
+    await run("gpgconf", ["--kill", "gpg-agent"], { capture: true, env }).catch(() => {});
+    await rm(gpgHome, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+async function verifyWithGpg({ archive, signature, key, env }) {
   const fingerprintOutput = await run("gpg", ["--batch", "--no-options", "--with-colons", "--show-keys", "--fingerprint", key], { capture: true, env });
   let inPrimaryKey = false;
   const primaryFingerprints = [];
@@ -515,8 +528,9 @@ async function assertHost() {
     fail(`This source build is pinned for macOS ${CONFIG.target.architecture}; current host is ${process.platform}/${process.arch}.`);
   const kernel = (await run("uname", ["-r"], { capture: true })).trim();
   const targetKernelMajor = Number(CONFIG.target.libvpxTarget.match(/darwin(\d+)-/)?.[1]);
-  if (!Number.isInteger(targetKernelMajor) || Number(kernel.split(".")[0]) !== targetKernelMajor)
-    fail(`libvpx ${CONFIG.tools.libvpx.version} is pinned to upstream target ${CONFIG.target.libvpxTarget}; current Darwin kernel is ${kernel}.`);
+  // A newer macOS builds the pinned libvpx target too (it only names the oldest kernel upstream knows).
+  if (!Number.isInteger(targetKernelMajor) || Number(kernel.split(".")[0]) < targetKernelMajor)
+    fail(`libvpx ${CONFIG.tools.libvpx.version} is pinned to upstream target ${CONFIG.target.libvpxTarget}, which needs that Darwin kernel or newer; this one is ${kernel}.`);
   await run("xcrun", ["--find", "clang"], { capture: true });
   await run("xcrun", ["--show-sdk-path"], { capture: true });
   await run("make", ["--version"], { capture: true });
