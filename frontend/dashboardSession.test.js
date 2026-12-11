@@ -1,0 +1,410 @@
+// Fast Node unit tests for the plain-JS dashboard session module via its in-memory adapter.
+// Covers load-ticket race rejection, followed-load drops, buffered event ordering, sequence
+// tracking, resync/reconnect status, desktop service status, behind-revision retries, busy
+// guards (double-send protection), pointing-request coalescing, and stable agent labeling.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createDashboardSession, createMemorySessionAdapter } from "./dashboard/dashboardSession.js";
+
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+}
+
+function makeSnapshot({
+  projectId = "p1",
+  name = "Intro",
+  seq = 10,
+  boot = "boot-1",
+  revision = 1,
+  agents = [],
+  hold = { on: false, note: "" },
+  projects = [{ id: "p1", name: "Intro" }, { id: "p2", name: "Outro" }],
+} = {}) {
+  return {
+    seq,
+    boot,
+    projectId,
+    current: projectId,
+    projects,
+    agents,
+    approvals: [],
+    renders: [],
+    hold,
+    settings: { exports: { fps: 30, aspect: "16:9", resolution: "1080p" } },
+    record: {
+      revision,
+      document: {
+        id: projectId,
+        name,
+        fps: 30,
+        scenes: [{ id: "s1", name: "Scene 1", width: 1920, height: 1080, duration: 5, layers: [] }],
+      },
+    },
+    agent: { turns: [], calls: [], notes: [], marks: [], stops: { rounds: [] }, codes: {} },
+    live: { latest: {}, spans: [] },
+  };
+}
+
+test("late load tickets are dropped so an older slow snapshot cannot overwrite a newer project", async () => {
+  const slowP1 = deferred();
+  const fastP2 = deferred();
+  const failingStale = deferred();
+  let snapshotCalls = 0;
+
+  const mem = createMemorySessionAdapter({
+    handlers: {
+      snapshot: (projectId) => {
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) return makeSnapshot({ projectId: "p0", name: "Boot", seq: 1 });
+        if (projectId === "p1") return slowP1.promise;
+        if (projectId === "p2") return fastP2.promise;
+        if (projectId === "p-fail") return failingStale.promise;
+        return makeSnapshot({ projectId, name: projectId, seq: 50 });
+      },
+    },
+  });
+
+  const session = createDashboardSession({ adapter: mem.adapter });
+  await session.start();
+  assert.equal(session.getState().data.projectId, "p0");
+
+  // Fire p1 (slow), then supersede with p2 (fast).
+  const p1Load = session.load("p1");
+  const p2Load = session.load("p2");
+
+  fastP2.resolve(makeSnapshot({ projectId: "p2", name: "Outro", seq: 25, boot: "boot-2" }));
+  await p2Load;
+  assert.equal(session.getState().data.projectId, "p2");
+  assert.deepEqual(mem.position(), { seq: 25, boot: "boot-2" });
+
+  // Late resolution of p1 must NOT overwrite p2 or regress position.
+  slowP1.resolve(makeSnapshot({ projectId: "p1", name: "Intro", seq: 12, boot: "boot-1" }));
+  const dropped = await p1Load;
+  assert.equal(dropped, null);
+  assert.equal(session.getState().data.projectId, "p2");
+  assert.deepEqual(mem.position(), { seq: 25, boot: "boot-2" });
+
+  // Late rejection of a superseded load must NOT set an error banner over the newer load.
+  const staleErrLoad = session.load("p-fail");
+  const p3Load = session.load("p3");
+  await p3Load;
+  failingStale.reject(new Error("stale network timeout"));
+  await staleErrLoad;
+  assert.equal(session.getState().data.projectId, "p3");
+  assert.equal(session.getState().error, "");
+
+  session.stop();
+  assert.equal(mem.streamClosed, true);
+});
+
+test("followed.project tracks active followed loads and followed.drop cancels an in-flight load", async () => {
+  const followedSnap = deferred();
+  let first = true;
+  const mem = createMemorySessionAdapter({
+    handlers: {
+      snapshot: (projectId) => {
+        if (first) { first = false; return makeSnapshot({ projectId: "p1", seq: 5 }); }
+        return followedSnap.promise;
+      },
+    },
+  });
+  const session = createDashboardSession({ adapter: mem.adapter });
+  await session.start();
+
+  const pendingLoad = session.load("p2", true);
+  assert.equal(session.followed.project(), "p2");
+
+  // Dropping the followed load prevents it from landing when the response arrives.
+  session.followed.drop();
+  assert.equal(session.followed.project(), null);
+  followedSnap.resolve(makeSnapshot({ projectId: "p2", name: "Outro", seq: 9 }));
+  await pendingLoad;
+  assert.equal(session.getState().data.projectId, "p1");
+
+  session.stop();
+});
+
+test("stream events arriving during snapshot load are buffered and applied in sequence order", async () => {
+  const reloadSnap = deferred();
+  let calls = 0;
+  const mem = createMemorySessionAdapter({
+    handlers: {
+      snapshot: () => {
+        calls += 1;
+        if (calls === 1) return makeSnapshot({ projectId: "p1", seq: 10, hold: { on: false, note: "" } });
+        return reloadSnap.promise;
+      },
+    },
+  });
+  const session = createDashboardSession({ adapter: mem.adapter });
+  await session.start();
+
+  // Start a snapshot reload (seq 20), and emit events both before and after seq 20 while in flight.
+  const reloadPromise = session.load("p1");
+  mem.emitEvent({ seq: 15, type: "hold", hold: { on: true, note: "stale before snapshot" } });
+  mem.emitEvent({ seq: 21, type: "hold", hold: { on: true, note: "first after snapshot" } });
+  mem.emitEvent({ seq: 22, type: "hold", hold: { on: false, note: "released after snapshot" } });
+
+  reloadSnap.resolve(makeSnapshot({ projectId: "p1", seq: 20, hold: { on: false, note: "at snapshot" } }));
+  await reloadPromise;
+
+  // Seq 15 was already superseded by seq 20; seq 21 then seq 22 applied in strict order.
+  assert.deepEqual(session.getState().data.hold, { on: false, note: "released after snapshot" });
+  assert.equal(session.getState().data.seq, 22);
+
+  // Subsequent live event advances position.seq monotonically.
+  mem.emitEvent({ seq: 23, type: "hold", hold: { on: true, note: "live hold" } });
+  assert.deepEqual(session.getState().data.hold, { on: true, note: "live hold" });
+  assert.equal(mem.position().seq, 23);
+
+  session.stop();
+});
+
+test("readiness, lifecycle debounce, resync, reconnect settling, and desktop service status", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let snapCount = 0;
+  const mem = createMemorySessionAdapter({
+    handlers: {
+      snapshot: () => {
+        snapCount += 1;
+        return makeSnapshot({ projectId: "p1", seq: snapCount * 10 });
+      },
+    },
+  });
+  const session = createDashboardSession({
+    adapter: mem.adapter,
+    reloadDebounceMs: 300,
+    statusSettleMs: 8000,
+  });
+  await session.start();
+  assert.equal(snapCount, 1);
+
+  // readiness event refreshes agent apps immediately.
+  mem.emitEvent({ seq: 11, type: "readiness" });
+  assert.equal(mem.readinessCalls, 1);
+
+  // Multiple projects/lifecycle events coalesce into one debounced reload.
+  mem.emitEvent({ seq: 12, type: "projects" });
+  mem.emitEvent({ seq: 13, type: "lifecycle" });
+  t.mock.timers.tick(299);
+  assert.equal(snapCount, 1);
+  t.mock.timers.tick(1);
+  await Promise.resolve();
+  assert.equal(snapCount, 2);
+
+  // Reconnect + replay message settles back to "live" after 8 s.
+  mem.emitStatus({ state: "reconnecting" });
+  assert.equal(session.getState().connection.state, "reconnecting");
+  mem.emitStatus({ state: "live", replayed: 4 });
+  assert.equal(session.getState().connection.text, "reconnected, replayed 4 events");
+  t.mock.timers.tick(8000);
+  assert.equal(session.getState().connection.text, "live");
+
+  // Resync clears buffer and re-reads snapshot.
+  mem.emitStatus({ state: "reconnecting" });
+  mem.emitResync();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(snapCount, 3);
+  assert.equal(session.getState().connection.text, "reconnected, re-read everything");
+
+  // Desktop service failure stays shown even when the stream reports reconnecting.
+  mem.emitServiceStatus("failed");
+  assert.equal(session.getState().connection.state, "failed");
+  mem.emitStatus({ state: "reconnecting" });
+  assert.equal(session.getState().connection.state, "failed");
+  mem.emitServiceStatus("ready");
+  assert.equal(session.getState().connection.state, "reconnecting");
+
+  session.stop();
+});
+
+test("behind-revision fetch retries transient errors and aborts cleanly on stop", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let attempts = 0;
+  const mem = createMemorySessionAdapter({
+    snapshots: { __default__: makeSnapshot({ projectId: "p1", seq: 10, revision: 1 }) },
+    handlers: {
+      projectRecord: () => {
+        attempts += 1;
+        if (attempts < 2) return Promise.reject(new Error("transient 503"));
+        return Promise.resolve({
+          revision: 3,
+          document: {
+            id: "p1",
+            name: "Updated Title",
+            fps: 30,
+            scenes: [{ id: "s1", name: "Scene 1", width: 1920, height: 1080, duration: 5, layers: [] }],
+          },
+        });
+      },
+    },
+  });
+
+  const session = createDashboardSession({ adapter: mem.adapter, retryDelaysMs: [50, 100] });
+  await session.start();
+
+  // Trigger a document event ahead of our local revision so state.behind becomes true.
+  mem.emitEvent({ seq: 11, type: "document", projectId: "p1", rev: 3 });
+  assert.equal(session.getState().data.behind, true);
+  assert.equal(attempts, 1);
+
+  // Flush microtasks for async rejection, then advance retry timer.
+  await flushMicrotasks();
+  t.mock.timers.tick(50);
+  await flushMicrotasks();
+
+  assert.equal(attempts, 2);
+  assert.equal(session.getState().data.behind, false);
+  assert.equal(session.getState().data.record.revision, 3);
+  assert.equal(session.getState().data.record.document.name, "Updated Title");
+
+  // Stopping while a retry is in flight aborts its AbortSignal cleanly.
+  let seenSignal = null;
+  const stall = deferred();
+  const mem2 = createMemorySessionAdapter({
+    snapshots: { __default__: makeSnapshot({ projectId: "p1", seq: 10, revision: 1 }) },
+    handlers: {
+      projectRecord: (_id, opts) => { seenSignal = opts?.signal; return stall.promise; },
+    },
+  });
+  const s2 = createDashboardSession({ adapter: mem2.adapter });
+  await s2.start();
+  mem2.emitEvent({ seq: 11, type: "document", projectId: "p1", rev: 2 });
+  assert.equal(seenSignal?.aborted, false);
+  s2.stop();
+  assert.equal(seenSignal?.aborted, true);
+
+  session.stop();
+});
+
+test("busy guards prevent concurrent double-sends and release cleanly after success or error", async () => {
+  const renderGate = deferred();
+  const shareGate = deferred();
+  const holdGate = deferred();
+  let renderCalls = 0;
+  let shareCalls = 0;
+  let holdCalls = 0;
+
+  const mem = createMemorySessionAdapter({
+    snapshots: { __default__: makeSnapshot({ projectId: "p1" }) },
+    handlers: {
+      act: (tool) => {
+        if (tool === "render") { renderCalls += 1; return renderGate.promise; }
+        if (tool === "project") { shareCalls += 1; return shareGate.promise; }
+        return { isError: false, text: "ok", data: {} };
+      },
+      setHold: () => {
+        holdCalls += 1;
+        return holdGate.promise;
+      },
+    },
+  });
+
+  const session = createDashboardSession({ adapter: mem.adapter });
+  await session.start();
+
+  // Concurrent renders: second call is skipped synchronously while busy.render is true.
+  const r1 = session.actions.startRender({ projectId: "p1", sceneId: "s1", quality: "final" });
+  assert.equal(session.getState().busy.render, true);
+  const r2 = session.actions.startRender({ projectId: "p1", sceneId: "s1", quality: "final" });
+  assert.deepEqual(await r2, { skipped: true, value: undefined });
+  assert.equal(renderCalls, 1);
+
+  renderGate.resolve({ isError: false, text: "R1 queued", data: {} });
+  const r1Result = await r1;
+  assert.equal(r1Result.skipped, false);
+  assert.equal(r1Result.value.text, "R1 queued");
+  assert.equal(session.getState().busy.render, false);
+
+  // Concurrent share creation while another key (hold) runs independently.
+  const s1 = session.actions.createShareLink("p1", "view", "review");
+  const h1 = session.actions.setHold(true, "pause");
+  assert.equal(session.getState().busy.share, true);
+  assert.equal(session.getState().busy.hold, true);
+  assert.equal((await session.actions.createShareLink("p1", "view", "dup")).skipped, true);
+  assert.equal(shareCalls, 1);
+  assert.equal(holdCalls, 1);
+
+  // Rejection still clears the busy flag so subsequent retries work.
+  shareGate.reject(new Error("network down"));
+  await assert.rejects(s1, /network down/);
+  assert.equal(session.getState().busy.share, false);
+
+  holdGate.resolve({ hold: { on: true, note: "pause" } });
+  await h1;
+  assert.equal(session.getState().busy.hold, false);
+
+  session.stop();
+});
+
+test("pointing queue coalesces rapid updates to first in-flight and latest trailing value", async () => {
+  const firstPoint = deferred();
+  const sent = [];
+  const mem = createMemorySessionAdapter({
+    snapshots: { __default__: makeSnapshot({ projectId: "p1" }) },
+    handlers: {
+      point: (project, sceneId, layerIds, range) => {
+        sent.push({ project, sceneId, layerIds, range });
+        if (sent.length === 1) return firstPoint.promise;
+        return Promise.resolve({ ok: true });
+      },
+    },
+  });
+
+  const session = createDashboardSession({ adapter: mem.adapter });
+  await session.start();
+
+  const p1 = session.sendPoint({ project: "p1", sceneId: "s1", layerIds: ["L1"], range: [0, 1] });
+  assert.equal(session.isPointingBusy(), true);
+  session.sendPoint({ project: "p1", sceneId: "s1", layerIds: ["L1"], range: [0, 2] });
+  session.sendPoint({ project: "p1", sceneId: "s1", layerIds: ["L1"], range: [0, 3] });
+  session.sendPoint({ project: "p1", sceneId: "s1", layerIds: ["L2"], range: [1, 4] });
+
+  assert.equal(sent.length, 1);
+  firstPoint.resolve({ ok: true });
+  await p1;
+
+  assert.equal(session.isPointingBusy(), false);
+  assert.deepEqual(sent, [
+    { project: "p1", sceneId: "s1", layerIds: ["L1"], range: [0, 1] },
+    { project: "p1", sceneId: "s1", layerIds: ["L2"], range: [1, 4] },
+  ]);
+
+  session.stop();
+});
+
+test("agent labels stay stable within a project and reset cleanly on project switch", async () => {
+  const mem = createMemorySessionAdapter({
+    snapshots: {
+      __default__: makeSnapshot({
+        projectId: "p1",
+        agents: [
+          { id: "a-alpha", name: "alpha", lastAt: "2026-12-10T01:00:00Z" },
+          { id: "a-beta", name: "beta", lastAt: "2026-12-10T01:01:00Z" },
+        ],
+      }),
+      p2: makeSnapshot({
+        projectId: "p2",
+        agents: [{ id: "a-beta", name: "beta", lastAt: "2026-12-10T01:02:00Z" }],
+      }),
+    },
+  });
+
+  const session = createDashboardSession({ adapter: mem.adapter });
+  await session.start();
+  assert.equal(session.getState().data.agentLabels.get("a-alpha"), "Agent 1");
+  assert.equal(session.getState().data.agentLabels.get("a-beta"), "Agent 2");
+
+  // Switching to p2 resets label numbering for the new project.
+  await session.load("p2");
+  assert.equal(session.getState().data.agentLabels.get("a-beta"), "Agent");
+
+  session.stop();
+});

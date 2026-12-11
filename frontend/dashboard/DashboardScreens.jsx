@@ -1,6 +1,5 @@
 // Secondary screens router, phone stack layout, note composers, and error boundaries for Dashboard.jsx.
 import React from "react";
-import * as server from "./api.js";
 import { Tooltip } from "./tooltip.jsx";
 import { ToolIcon } from "./voice.jsx";
 import { clock, cut } from "./format.js";
@@ -119,7 +118,7 @@ export function PhoneMainStack({
 
 /** Renders the active full-screen view (Projects, Settings, Turn, Variants, Crew, Library, Inspire, etc.). */
 export function SecondaryScreen({
-  screen, data, projectId, doc, revision, time, now, phone, still, waiting, busy,
+  session, screen, data, projectId, doc, revision, time, now, phone, still, waiting, busy,
   cursors, setCursors, visibleProjectsRef, notificationState, setNotificationState,
   choices, rejecting, approvalNotes, setApprovalNotes, approvalNoteRef,
   stopLines, waitingStop, stopCard, brief, inspireKeys,
@@ -135,8 +134,8 @@ export function SecondaryScreen({
     settings: () => <SettingsScreen data={data} now={now} notificationState={notificationState} phone={phone} openExternalMcp={Boolean(screen.externalMcp)} onScreen={(name) => onSetScreen({ name })}
       onAskNotifications={async () => setNotificationState(await askForNotifications())}
       onSave={onSaveSettings} stops={<StopSettings settings={data.settings} onSave={onSaveSettings} />}
-      onClearCache={async () => { try { const value = await server.clearCache(); say("Frame cache cleared."); return value; } catch (cause) { fail(cause); return null; } }}
-      onClearRenderCache={async () => { try { const value = await server.clearRenderCache(); say(value.inUse ? `Render cache cleared; ${value.inUse} in use now stayed.` : "Render cache cleared."); return value; } catch (cause) { fail(cause); return null; } }} />,
+      onClearCache={async () => { try { const value = await session.actions.clearCache(); say("Frame cache cleared."); return value; } catch (cause) { fail(cause); return null; } }}
+      onClearRenderCache={async () => { try { const value = await session.actions.clearRenderCache(); say(value.inUse ? `Render cache cleared; ${value.inUse} in use now stayed.` : "Render cache cleared."); return value; } catch (cause) { fail(cause); return null; } }} />,
     turn: () => <TurnScreen data={data} turnId={screen.turn} time={time} onUndo={onUndo} />,
     variants: () => <VariantsScreen data={data} choices={choices} time={time} cursor={cursors.variants} onCursor={(index) => setCursors((value) => ({ ...value, variants: index }))}
       onPick={onPickVariant} rejecting={rejecting} onReject={onRejectVariants} />,
@@ -148,7 +147,7 @@ export function SecondaryScreen({
       onInspire={() => onSetScreen({ name: "inspire" })} onConfirm={onConfirm} say={say} fail={fail} onWatch={(agent) => onWatchAgent(agent, theAgent(agent.name))} />,
     board: () => <BoardScreen projectId={projectId} document={doc} revision={revision} />,
     try: () => <TryScreen projectId={projectId} tries={data.agent?.tries ?? null} shots={doc?.board?.shots ?? []} onBack={back}
-      onAnswer={(round, pick, note = "") => server.act("notes", { action: "try", project: projectId, round: round.id, pick, ...(note ? { note } : {}) }).then((reply) => { if (reply.isError) say(reply.text, true); else onLeftForAgent(); }, fail)} />,
+      onAnswer={(round, pick, note = "") => session.actions.act("notes", { action: "try", project: projectId, round: round.id, pick, ...(note ? { note } : {}) }).then((reply) => { if (reply.isError) say(reply.text, true); else onLeftForAgent(); }, fail)} />,
     library: () => <LibraryScreen document={doc} projectId={projectId} shots={doc?.board?.shots ?? []} onStartWithPrompt={onStartWithPrompt}
       onSend={async (text) => { try { await onSendNote(text); say("Sent to the agent."); } catch (cause) { fail(cause); throw cause; } }} />,
     inspire: () => <InspireScreen data={data} projectId={projectId} now={now} onBack={back} say={say} keysRef={inspireKeys} still={still} />,

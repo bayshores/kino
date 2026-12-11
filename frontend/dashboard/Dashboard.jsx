@@ -1,8 +1,5 @@
-// The dashboard (plan §5): what the agent is doing and making, live. It reads one snapshot,
-// then applies the event stream. People answer approvals and stops, hold agent writes, undo
-// turns, leave notes, change settings and export here; they do not edit by hand.
-//
-// Data flow: api.snapshot() -> state.fromSnapshot -> stream events -> state.applyEvent -> panes.
+// The dashboard (plan §5): what the agent is doing and making, live. It subscribes to
+// dashboardSession.js for snapshot/stream sync, load tickets, busy guards, and server actions.
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "./dashboard.css";
 import "./panes.css";
@@ -10,7 +7,6 @@ import "./timeline.css";
 import "./stage.css";
 import "./page.css";
 import "./tooltip.css";
-import * as server from "./api.js";
 import { Tooltip } from "./tooltip.jsx";
 import { useDocumentHidden } from "./useDocumentHidden.js";
 import { dimensionsForFormat } from "../../engine/blocks/formats.js";
@@ -50,13 +46,8 @@ import { DashboardBoundary, FallbackMessageBox, PaneBoundary, PhoneMainStack, Ph
 
 export { PaneBoundary, DashboardBoundary };
 
-const INITIAL_BUSY = {
-  cancelRender: false, approval: false, stop: false, hold: false,
-  recording: false, project: false, note: false, render: false, share: false,
-};
-
 export function Dashboard() {
-  const { data, setData, error, connection, load, followed } = useDashboardData();
+  const { session, data, setData, error, connection, busy, restartingService, load, followed } = useDashboardData();
   const phone = useMedia(PHONE_QUERY);
   const wide = useMedia(WIDE_QUERY);
   const still = useMedia(STILL_QUERY);
@@ -122,9 +113,6 @@ export function Dashboard() {
   const [rejecting, setRejecting] = useState(false);
   const [initialPrompt, setInitialPrompt] = useState("");
   const [reconnectingLong, setReconnectingLong] = useState(false);
-  const [restartingService, setRestartingService] = useState(false);
-  const [busy, setBusy] = useState(INITIAL_BUSY);
-  const busyRef = useRef({ ...INITIAL_BUSY });
   const visibleProjectsRef = useRef(null);
   const [notificationState, setNotificationState] = useState(() => (typeof Notification === "undefined" ? "unsupported" : Notification.permission));
   const noteRef = useRef(null);
@@ -157,16 +145,6 @@ export function Dashboard() {
   }, []);
   const fail = useCallback((cause) => say(cause?.message ?? String(cause), true), [say]);
 
-  const withBusy = useCallback(async (key, work) => {
-    if (busyRef.current[key]) return undefined;
-    busyRef.current[key] = true;
-    setBusy((value) => ({ ...value, [key]: true }));
-    try { return await work(); } finally {
-      busyRef.current[key] = false;
-      setBusy((value) => ({ ...value, [key]: false }));
-    }
-  }, []);
-
   const focusPane = useCallback((number) => {
     if (number === 2) setListOpen(true);
     setPane(number);
@@ -187,7 +165,7 @@ export function Dashboard() {
 
   // Reactive watchers: fonts, checks, follow-the-agent, notifications, stage entrance.
   const fontVersion = useProjectFonts(doc);
-  const [checks, setChecks] = useBackgroundChecks({ projectId, revision, visualScene, hidden });
+  const [checks, setChecks] = useBackgroundChecks({ session, projectId, revision, visualScene, hidden });
   const { front, reading, swapFront } = useFollowAgent({
     data, doc, scene, follow, checkpoint, playing, screenName: screen.name, still, load, followed, setScreen, setView,
   });
@@ -205,17 +183,8 @@ export function Dashboard() {
   }, [connection.state]);
 
   const restartService = useCallback(async () => {
-    if (restartingService) return;
-    setRestartingService(true);
-    try {
-      if (globalThis.window?.kinoDesktop?.restartService) {
-        const reply = await globalThis.window.kinoDesktop.restartService();
-        if (reply && reply.ok === false) throw new Error(reply.error || "Could not restart local service.");
-      } else {
-        globalThis.location?.reload?.();
-      }
-    } catch (cause) { fail(cause); } finally { setRestartingService(false); }
-  }, [restartingService, fail]);
+    try { await session.restartService(); } catch (cause) { fail(cause); }
+  }, [session, fail]);
 
   useEffect(() => {
     if (data && !projectId && PROJECT_SCOPED_SCREENS.has(screen.name)) setScreen({ name: "main" });
@@ -282,11 +251,7 @@ export function Dashboard() {
   }, [needs.map(needKey).join("\n")]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- notes, agent wakeup, chat/media, stops/approvals ----------------------------------------
-  const sendNote = useCallback(async (text, extra = {}) => {
-    const reply = await server.act("notes", { action: "add", project: projectId, text, ...extra });
-    if (reply.isError) throw new Error(reply.text);
-    return reply.data?.note;
-  }, [projectId]);
+  const sendNote = useCallback((text, extra = {}) => session.actions.sendNote(projectId, text, extra), [session, projectId]);
 
   const leftForAgent = useCallback(() => setUnread({ project: projectId, at: Date.now() }), [projectId]);
   useEffect(() => {
@@ -294,15 +259,15 @@ export function Dashboard() {
     const what = unread.project === projectId ? wakeFor(data, unread.at, now) : "drop";
     if (what === "wait") return;
     setUnread(null);
-    if (what === "wake") server.continueAgent(projectId).catch(() => {});
-  }, [unread, data, now, projectId]);
+    if (what === "wake") session.actions.continueAgent(projectId).catch(() => {});
+  }, [session, unread, data, now, projectId]);
 
   const { stagedMedia, dragging, dragHandlers, sendChat, stopChat, changeVideoSpec, removeStagedMedia, dropFiles } = useChatAndMedia({
-    data, setData, projectId, scene, follow, setFollow, load, setScreen, sendNote, say, fail,
+    session, data, setData, projectId, scene, follow, setFollow, load, setScreen, sendNote, say, fail,
   });
 
   const stops = useStopFlow({
-    projectId, doc, data, busy, setScreen, setConfirm, say, fail, withBusy, leftForAgent, focusStop,
+    session, projectId, doc, data, busy, setScreen, setConfirm, say, fail, leftForAgent, focusStop,
   });
 
   const openProject = useCallback((id, { made = false } = {}) => {
@@ -318,14 +283,14 @@ export function Dashboard() {
     if (!(data?.projects?.length)) { setScreen({ name: "main" }); return; }
     const saved = data?.settings?.exports ?? {};
     const dims = dimensionsForFormat(saved.aspect ?? "16:9", saved.resolution ?? "1080p");
-    await withBusy("project", async () => {
-      try {
-        const reply = await server.act("project", { action: "create", width: dims.width, height: dims.height, fps: saved.fps ?? 30 });
-        if (reply.isError || !reply.data?.project) throw new Error(reply.data?.reason ?? reply.text ?? "kino could not make a project.");
-        openProject(reply.data.project, { made: true });
-      } catch (cause) { fail(cause); }
-    });
-  }, [data?.projects?.length, data?.settings?.exports, withBusy, openProject, fail]);
+    try {
+      const res = await session.actions.createProject({ width: dims.width, height: dims.height, fps: saved.fps ?? 30 });
+      if (res.skipped) return;
+      const reply = res.value;
+      if (reply.isError || !reply.data?.project) throw new Error(reply.data?.reason ?? reply.text ?? "kino could not make a project.");
+      openProject(reply.data.project, { made: true });
+    } catch (cause) { fail(cause); }
+  }, [session, data?.projects?.length, data?.settings?.exports, openProject, fail]);
 
   const startNote = useCallback((area = null, focus = true, extra = {}) => {
     if (!scene) { say("Open a project first.", true); return; }
@@ -339,12 +304,11 @@ export function Dashboard() {
 
   const noteAct = useCallback(async (payload, words) => {
     try {
-      const reply = await server.act("notes", { project: projectId, ...payload });
-      if (reply.isError) throw new Error(reply.text);
+      await session.actions.noteAct(projectId, payload);
       if (payload.action !== "resolve") leftForAgent();
       if (words) say(words);
     } catch (cause) { fail(cause); }
-  }, [projectId, say, fail, leftForAgent]);
+  }, [session, projectId, say, fail, leftForAgent]);
 
   const noteSent = useCallback((note) => {
     const id = note?.id ?? "Note";
@@ -354,28 +318,26 @@ export function Dashboard() {
 
   const submitDraft = useCallback(async (urgent = false) => {
     if (!draft?.text.trim()) { say("A note needs text.", true); return; }
-    await withBusy("note", async () => {
-      try {
-        const note = await sendNote(draft.text.trim(), {
-          t: draft.time, scene: draft.sceneId, ...(draft.area ? { area: draft.area } : {}), ...(draft.layer ? { layer: draft.layer } : {}), ...(urgent || draft.urgent ? { urgent: true } : {}),
-        });
-        setDraft(null);
-        noteSent(note);
-      } catch (cause) { fail(cause); }
-    });
-  }, [draft, sendNote, noteSent, fail, say, withBusy]);
+    try {
+      const res = await session.actions.sendNoteGuarded(projectId, draft.text.trim(), {
+        t: draft.time, scene: draft.sceneId, ...(draft.area ? { area: draft.area } : {}), ...(draft.layer ? { layer: draft.layer } : {}), ...(urgent || draft.urgent ? { urgent: true } : {}),
+      });
+      if (res.skipped) return;
+      setDraft(null);
+      noteSent(res.value);
+    } catch (cause) { fail(cause); }
+  }, [session, projectId, draft, noteSent, fail, say]);
 
   const sendMessage = useCallback(async (urgent = false) => {
     const text = messageText.trim();
     if (!text) { say("A note needs text.", true); return; }
-    await withBusy("note", async () => {
-      try {
-        const note = await sendNote(text, urgent ? { urgent: true } : {});
-        setMessageText("");
-        noteSent(note);
-      } catch (cause) { fail(cause); }
-    });
-  }, [messageText, sendNote, noteSent, fail, say, withBusy]);
+    try {
+      const res = await session.actions.sendNoteGuarded(projectId, text, urgent ? { urgent: true } : {});
+      if (res.skipped) return;
+      setMessageText("");
+      noteSent(res.value);
+    } catch (cause) { fail(cause); }
+  }, [session, projectId, messageText, noteSent, fail, say]);
 
   // ---- undo, hold, renders, shares, pointing, variants, projects -------------------------------
   const undo = useCallback((turnId) => {
@@ -394,7 +356,7 @@ export function Dashboard() {
       },
       async run() {
         try {
-          const result = await server.undoTurn(projectId, turnId);
+          const result = await session.actions.undoTurn(projectId, turnId);
           const done = result.reverted.map((entry) => entry.turn).join(", ");
           if (result.failed) say(`${done ? `Reverted ${done}. ` : ""}${result.failed.turn} could not be reverted: ${result.failed.reason}`, true);
           else say(`Reverted ${done}, now rev ${result.reverted.at(-1)?.rev}. The agent is told in its next answer.`);
@@ -402,37 +364,37 @@ export function Dashboard() {
         } catch (cause) { fail(cause); }
       },
     });
-  }, [data, projectId, say, fail]);
+  }, [session, data, projectId, say, fail]);
 
   const toggleHold = useCallback(async (on = !data?.hold?.on, note = "") => {
-    await withBusy("hold", async () => {
-      try {
-        const { hold } = await server.setHold(on, note);
-        say(hold.on ? "HOLD on: agent writes are paused. The agent is told when it tries to write. H releases it." : "Hold released: agent writes work again. The agent is told.");
-      } catch (cause) { fail(cause); }
-    });
-  }, [data?.hold?.on, say, fail, withBusy]);
+    try {
+      const res = await session.actions.setHold(on, note);
+      if (res.skipped) return;
+      const { hold } = res.value;
+      say(hold.on ? "HOLD on: agent writes are paused. The agent is told when it tries to write. H releases it." : "Hold released: agent writes work again. The agent is told.");
+    } catch (cause) { fail(cause); }
+  }, [session, data?.hold?.on, say, fail]);
 
   const stopRecording = useCallback(async () => {
-    await withBusy("recording", async () => {
-      try {
-        const { stopped } = await server.stopRecording();
-        say(stopped ? `Recording stopped: ${Math.round(stopped.seconds)} s kept. The agent is told.` : "Nothing was recording.");
-      } catch (cause) { fail(cause); }
-    });
-  }, [say, fail, withBusy]);
+    try {
+      const res = await session.actions.stopRecording();
+      if (res.skipped) return;
+      const { stopped } = res.value;
+      say(stopped ? `Recording stopped: ${Math.round(stopped.seconds)} s kept. The agent is told.` : "Nothing was recording.");
+    } catch (cause) { fail(cause); }
+  }, [session, say, fail]);
 
   const exportScene = useCallback(async (options = {}) => {
     if (!projectId || !scene) { say("Open a project first.", true); return; }
-    await withBusy("render", async () => {
-      try {
-        const reply = await server.act("render", { project: projectId, scene: scene.id, quality: options.quality ?? "final", ...(options.format ? { format: options.format } : {}) });
-        say(reply.isError && reply.data?.reason ? [reply.data.reason, reply.data.next].filter(Boolean).join(" ") : reply.text.split("\n")[0].replace(/\s+render \{.*$/, ""), reply.isError);
-        const job = reply.isError ? null : /^(R\d+)\b/.exec(reply.text ?? "")?.[1];
-        if (job) setMessage((value) => (value ? { ...value, render: job } : value));
-      } catch (cause) { fail(cause); }
-    });
-  }, [projectId, scene, say, fail, withBusy]);
+    try {
+      const res = await session.actions.startRender({ projectId, sceneId: scene.id, quality: options.quality ?? "final", format: options.format });
+      if (res.skipped) return;
+      const reply = res.value;
+      say(reply.isError && reply.data?.reason ? [reply.data.reason, reply.data.next].filter(Boolean).join(" ") : reply.text.split("\n")[0].replace(/\s+render \{.*$/, ""), reply.isError);
+      const job = reply.isError ? null : /^(R\d+)\b/.exec(reply.text ?? "")?.[1];
+      if (job) setMessage((value) => (value ? { ...value, render: job } : value));
+    } catch (cause) { fail(cause); }
+  }, [session, projectId, scene, say, fail]);
 
   useEffect(() => {
     if (!message?.render) return;
@@ -444,43 +406,47 @@ export function Dashboard() {
     const running = (data?.renders ?? []).filter((job) => !["done", "canceled", "gone", "error", "failed"].includes(job.status));
     const id = jobId ?? running.at(-1)?.id;
     if (!id) { say("No render is running.", true); return; }
-    await withBusy("cancelRender", async () => {
-      try { const reply = await server.act("render", { action: "cancel", job: id }); say(reply.text, reply.isError); } catch (cause) { fail(cause); }
-    });
-  }, [data?.renders, say, fail, withBusy]);
+    try {
+      const res = await session.actions.cancelRender(id);
+      if (res.skipped) return;
+      say(res.value.text, res.value.isError);
+    } catch (cause) { fail(cause); }
+  }, [session, data?.renders, say, fail]);
 
   const revealRenderFile = useCallback(async (jobId) => {
     try {
-      const reply = await server.openRender(jobId);
+      const reply = await session.actions.openRender(jobId);
       if (reply && reply.ok === false) throw new Error(reply.error || "Could not open the render file.");
     } catch (cause) { fail(cause); }
-  }, [fail]);
+  }, [session, fail]);
 
   const makeLink = useCallback(async (role, label) => {
-    const created = await withBusy("share", async () => {
-      try {
-        const reply = await server.act("project", { action: "share", id: projectId, role, name: label || "made on the dashboard" });
-        if (reply.isError) { say(reply.text, true); return null; }
-        say(`${role === "view" ? "View" : role === "comment" ? "Comment" : "Edit"} link made. Anyone with it can open the viewer${role === "view" ? "" : " and comment"}.`);
-        return { url: reply.data.url, role: reply.data.role ?? role };
-      } catch (cause) { fail(cause); return null; }
-    });
-    return created ?? null;
-  }, [projectId, say, fail, withBusy]);
+    try {
+      const res = await session.actions.createShareLink(projectId, role, label);
+      if (res.skipped) return null;
+      const reply = res.value;
+      if (reply.isError) { say(reply.text, true); return null; }
+      say(`${role === "view" ? "View" : role === "comment" ? "Comment" : "Edit"} link made. Anyone with it can open the viewer${role === "view" ? "" : " and comment"}.`);
+      return { url: reply.data.url, role: reply.data.role ?? role };
+    } catch (cause) { fail(cause); return null; }
+  }, [session, projectId, say, fail]);
 
   const revokeLink = useCallback((link, reload) => setConfirm({
     text: `Revoke the ${link.role} link${link.label ? ` "${link.label}"` : ""}? It stops working at once, and anyone viewing with it is shown that the link no longer works.`,
     yes: "revoke",
     async run() {
-      try { await server.revokeShare(projectId, link.id); say("Link revoked."); reload(); } catch (cause) { fail(cause); }
+      try { await session.actions.revokeShare(projectId, link.id); say("Link revoked."); reload(); } catch (cause) { fail(cause); }
     },
-  }), [projectId, say, fail]);
+  }), [session, projectId, say, fail]);
 
   const restore = useCallback(async (id) => {
-    await withBusy("project", async () => {
-      try { await server.restoreProject(id); say(`${id} restored from Trash.`); load(); } catch (cause) { fail(cause); }
-    });
-  }, [load, say, fail, withBusy]);
+    try {
+      const res = await session.actions.restoreProject(id);
+      if (res.skipped) return;
+      say(`${id} restored from Trash.`);
+      load();
+    } catch (cause) { fail(cause); }
+  }, [session, load, say, fail]);
 
   const selectTurn = useCallback((turnId) => {
     const index = chips.findIndex((chip) => chip.id === turnId);
@@ -490,11 +456,11 @@ export function Dashboard() {
     setCheckpoint({ turn: turnId, rev });
     stopPlaying();
     say(`Showing ${turnId}'s checkpoint (rev ${rev}). Esc returns to now.`);
-    server.turnReview(projectId, turnId).then((review) => {
+    session.actions.turnReview(projectId, turnId).then((review) => {
       const sceneId = review.changes?.scenes?.[0];
       if (sceneId) setView((value) => ({ ...value, sceneId }));
     }).catch(() => {});
-  }, [chips, projectId, say, stopPlaying]);
+  }, [session, chips, projectId, say, stopPlaying]);
 
   const stepTurn = (step) => {
     if (!chips.length) return;
@@ -510,40 +476,24 @@ export function Dashboard() {
     showScene(doc.scenes[(index + step + doc.scenes.length) % doc.scenes.length].id);
   };
 
-  // Pointing queue: one request in flight; newer changes supersede queued ones.
-  const pointQueue = useRef({ busy: false, next: null });
-  const sendPoint = useCallback((body) => {
-    const queue = pointQueue.current;
-    queue.next = body;
-    if (queue.busy) return;
-    queue.busy = true;
-    (async () => {
-      while (queue.next) {
-        const { project, sceneId, layerIds, range } = queue.next;
-        queue.next = null;
-        try { await server.point(project, sceneId, layerIds, range); } catch (cause) { fail(cause); }
-      }
-      queue.busy = false;
-    })();
-  }, [fail]);
   const pointedRange = point && point.sceneId === scene?.id ? pointRange(point) : null;
   const selectLayer = useCallback((layerId) => {
     setSelectedLayer(layerId);
     if (!projectId || !scene) return;
     const range = point && point.sceneId === scene.id ? pointRange(point) : null;
     if (point && !range) setPoint(null);
-    sendPoint({ project: projectId, sceneId: scene.id, layerIds: layerId ? [layerId] : [], range });
-  }, [projectId, scene, point, sendPoint]);
+    session.sendPoint({ project: projectId, sceneId: scene.id, layerIds: layerId ? [layerId] : [], range }, fail);
+  }, [session, projectId, scene, point, fail]);
   const pointAt = useCallback((next) => {
     if (!projectId || !scene) return;
     const range = next ? pointRange(next) : null;
     setPoint(range ? { sceneId: scene.id, anchor: next.anchor, end: next.end } : null);
     const layerIds = selectedLayer && scene.layers.some((layer) => layer.id === selectedLayer) ? [selectedLayer] : [];
-    sendPoint({ project: projectId, sceneId: scene.id, layerIds, range });
+    session.sendPoint({ project: projectId, sceneId: scene.id, layerIds, range }, fail);
     if (!range) say("The time range is let go.");
-  }, [projectId, scene, selectedLayer, sendPoint, say]);
+  }, [session, projectId, scene, selectedLayer, fail, say]);
   useEffect(() => {
-    if (pointQueue.current.busy) return;
+    if (session.isPointingBusy()) return;
     const held = data?.pointing?.range;
     setPoint((current) => {
       const mine = current ? pointRange(current) : null;
@@ -551,7 +501,7 @@ export function Dashboard() {
       if (mine && mine[0] === held[0] && mine[1] === held[1] && current.sceneId === data.pointing.sceneId) return current;
       return { sceneId: data.pointing.sceneId, anchor: held[0], end: held[1] };
     });
-  }, [data?.pointing]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [session, data?.pointing]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const pickVariant = useCallback(async (index) => {
     const chosen = choices.scenes[index];
@@ -576,18 +526,18 @@ export function Dashboard() {
   }, [choices, sendNote, say, fail]);
 
   const projectAction = useCallback(async (action, id) => {
-    await withBusy("project", async () => {
-      try {
-        const reply = await server.act("project", { action, id });
-        if (action === "archive" && !reply.isError) {
-          say(reply.text, false, { undo: { label: "Undo", run: () => restore(id) } });
-          load();
-        } else {
-          say(reply.text, reply.isError);
-        }
-      } catch (cause) { fail(cause); }
-    });
-  }, [say, fail, withBusy, restore, load]);
+    try {
+      const res = await session.actions.projectAction(action, id);
+      if (res.skipped) return;
+      const reply = res.value;
+      if (action === "archive" && !reply.isError) {
+        say(reply.text, false, { undo: { label: "Undo", run: () => restore(id) } });
+        load();
+      } else {
+        say(reply.text, reply.isError);
+      }
+    } catch (cause) { fail(cause); }
+  }, [session, say, fail, restore, load]);
 
   const archive = (id) => setConfirm({ text: `Move ${id} to Trash? It can be restored from Trash on this screen.`, yes: "move to Trash", run: () => projectAction("archive", id) });
 
@@ -682,7 +632,7 @@ export function Dashboard() {
   );
 
   const saveSettings = async (change) => {
-    try { await server.saveSettings(change); say("Saved."); return true; }
+    try { await session.actions.saveSettings(change); say("Saved."); return true; }
     catch (cause) { fail(cause); return false; }
   };
 
@@ -712,7 +662,7 @@ export function Dashboard() {
     ? <LogPane {...paneProps(4)} {...logProps} tab={["log", "checks", "notes"].includes(agentView) ? agentView : "log"} onTab={setAgentView} composer={composer} />
     : <LogPane {...logProps} tab={agentView} onTab={setAgentView} composer={null} bare />;
 
-  const session = (
+  const sessionPane = (
     <SessionPane data={{ ...data, renders: (data.renders ?? []).filter((job) => job.projectId === projectId) }} still={still} now={now}
       sections={sections} onSections={setSections}
       cursor={list === 1 ? cursors[1] : -1} onAnswer={stops.answer} onOpenApproval={(id) => setScreen({ name: "approval", id })} onIdeas={() => setScreen({ name: "inspire" })} onJudge={() => setJudgeLater(null)} onTry={() => setScreen({ name: "try" })} onMaterial={stops.answerMaterial}
@@ -750,7 +700,7 @@ export function Dashboard() {
             onOpenLibrary={() => setScreen({ name: "library" })}
             onOpenAgentSettings={() => setScreen({ name: "settings" })}
             underStage stageNoteOpen={Boolean(draft && !phone)} noteLine={noteLine} views={{
-              session, log, checks: log, notes: log,
+              session: sessionPane, log, checks: log, notes: log,
               seen: <SeenPane data={data} cursor={cursors[3]} enlarged={enlarged} onEnlarge={setEnlarged} still={still} onSelect={pickSeen} bare />,
             }} />
         </PaneBoundary>
@@ -777,7 +727,7 @@ export function Dashboard() {
       onDismissRecentStop={() => setRecentStop(null)} onOpenProject={openProject}
       onToggleSection={(key) => setSections((value) => ({ ...value, [key]: !value[key] }))} />
   ) : screen.name !== "main" ? (
-    <SecondaryScreen screen={screen} data={data} projectId={projectId} doc={doc} revision={revision} time={time} now={now} phone={phone} still={still} waiting={waiting} busy={busy}
+    <SecondaryScreen session={session} screen={screen} data={data} projectId={projectId} doc={doc} revision={revision} time={time} now={now} phone={phone} still={still} waiting={waiting} busy={busy}
       cursors={cursors} setCursors={setCursors} visibleProjectsRef={visibleProjectsRef} notificationState={notificationState} setNotificationState={setNotificationState}
       choices={choices} rejecting={rejecting} approvalNotes={stops.approvalNotes} setApprovalNotes={stops.setApprovalNotes} approvalNoteRef={stops.approvalNoteRef}
       stopLines={stopLines} waitingStop={waitingStop} stopCard={stops.stopCard} brief={brief} inspireKeys={inspireKeys}
@@ -811,13 +761,13 @@ export function Dashboard() {
       {judgeShown ? <JudgeBox key={judge.id} projectId={projectId} judge={judge}
         onPick={(pair, pick) => {
           if (judge.pairs.filter((entry) => !entry.pick && entry.n !== pair).length === 0) setJudgeReview(judge.id);
-          server.act("notes", { action: "judge", project: projectId, round: judge.id, pair, pick }).then((reply) => { if (reply.isError) say(reply.text, true); }, fail);
+          session.actions.act("notes", { action: "judge", project: projectId, round: judge.id, pair, pick }).then((reply) => { if (reply.isError) say(reply.text, true); }, fail);
         }}
         onLater={() => { setJudgeLater(judge.id); setJudgeReview(null); }} /> : null}
       {picksShown ? <PickBox picks={picks}
         onPick={(pairId, pick, words, note) => {
           setPicksDone((value) => [...value, pairId]);
-          server.act("notes", { action: "judge", pair_id: pairId, pick, words, ...(note ? { note } : {}) }).then((reply) => { if (reply.isError) { setPicksDone((value) => value.filter((id) => id !== pairId)); say(reply.text, true); } }, fail);
+          session.actions.act("notes", { action: "judge", pair_id: pairId, pick, words, ...(note ? { note } : {}) }).then((reply) => { if (reply.isError) { setPicksDone((value) => value.filter((id) => id !== pairId)); say(reply.text, true); } }, fail);
         }}
         onLater={() => setPicksLater(picks.queued)} /> : null}
       {confirm && !inlineAsk ? <ConfirmBox text={confirm.text} yes={confirm.yes} onYes={() => { const { run: yes } = confirm; setConfirm(null); yes(); }} onNo={() => setConfirm(null)} /> : null}

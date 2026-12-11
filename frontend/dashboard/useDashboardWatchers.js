@@ -1,7 +1,6 @@
 // Reactive dashboard side-effect hooks: frame glide, follow-the-agent, notifications, fonts, checks.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import * as server from "./api.js";
 import { loadBrowserFonts } from "../browserFonts.js";
 import { defaultFonts } from "../../engine/fonts.js";
 import { documentFontReferences } from "../../engine/fontDocuments.js";
@@ -122,18 +121,18 @@ export function useProjectFonts(doc) {
 /**
  * Background quality checks after each new revision (quiet while hidden or before frame 1).
  */
-export function useBackgroundChecks({ projectId, revision, visualScene, hidden }) {
+export function useBackgroundChecks({ session, projectId, revision, visualScene, hidden }) {
   const [checks, setChecks] = useState(null);
   useEffect(() => {
     if (!projectId || !revision || !visualScene || hidden) return undefined;
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      server.act("check", backgroundCheckInput(projectId), { signal: controller.signal })
+      session.actions.act("check", backgroundCheckInput(projectId), { signal: controller.signal })
         .then((reply) => { if (!controller.signal.aborted) setChecks(reply.isError ? { error: reply.text } : { text: reply.text, data: reply.data }); })
         .catch((cause) => { if (!controller.signal.aborted) setChecks({ error: cause.message }); });
     }, CHECK_DELAY_MS);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [projectId, revision, visualScene, hidden]);
+  }, [session, projectId, revision, visualScene, hidden]);
   return [checks, setChecks];
 }
 

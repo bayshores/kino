@@ -1,13 +1,12 @@
-// Approval, stop, storyboard shot-note, and material-question state and actions for Dashboard.jsx.
+// Approval, stop, storyboard shot-note, and material-question state and actions backed by dashboardSession.
 import { useCallback, useRef, useState } from "react";
-import * as server from "./api.js";
 import { cut } from "./format.js";
 import { openTryOf, stopAnswer, stopAnswered } from "./state.js";
 import { directionWords } from "./boardRows.js";
 import { STOP_ALWAYS_OFF } from "./dashboardCommands.js";
 
 /** Manages waiting approvals, stop cards, storyboard notes, and material-question answers. */
-export function useStopFlow({ projectId, doc, data, busy, setScreen, setConfirm, say, fail, withBusy, leftForAgent, focusStop }) {
+export function useStopFlow({ session, projectId, doc, data, busy, setScreen, setConfirm, say, fail, leftForAgent, focusStop }) {
   const [approvalNotes, setApprovalNotes] = useState({});
   const [stopNotes, setStopNotes] = useState({});
   const [shotNotes, setShotNotes] = useState({});
@@ -32,27 +31,27 @@ export function useStopFlow({ projectId, doc, data, busy, setScreen, setConfirm,
   };
 
   const answer = useCallback(async (id, decision, always = false) => {
-    await withBusy("approval", async () => {
-      try {
-        const { approval } = await server.answerApproval(id, { decision, always, note: approvalNotes[id] ?? "" });
-        setApprovalNotes((value) => ({ ...value, [id]: "" }));
-        leftForAgent();
-        const rule = always ? `, from now on always ${decision}` : "";
-        if (approval.result?.isError) say(`${id} allowed${rule}, but the call failed: ${cut(approval.result.text, 120)}. The agent is told in its next answer.`, true);
-        else say(`${id} ${approval.status}${rule}${approval.result ? `: ${cut(approval.result.text, 120)}` : ""}. The agent is told in its next answer.`);
-      } catch (cause) { fail(cause); }
-    });
-  }, [approvalNotes, say, fail, leftForAgent, withBusy]);
+    try {
+      const res = await session.actions.answerApproval(id, { decision, always, note: approvalNotes[id] ?? "" });
+      if (res.skipped) return;
+      const { approval } = res.value;
+      setApprovalNotes((value) => ({ ...value, [id]: "" }));
+      leftForAgent();
+      const rule = always ? `, from now on always ${decision}` : "";
+      if (approval.result?.isError) say(`${id} allowed${rule}, but the call failed: ${cut(approval.result.text, 120)}. The agent is told in its next answer.`, true);
+      else say(`${id} ${approval.status}${rule}${approval.result ? `: ${cut(approval.result.text, 120)}` : ""}. The agent is told in its next answer.`);
+    } catch (cause) { fail(cause); }
+  }, [session, approvalNotes, say, fail, leftForAgent]);
 
-  const answerMaterial = useCallback((need, value) => {
-    withBusy("approval", async () => {
-      try {
-        const reply = await server.act("notes", { action: "needs", project: projectId, id: need.id, answer: value });
-        if (reply.isError) say(reply.text, true);
-        else { leftForAgent(); say(`${need.id}: ${value}. The agent is told in its next answer.`); }
-      } catch (cause) { fail(cause); }
-    });
-  }, [projectId, say, fail, leftForAgent, withBusy]);
+  const answerMaterial = useCallback(async (need, value) => {
+    try {
+      const res = await session.actions.answerMaterial(projectId, need.id, value);
+      if (res.skipped) return;
+      const reply = res.value;
+      if (reply.isError) say(reply.text, true);
+      else { leftForAgent(); say(`${need.id}: ${value}. The agent is told in its next answer.`); }
+    } catch (cause) { fail(cause); }
+  }, [session, projectId, say, fail, leftForAgent]);
 
   const pressStop = useCallback(async (round, press) => {
     const key = `${projectId}/${round.id}`;
@@ -65,17 +64,16 @@ export function useStopFlow({ projectId, doc, data, busy, setScreen, setConfirm,
       focusNoteField();
       return;
     }
-    await withBusy("stop", async () => {
-      try {
-        await server.answerStop(projectId, result.send);
-        setStopNotes((value) => { const rest = { ...value }; delete rest[key]; return rest; });
-        setShotNotes((value) => { const rest = { ...value }; delete rest[key]; return rest; });
-        setCallNos((value) => { const rest = { ...value }; delete rest[key]; return rest; });
-        focusStop.current = { id: round.id, answered: true };
-        say(stopAnswered(result.send));
-      } catch (cause) { fail(cause); }
-    });
-  }, [projectId, stopNotes, shotNotes, callNos, say, fail, withBusy, focusStop]);
+    try {
+      const res = await session.actions.answerStop(projectId, result.send);
+      if (res.skipped) return;
+      setStopNotes((value) => { const rest = { ...value }; delete rest[key]; return rest; });
+      setShotNotes((value) => { const rest = { ...value }; delete rest[key]; return rest; });
+      setCallNos((value) => { const rest = { ...value }; delete rest[key]; return rest; });
+      focusStop.current = { id: round.id, answered: true };
+      say(stopAnswered(result.send));
+    } catch (cause) { fail(cause); }
+  }, [session, projectId, stopNotes, shotNotes, callNos, say, fail, focusStop]);
 
   const setShotNote = (id, shot, note) => setShotNotes((value) => {
     const notes = { ...(value[noteKey(id)] ?? {}) };
@@ -116,22 +114,21 @@ export function useStopFlow({ projectId, doc, data, busy, setScreen, setConfirm,
       yes: "reopen",
       async run() {
         try {
-          await server.reopenStop(projectId, row.id);
+          await session.actions.reopenStop(projectId, row.id);
           focusStop.current = { id: row.key, answered: false };
           say(`${row.id} reopened. The agent is told with its next call; tell it "go on" if it is waiting.`);
         } catch (cause) { fail(cause); }
       },
     });
-  }, [projectId, setConfirm, say, fail, focusStop]);
+  }, [session, projectId, setConfirm, say, fail, focusStop]);
 
   const keepAsking = useCallback(async () => {
-    await withBusy("stop", async () => {
-      try {
-        await server.keepAsking(projectId);
-        say("The rough, color and sound stops ask again for this video. The agent is told with its next call.");
-      } catch (cause) { fail(cause); }
-    });
-  }, [projectId, say, fail, withBusy]);
+    try {
+      const res = await session.actions.keepAsking(projectId);
+      if (res.skipped) return;
+      say("The rough, color and sound stops ask again for this video. The agent is told with its next call.");
+    } catch (cause) { fail(cause); }
+  }, [session, projectId, say, fail]);
 
   const stopCard = (round) => ({
     round, document: doc, projectId, note: stopNote(round.id), noteRef: stopNoteRef, busy: busy.stop,
