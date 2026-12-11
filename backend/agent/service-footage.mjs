@@ -183,7 +183,7 @@ export function createServiceFootage(ctx) {
   // Returns {byId: {mediaId: lines}, missing} or null when there is nothing to say (take.mjs takeText).
   // Each entry is {lines, voice, lufs} (engine/speech.js readClipSound plus the clip's integrated
   // loudness): run 8 read 12 of 13 clips as "no speech heard" while every one had sound at -15.9
-  // to -43.1 LUFS (.scratch/run8/trace/audio.md L67), so every clip with sound gets its level.
+  // to -43.1 LUFS, so every clip with sound gets its level.
   async function hearClips(media, captions, document) {
     const byId = {};
     let missing = null;

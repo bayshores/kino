@@ -392,8 +392,8 @@ export function createServiceSoundtrack(ctx) {
   }
 
   async function soundtrackSong(sc, input) {
-    // A song the person named ("Melatonin by Tinashe", or a YouTube link): found on YouTube,
-    // marked picked (the person chose it), and measured in the background.
+    // A song the person named ("Night Drive by Example Artist", or a YouTube link): found via
+    // optional yt-dlp, marked picked (the person chose it), and measured in the background.
     if (!deps.soundtrack.findSong) throw new AgentError("failed", "Finding a song by name is not available here.");
     let hit;
     try { hit = await deps.soundtrack.findSong(input.song); } catch (error) { throw soundError(error); }
