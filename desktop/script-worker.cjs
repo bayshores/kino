@@ -11,7 +11,9 @@
 //   {id, type:"mount", slot?, script, width, height, pixelRatio, name, images:{key: base64},
 //    models:{key: base64}, libraries:{specifier: module text}, time}
 //      -> {id, ok:true, context, evicted?} | {id, ok:false, message, phase, time, line?, column?, reset?, resetAll?, evicted?}
-//   {id, type:"draw", slot?, frame} -> {id, ok:true, context, empty, png: base64} | {id, ok:false, ...}
+//   {id, type:"draw", slot?, frame, videos?:{key: absolute path of a picture file | null}}
+//      -> {id, ok:true, context, empty, png: base64} | {id, ok:false, ...}
+//      (`videos`: this frame's picture of each video input; this process reads the files)
 //   {id, type:"unmount", slot?} -> {id, ok:true}
 //   {id, type:"requests"} -> {id, ok:true, allowed:[url], cancelled:[url]} (what the session saw)
 const { app, BrowserWindow, protocol, session } = require("electron");
@@ -27,6 +29,23 @@ const MAX_INPUT = 96 * 1024 * 1024;
 // How long the PNG of a drawn frame may take to come back after the draw itself returned.
 const READ_LIMIT_MS = 20_000;
 const MAX_SEEN = 200;
+// The most bytes of one video input's frame file (an uncompressed 4K frame is about 33 MB).
+const MAX_VIDEO_FRAME = 64 * 1024 * 1024;
+
+// A draw's video frames, {key: path|null} -> {key: Uint8Array|null}. A file that is missing, too
+// large or not an absolute path is no picture, as a missing image is.
+async function readVideoFrames(videos) {
+  const frames = {};
+  for (const [key, file] of Object.entries(videos && typeof videos === "object" ? videos : {})) {
+    frames[key] = null;
+    if (typeof file !== "string" || !path.isAbsolute(file)) continue;
+    try {
+      const info = await fs.promises.stat(file);
+      if (info.isFile() && info.size <= MAX_VIDEO_FRAME) frames[key] = new Uint8Array(await fs.promises.readFile(file));
+    } catch { /* no picture */ }
+  }
+  return frames;
+}
 // Bounded LRU slot cache per worker: stays under Chromium's ~16 WebGL context cap per renderer.
 const DEFAULT_MAX_SLOTS = 12;
 const MAX_SLOTS_CAP = 16;
@@ -327,7 +346,8 @@ async function runScriptWorker() {
       const entry = slots.get(slot);
       slots.delete(slot);
       slots.set(slot, entry);
-      const reply = await ask(slot, { id, type: "draw", frame: request.frame, output: "png" }, "draw", time, SCRIPT_LIMITS.drawMs);
+      const videos = request.videos ? { videos: await readVideoFrames(request.videos) } : {};
+      const reply = await ask(slot, { id, type: "draw", frame: request.frame, output: "png", ...videos }, "draw", time, SCRIPT_LIMITS.drawMs);
       const answer = { ...reply, id };
       if (reply.png) answer.png = Buffer.from(reply.png).toString("base64");
       return answer;

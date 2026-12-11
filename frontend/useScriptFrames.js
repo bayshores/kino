@@ -73,6 +73,68 @@ async function libraryTexts(script, signal = undefined) {
   return texts;
 }
 
+// ---------------------------------------------------------------- video inputs
+// One hidden, silent <video> per video input of a layer. For each drawn frame it is moved to the
+// second the frame shows and its picture goes to the frame as an ImageBitmap.
+const VIDEO_READY_MS = 4000;
+const VIDEO_SEEK_MS = 2000;
+
+function once(target, type, limitMs) {
+  return new Promise((resolve) => {
+    const done = (ok) => { clearTimeout(timer); target.removeEventListener(type, onEvent); target.removeEventListener("error", onError); resolve(ok); };
+    const onEvent = () => done(true), onError = () => done(false);
+    const timer = setTimeout(() => done(false), limitMs);
+    target.addEventListener(type, onEvent, { once: true });
+    target.addEventListener("error", onError, { once: true });
+  });
+}
+
+function closeVideos(slot) {
+  for (const entry of slot.videos?.values() ?? []) {
+    entry.element.removeAttribute("src");
+    entry.element.load();
+  }
+  slot.videos = null;
+}
+
+// The picture of `src` at `time` seconds, at most `maxWidth` by `maxHeight` pixels, or null.
+async function videoPicture(slot, key, src, time, maxWidth, maxHeight) {
+  slot.videos ??= new Map();
+  let entry = slot.videos.get(key);
+  if (entry?.src !== src) {
+    if (entry) { entry.element.removeAttribute("src"); entry.element.load(); }
+    const element = globalThis.document.createElement("video");
+    element.muted = true;
+    element.playsInline = true;
+    element.preload = "auto";
+    element.src = authorizedMediaUrl(src);
+    entry = { src, element };
+    slot.videos.set(key, entry);
+  }
+  const video = entry.element;
+  if (video.readyState < 1 && !(await once(video, "loadedmetadata", VIDEO_READY_MS))) return null;
+  const end = Number.isFinite(video.duration) && video.duration > 0 ? Math.max(0, video.duration - 0.002) : Infinity;
+  const wanted = Math.min(Math.max(0, time), end);
+  if (Math.abs(video.currentTime - wanted) > 0.001 || video.readyState < 2) {
+    const seeked = once(video, "seeked", VIDEO_SEEK_MS);
+    video.currentTime = wanted;
+    if (!(await seeked)) return null;
+  }
+  if (!(video.videoWidth > 0 && video.videoHeight > 0)) return null;
+  const scale = Math.min(1, maxWidth / video.videoWidth, maxHeight / video.videoHeight);
+  const size = scale < 1 ? { resizeWidth: Math.max(1, Math.round(video.videoWidth * scale)), resizeHeight: Math.max(1, Math.round(video.videoHeight * scale)), resizeQuality: "medium" } : {};
+  return createImageBitmap(video, size).catch(() => null);
+}
+
+// A request's video pictures, {key: ImageBitmap|null}.
+async function videoPictures(slot, wanted) {
+  const maxWidth = wanted.mount.width * wanted.mount.pixelRatio, maxHeight = wanted.mount.height * wanted.mount.pixelRatio;
+  const pictures = {};
+  for (const { key, src, time } of wanted.videos)
+    pictures[key] = src ? await videoPicture(slot, key, src, time, maxWidth, maxHeight).catch(() => null) : null;
+  return pictures;
+}
+
 /** Paints each layer's newest picture into its canvas (again only when the picture changed). */
 export function paintScriptCanvases(container, slots) {
   for (const canvas of container?.querySelectorAll?.("canvas[data-kino-script]") ?? []) {
@@ -103,7 +165,15 @@ export function useScriptFrames(scene, time, { active = true, container } = {}) 
     const wanted = slot.wanted;
     if (!slot.host || !shouldSend(slot, wanted)) return;
     slot.pending = wanted;
-    slot.host.draw(wanted.frame).then((reply) => {
+    const host = slot.host;
+    const drawn = wanted.videos.length
+      ? videoPictures(slot, wanted).then((videos) => {
+        if (!slot.gone && !host.destroyed) return host.draw(wanted.frame, "bitmap", videos);
+        for (const bitmap of Object.values(videos)) bitmap?.close();
+        return { ok: false, closed: true };
+      })
+      : host.draw(wanted.frame);
+    drawn.then((reply) => {
       slot.pending = null;
       if (slot.gone) { reply.bitmap?.close(); return; }
       // Stopped along with a stuck module: the frame lost the mount, so it mounts again.
@@ -182,6 +252,7 @@ export function useScriptFrames(scene, time, { active = true, container } = {}) 
       slot.abort?.abort();
       slot.host?.destroy();
       slot.bitmap?.close();
+      closeVideos(slot);
       slots.current.delete(id);
     }
     if (!layers.length) return;
@@ -201,7 +272,7 @@ export function useScriptFrames(scene, time, { active = true, container } = {}) 
 
   // Everything goes when the preview goes.
   useEffect(() => () => {
-    for (const slot of slots.current.values()) { slot.gone = true; slot.abort?.abort(); slot.host?.destroy(); slot.bitmap?.close(); }
+    for (const slot of slots.current.values()) { slot.gone = true; slot.abort?.abort(); slot.host?.destroy(); slot.bitmap?.close(); closeVideos(slot); }
     slots.current.clear();
   }, []);
 

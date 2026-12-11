@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createDocument, createLayer, createScene, parseDocument } from "./model.js";
 import { evaluateLayer } from "./animation.js";
 import { renderSceneSvg } from "./render.js";
-import { RIVE_LIBRARY, frameFor, scriptKey, scriptLibraryNames, scriptMediaSources, scriptProblem } from "./scriptLayer.js";
+import { RIVE_LIBRARY, frameFor, scriptKey, scriptLibraryNames, scriptMediaSources, scriptProblem, scriptVideoInputs, scriptVideoTime } from "./scriptLayer.js";
 import { RIVE_PLAYER_SCRIPT, riveLayerOp } from "./rivePlayer.js";
 
 const SCRIPT = `export default function setup(layer) {
@@ -63,6 +63,12 @@ test("script inputs and values are checked against each input's type and range",
   assert.throws(() => parse(scriptLayer({ inputs: [{ key: "m", type: "model" }], values: { m: "/api/media/a.png" } })), /imported \.glb model's src/);
   assert.doesNotThrow(() => parse(scriptLayer({ inputs: [{ key: "m", type: "model" }], values: { m: "/api/media/a.glb" } })));
   assert.throws(() => parse(scriptLayer({ inputs: [{ key: "r", type: "rive" }], values: { r: "/api/media/a.glb" } })), /imported Rive file's src/);
+  // A video input: an imported video's src, and `from` (only it has one) is where the file starts.
+  assert.throws(() => parse(scriptLayer({ inputs: [{ key: "v", type: "video" }], values: { v: "/api/media/a.png" } })), /imported video's src/);
+  assert.throws(() => parse(scriptLayer({ inputs: [{ key: "a", type: "image", from: 1 }], values: { a: "" } })), /only a video input has from/);
+  const screen = parse(scriptLayer({ inputs: [{ key: "v", type: "video", from: 2 }], values: { v: "/api/media/a.mp4" } }));
+  assert.deepEqual(scriptMediaSources(screen), ["/api/media/a.mp4"]);
+  assert.deepEqual(scriptVideoInputs(screen).map((input) => [input.key, input.src, scriptVideoTime(input.from, 1.5)]), [["v", "/api/media/a.mp4", 3.5]]);
   // The player op from a .riv import saves as it is, and its file counts as the layer's media.
   const { layerType, name, properties } = riveLayerOp("/api/media/a.riv", { width: 640, height: 360 });
   const rive = parse(createLayer(layerType, { id: "r", name, ...properties }));

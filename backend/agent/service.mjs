@@ -100,7 +100,7 @@ export function createAgentService(deps) {
 
   const quality = deps.quality ?? createQualityChecker({ mediaRoot: deps.mediaRoot, renderFrames: deps.renderFrames ?? renderSceneFrames,
     // held_static: whether a script layer's drawn picture changes where nothing else moves.
-    scriptChanges: (scene, layerIds, times, { signal }) => scriptPictureChanges(scene, layerIds, times, { renderer: deps.scriptRenderer, signal,
+    scriptChanges: (scene, layerIds, times, { signal }) => scriptPictureChanges(scene, layerIds, times, { renderer: deps.scriptRenderer, signal, mediaRoot: deps.mediaRoot,
       readImage: (src, label) => readMediaSource(src, deps.mediaRoot, label) }),
     // screen_unreadable: a video measured before kino read its picture facts gets them once.
     videoFacts: deps.videoFacts ?? null,

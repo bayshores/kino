@@ -1,7 +1,7 @@
 // The live preview's plan for script layers, as plain functions (useScriptFrames.js runs them):
 // which layers need a frame, what one request asks for, when to ask again, and when a picture
 // came back too late to show. No DOM here, so it is tested on its own (scriptFrames.test.js).
-import { FILE_INPUT_TYPES, frameFor, scriptKey } from "../engine/scriptLayer.js";
+import { FILE_INPUT_TYPES, frameFor, scriptKey, scriptVideoInputs, scriptVideoTime } from "../engine/scriptLayer.js";
 
 /** A picture for a time this far (seconds) from where the playhead is now is not shown. */
 export const LATE_SECONDS = 0.1;
@@ -34,7 +34,8 @@ export function previewRatio(stagePixels, sceneWidth) {
 
 /**
  * What to ask the frame for at `time`: the mount (module, size, ratio, images: a new one starts
- * the module again) and the draw (frameFor). Each has a key; the same key means the same picture.
+ * the module again), the draw (frameFor) and `videos` (what each video input shows then). Each has
+ * a key; the same key means the same picture.
  */
 export function scriptRequest(layer, time, { sceneDuration, pixelRatio = 1 } = {}) {
   const frame = frameFor(layer, time, { sceneDuration });
@@ -44,11 +45,14 @@ export function scriptRequest(layer, time, { sceneDuration, pixelRatio = 1 } = {
   const models = imageSources(layer, FILE_INPUT_TYPES);
   const mountKey = JSON.stringify([scriptKey(layer), width, height, pixelRatio, layer.name ?? "", images, models]);
   const drawn = { ...frame, width, height };
+  // Each video input's file and the second of it this frame shows ("" src: no file).
+  const videos = scriptVideoInputs(layer).map((input) => ({ key: input.key, src: input.src, time: scriptVideoTime(input.from, drawn.time) }));
   return {
     mountKey,
     mount: { script: layer.script, width, height, pixelRatio, name: String(layer.name ?? ""), images, models },
     key: `${mountKey}\n${JSON.stringify(drawn)}`,
     frame: drawn,
+    videos,
     sceneTime: time,
   };
 }

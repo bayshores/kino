@@ -48,8 +48,8 @@ ipcRenderer.on("kino-script:request", (_event, request) => {
   const { slot: _slot, ...payload } = request;
   let message = payload;
   const transfer = [];
-  // Image and model bytes arrive as Uint8Arrays; the frame gets each one as its own ArrayBuffer.
-  for (const field of ["images", "models"]) {
+  // Image and model bytes (a mount) and video frame bytes (a draw) arrive as Uint8Arrays; the frame gets each one as its own ArrayBuffer.
+  for (const field of ["images", "models", "videos"]) {
     if (!message?.[field]) continue;
     const buffers = {};
     for (const [key, bytes] of Object.entries(message[field])) {

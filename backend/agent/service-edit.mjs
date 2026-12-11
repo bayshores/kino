@@ -667,7 +667,7 @@ export function createServiceEdit(ctx) {
     // A script layer this edit added or changed is drawn at 3 times; a failure or an empty
     // picture is one line (script-layer-frames.mjs testDrawScriptLayers). Silent when it drew fine.
     const scriptLines = await testDrawScriptLayers(before, after, { renderer: deps.scriptRenderer,
-      readImage: (src, label) => readMediaSource(src, deps.mediaRoot, label) });
+      mediaRoot: deps.mediaRoot, readImage: (src, label) => readMediaSource(src, deps.mediaRoot, label) });
     if (scriptLines.length) (work.warnings ??= []).push(...scriptLines);
     const receipt = {
       ...(input.dry_run ? { dryRun: true, wouldBeRev: record.revision + 1 } : {}),

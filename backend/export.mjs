@@ -37,7 +37,7 @@ import { inspectMotion, inspectRenderedOutput } from "./render-output-audit.mjs"
 import { RENDER_POOL_SIZE } from "./render-pool.mjs";
 import { normalizeRenderQuality, motionSampleTimes } from "./render-quality.mjs";
 import { renderRange } from "./render-range.mjs";
-import { sceneScriptFrames } from "./script-layer-frames.mjs";
+import { SCRIPT_VIDEO_AHEAD, sceneScriptFrames } from "./script-layer-frames.mjs";
 import { stillRasterizer } from "./still-raster.mjs";
 import { makeTempFolder, removeTempFolder } from "./temp-folders.mjs";
 import {
@@ -241,6 +241,8 @@ async function prepareMedia(
   const scripts = format === "lottie" ? null : sceneScriptFrames(scene, {
     dimensions, warnings, final: options.renderQuality === "final", lane: scriptLane, directory,
     readImage: (src, label) => readMediaSource(src, mediaRoot, label),
+    // Video inputs: an export of many frames extracts ahead of each batch it draws.
+    mediaRoot, fps, videoAhead: frameTimes.length > 2 * SCRIPT_VIDEO_AHEAD ? SCRIPT_VIDEO_AHEAD : 0,
   });
   return { images, imageSources, imageFrames, videos, videoPlans, audio, lottieVideoIds, lottieVideoLayerIds, luts, lineArt, levels, directory, morphs, scripts };
 }

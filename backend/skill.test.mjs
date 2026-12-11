@@ -140,6 +140,7 @@ const MEDIA_TESTS = {
   "Color grading": "backend/agent-color.test.mjs",
   "Motion that follows the music": "backend/agent-reach-geometry.test.mjs",
   "Example: a model that turns once": "backend/script-layer-export.test.mjs",
+  "Example: a camera that flies past two screens": "backend/script-layer-export.test.mjs",
   "Subject cut-out": "backend/agent-cutout.test.mjs",
   "Follow an object": "backend/agent-cutout.test.mjs",
   "Steady shaky footage": "backend/agent-cutout.test.mjs",

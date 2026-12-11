@@ -51,7 +51,8 @@ function abortError(signal) {
 }
 
 // The checks on what render() is given; a mistake here is the caller's, so it throws.
-function validate({ script, width, height, pixelRatio, frames, images, models }) {
+function validate({ script, width, height, pixelRatio, frames, images, models, videos }) {
+  if (videos != null && !(Array.isArray(videos) && videos.length === frames?.length)) throw new TypeError("videos must be an array with one entry per frame.");
   if (typeof script !== "string" || !script.trim() || script.length > MAX_SCRIPT_LENGTH) throw new TypeError(`The script must be text of at most ${MAX_SCRIPT_LENGTH} characters.`);
   if (!Number.isFinite(pixelRatio) || pixelRatio <= 0 || pixelRatio > 8) throw new RangeError("The pixel ratio must be a number above 0 and at most 8.");
   if (![width, height].every((side) => Number.isFinite(side) && side > 0)) throw new RangeError("The width and height must be numbers above 0.");
@@ -320,7 +321,7 @@ export function createScriptRenderer(options = {}) {
     return slot.state;
   }
 
-  async function renderNow(slot, { script, width, height, pixelRatio, frames, signal, name }, { pixelWidth, pixelHeight }, key, imageEntries, modelEntries) {
+  async function renderNow(slot, { script, width, height, pixelRatio, frames, videos, signal, name }, { pixelWidth, pixelHeight }, key, imageEntries, modelEntries) {
     const lane = slot.lane;
     const encode = (entries) => Object.fromEntries(entries.map(([entry, bytes]) => [entry, bytes ? Buffer.from(bytes).toString("base64") : null]));
     const results = [];
@@ -354,7 +355,7 @@ export function createScriptRenderer(options = {}) {
           evictOldestIfFull(lane, slot);
         }
         draws += 1;
-        reply = await call(state, { type: "draw", slot: key, frame: { ...frame, pixelRatio } }, BACKSTOP_MS.draw, time, signal);
+        reply = await call(state, { type: "draw", slot: key, frame: { ...frame, pixelRatio }, ...(videos?.[index] ? { videos: videos[index] } : {}) }, BACKSTOP_MS.draw, time, signal);
       } catch (error) {
         if (error?.name === "AbortError" || signal?.aborted) throw abortError(signal);
         reply = { ok: false, message: error?.message ?? String(error), phase: "draw", reset: true, resetAll: true };
@@ -390,7 +391,8 @@ export function createScriptRenderer(options = {}) {
     /**
      * Draws `frames` (each {time, duration, progress, values, width, height}) with the module in
      * `script` on a canvas of `width` by `height` layer pixels at `pixelRatio`. `images` maps an
-     * image input's key to the bytes of a picture. Resolves to one entry per frame, in order:
+     * image input's key to the bytes of a picture. `videos` (optional) has one entry per frame:
+     * {key: the absolute path of that frame's picture of a video input, or null}. Resolves to one entry per frame, in order:
      * {png, empty} or {error: {message, phase, time, line?, column?}}.
      */
     render(request = {}) {

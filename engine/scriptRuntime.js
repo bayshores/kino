@@ -7,7 +7,7 @@
 //
 //   host -> frame  {kino:"script", id, type:"mount", script, width, height, pixelRatio, name, images,
 //                   models, libraries}
-//                  {kino:"script", id, type:"draw", frame, output:"png"|"bitmap"}
+//                  {kino:"script", id, type:"draw", frame, output:"png"|"bitmap", videos?}
 //   frame -> host  {kino:"script", type:"ready"}                       once the runtime has loaded
 //                  {kino:"script", id, type:"loaded"}                  the module loaded; setup runs
 //                  {kino:"script", id, type:"drew"}                    the draw function returned
@@ -16,7 +16,9 @@
 //                  {kino:"script", id, type:"done", ok:false, message, phase, time, line?, column?}
 //
 // `images` maps an image input's key to the bytes of a picture (an ArrayBuffer); each one becomes
-// an ImageBitmap in frame.values. `models` maps a model or rive input's key to the bytes of a .glb
+// an ImageBitmap in frame.values. A draw's `videos` maps a video input's key to that frame's
+// picture of the video (an ImageBitmap, or a picture file's bytes as an ArrayBuffer, or null): it
+// is in frame.values for that draw only and closed after it. `models` maps a model or rive input's key to the bytes of a .glb
 // or .riv file (an ArrayBuffer), given as is in frame.values and layer.models. `libraries` maps an
 // allowed import specifier ("three", the model loader, the Rive player) to its module text: each becomes a blob: module and
 // the script's import statements are pointed at it, so nothing is fetched. The runtime cannot stop a script that never returns: the
@@ -232,6 +234,18 @@ function scriptRuntime(inWorker) {
     return decoded;
   }
 
+  // A draw's video pictures: {key: ImageBitmap|null}. The host sends a bitmap (the live preview)
+  // or the bytes of a picture file (an export).
+  async function decodeVideos(videos) {
+    const decoded = {};
+    for (const key of Object.keys(videos || {})) {
+      const given = videos[key];
+      if (typeof ImageBitmap === "function" && given instanceof ImageBitmap) decoded[key] = given;
+      else decoded[key] = given instanceof ArrayBuffer ? await createImageBitmap(new Blob([given])) : null;
+    }
+    return decoded;
+  }
+
   function unmount() {
     stopTimers();
     if (mounted) {
@@ -336,13 +350,21 @@ function scriptRuntime(inWorker) {
   async function draw(message) {
     const { id, frame } = message;
     const time = Number(frame && frame.time) || 0;
+    let videos;
+    try {
+      videos = await decodeVideos(message.videos);
+    } catch (error) {
+      return post(failure(id, `A video input's frame could not be read: ${error && error.message || error}`, "draw", time, {}));
+    }
+    const closeVideos = () => { for (const bitmap of Object.values(videos)) bitmap?.close?.(); };
     const state = mounted;
-    if (!state) return post(failure(id, "No script is mounted.", "draw", time, {}));
+    if (!state) { closeVideos(); return post(failure(id, "No script is mounted.", "draw", time, {})); }
     clock = time * 1000;
     restartRandom();
     const values = { ...(frame.values || {}) };
     for (const key of Object.keys(state.images)) values[key] = state.images[key];
     for (const key of Object.keys(state.models)) values[key] = state.models[key];
+    for (const key of Object.keys(videos)) values[key] = videos[key];
     const given = Object.freeze({ ...frame, values: Object.freeze(values), pixelRatio: state.pixelRatio });
     if (state.kind === "2d") {
       // The whole drawing state starts fresh each frame (clips, styles, paths, the saved-state
@@ -362,9 +384,11 @@ function scriptRuntime(inWorker) {
       await state.draw(given);
     } catch (error) {
       stopTimers();
+      closeVideos();
       return post(failure(id, error, "draw", time));
     }
     stopTimers();
+    closeVideos();
     post({ id, type: "drew" });
     let picture;
     try {
@@ -443,7 +467,8 @@ function scriptRelay(workerSource, limits, tooLong) {
       stop(message.id);
       toHost({ kino: "script", id: message.id, type: "done", ok: false, message: tooLong(time), phase, time, tooLong: true });
     }, message.type === "mount" ? limits.setupMs : limits.drawMs));
-    const transfer = [...Object.values(message.images || {}), ...Object.values(message.models || {})].filter((item) => item instanceof ArrayBuffer);
+    const transfer = [...Object.values(message.images || {}), ...Object.values(message.models || {}), ...Object.values(message.videos || {})]
+      .filter((item) => item instanceof ArrayBuffer || item instanceof ImageBitmap);
     worker.postMessage(message, transfer);
   });
   toHost({ kino: "script", type: "ready" });

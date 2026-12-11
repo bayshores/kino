@@ -16,7 +16,7 @@ export const SCRIPT_LIMITS = Object.freeze({
   optionLength: 200,
 });
 
-export const SCRIPT_INPUT_TYPES = Object.freeze(["number", "color", "text", "boolean", "select", "image", "model", "rive"]);
+export const SCRIPT_INPUT_TYPES = Object.freeze(["number", "color", "text", "boolean", "select", "image", "video", "model", "rive"]);
 /** Input types whose file reaches the module as bytes in layer.models: a .glb model, a .riv file. */
 export const FILE_INPUT_TYPES = Object.freeze(["model", "rive"]);
 /** Input types an animation may move (numbers lerp, colors blend). */
@@ -27,7 +27,8 @@ const COLOR_PATTERN = /^#(?:[\da-fA-F]{6}|[\da-fA-F]{8})$/;
 const IMAGE_SOURCE = /^\/api\/media\/[a-zA-Z0-9._-]+$/;
 const MODEL_SOURCE = /^\/api\/media\/[a-zA-Z0-9._-]+\.glb$/;
 const RIVE_SOURCE = /^\/api\/media\/[a-zA-Z0-9._-]+\.riv$/;
-const INPUT_FIELDS = ["key", "type", "label", "min", "max", "step", "options"];
+const VIDEO_SOURCE = /^\/api\/media\/[a-zA-Z0-9._-]+\.(?:mp4|m4v|mov|webm)$/i;
+const INPUT_FIELDS = ["key", "type", "label", "min", "max", "step", "options", "from"];
 
 function fail(path, message) {
   throw new Error(`${path}: ${message}`);
@@ -162,7 +163,7 @@ export function normalizeScriptInputs(inputs, path = "inputs") {
   const seen = new Set();
   return inputs.map((raw, index) => {
     const at = `${path}[${index}]`;
-    if (!isRecord(raw)) fail(at, "must be an object {key, type, label?, min?, max?, step?, options?}");
+    if (!isRecord(raw)) fail(at, "must be an object {key, type, label?, min?, max?, step?, options?, from?}");
     for (const field of Object.keys(raw))
       if (!INPUT_FIELDS.includes(field)) fail(`${at}.${field}`, `is not an input field; an input has ${INPUT_FIELDS.join(", ")}`);
     const { key, type } = raw;
@@ -186,6 +187,11 @@ export function normalizeScriptInputs(inputs, path = "inputs") {
     if (input.step !== undefined && !(input.step > 0)) fail(`${at}.step`, "must be more than 0");
     if (input.min !== undefined && input.max !== undefined && input.min > input.max)
       fail(`${at}.max`, `is ${input.max}, below min ${input.min}`);
+    if (raw.from != null) {
+      if (type !== "video") fail(`${at}.from`, `only a video input has from (the second of the file it starts at); "${key}" is a ${type} input`);
+      if (!finite(raw.from) || raw.from < 0) fail(`${at}.from`, "must be a number of seconds, 0 or more");
+      if (raw.from > 0) input.from = raw.from;
+    }
     if (raw.options != null && type !== "select") fail(`${at}.options`, `only a select input has options; "${key}" is a ${type} input`);
     if (type === "select") {
       const options = raw.options;
@@ -229,6 +235,10 @@ export function normalizeInputValue(input, value, path) {
     case "image":
       if (value !== "" && (typeof value !== "string" || !IMAGE_SOURCE.test(value)))
         fail(path, `"${key}" is an image input; give it an imported picture's src (/api/media/<file>) or "" for none`);
+      return value;
+    case "video":
+      if (value !== "" && (typeof value !== "string" || !VIDEO_SOURCE.test(value)))
+        fail(path, `"${key}" is a video input; give it an imported video's src (/api/media/<file>.mp4) or "" for none`);
       return value;
     case "model":
       if (value !== "" && (typeof value !== "string" || !MODEL_SOURCE.test(value)))
@@ -302,9 +312,33 @@ export function scriptModelSources(layer) {
   return FILE_INPUT_TYPES.flatMap((type) => scriptSourcesOf(layer, type));
 }
 
-/** Every uploaded file a script layer's inputs use (pictures, models, Rive files), for sharing and copying. */
+/** The videos a script layer's video inputs hold. */
+export function scriptVideoSources(layer) {
+  return scriptSourcesOf(layer, "video");
+}
+
+/** Every uploaded file a script layer's inputs use (pictures, videos, models, Rive files), for sharing and copying. */
 export function scriptMediaSources(layer) {
-  return [...scriptImageSources(layer), ...scriptModelSources(layer)];
+  return [...scriptImageSources(layer), ...scriptVideoSources(layer), ...scriptModelSources(layer)];
+}
+
+/**
+ * A script layer's video inputs, each as {key, from, src, id}: `src` is "" when the input holds no
+ * file, `from` the second of the file it starts at, `id` is `<layer id>#<key>`.
+ */
+export function scriptVideoInputs(layer) {
+  if (layer?.type !== "script") return [];
+  return (layer.inputs ?? []).filter((input) => input?.type === "video").map((input) => ({
+    key: input.key,
+    from: input.from ?? 0,
+    src: typeof layer.values?.[input.key] === "string" ? layer.values[input.key] : "",
+    id: `${layer.id}#${input.key}`,
+  }));
+}
+
+/** The second of its file a video input shows at the layer's `time` (frame.time: seconds since it showed). */
+export function scriptVideoTime(from, time) {
+  return Math.max(0, from ?? 0) + Math.max(0, time);
 }
 
 function scriptSourcesOf(layer, type) {
@@ -374,7 +408,7 @@ function visibleStretch(layer, time, sceneDuration) {
  * pixel ratio the renderer adds: {time, duration, progress, values, width, height}. `time` counts
  * from the start of the visible stretch, `duration` is its length (the scene's when
  * `sceneDuration` is left out, it is taken as `sceneTime`). Colors come as {r, g, b, a, css};
- * image inputs stay their src text (the renderer loads them).
+ * image and video inputs stay their src text (the renderer gives the picture).
  */
 export function frameFor(layer, sceneTime, { sceneDuration } = {}) {
   const total = finite(sceneDuration) && sceneDuration > 0 ? sceneDuration : Math.max(0, sceneTime);

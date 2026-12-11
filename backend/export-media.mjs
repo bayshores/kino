@@ -277,7 +277,7 @@ async function mediaStep(signal, step) {
   }
 }
 
-async function webmDecoderArgs(path, signal) {
+export async function webmDecoderArgs(path, signal) {
   const result = await remembered("webm-alpha", path, () => runProcess(
     process.env.KINO_FFPROBE ?? process.env.OPEN_MOTION_FFPROBE ?? "ffprobe",
     ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name:stream_tags=alpha_mode", "-of", "json", path],
