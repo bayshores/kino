@@ -4,7 +4,7 @@
 // beat's layers enter 0.2 s after the beat starts, drift slowly while they are read (hold.js) and
 // leave as it ends; the last beat stays to the end. A beat may start with a transition (push, cut-on-motion or mask-wipe).
 import { parseFormat } from "./formats.js";
-import { fpsLabel, parseFps } from "../frameRate.js";
+import { fpsLabel, parseFps, STANDARD_FPS } from "../frameRate.js";
 import { styleFor, seededLook, LOOK_NAMES } from "./looks.js";
 import { FEELS } from "./tokens.js";
 import { recipeOf, TRANSITION_NAMES } from "./recipes/index.js";
@@ -16,8 +16,6 @@ import { round } from "../numbers.js";
 export const ENTER_DELAY = 0.2;
 export const MAX_BEATS = 12;
 export const COMPOSITION_TYPES = ["promo", "ad", "clip", "explainer", "sting", "other"];
-// 23.976 and 29.97 as frames a second (engine/frameRate.js).
-const FPS = [24000 / 1001, 24, 25, 30000 / 1001, 30, 50, 60];
 // Beats that carry the message get more of any spare time than openers and closers.
 const KEY_BEATS = new Set(["headline-reveal", "device-slide", "feature-callout", "screen-detail", "price-pop", "hook-slam", "tip-card", "step-list", "diagram-build", "bar-chart-grow", "line-chart-draw", "number-counter", "word-stack", "split-reveal"]);
 const COMPOSITION_KEYS = new Set(["format", "fps", "duration", "look", "brand", "feel", "type", "seed", "beats"]);
@@ -37,7 +35,7 @@ export function readComposition(raw) {
   for (const key of Object.keys(raw)) if (!COMPOSITION_KEYS.has(key)) throw new Error(`compose has no field "${key}". Fields: ${[...COMPOSITION_KEYS].join(", ")}.`);
   const frame = parseFormat(raw.format ?? "1920x1080");
   const fps = parseFps(raw.fps ?? 30);
-  if (!FPS.includes(fps)) throw new Error(`fps must be one of ${FPS.map(fpsLabel).join(", ")}.`);
+  if (!STANDARD_FPS.includes(fps)) throw new Error(`fps must be one of ${STANDARD_FPS.map(fpsLabel).join(", ")}.`);
   const duration = raw.duration ?? "auto";
   if (duration !== "auto" && (typeof duration !== "number" || !Number.isFinite(duration) || duration < 1 || duration > 600))
     throw new Error('duration is seconds from 1 to 600, or "auto" (the time the beats need).');

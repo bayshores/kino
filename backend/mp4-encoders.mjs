@@ -3,6 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { MP4_ENCODERS, mp4Encoder } from "../engine/mp4Encoders.js";
 import { validateExportDimensions } from "../engine/exportOptions.js";
 import { FPS_HELP, ffmpegRate, parseFps } from "../engine/frameRate.js";
+import { VIDEO_ENCODERS, VIDEO_QUALITIES } from "../engine/settings.js";
 
 const capabilityCache = new Map();
 const CACHE_LIFETIME = 60_000;
@@ -13,10 +14,10 @@ let probeQueue = Promise.resolve();
 // "Hw" in an MP4 encoder id means "this computer's hardware encoder": the family chosen here.
 // "auto" tries this platform's families in AUTO_ORDER and keeps the first that encodes a test
 // frame; "software" makes every Hw id unavailable; a named family is used alone, or is an error.
-export const VIDEO_ENCODERS = ["auto", "software", "videotoolbox", "nvenc", "qsv", "amf", "vaapi"];
 // The video quality setting sets the bitrate of every MP4 encoder, libx264 included.
 // "standard" keeps the bitrates kino always used, so standard files do not change.
-export const VIDEO_QUALITIES = ["small", "standard", "high"];
+// Both lists are the settings' own (engine/settings.js), so a setting saved is one this encodes.
+export { VIDEO_ENCODERS, VIDEO_QUALITIES };
 // "draft" is kino's own, for preview segments (preview-segments.mjs); agents and settings use the other three.
 const QUALITY_SCALE = { draft: 0.25, small: 0.5, standard: 1, high: 2 };
 const FAMILIES = {

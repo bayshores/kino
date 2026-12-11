@@ -23,6 +23,7 @@ import { Screen } from "./screens.jsx";
 import { Choice, POLICY_COLORS, SettingRow, SettingsPane } from "./settings.jsx";
 import { ToolIcon } from "./voice.jsx";
 import { STOP_DEFAULT_SKIP, STOP_KINDS, STOP_SKIP_FIELDS, STOP_WORDS } from "./words.js";
+import { SETTING_BOUNDS } from "../../engine/settings.js";
 
 // The stills a stop card shows: 4 frames of the revision the stop showed, at 1/8, 3/8, 5/8 and 7/8
 // of the video's first scene, 4 across (board.css).
@@ -320,7 +321,7 @@ export function StopSettings({ settings, onSave }) {
         return (
           <SettingRow key={kind} id={`set-stop-${kind}`} label={word} choice hint={policy === "allow" ? "allowed: passes without asking you" : askHint(kind)}>
             <label className="faint" htmlFor={skip}>skip under</label>
-            <input id={skip} className="set-num" type="number" min="0" max="3600" step="1" value={skips[kind] ?? ""} aria-label={`${word}: skip under (s)`}
+            <input id={skip} className="set-num" type="number" min={SETTING_BOUNDS.skipSeconds.min} max={SETTING_BOUNDS.skipSeconds.max} step="1" value={skips[kind] ?? ""} aria-label={`${word}: skip under (s)`}
               title={`videos shorter than this have no ${word} stop (default ${STOP_DEFAULT_SKIP[kind]}; 0 never skips)`}
               onChange={(event) => setSkips({ ...skips, [kind]: event.target.value })}
               onBlur={() => onSave({ limits: { [STOP_SKIP_FIELDS[kind]]: typedSeconds(skips[kind]) } })} />

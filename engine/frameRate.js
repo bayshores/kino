@@ -14,6 +14,9 @@ const NTSC_TOLERANCE = 0.0005;
 
 export const FPS_HELP = 'fps is a whole number from 1 to 120, or 23.976, 29.97 or 59.94 (also "30000/1001" or {num:30000, den:1001})';
 
+/** The rates kino offers for a video and an export: 23.976 and 29.97 as frames a second (24000/1001, 30000/1001). */
+export const STANDARD_FPS = Object.freeze([24000 / 1001, 24, 25, 30000 / 1001, 30, 50, 60]);
+
 function fromNumber(value) {
   if (!Number.isFinite(value)) return null;
   if (Number.isInteger(value)) return value >= 1 && value <= 120 ? value : null;

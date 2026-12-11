@@ -5,6 +5,8 @@ import { after, before, test } from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
+import { APPROVAL_KINDS as SCHEMA_APPROVALS, STOP_KINDS as SCHEMA_STOPS, VIDEO_ENCODERS, VIDEO_QUALITIES } from "../engine/settings.js";
+import { APPROVAL_KINDS, APPROVAL_WORDS, STOP_KINDS, STOP_WORDS, VIDEO_ENCODER_WORDS, VIDEO_QUALITY_WORDS } from "./dashboard/words.js";
 
 let vite;
 let promptBoxMod;
@@ -337,4 +339,13 @@ test("Strengthened onboarding: 0-agent install links, outdated FFmpeg upgrade, f
     ["gifski", "missing", "brew install gifski"],
     ["screen-recording", "signed-out", ""],
   ]);
+});
+
+test("every word list the settings screen shows names exactly the schema's choices (engine/settings.js)", () => {
+  assert.deepEqual(Object.keys(APPROVAL_WORDS), Object.keys(SCHEMA_APPROVALS));
+  assert.deepEqual(APPROVAL_KINDS, Object.keys(SCHEMA_APPROVALS));
+  assert.deepEqual(Object.keys(VIDEO_ENCODER_WORDS).sort(), VIDEO_ENCODERS.filter((name) => name !== "auto").sort());
+  assert.deepEqual(Object.keys(VIDEO_QUALITY_WORDS), [...VIDEO_QUALITIES]);
+  assert.equal(STOP_KINDS, SCHEMA_STOPS);
+  assert.deepEqual(Object.keys(STOP_WORDS), [...SCHEMA_STOPS]);
 });
