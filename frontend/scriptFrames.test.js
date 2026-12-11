@@ -27,6 +27,10 @@ test("a request: the mount key changes with the script, size, ratio and images, 
   assert.notEqual(scriptRequest(layer, 1, { pixelRatio: 2 }).mountKey, first.mountKey);
   assert.notEqual(scriptRequest({ ...layer, values: { ...layer.values, logo: "" } }, 1).mountKey, first.mountKey);
   assert.equal(scriptRequest({ ...layer, values: { ...layer.values, reveal: 0.6 } }, 1).mountKey, first.mountKey, "a new value draws again without a new mount");
+  // A video input: each request says which second of the file the frame shows.
+  const screen = { ...layer, inputs: [{ key: "clip", type: "video", from: 2 }], values: { clip: "/api/media/a.mp4" } };
+  assert.deepEqual(scriptRequest(screen, 1, { sceneDuration: 4 }).videos, [{ key: "clip", src: "/api/media/a.mp4", time: 3 }]);
+  assert.deepEqual(first.videos, []);
   assert.equal(previewRatio(960, 1920), 0.5);
   assert.equal(previewRatio(5000, 1920), 2);
 });

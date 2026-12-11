@@ -93,9 +93,14 @@ export function createScriptHost({ src, limits = SCRIPT_LIMITS, parent = globalT
       const transfer = [...Object.values(request.images ?? {}), ...Object.values(request.models ?? {})].filter((bytes) => bytes instanceof ArrayBuffer);
       return call({ type: "mount", ...request }, limits.setupMs, 0, "setup", transfer);
     },
-    /** `output`: "bitmap" (the preview) or "png" (bytes, to compare with the backend renderer). */
-    draw(frameValues, output = "bitmap") {
-      return call({ type: "draw", frame: frameValues, output }, limits.drawMs, frameValues.time, "draw");
+    /**
+     * `output`: "bitmap" (the preview) or "png" (bytes, to compare with the backend renderer).
+     * `videos`: this frame's picture of each video input, {key: ImageBitmap|null}; the bitmaps go
+     * to the frame, which closes them after the draw.
+     */
+    draw(frameValues, output = "bitmap", videos = null) {
+      const transfer = Object.values(videos ?? {}).filter((bitmap) => typeof ImageBitmap === "function" && bitmap instanceof ImageBitmap);
+      return call({ type: "draw", frame: frameValues, output, ...(videos ? { videos } : {}) }, limits.drawMs, frameValues.time, "draw", transfer);
     },
     destroy,
   };

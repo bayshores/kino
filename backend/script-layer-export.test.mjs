@@ -10,7 +10,7 @@ import path from "node:path";
 import { after, test } from "node:test";
 import { createLayer, createScene } from "../engine/model.js";
 import { exportScene, scriptBatches } from "./export.mjs";
-import { hasMediaTools, readImage, readVideoFrames, startTestServer } from "./media.test.support.mjs";
+import { hasMediaTools, makeVideo, readImage, readVideoFrames, startTestServer } from "./media.test.support.mjs";
 import { clearScriptFrameCache, closeScriptRenderer, sceneScriptFrames, scriptFrameCacheSize, scriptPictureChanges, scriptRenderer } from "./script-layer-frames.mjs";
 import { riveLayerOp } from "../engine/rivePlayer.js";
 import { lacksWebgl, makeGlb } from "./glb.test.support.mjs";
@@ -155,6 +155,46 @@ test("the 3D example in the skill runs as written: an imported .glb shows in a l
   const middle = (frame) => frame.pixel(Math.round(width / 2), Math.round(height / 2));
   assert.ok(isRed(middle(video[0])), `the first frame shows the cube: ${middle(video[0])}`);
   assert.notDeepEqual(middle(video[0]), middle(video.at(-1)), "it turned between the first and last frame");
+});
+
+test("the video example in the skill runs as written: two imported videos play on 3D screens in a look frame and a draft render", { skip: skip || !hasMediaTools, timeout: 60_000 }, async (t) => {
+  const noWebgl = await lacksWebgl(scriptRenderer());
+  if (noWebgl) return t.skip("webgl2 is not available in the hidden window");
+  server ??= await startTestServer();
+  const agent = async (verb, body) => (await server.api(`/api/agent/${verb}`, { method: "POST", body })).json();
+  const made = await agent("project", { action: "create", id: "screens", name: "screens", width: 320, height: 180, duration: 1, background: "#000000" });
+  assert.equal(made.isError, undefined, made.text);
+  // 3 seconds: the top half is red, then blue from second 2.25; the bottom half is always green.
+  const W = 64, H = 36;
+  const file = await makeVideo(path.join(server.dataDirectory, "halves.mp4"), { width: W, height: H, fps: 30, frames: 90, framePixels: (frame) => {
+    const pixels = Buffer.alloc(W * H * 3);
+    for (let y = 0; y < H; y += 1) for (let x = 0; x < W; x += 1)
+      pixels.set(y >= H / 2 ? [0, 255, 0] : frame < 68 ? [255, 0, 0] : [0, 0, 255], (y * W + x) * 3);
+    return pixels;
+  } });
+  const upload = await server.api("/api/media?project=screens", { method: "POST", headers: { "content-type": "video/mp4", "x-file-name": "halves.mp4" }, body: await readFile(file) });
+  assert.equal(upload.status, 201, await upload.clone().text());
+  const { src } = await upload.json();
+  const [[example]] = jsonBlocks(skillSection("Example: a camera that flies past two screens"));
+  example.properties = { ...example.properties, width: 320, height: 180, values: { left: src, right: src } };
+  const edit = await agent("edit", { project: "screens", ops: [example] });
+  assert.equal(edit.isError, undefined, edit.text);
+  assert.doesNotMatch(edit.text, /script "screens"/, "the receipt's test draw found no problem");
+  // At 0.5 s the camera is between the screens: the left one shows the file's second 0.5, the
+  // right one (from: 2) its second 2.5. Top and bottom tell which way up the picture is.
+  const look = await agent("look", { project: "screens", mode: "frame", t: 0.5, width: 320 });
+  const image = await readImage(Buffer.from(look.images[0].data, "base64"));
+  const isGreen = ([r, g, b]) => g > 200 && r < 60 && b < 60, isBlue = ([r, g, b]) => b > 200 && r < 60 && g < 60;
+  assert.ok(isRed(image.pixel(47, 70)), `the left screen's top half is red: ${image.pixel(47, 70)}`);
+  assert.ok(isGreen(image.pixel(47, 110)), `its bottom half is green: ${image.pixel(47, 110)}`);
+  assert.ok(isBlue(image.pixel(273, 70)), `the right screen is 2 seconds further on: ${image.pixel(273, 70)}`);
+  assert.ok(isDark(image.pixel(160, 10)), "the background above them");
+  const render = await agent("render", { project: "screens", action: "start", format: "mp4", options: { duration: 0.4 }, wait: true });
+  assert.equal(render.isError, undefined, render.text);
+  const { path: out, width, height } = render.data.files[0];
+  const video = await readVideoFrames(out, { width, height });
+  const middleTop = (frame) => frame.pixel(Math.round(width / 2), Math.round(height * 0.39));
+  assert.ok(isRed(middleTop(video[0])), `the render's first frame faces the left screen: ${middleTop(video[0])}`);
 });
 
 test("an agent imports a .riv, sends the edit its answer gives, and the Rive animation shows in a look frame and moves in a draft render", { skip, timeout: 60_000 }, async () => {

@@ -1,6 +1,6 @@
 # 3D models in script layers
 
-Contents: Import a model, The module, Example, What does not work.
+Contents: Import a model, The module, Example, Video on a surface, Example, What does not work.
 
 A script layer (the script-layers reference) can draw a 3D model with the bundled 3D library (`three`,
 MIT license). Everything runs offline: nothing is fetched, the library ships with kino.
@@ -58,6 +58,64 @@ export default async function setup(layer) {
 
 Replace `<id>.glb` with the `src` the import gave. A model far from 1 unit across needs the
 camera moved (or `model.scale` set).
+
+## Video on a surface
+
+A `video` input puts a playing video on a surface, so one camera can fly between several screens.
+Its value is an imported video's `src`. Each draw, `frame.values.<key>` is the picture of the
+file's second `from + frame.time` (`from` is an input field, default 0) as an `ImageBitmap`, or
+`null` with no file. It is silent, holds its last frame at the end, and is only valid during
+that draw: give it to the texture again every draw, never keep it. A bitmap ignores `flipY`,
+so turn the surface over as the example does.
+
+## Example: a camera that flies past two screens
+
+```js
+import * as THREE from "three";
+
+export default function setup(layer) {
+  const renderer = new THREE.WebGLRenderer({ canvas: layer.canvas, alpha: true, antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(layer.pixelRatio);
+  renderer.setSize(layer.width, layer.height, false);
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(40, layer.width / layer.height, 0.1, 100);
+  const screen = (key, x, turn) => {
+    const texture = new THREE.Texture();
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.flipY = false;
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 0.9), new THREE.MeshBasicMaterial({ color: 0x222222 }));
+    mesh.position.x = x;
+    mesh.rotation.y = turn;
+    mesh.scale.y = -1;
+    mesh.material.side = THREE.DoubleSide;
+    scene.add(mesh);
+    return { key, texture, mesh };
+  };
+  const screens = [screen("left", -1, 0.5), screen("right", 1, -0.5)];
+  return function draw(frame) {
+    for (const { key, texture, mesh } of screens) {
+      const picture = frame.values[key];
+      if (!picture) continue;
+      texture.image = picture;
+      texture.needsUpdate = true;
+      mesh.material.map = texture;
+      mesh.material.color.set(0xffffff);
+      mesh.material.needsUpdate = true;
+    }
+    const at = -1 + 2 * frame.progress;
+    camera.position.set(at, 0, 2.2);
+    camera.lookAt(at, 0, 0);
+    renderer.render(scene, camera);
+  };
+}
+```
+
+```json
+{"op":"add_layer","layerType":"script","name":"screens","properties":{"x":0,"y":0,"width":1920,"height":1080,"script":"import * as THREE from \"three\";\n\nexport default function setup(layer) {\n  const renderer = new THREE.WebGLRenderer({ canvas: layer.canvas, alpha: true, antialias: true, preserveDrawingBuffer: true });\n  renderer.setPixelRatio(layer.pixelRatio);\n  renderer.setSize(layer.width, layer.height, false);\n  const scene = new THREE.Scene();\n  const camera = new THREE.PerspectiveCamera(40, layer.width / layer.height, 0.1, 100);\n  const screen = (key, x, turn) => {\n    const texture = new THREE.Texture();\n    texture.colorSpace = THREE.SRGBColorSpace;\n    texture.flipY = false;\n    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 0.9), new THREE.MeshBasicMaterial({ color: 0x222222 }));\n    mesh.position.x = x;\n    mesh.rotation.y = turn;\n    mesh.scale.y = -1;\n    mesh.material.side = THREE.DoubleSide;\n    scene.add(mesh);\n    return { key, texture, mesh };\n  };\n  const screens = [screen(\"left\", -1, 0.5), screen(\"right\", 1, -0.5)];\n  return function draw(frame) {\n    for (const { key, texture, mesh } of screens) {\n      const picture = frame.values[key];\n      if (!picture) continue;\n      texture.image = picture;\n      texture.needsUpdate = true;\n      mesh.material.map = texture;\n      mesh.material.color.set(0xffffff);\n      mesh.material.needsUpdate = true;\n    }\n    const at = -1 + 2 * frame.progress;\n    camera.position.set(at, 0, 2.2);\n    camera.lookAt(at, 0, 0);\n    renderer.render(scene, camera);\n  };\n}","inputs":[{"key":"left","type":"video"},{"key":"right","type":"video","from":2}],"values":{"left":"/api/media/<id>.mp4","right":"/api/media/<id>.mp4"}}}
+```
+
+Replace each `<id>.mp4` with a `src` from `project import`. For sound, add the same file as a
+video or audio layer.
 
 ## What does not work
 

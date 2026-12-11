@@ -9,16 +9,22 @@
 //   -> scripts.prepare([times])        draws what is not cached yet
 //   -> frameSvg(... scriptFrames)      renderSceneSvg asks frames.get(id)({layer, time})
 //   -> the PNG goes into the SVG as an <image>, like a video frame.
+//
+// A video input (a playing video on a surface of a 3D scene, say) gets its picture per frame:
+// prepare extracts the video's frames for the script frames it is about to draw (never for cached
+// ones) with the code a video layer uses, and the renderer hands each draw that frame's file.
 import { createHash } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { heldSceneTime, layerClocks } from "../engine/render.js";
 import { evaluateLayer } from "../engine/animation.js";
-import { FILE_INPUT_TYPES, frameFor, scriptKey } from "../engine/scriptLayer.js";
+import { FILE_INPUT_TYPES, frameFor, scriptKey, scriptVideoInputs, scriptVideoTime } from "../engine/scriptLayer.js";
 import { hiddenRanges } from "../engine/visibilityOps.js";
 import { SCRIPT_MOTION_STEP } from "../engine/quality/scriptMotion.js";
 import { createScriptRenderer } from "./script-frames.mjs";
+import { extractVideoFrames, resolveLocalMediaPath, webmDecoderArgs } from "./export-media.mjs";
+import { makeTempFolder, removeTempFolder } from "./temp-folders.mjs";
 
 const IDLE_CLOSE_MS = 60_000;
 const MAX_PIXEL_RATIO = 8;
@@ -26,6 +32,8 @@ const MAX_SIDE = 16384;
 const MAX_PIXELS = 64_000_000;
 // The drawn frames kept between calls, by the bytes of their PNGs (oldest out first).
 const CACHE_BYTES = 96 * 1024 * 1024;
+/** How many frames past a batch an export extracts of each video input (`videoAhead`). */
+export const SCRIPT_VIDEO_AHEAD = 48;
 
 // ------------------------------------------------------------- one renderer per backend process
 
@@ -137,9 +145,14 @@ const hashOf = (bytes) => createHash("sha256").update(bytes).digest("hex").slice
  *   image layers are (export.mjs readMediaSource).
  * - `warnings`: the render's warnings list; each failing layer adds one {code:"script-layer-error"}.
  * - `final`: a final render, which a failing frame stops with the warning sentence.
+ * - `mediaRoot`: the folder of uploaded media, to read a video input's file; without it a video
+ *   input gives no picture. `fps`: the frame rate its frames are extracted at.
+ * - `videoAhead`: an export sets it, to extract this many frames past the ones asked for, so the
+ *   next batches need no FFmpeg run. One window of frames per video input is on disk at a time,
+ *   in `directory` (removed with it) or in a temporary folder removed when the call ends.
  * Returns {frames, prepare(times, signal) -> [sentences of this call's failures]}.
  */
-export function sceneScriptFrames(scene, { dimensions, readImage, warnings = [], final = false, renderer, only, lane = "default", directory = null } = {}) {
+export function sceneScriptFrames(scene, { dimensions, readImage, warnings = [], final = false, renderer, only, lane = "default", directory = null, mediaRoot = null, fps = 30, videoAhead = 0 } = {}) {
   const layers = shownScriptLayers(scene).filter((layer) => !only || only.includes(layer.id));
   if (!layers.length) return null;
   const sceneDuration = scene.duration;
@@ -203,13 +216,43 @@ export function sceneScriptFrames(scene, { dimensions, readImage, warnings = [],
       }
       const pixelRatio = scriptPixelRatio(scene, dimensions, layer);
       const base = `${scriptKey(layer)}\u0000${layer.name ?? ""}\u0000${pixelRatio}\u0000${JSON.stringify(hashes)}`;
-      return { images, models, pixelRatio, base, clocks: layerClocks(scene.layers, layer) };
+      return { images, models, pixelRatio, base, clocks: layerClocks(scene.layers, layer), videoInputs: scriptVideoInputs(layer), queue: Promise.resolve() };
     })();
     plans.set(layer.id, plan);
     return plan;
   }
 
+  // The frame says what each video input shows: its values hold the file, its time the second.
   const frameKey = (plan, frame) => `${plan.base}\u0000${JSON.stringify(frame)}`;
+
+  // One window of extracted frames per video input: {first, last (file seconds), frames, folder}.
+  const windows = new Map();
+  let videoFolders = 0;
+  // The frames of one video input for the file seconds in `wanted` (ascending): the window kept
+  // from an earlier call when it covers them, else a new one (the old folder goes first).
+  async function videoWindow(layer, plan, input, wanted, root, signal) {
+    const first = wanted[0], last = wanted.at(-1);
+    const kept = windows.get(input.id);
+    if (kept && first >= kept.first - 1e-6 && last <= kept.last + 1e-6) return kept.frames;
+    if (kept) {
+      windows.delete(input.id);
+      await rm(kept.folder, { recursive: true, force: true }).catch(() => {});
+    }
+    const times = [...wanted];
+    // Frames in a row (an export's batch) are followed by the next ones; scattered moments are not.
+    const inARow = wanted.length > 1 && last - first <= (wanted.length * 1.5) / fps;
+    if (inARow) for (let ahead = 1; ahead <= videoAhead; ahead += 1) times.push(last + ahead / fps);
+    const name = `${layer.name ?? layer.id} ${input.key}`;
+    const videoPath = await resolveLocalMediaPath(input.src, mediaRoot, `Script layer “${layer.name ?? layer.id}” video input “${input.key}”`);
+    const width = Math.max(2, Math.round((layer.width ?? 1) * plan.pixelRatio)), height = Math.max(2, Math.round((layer.height ?? 1) * plan.pixelRatio));
+    // A video layer that is not in the document: it shows the file's second t at scene time t.
+    const standIn = { id: input.id, type: "video", name, src: input.src, x: 0, y: 0, width, height, mediaStart: 0, mediaOffset: 0, mediaDuration: 0, animations: [] };
+    const folder = path.join(root, `script-video-${videoFolders++}`);
+    const frames = await extractVideoFrames(standIn, videoPath, { folder, fps, sceneTimes: times, width, height, signal, warnings,
+      decoderArgs: path.extname(videoPath).toLowerCase() === ".webm" ? await webmDecoderArgs(videoPath, signal) : [] });
+    if (frames) windows.set(input.id, { first, last: times.at(-1), frames, folder });
+    return frames;
+  }
   // The plans are settled once prepare has run; the SVG side reads them without waiting.
   const ready = new Map();
   // The frames the latest prepare calls asked for, so the shared cache dropping one (a big export
@@ -231,6 +274,86 @@ export function sceneScriptFrames(scene, { dimensions, readImage, warnings = [],
       warnings.push({ code: "script-layer-error", layerId: layer.id, message: sentence });
     }
     return sentence;
+  }
+
+  // One layer's part of a prepare call: draws its frames at `times` that are not cached.
+  // Gives {layer, failures: [{error, sceneTimes}]}.
+  async function prepareLayer(layer, plan, times, signal, activeRenderer) {
+    // Frames by canvas size: a layer whose size animates mounts once per size.
+    const missing = new Map();
+    for (const sceneTime of times) {
+      const time = heldSceneTime(sceneTime, plan.clocks);
+      const evaluated = evaluateLayer(layer, time);
+      if (evaluated.visible === false) continue;
+      const seen = (evaluated.opacity ?? 1) > 0;
+      const frame = frameFor(layer, time, { sceneDuration });
+      const key = frameKey(plan, frame);
+      const known = recall(key);
+      if (known) {
+        hold(key, known);
+        if (directory && known.png && !known.empty && !written.has(key)) await writeFrameFile(key, known.png);
+        if (known.empty && seen) note(layer, sceneTime, { kind: "empty" });
+        continue;
+      }
+      const size = `${frame.width}x${frame.height}`;
+      if (!missing.has(size)) missing.set(size, new Map());
+      const group = missing.get(size);
+      if (!group.has(key)) group.set(key, { frame, at: [] });
+      group.get(key).at.push({ sceneTime, seen });
+    }
+    const failures = [];
+    // The video inputs' frames for the script frames about to be drawn.
+    const videos = new Map();
+    const videoKeys = plan.videoInputs.map((input) => input.key);
+    let ownFolder = null;
+    try {
+      if (mediaRoot && missing.size) {
+        const drawnTimes = [...missing.values()].flatMap((group) => [...group.values()].map((entry) => entry.frame.time));
+        for (const input of plan.videoInputs) {
+          if (!input.src) continue;
+          const wanted = [...new Set(drawnTimes.map((time) => scriptVideoTime(input.from, time)))].sort((a, b) => a - b);
+          const root = directory ?? (ownFolder ??= await makeTempFolder("kino-script-"));
+          try {
+            videos.set(input.key, await videoWindow(layer, plan, input, wanted, root, signal));
+          } catch (error) {
+            if (error?.name === "AbortError" || signal?.aborted) throw error;
+            const failure = { message: error?.message ?? String(error), phase: "load", time: times[0] ?? 0 };
+            return { layer, failures: [{ error: failure, sceneTimes: times }] };
+          }
+        }
+      }
+      for (const group of missing.values()) {
+        const keys = [...group.keys()], entries = [...group.values()];
+        const { width, height } = entries[0].frame;
+        if (!(width > 0 && height > 0)) continue;
+        // Each frame's picture file of every video input (null: no file, or no frame there).
+        const files = entries.map((entry) => Object.fromEntries(plan.videoInputs.map((input) => [input.key,
+          videos.get(input.key)?.frameFor(scriptVideoTime(input.from, entry.frame.time)) ?? null])));
+        const results = await activeRenderer.render({ script: layer.script, width, height, pixelRatio: plan.pixelRatio,
+          frames: entries.map((entry) => entry.frame), images: plan.images, models: plan.models, signal, name: layer.name ?? "", lane,
+          ...(videoKeys.length ? { videos: files } : {}) });
+        const fileWrites = [];
+        results.forEach((result, index) => {
+          const shown = entries[index].at;
+          if (result.error) {
+            failures.push({ error: result.error, sceneTimes: shown.map((item) => item.sceneTime) });
+          } else {
+            // A frame drawn without a video's picture is not kept for later renders.
+            if (plan.videoInputs.every((input) => !input.src || files[index][input.key])) remember(keys[index], result);
+            hold(keys[index], result);
+            if (directory && result.png && !result.empty) fileWrites.push(writeFrameFile(keys[index], result.png));
+            if (result.empty) for (const { sceneTime, seen } of shown) if (seen) note(layer, sceneTime, { kind: "empty" });
+          }
+        });
+        if (fileWrites.length) await Promise.all(fileWrites);
+      }
+    } finally {
+      if (ownFolder) {
+        for (const input of plan.videoInputs) windows.delete(input.id);
+        await removeTempFolder(ownFolder);
+      }
+    }
+    return { layer, failures };
   }
 
   // Draws what `times` need that is not cached: each layer's missing frames go to the renderer in
@@ -259,50 +382,12 @@ export function sceneScriptFrames(scene, { dimensions, readImage, warnings = [],
           return { layer, failures: [{ error: failure, sceneTimes: times }] };
         }
         ready.set(layer.id, plan);
-        // Frames by canvas size: a layer whose size animates mounts once per size.
-        const missing = new Map();
-        for (const sceneTime of times) {
-          const time = heldSceneTime(sceneTime, plan.clocks);
-          const evaluated = evaluateLayer(layer, time);
-          if (evaluated.visible === false) continue;
-          const seen = (evaluated.opacity ?? 1) > 0;
-          const frame = frameFor(layer, time, { sceneDuration });
-          const key = frameKey(plan, frame);
-          const known = recall(key);
-          if (known) {
-            hold(key, known);
-            if (directory && known.png && !known.empty && !written.has(key)) await writeFrameFile(key, known.png);
-            if (known.empty && seen) note(layer, sceneTime, { kind: "empty" });
-            continue;
-          }
-          const size = `${frame.width}x${frame.height}`;
-          if (!missing.has(size)) missing.set(size, new Map());
-          const group = missing.get(size);
-          if (!group.has(key)) group.set(key, { frame, at: [] });
-          group.get(key).at.push({ sceneTime, seen });
-        }
-        const failures = [];
-        for (const group of missing.values()) {
-          const keys = [...group.keys()], entries = [...group.values()];
-          const { width, height } = entries[0].frame;
-          if (!(width > 0 && height > 0)) continue;
-          const results = await activeRenderer.render({ script: layer.script, width, height, pixelRatio: plan.pixelRatio,
-            frames: entries.map((entry) => entry.frame), images: plan.images, models: plan.models, signal, name: layer.name ?? "", lane });
-          const fileWrites = [];
-          results.forEach((result, index) => {
-            const shown = entries[index].at;
-            if (result.error) {
-              failures.push({ error: result.error, sceneTimes: shown.map((item) => item.sceneTime) });
-            } else {
-              remember(keys[index], result);
-              hold(keys[index], result);
-              if (directory && result.png && !result.empty) fileWrites.push(writeFrameFile(keys[index], result.png));
-              if (result.empty) for (const { sceneTime, seen } of shown) if (seen) note(layer, sceneTime, { kind: "empty" });
-            }
-          });
-          if (fileWrites.length) await Promise.all(fileWrites);
-        }
-        return { layer, failures };
+        if (!plan.videoInputs.some((input) => input.src)) return prepareLayer(layer, plan, times, signal, activeRenderer);
+        // A layer with video inputs draws one call at a time: a later call replaces the window of
+        // extracted frames an earlier one is still reading.
+        const turn = plan.queue.then(() => prepareLayer(layer, plan, times, signal, activeRenderer));
+        plan.queue = turn.catch(() => {});
+        return turn;
       }));
       for (const { layer, failures } of layerOutcomes) {
         for (const { error, sceneTimes } of failures) {
@@ -407,10 +492,10 @@ function pictureChanged(before, after) {
  * {layerId: [[from, to, changed]]}. Times further apart than `step`, and frames that failed or are
  * hidden, make no pair. Gives null when the drawing did not finish in `timeoutMs` or could not run.
  */
-export async function scriptPictureChanges(scene, layerIds, times, { renderer, readImage, step = SCRIPT_MOTION_STEP, timeoutMs = PICTURE_CHANGE_MS, signal } = {}) {
+export async function scriptPictureChanges(scene, layerIds, times, { renderer, readImage, mediaRoot, step = SCRIPT_MOTION_STEP, timeoutMs = PICTURE_CHANGE_MS, signal } = {}) {
   const width = Math.min(CHANGE_WIDTH, scene?.width || CHANGE_WIDTH);
   const dimensions = { width, height: Math.max(1, Math.round((width * (scene?.height || width)) / (scene?.width || width))) };
-  const drawn = layerIds.length && times.length ? sceneScriptFrames(scene, { dimensions, readImage, renderer, only: layerIds }) : null;
+  const drawn = layerIds.length && times.length ? sceneScriptFrames(scene, { dimensions, readImage, mediaRoot, renderer, only: layerIds }) : null;
   if (!drawn) return {};
   const controller = new AbortController();
   const stop = () => controller.abort();
@@ -491,11 +576,12 @@ function errorLine(layer, error, time) {
  * drew nothing; a layer that drew fine adds none.
  * - `before`, `after`: the document before and after the edit.
  * - `renderer`: replaces the shared script renderer (tests).
- * - `readImage(src, label)`: reads an image input's picture, as sceneScriptFrames takes it.
+ * - `readImage(src, label)`: reads an image input's picture, as sceneScriptFrames takes it;
+ *   `mediaRoot`: the uploaded media's folder, for video inputs.
  * Never throws: a renderer that cannot run (no Electron) gives no lines; a draw that has not
  * answered in `timeoutMs` gives one line saying so.
  */
-export async function testDrawScriptLayers(before, after, { renderer, readImage, timeoutMs = TEST_DRAW_MS } = {}) {
+export async function testDrawScriptLayers(before, after, { renderer, readImage, mediaRoot, timeoutMs = TEST_DRAW_MS } = {}) {
   const beforeScenes = new Map((before?.scenes ?? []).map((scene) => [scene.id, scene]));
   const jobs = (after?.scenes ?? []).flatMap((scene) => changedScriptLayers(beforeScenes.get(scene.id), scene).map((layer) => ({ scene, layer })));
   if (!jobs.length) return [];
@@ -506,7 +592,7 @@ export async function testDrawScriptLayers(before, after, { renderer, readImage,
     for (const { scene, layer } of jobs.slice(0, TEST_LAYERS)) {
       const times = testTimes(layer, scene.duration);
       const dimensions = { width: Math.max(1, Math.round((scene.width || 1) * TEST_RATIO)), height: Math.max(1, Math.round((scene.height || 1) * TEST_RATIO)) };
-      const drawn = sceneScriptFrames(scene, { dimensions, readImage, renderer, only: [layer.id] });
+      const drawn = sceneScriptFrames(scene, { dimensions, readImage, mediaRoot, renderer, only: [layer.id] });
       if (!drawn || !times.length) continue;
       await drawn.prepare(times, controller.signal);
       const outcome = drawn.outcomes.get(layer.id) ?? new Map();

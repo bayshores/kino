@@ -34,7 +34,7 @@ export default function setup(layer) {           // runs once; may be async
 ## Inputs
 
 `inputs` is a list (its order is the display order), at most 40. Each is
-`{key, type, label?, min?, max?, step?, options?}`; `key` is like `reveal` or `barColor`.
+`{key, type, label?, min?, max?, step?, options?, from?}`; `key` is like `reveal` or `barColor`.
 `values` holds the current value of every input.
 
 | type | value | in `frame.values` | animates |
@@ -45,8 +45,8 @@ export default function setup(layer) {           // runs once; may be async
 | `boolean` | `true` or `false` | a boolean | no |
 | `select` | one of `options` (2 to 24 texts) | text | no |
 | `image` | an imported picture's `src`, or `""` | a bitmap, or `null` | no |
-| `model` | an imported `.glb` file's `src`, or `""` | an `ArrayBuffer`, or `null` | no |
-| `rive` | an imported `.riv` file's `src`, or `""` | an `ArrayBuffer`, or `null` | no |
+| `video` | an imported video's `src`, or `""` | that frame's bitmap, or `null` (script-3d) | no |
+| `model`, `rive` | an imported `.glb`, `.riv` file's `src`, or `""` | an `ArrayBuffer`, or `null` | no |
 
 ```text
 update_layer {layer:"bars", properties:{values:{reveal:0.5}}}    merges into values
