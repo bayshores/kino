@@ -30,8 +30,13 @@ import { activeApproval, boardSummary, freezeBoard, namedShots } from "./board.m
 import { pickLines } from "./treatments.mjs";
 import { withControls } from "./controls.mjs";
 import { boardCheckpoint as runBoardCheckpoint, boardWaiting as runBoardWaiting, namedWords, recordBoardAnswer, shotNotes, shownIds, yourCallAnswer } from "./stops-board.mjs";
+import { DEFAULT_STOP_RULES, STOP_KINDS, STOP_SKIP_FIELDS, stopRules } from "../../engine/settings.js";
 
-export const STOP_KINDS = Object.freeze(["board", "rough", "color", "sound"]);
+// The stop kinds, the person's defaults (every stop asks; the board from 8 s, the others from
+// 15 s), the settings fields each is saved in, and stopRules live in engine/settings.js, which
+// the settings screen reads too.
+export { DEFAULT_STOP_RULES, STOP_KINDS, stopRules };
+export const SKIP_FIELDS = STOP_SKIP_FIELDS;
 // The stops "stop asking" may switch to allow for one video. Never the board or an approval.
 export const SWITCHABLE = Object.freeze(["rough", "color", "sound"]);
 // The critic's stop: after the last critic round a scene's open P0 lines go to the person as one
@@ -43,13 +48,6 @@ export const READ_AS = Object.freeze(["approve", "approve with notes", "redo", "
 // An answer recorded sooner than this after the ask is refused (too_fast): nobody reads a stop
 // that fast, so it is the agent's own reply, not the person's.
 export const ANSWER_GAP_MS = 5000;
-// The person's defaults: every stop asks; the board from 8 s (with or without footage), the others from 15 s.
-export const DEFAULT_STOP_RULES = Object.freeze({
-  policy: Object.freeze({ board: "ask", rough: "ask", color: "ask", sound: "ask" }),
-  skipUnder: Object.freeze({ board: 8, rough: 15, color: 15, sound: 15 }),
-});
-// The settings fields (backend/agent/dashboard.mjs): approvals["checkpoint-<kind>"] and these limits.
-export const SKIP_FIELDS = Object.freeze({ board: "skipBoardUnder", rough: "skipRoughUnder", color: "skipColorUnder", sound: "skipSoundUnder" });
 const HEADLINES = { board: "The storyboard is ready", rough: "The rough cut is ready", color: "The color pass is ready", sound: "The sound pass is ready", critique: "A fresh critic still sees problems" };
 const PASSING_READS = ["approve", "approve with notes", "stop asking"];
 const WORDS_LIMIT = 2000;
@@ -94,17 +92,6 @@ export function workPrint(document) {
 // The project moved on from the work `round` showed: another revision, unless its fingerprint
 // (`work`, from workPrint) is the same as when the round was asked.
 const movedOn = (round, rev, work) => round.rev !== rev && !(work && round.work === work);
-
-/** The person's stop rules from their settings ({approvals, limits}); missing values take the defaults. */
-export function stopRules(approvals = {}, limits = {}) {
-  const policy = {}, skipUnder = {};
-  for (const kind of STOP_KINDS) {
-    policy[kind] = approvals?.[`checkpoint-${kind}`] === "allow" ? "allow" : "ask";
-    const value = limits?.[SKIP_FIELDS[kind]];
-    skipUnder[kind] = Number.isSafeInteger(value) && value >= 0 ? value : DEFAULT_STOP_RULES.skipUnder[kind];
-  }
-  return { policy, skipUnder };
-}
 
 // Why this video has no such stop, or null: every stop needs the video to be at least its
 // skip-under length (0 never skips). The storyboard is asked with or without footage: a

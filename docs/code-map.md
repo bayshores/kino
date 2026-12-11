@@ -16,6 +16,8 @@ Which file does what, for a first code change.
 | `backend/dashboard-routes.mjs`, `dashboard-stage.mjs` and `dashboard-mix.mjs` | Dashboard routes (`POST stops`, `GET board`, `GET board-data`, `GET board-shot`, snapshot `waitingStops`), stage frame/thumbnail/preview routes, and bounded live WAV mix cache |
 | `engine/operations.js` and `engine/operationAnimations.js` | Apply scene, layer, animation, component and bulk edits through shared table-driven document rules |
 | `engine/model.js`, `modelLayers.js`, `modelAnimations.js`, `validate.js` and `schema.js` | Document format, shared pure-JS schema validators, layer/animation normalization, defaults, and validation |
+| `engine/agentApps.js` | The agent apps kino can start (one catalog for server, desktop and dashboard: label, program, sign-in, install page, tool names) and matching an MCP client's name to one |
+| `engine/settings.js` | The dashboard settings schema: choices, number limits (`SETTING_BOUNDS`), defaults, strict merge, forgiving load, and the stops' rules |
 | `engine/documentMigration.js` | Migrate legacy spacing/backgrounds and box styles while preserving earlier content and timing |
 | `engine/effects/` | Shared effect catalog, typed parameters, timing, cached maps, SVG renderers, and original static tile previews |
 | `engine/letterSpacing.js`             | Letter spacing in percent of the font size, and its limit |
@@ -146,7 +148,7 @@ Which file does what, for a first code change.
 | `backend/agent/board-text.mjs` and `board-look.mjs` | The storyboard's chat text (one sentence a shot with kino's numbers, flagged shots and "my calls" first, the fresh-eyes line, and after a redo what changed as asked, without being asked, or not at all) and `look {mode:"board"}` (pages of 4 shots, the text and the data; `boardShotImage` draws one shot's picture for the board screen) |
 | `backend/agent/board-pace.mjs` and `engine/cutFacts.js` | The board's pace on each side of the song's drop beside the references', the beat times after it and `board {snap:"beats"}`; per-cut brightness and hue facts as pure functions |
 | `backend/agent/tools.mjs` and `backend/agent/client.mjs` | The ten MCP tool definitions and the client they share with the command line; `actions.mjs` holds the notes actions and library topics both accept, `agent-session.mjs` names the agent a call works for |
-| `backend/agent/chat.mjs`, `providers/` and `ready.mjs` | The chats kino runs with the person's own agent app (one process a turn, the project a chat works on, stop, Continue); each app's command line and what its printed lines mean (`claude-code.mjs`, `codex.mjs`, `acp.mjs` and `acp-run.mjs` for Antigravity); which apps are found, their version and whether they are signed in |
+| `backend/agent/chat.mjs`, `providers/` and `ready.mjs` | The chats kino runs with the person's own agent app (one process a turn, the project a chat works on, stop, Continue); one adapter per app behind `providers/index.mjs` (`claude-code.mjs`, `codex.mjs`, `agy.mjs` with `acp.mjs` and `acp-run.mjs`; each owns its command line, printed lines and sign-in check; `output.mjs` reads what apps print); which apps are found, their version and whether they are signed in |
 | `frontend/dashboard/promptBox.jsx`, `promptMenus.jsx` and `promptBox.css` | The prompt box on the empty stage: agent app chips, portaled Agent/Format/FPS menus, chat so far, send and stop |
 | `backend/agent/chat-preview.mjs` and `chat-preview.html` | The render preview chat apps with MCP Apps show: the `ui://kino/preview` page (the MCP Apps library inlined), the facts and preview id a finished render's answer carries in `_meta`, and the app-only `render_preview` tool (registered only for a chat app with MCP Apps) that answers the small video copy within its size limit |
 | `backend/integration.mjs` | The one file other apps import to drive kino (the agent client, the document builders, the format version and upload limit); its names stay fixed while `INTEGRATION_VERSION` does |
@@ -157,7 +159,7 @@ Which file does what, for a first code change.
 | `desktop/navigation.mjs`           | Keeps Mac windows on the kino page, including when a file is dropped |
 | `desktop/mcp.mjs`                  | Agent connection through the packaged Electron runtime |
 | `desktop/mcp-launch.mjs`, `desktop/mcpb.mjs` and `scripts/mcpb-pack.mjs` | How an agent starts kino's MCP server from the app (one function), and the Claude Desktop `.mcpb` bundle built from it (`npm run mcpb:pack`) |
-| `desktop/agent-connect.mjs` and `engine/agentLinks.js` | Settings opens the Claude Desktop bundle or a Cursor or VS Code install link; the link builders |
+| `desktop/agent-connect.mjs` and `engine/agentLinks.js` | Settings opens the Claude Desktop bundle, a Cursor or VS Code install link, an agent app's install page or its sign-in in Terminal (from `engine/agentApps.js`); the link builders |
 | `desktop/outside.mjs` | What leaves the app (a YouTube page, an install link, a render shown in Finder); under automation (Playwright, a temporary profile) none of it opens |
 | `desktop/settings.mjs` | The Mac app's private settings store |
 | `desktop/gpu-fallback.mjs` and `frontend/dashboard/gpuState.js` | Notices when the GPU process quit and Chromium draws on the CPU; the stage's "cpu drawing · restart" chip |

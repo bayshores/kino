@@ -22,7 +22,8 @@ import { AGENT_APP_LIST } from "../../engine/agentApps.js";
 import { Screen } from "./screens.jsx";
 import { Btn, Icon, Switch } from "./controls.jsx";
 import { ffmpegCommandInfo, openInstallForAgent, openScreenRecordingSettings, openSignInTerminal, useAgentApps } from "./agentApps.js";
-import { APPROVAL_KINDS, APPROVAL_WORDS, DRAFT_WIDTHS, EXPORT_FORMATS, EXPORT_FPS, FRAMES_AT_ONCE, VIDEO_ENCODER_WORDS, VIDEO_QUALITY_WORDS } from "./words.js";
+import { APPROVAL_KINDS, APPROVAL_WORDS, DRAFT_WIDTHS, EXPORT_FORMATS, EXPORT_FPS, FRAMES_AT_ONCE_CHOICES, VIDEO_ENCODER_WORDS, VIDEO_QUALITY_WORDS } from "./words.js";
+import { SETTING_BOUNDS } from "../../engine/settings.js";
 
 /** Normalizes live agent app status for Settings > Agents (engine/agentApps.js, in display order). */
 export function installedAppRows(installedApps) {
@@ -687,7 +688,7 @@ export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRend
             const label = !limit ? APPROVAL_WORDS[kind] : (
               <>
                 {kind === "final-render" ? "Final render over" : "Import over"}
-                <input id={limit[0]} className="set-num" type="number" min="1" max="100000" aria-label={limit[3]} title={limit[4]} value={limits[limit[1]] ?? ""}
+                <input id={limit[0]} className="set-num" type="number" min={SETTING_BOUNDS[limit[1]].min} max={SETTING_BOUNDS[limit[1]].max} aria-label={limit[3]} title={limit[4]} value={limits[limit[1]] ?? ""}
                   onChange={(event) => setLimits({ ...limits, [limit[1]]: event.target.value })}
                   onBlur={() => onSave({ limits: { [limit[1]]: number(limits[limit[1]]) } })} />
                 <span className="faint">{limit[2]}</span>
@@ -807,10 +808,10 @@ export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRend
             ? `${devices.overrides.framesAtOnce} is set where the server started, so it decides.`
             : "More than 1 is faster, but a few pixels may differ by 1 level. Free memory, processor cores and length still limit it. Auto is up to 8."}>
             <Choice id="set-frames-at-once" value={settings.compute.framesAtOnce} aria-describedby="set-frames-at-once-hint" disabled={Boolean(devices?.overrides.framesAtOnce)}
-              options={FRAMES_AT_ONCE.map((value) => ({ value, text: value === "auto" ? "Auto" : String(value) }))} onChange={(value) => onSave({ compute: { framesAtOnce: value } })} />
+              options={FRAMES_AT_ONCE_CHOICES.map((value) => ({ value, text: value === "auto" ? "Auto" : String(value) }))} onChange={(value) => onSave({ compute: { framesAtOnce: value } })} />
           </SettingRow>
           <SettingRow id="set-keep-free" label="Memory to leave free" hint="renders start fewer frames at once rather than use this share of memory (5 to 60, default 20)">
-            <input id="set-keep-free" className="set-num" type="number" min="5" max="60" aria-describedby="set-keep-free-hint" value={limits.keepFree ?? ""}
+            <input id="set-keep-free" className="set-num" type="number" min={SETTING_BOUNDS.keepFreePercent.min} max={SETTING_BOUNDS.keepFreePercent.max} aria-describedby="set-keep-free-hint" value={limits.keepFree ?? ""}
               onChange={(event) => setLimits({ ...limits, keepFree: event.target.value })}
               onBlur={() => onSave({ compute: { keepFreePercent: number(limits.keepFree) } })} />
             <span className="faint">%</span>
@@ -848,7 +849,7 @@ export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRend
           <SettingRow id="set-render-cache" label="Render cache" hint={renderCache ? `${bytes(renderCache.bytes)} used by ${renderCache.entries} finished render${renderCache.entries === 1 ? "" : "s"}, limit in MB` : "finished renders kept to reuse unchanged scenes, limit in MB"}>
             {meter(renderUsed)}
             <span className="set-used">{renderCache ? bytes(renderCache.bytes) : "…"} /</span>
-            <input id="set-render-cache" className="set-num" type="number" min="64" max="65536" aria-describedby="set-render-cache-hint" value={limits.renderCache ?? ""}
+            <input id="set-render-cache" className="set-num" type="number" min={SETTING_BOUNDS.cacheMegabytes.min} max={SETTING_BOUNDS.cacheMegabytes.max} aria-describedby="set-render-cache-hint" value={limits.renderCache ?? ""}
               onChange={(event) => setLimits({ ...limits, renderCache: event.target.value })}
               onBlur={() => onSave({ compute: { renderCacheMegabytes: number(limits.renderCache) } })} />
             <span className="faint">MB</span>
@@ -861,7 +862,7 @@ export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRend
           <SettingRow id="set-preview-size" label="Preview cache" hint={`While kino is idle, it draws the scene you watch to small videos, so playback is smooth (the line under the timeline's ruler shows what is ready). ${previewCache ? `${bytes(previewCache.bytes)} used by ${previewCache.entries} segment${previewCache.entries === 1 ? "" : "s"}; the oldest go first.` : "The oldest segments go first when it is full (default 2048)."} Limit in MB.`}>
             {meter(previewUsed)}
             <span className="set-used">{previewCache ? bytes(previewCache.bytes) : "…"} /</span>
-            <input id="set-preview-size" className="set-num" type="number" min="64" max="65536" aria-describedby="set-preview-size-hint" value={limits.previewCache ?? ""}
+            <input id="set-preview-size" className="set-num" type="number" min={SETTING_BOUNDS.cacheMegabytes.min} max={SETTING_BOUNDS.cacheMegabytes.max} aria-describedby="set-preview-size-hint" value={limits.previewCache ?? ""}
               onChange={(event) => setLimits({ ...limits, previewCache: event.target.value })}
               onBlur={() => onSave({ compute: { previewCacheMegabytes: number(limits.previewCache) } })} />
             <span className="faint">MB</span>
@@ -871,7 +872,7 @@ export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRend
           <SettingRow id="set-cache" label="Frame cache" hint={cache ? `${bytes(cache.bytes)} used by ${cache.frames} stage frames, limit in MB` : "stage frames kept for playback, limit in MB"}>
             {meter(used)}
             <span className="set-used">{cache ? bytes(cache.bytes) : "…"} /</span>
-            <input id="set-cache" className="set-num" type="number" min="64" max="65536" aria-describedby="set-cache-hint" value={limits.cache ?? ""}
+            <input id="set-cache" className="set-num" type="number" min={SETTING_BOUNDS.cacheMegabytes.min} max={SETTING_BOUNDS.cacheMegabytes.max} aria-describedby="set-cache-hint" value={limits.cache ?? ""}
               onChange={(event) => setLimits({ ...limits, cache: event.target.value })}
               onBlur={() => onSave({ compute: { frameCacheMegabytes: number(limits.cache) } })} />
             <span className="faint">MB</span>

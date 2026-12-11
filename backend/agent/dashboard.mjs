@@ -18,97 +18,22 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { documentChanges } from "../../engine/documentChanges.js";
-import { VIDEO_ASPECT_IDS, VIDEO_RESOLUTION_IDS } from "../../engine/blocks/formats.js";
-import { fpsLabel, parseFps } from "../../engine/frameRate.js";
+import { defaultSettings, loadSettings as loadSchemaSettings, mergeSettings as mergeSchemaSettings } from "../../engine/settings.js";
 import { animationTreeEntries } from "../../engine/animationTree.js";
 import { hideShareSecrets, sameSecret } from "../shares.mjs";
 import { pointingText } from "./labels.mjs";
 
-// D3: what needs your approval, with the words the dashboard shows.
-export const APPROVAL_KINDS = Object.freeze({
-  "final-render": "final renders above the frame limit",
-  "delete-scene": "deleting a scene",
-  "delete-project": "archiving a project",
-  "overwrite-export": "overwriting an export file",
-  "large-import": "imports above the size limit",
-  "share-link": "creating a share link",
-  // An agent past its budget (crew.mjs): allow gives it the start rules' budget again, deny stops it.
-  "crew-budget": "agents going past their budget",
-});
-export const POLICIES = Object.freeze(["ask", "allow", "deny"]);
-// The stops (backend/agent/stops.mjs, direction plan §6): each asks or is allowed, never denied,
-// and is skipped for a video shorter than its skip-under length (seconds; 0 never skips).
-export const STOP_APPROVAL_KINDS = Object.freeze({
-  "checkpoint-board": "the storyboard stop",
-  "checkpoint-rough": "the rough cut stop",
-  "checkpoint-color": "the color pass stop",
-  "checkpoint-sound": "the sound pass stop",
-});
-export const STOP_POLICIES = Object.freeze(["ask", "allow"]);
-const SKIP_UNDER = Object.freeze({ skipBoardUnder: "storyboard", skipRoughUnder: "rough cut", skipColorUnder: "color pass", skipSoundUnder: "sound pass" });
-const SKIP_SECONDS = { min: 0, max: 3600 };
-export const EXPORT_FORMATS = Object.freeze(["mp4", "webm", "mov", "gif"]);
-// 23.976 and 29.97 are kept as frames a second (24000/1001, 30000/1001: engine/frameRate.js).
-export const EXPORT_FPS = Object.freeze([24000 / 1001, 24, 25, 30000 / 1001, 30, 50, 60]);
-export const EXPORT_ASPECTS = VIDEO_ASPECT_IDS;
-export const EXPORT_RESOLUTIONS = VIDEO_RESOLUTION_IDS;
-export const DRAFT_WIDTHS = Object.freeze([480, 640, 960]);
-// Render settings (MP4 only for the encoder and quality). "software" is libx264; the others are
-// a hardware encoder family, used only where this computer has it.
-export const VIDEO_ENCODERS = Object.freeze(["auto", "software", "videotoolbox", "nvenc", "qsv", "amf", "vaapi"]);
-export const VIDEO_QUALITIES = Object.freeze(["small", "standard", "high"]);
-// The sections and the fields inside each one. A saved file may only hold these.
-const SETTING_FIELDS = Object.freeze({
-  limits: ["finalRenderFrames", "importMegabytes", ...Object.keys(SKIP_UNDER)],
-  exports: ["format", "fps", "aspect", "resolution", "folder", "videoEncoder", "videoQuality"],
-  compute: ["draftWidth", "frameCacheMegabytes", "graphics", "framesAtOnce", "keepFreePercent", "renderCacheMegabytes", "previewCache", "previewCacheMegabytes"],
-  notify: ["quiet"],
-  sounds: ["search", "freesoundKey"],
-  agents: ["app", "tools"],
-});
-// The agent apps the prompt box can start (agent/providers/) and what a chat's agent may use
-// besides kino's tools: "kino" (nothing) or "read" (reading files and web search; never a shell).
-const AGENT_APPS = ["claude-code", "codex", "agy"];
-const AGENT_TOOLS = ["kino", "read"];
-const EVENTS_KEPT = 1000;
-const APPROVALS_KEPT = 200;
-const REVIEW_KEYS_KEPT = 16;
-const SHARE_LINK_RESULT = "Created sharing link (secret omitted)";
-const FRAME_LIMIT = { min: 1, max: 100_000 };
-const IMPORT_LIMIT = { min: 1, max: 100_000 };
-const CACHE_LIMIT = { min: 64, max: 65_536 };
-const FRAMES_AT_ONCE = { min: 1, max: 8 };
-const KEEP_FREE_PERCENT = { min: 5, max: 60 };
-const GRAPHICS_NAME_LENGTH = 120;
+// The settings schema (choices, number limits, defaults, strict merge, forgiving load) lives in
+// engine/settings.js so the dashboard reads the same one. The server checks an export folder with
+// its own platform rules (path.isAbsolute).
+export { defaultSettings };
+const HOST_PATHS = Object.freeze({ isAbsolute: path.isAbsolute });
 
-export function defaultSettings() {
-  return {
-    approvals: Object.fromEntries([...Object.keys(APPROVAL_KINDS), ...Object.keys(STOP_APPROVAL_KINDS)].map((kind) => [kind, "ask"])),
-    // The stops ask for videos of 15 s or more; the storyboard (footage only) from 8 s.
-    limits: { finalRenderFrames: 600, importMegabytes: 200, skipBoardUnder: 8, skipRoughUnder: 15, skipColorUnder: 15, skipSoundUnder: 15 },
-    exports: { format: "mp4", fps: 30, aspect: "16:9", resolution: "1080p", folder: "", videoEncoder: "auto", videoQuality: "standard" },
-    // graphics: "auto", "processor" (no graphics card) or a card's name. framesAtOnce: how many
-    // raster workers draw at once (1 to 8, or "auto"). keepFreePercent: the memory a render
-    // leaves free. renderCacheMegabytes: the most the render cache (finished segments) holds.
-    // previewCache: draw draft segments while idle for smooth playback (backend/preview-scheduler.mjs);
-    // previewCacheMegabytes: the most they hold on disk.
-    compute: { draftWidth: 960, frameCacheMegabytes: 1024, graphics: "auto", framesAtOnce: "auto", keepFreePercent: 20, renderCacheMegabytes: 512,
-      previewCache: true, previewCacheMegabytes: 2048 },
-    // D5: push notes into a Claude Code session started with the channel flag. Off by default.
-    channels: false,
-    // quiet: a silent notification when an agent goes quiet for 30 s while the dashboard window
-    // is in the background (milestone LIVE). Off by default; the agent never sees it.
-    notify: { quiet: false },
-    // search: the "web search" switch in Settings: library sounds and Openverse imports
-    // (backend/sound-search.mjs), songs (soundtrack.mjs) and Commons footage
-    // (footage-finder/licensed.mjs). Off by default: it sends the agent's search words to those
-    // sites (direction plan fix 8).
-    sounds: { search: false },
-    // app: the agent app the prompt box starts ("" picks the first one that is ready).
-    // tools: "kino" (kino's tools only) or "read" (reading files and web search too).
-    agents: { app: "", tools: "kino" },
-  };
-}
+/** Applies a settings change (only the fields it names) and returns the whole new settings (engine/settings.js). */
+export const mergeSettings = (current, change) => mergeSchemaSettings(current, change, HOST_PATHS);
+
+/** Settings read from a saved dashboard.json, field by field: { settings, dropped } (engine/settings.js). */
+export const loadSettings = (stored) => loadSchemaSettings(stored, HOST_PATHS);
 
 function settingsError(message) {
   const error = new Error(message);
@@ -116,162 +41,10 @@ function settingsError(message) {
   return error;
 }
 
-function wholeNumber(value, { min, max }, label) {
-  if (!Number.isSafeInteger(value) || value < min || value > max) throw settingsError(`${label} must be a whole number from ${min} to ${max}.`);
-  return value;
-}
-
-const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
-
-// A graphics card setting: "auto", "processor", or a card's name as the device list shows it.
-function graphicsSetting(value) {
-  if (typeof value !== "string" || !value.trim() || value.length > GRAPHICS_NAME_LENGTH || /[\u0000-\u001f\u007f-\u009f]/.test(value))
-    throw settingsError(`The graphics card is "auto", "processor", or a card's name (1 to ${GRAPHICS_NAME_LENGTH} characters, on one line).`);
-  return value;
-}
-
-/** Applies a settings change (only the fields it names) and returns the whole new settings. */
-export function mergeSettings(current, change) {
-  if (!isObject(change)) throw settingsError("Settings must be a JSON object.");
-  const next = structuredClone(current);
-  for (const key of Object.keys(change))
-    if (!["approvals", "limits", "exports", "compute", "channels", "notify", "sounds", "agents"].includes(key)) throw settingsError(`Unknown setting "${key}".`);
-  for (const [section, fields] of Object.entries(SETTING_FIELDS)) {
-    if (change[section] === undefined) continue;
-    if (!isObject(change[section])) throw settingsError(`"${section}" must be an object of settings.`);
-    for (const key of Object.keys(change[section]))
-      if (!fields.includes(key)) throw settingsError(`Unknown setting "${section}.${key}". The ${section} settings are ${fields.join(", ")}.`);
-  }
-  if (change.approvals !== undefined && !isObject(change.approvals)) throw settingsError('"approvals" must be an object of approval rules.');
-  for (const [kind, policy] of Object.entries(change.approvals ?? {})) {
-    if (Object.hasOwn(STOP_APPROVAL_KINDS, kind)) {
-      if (!STOP_POLICIES.includes(policy)) throw settingsError("A stop is ask or allow.");
-    } else if (!Object.hasOwn(APPROVAL_KINDS, kind)) throw settingsError(`Unknown approval kind "${kind}".`);
-    else if (!POLICIES.includes(policy)) throw settingsError("An approval rule is ask, allow or deny.");
-    next.approvals[kind] = policy;
-  }
-  if (change.limits) {
-    if (change.limits.finalRenderFrames !== undefined) next.limits.finalRenderFrames = wholeNumber(change.limits.finalRenderFrames, FRAME_LIMIT, "The final-render frame limit");
-    if (change.limits.importMegabytes !== undefined) next.limits.importMegabytes = wholeNumber(change.limits.importMegabytes, IMPORT_LIMIT, "The import size limit");
-    for (const [field, label] of Object.entries(SKIP_UNDER)) {
-      if (change.limits[field] === undefined) continue;
-      const value = change.limits[field];
-      if (!Number.isSafeInteger(value) || value < SKIP_SECONDS.min || value > SKIP_SECONDS.max)
-        throw settingsError(`The ${label} skip-under length is a whole number of seconds from ${SKIP_SECONDS.min} to ${SKIP_SECONDS.max}.`);
-      next.limits[field] = value;
-    }
-  }
-  if (change.exports) {
-    const { format, fps, aspect, resolution, folder, videoEncoder, videoQuality } = change.exports;
-    if (format !== undefined) {
-      if (!EXPORT_FORMATS.includes(format)) throw settingsError(`The export format is one of ${EXPORT_FORMATS.join(", ")}.`);
-      next.exports.format = format;
-    }
-    if (fps !== undefined) {
-      const rate = parseFps(fps);
-      if (!EXPORT_FPS.includes(rate)) throw settingsError(`The export frame rate is one of ${EXPORT_FPS.map(fpsLabel).join(", ")}.`);
-      next.exports.fps = rate;
-    }
-    if (aspect !== undefined) {
-      if (!EXPORT_ASPECTS.includes(aspect)) throw settingsError(`The aspect ratio is one of ${EXPORT_ASPECTS.join(", ")}.`);
-      next.exports.aspect = aspect;
-    }
-    if (resolution !== undefined) {
-      const res = typeof resolution === "string" ? resolution.trim().toLowerCase() : resolution;
-      if (!EXPORT_RESOLUTIONS.includes(res)) throw settingsError(`The resolution is one of ${EXPORT_RESOLUTIONS.join(", ")}.`);
-      next.exports.resolution = res;
-    }
-    if (folder !== undefined) {
-      if (typeof folder !== "string" || folder.length > 1024 || /[\u0000-\u001f]/.test(folder) || (folder && !path.isAbsolute(folder)))
-        throw settingsError("The output folder is an absolute path, or empty for kino's own folder.");
-      next.exports.folder = folder;
-    }
-    if (videoEncoder !== undefined) {
-      if (!VIDEO_ENCODERS.includes(videoEncoder)) throw settingsError(`The video encoder is one of ${VIDEO_ENCODERS.join(", ")}.`);
-      next.exports.videoEncoder = videoEncoder;
-    }
-    if (videoQuality !== undefined) {
-      if (!VIDEO_QUALITIES.includes(videoQuality)) throw settingsError(`The video quality is one of ${VIDEO_QUALITIES.join(", ")}.`);
-      next.exports.videoQuality = videoQuality;
-    }
-  }
-  if (change.compute) {
-    const { draftWidth, frameCacheMegabytes, graphics, framesAtOnce, keepFreePercent, renderCacheMegabytes, previewCache, previewCacheMegabytes } = change.compute;
-    if (draftWidth !== undefined) {
-      if (!DRAFT_WIDTHS.includes(draftWidth)) throw settingsError(`The draft width is one of ${DRAFT_WIDTHS.join(", ")}.`);
-      next.compute.draftWidth = draftWidth;
-    }
-    if (frameCacheMegabytes !== undefined) next.compute.frameCacheMegabytes = wholeNumber(frameCacheMegabytes, CACHE_LIMIT, "The frame cache size");
-    if (graphics !== undefined) next.compute.graphics = graphicsSetting(graphics);
-    if (framesAtOnce !== undefined) {
-      if (framesAtOnce !== "auto" && (!Number.isSafeInteger(framesAtOnce) || framesAtOnce < FRAMES_AT_ONCE.min || framesAtOnce > FRAMES_AT_ONCE.max))
-        throw settingsError(`Frames at once is a whole number from ${FRAMES_AT_ONCE.min} to ${FRAMES_AT_ONCE.max}, or "auto".`);
-      next.compute.framesAtOnce = framesAtOnce;
-    }
-    if (keepFreePercent !== undefined) next.compute.keepFreePercent = wholeNumber(keepFreePercent, KEEP_FREE_PERCENT, "The memory to leave free (a percent)");
-    if (renderCacheMegabytes !== undefined) next.compute.renderCacheMegabytes = wholeNumber(renderCacheMegabytes, CACHE_LIMIT, "The render cache size (in megabytes)");
-    if (previewCache !== undefined) {
-      if (typeof previewCache !== "boolean") throw settingsError("compute.previewCache is true or false.");
-      next.compute.previewCache = previewCache;
-    }
-    if (previewCacheMegabytes !== undefined) next.compute.previewCacheMegabytes = wholeNumber(previewCacheMegabytes, CACHE_LIMIT, "The preview cache size (in megabytes)");
-  }
-  if (change.channels !== undefined) {
-    if (typeof change.channels !== "boolean") throw settingsError("channels is true or false.");
-    next.channels = change.channels;
-  }
-  if (change.notify?.quiet !== undefined) {
-    if (typeof change.notify.quiet !== "boolean") throw settingsError("notify.quiet is true or false.");
-    next.notify.quiet = change.notify.quiet;
-  }
-  if (change.sounds?.search !== undefined) {
-    if (typeof change.sounds.search !== "boolean") throw settingsError("sounds.search is true or false.");
-    next.sounds.search = change.sounds.search;
-  }
-  if (change.agents?.app !== undefined) {
-    if (change.agents.app !== "" && !AGENT_APPS.includes(change.agents.app)) throw settingsError(`agents.app is one of ${AGENT_APPS.join(", ")}, or "" for the first one that is ready.`);
-    next.agents.app = change.agents.app;
-  }
-  if (change.agents?.tools !== undefined) {
-    if (!AGENT_TOOLS.includes(change.agents.tools)) throw settingsError(`agents.tools is ${AGENT_TOOLS.join(" or ")}.`);
-    next.agents.tools = change.agents.tools;
-  }
-  // An optional free Freesound API key (backend/sound-search.mjs); "" removes it.
-  if (change.sounds?.freesoundKey !== undefined) {
-    const key = change.sounds.freesoundKey;
-    if (typeof key !== "string" || (key !== "" && !/^[A-Za-z0-9]{8,64}$/.test(key))) throw settingsError("sounds.freesoundKey is a Freesound API key (letters and digits) or \"\" to remove it.");
-    if (key) next.sounds.freesoundKey = key; else delete next.sounds.freesoundKey;
-  }
-  return next;
-}
-
-/**
- * Settings read from a saved dashboard.json, field by field: every valid field is kept, and each
- * unknown or invalid one is dropped (its default stays). A file written by a newer or older kino
- * therefore keeps everything this version understands. Returns { settings, dropped }, where
- * dropped lists "<field>: <why>" for the one warning the caller prints.
- */
-export function loadSettings(stored) {
-  let settings = defaultSettings();
-  const dropped = [];
-  const take = (name, change) => {
-    try { settings = mergeSettings(settings, change); }
-    catch (error) { dropped.push(`${name}: ${error.message.replace(/\.$/, "")}`); }
-  };
-  if (stored === undefined || stored === null) return { settings, dropped };
-  if (!isObject(stored)) return { settings, dropped: ["settings: not a JSON object"] };
-  for (const [key, value] of Object.entries(stored)) {
-    if (key === "channels") take(key, { channels: value });
-    else if (key === "approvals" || Object.hasOwn(SETTING_FIELDS, key)) {
-      if (!isObject(value)) { dropped.push(`${key}: not an object of settings`); continue; }
-      for (const [field, fieldValue] of Object.entries(value)) {
-        if (key !== "approvals" && !SETTING_FIELDS[key].includes(field)) dropped.push(`${key}.${field}: not a setting this version of kino knows`);
-        else take(`${key}.${field}`, { [key]: { [field]: fieldValue } });
-      }
-    } else dropped.push(`${key}: not a setting this version of kino knows`);
-  }
-  return { settings, dropped };
-}
+const EVENTS_KEPT = 1000;
+const APPROVALS_KEPT = 200;
+const REVIEW_KEYS_KEPT = 16;
+const SHARE_LINK_RESULT = "Created sharing link (secret omitted)";
 
 // What an agent edit was about, for "follow agent": the first scene it touched, the layers it
 // created or changed there, and a time when those layers are on screen. `range` is the time the
