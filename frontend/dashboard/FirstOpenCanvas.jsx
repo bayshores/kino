@@ -2,25 +2,15 @@
 // (0 projects or an empty 0-layer project). Mounts the real-time 3D chrome Mobius film loop
 // under a quiet overhead studio light, centered display typography, and one self-contained
 // prompt composer with inline Attach, Agent, Format, and FPS controls.
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { ChromeLoop3D } from "./ChromeLoop3D.jsx";
 import { boxChat } from "./agentView.js";
 import { PromptBox } from "./promptBox.jsx";
+import { useDocumentHidden } from "./useDocumentHidden.js";
 import { dimensionsForFormat, matchFormatPreset } from "../../engine/blocks/formats.js";
 import { projectFps } from "../../engine/frameRate.js";
 
 const DEFAULT_PROJECT_NAMES = new Set(["", "new file", "new video", "untitled"]);
-
-function useDocumentHidden() {
-  const [hidden, setHidden] = useState(() => (typeof document !== "undefined" ? Boolean(document.hidden) : false));
-  useEffect(() => {
-    if (typeof document === "undefined") return undefined;
-    const sync = () => setHidden(Boolean(document.hidden));
-    document.addEventListener("visibilitychange", sync);
-    return () => document.removeEventListener("visibilitychange", sync);
-  }, []);
-  return hidden;
-}
 
 /**
  * Chrome Loop Centerpiece: the first-open canvas when no visual scene exists yet.

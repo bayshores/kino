@@ -19,7 +19,7 @@ import { ToolIcon } from "./voice.jsx";
 import { agentCalls, agentLog, asSentence, verbKind, voiceLine } from "./agentView.js";
 import { Btn, Icon, Segmented, Stepper } from "./controls.jsx";
 import { crewCard, crewDetail, crewHolds, crewLaneRows, crewLanesSummary, crewState, crewTable, planOf, withSavedAgents } from "./crewRows.js";
-import { useAgentApps } from "./promptBox.jsx";
+import { useAgentApps } from "./agentApps.js";
 
 const KIND_LABELS = { "claude-code": "claude code", codex: "codex", agy: "antigravity" };
 const PROGRAMS = { "claude-code": "claude", codex: "codex", agy: "agy" };
