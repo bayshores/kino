@@ -293,3 +293,48 @@ test("PromptBox readiness states, staged media chips, FirstOpenCanvas, BootScree
   assert.equal(emptyBriefHtml.includes("4 s"), false, "BriefScreen omits 4 s on empty 0-layer project");
   assert.equal(emptyBriefHtml.includes("16:9"), false, "BriefScreen omits 16:9 on empty 0-layer project");
 });
+
+test("Strengthened onboarding: 0-agent install links, outdated FFmpeg upgrade, focus attention, and Settings local tools", () => {
+  const { PromptBox, needsReadinessAttention } = promptBoxMod;
+  const { localToolRows } = settingsMod;
+
+  assert.equal(needsReadinessAttention(null, null), false);
+  assert.equal(needsReadinessAttention([], { ffmpeg: { ok: true } }), true);
+  assert.equal(needsReadinessAttention([{ kind: "claude-code", state: "signed-out" }], { ffmpeg: { ok: true } }), true);
+  assert.equal(needsReadinessAttention([{ kind: "claude-code", state: "ready" }], { ffmpeg: { ok: false } }), true);
+  assert.equal(needsReadinessAttention([{ kind: "claude-code", state: "ready" }], { ffmpeg: { ok: true }, ffprobe: { ok: true }, recorder: { screenPermission: true } }), false);
+
+  const noneHtml = renderToStaticMarkup(React.createElement(PromptBox, {
+    chat: null,
+    initialApps: [],
+    onOpenMcpSettings: () => {},
+    onSend: () => {},
+    onStop: () => {},
+  }));
+  assert.ok(noneHtml.includes("No agent"), "0-agent composer rail shows clear No agent chip");
+  assert.ok(noneHtml.includes("Get Claude Code") && noneHtml.includes("Get Codex") && noneHtml.includes("Get Antigravity"), "0-agent card links all three agent installs");
+
+  const outdatedHtml = renderToStaticMarkup(React.createElement(PromptBox, {
+    chat: null,
+    initialApps: [{ kind: "claude-code", label: "Claude Code", state: "ready" }],
+    initialTools: { platform: "darwin", ffmpeg: { ok: false, installed: true, version: "4.4", missingFilters: ["-fps_mode"] } },
+    onSend: () => {},
+    onStop: () => {},
+  }));
+  assert.ok(outdatedHtml.includes("brew upgrade ffmpeg"), "outdated FFmpeg suggests upgrade command");
+  assert.ok(outdatedHtml.includes("Recheck"), "FFmpeg warning includes Recheck action");
+
+  const rows = localToolRows({
+    platform: "darwin",
+    ffmpeg: { ok: false, installed: true, version: "4.4", missingFilters: ["scdet"], reason: "FFmpeg 4.4 is missing scdet" },
+    ffprobe: { ok: true, version: "4.4" },
+    gifski: { ok: false, version: null },
+    recorder: { supported: true, helper: true, screenPermission: false },
+  });
+  assert.deepEqual(rows.map((row) => [row.id, row.tone, row.command]), [
+    ["ffmpeg", "signed-out", "brew upgrade ffmpeg"],
+    ["ffprobe", "ready", ""],
+    ["gifski", "missing", "brew install gifski"],
+    ["screen-recording", "signed-out", ""],
+  ]);
+});

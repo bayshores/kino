@@ -14,6 +14,7 @@ import { fpsLabel } from "../../engine/frameRate.js";
 import "./promptBox.css";
 
 const APPS_KEPT_MS = 60_000;
+const FOCUS_RECHECK_MIN_MS = 2_000;
 const LINES_SHOWN = 6;
 const POPOVER_GAP = 6;
 const POPOVER_EDGE = 8;
@@ -26,9 +27,108 @@ const DEFAULT_VIDEO_SPEC = Object.freeze({
   custom: false,
 });
 
+/** Built-in agent apps kino can launch directly, with official install pages and sign-in commands. */
+export const AGENT_APP_DIRECTORY = Object.freeze([
+  Object.freeze({ kind: "claude-code", label: "Claude Code", signIn: "claude auth login", installUrl: "https://code.claude.com/docs/en/overview" }),
+  Object.freeze({ kind: "codex", label: "Codex", signIn: "codex login", installUrl: "https://github.com/openai/codex" }),
+  Object.freeze({ kind: "agy", label: "Antigravity", signIn: "agy", installUrl: "https://antigravity.google/download" }),
+]);
+
 let known = null;
 let asking = null;
 let askingFresh = false;
+let fetchSeq = 0;
+let appliedSeq = 0;
+const appSubscribers = new Set();
+let refreshTimer = null;
+
+function notifyAppSubscribers(entry) {
+  for (const listener of appSubscribers) {
+    try { listener(entry); } catch { /* ignore listener errors */ }
+  }
+}
+
+function fetchAgentApps(fresh = false) {
+  if (!asking || (fresh && !askingFresh)) {
+    askingFresh = fresh;
+    const seq = ++fetchSeq;
+    const request = agentApps(fresh)
+      .then((value) => {
+        if (seq < appliedSeq) return known;
+        appliedSeq = seq;
+        known = { at: Date.now(), agents: value?.agents ?? [], tools: value?.tools ?? null };
+        notifyAppSubscribers(known);
+        return known;
+      })
+      .finally(() => {
+        if (asking === request) {
+          asking = null;
+          askingFresh = false;
+        }
+      });
+    asking = request;
+  }
+  return asking;
+}
+
+/** Triggers a debounced fresh readiness recheck for every mounted view (e.g. after SSE readiness event). */
+export function refreshAgentApps(fresh = true) {
+  if (typeof setTimeout !== "function") return fetchAgentApps(fresh).catch(() => null);
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(() => {
+    refreshTimer = null;
+    fetchAgentApps(fresh).catch(() => {});
+  }, 250);
+  return undefined;
+}
+
+/** Opens the official install page for a built-in agent app (Mac desktop IPC or browser tab). */
+export async function openInstallForAgent(kind) {
+  const entry = AGENT_APP_DIRECTORY.find((item) => item.kind === kind);
+  if (!entry) return { ok: false, error: "Unknown agent app." };
+  if (globalThis.window?.kinoDesktop?.openInstallPage) {
+    return globalThis.window.kinoDesktop.openInstallPage(kind);
+  }
+  globalThis.window?.open?.(entry.installUrl, "_blank", "noopener,noreferrer");
+  return { ok: true };
+}
+
+/** Opens Terminal on macOS desktop with the allowlisted sign-in command for a built-in agent app. */
+export async function openSignInTerminal(kind) {
+  if (globalThis.window?.kinoDesktop?.openAgentSignIn) {
+    return globalThis.window.kinoDesktop.openAgentSignIn(kind);
+  }
+  return { ok: false, error: "Copy and run the sign-in command in a terminal." };
+}
+
+/** Opens macOS System Settings > Privacy & Security > Screen Recording when running in the Mac app. */
+export async function openScreenRecordingSettings() {
+  if (globalThis.window?.kinoDesktop?.openSystemSettings) {
+    return globalThis.window.kinoDesktop.openSystemSettings("screen-recording");
+  }
+  return { ok: false, error: "Open System Settings > Privacy & Security > Screen Recording." };
+}
+
+/** True when any agent or required local tool still needs sign-in, install, or permission. */
+export function needsReadinessAttention(apps, tools) {
+  if (apps === null) return false;
+  const installed = (apps ?? []).filter((entry) => entry.state !== "missing");
+  if (installed.length === 0) return true;
+  if (installed.some((entry) => entry.state === "signed-out" || entry.state === "unknown")) return true;
+  if (tools?.ffmpeg?.ok === false || tools?.ffprobe?.ok === false) return true;
+  if (tools?.recorder?.screenPermission === false) return true;
+  return false;
+}
+
+/** Platform-aware FFmpeg install or upgrade command for copy buttons. */
+export function ffmpegCommandInfo(tools) {
+  const platform = tools?.platform || "darwin";
+  const outdated = Boolean(tools?.ffmpeg?.installed);
+  if (platform === "darwin") {
+    return { command: outdated ? "brew upgrade ffmpeg" : "brew install ffmpeg", canCopy: true };
+  }
+  return { command: outdated ? "FFmpeg 5.1+" : "FFmpeg 5.1+", canCopy: false };
+}
 
 /** Clickable studio starters under the prompt input: short labels, direct starter asks. */
 export const STUDIO_STARTERS = Object.freeze([
@@ -52,48 +152,54 @@ export function applyStarter(current, prompt) {
 
 /**
  * The agent apps kino can start: [{kind, label, state: "ready"|"signed-out"|"missing"|"unknown",
- * signIn}], or null while the first answer is on its way, plus optional local tool readiness
- * (`tools`: { ffmpeg, ffprobe, gifski, recorder }). Asked once a minute at most for the whole
- * window, and only while `wanted`. `read(true)` looks again now.
+ * signIn, installUrl}], or null while the first answer is on its way, plus local tool readiness
+ * (`tools`: { platform, ffmpeg, ffprobe, gifski, recorder }). Shared across the whole window so
+ * a recheck in any screen updates every view immediately, and auto-rechecks on window focus ONLY
+ * while something needs sign-in, installation, or permission (zero idle work when ready).
  */
 export function useAgentApps(wanted = true) {
   const [apps, setApps] = useState(() => known?.agents ?? null);
   const [tools, setTools] = useState(() => known?.tools ?? null);
-  const read = useCallback((fresh = false) => {
-    if (!asking || (fresh && !askingFresh)) {
-      askingFresh = fresh;
-      const request = agentApps(fresh)
-        .then((value) => {
-          known = { at: Date.now(), agents: value?.agents ?? [], tools: value?.tools ?? null };
-          return known;
-        })
-        .finally(() => {
-          if (asking === request) {
-            asking = null;
-            askingFresh = false;
-          }
-        });
-      asking = request;
-    }
-    return asking.then(
-      (entry) => {
-        setApps(entry.agents);
-        setTools(entry.tools);
-        return entry.agents;
-      },
-      () => {
-        setApps((value) => value ?? []);
-        return [];
-      },
-    );
-  }, []);
+  const read = useCallback((fresh = false) => fetchAgentApps(fresh).then(
+    (entry) => {
+      setApps(entry.agents);
+      setTools(entry.tools);
+      return entry.agents;
+    },
+    () => {
+      setApps((value) => value ?? []);
+      return [];
+    },
+  ), []);
   useEffect(() => {
-    if (wanted && (!known || Date.now() - known.at > APPS_KEPT_MS)) read();
-    else if (wanted && known) {
+    if (!wanted) return undefined;
+    const listener = (entry) => {
+      setApps(entry.agents);
+      setTools(entry.tools);
+    };
+    appSubscribers.add(listener);
+    if (!known || Date.now() - known.at > APPS_KEPT_MS) read();
+    else {
       setApps(known.agents);
       setTools(known.tools);
     }
+    return () => { appSubscribers.delete(listener); };
   }, [wanted, read]);
+  const watchFocus = wanted && needsReadinessAttention(apps, tools);
+  useEffect(() => {
+    if (!watchFocus || typeof window === "undefined") return undefined;
+    const onReturn = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (Date.now() - (known?.at ?? 0) < FOCUS_RECHECK_MIN_MS) return;
+      read(true);
+    };
+    window.addEventListener("focus", onReturn);
+    document.addEventListener("visibilitychange", onReturn);
+    return () => {
+      window.removeEventListener("focus", onReturn);
+      document.removeEventListener("visibilitychange", onReturn);
+    };
+  }, [watchFocus, read]);
   return [apps, read, tools];
 }
 
@@ -354,9 +460,11 @@ export function PromptBox({
   const [sending, setSending] = useState(false);
   const [rechecking, setRechecking] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState("");
+  const [actionHint, setActionHint] = useState("");
   const [problem, setProblem] = useState("");
   const field = useRef(null);
   const fileRef = useRef(null);
+  const onboardingActionRef = useRef(null);
   const agentTriggerRef = useRef(null);
   const agentMenuRef = useRef(null);
   const formatTriggerRef = useRef(null);
@@ -392,6 +500,12 @@ export function PromptBox({
     return () => clearTimeout(timer);
   }, [copiedCmd]);
 
+  useEffect(() => {
+    if (!actionHint) return undefined;
+    const timer = setTimeout(() => setActionHint(""), 5000);
+    return () => clearTimeout(timer);
+  }, [actionHint]);
+
   const closeAgentMenu = useCallback((refocus = false) => {
     setOpenMenu((current) => (current === "agent" ? null : current));
     if (refocus) agentTriggerRef.current?.focus();
@@ -414,14 +528,51 @@ export function PromptBox({
   const { found, app } = readiness;
   const allSignedOut = readiness.kind === "signed-out";
   const activeEntry = found.find((entry) => entry.kind === app) ?? readiness.signInTarget ?? found[0] ?? null;
+  const readyFallback = found.find((entry) => entry.state === "ready" || entry.state === "unknown") ?? null;
   const hasAgentMenu = found.length > 1 || Boolean(onOpenMcpSettings);
   const uploadingMedia = stagedMedia.some((item) => item.uploading);
   const readyMedia = stagedMedia.filter((item) => item.src && !item.uploading && !item.error);
   const canSend = (Boolean(text.trim()) || readyMedia.length > 0) && !sending && !uploadingMedia && readiness.kind === "ready";
+  const hasDesktopSignIn = Boolean(globalThis.window?.kinoDesktop?.openAgentSignIn);
+  const hasSystemSettings = Boolean(globalThis.window?.kinoDesktop?.openSystemSettings);
+
+  useEffect(() => {
+    if (readiness.kind === "ready") {
+      setProblem((current) => (/Sign in to .* below|Install an agent app or connect via MCP below/.test(current) ? "" : current));
+      setActionHint("");
+    }
+  }, [readiness.kind]);
 
   const copyCommand = async (key, command) => {
     const ok = await copyText(command);
-    if (ok) setCopiedCmd(key);
+    if (ok) {
+      setCopiedCmd(key);
+      if (key.startsWith("signin-")) setActionHint("Copied. Run in Terminal, then switch back to kino.");
+    }
+  };
+
+  const launchSignIn = async (entry) => {
+    setProblem("");
+    const result = await openSignInTerminal(entry.kind);
+    if (result?.ok) {
+      setActionHint(`Terminal opened for ${entry.label}. Switch back to kino after signing in.`);
+    } else if (result?.error) {
+      setActionHint(result.error);
+    }
+  };
+
+  const openInstall = async (kind) => {
+    const result = await openInstallForAgent(kind);
+    if (result?.ok === false && result.error) setActionHint(result.error);
+  };
+
+  const openRecordingSettings = async () => {
+    const result = await openScreenRecordingSettings();
+    if (result?.ok) {
+      setActionHint("Enable Screen Recording for kino, then return here.");
+    } else if (result?.error) {
+      setActionHint(result.error);
+    }
   };
 
   const recheck = async () => {
@@ -454,7 +605,19 @@ export function PromptBox({
   const send = async (event) => {
     event?.preventDefault();
     const words = text.trim();
-    if ((!words && readyMedia.length === 0) || sendingRef.current || uploadingMedia || readiness.kind !== "ready") return;
+    if ((!words && readyMedia.length === 0) || sendingRef.current || uploadingMedia) return;
+    if (readiness.kind !== "ready") {
+      if (readiness.kind === "signed-out") {
+        setProblem(`Sign in to ${readiness.signInTarget?.label ?? "your agent"} below before sending.`);
+        onboardingActionRef.current?.focus();
+      } else if (readiness.kind === "none") {
+        setProblem("Install an agent app or connect via MCP below before sending.");
+        onboardingActionRef.current?.focus();
+      } else {
+        setProblem("Checking agent apps. Try again in a moment.");
+      }
+      return;
+    }
     sendingRef.current = true;
     setSending(true);
     setProblem("");
@@ -529,7 +692,10 @@ export function PromptBox({
     : signedOutPrompt && found.some((entry) => entry.kind === signedOutPrompt.kind && entry.state === "signed-out")
       ? signedOutPrompt
       : null;
-  const ffmpegMissing = tools?.ffmpeg?.ok === false;
+  const ffmpegProblem = tools?.ffmpeg?.ok === false;
+  const ffmpegOutdated = ffmpegProblem && Boolean(tools?.ffmpeg?.installed);
+  const ffmpegCmd = ffmpegCommandInfo(tools);
+  const ffprobeMissing = !ffmpegProblem && tools?.ffprobe?.ok === false;
   const screenPermNeeded = selectedStarter === "screen-recording" && tools?.recorder?.screenPermission === false;
 
   const formatTriggerText = activeSpec.custom
@@ -630,7 +796,7 @@ export function PromptBox({
                   aria-haspopup={hasAgentMenu ? "menu" : undefined}
                   aria-expanded={hasAgentMenu ? openMenu === "agent" : undefined}
                   disabled={running}
-                  title={activeEntry.state === "signed-out" ? activeEntry.signIn : `kino runs your ${activeEntry.label}`}
+                  title={activeEntry.state === "signed-out" ? `Sign in required: ${activeEntry.signIn}` : `kino runs your ${activeEntry.label}`}
                   onClick={() => {
                     if (hasAgentMenu) setOpenMenu((current) => (current === "agent" ? null : "agent"));
                     else pick(activeEntry);
@@ -644,6 +810,21 @@ export function PromptBox({
                       <path d="M4.5 6.5L8 10l3.5-3.5" />
                     </svg>
                   ) : null}
+                </button>
+              </div>
+            ) : readiness.kind === "none" ? (
+              <div className="pb-agent-wrap">
+                <button
+                  type="button"
+                  className="pb-app pb-agent-trigger is-missing"
+                  title="No agent app found. Install an agent or connect via MCP."
+                  onClick={() => {
+                    if (onOpenMcpSettings) onOpenMcpSettings();
+                    else onboardingActionRef.current?.focus();
+                  }}
+                >
+                  <span className="pb-dot" aria-hidden="true" />
+                  <span>No agent</span>
                 </button>
               </div>
             ) : null}
@@ -698,6 +879,140 @@ export function PromptBox({
 
       {failed ? <p className="pb-problem" role="alert">{failed}</p> : null}
 
+      {readiness.kind === "none" ? (
+        <div className="pb-ready pb-setup-card pb-warn" role="region" aria-label="Agent setup">
+          <div className="pb-ready-head">
+            <span className="pb-ready-dot" aria-hidden="true" />
+            <span className="pb-ready-title">No agent app found. Install one to start, or connect via MCP.</span>
+          </div>
+          <div className="pb-ready-actions">
+            {AGENT_APP_DIRECTORY.map((entry, idx) => (
+              <button
+                key={entry.kind}
+                ref={idx === 0 ? onboardingActionRef : undefined}
+                type="button"
+                className="pb-action pb-install-btn"
+                onClick={() => openInstall(entry.kind)}
+              >
+                <span>Get {entry.label}</span>
+              </button>
+            ))}
+            {onOpenMcpSettings ? (
+              <button type="button" className="pb-action" onClick={onOpenMcpSettings}>Connect external agent (MCP)</button>
+            ) : null}
+            <button type="button" className="pb-action" disabled={rechecking} onClick={recheck}>
+              {rechecking ? "Checking..." : "Recheck"}
+            </button>
+          </div>
+          {actionHint ? <p className="pb-ready-note" role="status">{actionHint}</p> : null}
+        </div>
+      ) : null}
+
+      {signInRow ? (
+        <div className="pb-ready pb-signin pb-warn" role="status">
+          <div className="pb-ready-head">
+            <span className="pb-ready-dot" aria-hidden="true" />
+            <span className="pb-ready-title">Sign in to {signInRow.label}:</span>
+          </div>
+          <div className="pb-ready-actions">
+            {hasDesktopSignIn ? (
+              <button
+                ref={onboardingActionRef}
+                type="button"
+                className="pb-action is-primary"
+                onClick={() => launchSignIn(signInRow)}
+              >
+                Open Terminal
+              </button>
+            ) : null}
+            {signInRow.signIn ? (
+              <button
+                ref={!hasDesktopSignIn ? onboardingActionRef : undefined}
+                type="button"
+                className="pb-copy-cmd"
+                onClick={() => copyCommand(`signin-${signInRow.kind}`, signInRow.signIn)}
+                title="Copy sign-in command"
+              >
+                <code>{signInRow.signIn}</code>
+                <span>{copiedCmd === `signin-${signInRow.kind}` ? "Copied" : "Copy"}</span>
+              </button>
+            ) : null}
+            {!allSignedOut && readyFallback ? (
+              <button
+                type="button"
+                className="pb-action"
+                onClick={() => { setSignedOutPrompt(null); setPicked(readyFallback.kind); }}
+              >
+                Use {readyFallback.label}
+              </button>
+            ) : null}
+            <button type="button" className="pb-action" disabled={rechecking} onClick={recheck}>
+              {rechecking ? "Checking..." : "Recheck"}
+            </button>
+          </div>
+          {actionHint ? <p className="pb-ready-note">{actionHint}</p> : null}
+        </div>
+      ) : null}
+
+      {ffmpegProblem ? (
+        <div className="pb-ready pb-warn" role="status">
+          <div className="pb-ready-head">
+            <span className="pb-ready-dot" aria-hidden="true" />
+            <span className="pb-ready-title">
+              {ffmpegOutdated
+                ? `FFmpeg ${tools.ffmpeg.version ? `${tools.ffmpeg.version} ` : ""}needs an update (${(tools.ffmpeg.missingFilters ?? []).join(", ") || "5.1+"}) for video import and export:`
+                : "FFmpeg missing: video import and export need"}
+            </span>
+          </div>
+          <div className="pb-ready-actions">
+            {ffmpegCmd.canCopy ? (
+              <button type="button" className="pb-copy-cmd" onClick={() => copyCommand("ffmpeg", ffmpegCmd.command)}>
+                <code>{ffmpegCmd.command}</code>
+                <span>{copiedCmd === "ffmpeg" ? "Copied" : "Copy"}</span>
+              </button>
+            ) : (
+              <code className="pb-inline-code">{ffmpegCmd.command}</code>
+            )}
+            <button type="button" className="pb-action" disabled={rechecking} onClick={recheck}>
+              {rechecking ? "Checking..." : "Recheck"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {ffprobeMissing ? (
+        <div className="pb-ready pb-warn" role="status">
+          <div className="pb-ready-head">
+            <span className="pb-ready-dot" aria-hidden="true" />
+            <span className="pb-ready-title">ffprobe missing: media import needs FFmpeg with ffprobe</span>
+          </div>
+          <div className="pb-ready-actions">
+            <button type="button" className="pb-action" disabled={rechecking} onClick={recheck}>
+              {rechecking ? "Checking..." : "Recheck"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {screenPermNeeded ? (
+        <div className="pb-ready pb-warn" role="status">
+          <div className="pb-ready-head">
+            <span className="pb-ready-dot" aria-hidden="true" />
+            <span className="pb-ready-title">Screen Recording permission needed in System Settings</span>
+          </div>
+          <div className="pb-ready-actions">
+            {hasSystemSettings ? (
+              <button type="button" className="pb-action is-primary" onClick={openRecordingSettings}>
+                Open System Settings
+              </button>
+            ) : null}
+            <button type="button" className="pb-action" disabled={rechecking} onClick={recheck}>
+              {rechecking ? "Checking..." : "Check again"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       <div className="pb-starters" role="group" aria-label="Studio starters">
         {STUDIO_STARTERS.map((starter) => (
           <button
@@ -715,59 +1030,6 @@ export function PromptBox({
           </button>
         ))}
       </div>
-
-      {readiness.kind === "none" ? (
-        <div className="pb-ready" role="region" aria-label="Agent readiness">
-          <span className="pb-quiet">No agent app found. Install Claude Code, Codex, or Antigravity, or connect via MCP.</span>
-          <span className="pb-ready-actions">
-            {onOpenMcpSettings ? (
-              <button type="button" className="pb-action" onClick={onOpenMcpSettings}>Connect external agent (MCP)</button>
-            ) : null}
-            <button type="button" className="pb-action" disabled={rechecking} onClick={recheck}>
-              {rechecking ? "Checking..." : "Recheck"}
-            </button>
-          </span>
-        </div>
-      ) : null}
-
-      {signInRow ? (
-        <div className="pb-ready pb-signin" role="status">
-          <span className="pb-quiet">Sign in to {signInRow.label}:</span>
-          {signInRow.signIn ? (
-            <button
-              type="button"
-              className="pb-copy-cmd"
-              onClick={() => copyCommand(`signin-${signInRow.kind}`, signInRow.signIn)}
-              title="Copy sign-in command"
-            >
-              <code>{signInRow.signIn}</code>
-              <span>{copiedCmd === `signin-${signInRow.kind}` ? "Copied" : "Copy"}</span>
-            </button>
-          ) : null}
-          <button type="button" className="pb-action" disabled={rechecking} onClick={recheck}>
-            {rechecking ? "Checking..." : "Recheck"}
-          </button>
-        </div>
-      ) : null}
-
-      {ffmpegMissing ? (
-        <div className="pb-ready pb-warn" role="status">
-          <span className="pb-quiet">FFmpeg missing: video import and export need</span>
-          <button type="button" className="pb-copy-cmd" onClick={() => copyCommand("ffmpeg", "brew install ffmpeg")}>
-            <code>brew install ffmpeg</code>
-            <span>{copiedCmd === "ffmpeg" ? "Copied" : "Copy"}</span>
-          </button>
-        </div>
-      ) : null}
-
-      {screenPermNeeded ? (
-        <div className="pb-ready pb-warn" role="status">
-          <span className="pb-quiet">Screen Recording permission needed in System Settings</span>
-          <button type="button" className="pb-action" disabled={rechecking} onClick={recheck}>
-            {rechecking ? "Checking..." : "Check again"}
-          </button>
-        </div>
-      ) : null}
 
       {openMenu === "agent" && agentPlace && portalRoot ? createPortal(
         <div

@@ -74,8 +74,12 @@ if (location.protocol === "file:") {
     openSource: (url) => ipcRenderer.invoke("kino:open-source", url),
     // A finished render's "Open": shown in Finder by its id (desktop/outside.mjs revealRender).
     revealRender: (id) => ipcRenderer.invoke("kino:reveal-render", id),
-    // Settings, agents: Cursor's and VS Code's install links, and the Claude Desktop extension (desktop/agent-connect.mjs).
+    // Settings & onboarding: Cursor/VS Code install links, official agent install pages,
+    // macOS System Settings panes, Terminal sign-in helper, and Claude Desktop extension.
     openAgentLink: (url) => ipcRenderer.invoke("kino:agent-link", url),
+    openInstallPage: (kind) => ipcRenderer.invoke("kino:install-page", kind),
+    openSystemSettings: (pane) => ipcRenderer.invoke("kino:system-settings", pane),
+    openAgentSignIn: (kind) => ipcRenderer.invoke("kino:agent-signin", kind),
     claudeDesktop: (action) => ipcRenderer.invoke("kino:claude-desktop", action),
     onEditCommand: (callback) => {
       const listener = (_event, action) => callback(action);

@@ -144,5 +144,18 @@ export async function runSetup(argv = []) {
   }
   if (found.includes("Codex"))
     console.log('Codex may ask you to approve kino tool calls (codex exec cannot ask, so they fail there). To allow them, add default_tools_approval_mode = "approve" under [mcp_servers.kino] in your Codex config; setup does not change it.');
-  console.log("Done. Start kino (the app, or npm run dev), then ask your agent to make a video with kino.");
+  // Check sign-in status for found agents so a user does not leave setup with a signed-out CLI.
+  if (found.includes("Claude Code")) {
+    const auth = run("claude", ["auth", "status"]);
+    if (!auth.missing && (!auth.ok || /"loggedIn"\s*:\s*false|not logged in/i.test(auth.output))) {
+      console.log("  ! Claude Code is not signed in yet. Run: claude auth login");
+    }
+  }
+  if (found.includes("Codex")) {
+    const auth = run("codex", ["login", "status"]);
+    if (!auth.missing && (!auth.ok || /not logged in|logged out/i.test(auth.output))) {
+      console.log("  ! Codex is not signed in yet. Run: codex login");
+    }
+  }
+  console.log("Done. Run `kino doctor` to verify FFmpeg and sign-in, then start kino (the app, or npm run dev).");
 }

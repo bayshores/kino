@@ -6,7 +6,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { continuing, firstOpenMode, noVideoYet, renderStageInfo, undoableTurn, voiceLine } from "./agentView.js";
 import { continueAgent, frameUrl, openRender, startChatHere, stopContinued } from "./api.js";
 import { copyText } from "./copyText.js";
-import { pickedApp, useAgentApps } from "./promptBox.jsx";
+import { openSignInTerminal, pickedApp, readinessState, useAgentApps } from "./promptBox.jsx";
 import { continuePrompt } from "../../engine/continuePrompt.js";
 import { clock } from "./format.js";
 import { MaterialChoices } from "./live.jsx";
@@ -158,6 +158,7 @@ export function Voice({
   onCancelRender,
   onStopRecording,
   onShare,
+  onOpenAgentSettings,
   onError,
 }) {
   const nameOf = (id) => data.agents?.find((entry) => entry.id === id)?.name;
@@ -195,13 +196,26 @@ export function Voice({
   // Only on your click: a note alone never starts an app you did not start here before.
   const nothingToContinue = Boolean(data.projectId) && !data.resume?.possible && !data.resume?.chat && !data.hold?.on && (live.state === "away" || (live.state === "empty" && !noVideoYet(data)));
   const [apps] = useAgentApps(nothingToContinue);
-  const canStart = nothingToContinue && Boolean(pickedApp(apps, { setting: data.settings?.agents?.app }).app);
+  const voiceReadiness = nothingToContinue ? readinessState(apps, { setting: data.settings?.agents?.app }) : null;
+  const canStart = nothingToContinue && voiceReadiness?.kind === "ready";
+  const signedOutTarget = nothingToContinue && voiceReadiness?.kind === "signed-out" ? voiceReadiness.signInTarget : null;
+  const noAgentInstalled = nothingToContinue && voiceReadiness?.kind === "none";
   const [startProblem, setStartProblem] = useState("");
   const startHere = async () => {
     if (actionBusy) return;
     setActionBusy("start");
     setStartProblem("");
     try { await startChatHere(data.projectId); } catch (cause) { reportError(cause); } finally { setActionBusy(""); }
+  };
+  const openSignIn = async () => {
+    if (signedOutTarget?.kind && globalThis.window?.kinoDesktop?.openAgentSignIn) {
+      const result = await openSignInTerminal(signedOutTarget.kind);
+      if (result?.ok) {
+        setStartProblem(`Terminal opened for ${signedOutTarget.label}. Switch back to kino after signing in.`);
+        return;
+      }
+    }
+    onOpenAgentSettings?.();
   };
   const openFinishedRender = async (jobId) => {
     if (actionBusy) return;
@@ -218,8 +232,14 @@ export function Voice({
 
   // A question of the dashboard's own ("Undo this turn?") takes the line until it is answered
   // (`ask`: {text, yes, no, facts, from, to, onYes, onNo}; y and n answer it too).
-  // A Start agent that failed says why in the line's place.
-  const line = ask ? { state: "ask", verb: "undo", text: ask.text, facts: ask.facts ?? [], before: live.before } : startProblem && nothingToContinue ? { ...live, text: startProblem } : live;
+  // A Start agent that failed, or a signed-out built-in agent, says so in the line's place.
+  const line = ask
+    ? { state: "ask", verb: "undo", text: ask.text, facts: ask.facts ?? [], before: live.before }
+    : startProblem && nothingToContinue
+      ? { ...live, text: startProblem }
+      : signedOutTarget
+        ? { ...live, text: `${signedOutTarget.label} is signed out. Sign in to continue.` }
+        : live;
   const { need } = line;
   const approval = need?.row.type === "approval" ? need.row.approval : null;
   const material = need?.row.type === "material" ? need.row.need : null;
@@ -310,12 +330,20 @@ export function Voice({
             </Tooltip>
           </span>
         ) : null}
-        {/* Away: Continue when kino can start the agent's last chat itself, else the prompt to copy. */}
+        {/* Away: Continue when kino can start the agent's last chat itself, else sign in or copy the prompt. */}
         {line.state === "away" && data.projectId ? (
           <span className="voice-answers">
             {canStart ? (
               <Tooltip label={startProblem || "kino starts your agent app on this project"}>
                 <button type="button" className="voice-button primary" disabled={Boolean(actionBusy)} onClick={startHere}>Start agent</button>
+              </Tooltip>
+            ) : signedOutTarget ? (
+              <Tooltip label={`Sign in to ${signedOutTarget.label} (${signedOutTarget.signIn})`}>
+                <button type="button" className="voice-button primary" onClick={openSignIn}>Sign in</button>
+              </Tooltip>
+            ) : noAgentInstalled && onOpenAgentSettings ? (
+              <Tooltip label="Open agent setup in Settings">
+                <button type="button" className="voice-button primary" onClick={onOpenAgentSettings}>Set up agent</button>
               </Tooltip>
             ) : null}
             {data.resume?.possible && !line.failed ? (
@@ -333,8 +361,16 @@ export function Voice({
             )}
           </span>
         ) : null}
-        {line.state === "empty" && canStart ? (
-          <span className="voice-answers"><button type="button" className="voice-button primary" disabled={Boolean(actionBusy)} onClick={startHere} title={startProblem || "kino starts your agent app on this project"}>Start agent</button></span>
+        {line.state === "empty" && (canStart || signedOutTarget || (noAgentInstalled && onOpenAgentSettings)) ? (
+          <span className="voice-answers">
+            {canStart ? (
+              <button type="button" className="voice-button primary" disabled={Boolean(actionBusy)} onClick={startHere} title={startProblem || "kino starts your agent app on this project"}>Start agent</button>
+            ) : signedOutTarget ? (
+              <button type="button" className="voice-button primary" onClick={openSignIn} title={`Sign in to ${signedOutTarget.label} (${signedOutTarget.signIn})`}>Sign in</button>
+            ) : (
+              <button type="button" className="voice-button primary" onClick={onOpenAgentSettings}>Set up agent</button>
+            )}
+          </span>
         ) : null}
         {/* What a background run said at the end: Reply opens the note box, and the note starts it again. */}
         {line.state === "said" ? (

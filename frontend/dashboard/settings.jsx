@@ -20,7 +20,7 @@ import { agentRows, appsThatCalled } from "./state.js";
 import { cursorInstallLink, vscodeInstallLink } from "../../engine/agentLinks.js";
 import { Screen } from "./screens.jsx";
 import { Btn, Icon, Switch } from "./controls.jsx";
-import { useAgentApps } from "./promptBox.jsx";
+import { ffmpegCommandInfo, openInstallForAgent, openScreenRecordingSettings, openSignInTerminal, useAgentApps } from "./promptBox.jsx";
 import { APPROVAL_KINDS, APPROVAL_WORDS, DRAFT_WIDTHS, EXPORT_FORMATS, EXPORT_FPS, FRAMES_AT_ONCE, VIDEO_ENCODER_WORDS, VIDEO_QUALITY_WORDS } from "./words.js";
 
 // The built-in agent apps kino can launch directly, in display order.
@@ -46,6 +46,77 @@ export function installedAppRows(installedApps) {
   });
 }
 
+/** Normalizes local media & recording prerequisite status for Settings > Render. */
+export function localToolRows(tools) {
+  if (!tools) {
+    return [
+      { id: "ffmpeg", label: "FFmpeg", tone: "checking", status: "Checking…", command: "", detail: "" },
+      { id: "ffprobe", label: "FFprobe", tone: "checking", status: "Checking…", command: "", detail: "" },
+      { id: "gifski", label: "Gifski", tone: "checking", status: "Checking…", command: "", detail: "" },
+    ];
+  }
+  const platform = tools.platform || "darwin";
+  const rows = [];
+  if (tools.ffmpeg?.ok) {
+    rows.push({ id: "ffmpeg", label: "FFmpeg", tone: "ready", status: tools.ffmpeg.version ? `Ready ${tools.ffmpeg.version}` : "Ready", command: "", detail: "" });
+  } else if (tools.ffmpeg?.installed) {
+    const cmd = ffmpegCommandInfo(tools);
+    rows.push({
+      id: "ffmpeg",
+      label: "FFmpeg",
+      tone: "signed-out",
+      status: tools.ffmpeg.version ? `Update needed (${tools.ffmpeg.version})` : "Update needed",
+      command: cmd.canCopy ? cmd.command : "",
+      detail: tools.ffmpeg.reason || "Video import and export need FFmpeg 5.1+.",
+    });
+  } else {
+    const cmd = ffmpegCommandInfo(tools);
+    rows.push({
+      id: "ffmpeg",
+      label: "FFmpeg",
+      tone: "signed-out",
+      status: "Missing",
+      command: cmd.canCopy ? cmd.command : "",
+      detail: "Video import and export need FFmpeg 5.1+.",
+    });
+  }
+  if (tools.ffprobe?.ok) {
+    rows.push({ id: "ffprobe", label: "FFprobe", tone: "ready", status: tools.ffprobe.version ? `Ready ${tools.ffprobe.version}` : "Ready", command: "", detail: "" });
+  } else {
+    rows.push({
+      id: "ffprobe",
+      label: "FFprobe",
+      tone: "signed-out",
+      status: "Missing",
+      command: platform === "darwin" ? "brew install ffmpeg" : "",
+      detail: "Media import needs ffprobe (included with FFmpeg).",
+    });
+  }
+  if (tools.gifski?.ok) {
+    rows.push({ id: "gifski", label: "Gifski", tone: "ready", status: tools.gifski.version ? `Ready ${tools.gifski.version}` : "Ready", command: "", detail: "" });
+  } else {
+    rows.push({
+      id: "gifski",
+      label: "Gifski",
+      tone: "missing",
+      status: "Optional (GIF export)",
+      command: platform === "darwin" ? "brew install gifski" : "",
+      detail: "",
+    });
+  }
+  if (tools.recorder?.supported && typeof tools.recorder.screenPermission === "boolean") {
+    rows.push({
+      id: "screen-recording",
+      label: "Screen Recording",
+      tone: tools.recorder.screenPermission ? "ready" : "signed-out",
+      status: tools.recorder.screenPermission ? "Allowed" : "Permission needed",
+      command: "",
+      action: tools.recorder.screenPermission ? "" : "screen-recording",
+      detail: tools.recorder.screenPermission ? "" : "Enable Screen Recording for kino in System Settings.",
+    });
+  }
+  return rows;
+}
 // The approvals with a limit in their row come first.
 const LIMITED_FIRST = ["final-render", "large-import", ...APPROVAL_KINDS.filter((kind) => kind !== "final-render" && kind !== "large-import")];
 
@@ -454,6 +525,9 @@ export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRend
     try { await recheckApps(true); } catch { /* keep last known status */ } finally { setRechecking(false); }
   };
   const appRows = installedAppRows(installedApps);
+  const toolRows = localToolRows(installedTools);
+  const hasDesktopSignIn = Boolean(globalThis.window?.kinoDesktop?.openAgentSignIn);
+  const hasSystemSettings = Boolean(globalThis.window?.kinoDesktop?.openSystemSettings);
   // The video encoders: Auto (named after what it picks here), Software, then every hardware family;
   // one this computer cannot use is listed but cannot be chosen.
   const encoders = devices?.videoEncoders ?? [];
@@ -510,7 +584,28 @@ export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRend
                   <span className="set-app-state">
                     <span className="set-app-dot" aria-hidden="true" />
                     <span className="set-app-status">{entry.status}</span>
-                    {entry.hint ? <code className="set-app-cmd">{entry.hint}</code> : null}
+                    {entry.tone === "signed-out" && hasDesktopSignIn ? (
+                      <Btn className="set-clear" onClick={() => tell(`signin-${entry.kind}`, () => openSignInTerminal(entry.kind))}>
+                        {opened === `signin-${entry.kind}` ? "Opened" : "Open Terminal"}
+                      </Btn>
+                    ) : null}
+                    {entry.hint ? (
+                      <button
+                        type="button"
+                        className="set-setup"
+                        aria-label={copied === `signin-${entry.kind}` ? `Copied ${entry.hint}` : `Copy ${entry.hint}`}
+                        title="Copy sign-in command"
+                        onClick={() => copy(`signin-${entry.kind}`, entry.hint)}
+                      >
+                        <code>{entry.hint}</code>
+                        <Icon name={copied === `signin-${entry.kind}` ? "check" : "copy"} />
+                      </button>
+                    ) : null}
+                    {entry.tone === "missing" ? (
+                      <Btn className="set-clear" icon="link" onClick={() => tell(`install-${entry.kind}`, () => openInstallForAgent(entry.kind))}>
+                        Install<span className="sr-only"> {entry.label}</span>
+                      </Btn>
+                    ) : null}
                   </span>
                 </li>
               ))}
@@ -654,20 +749,47 @@ export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRend
         </SettingsPane>
 
         <SettingsPane number="5" name="render">
-          {installedTools?.ffmpeg?.ok === false ? (
-            <div className="set-item">
-              <div className="set-row">
-                <span className="set-label">FFmpeg missing</span>
-                <span className="set-control">
-                  <button type="button" className="set-setup set-key" onClick={() => copy("ffmpeg", "brew install ffmpeg")}>
-                    <code>brew install ffmpeg</code>
-                    <Icon name={copied === "ffmpeg" ? "check" : "copy"} />
-                  </button>
-                </span>
-              </div>
-              <span className="set-warn">Video import and export need FFmpeg installed.</span>
+          <div className="set-item set-apps-block">
+            <div className="set-row set-apps-head">
+              <span className="set-label">Local tools</span>
+              <span className="set-control">
+                <Btn id="set-tools-recheck" className="set-clear" icon="detect" disabled={rechecking} onClick={recheck}>
+                  {rechecking ? "Checking…" : "Recheck"}
+                </Btn>
+              </span>
             </div>
-          ) : null}
+            <ul className="set-apps" aria-label="Local tools">
+              {toolRows.map((entry) => (
+                <li key={entry.id} className={`set-app-row is-${entry.tone}`}>
+                  <span className="set-app-name">{entry.label}</span>
+                  <span className="set-app-state">
+                    <span className="set-app-dot" aria-hidden="true" />
+                    <span className="set-app-status">{entry.status}</span>
+                    {entry.action === "screen-recording" && hasSystemSettings ? (
+                      <Btn className="set-clear" onClick={() => tell("screen-recording", () => openScreenRecordingSettings())}>
+                        Open System Settings
+                      </Btn>
+                    ) : null}
+                    {entry.command ? (
+                      <button
+                        type="button"
+                        className="set-setup"
+                        aria-label={copied === `tool-${entry.id}` ? `Copied ${entry.command}` : `Copy ${entry.command}`}
+                        title="Copy install command"
+                        onClick={() => copy(`tool-${entry.id}`, entry.command)}
+                      >
+                        <code>{entry.command}</code>
+                        <Icon name={copied === `tool-${entry.id}` ? "check" : "copy"} />
+                      </button>
+                    ) : null}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            {installedTools?.ffmpeg?.ok === false ? (
+              <span className="set-warn">{installedTools.ffmpeg.reason || "Video import and export need FFmpeg 5.1+ installed."}</span>
+            ) : null}
+          </div>
           <div className="set-item set-machine">
             <p className="render-devices">
               {devices ? <>

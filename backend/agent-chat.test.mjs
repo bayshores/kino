@@ -12,7 +12,7 @@ import test from "node:test";
 import { ChatError, createChats } from "./agent/chat.mjs";
 import { createAgentStateStore } from "./agent/state.mjs";
 
-async function setup(t, { settings = { agents: { app: "", tools: "kino" } }, env = {}, noteMediaUse = null } = {}) {
+async function setup(t, { settings = { agents: { app: "", tools: "kino" } }, env = {}, noteMediaUse = null, ready = null } = {}) {
   const data = await mkdtemp(path.join(tmpdir(), "kino-chat-"));
   // A chat's last save may still be writing when the test ends: the removal tries again.
   t.after(() => rm(data, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
@@ -34,7 +34,7 @@ async function setup(t, { settings = { agents: { app: "", tools: "kino" } }, env
   const signal = (pid, name) => { signals.push(name); started.find((entry) => entry.child.pid === pid)?.child.end(143); };
   const agentState = createAgentStateStore(data);
   const chats = createChats({
-    directory: path.join(data, "agent", "chat"), agentState, connection: () => ({ url: "http://127.0.0.1:1", ownerToken: "owner" }),
+    directory: path.join(data, "agent", "chat"), agentState, ready, connection: () => ({ url: "http://127.0.0.1:1", ownerToken: "owner" }),
     publish: (event) => events.push(event), settings: () => settings, projectName: async () => "Promo", noteMediaUse, spawnProcess, signal,
     env: { PATH: "", HOME: data, KINO_CLAUDE: process.execPath, KINO_CODEX: process.execPath, KINO_AGY: path.join(data, "no-agy"), KINO_LOGIN_PATH: path.join(data, "none"), CLAUDECODE: "1", ...env },
   });
@@ -176,4 +176,39 @@ test("concurrent send and again calls serialize chat creation to one chat and on
   assert.equal(r1.chat, true);
   assert.equal(r2.chat, true);
   assert.equal(started.length, 2, "concurrent again({start:true}) spawns only one chat process");
+});
+
+test("signed-out agent rechecks fresh before failing fast, publishes readiness SSE, and unblocks after sign-in", async (t) => {
+  let signedIn = false;
+  let freshChecks = 0;
+  const fakeReady = {
+    async one(kind, { fresh = false } = {}) {
+      if (fresh) freshChecks += 1;
+      return {
+        kind,
+        label: kind === "claude-code" ? "Claude Code" : "Codex",
+        program: kind === "claude-code" ? "claude" : "codex",
+        signIn: kind === "claude-code" ? "claude auth login" : "codex login",
+        state: signedIn ? "ready" : "signed-out",
+      };
+    },
+    async all(options = {}) {
+      return [await this.one("claude-code", options)];
+    },
+  };
+  const { chats, started, events } = await setup(t, { ready: fakeReady });
+
+  await assert.rejects(
+    chats.send({ text: "make an intro" }),
+    (error) => error instanceof ChatError && error.code === "agent_signed_out" && error.status === 424 && /claude auth login/.test(error.message),
+  );
+  assert.equal(started.length, 0, "does not spawn a doomed process when still signed out");
+  assert.ok(freshChecks >= 1, "rechecked fresh once before refusing");
+  assert.ok(events.some((event) => event.type === "readiness"), "broadcasts readiness refresh event");
+
+  // User signs in and sends again without reloading: fresh recheck lets the turn start immediately.
+  signedIn = true;
+  const view = await chats.send({ text: "make an intro" });
+  assert.equal(view.state, "starting");
+  assert.equal(started.length, 1);
 });

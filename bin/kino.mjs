@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// The kino command line. It has the same ten verbs as the MCP tools, and two more:
+// The kino command line. It has the same ten verbs as the MCP tools, and three more:
 //   kino mcp     runs the MCP server (what agents connect to)
 //   kino setup   connects Claude Code and Codex to kino (asks before changing anything)
+//   kino doctor  checks Node.js, FFmpeg, Gifski, and agent sign-in status
 // Run `kino help` for examples.
 import { fstatSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -67,6 +68,7 @@ Exit code: 0 when it worked; 1 when kino is not running, refused the command or 
 failed; 2 for an unknown command or option.
 
 Connecting agents:
+  kino doctor  check Node.js, FFmpeg, Gifski, and agent sign-in status (--json for JSON)
   kino mcp     run the MCP server (agents start this themselves)
   kino setup   connect Claude Code and Codex (lists every change and asks first)
   kino watch   print the person's new notes as they leave them, one line per batch (run it in the
@@ -628,6 +630,10 @@ export async function main(argv) {
     await startKinoMcp();
     return;
   }
+  if (command === "doctor") {
+    const { runDoctor } = await import("./doctor.mjs");
+    return runDoctor(argv);
+  }
   if (command === "setup") {
     const { runSetup } = await import("./setup.mjs");
     return runSetup(words.slice(1));
@@ -651,7 +657,7 @@ export async function main(argv) {
   }
   if (!VERBS.includes(command)) {
     const { closest } = await import("../backend/agent/refs.mjs");
-    console.error(`Unknown command "${command}". Did you mean ${closest(command, [...VERBS, "mcp", "setup", "watch", "help"]).join(", ")}? (kino help)`);
+    console.error(`Unknown command "${command}". Did you mean ${closest(command, [...VERBS, "doctor", "mcp", "setup", "watch", "help"]).join(", ")}? (kino help)`);
     process.exitCode = 2;
     return;
   }

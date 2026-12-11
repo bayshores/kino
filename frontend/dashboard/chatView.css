@@ -4,12 +4,19 @@
    prefers-reduced-motion support. Square kino aesthetic, WCAG AA in both dark and light themes. */
 
 .chat-view {
+  --app-amber: #f0b429;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
   height: 100%;
   min-height: 0;
   min-width: 0;
   position: relative;
+}
+.chat-view.has-readiness {
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+:root[data-theme="light"] .chat-view {
+  --app-amber: #9a5800;
 }
 
 /* ---- quiet active agent bar ---- */
@@ -39,6 +46,10 @@
 .chat-dot.is-stopped,
 .chat-dot.is-paused {
   background: var(--fg2);
+}
+.chat-dot.is-signed-out,
+.chat-dot.is-missing {
+  background: var(--app-amber);
 }
 .chat-app-name {
   font-size: 13px;
@@ -83,6 +94,77 @@
 }
 .chat-status-pill.is-paused {
   background: var(--well);
+  color: var(--fg1);
+}
+.chat-status-pill.is-signed-out,
+.chat-status-pill.is-missing {
+  border-color: color-mix(in srgb, var(--app-amber) 55%, var(--line));
+  color: var(--app-amber);
+  font-weight: 600;
+}
+
+/* ---- inline agent sign-in / setup bar ---- */
+.chat-readiness-bar {
+  display: grid;
+  gap: 8px;
+  padding: 10px 10px;
+  margin-top: 8px;
+  border: 1px solid color-mix(in srgb, var(--app-amber) 55%, var(--line));
+  background: var(--well);
+}
+.chat-readiness-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--fg0);
+}
+.chat-readiness-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.chat-ready-btn,
+.chat-ready-cmd {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  background: var(--bg1);
+  color: var(--fg0);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color var(--t-fast) var(--ease-enter), border-color var(--t-fast) var(--ease-enter);
+}
+:root[data-theme="light"] .chat-ready-btn:not(.is-primary),
+:root[data-theme="light"] .chat-ready-cmd {
+  background: var(--bg0);
+}
+.chat-ready-btn.is-primary {
+  border-color: var(--solid);
+  background: var(--solid);
+  color: var(--on-solid);
+  font-weight: 600;
+}
+.chat-ready-btn:hover:not(:disabled):not(.is-primary),
+.chat-ready-cmd:hover {
+  border-color: var(--fg0);
+  background: var(--bg2);
+}
+.chat-ready-btn.is-primary:hover:not(:disabled) {
+  opacity: 0.9;
+}
+.chat-ready-cmd code {
+  font-family: var(--mono-ui);
+  font-size: 12px;
+  color: var(--fg0);
+}
+.chat-ready-cmd span {
+  font-size: 12px;
   color: var(--fg1);
 }
 .chat-bar-gap {

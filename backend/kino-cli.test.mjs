@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { cliText, exitCodeFor, finalNextLine, outputsDiffer, parseCommand, UsageError } from "../bin/kino.mjs";
+import { formatDoctorReport, runDoctorChecks } from "../bin/doctor.mjs";
 import { planSetup } from "../bin/setup.mjs";
 import { SKILL_SOURCE, staleSkillNote } from "./agent/skill-copy.mjs";
 import { ffmpeg, run, skipWithoutMediaTools, startTestServer } from "./media.test.support.mjs";
@@ -849,5 +850,54 @@ exit 3
     assert.deepEqual(calls.filter(isMcpAdd), []);
     assert.deepEqual(await readdir(home), []);
     assert.equal(existsSync(realLaunchFolder), launchFolderExisted);
+  });
+});
+
+describe("kino doctor prerequisite checks", () => {
+  test("reports ready when Node 22+, FFmpeg, ffprobe, and a signed-in agent are available", async () => {
+    const fakeReady = {
+      all: async () => [
+        { kind: "claude-code", label: "Claude Code", state: "ready", version: "2.1.0", signIn: "claude auth login", installUrl: "https://code.claude.com/docs/en/overview" },
+        { kind: "codex", label: "Codex", state: "missing", version: null, signIn: "codex login", installUrl: "https://github.com/openai/codex" },
+      ],
+      tools: async () => ({
+        platform: "darwin",
+        ffmpeg: { ok: true, installed: true, version: "7.1", missingFilters: [], reason: "" },
+        ffprobe: { ok: true, version: "7.1" },
+        gifski: { ok: true, version: "1.32.0" },
+        recorder: { supported: true, helper: true, screenPermission: true },
+      }),
+    };
+    const report = await runDoctorChecks({ nodeVersion: "22.14.0", ready: fakeReady, staleNote: "" });
+    assert.equal(report.ok, true);
+    const text = formatDoctorReport(report);
+    assert.match(text, /✓ Node\.js 22\.14\.0/);
+    assert.match(text, /✓ FFmpeg 7\.1/);
+    assert.match(text, /✓ Claude Code 2\.1\.0 \(signed in\)/);
+    assert.match(text, /Everything required is ready/);
+  });
+
+  test("fails cleanly with actionable sign-in and FFmpeg upgrade guidance when prerequisites are missing", async () => {
+    const fakeReady = {
+      all: async () => [
+        { kind: "claude-code", label: "Claude Code", state: "signed-out", version: "2.1.0", signIn: "claude auth login", installUrl: "https://code.claude.com/docs/en/overview" },
+      ],
+      tools: async () => ({
+        platform: "darwin",
+        ffmpeg: { ok: false, installed: true, version: "4.4", missingFilters: ["scdet", "-fps_mode"], reason: "FFmpeg 4.4 is missing scdet, -fps_mode" },
+        ffprobe: { ok: false, version: null },
+        gifski: { ok: false, version: null },
+        recorder: { supported: true, helper: false, screenPermission: null },
+      }),
+    };
+    const report = await runDoctorChecks({ nodeVersion: "20.10.0", ready: fakeReady, staleNote: "An older kino skill is installed." });
+    assert.equal(report.ok, false);
+    const text = formatDoctorReport(report);
+    assert.match(text, /✗ Node\.js 20\.10\.0 \(kino needs Node\.js 22\+\)/);
+    assert.match(text, /brew upgrade ffmpeg/);
+    assert.match(text, /Claude Code 2\.1\.0 is signed out -> run: claude auth login/);
+    assert.match(text, /Gifski is not installed \(optional/);
+    assert.match(text, /An older kino skill is installed\./);
+    assert.match(text, /Action needed:/);
   });
 });

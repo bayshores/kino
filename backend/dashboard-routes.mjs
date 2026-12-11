@@ -1047,7 +1047,7 @@ export function createDashboardRoutes(deps) {
         deps.ready.tools ? deps.ready.tools({ fresh }) : Promise.resolve(null),
       ]);
       return json(res, 200, {
-        agents: apps.map(({ kind, label, state, version, signIn }) => ({ kind, label, state, version, signIn })),
+        agents: apps.map(({ kind, label, state, version, signIn, installUrl }) => ({ kind, label, state, version, signIn, installUrl })),
         ...(tools ? { tools } : {}),
       });
     }

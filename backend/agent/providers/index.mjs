@@ -19,12 +19,42 @@ import { ACP_SERVER } from "./acp.mjs";
 export const ACP_RUN = path.join(path.dirname(fileURLToPath(import.meta.url)), "acp-run.mjs");
 
 // `tools`: how the agent is told to name kino's tools. `signIn`: the command that signs it in.
+// `installUrl`: official installation page shown when the app is not installed yet.
 export const PROVIDERS = Object.freeze({
-  "claude-code": Object.freeze({ kind: "claude-code", label: "Claude Code", program: "claude", variable: "KINO_CLAUDE", signIn: "claude auth login", tools: "mcp__kino__*" }),
-  codex: Object.freeze({ kind: "codex", label: "Codex", program: "codex", variable: "KINO_CODEX", signIn: "codex login", tools: "the tools of the kino MCP server" }),
-  agy: Object.freeze({ kind: "agy", label: "Antigravity", program: "agy", variable: "KINO_AGY", signIn: "agy", tools: `mcp_${ACP_SERVER}_*` }),
+  "claude-code": Object.freeze({
+    kind: "claude-code",
+    label: "Claude Code",
+    program: "claude",
+    variable: "KINO_CLAUDE",
+    signIn: "claude auth login",
+    installUrl: "https://code.claude.com/docs/en/overview",
+    tools: "mcp__kino__*",
+  }),
+  codex: Object.freeze({
+    kind: "codex",
+    label: "Codex",
+    program: "codex",
+    variable: "KINO_CODEX",
+    signIn: "codex login",
+    installUrl: "https://github.com/openai/codex",
+    tools: "the tools of the kino MCP server",
+  }),
+  agy: Object.freeze({
+    kind: "agy",
+    label: "Antigravity",
+    program: "agy",
+    variable: "KINO_AGY",
+    signIn: "agy",
+    installUrl: "https://antigravity.google/download",
+    tools: `mcp_${ACP_SERVER}_*`,
+  }),
 });
 export const PROVIDER_KINDS = Object.freeze(Object.keys(PROVIDERS));
+
+const SIGNED_OUT_TEXT = /not (logged|signed) in|logged out|log ?in required|please (run )?.{0,40}log ?in|sign in to|unauthori[sz]ed|unauthenticated|authentication|invalid api key|no credentials|credentials?\b|\b401\b/i;
+
+/** True when agent output indicates the app is signed out or missing authentication. */
+export const isSignedOutText = (text) => SIGNED_OUT_TEXT.test(String(text ?? ""));
 
 /**
  * The command of one turn.
@@ -55,7 +85,7 @@ export function failureWords(kind, output, code = null) {
   const { label, signIn } = PROVIDERS[kind] ?? { label: "Your agent", signIn: "" };
   const text = String(output ?? "");
   const line = text.split("\n").map((entry) => entry.trim()).filter(Boolean).at(-1) ?? "";
-  if (/not (logged|signed) in|log ?in required|please (run )?.{0,40}log ?in|sign in to|unauthori[sz]ed|authentication|invalid api key|credentials?\b|\b401\b/i.test(text)) {
+  if (isSignedOutText(text)) {
     return `${label} is not signed in. Run ${signIn} in a terminal, then try again.`;
   }
   if (/unknown (option|argument|flag)|unexpected argument|unrecognized (option|argument|subcommand)/i.test(text)) return `Your ${label} is too old for kino. Update it, then try again.`;

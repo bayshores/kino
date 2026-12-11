@@ -338,6 +338,18 @@ export function createChats({ directory, agentState, connection, publish = () =>
       tell(chat);
     };
     if (!program) return failed(`${PROVIDERS[chat.app].program} was not found on this computer. Install ${PROVIDERS[chat.app].label}, then try again.`);
+    // If the cached readiness check already knows this app is signed out, recheck fresh once
+    // before spawning so a fresh sign-in works immediately while still-signed-out fails fast.
+    if (ready) {
+      let info = await ready.one(chat.app).catch(() => null);
+      if (info?.state === "signed-out") {
+        info = await ready.one(chat.app, { fresh: true }).catch(() => info);
+        if (info?.state === "signed-out") {
+          publish({ type: "readiness" });
+          return failed(`${info.label} is not signed in. Run ${info.signIn} in a terminal, then try again.`);
+        }
+      }
+    }
     let child;
     try {
       await mkdir(path.join(folder, "work"), { recursive: true, mode: 0o700 });
@@ -398,7 +410,9 @@ export function createChats({ directory, agentState, connection, publish = () =>
       if (event.ok) run.reply = event.text || null;
       // The agent app no longer has this chat: the next message starts a new one there.
       if (!ok && /could not find this chat/.test(event.error ?? "")) chat.session = null;
-      if (!ok) ready?.one(chat.app, { fresh: true }).catch(() => {});
+      if (!ok && ready) {
+        ready.one(chat.app, { fresh: true }).then(() => publish({ type: "readiness" })).catch(() => {});
+      }
       if (!ok) chat.waiting = [];
       save(chat);
       tell(chat, message);
@@ -428,12 +442,38 @@ export function createChats({ directory, agentState, connection, publish = () =>
     const wanted = asked ?? (settings()?.agents?.app || null);
     if (wanted) {
       if (!PROVIDERS[wanted]) throw new ChatError("unknown_app", `kino starts ${PROVIDER_KINDS.join(", ")}.`);
+      if (ready) {
+        let info = await ready.one(wanted).catch(() => null);
+        if (info?.state === "signed-out") {
+          info = await ready.one(wanted, { fresh: true }).catch(() => info);
+          if (info?.state === "signed-out") {
+            publish({ type: "readiness" });
+            throw new ChatError("agent_signed_out", `${info.label} is not signed in. Run ${info.signIn} in a terminal, then try again.`, 424);
+          }
+        }
+        if (info?.state === "missing") {
+          info = await ready.one(wanted, { fresh: true }).catch(() => info);
+          if (info?.state === "missing") {
+            publish({ type: "readiness" });
+            throw new ChatError("no_agent_app", `${info.program} was not found on this computer. Install ${info.label}, then try again.`, 424);
+          }
+        }
+      }
       return wanted;
     }
-    const states = ready ? await ready.all() : PROVIDER_KINDS.map((kind) => ({ kind, state: findProgram(kind, env) ? "unknown" : "missing" }));
-    const first = states.find((entry) => entry.state === "ready") ?? states.find((entry) => entry.state === "unknown") ?? states.find((entry) => entry.state === "signed-out");
-    if (!first) throw new ChatError("no_agent_app", "kino found no agent app on this computer. Install Claude Code, Codex or Antigravity and sign in, then try again.", 424);
-    return first.kind;
+    let states = ready ? await ready.all() : PROVIDER_KINDS.map((kind) => ({ kind, state: findProgram(kind, env) ? "unknown" : "missing" }));
+    let first = states.find((entry) => entry.state === "ready") ?? states.find((entry) => entry.state === "unknown");
+    if (!first && ready && states.some((entry) => entry.state === "signed-out")) {
+      states = await ready.all({ fresh: true });
+      first = states.find((entry) => entry.state === "ready") ?? states.find((entry) => entry.state === "unknown");
+    }
+    if (first) return first.kind;
+    const signedOut = states.find((entry) => entry.state === "signed-out");
+    if (signedOut) {
+      publish({ type: "readiness" });
+      throw new ChatError("agent_signed_out", `${signedOut.label} is not signed in. Run ${signedOut.signIn} in a terminal, then try again.`, 424);
+    }
+    throw new ChatError("no_agent_app", "kino found no agent app on this computer. Install Claude Code, Codex or Antigravity and sign in, then try again.", 424);
   }
 
   /**

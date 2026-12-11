@@ -17,8 +17,11 @@ Nothing to install or set up: no plugin, no `kino setup`, no terminal.
 
 - **Your subscription, your login.** The program signs itself in the way it always does. kino has
   no login, never opens a credential file, and asks the app itself whether it is signed in
-  (`claude auth status`, `codex login status`, an empty ACP session for Antigravity). A chip that
-  is not ready says what to run (for example `codex login`).
+  (`claude auth status`, `codex login status`, an empty ACP session for Antigravity). When an agent
+  is signed out, First-Open, Chat, Voice, Crew and Settings all show its status and sign-in command
+  (with one-click Open Terminal in the Mac app), and kino rechecks automatically when you switch
+  back after signing in. Run `node bin/kino.mjs doctor` any time to check Node.js, FFmpeg, ffprobe,
+  Gifski and agent sign-in from the command line.
 - **What the agent may use.** kino's ten tools only, unless the setting "Let that agent read
   files and the web" is on. kino never gives it a shell. Claude Code runs with
   `--strict-mcp-config` and no built-in tools; Codex runs in its read-only sandbox with its shell

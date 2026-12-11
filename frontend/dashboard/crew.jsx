@@ -19,6 +19,7 @@ import { ToolIcon } from "./voice.jsx";
 import { agentCalls, agentLog, asSentence, verbKind, voiceLine } from "./agentView.js";
 import { Btn, Icon, Segmented, Stepper } from "./controls.jsx";
 import { crewCard, crewDetail, crewHolds, crewLaneRows, crewLanesSummary, crewState, crewTable, planOf, withSavedAgents } from "./crewRows.js";
+import { useAgentApps } from "./promptBox.jsx";
 
 const KIND_LABELS = { "claude-code": "claude code", codex: "codex", agy: "antigravity" };
 const PROGRAMS = { "claude-code": "claude", codex: "codex", agy: "agy" };
@@ -36,14 +37,19 @@ function Check({ checked, disabled = false, onChange, children, title }) {
 }
 
 // Why an agent of this kind cannot start here, or "".
-function cannotStart(canStart, kind) {
+function cannotStart(canStart, kind, apps = null) {
   if (!canStart) return "This kino cannot start agents.";
-  if (canStart[kind]) return "";
-  return `${PROGRAMS[kind]} was not found on this computer: install ${KIND_LABELS[kind]}, or pick another.`;
+  if (!canStart[kind]) return `${PROGRAMS[kind]} was not found on this computer: install ${KIND_LABELS[kind]}, or pick another.`;
+  const entry = (apps ?? []).find((item) => item.kind === kind);
+  if (entry?.state === "signed-out") {
+    return `${entry.label} is not signed in. Run ${entry.signIn} in a terminal, then try again.`;
+  }
+  return "";
 }
 
 /** The form to start an agent or add a timer, under the hairline. */
 function StartForm({ timer, rules, canStart, projectId, onDone, onCancel, fail, say }) {
+  const [apps] = useAgentApps(!timer);
   const [task, setTask] = useState("");
   const firstKind = canStart?.[rules?.kind] ? rules.kind : Object.keys(KIND_LABELS).find((kind) => canStart?.[kind]) ?? rules?.kind ?? "claude-code";
   const [kind, setKind] = useState(firstKind);
@@ -54,7 +60,7 @@ function StartForm({ timer, rules, canStart, projectId, onDone, onCancel, fail, 
   const [busy, setBusy] = useState(false);
   const taskRef = useRef(null);
   useEffect(() => { taskRef.current?.focus(); }, []);
-  const reason = timer ? "" : cannotStart(canStart, kind);
+  const reason = timer ? "" : cannotStart(canStart, kind, apps);
   const submit = async () => {
     if (!task.trim()) { say("Write the agent's task first.", true); taskRef.current?.focus(); return; }
     if (reason) { say(reason, true); return; }
@@ -85,7 +91,11 @@ function StartForm({ timer, rules, canStart, projectId, onDone, onCancel, fail, 
           placeholder={timer ? "What should it do each time?" : "What should the agent do?"} />
       </label>
       <div className="crew-start-row">
-        {seg("kind", "Which agent", kind, setKind, Object.entries(KIND_LABELS).map(([key, words]) => [key, `${capital(words)}${canStart?.[key] ? "" : " (not found)"}`]))}
+        {seg("kind", "Which agent", kind, setKind, Object.entries(KIND_LABELS).map(([key, words]) => {
+          const entry = (apps ?? []).find((item) => item.kind === key);
+          const suffix = !canStart?.[key] ? " (not found)" : entry?.state === "signed-out" ? " (signed out)" : "";
+          return [key, `${capital(words)}${suffix}`];
+        }))}
         {seg("may", "What it may do", may, setMay, [["all", "Everything"], ["look", "Look only"]])}
         {timer ? <>
           {seg("when", "When it runs", when, setWhen, [["daily", "Daily at"], ["hours", "Every"]])}

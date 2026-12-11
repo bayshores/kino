@@ -163,3 +163,63 @@ test("ready: found, version and signed in from each app's own answer, kept a min
     assert.deepEqual([versionOf("codex-cli 0.169.0"), versionOf("nothing")], ["0.169.0", null]);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test("ready: handles noisy sign-in output, codex text checks, outdated FFmpeg filters, and login-shell tool fallback", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "kino-ready-hard-"));
+  try {
+    for (const name of ["claude", "codex"]) {
+      await writeFile(path.join(root, name), "#!/bin/sh\n");
+      await chmod(path.join(root, name), 0o755);
+    }
+    const env = {
+      PATH: "",
+      HOME: root,
+      SHELL: "/bin/zsh",
+      KINO_CLAUDE: path.join(root, "claude"),
+      KINO_CODEX: path.join(root, "codex"),
+      KINO_AGY: path.join(root, "no-agy"),
+      KINO_PLATFORM: "darwin",
+    };
+    let shellReads = 0;
+    const run = async (program, args, options) => {
+      if (program === "/bin/zsh") {
+        shellReads += 1;
+        return { code: 0, out: "__KINO_PATH__/opt/homebrew/bin:/usr/bin__KINO_END__" };
+      }
+      if (program.endsWith("claude") && args[0] === "--version") return { code: 0, out: "2.1.0 (Claude Code)" };
+      if (program.endsWith("claude") && args[0] === "auth") {
+        return { code: 0, out: 'Notice: plugin loaded\n{"loggedIn": false}\n' };
+      }
+      if (program.endsWith("codex") && args[0] === "--version") return { code: 0, out: "codex-cli 0.169.0" };
+      if (program.endsWith("codex") && args[0] === "login") return { code: 0, out: "Not logged in\n" };
+      if (program === "ffmpeg" && args[0] === "-version") {
+        // First call before login shell PATH fails; retry after loginPath finds FFmpeg 4.4.
+        if (!String(options?.env?.PATH ?? "").includes("/opt/homebrew/bin")) return { code: null, out: "" };
+        return { code: 0, out: "ffmpeg version 4.4.2 Copyright (c) FFmpeg\n" };
+      }
+      if (program === "ffmpeg" && args.includes("-filters")) return { code: 0, out: " ... signalstats V->V stats\n" };
+      if (program === "ffmpeg" && args.includes("long")) return { code: 0, out: "-vsync video sync\n" };
+      if (program === "ffprobe") return { code: 0, out: "ffprobe version 4.4.2\n" };
+      if (program === "gifski") return { code: 0, out: "gifski 1.32.0\n" };
+      return { code: 1, out: "" };
+    };
+    const ready = createReady({ directory: path.join(root, "ready"), env, run, acp: async () => null });
+    const [claude, codex, agy] = await ready.all({ fresh: true });
+    assert.equal(claude.state, "signed-out", "leading banner before JSON loggedIn:false stays signed-out");
+    assert.equal(codex.state, "signed-out", "codex exit 0 with 'Not logged in' text stays signed-out");
+    assert.equal(agy.state, "missing");
+    assert.ok(claude.installUrl.startsWith("https://"));
+
+    const tools = await ready.tools({ fresh: true });
+    assert.equal(tools.platform, "darwin");
+    assert.equal(tools.ffmpeg.installed, true);
+    assert.equal(tools.ffmpeg.ok, false, "FFmpeg missing scdet and -fps_mode is marked not ready");
+    assert.deepEqual(tools.ffmpeg.missingFilters, ["scdet", "-fps_mode"]);
+    assert.equal(tools.ffprobe.ok, true);
+    assert.equal(tools.gifski.ok, true);
+    assert.equal(tools.gifski.version, "1.32.0");
+    assert.equal(shellReads, 1, "login shell PATH read at most once across agent and tool probes");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

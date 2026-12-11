@@ -391,6 +391,40 @@ test("ChatView merges messages, deduplicates notes, groups inline work steps, an
     );
     assert.match(mcpPausedHtml, /Paused/);
     assert.match(mcpPausedHtml, /Resume edits/);
+
+    // Signed-out and 0-agent states in ChatView: never falsely show green "Ready"; surface inline sign-in / setup bar.
+    const plainProjectData = { projectId: "demo", agents: [], agent: { turns: [], notes: [] }, calls: [], record: data.record };
+    const signedOutApps = [{ kind: "claude-code", label: "Claude Code", state: "signed-out", signIn: "claude auth login" }];
+    const signedOutStatus = chatAgentStatus(plainProjectData, null, signedOutApps, mcpNow);
+    assert.equal(signedOutStatus.status, "Sign in");
+    assert.equal(signedOutStatus.statusKind, "signed-out");
+    assert.equal(signedOutStatus.needsSignIn, true);
+    assert.equal(signedOutStatus.appLabel, "Claude Code");
+
+    const signedOutHtml = renderToStaticMarkup(
+      React.createElement(ChatView, { data: plainProjectData, agent: null, initialApps: signedOutApps, now: mcpNow }),
+    );
+    assert.match(signedOutHtml, /chat-readiness-bar/);
+    assert.match(signedOutHtml, /Claude Code is signed out\./);
+    assert.match(signedOutHtml, /claude auth login/);
+    assert.match(signedOutHtml, /Recheck/);
+
+    const noAgentStatus = chatAgentStatus(plainProjectData, null, [], mcpNow);
+    assert.equal(noAgentStatus.status, "No agent");
+    assert.equal(noAgentStatus.statusKind, "missing");
+    assert.equal(noAgentStatus.needsSetup, true);
+
+    const noAgentHtml = renderToStaticMarkup(
+      React.createElement(ChatView, { data: plainProjectData, agent: null, initialApps: [], onOpenAgentSettings: () => {}, now: mcpNow }),
+    );
+    assert.match(noAgentHtml, /No agent app installed\./);
+    assert.match(noAgentHtml, /Set up agent/);
+
+    // External MCP stays Connected/Working even if built-in CLI apps are signed out.
+    const mcpWithSignedOutCli = chatAgentStatus(mcpData, mcpData.agents[0], signedOutApps, mcpNow);
+    assert.equal(mcpWithSignedOutCli.connectionMode, "mcp");
+    assert.equal(mcpWithSignedOutCli.status, "Working");
+    assert.equal(mcpWithSignedOutCli.needsSignIn, false);
   } finally {
     await vite.close();
   }

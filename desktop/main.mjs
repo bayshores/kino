@@ -194,7 +194,14 @@ if (!app.requestSingleInstanceLock()) {
   const outside = outsideShell(shell, automated);
   installOpenSource({ ipcMain, shell: outside, trustedSender, isClosing: () => stopping || quitting });
   const claudeBundle = app.isPackaged ? path.join(process.resourcesPath, "kino.mcpb") : path.join(root, "release/kino.mcpb");
-  installAgentConnect({ ipcMain, shell: outside, trustedSender, isClosing: () => stopping || quitting, bundle: claudeBundle });
+  installAgentConnect({
+    ipcMain,
+    shell: outside,
+    trustedSender,
+    isClosing: () => stopping || quitting,
+    bundle: claudeBundle,
+    scriptDir: path.join(support, "sign-in"),
+  });
   // A finished render's "Open" (frontend/dashboard/live.jsx): shown in Finder; its file comes from the local service.
   ipcMain.handle("kino:reveal-render", (event, id) => revealRender({ shell: outside, trusted: trustedSender(event) && !stopping && !quitting, id, exists: existsSync,
     where: async (job) => {

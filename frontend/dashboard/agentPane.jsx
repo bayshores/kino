@@ -174,7 +174,7 @@ function NoteBox({ data, agents, to, onTo, onPoint, onSent, inputRef, dimmed = f
  * question's answer) wire its buttons. `underStage` is the stage's history: History on the top
  * line shows and hides it, and the agent's line under the frame takes the answers.
  */
-export const AgentPane = memo(function AgentPane({ data, agent, still, now, view, onView, views, noteLine = null, needs = 0, follow = null, checks = null, onRun, onAnswer, onMaterial, onNoteSent, onSendChat, onStopChat, onSeek, onOpenLibrary, onUndo, onConfirm, onError, underStage = false, stageNoteOpen = false, closing = false, ...pane }) {
+export const AgentPane = memo(function AgentPane({ data, agent, still, now, view, onView, views, noteLine = null, needs = 0, follow = null, checks = null, onRun, onAnswer, onMaterial, onNoteSent, onSendChat, onStopChat, onSeek, onOpenLibrary, onOpenAgentSettings, onUndo, onConfirm, onError, underStage = false, stageNoteOpen = false, closing = false, ...pane }) {
   const tabsRef = useRef(null);
   const noteRef = useRef(null);
   const undoingRef = useRef(false);
@@ -405,6 +405,7 @@ export const AgentPane = memo(function AgentPane({ data, agent, still, now, view
             onSee={() => onView("seen")}
             onUndo={undo}
             onOpenLibrary={onOpenLibrary}
+            onOpenAgentSettings={onOpenAgentSettings}
             dimmed={stageNoteOpen}
           />
         ) : activeView === "agent" ? (

@@ -63,6 +63,7 @@ import { ShareBox } from "./shareBox.jsx";
 import { copyText } from "./copyText.js";
 import { ApprovalCard, ApprovalScreen, CommandLine, ConfirmBox, HelpScreen, ProjectsScreen, TranscriptScreen, TurnScreen, VariantsScreen } from "./screens.jsx";
 import { SettingsScreen } from "./settings.jsx";
+import { refreshAgentApps } from "./promptBox.jsx";
 import { StopCard, StopDone, StopElsewhere, StopScreen, StopsCard, StopSettings } from "./stops.jsx";
 import { BoardScreen } from "./board.jsx";
 import { directionWords } from "./boardRows.js";
@@ -442,6 +443,9 @@ function useDashboardData() {
           if (event.type === "projects" || event.type === "lifecycle") {
             clearTimeout(reloadTimer.current);
             reloadTimer.current = setTimeout(() => load(), 300);
+          }
+          if (event.type === "readiness") {
+            refreshAgentApps(true);
           }
           setData((state) => (state ? applyEvent(state, event) : state));
         },
@@ -2576,6 +2580,7 @@ export function Dashboard() {
           <AgentPane {...paneProps(2)} data={data} agent={askingAgent ?? agentShown} still={still} now={now} view={agentView} onView={setAgentView} needs={needs.length} follow={follow} checks={checks} onRun={run} onAnswer={answer} onUndo={undo} onError={(text) => say(text, true)} onNoteSent={noteSent} onSendChat={sendChat} onStopChat={stopChat} onMaterial={answerMaterial}
             onSeek={(t, targetSceneId) => { stopPlaying(); setView((current) => ({ sceneId: targetSceneId ?? current.sceneId, time: t })); }}
             onOpenLibrary={() => setScreen({ name: "library" })}
+            onOpenAgentSettings={() => setScreen({ name: "settings" })}
             underStage stageNoteOpen={Boolean(draft && !phone)} noteLine={noteLine} views={{
               session, log, checks: log, notes: log,
               seen: <SeenPane data={data} cursor={cursors[3]} enlarged={enlarged} onEnlarge={setEnlarged} still={still} onSelect={pickSeen} bare />,
@@ -2583,7 +2588,7 @@ export function Dashboard() {
         </PaneBoundary>
       ) : null}
       {noteField ?? <Voice data={data} agent={askingAgent ?? agentShown} now={now} scene={visualScene ? scene : null} time={time} still={still} chatOpen={historyShown && agentView === "chat"} busy={busy}
-        onRun={run} onAnswer={answer} onMaterial={answerMaterial} onCancelRender={() => cancelRender()} onStopRecording={stopRecording} onError={(text) => say(text, true)} ask={inlineAsk} onShare={() => setShareOpen(true)} />}
+        onRun={run} onAnswer={answer} onMaterial={answerMaterial} onCancelRender={() => cancelRender()} onStopRecording={stopRecording} onError={(text) => say(text, true)} ask={inlineAsk} onShare={() => setShareOpen(true)} onOpenAgentSettings={() => setScreen({ name: "settings" })} />}
       <PaneBoundary name="Timeline">
         <TimelinePane {...paneProps(3)} data={data} scene={visualScene ? scene : null} time={time} cursor={list === 5 ? cursors[5] : -1} selectedLayer={selectedLayer}
           onSeek={(value) => { stopPlaying(); setView((current) => ({ ...current, time: value })); }} onSelectLayer={selectLayer} onTurn={selectTurn} viewTurn={checkpoint?.turn ?? null}

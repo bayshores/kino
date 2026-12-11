@@ -4,7 +4,8 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { agentLog, boxChat, isWorking, rowSentence } from "./agentView.js";
-import { pickedApp, useAgentApps } from "./promptBox.jsx";
+import { AGENT_APP_DIRECTORY, openSignInTerminal, pickedApp, useAgentApps } from "./promptBox.jsx";
+import { copyText } from "./copyText.js";
 import { noteState, timeOfDay } from "./format.js";
 import { needsYouRows } from "./state.js";
 import * as server from "./api.js";
@@ -38,10 +39,19 @@ function parseTimeMs(iso, fallback = 0) {
   return Number.isFinite(ms) ? ms : fallback;
 }
 
+const SIGN_IN_ERROR_TEXT = /not (logged|signed) in|logged out|sign in|log ?in|unauthenticated|authentication/i;
+
+function signInMetaFor(kind, label = "") {
+  const known = AGENT_APP_DIRECTORY.find((entry) => entry.kind === kind);
+  if (known) return { kind: known.kind, label: label || known.label, signIn: known.signIn };
+  return { kind: kind || null, label: label || "Agent", signIn: "" };
+}
+
 /**
  * Quiet active agent bar state: active app name ("Claude Code", "Codex", "Antigravity", or "Agent"),
  * connection mode ("mcp" | "builtin" | "none"), plain status ("Ready", "Working", "Connected",
- * "Paused", or "Stopped"), and whether Stop or Pause/Resume edits is shown.
+ * "Paused", "Stopped", "Sign in", or "No agent"), and whether Stop, Pause/Resume, or Sign-in
+ * guidance is shown.
  */
 export function chatAgentStatus(data, agent, apps = null, now = Date.now()) {
   const chat = boxChat(data);
@@ -52,14 +62,19 @@ export function chatAgentStatus(data, agent, apps = null, now = Date.now()) {
   const chatRunning = chat?.state === "starting" || chat?.state === "running";
   const agentBusy = Boolean(agent && isWorking(data, agent, now));
   const stopped = Boolean(chat && (chat.stopped || chat.state === "failed") && !chatRunning && !agentBusy);
+  const failedSignedOut = Boolean(chat && chat.state === "failed" && !chat.stopped && SIGN_IN_ERROR_TEXT.test(chat.error ?? ""));
 
   const connectionMode = mcp.active ? "mcp" : (chat || picked.app) ? "builtin" : "none";
-  const appLabel = connectionMode === "mcp"
+  let appLabel = connectionMode === "mcp"
     ? mcp.appLabel
     : (chat?.label || pickedEntry?.label || APP_KIND_LABELS[kindKey] || "Agent");
 
   let status = "Ready";
   let statusKind = "ready";
+  let needsSignIn = false;
+  let needsSetup = false;
+  let signInTarget = null;
+
   if (connectionMode === "mcp") {
     if (mcp.paused) {
       status = "Paused";
@@ -74,6 +89,25 @@ export function chatAgentStatus(data, agent, apps = null, now = Date.now()) {
   } else if (chatRunning || agentBusy) {
     status = "Working";
     statusKind = "working";
+  } else if (apps !== null && picked.found.length === 0) {
+    status = "No agent";
+    statusKind = "missing";
+    needsSetup = true;
+  } else if (
+    (apps !== null && !picked.app && picked.found.length > 0)
+    || (apps !== null && chat?.app && picked.found.some((entry) => entry.kind === chat.app && entry.state === "signed-out"))
+    || failedSignedOut
+  ) {
+    const signedOutEntry = (chat?.app && picked.found.find((entry) => entry.kind === chat.app && entry.state === "signed-out"))
+      ?? picked.found.find((entry) => entry.state === "signed-out")
+      ?? null;
+    signInTarget = signedOutEntry
+      ? { kind: signedOutEntry.kind, label: signedOutEntry.label, signIn: signedOutEntry.signIn || signInMetaFor(signedOutEntry.kind).signIn }
+      : signInMetaFor(chat?.app, chat?.label);
+    if (signInTarget?.label) appLabel = signInTarget.label;
+    status = "Sign in";
+    statusKind = "signed-out";
+    needsSignIn = true;
   } else if (stopped) {
     status = "Stopped";
     statusKind = "stopped";
@@ -81,10 +115,13 @@ export function chatAgentStatus(data, agent, apps = null, now = Date.now()) {
 
   return {
     appLabel,
-    appKind: connectionMode === "mcp" ? (agent?.kind ?? null) : (chat?.app ?? picked.app ?? null),
+    appKind: connectionMode === "mcp" ? (agent?.kind ?? null) : (signInTarget?.kind ?? chat?.app ?? picked.app ?? null),
     connectionMode,
     status,
     statusKind,
+    needsSignIn,
+    needsSetup,
+    signInTarget,
     paused: Boolean(data?.hold?.on),
     canStop: chatRunning,
     canToggleHold: connectionMode === "mcp",
@@ -358,11 +395,16 @@ export function ChatView({
   onSee,
   onUndo,
   onOpenLibrary,
+  onOpenAgentSettings,
+  initialApps,
   dimmed = false,
 }) {
-  const [apps] = useAgentApps(true);
+  const [liveApps, readApps] = useAgentApps(initialApps === undefined);
+  const apps = initialApps !== undefined ? initialApps : liveApps;
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  const [rechecking, setRechecking] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState(false);
   const [statusNote, setStatusNote] = useState(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerPos, setPickerPos] = useState(null);
@@ -425,6 +467,38 @@ export function ChatView({
     return () => clearTimeout(timer);
   }, [statusNote]);
 
+  useEffect(() => {
+    if (!copiedCmd) return undefined;
+    const timer = setTimeout(() => setCopiedCmd(false), 2000);
+    return () => clearTimeout(timer);
+  }, [copiedCmd]);
+
+  const hasDesktopSignIn = Boolean(globalThis.window?.kinoDesktop?.openAgentSignIn);
+
+  const recheckAgents = async () => {
+    if (rechecking) return;
+    setRechecking(true);
+    try { await readApps(true); } finally { setRechecking(false); }
+  };
+
+  const copySignIn = async (command) => {
+    const ok = await copyText(command);
+    if (ok) {
+      setCopiedCmd(true);
+      setStatusNote({ kind: "info", text: "Copied. Run in Terminal, then switch back to kino." });
+    }
+  };
+
+  const launchTerminalSignIn = async (target) => {
+    if (!target?.kind) return;
+    const result = await openSignInTerminal(target.kind);
+    if (result?.ok) {
+      setStatusNote({ kind: "info", text: `Terminal opened for ${target.label}. Switch back to kino after signing in.` });
+    } else if (result?.error) {
+      setStatusNote({ kind: "error", text: result.error });
+    }
+  };
+
   // Position the portaled "+" Studio Picker upward right above the composer, clamped inside the window.
   useLayoutEffect(() => {
     if (!pickerOpen) { setPickerPos(null); return undefined; }
@@ -475,6 +549,16 @@ export function ChatView({
   const sendMessage = async (urgent = false) => {
     const words = text.trim();
     if (!words || sending || !data?.projectId) return;
+    if (header.connectionMode !== "mcp") {
+      if (header.needsSignIn) {
+        setStatusNote({ kind: "error", text: `Sign in to ${header.signInTarget?.label ?? "your agent"} above, then send again.` });
+        return;
+      }
+      if (header.needsSetup) {
+        setStatusNote({ kind: "error", text: "Install an agent app or connect via MCP in Settings before messaging." });
+        return;
+      }
+    }
     setSending(true);
     setStatusNote(null);
     try {
@@ -532,7 +616,11 @@ export function ChatView({
 
   const placeholder = header.connectionMode === "mcp"
     ? (waitingForYou ? `Reply to ${header.appLabel} (MCP)` : `Message ${header.appLabel} (MCP)`)
-    : (waitingForYou ? "Reply to Agent" : "Message Agent");
+    : header.needsSignIn
+      ? `Sign in to ${header.appLabel} to send a message`
+      : header.needsSetup
+        ? "Install an agent app or connect via MCP"
+        : (waitingForYou ? "Reply to Agent" : "Message Agent");
   const hasQueuedMcpNote = header.connectionMode === "mcp" && (data?.agent?.notes ?? []).some((entry) => entry?.status === "new");
   const composerCue = statusNote
     ? statusNote
@@ -540,8 +628,10 @@ export function ChatView({
       ? { kind: "info", text: `Sent to ${header.appLabel} (MCP). It reads this on its next kino call.` }
       : null;
 
+  const showReadinessBar = header.needsSignIn || header.needsSetup;
+
   return (
-    <div role="tabpanel" id="panel-chat" aria-labelledby="tab-chat" className={`chat-view${still ? " still" : ""}`}>
+    <div role="tabpanel" id="panel-chat" aria-labelledby="tab-chat" className={`chat-view${showReadinessBar ? " has-readiness" : ""}${still ? " still" : ""}`}>
       {/* Quiet active agent bar */}
       <header className="chat-agent-bar" aria-label="Active agent">
         <span className={`chat-dot is-${header.statusKind}`} aria-hidden="true" />
@@ -569,6 +659,40 @@ export function ChatView({
         ) : null}
       </header>
 
+      {showReadinessBar ? (
+        <div className="chat-readiness-bar" role="status">
+          <p className="chat-readiness-title">
+            {header.needsSignIn
+              ? `${header.signInTarget?.label ?? "Your agent"} is signed out.`
+              : "No agent app installed."}
+          </p>
+          <div className="chat-readiness-actions">
+            {header.needsSignIn ? (
+              <>
+                {hasDesktopSignIn && header.signInTarget?.kind ? (
+                  <button type="button" className="tb chat-ready-btn is-primary" onClick={() => launchTerminalSignIn(header.signInTarget)}>
+                    Open Terminal
+                  </button>
+                ) : null}
+                {header.signInTarget?.signIn ? (
+                  <button type="button" className="tb chat-ready-cmd" onClick={() => copySignIn(header.signInTarget.signIn)} title="Copy sign-in command">
+                    <code>{header.signInTarget.signIn}</code>
+                    <span>{copiedCmd ? "Copied" : "Copy"}</span>
+                  </button>
+                ) : null}
+              </>
+            ) : onOpenAgentSettings ? (
+              <button type="button" className="tb chat-ready-btn is-primary" onClick={onOpenAgentSettings}>
+                Set up agent
+              </button>
+            ) : null}
+            <button type="button" className="tb chat-ready-btn" disabled={rechecking} onClick={recheckAgents}>
+              {rechecking ? "Checking..." : "Recheck"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {/* Chronological conversation stream */}
       <div
         ref={streamRef}
@@ -585,7 +709,11 @@ export function ChatView({
           <p className="chat-empty">
             {header.connectionMode === "mcp"
               ? `${header.appLabel} is connected over MCP. Live tool steps will appear here as it works.`
-              : "Ask Agent to adjust timing, add a 3D scene, or refine a shot."}
+              : header.needsSignIn
+                ? `Sign in to ${header.appLabel} above to message it about this video.`
+                : header.needsSetup
+                  ? "Install an agent app or connect via MCP above to message it about this video."
+                  : "Ask Agent to adjust timing, add a 3D scene, or refine a shot."}
           </p>
         ) : null}
 
