@@ -22,6 +22,7 @@ import { isRecord } from "../../engine/numbers.js";
 import { boardProblem, problem, round, sceneLabel } from "./blocks-helpers.mjs";
 import { BOARD_MOVE_ALIASES, BOARD_MOVE_NAMES, referenceHelp } from "./blocks-translate.mjs";
 
+// The text fields that, left out, give a shot's words their job's treatment (y follows them).
 const TEXT_DEFAULTED = ["family", "weight", "size", "fill"];
 
 /** Moves the saved board's shot boundaries to follow retime {snap:"song"} cuts. */
@@ -45,6 +46,7 @@ export function followBoardCuts(document, scene, moved) {
 }
 
 export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedRefs, liftShots, boardPace, boardType }) {
+  // The library's videos, pictures and sounds, found by a layer (its src), id, src or name.
   async function boardMedia(document, work) {
     work.mediaList ??= await listMedia();
     const list = work.mediaList.filter((item) => /^(?:video|image|audio)\//.test(String(item.mime ?? "")));
@@ -70,11 +72,15 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
     };
   }
 
+  // The end of the sent shots (the latest cue + dur), or null when none has numbers.
   function shotsEndOf(shots) {
     const ends = (Array.isArray(shots) ? shots : []).map((shot) => Number(shot?.cue) + Number(shot?.dur)).filter((end) => Number.isFinite(end) && end > 0);
     return ends.length ? Math.max(...ends) : null;
   }
 
+  // The audio layer of board {music:"<imported sound>"}: the main scene's own layer of that file
+  // when it has one, else a new one from 0 s, as long as the shots (or the scene) and at most the
+  // file. A scene shorter than that grows to it; the receipt says both.
   function songLayer(scene, file, shotsEnd, work) {
     const placed = scene.layers.find((layer) => layer.type === "audio" && layer.src === file.src);
     if (placed) return placed;
@@ -93,6 +99,11 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
     return layer;
   }
 
+  // music: "none", an audio layer that plays in the main scene (its id is kept), or an imported
+  // sound that is no layer yet (its src or id): the board adds its audio layer to the main
+  // scene from 0 s for as long as the shots run (at most the file's length), and the scene grows
+  // to hold it, so a board can carry the song's cues before anything is built. The same sound
+  // sent again reuses the layer it added.
   function boardMusic(document, scene, ref, work, add, { media = null, shotsEnd = null } = {}) {
     if (ref === undefined || ref === null) {
       add("missing_layer", 'the board has no music: name the music layer, or say "none" if there is no music.');
@@ -104,6 +115,10 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
     try { id = typeof ref === "string" && work.resolver ? work.resolver.resolve(ref, "layer") : null; }
     catch (error) { suggestions = error.suggestions ?? []; }
     let layer = id ? document.scenes.flatMap((item) => item.layers).find((entry) => entry.id === id) : null;
+    // The file's src or id adds a layer, and so does the imported sound whose whole file name it is
+    // ("song.mp3", extension included; 3 refusals in 17 runs) when no layer has that name; the receipt
+    // says which file it took. A bare name ("song") stays a layer's name: a deleted layer's name is
+    // refused, not quietly replaced by a file of the same name.
     if (!layer && typeof ref === "string" && media) {
       const file = media(ref, ["audio"]);
       const named = file.src && !/^\/api\/media\//.test(ref) && file.id !== ref && String(file.name ?? "").toLowerCase() === ref.trim().toLowerCase();
@@ -125,6 +140,7 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
       add("bad_shot", rule);
       return [];
     }
+    // Each entry over the limit is named, so one retry fixes them all.
     const long = value.map((entry, index) => [index, entry.trim().length]).filter(([, length]) => length > limit);
     for (const [index, length] of long) add("bad_shot", `${name}[${index}] is ${length} characters, limit ${limit}.`);
     return long.length ? [] : value.map((entry) => entry.trim());
@@ -136,6 +152,7 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
     return value.trim();
   }
 
+  // media, in, crop and subject of a shot (or of an option, where `partial` holds what it gave).
   function boardFootage(shot, where, { media, add, frame, partial = null }) {
     const fields = {};
     const keep = (key, value) => { if (!partial || Object.hasOwn(partial, key)) fields[key] = value; };
@@ -156,6 +173,7 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
       if (!crop) add("bad_shot", `${where} crop is [x, y, w, h] in % of the source: each from 0 to 100, w and h above 0, x + w and y + h at most 100.`);
       else {
         keep("crop", crop);
+        // The crop has the video's shape on the file's pixels, within 2%.
         if (file?.width > 0 && file?.height > 0) {
           const shape = (crop[2] * file.width) / (crop[3] * file.height);
           const wanted = frame.width / frame.height;
@@ -190,6 +208,7 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
     return { fields, file };
   }
 
+  // A family kino has: installed, or in the font catalog (set_font downloads catalog fonts).
   async function boardFamily(document, family, work) {
     const key = (name) => String(name ?? "").trim().toLowerCase();
     const fonts = await fontsOf(document, work);
@@ -203,6 +222,7 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
     return { suggestions: closest(family, [...installed, ...families.map((entry) => entry.family)]) };
   }
 
+  // text.more: the shot's other texts, each {text, size, y} in its own place; family, weight and fill left out are the first text's.
   async function boardMore(document, value, first, where, { add, work }) {
     const keys = ["text", "family", "weight", "size", "y", "fill"];
     const ok = (line) => isRecord(line) && Object.keys(line).every((key) => keys.includes(key)) && typeof line.text === "string" && line.text.trim() && line.text.trim().length <= BOARD_LIMITS.text
@@ -227,9 +247,11 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
     return lines;
   }
 
+  // text: "none", or {text, family, weight, size, y, fill} with kino's defaults, in a font kino has.
   async function boardText(document, scene, value, where, { add, work, type = null, footage = null }) {
     if (value === NONE) return NONE;
     const keys = ["text", "family", "weight", "size", "y", "fill", "until", "more"];
+    // Too long is one problem among the rest: the other checks still run, so one refusal names all.
     const long = isRecord(value) && typeof value.text === "string" && value.text.trim().length > BOARD_LIMITS.text;
     if (long) add("bad_shot", `${where} text.text is ${value.text.trim().length} characters, limit ${BOARD_LIMITS.text}.`);
     if (!isRecord(value) || Object.keys(value).some((key) => !keys.includes(key)) || typeof value.text !== "string" || !value.text.trim()
@@ -237,6 +259,7 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
       add("bad_shot", `${where} text is "none" or {text (up to ${BOARD_LIMITS.text} characters), family?, weight?, size?, y?, fill?, until?, more?}.`);
       return NONE;
     }
+    // Fields left out take the job's treatment (subtitle or payoff, engine/typeRoles.js), printed on the answer.
     const treat = type && TEXT_DEFAULTED.some((key) => value[key] === undefined)
       ? { scene, labels: type.labels, text: value.text.trim(), advance: type.advance, follow: type.follow?.(type.job, typeof value.family === "string" && value.weight === undefined ? value.family : null) ?? null,
         face: { family: typeof value.family === "string" ? value.family.trim() : undefined, weight: Number.isInteger(value.weight) ? value.weight : undefined }, largest: type.largest ?? null } : null;
@@ -245,12 +268,15 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
     const center = given ? Math.round(((given.y + given.height / 2) / scene.height) * 100) : 20;
     const text = { text: value.text.trim(), family: value.family?.trim() ?? given?.fontFamily ?? "Inter", weight: value.weight ?? given?.fontWeight ?? 700,
       size: value.size ?? given?.fontSize ?? Math.round(scene.height * 0.05), y: value.y ?? center, fill: value.fill ?? given?.fill ?? "#ffffff" };
+    // The fill against the shot's own picture behind the words' box (the box the build gives them), read
+    // at the shot's in-point: its clip is not a layer yet, so the scene's background would be read instead.
     if (job && value.fill === undefined && footage?.file && type.behind && typeof text.size === "number" && typeof text.y === "number") {
       const height = text.size * 1.3;
       const box = { x: scene.width * 0.05, y: (text.y / 100) * scene.height - height / 2, width: scene.width * 0.9, height };
       const video = footage.file.kind === "video";
       const picture = { type: video ? "video" : "image", src: footage.file.src, name: footage.file.name, ...shotBox(Array.isArray(footage.crop) ? footage.crop : WHOLE, footage.file, scene),
         ...(video ? { mediaStart: 0, mediaOffset: typeof footage.in === "number" ? footage.in : 0 } : {}) };
+      // As picturesUnder counts it: the picture is behind the words when it covers half their box, else the background shows.
       const overlap = Math.max(0, Math.min(picture.x + picture.width, box.x + box.width) - Math.max(picture.x, box.x))
         * Math.max(0, Math.min(picture.y + picture.height, box.y + box.height) - Math.max(picture.y, box.y));
       const color = overlap / Math.max(1, box.width * box.height) >= 0.5 ? await type.behind(picture, box).catch(() => null) : null;
@@ -271,6 +297,9 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
     const family = await boardFamily(document, text.family, work);
     if (family.found) {
       text.family = family.found;
+      // A face kino has by name but has not loaded (a catalog family, or a weight the family lacks here):
+      // said now with the face the build would draw instead and the call that loads it (face-at-call.mjs).
+      // One line per face: shots asking the same face are named together on it.
       const off = Number.isInteger(text.weight) ? faceOff({ fontFamily: text.family, fontWeight: text.weight }, await fontsOf(document, work)) : null;
       if (off) {
         const said = (work.boardFaces ??= new Map()).get(off.asked);
@@ -284,6 +313,7 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
     } else add("bad_shot", `${where} text family ${JSON.stringify(text.family)} is not a font kino has (library {topic:"fonts", search:${JSON.stringify(text.family)}}).`, family.suggestions);
     if (typeof text.size === "number") text.size = Number(text.size.toFixed(1));
     if (typeof text.y === "number") text.y = Number(text.y.toFixed(1));
+    // until: the id of the shot the words stay until, or a second of the video (checked against the shots in applyBoard).
     if (value.until !== undefined) {
       const named = typeof value.until === "string" && /^[A-Za-z0-9_-]{1,24}$/.test(value.until);
       const second = typeof value.until === "number" && Number.isFinite(value.until) && value.until > 0;
@@ -292,10 +322,14 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
       else add("bad_shot", `${where} text until is the id of the shot the words stay until, or the second of the video they stay until.`);
     }
     if (value.more !== undefined) text.more = await boardMore(document, value.more, text, where, { add, work });
+    // Two texts written as one ("kino / your agent edits video") are drawn as one line: say where the second goes.
     else if (/\s[/|]\s/.test(text.text)) work.notes.push(`board ${where} text ${JSON.stringify(text.text.slice(0, 40))} is one text, drawn as one line: words in a second place go in text.more:[{text, size, y}]`);
     return long ? NONE : text;
   }
 
+  // sound: "none", {media, what}: a sound file the person sent (an audio or video file, or layer),
+  // and/or keep: the shot's clip keeps its own sound, "all" or [from, to] file seconds inside what
+  // the shot plays (engine/boardSound.js; building the board keeps it with keep_line).
   function boardSound(value, where, { media, add, shot, speed, video }) {
     if (value === NONE) return NONE;
     const rule = `${where} sound is "none", {media, what (up to ${BOARD_LIMITS.what} characters)} for a sound to add, {keep:"all" | [from, to]} for the clip's own sound (file seconds), or both`;
@@ -305,8 +339,10 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
       const plays = video && typeof shot.in === "number" && typeof shot.dur === "number" ? [shot.in, Number((shot.in + shot.dur * speed).toFixed(3))] : null;
       const span = Array.isArray(value.keep) && value.keep.length === 2 && value.keep.every((item) => typeof item === "number" && Number.isFinite(item)) ? value.keep : null;
       if (!plays) add("bad_shot", `${where} sound.keep keeps a video clip's own sound: the shot needs a video media and its in.`);
+      // keep:true is read as "all" (the guess a weak agent sends first; the skeptic's proof run).
       else if (value.keep === "all" || value.keep === true) keep = "all";
       else if (!span || !(span[1] > span[0])) add("bad_shot", `${rule}.`);
+      // At least 0.1 s of it inside what the shot plays (keep_line's shortest stretch).
       else if (Math.min(span[1], plays[1]) - Math.max(span[0], plays[0]) < 0.1) add("bad_shot", `${where} sound.keep [${span.join(", ")}] is outside what the shot plays: file ${sec(plays[0])}–${sec(plays[1])} s.`);
       else keep = [round(Math.max(span[0], plays[0])), round(Math.min(span[1], plays[1]))];
       if (value.media === undefined && value.what === undefined) return keep ? { keep } : NONE;
@@ -322,6 +358,7 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
     return long ? NONE : { media: file.src, what: value.what.trim(), ...(keep ? { keep } : {}) };
   }
 
+  // One shot, checked and filled in (text defaults), or what is wrong with it (`add`).
   async function boardShot(document, scene, shot, n, { media, add, work, refHelp, last = false, type = null }) {
     if (!isRecord(shot)) { add("bad_shot", `shot ${n} is {cue, dur, pacing, media, in, crop, subject, follow, text, sound, why}.`); return {}; }
     const keys = ["id", "cue", "dur", "pacing", ...SHOT_LAYERS, "move", "why", "speed", "lift", "drop", "alts"];
@@ -337,12 +374,15 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
     const speed = number(shot.speed) && shot.speed >= 0.05 && shot.speed <= 16 ? shot.speed : 1;
     if (!PACING.includes(shot.pacing)) add("bad_shot", shot.pacing === undefined ? `shot ${n} has no pacing: beat_cut, phrase_flow or free.` : `shot ${n} pacing is beat_cut, phrase_flow or free.`, closest(String(shot.pacing ?? ""), PACING));
     const why = boardWhy(shot.why, `shot ${n}`, add);
+    // A move named by an alias (slow-push, push-in, an old name) is saved under the name it stands for.
+    // Case, spaces and underscores are not part of a name: "Whip Pan" and "whip_pan" are whip-pan.
     const spelled = isRecord(shot.move) && typeof shot.move.name === "string" ? shot.move.name.trim().toLowerCase().replace(/[\s_]+/g, "-") : "";
     const alias = BOARD_MOVE_ALIASES[spelled] ?? (spelled && spelled !== shot.move.name && BOARD_MOVE_NAMES.has(spelled) ? spelled : undefined);
     if (alias && !BOARD_MOVE_NAMES.has(shot.move.name)) {
       work.notes.push(`shot ${n} move "${shot.move.name}" → ${alias}`);
       shot = { ...shot, move: { ...shot.move, name: alias } };
     }
+    // move: the designed move (engine/board.js), every bad field named at once.
     const wrong = shot.move === undefined ? [] : moveProblems(shot.move, `shot ${n} move`, (name) => BOARD_MOVE_NAMES.has(name), { refHelp });
     for (const message of wrong) {
       const near = /name "/.test(message) && /is not a kino move or preset/.test(message) ? closest(String(shot.move.name), [...BOARD_MOVE_NAMES]) : [];
@@ -361,6 +401,10 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
     if (footage.file?.kind === "video") {
       if (!number(shot.in) || shot.in < 0) add("bad_shot", `shot ${n} is a video: in is the file second it starts at (0 or more).`);
       else if (footage.file.duration > 0 && number(shot.dur) && shot.in + shot.dur * speed > footage.file.duration + ONE_FRAME) {
+        // The fixes, with their numbers: the speed that makes the rest of the file fill the shot (one
+        // field, the cuts stay: the retry's fix), an earlier in when the file is long enough, and a
+        // shorter shot with the next shot starting at its new end (the board takes no gap, so a
+        // shorter last shot is not offered).
         const left = footage.file.duration - shot.in;
         const floor2 = (value) => Math.floor(value * 100 + 1e-6) / 100;
         const fitSpeed = left > 0 ? floor2(left / shot.dur) : 0;
@@ -394,6 +438,11 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
     return result;
   }
 
+  // The shots (mutated) moved off a file cut they cross by under NEAR_CUT, and the receipt lines:
+  // what moved, and every crossing left as given with the cut's file second, its scene second and
+  // the trim that would end the span before it (engine/spanCuts.js). Saved cuts only.
+  // A shot sent as the saved board has it (same id, file, in, length and speed) is left as saved:
+  // its in-point may be what the person approved, so a slide is only stated.
   function moveOffFileCuts(shots, media, savedShots = []) {
     const moved = [], stated = [];
     const left = { "more than one cut": "it crosses more than one cut", sound: "it keeps a range of the clip's own sound, in file seconds", file: "the slide would leave the file", cut: "the slid span would cross another cut", saved: "the saved board has this shot as sent" };
@@ -420,11 +469,15 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
 
   // Shared helpers for snapBoard and snapBoardToRhythm: file-length guard and coverage-checked commit.
   const shotFitsFile = (files) => (shot, dur) => {
+    // A shorter shot always fits: one saved past a file that changed since is not held by this.
     if (dur <= shot.dur || typeof shot.media !== "string" || shot.media === NONE || typeof shot.in !== "number") return true;
     const file = files(shot.media, ["video"]);
     return !(file.duration > 0 && shot.in + dur * (shot.speed ?? 1) > file.duration + ONE_FRAME);
   };
   function commitBoardCutSnap(document, old, shots, work) {
+    // Only the cut times change, so the saved shots are not checked again (a font or file that
+    // changed since would refuse a call that touches neither; run 8's copy did). The board still
+    // covers the music with no gap.
     const board = { ...old, shots };
     const gap = boardCoverage(board, boardSpan(document, board));
     if (gap) throw boardProblem(gap.code, gap.message);
@@ -432,6 +485,10 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
     work.notes.push(`board r${document.board.rev}: ${shots.length} shots, cut times only`);
   }
 
+  // board {end: seconds}: the saved board's last shot ends there (longer or shorter); every other
+  // shot stays. The one call a board_gap at the end of the music or video gives. Sent with shots,
+  // it saves them first. The last shot's file is not measured here: compose from board reports a
+  // shot that runs past its file.
   async function endBoard(document, operation, work) {
     if (typeof operation.end !== "number" || !Number.isFinite(operation.end) || operation.end <= 0) throw boardProblem("bad_shot", "end is the second the last shot ends at, a number above 0.");
     if (operation.shots !== undefined) {
@@ -451,6 +508,8 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
     work.notes.push(`board r${document.board.rev}: last shot (${old.shots.length}) now ends at ${sec(operation.end)} s (was ${sec(last.cue + last.dur)} s), nothing else changed`);
   }
 
+  // board {snap:"rhythm"}: the saved board's cuts move onto the rhythm-N marks borrow_rhythm lent
+  // (backend/skeleton.mjs cutsOnMarks), so borrow then board is two calls.
   async function snapBoardToRhythm(document, old, work) {
     const marks = (document.cues ?? []).filter((cue) => cue.kind === "marker" && /^rhythm-\d+$/.test(String(cue.name)) && Number.isFinite(cue.time)).map((cue) => cue.time);
     if (!marks.length) { work.notes.push(`board r${old.rev}: no change (no rhythm-N marks: edit {ops:[{op:"borrow_rhythm", ref:"yt:<id>"}]} lends them)`); return; }
@@ -462,8 +521,13 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
     work.notes.push(`snap rhythm: ${moved.length} of ${shots.length - 1} cuts moved onto the ${marks.length} rhythm marks (most ${sec(most)} s): ${moved.slice(0, 12).map((entry) => `${sec(entry.from)}→${sec(entry.to)}`).join(", ")}${moved.length > 12 ? ", …" : ""} · shot lengths now ${shots.map((shot) => sec(shot.dur)).join(" ")}${kept.length ? ` · ${kept.length} stayed (a shot would run past its clip file)` : ""}`);
   }
 
+  // board {snap:"beats"}: only when asked, the saved board's cuts after the song's turn move onto
+  // the measured beat times look board lists (board-pace.mjs), then the board is saved as any
+  // board call (a move past the tolerances lapses an approval, and the answer says so).
   async function snapBoard(document, operation, work) {
+    // true and "beat" are the words an agent guesses first: they mean the same as "beats".
     if (![true, "beat", "beats", "rhythm"].includes(operation.snap)) throw boardProblem("bad_shot", 'snap is "beats" or "rhythm": board {snap:"beats"} moves the cuts after the song\'s turn onto its measured beats; board {snap:"rhythm"} moves them onto the rhythm-N marks borrow_rhythm lent.');
+    // Sent with a whole board: that board is saved first, then its cuts are snapped (one call).
     if (operation.shots !== undefined) {
       const { snap: _snap, ...whole } = operation;
       await applyBoard(document, whole, work);
@@ -477,6 +541,8 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
       work.notes.push(`board r${old.rev}: no change (${why})`);
       return;
     }
+    // A shot that a move would lengthen past the end of its clip file keeps its old cut time (only
+    // this is checked again; a font or file problem elsewhere does not refuse the snap).
     const files = await boardMedia(document, work);
     const { shots, moved, kept } = cutsOnBeats(old.shots, { turn: facts.turn.at, times: facts.times, fits: shotFitsFile(files) });
     const stayed = kept.length ? ` · ${kept.length} cut${kept.length === 1 ? "" : "s"} stayed because a shot would run past the end of its clip file: ${kept.map((entry) => `${sec(entry.at)} s (the beat at ${sec(entry.to)} s)`).join(", ")}` : "";
@@ -486,6 +552,8 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
     work.notes.push(`snap: ${moved.length} cut${moved.length === 1 ? "" : "s"} after the ${facts.turn.kind} at ${sec(facts.turn.at)} s moved onto the beat (every ${facts.beats === 1 ? "beat" : `${facts.beats} beats`}; most ${sec(most)} s): ${moved.map((entry) => `${sec(entry.from)}→${sec(entry.to)}`).join(", ")}${stayed}`);
   }
 
+  // Every problem is collected, so the refusal names the first and counts the rest; nothing is
+  // saved unless the whole board is right.
   async function applyBoard(document, operation, work) {
     if (operation.snap !== undefined) return snapBoard(document, operation, work);
     if (operation.end !== undefined) return endBoard(document, operation, work);
@@ -503,24 +571,31 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
     if (!Array.isArray(sent) || !sent.length || sent.length > BOARD_LIMITS.shots) add("bad_shot", `shots is a list of 1 to ${BOARD_LIMITS.shots} shots.`);
     const shots = [];
     const refHelp = referenceHelp(await savedRefs?.(document));
+    // Words sent without a family, weight, size, fill or y take their job's treatment (engine/typeRoles.js):
+    // the spine's payoff beat (else a short last word) as a payoff, every other line as a subtitle.
     const sentShots = Array.isArray(sent) ? sent.slice(0, BOARD_LIMITS.shots) : [];
     const open = sentShots.some((shot) => isRecord(shot?.text) && TEXT_DEFAULTED.some((key) => shot.text[key] === undefined));
     const type = open ? { labels: [], skipped: [], spine: null, advance: null, follow: null, ...((await boardType?.(document, work).catch(() => null)) ?? {}) } : null;
     const roles = type ? shotRoles(sentShots.map((shot) => (isRecord(shot) ? shot : {})), {}, type.spine) : [];
+    // Only a timed payoff beat places the payoff (shotRoles); an untimed one leaves the last shot to its words.
     const spinePayoff = Array.isArray(type?.spine) && type.spine.some((beat) => beat?.role === "payoff" && Number.isFinite(beat.from) && Number.isFinite(beat.to) && beat.to > beat.from);
+    // A short line that reads as a payoff word (textJob: under 4 words, no sentence mark) is one on any shot.
     const jobOf = (shot, index) => ((roles[index] === "payoff" && spinePayoff) || textJob(shot?.text?.text) === "payoff" ? "payoff" : "subtitle");
     const typed = [];
     for (const [index, shot] of sentShots.entries())
       shots.push(await boardShot(document, scene, shot, index + 1, { media, add, work, refHelp, last: index === sent.length - 1, type: type && { ...type, job: jobOf(shot, index), typed } }));
+    // Printed after the board line when the board changes: the values each shot's words took, and why a saved type label was not used.
     const typeNotes = typed.length ? [...typed.slice(0, 4), ...(typed.length > 4 ? [`board text: ${typed.length - 4} more shots took their job's treatment the same way`] : []),
       ...type.skipped.slice(0, 2).map((entry) => `type label ${entry.ref} @${entry.at} not used: ${entry.why}`)] : [];
     if (!problems.length) {
+      // A shot sent without an id keeps the id of the shot it continues (engine/board.js).
       keepShotIds(shots, document.board?.shots ?? []);
       const ids = new Map();
       shots.forEach((shot, index) => {
         if (ids.has(shot.id)) add("bad_shot", `shot ${index + 1} id "${shot.id}" is shot ${ids.get(shot.id)}'s too: ids are unique.`);
         ids.set(shot.id, index + 1);
       });
+      // Words held past their shot: the shot they stay until is this one or a later one, and the second is in the video.
       shots.forEach((shot, index) => {
         const until = shot.text?.until;
         if (until === undefined) return;
@@ -530,6 +605,8 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
           : `shot ${index + 1} text until ${until} is past the end of the ${sec(scene.duration)} s video.`);
       });
     }
+    // A shot whose span of its file runs across the file's own cut shows frames of another shot:
+    // under a quarter second at either end the span is slid off the cut; longer is stated.
     const cutNotes = problems.length ? [] : moveOffFileCuts(shots, media, document.board?.shots);
     const board = { music, calls: lists.calls, open: lists.open, shots: shots.map(({ id, ...shot }) => ({ id, ...shot })) };
     const span = problems.length ? null : boardSpan(document, board);
@@ -540,10 +617,13 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
       const rest = problems.slice(1, 9).map((item) => item.message);
       const more = problems.length > 1
         ? ` Also: ${rest.join(" ")}${problems.length > 9 ? ` (+${problems.length - 9} more)` : ""}` : "";
+      // A shot that runs past its file: the retry's fix is the agent's own shots with the speed that
+      // fills the shot (the cuts stay where they are); the message names the shorter shot too.
       const fixes = problems.filter((item) => item.fix && Array.isArray(sent));
       const retryWith = fixes.length ? { shots: sent.map((shot, index) => { const fix = fixes.find((item) => item.fix.shot === index + 1)?.fix; return fix ? { ...shot, speed: fix.speed } : shot; }) } : null;
       throw boardProblem(first.code, `${first.message}${more}`, first.suggestions, retryWith);
     }
+    // Only a real change raises the board's rev: the board as parseDocument keeps it, compared.
     const old = document.board;
     const kept = normalizeBoard({ board: { rev: (old?.rev ?? 0) + 1, ...board } }).board;
     if (old && JSON.stringify({ ...old, rev: kept.rev }) === JSON.stringify(kept)) { work.notes.push(`board r${old.rev}: no change`, ...cutNotes); return; }
@@ -551,11 +631,17 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
     const last = board.shots.at(-1);
     work.notes.push(`board r${document.board.rev}: ${board.shots.length} shot${board.shots.length === 1 ? "" : "s"}, ${sec(board.shots[0].cue)}–${sec(last.cue + last.dur)} s, ${span.music ? `music ${span.music}` : "no music"} · look {mode:"board"} shows it`);
     work.notes.push(...cutNotes, ...typeNotes);
+    // A shot's words that are a stand-in ("lyric line 1"): check blocks the final render (placeholder_text); the song's own words fill them.
     const standIns = board.shots.map((shot, index) => ({ n: index + 1, text: shot.text?.text })).filter((shot) => typeof shot.text === "string" && placeholderText(shot.text));
     if (standIns.length) work.notes.push(`board shot${standIns.length === 1 ? "" : "s"} ${standIns.map((shot) => shot.n).join(", ")} say${standIns.length === 1 ? "s" : ""} a stand-in (${standIns.slice(0, 3).map((shot) => `"${shot.text}"`).join(", ")}): for a lyric video the words are the song's own: once the board is built, edit {ops:[{op:"add_captions", scene:"<scene>", song:"<song layer>", replace:"placeholders"}]} puts them on those text layers, in their style and time (no typing by hand)`);
+    // What plays on the song's drop and section starts, and whether it was shown before (facts only).
     work.notes.push(...boardCueLines(await Promise.resolve(boardPace?.(document, { cuesOnly: true })).catch(() => null)));
   }
 
+  // The storyboard built in its main scene: one layer per shot in board order, the board's music
+  // layer kept where the board placed it. Building again replaces only what it made (board-*);
+  // a clip of the board's files that starts at 0 s (the whole source clip, put in to look at it,
+  // references/storyboard.md) goes, and the receipt names it.
   async function applyFromBoard(document, work) {
     if (!runOps) throw problem('compose {from:"board"} needs kino\'s agent service.');
     const scene = mainScene(document);
@@ -587,15 +673,18 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
     const unplaced = [];
     for (const { n, name, op, said, reason, call, layer, cue, dur, before } of built.moves) {
       if (!op) {
+        // The reason and the one call that places it; a name that is no move op is a preset, a transition or a recipe.
         const how = call ?? (PRESET_DEFINITIONS[name] ? `edit {ops:[{op:"add_animation",layer:"${layer}",preset:"${name}",start:${cue},duration:${dur}}]}`
           : TRANSITION_NAMES.includes(name) ? (before ? `edit {ops:[{op:"recipe",name:"${name}",out:"${before}",in:"${layer}"}]}` : `give shot ${n} move {none:"cut"} (edit board): a transition joins the shot before it`)
             : `library {topic:"moves", name:"${name}"} for its fields`);
         unplaced.push(`shot ${n} ${name}: ${reason ?? "no move op of that name"}: ${how}`);
         continue;
       }
+      // A move compose filled in itself says what it chose and the op that changes it.
       try { next = await runOps(next, [{ ...op, ...where }]); placed.push(said ? `${name} (shot ${n}: ${said}; ${JSON.stringify(op)} changes it)` : `${name} (shot ${n})`); }
       catch (error) { unplaced.push(`shot ${n} ${name}: ${String(error.message).slice(0, 120)} edit {ops:[${JSON.stringify(op)}]}`); }
     }
+    // A shot that fades in at its cue starts under the shot before it, so no join shows the bare background.
     const joins = entranceJoinOps(next.scenes.find((item) => item.id === scene.id) ?? scene, board);
     if (joins.length) {
       try {
@@ -603,6 +692,7 @@ export function createBoardOps({ fontsOf, listMedia, fontCatalog, runOps, savedR
         work.notes.push(...joins.map((join) => join.note));
       } catch (error) { work.notes.push(`join not kept under a fade: ${String(error.message).slice(0, 120)}`); }
     }
+    // A shot's lift: lift_dark on its layer, the shots with lift:true in one call (one median), each target its own.
     const lifts = new Map();
     for (const shot of board.shots) {
       if (shot.lift === undefined || shot.media === NONE) continue;

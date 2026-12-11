@@ -12,7 +12,7 @@ import { estimateTextTokens } from "../meter.mjs";
 import { speechPieces, speechWords } from "../../engine/speech.js";
 import { RENDER } from "./crew-locks.mjs";
 import { callText } from "./next-call.mjs";
-import { AgentError, ANSWER_TOKEN_LIMIT, compact, NARROWER_CALL, pngTokens } from "./service-help.mjs";
+import { AgentError, ANSWER_TOKEN_LIMIT, capCache, compact, NARROWER_CALL, pngTokens } from "./service-help.mjs";
 
 export function createServiceLive(ctx) {
   const { agentDirectory, agentState, caller, deps, judge, now, savedAgent, store, transcripts } = ctx;
@@ -199,7 +199,7 @@ export function createServiceLive(ctx) {
     if (!deps.live || !projectId || !document) return;
     liveDocs.delete(String(projectId));
     liveDocs.set(String(projectId), document);
-    if (liveDocs.size > LIVE_DOCS_KEPT) liveDocs.delete(liveDocs.keys().next().value);
+    capCache(liveDocs, LIVE_DOCS_KEPT);
   }
 
   async function liveDocument(wanted) {

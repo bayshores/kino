@@ -39,6 +39,9 @@ export {
 };
 
 const CHANGED_PIXELS = 8;
+// `renderSettings` (optional) answers the dashboard's machine settings now ({ graphics, … }): the
+// card that draws a frame, which is also part of the frame's cache key (it can change pixels).
+// The most stills one render draws (renderStills takes 1 to 600).
 const STILLS_MOST = 600;
 
 /**
@@ -48,18 +51,26 @@ const STILLS_MOST = 600;
 export function createLook({ cache, outDirectory, mediaRoot, renderSettings }) {
   let saved = 0;
   let trimming = null;
+  // Script layer failures seen since the last takeWarnings() (each sentence once).
   const scriptProblems = new Set();
 
   function noteScriptProblems(sentences) {
     for (const sentence of sentences) if (scriptProblems.size < 8) scriptProblems.add(sentence);
   }
 
+  // One frame at `width` pixels wide, from cache when possible. Returns { key, png }.
+  // `height` too lets a frame be drawn larger than the scene (zoom draws small layers at 2×);
+  // with only a width, export keeps the scene's own height as the limit.
   async function frameKey(prepared, time, width, height, render) {
+    // The project's shutter (update_project {shutterAngle}) draws the real motion blur, bounded to
+    // LOOK_MOTION_SAMPLES moments; without it look keeps the cheap smear (previewBlur.js).
     const shutter = sceneShutterOptions(prepared.scene);
     const options = {
       format: "png", time: Math.min(time, prepared.scene.duration), width, ...(height ? { height } : {}),
       ...(shutter.shutterAngle ? { ...shutter, fps: shutterFps(prepared.scene) } : {}),
     };
+    // Only the layers that may show at this time count (stillKeyScene): an agent's edit to one
+    // layer redraws the timeline thumbnails and sheet frames that layer is on, not all of them.
     const keyScene = stillKeyScene(prepared.scene, options.time, { fps: shutter.shutterAngle ? shutterFps(prepared.scene) : undefined });
     const contentKey = await renderContentKey(keyScene, options, {
       fonts: prepared.fonts, mediaRoot, scope: prepared.scene.id, graphics: graphicsCacheInput(render.graphics),
@@ -67,18 +78,25 @@ export function createLook({ cache, outDirectory, mediaRoot, renderSettings }) {
     return { options, key: hash(`${RENDERER_VERSION}\n${sceneKey(keyScene, prepared.fonts)}\n${contentKey}\npreview-blur`).slice(0, 40) };
   }
 
+  // `signal` stops the drawing (the dashboard's stage no longer wants the frame).
   async function frame(prepared, time, width, height, { signal } = {}) {
     const render = renderSettings?.() ?? {};
     const { options, key } = await frameKey(prepared, time, width, height, render);
     const cached = await cache.get(key);
     if (cached) return { key, png: cached, cached: true };
+    // Look shows the motion blur a final render has (previewBlur.js), drawn cheaply.
     const output = await exportScene(prepared.scene, options, { mediaRoot, fonts: prepared.fonts, render, previewBlur: true, signal, checkCache: checkPictures });
     const failed = (output.warnings ?? []).filter((warning) => warning.code === "script-layer-error").map((warning) => warning.message);
+    // A frame whose script layer failed is drawn without it and never kept: the next look tries again.
     if (failed.length) noteScriptProblems(failed);
     else await cache.set(key, output.buffer);
     return { key, png: output.buffer, cached: false };
   }
 
+  // The frames at several times of one scene, as frame() draws them, in order. The ones not in
+  // the cache are drawn together (renderStills): one FFmpeg run per video stretch and one
+  // Chromium for all of them, instead of one export each.
+  // `height` (optional) draws the frames larger than the scene, as zoom does (a layer's crop).
   async function frames(prepared, times, width, height) {
     const render = renderSettings?.() ?? {};
     const found = [];
@@ -110,6 +128,7 @@ export function createLook({ cache, outDirectory, mediaRoot, renderSettings }) {
     await mkdir(directory, { recursive: true, mode: 0o700 });
     const file = path.join(directory, `${mode}-${hash(buffer).slice(0, 12)}.png`);
     await writeFile(file, buffer, { mode: 0o600 });
+    // Every 50th picture (and the first), the oldest ones go, in the background.
     if (saved++ % 50 === 0) trimming ??= trimOutPictures(outDirectory).catch(() => {}).finally(() => { trimming = null; });
     return file;
   }
@@ -117,8 +136,10 @@ export function createLook({ cache, outDirectory, mediaRoot, renderSettings }) {
   return {
     frame,
     frames,
+    /** The still key of frame(prepared, time, width): what that frame shows (GET frame-keys). */
     frameKey: async (prepared, time, width) => (await frameKey(prepared, time, width, undefined, renderSettings?.() ?? {})).key,
     save,
+    /** The script layer failures the frames drawn since the last call met, as sentences. */
     takeWarnings() {
       const sentences = [...scriptProblems];
       scriptProblems.clear();
@@ -138,6 +159,11 @@ export function createLook({ cache, outDirectory, mediaRoot, renderSettings }) {
       return { png, frames: tiles.map(({ time, key }) => ({ time, key, width: tile.width })), tile };
     },
 
+    // look frames with `times` (or every:<n>): the frames at those times as pages of labeled tiles
+    // (timesPlan says how many fit a page and how many pages one call draws). `width` is the
+    // tile's width in px, else `longEdge` its long edge (default timesEdge); a `crop` ({x, y, width, height,
+    // sceneWidth}: layerCrop) shows only that part of each frame, in tiles of its shape. Returns
+    // { pages: [{png, frames}], tile, plan }; plan.shown of the times were drawn, in order.
     async timesImages(prepared, times, { longEdge, width, crop = null, labels } = {}) {
       const scene = prepared.scene;
       const edge = width || longEdge ? longEdge : timesEdge(times.length, scene, crop);
@@ -153,11 +179,14 @@ export function createLook({ cache, outDirectory, mediaRoot, renderSettings }) {
       for (let first = 0; first < tiles.length; first += plan.perPage) {
         const chunk = tiles.slice(first, first + plan.perPage);
         const png = await composeSheet(chunk, { columns: Math.min(plan.columns, chunk.length), tile, labelMost });
+        // A cropped frame keeps its crop, so look changed redraws the same part (changedImage).
         pages.push({ png, frames: chunk.map(({ time, key, label }) => ({ time, key, width: renderWidth, label, ...(crop ? { height: renderHeight, crop, tile, labelMost } : {}) })) });
       }
       return { pages, tile, plan };
     },
 
+    // The part of `layer` on screen at any of `times` (layerBounds, joined), as the crop
+    // timesImages takes; throws when the layer is off screen at all of them.
     layerCrop(prepared, layer, times) {
       let box = null;
       for (const time of times) {
@@ -170,12 +199,17 @@ export function createLook({ cache, outDirectory, mediaRoot, renderSettings }) {
       return { x, y, width: Math.max(1, Math.ceil(box.right) - x), height: Math.max(1, Math.ceil(box.bottom) - y), sceneWidth: prepared.scene.width };
     },
 
+    // sheetImage's grid for stills already drawn ([{png, label}], all `tile` big): a found
+    // video's saved shot sheet (footage-finder/sheet.mjs) gets the same labels as a scene's sheet.
     async tilesImage(tiles, { tile, columns }) {
       return { png: await composeSheet(tiles, { columns: columns ?? columnsFor(tiles.length, tile), tile }), tile };
     },
 
     clipsImage: composeClipsImage,
 
+    // Draws the frames of several sheets (or seam rows: `seams` true, `times` the cuts) in one
+    // render, so each video is decoded once for all of them (one FFmpeg run per stretch, not one
+    // per sheet, each from the keyframe before it) and the sheets read them from the cache.
     async drawAhead(prepared, times, { longEdge = TILE_LONG_EDGE, seams = false } = {}) {
       const all = seams ? seamTimes(prepared, times).times : times;
       const unique = [...new Set(all)];
@@ -183,6 +217,8 @@ export function createLook({ cache, outDirectory, mediaRoot, renderSettings }) {
       for (let index = 0; index < unique.length; index += STILLS_MOST) await frames(prepared, unique.slice(index, index + STILLS_MOST), width);
     },
 
+    // look review's seams: one row of SEAM_OFFSETS frames across each cut ([{n, time}]), so a
+    // pop, a flash or a jump across the cut shows side by side.
     async seamImage(prepared, cuts) {
       const { times, labels } = seamTimes(prepared, cuts);
       const tile = tileSize(prepared.scene, SEAM_EDGE);
@@ -191,6 +227,9 @@ export function createLook({ cache, outDirectory, mediaRoot, renderSettings }) {
       return { png, tile };
     },
 
+    // One tile per entry, each from its own scene: { prepared, time, label }. Tiles take the
+    // size of the first scene.
+    // `columns` sets the grid (look variants: one row per variant).
     async scenesImage(entries, { longEdge = TILE_LONG_EDGE, columns } = {}) {
       const tile = tileSize(entries[0].prepared.scene, longEdge);
       const tiles = [];
@@ -202,6 +241,14 @@ export function createLook({ cache, outDirectory, mediaRoot, renderSettings }) {
       return { png, frames: tiles.map(({ time, key }) => ({ time, key, width: tile.width })), tile };
     },
 
+    // A crop around a layer at one time: the part of the layer that is on screen (after its own
+    // and its groups' move, scale and rotation), clipped to the scene. A text layer's part is its
+    // box and its letters, which can be drawn past the box (the quality model measures text by
+    // its letters too). The crop is drawn `size` px on its long edge, at most 2× (a small layer)
+    // and never in less detail than look frame's default width (`frameWidth` px across the
+    // scene); the image is at most `maxEdge` px on its long side.
+    // `grid` (true) draws a labeled grid over the layer's own box on the crop only (gridCells,
+    // drawGrid); the answer's `grid` has the box and cell counts for gridText.
     async zoomImage(prepared, { layer, time, size = ZOOM_EDGE, frameWidth = 480, maxEdge = 1280, grid = false }) {
       const scene = prepared.scene;
       const { at, matrix, xs, ys, left, top, right, bottom } = layerBounds(prepared, layer, time);
@@ -234,18 +281,24 @@ export function createLook({ cache, outDirectory, mediaRoot, renderSettings }) {
       };
     },
 
+    // look versus: one row a pair, the edit's frame (left) beside a reference still (right), both
+    // filling the edit's tile (the still cropped from the middle). Portrait tiles go two pairs a
+    // row. rows: [{prepared, time, still (a file), editLabel, refLabel}].
     async versusImage(rows, { longEdge = VERSUS_EDGE } = {}) {
       const tile = tileSize(rows[0].prepared.scene, longEdge);
       const tiles = [];
       for (const row of rows) {
         const rendered = await frame(row.prepared, row.time, tile.width);
         tiles.push({ ...rendered, label: row.editLabel });
+        // A shot with no fair match gets an empty tile, not an unrelated frame.
         tiles.push({ png: row.still ? await coverImage(row.still, tile, "image/png") : createCanvas(tile.width, tile.height).toBuffer("image/png"), label: row.refLabel });
       }
       const png = await composeSheet(tiles, { columns: tile.height > tile.width ? 4 : 2, tile });
       return { png, tile };
     },
 
+    // The frames at `times` in two versions; returns only the times whose pixels differ, as
+    // before/after pairs.
     async compareImage(before, after, { times, longEdge = TILE_LONG_EDGE, beforeLabel, afterLabel }) {
       const tile = tileSize(after.scene, longEdge);
       const tiles = [];
@@ -264,6 +317,8 @@ export function createLook({ cache, outDirectory, mediaRoot, renderSettings }) {
     sourceImage: (source, result, options) => composeSourceImage(source, result, { ...options, renderFrame: frame }),
     boardImage: (rows) => composeBoardImage(rows, { renderFrame: frame }),
 
+    // look review: one moment's frame, `longEdge` px on its long side, and a tiny grey
+    // thumbnail (REVIEW_THUMB) that tells two nearly identical frames apart cheaply.
     async reviewFrame(prepared, time, longEdge = REVIEW_EDGE) {
       const tile = tileSize(prepared.scene, Math.min(longEdge, Math.max(prepared.scene.width, prepared.scene.height)));
       const rendered = await frame(prepared, time, tile.width, tile.height);
@@ -273,6 +328,9 @@ export function createLook({ cache, outDirectory, mediaRoot, renderSettings }) {
 
     reviewPages: (prepared, entries, options = {}) => composeReviewPages(prepared, entries, { ...options, renderFrame: frame }),
 
+    // How alike the scene's first frame (0 s) and last frame (0.05 s before its end) are, as the share
+    // of pixels of two small frames (the look tile's size) that did not change past the same color
+    // threshold look changed uses: 1 is the same picture. Null when a frame cannot be drawn.
     async endsLikeness(prepared) {
       const size = tileSize(prepared.scene, TILE_LONG_EDGE);
       const [first, last] = await frames(prepared, [0, Math.max(0, prepared.scene.duration - 0.05)], size.width);
@@ -281,6 +339,16 @@ export function createLook({ cache, outDirectory, mediaRoot, renderSettings }) {
       return Math.round((1 - Math.min(total, await changedPixels(first.png, last.png)) / total) * 100) / 100;
     },
 
+    // Re-renders the frames of the last look and keeps the ones whose pixels changed.
+    // `prepared` is one prepared scene, or a function giving the scene of a frame (a sheet of
+    // every scene has frames from several); a frame whose scene is gone is skipped.
+    // `before(entry)`, when given, gives the prepared scene of that frame's scene as the last look
+    // saw it (null when it did not change or is gone): the scene is then scanned across its whole
+    // length for spans that differ (probeTimes), so an edit that changed places the last look did
+    // not draw still shows. When a span has none of the last look's changed frames in it, the
+    // answer is frames spread over every span (spanPicks, at most the last look's frame count,
+    // 12 to 36), each labeled with its span in seconds; `left` lists the spans the limit cut.
+    // `sceneName(entry)` names a scene in a label when the look covers several.
     async changedImage(prepared, previous, { before, sceneName } = {}) {
       const preparedFor = typeof prepared === "function" ? prepared : async () => prepared;
       const changed = [];
@@ -289,6 +357,7 @@ export function createLook({ cache, outDirectory, mediaRoot, renderSettings }) {
       for (const entry of previous.frames) {
         const current = await preparedFor(entry);
         if (!current) continue;
+        // A layer-cropped look (look frames with layer) keeps its crop and tile shape.
         tile ??= entry.tile ?? tileSize(current.scene, TILE_LONG_EDGE);
         const rendered = await frame(current, entry.time, entry.width, entry.height);
         const old = rendered.key === entry.key ? null : await cache.get(entry.key);
@@ -298,6 +367,7 @@ export function createLook({ cache, outDirectory, mediaRoot, renderSettings }) {
         remembered.push({ ...entry, key: rendered.key });
       }
 
+      // The spans where the scene differs from the last look's version.
       const spans = [];
       if (before && !previous.frames.some((entry) => entry.crop)) {
         const groups = new Map();
@@ -322,6 +392,7 @@ export function createLook({ cache, outDirectory, mediaRoot, renderSettings }) {
         return { png, changed: changed.map((entry) => entry.time), labels: changed.map((entry) => entry.label), frames: remembered };
       }
 
+      // Frames spread over every changed span, in scene then time order.
       const order = [...new Set(previous.frames.map((entry) => entry.scene ?? ""))];
       const items = [
         ...spans,
@@ -365,6 +436,9 @@ export function createLook({ cache, outDirectory, mediaRoot, renderSettings }) {
       };
     },
 
+    // A stretch of a scene (`from` to `to` seconds) as a silent mp4 at the preview size and
+    // frame rate, drawn as playback draws it (try rounds, tries.mjs); `sound` keeps the stretch's
+    // sound (sketch rounds, sketches.mjs), brought to `loudness` (LUFS) when given.
     async clip(prepared, { from, to, outputPath, signal, sound = false, loudness = null }) {
       const render = renderSettings?.() ?? {};
       const size = previewSize(prepared.scene);

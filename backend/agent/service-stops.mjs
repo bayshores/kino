@@ -29,7 +29,7 @@ import { followOps, majorityShape, namedShape, sizeLikeFootage, sizeOfShape } fr
 import { mediaIdFromSource } from "../../engine/replaceMedia.js";
 import { originPhrase, originQuery } from "../inspire.mjs";
 import { call as nextOf } from "./next-call.mjs";
-import { AgentError, BRIEF_KEYS, compact, errorReply, ORIGIN_RETRY_MS, ORIGIN_WAIT_MS, plural, REFERENCE_WAIVER } from "./service-help.mjs";
+import { AgentError, BRIEF_KEYS, capCache, compact, errorReply, ORIGIN_RETRY_MS, ORIGIN_WAIT_MS, plural, REFERENCE_WAIVER } from "./service-help.mjs";
 
 export function createServiceStops(ctx) {
   const { agentState, appSeenWithin, beatAnalysis, byYou, deps, footageActions, footageStepShown, look, now, songShapes, store } = ctx;
@@ -871,6 +871,7 @@ export function createServiceStops(ctx) {
         if (!retry) return;
       }
       originTried.set(projectId, { query, phrase, at: now() });
+      capCache(originTried, 256);
       const origin = deps.inspire ? await deps.inspire.origin(about, { ask }) : { query, skipped: "kino cannot search YouTube here" };
       // Skipped when the line changed while the search ran: the next save searches the new one.
       await agentState.update(projectId, (draft) => {

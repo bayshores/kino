@@ -10,6 +10,8 @@ import {
   TILE_GAP, hash, reviewColumns, tileSize,
 } from "./look-plan.mjs";
 
+// A pixel counts as changed when a color channel moves more than 20% (the plan's 0.2 threshold);
+// a frame counts as changed when at least this many pixels do.
 const PIXEL_THRESHOLD = Math.round(0.2 * 255);
 const BOX_COLORS = { agent: "#ffd23f", vision: "#2ec4b6" };
 const GRID_LETTERS = "ABCDEFGH";
@@ -48,6 +50,7 @@ async function decodePng(buffer) {
   return context.getImageData(0, 0, image.width, image.height);
 }
 
+// Number of pixels whose color moved past the threshold. Different sizes count as all changed.
 export async function changedPixels(first, second) {
   if (first.equals(second)) return 0;
   const [a, b] = await Promise.all([decodePng(first), decodePng(second)]);
@@ -62,6 +65,8 @@ export async function changedPixels(first, second) {
   return count;
 }
 
+// A word on a colored strip just above (x, y), or just below it when there is no room, kept
+// inside `area` ({x, y, width, height}).
 function drawTag(context, area, word, x, y, background) {
   context.font = "10px kino-label, sans-serif";
   const tagWidth = Math.ceil(context.measureText(word).width) + 8;
@@ -73,12 +78,18 @@ function drawTag(context, area, word, x, y, background) {
   context.fillText(word, tagX + 4, tagY + 7);
 }
 
+// The marks on a source frame drawn in `panel` ({x, y, width, height}): the crop (`quad`, the
+// scene's corners in % of the source) as white dashes over a dark line, the subject `boxes`
+// ([{by, box}] in %) in their tag color, and `eyes` ({y, from, to} in %), the eye line, dashed.
+// Each is tagged with a word (crop, the box's source, eyes), so no meaning is in color alone.
+// look source and look board share it.
 function drawMarks(context, panel, { quad, boxes = [], eyes = null }) {
   const at = ([x, y]) => [panel.x + (x / 100) * panel.width, panel.y + (y / 100) * panel.height];
   context.save();
   context.beginPath();
   context.rect(panel.x, panel.y, panel.width, panel.height);
   context.clip();
+  // The crop: white dashes over a dark line, so it shows on light and dark footage.
   if (quad) {
     const corners = quad.map(at);
     const trace = () => {
@@ -118,6 +129,8 @@ function drawMarks(context, panel, { quad, boxes = [], eyes = null }) {
     context.setLineDash([]);
   }
   context.restore();
+  // Tags last, so a box never covers another's word. The crop's tag is inside its bottom-left
+  // corner, away from the box tags (on the boxes' tops); the eye line's at its right end.
   if (quad) {
     const xs = quad.map(([x]) => x), ys = quad.map(([, y]) => y);
     const [x, y] = at([Math.max(0, Math.min(...xs)), Math.min(100, Math.max(...ys))]);
@@ -134,6 +147,8 @@ function drawMarks(context, panel, { quad, boxes = [], eyes = null }) {
   }
 }
 
+// `text` broken at spaces into lines at most `width` px wide (in the context's font), at most
+// `most` of them; a cut last line ends with "…".
 function wrapText(context, text, width, most) {
   const lines = [];
   let line = "";
@@ -154,8 +169,12 @@ function wrapText(context, text, width, most) {
   return lines;
 }
 
+// Draws the labeled grid on the zoom crop `context` (`width`×`height` px): the layer's own box
+// divided as gridCells says, put through the layer's matrix (so a turned or scaled layer's grid
+// turns and scales with it). `toCrop(x, y)` maps a layer-local point to crop pixels.
 export function drawGrid(context, { width, height, columns, rows }, toCrop, canvasWidth, canvasHeight) {
   ensureLabelFont();
+  // The layer's own right and down directions on the crop, as unit steps, and a cell's size in px.
   const origin = toCrop(0, 0), right = toCrop(width, 0), down = toCrop(0, height);
   const unit = (to) => { const length = Math.max(Math.hypot(to.x - origin.x, to.y - origin.y), 1e-6); return { x: (to.x - origin.x) / length, y: (to.y - origin.y) / length }; };
   const along = unit(right), below = unit(down);
@@ -174,6 +193,7 @@ export function drawGrid(context, { width, height, columns, rows }, toCrop, canv
   context.strokeStyle = "rgba(255,43,214,0.95)";
   context.lineWidth = 1;
   lines();
+  // Labels sit just inside the top edge (letters) and the left edge (numbers), at each cell's middle.
   if (cellPixels >= size + 2) {
     context.font = `600 ${size}px kino-label, sans-serif`;
     context.textAlign = "center";
@@ -208,6 +228,7 @@ export async function composeSheet(tiles, { columns, tile, labelMost = Infinity 
     const x = (index % columns) * (tile.width + TILE_GAP);
     const y = Math.floor(index / columns) * (tile.height + TILE_GAP);
     const image = await loadImage(entry.png);
+    // `crop` ({x, y, width, height} in scene px) shows only that part of the frame (one layer).
     if (entry.crop) {
       const k = image.width / entry.crop.sceneWidth;
       context.drawImage(image, entry.crop.x * k, entry.crop.y * k, entry.crop.width * k, entry.crop.height * k, x, y, tile.width, tile.height);
@@ -269,6 +290,7 @@ export async function composeSourceImage(source, result, { time, panel, header, 
   context.fillText(header, pad, pad + headerHeight / 2 - 2);
   context.drawImage(sourcePicture, panelX, panelY, panel.width, panel.height);
 
+  // The grid every 10%, labeled along the top and the left.
   context.font = "10px kino-label, sans-serif";
   context.lineWidth = 1;
   context.strokeStyle = "rgba(255,255,255,0.28)";
@@ -317,6 +339,7 @@ export async function composeBoardImage(rows, { renderFrame }) {
     context.textAlign = "left";
     context.fillText(row.header, pad, top + 1 + pad + headerHeight / 2 - 2);
 
+    // The source frame, as large as fits its box, with the crop, the boxes and the eye line.
     if (row.source) {
       const fit = Math.min(BOARD_SOURCE.width / row.source.scene.width, BOARD_SOURCE.height / row.source.scene.height);
       const panel = { x: sourceX, y: panelY, width: Math.max(2, Math.round(row.source.scene.width * fit)), height: Math.max(2, Math.round(row.source.scene.height * fit)) };
@@ -335,6 +358,7 @@ export async function composeBoardImage(rows, { renderFrame }) {
       context.textAlign = "left";
     }
 
+    // The still: the video's frame as the shot will show it, with the real font and text.
     const scene = row.still.scene;
     const fit = Math.min(BOARD_STILL.width / scene.width, BOARD_STILL.height / scene.height);
     const still = { x: stillX + Math.floor((BOARD_STILL.width - Math.round(scene.width * fit)) / 2), y: panelY, width: Math.max(2, Math.round(scene.width * fit)), height: Math.max(2, Math.round(scene.height * fit)) };
@@ -342,6 +366,8 @@ export async function composeBoardImage(rows, { renderFrame }) {
     context.drawImage(await loadImage(shown.png), still.x, still.y, still.width, still.height);
     frames.push({ time: 0, key: shown.key, width: still.width });
     if (row.covered) {
+      // One L-shaped area (the right strip and the bottom band), so where they meet is not
+      // darkened twice; dashed and tagged "app".
       const right = still.x + still.width, bottom = still.y + still.height;
       const left = right - Math.round(still.width * row.covered.right);
       const band = bottom - Math.round(still.height * row.covered.bottom);
@@ -363,6 +389,7 @@ export async function composeBoardImage(rows, { renderFrame }) {
       drawTag(context, still, "app", still.x + 2, band + 16, "#ffffff");
     }
 
+    // The words, wrapped to the column; the last line that fits says how many were left out.
     context.font = "12px kino-label, sans-serif";
     const most = Math.floor(BOARD_SOURCE.height / lineHeight);
     const wrapped = [];
@@ -401,6 +428,7 @@ export async function composeReviewPages(prepared, entries, { longEdge = REVIEW_
     const columns = Math.min(perRow, chunk.length);
     const rows = Math.ceil(chunk.length / columns);
     const measure = createCanvas(1, 1).getContext("2d");
+    // Each frame's strip: the label line and up to REVIEW_NOTE_LINES finding lines.
     const strips = chunk.map((entry) => {
       measure.font = `${labelSize}px kino-label, sans-serif`;
       const label = wrapText(measure, entry.label, tile.width - pad * 2, 2);
@@ -417,6 +445,8 @@ export async function composeReviewPages(prepared, entries, { longEdge = REVIEW_
       const x = REVIEW_MARGIN + (index % columns) * (cell.width + REVIEW_GAP);
       const y = REVIEW_MARGIN + Math.floor(index / columns) * (cell.height + REVIEW_GAP);
       const rendered = entry.png ? { png: entry.png, key: entry.key } : await renderFrame(prepared, entry.time, tile.width, tile.height);
+      // A gray line just outside the tile: each tile is the whole frame, never a crop, and a
+      // dark frame's edges still show on the dark page (a centered card reads as centered).
       context.strokeStyle = REVIEW_OUTLINE;
       context.lineWidth = 2;
       context.strokeRect(x - 1, y - 1, tile.width + 2, tile.height + 2);

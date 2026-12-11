@@ -251,6 +251,10 @@ export const soundError = (error) => (error instanceof SoundSearchError || error
 export const compact = (value) => JSON.stringify(value, (key, entry) =>
   key && entry && typeof entry === "object" && (Array.isArray(entry) ? !entry.length : !Object.keys(entry).length) ? undefined : entry);
 export { plural };
+// Evicts the oldest insertion-order entries from a Map or Set once it passes limit.
+export function capCache(cache, limit) {
+  while (cache.size > limit) cache.delete(cache.keys().next().value);
+}
 // How the agent answers a note when it is done (the note then shows as fixed in the app).
 export const replyHint = (id) => ` · when done: notes {action:"reply", id:"${id}", text}`;
 // "L2 logo, L4 title" for layer ids (with codes), "logo, title" without; a layer that is gone shows its code or id.

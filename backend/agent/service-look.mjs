@@ -34,7 +34,7 @@ import { peakTrims } from "../../engine/peakTrim.js";
 import { creditsText, publishLine, sourcesOf } from "../publish.mjs";
 import { languageSetup } from "../speech/transcribe.mjs";
 import { call as nextOf } from "./next-call.mjs";
-import { AgentError, FIRST_LINES, LOOK_MAX_EDGE, plural, SHEET_GAP_HINT, SOUND_LINE_LAYERS } from "./service-help.mjs";
+import { AgentError, capCache, FIRST_LINES, LOOK_MAX_EDGE, plural, SHEET_GAP_HINT, SOUND_LINE_LAYERS } from "./service-help.mjs";
 
 export function createServiceLook(ctx) {
   const { agentDirectory, agentState, beatAnalysis, caller, deps, footageActions, look, songShapes, store, transcripts } = ctx;
@@ -58,7 +58,7 @@ export function createServiceLook(ctx) {
     const line = sceneReturnsLine(scene, { scenes: document.scenes, likeness });
     if (key && likeness !== null) {
       returnsLinesKept.set(key, line);
-      if (returnsLinesKept.size > 64) returnsLinesKept.delete(returnsLinesKept.keys().next().value);
+      capCache(returnsLinesKept, 64);
     }
     return line;
   }
@@ -698,7 +698,7 @@ export function createServiceLook(ctx) {
         } catch { mixPeaksKept.delete(key); return null; }
         finally { await removeTempFolder(directory); }
       })());
-      if (mixPeaksKept.size > 32) mixPeaksKept.delete(mixPeaksKept.keys().next().value);
+      capCache(mixPeaksKept, 32);
     }
     return placedMix(await mixPeaksKept.get(key), sounds);
   }

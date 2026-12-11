@@ -36,7 +36,11 @@ const NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$/;
 const CUE_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const MAX_VARIANTS = { layout: 5, timing: 2, look: 4, deck: 3, format: 3 };
 const FORMAT_VARIANTS = ["9:16", "1:1", "4:5"];
+// The move ids earlier ops of the same edit took (one resolver per edit), so two draw-on moves in
+// one edit become draw-on and draw-on-2 instead of the second making the first again.
 const batchMoveIds = new WeakMap();
+// The names a board shot's move may give: every move, transition, recipe and preset, plus each
+// craft-plan move built as an edit op (frame, the 2D camera) or a scene setting (drift), added below OPERATIONS.
 const SHOT_FIELDS = ["id", "cue", "dur", "pacing", ...SHOT_LAYERS, "move", "why", "speed", "lift", "drop", "alts"];
 export const BOARD_MOVE_NAMES = new Set([...MOVE_NAMES, ...TRANSITION_NAMES, ...RECIPE_NAMES, ...Object.keys(PRESET_DEFINITIONS).filter((name) => name !== "custom-text")]);
 
@@ -46,12 +50,14 @@ export function referenceHelp(refs) {
   const plain = (name) => String(name).toLowerCase().replace(/^yt:/, "");
   const shown = refs.map((ref) => ref.keys?.[0] ?? ref.id);
   const names = refs.flatMap((ref) => [...(ref.keys ?? []), ref.id].map((name) => ({ name: plain(name), shown: ref.keys?.[0] ?? ref.id })));
+  // The saved names (or the save call) are said once per refusal, with the first shot that needs them.
   let said = false;
   const once = (text) => { if (said) return ""; said = true; return text; };
   return (sent) => {
     if (!names.length) return once('No reference is saved in this project: save one with library {topic:"inspire", name:"save yt:<id> as <key>", take:"<what this edit takes from it>"} (ids come from library {topic:"inspire"}), then send ref "<key>@<seconds>".');
     const base = typeof sent === "string" ? plain(sent.trim().replace(/@.*$/, "")) : "";
     const exact = names.find((entry) => entry.name === base);
+    // The key is right but the text already has its "@": the seconds are what is wrong, so say how they are written.
     if (exact && /@/.test(sent)) return `"${exact.shown}" is saved, but its seconds are not valid: write digits with up to 2 decimals and no unit (e.g. "${exact.shown}@3.2").`;
     if (exact) return `"${String(sent).trim()}" is saved as ${exact.shown}: send ref "${exact.shown}@<seconds>", the second of it the shot copies.`;
     const near = base ? nearMiss(base, names.map((entry) => entry.name)) : null;
@@ -167,8 +173,12 @@ const OPERATIONS = {
 const FIELD_ALIASES = [["scene", "sceneId"], ["layer", "layerId"], ["layers", "layerIds"]];
 
 export const BLOCK_OPERATION_TYPES = Object.freeze(Object.keys(OPERATIONS));
+// A planned craft move built as an edit op (frame) is a board move name, not "planned, not built yet".
 for (const name of PLANNED_MOVES) if (Object.hasOwn(OPERATIONS, name)) BOARD_MOVE_NAMES.add(name);
+// drift is built as a scene setting (scene.drift), not an op, so a camera shot may name it too.
 for (const name of ["drift"]) BOARD_MOVE_NAMES.add(name);
+// Other names a board move is read as: the camera push's technique tag and its usual words, and a
+// move's old name (RENAMED_MOVES). compose {from:"board"} builds a camera push as a frame op.
 export const BOARD_MOVE_ALIASES = Object.freeze({ "slow-push": "push", "slow push": "push", "push-in": "push", "push in": "push", "zoom-in": "push", ...RENAMED_MOVES });
 export const isBlockOperation = (type) => typeof type === "string" && Object.hasOwn(OPERATIONS, type);
 
@@ -182,12 +192,14 @@ export function needsTiming(operation) {
   if (operation?.type === "add_animation")
     return operation.at !== undefined || typeof operation.start === "string" || typeof operation.animation?.start === "string";
   if (operation?.type === "update_animation") return typeof operation.properties?.start === "string";
+  // duplicate_layers {at:[times or cues]}: its times resolve here, then reach-geometry copies.
   if (operation?.type === "duplicate_layers") return operation.at !== undefined;
   return false;
 }
 
 // ---- translating (before anything is applied) ------------------------------------------------
 const sceneRef = (resolver, value) => resolver.resolve(String(value), "scene");
+// A layer may be one this edit makes (a recipe's part): those are found when the op runs.
 function layerRef(resolver, value) {
   if (typeof value !== "string" || !value) throw problem("Each layer is a name, ID or code.");
   try { return resolver.resolve(value, "layer"); } catch { return value; }
@@ -233,12 +245,18 @@ function resolveTargetLayers(operation, resolver, { kindWords, required = false,
   delete operation.layerId;
 }
 
+// compose {footage}: the scene it builds in (the only scene when it is empty or was built from
+// footage before, else a new one) and its fields, checked before anything is measured.
 function translateFootage(operation, resolver, document) {
   const allowed = new Set(["type", "videoType", "sceneId", "id", "name", "format", "duration", "seed", ...FOOTAGE_FIELDS]);
   const unknown = Object.keys(operation).filter((key) => !allowed.has(key));
   if (unknown.length) throw problem(`compose {footage} has no field ${unknown.map((key) => `"${key}"`).join(", ")}. Its fields: footage, music, voice, treatment, pace, accents, cards, cardGap, lines, duration, format, seed, title, end, match, scene, id, name.`, [...new Set(unknown.flatMap((key) => closest(key, [...allowed])))].slice(0, 3));
+  // cards: made graphics to add to the deck's (cards.js CARDS), or false for none; cardGap: seconds between them.
+  // One name is a list of one; true is the deck's own cards (the default).
   if (typeof operation.cards === "string") operation.cards = [operation.cards];
   if (operation.cards === true) delete operation.cards;
+  // A refusal's example (the retry's fix): the compose as sent with the one field corrected, not
+  // the beats compose that is the op's usual example.
   const sentWith = (key, value) => {
     const { type: _type, videoType, sceneId, [key]: _old, ...rest } = operation;
     return { op: "compose", ...(sceneId !== undefined ? { scene: sceneId } : {}), ...(videoType !== undefined ? { type: videoType } : {}), ...rest, ...(value !== undefined ? { [key]: value } : {}) };
@@ -274,6 +292,10 @@ function translateFootage(operation, resolver, document) {
   }
 }
 
+// compose {from:"board"}: each refusal names the one condition that failed and the smallest fix,
+// with no example (the op's usual example is an unrelated promo; DESIGN.md D10, run 8 T324).
+// A wrong from or an extra field is fixed by the call itself, so with a board saved that call is
+// the retry (built from the op as sent, not an example of another video); without one, none.
 function translateFromBoard(operation, document) {
   const hasBoard = Boolean(document.board?.shots?.length);
   const refuse = (message, fixed = hasBoard) => Object.assign(problem(message), fixed ? { example: { ...BOARD_BUILD } } : { noExample: true });
@@ -283,6 +305,11 @@ function translateFromBoard(operation, document) {
   if (!hasBoard) throw refuse('There is no storyboard to build: save one first, edit {ops:[{op:"board", music, shots}]} (library guide storyboard).', false);
 }
 
+// A refused compose never offers the op's usual example as its fix: that is a beats promo about
+// another product, and sending the retry as written built it in the agent's video (run 8 T324).
+// With a storyboard in the project the fix is compose {from:"board"}, which builds the board's
+// shots as planned (shots under 1 s too); else there is none unless the refusal built one from
+// the op as sent. library {topic:"op", name:"compose"} still shows the example.
 export function composeRefusal(error, document) {
   if (error?.example || error?.noExample || !(error instanceof Error)) return error;
   if (document?.board?.shots?.length) {
@@ -292,9 +319,13 @@ export function composeRefusal(error, document) {
   return error;
 }
 
+// Saved moves this op would repeat: the same move on the same layers (every layer field the op
+// gives). `sameTime` keeps those at the same time too. Empty when there is none.
 function sameLayerMoves(document, definition, operation, { sameTime = true } = {}) {
   if (operation.remove !== undefined) return [];
   const layerFields = Object.entries(definition.fields).filter(([, field]) => ["layer", "layers", "target", "stops"].includes(field.kind)).map(([key]) => moveFieldKey(key));
+  // A move that names no layer (a text move such as roll) has no identity beyond its time: two at
+  // the same time are two moves, never a repeat.
   if (!layerFields.some((field) => operation[field] !== undefined && operation[field] !== null)) return [];
   const key = (value) => JSON.stringify(value ?? null);
   const found = [];
@@ -342,6 +373,7 @@ const TRANSLATE = {
     let definition;
     try { definition = recipeOf(operation.name); }
     catch (error) { throw problem(error.message, closest(operation.name, [...RECIPE_NAMES, ...TRANSITION_NAMES])); }
+    // The same id as an existing recipe makes it again: then the copy may be partial.
     let again = false;
     if (operation.id !== undefined) {
       if (typeof operation.id !== "string") throw problem("id must be text.");
@@ -361,14 +393,18 @@ const TRANSLATE = {
     let definition;
     try { definition = moveOf(operation.name); }
     catch (error) {
+      // A catalog effect named as a move (move {name:"lightning"}): say so, with the add_animation
+      // call that makes it, its at and dur as start and duration.
       const effect = EFFECTS.find((entry) => entry.key === operation.name);
       if (effect) throw Object.assign(problem(`${effect.key} is an effect, not a move: add_animation {layer, effect:"${effect.key}", start, duration}.`), {
         example: { op: "add_animation", layer: operation.layer ?? operation.layerId ?? "<layer>", effect: effect.key, start: Number.isFinite(operation.at) ? operation.at : 0, duration: Number.isFinite(operation.dur) ? operation.dur : 0.3 } });
       throw problem(error.message, error.suggestions ?? []);
     }
     const own = Object.keys(definition.fields).map(moveFieldKey);
+    // The keys every move takes (seed, at, dur, ...) are never refused, even when another move has a field of that name.
     for (const key of MOVE_FIELDS)
       if (operation[key] !== undefined && !own.includes(key) && !MOVE_KEYS.includes(key)) throw problem(`move ${definition.name} has no field "${key === "layerId" ? "layer" : key === "layerIds" ? "layers" : key}". Its fields: ${Object.keys(definition.fields).join(", ")}.`, closest(key, Object.keys(definition.fields)));
+    // Layer fields name the scene's layers: names and codes become IDs.
     const refs = [];
     for (const [key, field] of Object.entries(definition.fields)) {
       const name = moveFieldKey(key);
@@ -377,6 +413,7 @@ const TRANSLATE = {
       if (field.kind === "target" && isRecord(operation[name]) && typeof operation[name].layer === "string")
         refs.push((operation[name] = { ...operation[name], layer: layerRef(resolver, operation[name].layer) }).layer);
       if (field.kind === "stops") {
+        // Layer names in a list of stops (a name, {layer, point}, or [x, y] pixels) become IDs.
         const one = (entry) => (typeof entry === "string" ? layerRef(resolver, entry) : isRecord(entry) && typeof entry.layer === "string" ? { ...entry, layer: layerRef(resolver, entry.layer) } : entry);
         const value = operation[name];
         operation[name] = Array.isArray(value) && !(value.length === 2 && value.every((entry) => typeof entry === "number")) ? value.map(one) : one(value);
@@ -389,6 +426,7 @@ const TRANSLATE = {
       }
     }
     const storedIn = (id) => document.scenes.find((scene) => scene.moves?.some((entry) => entry.id === id)) ?? null;
+    // remove:true takes a move away: its own layers and the animations it put on yours.
     if (operation.remove !== undefined) {
       if (operation.remove !== true) throw problem("remove is true (to take the move away) or left out.");
       const scene = typeof operation.id === "string" ? storedIn(operation.id) : null;
@@ -404,6 +442,9 @@ const TRANSLATE = {
     if (operation.id !== undefined) {
       if (typeof operation.id !== "string" || !NEW_ID.test(operation.id)) throw problem("id must be 1 to 48 letters, digits, dashes or underscores.");
     } else {
+      // The same move sent again (same name, same layers, same time) replaces the earlier one
+      // instead of stacking a second copy (ceiling study a, FRICTION 6: overexpose-2); a
+      // different time or layer adds another.
       const repeated = sameMoveId(document, definition, operation);
       if (repeated !== undefined) {
         operation.id = repeated;
@@ -413,6 +454,8 @@ const TRANSLATE = {
           const id = number === 1 ? definition.name : `${definition.name}-${number}`;
           if (!storedIn(id) && !taken.has(id) && !["scene", "layer", "animation"].some((kind) => resolver.exists(kind, id))) operation.id = id;
         }
+        // Director a meant to move the first overexpose with a new at and got a second one: the
+        // receipt names the earlier one and the call that moves it instead (a note, nothing refused).
         const earlier = sameLayerMoves(document, definition, operation, { sameTime: false })[0];
         if (earlier) operation.earlier = earlier;
       }
@@ -425,8 +468,10 @@ const TRANSLATE = {
     if (operation.at !== undefined) parseAt(operation.at);
     if (operation.seed !== undefined && (!Number.isInteger(operation.seed) || operation.seed < 1 || operation.seed > 1e6)) throw problem("seed is a whole number from 1 to 1000000.");
     checkStyleFlags(operation);
+    // Fields are checked now when the move is new; a move made again may give only what changes.
     if (!again) readMoveInput(definition, moveInputOf(definition, operation));
   },
+  // format {name, slots}: checked, then built as a compose op that also carries the music and cues.
   format(operation, resolver, document) {
     if (typeof operation.name !== "string") throw problem(`format needs name: ${VIDEO_FORMAT_NAMES.join(", ")}.`);
     let expanded;
@@ -460,6 +505,7 @@ const TRANSLATE = {
     if (!input.beats) throw problem("compose needs beats: [{recipe, copy, …}], one per recipe.");
     readCompose(input);
     if (operation.name !== undefined && (typeof operation.name !== "string" || !operation.name.trim() || operation.name.length > 120)) throw problem("name is 1 to 120 characters.");
+    // The beats' main layers get these IDs unless they are taken (then a number is added).
     if (Array.isArray(operation.beats)) {
       const seen = new Set();
       operation.beatIds = operation.beats.map((beat) => {
@@ -475,6 +521,7 @@ const TRANSLATE = {
     operation.vary ??= "layout";
     if (!VARY_KINDS.includes(operation.vary)) throw problem(`vary is one of ${VARY_KINDS.join(", ")}.`, closest(String(operation.vary), VARY_KINDS));
     const reformat = operation.vary === "format";
+    // vary "format" also takes a scene compose {footage} made.
     const madeByCompose = (scene) => Boolean(scene.composition || (reformat && scene.footage));
     if (operation.sceneId !== undefined) operation.sceneId = sceneRef(resolver, operation.sceneId);
     else {
@@ -518,6 +565,7 @@ const TRANSLATE = {
   place(operation, resolver) {
     layoutLayers(operation, resolver);
     if (operation.around !== undefined) {
+      // place {layers, around, side?, at?, gap?, follow?}: text in the room around a marked subject (engine/subjectRoom.js).
       if (["below", "above", "left_of", "right_of", "slot", "on", "of"].some((key) => operation[key] !== undefined)) throw problem("place takes around, on + of, a side or a slot: one of them.");
       if (operation.around !== "subject") operation.around = layerRef(resolver, operation.around);
       if (operation.side !== undefined && !AROUND_SIDES.includes(operation.side)) throw problem(`side is ${AROUND_SIDES.join(", ")}, or leave it out for the side that keeps the type largest.`, closest(String(operation.side), AROUND_SIDES));
@@ -527,6 +575,7 @@ const TRANSLATE = {
       return;
     }
     if (operation.on !== undefined || operation.of !== undefined) {
+      // place {layers, on, of, at?, offset?}: on a face part of a footage layer (engine/footage/faceParts.js).
       if (!FACE_PARTS.includes(operation.on)) throw problem(`on is ${FACE_PARTS.join(", ")}: the face part of the footage layer \`of\` to place on.`, closest(String(operation.on ?? ""), FACE_PARTS));
       if (operation.of === undefined) throw problem("place {on} needs of: the video layer whose face it places on.");
       if (["below", "above", "left_of", "right_of", "slot"].some((key) => operation[key] !== undefined)) throw problem("place takes on + of, or a side, or a slot: one of them.");
@@ -539,6 +588,7 @@ const TRANSLATE = {
     }
     const sides = ["below", "above", "left_of", "right_of"].filter((key) => operation[key] !== undefined);
     if (sides.length + (operation.slot !== undefined ? 1 : 0) !== 1) {
+      // side is a form of around (the room beside a subject), so a side alone names around.
       if (operation.side !== undefined && !sides.length && operation.slot === undefined)
         throw problem(`place {layers, side} needs around: the layer, or "subject" for the marked one, whose room the text goes in, such as place {layers, around:"subject", side:${JSON.stringify(operation.side)}}. Without around, place takes below, above, left_of or right_of (a layer) or slot.`);
       throw problem('place needs around (a layer or "subject", with side?), on + of, one of below, above, left_of, right_of (a layer) or slot.');
@@ -661,6 +711,7 @@ const TRANSLATE = {
     parseAt(operation.at);
     if (typeof operation.by !== "number" || !Number.isFinite(operation.by) || operation.by === 0) throw problem("shift needs by: seconds to insert (positive) or take out before at (negative).");
   },
+  // t and box are checked when the op runs: t against the layer's scene.
   split_image(operation, resolver) {
     if (operation.layerId === undefined) throw problem("split_image needs layer, a picture layer's name or code.");
     operation.layerId = layerRef(resolver, operation.layerId);
@@ -670,16 +721,23 @@ const TRANSLATE = {
   mark_subject(operation, resolver) {
     if (operation.layerId === undefined) throw problem("mark_subject needs layer, a video layer's name or code.");
     operation.layerId = layerRef(resolver, operation.layerId);
+    // No t: the file second of the last look at this layer's source (a director sent it without t
+    // after a look, .scratch/ceiling/c/result.md friction 3); the apply step checks it is this file.
     const look = resolver.sourceLooks?.[operation.layerId];
     if (operation.t === undefined && Array.isArray(look?.at) && look.at.length && Number.isFinite(look.at.at(-1))) operation.lookedAt = { src: look.src, at: look.at.at(-1) };
   },
+  // layer and layers both work; they become one list (each layer once).
   frame_shot(operation, resolver) {
     resolveTargetLayers(operation, resolver, { kindWords: "video", required: true, countMessage: "frame_shot needs layer, a video layer's name or code (or layers, a list of up to 50)." });
   },
+  // layer and layers both work, as on frame_shot (a probe's first guess was layer:"eye").
   match_references(operation, resolver) {
     resolveTargetLayers(operation, resolver, { kindWords: "video or picture", max: Infinity, keepEmpty: false });
     checkBooleanFlag(operation, "remove", "remove is true (take the match grades off) or left out.");
     checkBooleanFlag(operation, "lower", "lower is true (also bring shots brighter than every reference down) or left out.");
+    // made (made-match.mjs): true places the references' made techniques, a list those names, false none.
+    // Left out: none are placed and the receipt names what made:true would place ("offer"); with
+    // remove:true the made elements come off with the grades.
     if (operation.made === undefined) operation.made = operation.remove === true ? true : "offer";
     else if (typeof operation.made !== "boolean" && !(Array.isArray(operation.made) && operation.made.length && operation.made.every((entry) => typeof entry === "string" && entry.trim())))
       throw problem('made is true (place the references\' made techniques), false (exposure only) or a list of names such as ["embers", "glow"].');
@@ -696,13 +754,20 @@ const TRANSLATE = {
     if (operation.ratio !== undefined && !(Number.isFinite(operation.ratio) && operation.ratio >= 1 && operation.ratio <= 8)) throw problem("ratio is the screen pixels per file pixel a layer must be drawn over to be measured, 1 to 8 (left out: 1.3).");
     checkBooleanFlag(operation, "remove", "remove is true (take the deblock effects off) or left out.");
   },
+  // The board's names (music, media) are looked up when it runs: they may be layers this edit makes.
   board() {},
   source() {},
 };
 
+/**
+ * Checks a building-block op and turns its names and codes into IDs (a layer this edit makes
+ * is looked up when the op runs). Like translate.mjs, it declares what the op makes, even when
+ * the op has a problem, so the ops after it can use those names.
+ */
 export function translateBlock(raw, resolver, document) {
   const operation = { ...raw };
   if (operation.op !== undefined) {
+    // {op:"compose", type:"promo"}: here `type` is the video type.
     if (operation.type !== undefined && operation.type !== operation.op) {
       if (operation.op !== "compose" || operation.videoType !== undefined) throw problem("Give op or type, not both.");
       operation.videoType = operation.type;
@@ -711,6 +776,7 @@ export function translateBlock(raw, resolver, document) {
     delete operation.op;
   }
   const type = operation.type;
+  // scene and layers are the documented names, so renaming them is not reported in `fixed`.
   for (const [short, field] of FIELD_ALIASES) {
     if (operation[short] === undefined || operation[field] !== undefined) continue;
     operation[field] = operation[short];
@@ -724,10 +790,12 @@ export function translateBlock(raw, resolver, document) {
   let failure = null;
   try {
     const allowed = new Set(["type", ...OPERATIONS[type].fields]);
+    // The recipe's name first: its copy fields depend on it.
     if (type === "recipe" && typeof operation.name === "string" && !TRANSITION_NAMES.includes(operation.name)) {
       try { for (const field of recipeOf(operation.name).copy ?? []) allowed.add(field.key); }
       catch (error) { throw problem(error.message, closest(operation.name, [...RECIPE_NAMES, ...TRANSITION_NAMES])); }
     }
+    // Every unknown field at once (one resend fixes them all); a board's shot field sent on the board says where it goes.
     const unknown = Object.keys(operation).filter((key) => !allowed.has(key));
     if (unknown.length) {
       const named = `${type}${type === "recipe" && operation.name ? ` ${operation.name}` : ""}`;
@@ -765,13 +833,16 @@ function declare(operation, resolver) {
       resolver.declare("animation", `${id}.in`, { sceneId, layerId: id });
     }
   }
+  // A move's layers (<id>-caret, <id>-w1) can be named by the ops after it in the same edit.
   if (type === "move" && typeof operation.id === "string" && operation.remove === undefined) resolver.declarePrefix?.(`${operation.id}-`, { sceneId: operation.sceneId ?? null });
   if (type === "variants") for (const id of operation.newSceneIds ?? []) resolver.declare("scene", id);
+  // split_image's pieces (<layer>-<name>) can be named by the ops after it in the same edit.
   if (type === "split_image" && typeof operation.layerId === "string" && Array.isArray(operation.boxes))
     for (const box of operation.boxes) if (typeof box?.name === "string" && box.name.trim()) resolver.declare("layer", `${operation.layerId}-${box.name.trim().toLowerCase()}`, { sceneId: operation.sceneId ?? null });
   if (type === "use_template" && operation.newSceneId) resolver.declare("scene", operation.newSceneId, { name: operation.name });
 }
 
+/** The IDs a building-block op makes (so the ops that use them are skipped when it fails). */
 export function blockCreatedIds(operation) {
   const type = operation?.type;
   const ids = [];
@@ -783,6 +854,7 @@ export function blockCreatedIds(operation) {
   return ids.filter((id) => typeof id === "string" && id);
 }
 
+/** The IDs a (translated) building-block op uses. */
 export function blockReferencedIds(operation) {
   if (!isBlockOperation(operation?.type)) return [];
   const ids = [operation.sceneId, operation.template, operation.out, operation.in, operation.below, operation.above, operation.left_of, operation.right_of];
@@ -802,6 +874,8 @@ export function blockReferencedIds(operation) {
 
 // ---- library text -----------------------------------------------------------------------------
 export function movesLibraryText(name) {
+  // Shared fields (move.js SHARED: ease, speed, color, accent, angle) and a move's knobs (font,
+  // color and size knobs) show as one "+" in the short list.
   const fieldList = (move) => {
     const fields = Object.entries(move.fields).filter(([, field]) => !field.retired);
     const own = fields.filter(([, field]) => !field.shared && !field.knob).map(([key, field]) => `${key}${field.required ? "*" : ""}`).join(" ");
@@ -829,6 +903,7 @@ export function movesLibraryText(name) {
   ].join("\n");
 }
 
+/** library {topic:"blocks"}: recipes, looks, formats, slots and timing; with name, one of them. */
 export function blocksLibraryText(name) {
   if (name) {
     const text = String(name);

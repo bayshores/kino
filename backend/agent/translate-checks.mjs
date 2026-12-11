@@ -27,9 +27,16 @@ export const LAYER_PROPERTY_NAMES = [...new Set([
   "role", "perpetual", "allowOverlap", "recipe", "tabularNumbers", "textLoop", "jitter", "axes", "rotateX", "rotateY", "perspective", "skewY", "anchor", "shadows", "strokes", "material", ...TRIM_KEYS, ...REPEAT_KEYS, ...MODIFIER_KEYS, ...MODIFIER_CHOICE_KEYS, "maskInvert", "maskMode", "frameRate", "aboveLetterbox",
 ])];
 export const LAYER_PROPERTIES = new Set(LAYER_PROPERTY_NAMES);
+// Operations whose `properties` are layer fields.
 const LAYER_PROPERTY_OPS = new Set(["add_layer", "update_layer", "update_layers", "insert_component"]);
+// Words for showing and hiding a layer that are not its field (that is `visible`).
 const HIDING_WORDS = /^(?:hidden|hide|show|shown|enabled?|disabled?|display|isVisible|isHidden|active|on|off)$/i;
+// CSS names for rounded corners: a number is `radius`, four numbers are `cornerRadii`.
 const CORNER_ALIASES = ["cornerRadius", "borderRadius"];
+// mediaStart and mediaDuration time Play on video, audio and GIF layers only; a shape, text or
+// group drew them nowhere and showed for the whole scene (study b/result.md 2). On add_layer of
+// such a layer they mean when it shows, so they become a Show at mediaStart and a Hide at
+// mediaStart + mediaDuration (the hide-show topic), and the receipt says so.
 const PLAYS_MEDIA = new Set(["video", "audio", "image"]);
 const EXAMPLE_SOURCE = { image: "/api/media/<image>.png", video: "/api/media/<clip>.mp4", audio: "/api/media/<sound>.m4a" };
 const blankSource = (src) => src === undefined || src === null || (typeof src === "string" && !src.trim());
@@ -42,9 +49,12 @@ function findLayer(ref, resolver, document) {
   return document?.scenes?.flatMap((scene) => scene.layers ?? []).find((entry) => entry.id === id) ?? null;
 }
 
+// The type and scene of the layer an operation changes (or makes), when they can be known now.
 function layerContext(operation, resolver, document) {
   let layerId = null;
   try { if (typeof operation.layerId === "string") layerId = resolver.resolve(operation.layerId, "layer"); } catch { /* refused later */ }
+  // Also the type of a layer an earlier operation of this edit adds: align on a rectangle added
+  // just before was saved as textAlign, since only the saved document was read.
   const layerType = layerId ? resolver.layerTypeOf(layerId) ?? undefined : undefined;
   let sceneId = layerId ? resolver.sceneOf("layer", layerId) : null;
   try { if (!sceneId && typeof operation.sceneId === "string") sceneId = resolver.resolve(operation.sceneId, "scene"); } catch { /* refused later */ }
@@ -56,14 +66,19 @@ function layerContext(operation, resolver, document) {
   };
 }
 
+// This op with other properties, as an agent writes it, for a refusal's example; null for an op
+// whose other fields cannot be written back here.
 function sameOpWith(operation, properties) {
+  // add_layer's animations are not written back, so its example would drop them: none then.
   const which = operation.type === "add_layer" && operation.animations === undefined ? { layerType: operation.layerType, ...(typeof operation.sceneId === "string" ? { scene: operation.sceneId } : {}) }
     : operation.type === "update_layer" && typeof operation.layerId === "string" ? { layer: operation.layerId }
       : operation.type === "update_layers" && Array.isArray(operation.layerIds) ? { layers: operation.layerIds } : null;
+  // The ID add_layer made from the name is left out (it is made again).
   const { id: _id, ...rest } = properties;
   return which ? { op: operation.type, ...which, properties: operation.type === "add_layer" ? rest : properties } : null;
 }
 
+// The font size an outlineGlow on this op scales for when its properties name none.
 function outlineGlowFontSize(operation, resolver, document) {
   if (operation.type === "add_layer") return createLayer("text").fontSize;
   const names = operation.type === "update_layers" && Array.isArray(operation.layerIds) ? operation.layerIds : [operation.layerId];
@@ -102,6 +117,12 @@ function showWindowAsAnimations(operation, fixes, resolver, document) {
   fixes.push(`mediaStart/mediaDuration → ${added.map((entry) => `${entry.preset} at ${entry.start} s`).join(", ")} (a ${operation.layerType} shows by Show and Hide; mediaStart times Play on media)`);
 }
 
+// splatter (true, a style or {style, seed, count, spread, angle, streaks, drips}) and its other
+// spelling generate:"splatter" draw a paint splat as the path of a path layer (engine/splatter.js).
+// On add_layer the layer becomes a path; on update_layer the splat fills the layer's own box.
+// A roughen added without a style is torn paper: every roughen the five recreated edits asked for
+// was a torn or dry-brush edge, and the first style's spikes matched none (GAPS item 12).
+// update_layer that first gives a saved layer a roughen does the same; a layer that already has one keeps its look.
 function splatterShorthand(operation, properties, fixes, resolver, document) {
   const savedLayer = () => findLayer(operation.layerId, resolver, document);
   if (properties.roughenSize !== undefined && properties.roughenStyle === undefined) {
@@ -121,6 +142,7 @@ function splatterShorthand(operation, properties, fixes, resolver, document) {
   }
   if (operation.type !== "update_layer") throw new Error("splatter works on add_layer and update_layer.");
   const { layerType } = layerContext(operation, resolver, document);
+  // The retry is that add_layer (the same splatter, the old layer's box), not the usual update example.
   if (layerType && layerType !== "path") {
     const old = savedLayer(), box = old ? { x: old.x, y: old.y, width: old.width, height: old.height } : {};
     throw Object.assign(new Error(`splatter draws a path layer; ${operation.layerId} is a ${layerType}. Add one: add_layer {layerType:"path", properties:{splatter:true}}.`),
@@ -130,6 +152,9 @@ function splatterShorthand(operation, properties, fixes, resolver, document) {
   return withSplatter(properties, layer ? { width: layer.width, height: layer.height } : null);
 }
 
+// doodle ("circle" or {kind, around?, pad?, seed?}) draws a hand-made mark with the pen on a path
+// layer (engine/doodle.js). It is checked here and drawn when the edit applies (engine/operations.js),
+// where the layer it goes around is known even when this edit adds it. A color is its stroke.
 function doodleShorthand(operation, properties, fixes, resolver, document) {
   if (properties.doodle === undefined || properties.doodle === null || properties.doodle === false) return properties;
   if (operation.type !== "add_layer" && operation.type !== "update_layer") throw new Error("doodle works on add_layer and update_layer.");
@@ -151,6 +176,9 @@ function doodleShorthand(operation, properties, fixes, resolver, document) {
   return rest;
 }
 
+// poses ({paths, every?, loop?, start?} or a list of paths) draw a path layer as poses on twos
+// (engine/poses.js). Checked here; the animation is made when the edit applies. A doodle with
+// poses:n draws the paths, so poses then only times them.
 function posesShorthand(operation, properties, fixes, resolver, document) {
   const drawn = typeof properties.doodle === "object" && properties.doodle?.poses !== undefined;
   if (properties.poses === undefined && !drawn) return properties;
@@ -169,12 +197,15 @@ function posesShorthand(operation, properties, fixes, resolver, document) {
   return properties;
 }
 
+// The fill of the layer an update names (a texture color left out follows it), else a new text layer's.
 function layerFill(operation, resolver, document) {
   if (operation.type === "add_layer") return createLayer("text").fill;
   const layer = findLayer(operation.layerId, resolver, document);
   return typeof layer?.fill === "string" ? layer.fill : null;
 }
 
+// A text material on the receipt: what each part draws at the layer's size, with the sizes and the
+// print offset kino filled in printed as starting guesses (type-material topic).
 function materialNote(operation, resolver, document) {
   const material = operation.properties?.material;
   if (!material || typeof material !== "object" || !resolver?.notes) return;
@@ -186,6 +217,8 @@ function materialNote(operation, resolver, document) {
 export function checkLayerProperties(operation, fixes, resolver, document) {
   let properties = operation.properties;
   if (!LAYER_PROPERTY_OPS.has(operation.type) || !properties || typeof properties !== "object" || Array.isArray(properties)) return;
+  // outlineGlow {stroke, fill, glow, width} is a shorthand for the fill, strokes and shadows of the hollow glowing look.
+  // Width and halo scale with the font: the layer's own size on an update, a new text layer's 48 on add.
   if (properties.outlineGlow !== undefined) properties = withOutlineGlow(properties, outlineGlowFontSize(operation, resolver, document));
   properties = splatterShorthand(operation, properties, fixes, resolver, document);
   properties = doodleShorthand(operation, properties, fixes, resolver, document);
@@ -205,14 +238,19 @@ export function checkLayerProperties(operation, fixes, resolver, document) {
   }
   const unknown = Object.keys(operation.properties).filter((key) => !LAYER_PROPERTIES.has(key) && key !== "doodle" && key !== "poses");
   if (unknown.length) {
+    // "enabled", "hidden" and the like mean visible, which no spelling distance finds.
     const hiding = unknown.find((key) => HIDING_WORDS.test(key));
     const suggestions = hiding ? ["visible"] : closest(unknown[0], LAYER_PROPERTY_NAMES);
     const hint = hiding ? ' To hide a layer (its animations cannot show it): {"visible":false}; true shows it again.' : "";
+    // The example is this op without the refused keys (the usual example set another layer's
+    // color and size, so sending next as written changed what was never asked); none when
+    // nothing is left.
     const kept = Object.fromEntries(Object.entries(operation.properties).filter(([key]) => LAYER_PROPERTIES.has(key) && key !== "id"));
     const example = Object.keys(kept).length ? sameOpWith(operation, kept) : null;
     throw Object.assign(new Error(`${unknown.map((key) => `"${key}"`).join(", ")} ${unknown.length === 1 ? "is not a layer property" : "are not layer properties"}${suggestions.length ? `. Did you mean ${suggestions.join(", ")}?` : "."}${hint}`),
       { suggestions, ...(example ? { example } : { noExample: true }) });
   }
+  // A role one letter off ("headlin") or in other capitals ("CTA") is fixed and reported.
   const role = operation.properties.role;
   if (typeof role === "string" && role && !LAYER_ROLES.includes(role)) {
     const near = nearMiss(role, LAYER_ROLES);
@@ -220,6 +258,10 @@ export function checkLayerProperties(operation, fixes, resolver, document) {
       operation.properties = { ...operation.properties, role: near };
       fixes.push(`role "${role}" → ${near}`);
     } else {
+      // Refused here (not later by the document check) so the example sets a valid role.
+      // In order: a word of the guess that is itself a role ("cta-button" is cta); whole words
+      // for the product's own text (a screen's row, a menu: "menu-item" is ui, "arrow" is not);
+      // small tag words (tag, chip, badge) mean label; else the nearest spelling, else body.
       const words = role.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z]+/).filter(Boolean);
       const named = words.find((word) => LAYER_ROLES.includes(word));
       const product = words.some((word) => /^(ui|screens?|rows?|menus?|interface)$/.test(word));
@@ -255,6 +297,10 @@ function checkAllowedFields(operation, allowed, takes, suggestFrom = null) {
   throw suggestFrom ? Object.assign(error, { suggestions: closest(extra[0], suggestFrom) }) : error;
 }
 
+// isolate_voice {sceneId, layerId, keep?, engine?, amount?} is checked here, so a wrong value is
+// refused before any sound is decoded. With keep "both" it also names the new background layer
+// now ("<layer name>-background", without a file extension), so later operations in the same edit
+// can use that name. The agent service does the rest (service.mjs runIsolateVoice).
 const VOICE_FIELDS = new Set(["type", "sceneId", "layerId", "keep", "engine", "amount"]);
 const VOICE_KEEP = ["voice", "background", "both"];
 function checkIsolateVoice(operation, { resolver, idFromName }) {
@@ -274,12 +320,16 @@ function checkIsolateVoice(operation, { resolver, idFromName }) {
   }
 }
 
+// cut_speech {sceneId, layerId, words?, spans?, pauses?, restore?, ripple?, morph?}: an unknown field is
+// refused here, before the voice is transcribed; the engine checks the values (engine/speech.js).
 const CUT_SPEECH_FIELDS = new Set(["type", "sceneId", "layerId", "words", "spans", "pauses", "restore", "ripple", "morph"]);
 function checkCutSpeech(operation) {
   checkAllowedFields(operation, CUT_SPEECH_FIELDS, "layer, words, spans, pauses, restore, ripple and morph", ["words", "spans", "pauses", "restore", "ripple", "morph"]);
   if (typeof operation.layerId !== "string") throw new Error("cut_speech needs layer: the audio or video layer with the voice.");
 }
 
+// place_broll {sceneId, speechId, layerIds, about, lead?}: an unknown field is refused here, before
+// the voice is transcribed; the engine checks the layers and the words (engine/broll.js).
 const PLACE_BROLL_FIELDS = new Set(["type", "sceneId", "speechId", "layerIds", "about", "lead"]);
 function checkPlaceBroll(operation) {
   checkAllowedFields(operation, PLACE_BROLL_FIELDS, "speech, clips and lead", ["speech", "clips", "lead"]);
@@ -288,6 +338,8 @@ function checkPlaceBroll(operation) {
     throw new Error('place_broll needs clips: {"<video layer>":"<a few words the voice says about it>"}.');
 }
 
+// keep_line {sceneId, layerId, line? | from?, to? | sound?, text?, subtitle?, look?, name?, duckId?, duckNone?, dip?, dropout?, wait?}: an unknown
+// field is refused here, before the clip is transcribed; the engine checks the values (engine/keepLine.js).
 const KEEP_LINE_FIELDS = new Set(["type", "sceneId", "layerId", "line", "from", "to", "sound", "text", "subtitle", "look", "name", "duckId", "duckNone", "dip", "lift", "dropout", "wait", "even", "level"]);
 function checkKeepLine(operation) {
   checkAllowedFields(operation, KEEP_LINE_FIELDS, "layer, line, sound or from and to, text, subtitle, look, name, duck, dip, lift, dropout, wait, even and level",
@@ -295,6 +347,9 @@ function checkKeepLine(operation) {
   if (typeof operation.layerId !== "string") throw new Error("keep_line needs layer: the video or audio layer with the spoken line.");
 }
 
+// place_sounds {sceneId, at, under?, pump?, swell?}: at lists action ids ("a2", from library sounds
+// actions:true), seconds, or {at, sound?, what?, under?}, or is "all" (the synced pass: every
+// visible action on a song hit, with pumps and swells); the service resolves them (soundActions.js).
 const PLACE_SOUNDS_FIELDS = new Set(["type", "sceneId", "at", "under", "pump", "swell", "song"]);
 const PLACE_SOUND_ENTRY = new Set(["at", "sound", "what", "under", "kind"]);
 function checkPlaceSounds(operation) {
@@ -318,6 +373,9 @@ function checkPlaceSounds(operation) {
   }
 }
 
+// song_move {sceneId, layerId?, move, at, beats?, slice?} or {moves:[{move, at, beats?, slice?}]}, or
+// move:"auto" (the song pass): the song itself edited (engine/songMoves.js). Checked here, before
+// anything is applied; the engine checks the song and the times.
 const SONG_MOVE_FIELDS = new Set(["type", "sceneId", "layerId", "move", "moves", "at", "beats", "slice"]);
 const SONG_MOVE_ENTRY = new Set(["move", "at", "beats", "slice"]);
 const SONG_MOVE_KINDS = ["gap", "stutter", "reverse", "muffle", "tape_stop", "echo_out"];
@@ -343,11 +401,14 @@ function checkSongMove(operation) {
   for (const key of ["move", "at", "beats", "slice"]) delete operation[key];
 }
 
+// color_filter {sceneId, layerId | layerIds, filter, strength?}: checked by the engine (engine/colorFilter.js).
 const COLOR_FILTER_FIELDS = new Set(["type", "sceneId", "layerId", "layerIds", "filter", "strength"]);
 function checkColorFilter(operation) {
   checkAllowedFields(operation, COLOR_FILTER_FIELDS, "layer or layers, filter and strength", ["layers", "filter", "strength"]);
 }
 
+// sync_clips {sceneId, layerId, toId, search?, at?}: an unknown field is refused here, before any
+// sound is decoded; the engine checks the layers and `at` (engine/clipSync.js).
 const SYNC_CLIPS_FIELDS = new Set(["type", "sceneId", "layerId", "toId", "search", "at"]);
 function checkSyncClips(operation) {
   checkAllowedFields(operation, SYNC_CLIPS_FIELDS, "layer, to, search and at", ["to", "search", "at"]);
@@ -357,6 +418,8 @@ function checkSyncClips(operation) {
     throw new Error("search is how many seconds either way of the clips' current placement to look, a number above 0.");
 }
 
+// match_color {sceneId, layerId | layerIds, toId, at?}: an unknown field is refused here, before
+// any frame is decoded (color-operation.mjs runMatchColor does the rest).
 const MATCH_COLOR_FIELDS = new Set(["type", "sceneId", "layerId", "layerIds", "toId", "at"]);
 function checkMatchColor(operation) {
   checkAllowedFields(operation, MATCH_COLOR_FIELDS, "layer or layers, to and at", ["layers", "to", "at"]);
@@ -365,7 +428,10 @@ function checkMatchColor(operation) {
   if (operation.at !== undefined && !(typeof operation.at === "number" && operation.at >= 0)) throw new Error("at is the scene time (seconds) of the reference frame, a number from 0.");
 }
 
+// track {sceneId, layerId, at, point | box, name?} and pin {sceneId, layerId, to, offset?, scale?}:
+// wrong fields are refused here, before any frame is decoded (track-operation.mjs does the rest).
 const TRACK_FIELDS = { track: ["at", "point", "box", "name"], pin: ["to", "offset", "scale"] };
+// stabilize {sceneId, layerId, smooth?, zoom?}: checked here, before any frame is decoded.
 const STABILIZE_FIELDS = ["smooth", "zoom"];
 function checkStabilize(operation) {
   checkAllowedFields(operation, new Set(["type", "sceneId", "layerId", ...STABILIZE_FIELDS]), "layer, smooth and zoom", STABILIZE_FIELDS);
@@ -393,7 +459,14 @@ function checkTrackOrPin(operation) {
   }
 }
 
+// cut_out {sceneId, layerId, output?, engine?, grow?, feather?, color?, invert?, points?, exclude?, time?, above?, name?} is
+// checked here, so a wrong value is refused before any picture is decoded. It names the new layer
+// now ("<layer name>-<output>" without a file extension, or `name`), so later operations in the
+// same edit can use that name. The agent service does the rest (cutout-operation.mjs runCutOut).
+// engine "color" makes no new layer: it clears the image layer's own flat background.
 const CUTOUT_FIELDS = new Set(["type", "sceneId", "layerId", "output", "engine", "grow", "feather", "color", "invert", "points", "exclude", "time", "referenceId", "behindText", "name", "refine", "fillHoles", "openEdges", "edge", "width", "step", "detail", "at", "dur", "until", "keepInside"]);
+// engine "color" clears an image layer's flat background in place (clear-background-operation.mjs):
+// it takes only these fields.
 const CLEAR_FIELDS = new Set(["type", "sceneId", "layerId", "engine", "color", "keepInside"]);
 const CUT_OUT_ENGINES = [...CUTOUT_ENGINES, "color"];
 
@@ -407,12 +480,15 @@ function checkClearBackground(operation) {
     throw new Error(`keepInside must be true (clear only the background joined to the picture's edge, so a card's fill and details stay opaque) or false (default), not ${JSON.stringify(operation.keepInside)}.`);
 }
 
+// [[x%, y%], …] of the clip's own picture, 1 to 8 points.
 function checkPoints(name, value) {
   const point = (item) => Array.isArray(item) && item.length === 2 && item.every((part) => typeof part === "number" && part >= 0 && part <= 100);
   if (!(Array.isArray(value) && value.length >= 1 && value.length <= 8 && value.every(point)))
     throw new Error(`${name} must be 1 to 8 points [x, y] in % of the clip's own picture (0 to 100, from its top left; look mode:"source" shows the grid), not ${JSON.stringify(value)}.`);
 }
 
+// at, dur and until are the copy's own span in scene seconds ("cue:<name>" for at and until): it
+// shows from at (default the layer's own Show) for dur, or until until (default the scene's end).
 function cutOutSpan(operation, document) {
   for (const field of ["at", "until"]) {
     let value = operation[field];
@@ -432,6 +508,8 @@ function cutOutSpan(operation, document) {
     throw new Error(`until (${operation.until} s) must be after at (${operation.at} s): the copy shows from at until until.`);
 }
 
+// A cut-out of the same layer and output made earlier with another engine is replaced by the
+// new one when engine is given (it keeps the old one's place, ID and name).
 function replacedCutOut(operation, document) {
   if (!operation.engine || operation.engine === "auto" || (operation.output ?? "subject") === "outline") return;
   const scene = document?.scenes?.find((item) => item.id === operation.sceneId);
@@ -472,6 +550,8 @@ function checkCutOut(operation, { resolver, document, idFromName }) {
     if (typeof operation.color !== "string" || !/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(operation.color))
       throw new Error(`color must be an opaque hex color such as "#ffffff", not ${JSON.stringify(operation.color)} (fade the layer with opacity).`);
   }
+  // outline: a path layer of the matte's own edge (cutout-operation.mjs): width is its stroke in px,
+  // step the frames between traced shapes, detail the points of each shape.
   for (const [field, low, high, whole] of [["width", 0.5, 200, false], ["step", 1, 60, true], ["detail", 24, 600, true]]) {
     if (operation[field] === undefined) continue;
     if (output !== "outline") throw new Error(`${field} is for output "outline" (the subject's outline as a vector path).`);
@@ -497,6 +577,8 @@ function checkCutOut(operation, { resolver, document, idFromName }) {
     throw new Error("name must be a name of 1 to 200 characters for the new layer.");
   const layerName = resolver.nameOf("layer", operation.layerId) ?? operation.layerId;
   const base = layerName.replace(/\.(?:mp4|webm|mov|png|jpe?g|webp|gif)$/i, "") || layerName;
+  // engine given and an older cut-out of this layer made with the other engine: this one takes its
+  // place, ID and (unless name is given) name, so every layer that points at it keeps working.
   replacedCutOut(operation, document);
   operation.cutoutName = (operation.name ?? operation.replacesName ?? `${base}-${output}`).slice(0, 200);
   delete operation.name;
