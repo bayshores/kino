@@ -14,6 +14,8 @@ import { readDocumentHidden } from "./dashboard/useDocumentHidden.js";
 import { tickWhileShown } from "./dashboard/visibleClock.js";
 import { agentChips, idleLine, nowBlock, renderAgent, runningRender } from "./dashboard/topbar.js";
 import { isFlat, mainScene, projectGroups } from "./dashboard/projectRows.js";
+import { handleMenuKeyDown } from "./dashboard/popover.js";
+import { buildCommandItems, selectedProjectOf } from "./dashboard/dashboardCommands.js";
 import { agentRows, appsThatCalled, applyEvent, attention, backgroundCheckInput, briefRows, commentRows, fromSnapshot, planRows, seenImages, turnChips, turnRows, variantChoices, videoLayers, WORKING_MS, withRecord } from "./dashboard/state.js";
 
 const press = (key, extra = {}) => ({ key, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, ...extra });
@@ -549,4 +551,63 @@ test("DashboardBoundary and PaneBoundary catch errors, log via componentDidCatch
   } finally {
     await vite.close();
   }
+});
+
+test("handleMenuKeyDown wraps arrow keys, jumps Home/End, and closes on Escape or Tab", () => {
+  const focused = [];
+  const items = [0, 1, 2].map((index) => ({ index, focus() { focused.push(index); globalThis.document.activeElement = this; } }));
+  const prevDoc = globalThis.document;
+  globalThis.document = { activeElement: items[0] };
+  const closed = [];
+  const menuEl = { querySelectorAll: () => items };
+  const onKeyDown = handleMenuKeyDown(menuEl, (refocus) => closed.push(refocus), { stopAll: true, tabRefocus: true });
+  const makeEvent = (key) => {
+    const ev = { key, prevented: false, stopped: false, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+    return ev;
+  };
+  try {
+    let ev = makeEvent("ArrowUp");
+    onKeyDown(ev);
+    assert.equal(ev.prevented, true);
+    assert.equal(ev.stopped, true);
+    assert.equal(focused.at(-1), 2);
+
+    ev = makeEvent("ArrowDown");
+    onKeyDown(ev);
+    assert.equal(focused.at(-1), 0);
+
+    ev = makeEvent("End");
+    onKeyDown(ev);
+    assert.equal(focused.at(-1), 2);
+
+    ev = makeEvent("Home");
+    onKeyDown(ev);
+    assert.equal(focused.at(-1), 0);
+
+    ev = makeEvent("Escape");
+    onKeyDown(ev);
+    assert.deepEqual(closed, [true]);
+
+    ev = makeEvent("Tab");
+    onKeyDown(ev);
+    assert.deepEqual(closed, [true, true]);
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+  }
+});
+
+test("buildCommandItems reflects hold/follow state and selectedProjectOf clamps active and trash lists", () => {
+  const off = buildCommandItems({ holdOn: false, follow: false });
+  assert.equal(off.find((item) => item.id === "hold").words, "hold");
+  assert.equal(off.find((item) => item.id === "follow").hint, "follow the agent: off, turn on");
+
+  const on = buildCommandItems({ holdOn: true, follow: true });
+  assert.equal(on.find((item) => item.id === "hold").words, "release");
+  assert.equal(on.find((item) => item.id === "follow").hint, "follow the agent: on, turn off");
+
+  const all = [{ id: "p1" }, { id: "p2" }];
+  assert.deepEqual(selectedProjectOf(null, all, 99), { project: { id: "p2" }, inTrash: false });
+  assert.deepEqual(selectedProjectOf({ view: "trash", items: [{ id: "t1" }] }, all, 0), { project: { id: "t1" }, inTrash: true });
+  assert.deepEqual(selectedProjectOf({ view: "active", items: [] }, all, 0), { project: null, inTrash: false });
 });
