@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -12,6 +12,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { cliText, exitCodeFor, finalNextLine, outputsDiffer, parseCommand, UsageError } from "../bin/kino.mjs";
 import { planSetup } from "../bin/setup.mjs";
+import { SKILL_SOURCE, staleSkillNote } from "./agent/skill-copy.mjs";
 import { ffmpeg, run, skipWithoutMediaTools, startTestServer } from "./media.test.support.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -518,7 +519,7 @@ describe("commands against a running kino", () => {
     });
     const result = await runKino(["status"], { env: { ...env, MOTION_API_URL: `http://127.0.0.1:${port}` } });
     assert.equal(result.code, 1);
-    assert.match(result.stderr, /^kino is not running\. Open the kino app, or run `npm run dev`/);
+    assert.match(result.stderr, /^kino is not running\. Open the kino app \(from source: `npm run desktop` in .+\), then try again\.$/m);
   });
 
   test("an unknown option after the verb exits 2 with the right form, without a server", async () => {
@@ -660,6 +661,21 @@ process.exit(spawnSync(${JSON.stringify(ffmpeg)}, args, { stdio: "inherit" }).st
       await server.stop();
     }
   });
+});
+
+test("an out-of-date skill copy is named, with where the current files are; a current or missing copy says nothing", async () => {
+  const home = await mkdtemp(path.join(tmpdir(), "kino-skill-copy-"));
+  try {
+    assert.equal(staleSkillNote({ home }), "", "no copy installed");
+    const copy = path.join(home, ".claude", "skills", "kino");
+    await cp(SKILL_SOURCE, copy, { recursive: true });
+    assert.equal(staleSkillNote({ home }), "", "a current copy");
+    await rm(path.join(copy, "references", "recording.md"));
+    const note = staleSkillNote({ home });
+    assert.ok(note.includes(copy) && note.includes(SKILL_SOURCE) && note.includes("kino setup"), note);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
 });
 
 describe("kino setup with stand-in claude and codex commands", () => {

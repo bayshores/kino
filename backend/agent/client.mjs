@@ -16,6 +16,7 @@ import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { readExplicitMediaFile } from "../media-file.mjs";
 import { RIVE_MIME } from "../rive-file.mjs";
 import { riveLayerOp } from "../../engine/rivePlayer.js";
@@ -63,7 +64,9 @@ export async function connectAgentClient(env = process.env, options = {}) {
   return createAgentClient(await resolveConnection(env), { ...options, reconnect: () => resolveConnection(env), runtimeFile: env.MOTION_API_URL ? null : runtimeFilePath(env) });
 }
 
-const NOT_RUNNING = "kino is not running. Open the kino app, or run `npm run dev` (or `npm start`) in the kino folder, then try again.";
+// Names the folder and the command, so an agent can start kino from source without searching.
+const KINO_FOLDER = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const NOT_RUNNING = `kino is not running. Open the kino app (from source: \`npm run desktop\` in ${KINO_FOLDER}), then try again.`;
 // kino took the call, then the connection closed before its answer came.
 const dropped = (error) => `The connection to kino closed before it answered (${error?.code || error?.message || "no reason given"}). kino was reached, so it may still be working on this call, or it quit or restarted. Call status to see where things stand before you send the call again.`;
 

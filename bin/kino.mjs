@@ -8,6 +8,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { agentSession } from "../backend/agent/agent-session.mjs";
+import { staleSkillNote } from "../backend/agent/skill-copy.mjs";
 import { KINO_IMPORT, createAgentClient, importedText, resolveConnection } from "../backend/agent/client.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -28,6 +29,8 @@ const POSITIONAL = {
   project: ["action", "id"],
 };
 
+// The help text, plus a line when an agent's copied kino skill is out of date.
+const printHelp = () => console.log([HELP, staleSkillNote()].filter(Boolean).join("\n"));
 const HELP = `kino: make motion videos from the command line or an AI agent.
 
   kino status                          the open project as an outline
@@ -613,9 +616,9 @@ export async function main(argv) {
   // The command is the first word that is not an option, so options may come before it.
   const { words } = splitOptions(argv);
   const [command] = words;
-  if (!command || ["help", "--help", "-h"].includes(command)) return console.log(HELP);
+  if (!command || ["help", "--help", "-h"].includes(command)) return printHelp();
   // `kino edit --help` (any verb) prints the text `kino help` does, not a refusal of the option.
-  if (VERBS.includes(command) && argv.some((word) => word === "--help" || word === "-h")) return console.log(HELP);
+  if (VERBS.includes(command) && argv.some((word) => word === "--help" || word === "-h")) return printHelp();
   if (command === "--version" || command === "version") {
     const { version } = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
     return console.log(version);
