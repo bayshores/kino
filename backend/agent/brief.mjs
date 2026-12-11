@@ -36,7 +36,7 @@ import { pickStep, sketchPhase } from "./sketch-step.mjs";
 import { SONG_LIST_CALL, SONG_PICK_STEP, songCall } from "./song-step.mjs";
 import { radioStep } from "./radio.mjs";
 import { pickedSketch } from "./sketches.mjs";
-import { PICK_QUESTION, cleanTreatments, originLine, pickedIdea, pickedSignature, pickedType, treatmentsProblem, treatmentsText, wordsOnly } from "./treatments.mjs";
+import { PICK_QUESTION, TREATMENT_LIMITS, cleanTreatments, originLine, pickedIdea, pickedSignature, pickedType, treatmentsProblem, treatmentsText, wordsOnly } from "./treatments.mjs";
 import { directionLock, styleContext, styleLine } from "../../engine/styleSpec.js";
 import { KIND_FACES, briefWords, editKind } from "../../engine/typeKinds.js";
 import { deckLine } from "../../engine/deck.js";
@@ -712,7 +712,7 @@ export function nextMove(state, video = {}, stop = null) {
     const last = brief.log.findLast((entry) => entry.kind !== "passed_on");
     if (last?.kind === "playback" && !last.confirmed && last.rev === brief.rev)
       return { step: "save their fix, then play it back", call: briefCall({ "<the line they corrected>": { text: "<their fix>", by: "you", quote: "<their words>" } }) };
-    return { step: "play the brief back (5–8 lines)", call: { tool: "notes", input: { action: "brief", log: [{ q: "<the playback you sent>", a: "<their reply>", kind: "playback", rev: brief.rev, confirmed: true }] } } };
+    return { step: "play the brief back (5–8 lines)", call: { tool: "notes", input: { action: "brief", log: [{ q: `<the playback you sent, ${BRIEF_LIMITS.q} characters at most>`, a: "<their reply>", kind: "playback", rev: brief.rev, confirmed: true }] } } };
   }
   // The idea before the template: references, then treatments and the signature (orderStep).
   // Building before this step is done is refused (the service's edit gate).
@@ -761,7 +761,8 @@ export function nextMove(state, video = {}, stop = null) {
 export const TREATMENTS_WAIVER = "treatments";
 // The idea a treatment asks for: the story in one line, from the material, not a technique. Neutral
 // on purpose: the tension and turn fields carry the rest, so not every video becomes a problem ad.
-const STORY_PLACEHOLDER = "<the story in one line, from this material>";
+// Each placeholder names its length limit, so the first save is not refused for length.
+const STORY_PLACEHOLDER = `<the story in one line, from this material; ${TREATMENT_LIMITS.idea} characters at most>`;
 
 /**
  * The idea-first order a briefed video keeps before it is built: { step, call } for the first
@@ -1004,9 +1005,10 @@ function openParts(state, video) {
   if (video.treatmentsWaived) return open;
   const treatments = brief.treatments;
   // The call that saves 5 treatments, each field a placeholder.
-  const one = { idea: STORY_PLACEHOLDER, who: "<whose want or fear drives it: a person, a crew, a viewer, a thing>",
-    tension: "<what they want, fear or wonder before the turn>", turn: "<the on-screen moment it flips>",
-    move: "<the signature move>", ending: "<the last image, from this material>", type: "<the type and how it appears, from the references you studied>", p: "<0 to 1: how typical the story is>", source: "<the file or screen the move uses, and the moment>" };
+  const most = (key) => `; ${TREATMENT_LIMITS[key]} characters at most>`;
+  const one = { idea: STORY_PLACEHOLDER, who: `<whose want or fear drives it: a person, a crew, a viewer, a thing${most("who")}`,
+    tension: `<what they want, fear or wonder before the turn${most("tension")}`, turn: `<the on-screen moment it flips${most("turn")}`,
+    move: `<the signature move${most("move")}`, ending: `<the last image, from this material${most("ending")}`, type: `<the type and how it appears, from the references you studied${most("type")}`, p: "<0 to 1: how typical the story is>", source: `<the file or screen the move uses, and the moment${most("source")}` };
   const writeCall = briefCall({ treatments: Array.from({ length: 5 }, () => one) });
   if (!treatments?.list) return [...open, { step: "write 5 treatments", call: writeCall }];
   const picked = treatments.picked;
