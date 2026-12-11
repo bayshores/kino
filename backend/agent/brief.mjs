@@ -629,8 +629,10 @@ function questionLimit(state, video) {
 
 // The person left the treatment pick to the agent ("your call" recorded by notes answer).
 const pickLeftToAgent = (brief) => (brief?.log ?? []).some((entry) => entry?.q === PICK_QUESTION && leavesItToYou(String(entry.a ?? "")));
+// Their answers to the pick question, for the sketch step (sketch-step.mjs chatReply).
+const pickReplies = (brief) => (brief?.log ?? []).filter((entry) => entry?.q === PICK_QUESTION);
 // Where the sketch round stands (sketch-step.mjs sketchPhase), for the treatments text.
-const sketchPhaseOf = (state, video) => sketchPhase(state, state?.brief?.treatments, { appSeen: video?.appSeen === true, leftToAgent: pickLeftToAgent(state?.brief), songCall: video?.songFinder ? songCall(state?.brief) : null });
+const sketchPhaseOf = (state, video) => sketchPhase(state, state?.brief?.treatments, { appSeen: video?.appSeen === true, leftToAgent: pickLeftToAgent(state?.brief), songCall: video?.songFinder ? songCall(state?.brief) : null, replies: pickReplies(state?.brief) });
 
 /**
  * The person's replies as the agent logged them: { count, limit, questions, playbacks, stops }.
@@ -1019,7 +1021,7 @@ function openParts(state, video) {
   // click in the app is not a question (sketch-step.mjs). One round per set of treatments.
   if (!picked) {
     const own = leftToAgent || /just start/i.test(brief.noPlayback?.reason ?? "");
-    const step = pickStep(state, treatments, { appSeen: video.appSeen === true, own, files: video.files ?? [], leftToAgent, songCall: video.songFinder ? songCall(brief) : null, otherCall: writeCall });
+    const step = pickStep(state, treatments, { appSeen: video.appSeen === true, own, files: video.files ?? [], leftToAgent, songCall: video.songFinder ? songCall(brief) : null, otherCall: writeCall, replies: pickReplies(brief) });
     if (step) return [...open, step];
     return [...open, { step: "ask their treatment pick", call: briefCall({ treatments: { pick: "<A, B or C>", quote: "<their words>" } }) }];
   }

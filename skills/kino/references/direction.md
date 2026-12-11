@@ -99,6 +99,9 @@ studied reference prints a `skeleton:` line (its shots, holds, fast runs and cha
   `next:` names the step after. Nothing waits on a round. Your own pick
   (`fields:{treatments:{pick, why}}`) still works. If you save the treatments again before they
   pick, the pick is not saved and the inbox line says which idea the sketch showed.
+- When they answer the sketches in the chat, record their words with the call on `next:`. The
+  round stops waiting: save the treatment they named, your own pick, or 5 other treatments.
+  Treatments written after a chat answer get no second round.
 - With no treatments saved, `options:[{name, ops}]` over `from`, `to` makes named sketches with
   sound. A pick reaches the inbox with its ops.
 - While someone is at the kino app, `status` `next:` after the treatments is this round, filled
