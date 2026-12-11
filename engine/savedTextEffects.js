@@ -1,5 +1,6 @@
 import { createDocument, createLayer, parseDocument } from "./model.js";
 import { pasteAnimations } from "./layerClipboard.js";
+import { isRecord } from "./validate.js";
 
 const NAME_LIMIT = 120;
 const REST_FIELDS = Object.freeze([
@@ -17,11 +18,6 @@ const REST_FIELD_SET = new Set(REST_FIELDS);
 const PAINT_FIELDS = new Set(["type", "angle", "stops"]);
 const PAINT_STOP_FIELDS = new Set(["id", "offset", "color"]);
 const SHADOW_FIELDS = new Set(["color", "x", "y", "blur"]);
-
-function isRecord(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value) &&
-    [Object.prototype, null].includes(Object.getPrototypeOf(value));
-}
 
 function copyJson(value) {
   return structuredClone(value);

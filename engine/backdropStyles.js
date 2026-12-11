@@ -1,3 +1,5 @@
+import { isRecord } from "./validate.js";
+
 const backgroundBlur = Object.freeze({
   label: "Background blur",
   defaults: Object.freeze({ enabled: false, radius: 4, blend: 20 }),
@@ -37,12 +39,6 @@ function definitionFor(styleKey) {
   const definition = BACKDROP_STYLE_DEFINITIONS[styleKey];
   if (!definition) throw new TypeError(`Unknown backdrop style "${String(styleKey)}"`);
   return definition;
-}
-
-function isRecord(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
 }
 
 export function defaultBackdropStyle(styleKey) {

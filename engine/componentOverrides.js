@@ -38,13 +38,14 @@ import { FILL_LAYER_TYPES } from "./paints.js";
 import { BACKDROP_STYLE_KEYS } from "./backdropStyles.js";
 import { shiftAnimation } from "./animationShift.js";
 import { boxStylePatch, CORNER_LAYER_TYPES, STROKE_LAYER_TYPES, effectiveBoxStyle, isLegacyStyleOverride } from "./boxStyles.js";
+import { ID_PATTERN, isRecord } from "./validate.js";
 
 /** A path names at most this many layers: an instance and 16 levels of nested components. */
 export const MAX_COMPONENT_PATH_SEGMENTS = 17;
 export const MAX_OVERRIDES_PER_INSTANCE = 500;
 export const MAX_OVERRIDES_PER_DOCUMENT = 10_000;
-// The same pattern as a layer ID in model.js: letters, digits, dot, underscore, colon, hyphen.
-const SEGMENT_PATTERN = /^[a-zA-Z0-9._:-]{1,128}$/;
+// The same pattern as a layer ID in validate.js: letters, digits, dot, underscore, colon, hyphen.
+const SEGMENT_PATTERN = ID_PATTERN;
 
 // Which properties an instance may change on each type of layer. Everything else (the layer's
 // ID, type, group, animations, timing, masks, non-group clipping, text sizing, scale and skew, its Play
@@ -83,12 +84,6 @@ export const COMPONENT_OVERRIDE_KEYS = Object.freeze([...new Set([...KEYS_BY_TYP
 /** The properties an instance may override on `layer` (a layer of its main component). */
 export function overridableKeys(layer) {
   return KEYS_BY_TYPE.get(layer?.type) ?? Object.freeze([...COMMON_KEYS]);
-}
-
-function isRecord(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
 }
 
 function sameValue(a, b) {

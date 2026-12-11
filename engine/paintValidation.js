@@ -1,31 +1,5 @@
 // Shared paint validation for whole layers, animations and text style ranges.
-const COLOR_PATTERN = /^#(?:[\da-fA-F]{3}|[\da-fA-F]{4}|[\da-fA-F]{6}|[\da-fA-F]{8})$/;
-const fail = (path, message) => { throw new Error(`${path}: ${message}`); };
-function requireRecord(value, path) {
-  if (!value || typeof value !== "object" || Array.isArray(value) ||
-      ![Object.prototype, null].includes(Object.getPrototypeOf(value))) fail(path, "must be an object");
-  return value;
-}
-function requireNumber(value, path, min, max) {
-  if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max)
-    fail(path, `must be a finite number from ${min} to ${max}`);
-  return value;
-}
-function requireString(value, path, maxLength) {
-  if (typeof value !== "string") fail(path, "must be text");
-  if (value.length > maxLength) fail(path, `cannot exceed ${maxLength} characters`);
-  return value;
-}
-function requireArray(value, path, maxLength) {
-  if (!Array.isArray(value)) fail(path, "must be an array");
-  if (value.length > maxLength) fail(path, `cannot contain more than ${maxLength} items`);
-  return value;
-}
-function requireColor(value, path) {
-  if (typeof value !== "string" || !COLOR_PATTERN.test(value))
-    fail(path, "must be a hex color such as #336699 or #336699cc");
-  return value;
-}
+import { fail, requireArray, requireColor, requireNumber, requireRecord, requireString } from "./validate.js";
 
 function normalizeGradient(value, path) {
   const gradient = requireRecord(value, path);
