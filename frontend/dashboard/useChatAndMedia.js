@@ -1,10 +1,9 @@
 // Chat prompt dispatch, First-Open format/FPS updates, staged media uploads, and window drag-drop.
 import { useCallback, useEffect, useRef, useState } from "react";
-import * as server from "./api.js";
 import { boxChat, firstOpenMode, formatStagedMediaPrompt } from "./agentView.js";
 
 /** Coordinates prompt chat messages, video spec updates, and drag-and-drop media uploads. */
-export function useChatAndMedia({ data, setData, projectId, scene, follow, setFollow, load, setScreen, sendNote, say, fail }) {
+export function useChatAndMedia({ session, data, setData, projectId, scene, follow, setFollow, load, setScreen, sendNote, say, fail }) {
   const [dragging, setDragging] = useState(false);
   const dragDepthRef = useRef(0);
   const [stagedMedia, setStagedMedia] = useState([]);
@@ -15,7 +14,7 @@ export function useChatAndMedia({ data, setData, projectId, scene, follow, setFo
     const readyMedia = (media ?? []).filter((item) => item && item.src && !item.uploading && !item.error);
     const promptText = formatStagedMediaPrompt(text, readyMedia);
     const mediaIds = readyMedia.map((item) => item.id).filter(Boolean);
-    const { chat } = await server.sendChat({
+    const { chat } = await session.actions.sendChat({
       text: promptText,
       ...(projectId ? { project: projectId } : seen ? { chat: seen } : {}),
       ...(app ? { app } : {}),
@@ -26,7 +25,7 @@ export function useChatAndMedia({ data, setData, projectId, scene, follow, setFo
     if (readyMedia.length) setStagedMedia([]);
     if (!follow) setFollow(true);
     setData((state) => (state ? { ...state, [chat.projectId && chat.projectId === state.projectId ? "chat" : "chatNew"]: chat } : state));
-  }, [data, projectId, follow, stagedMedia, setData, setFollow]);
+  }, [session, data, projectId, follow, stagedMedia, setData, setFollow]);
 
   // Updates First-Open format/FPS silently in settings and updates an empty project live.
   const changeVideoSpec = useCallback((next) => {
@@ -50,18 +49,18 @@ export function useChatAndMedia({ data, setData, projectId, scene, follow, setFo
       }
       return { ...state, settings: updatedSettings, record: updatedRecord };
     });
-    if (Object.keys(nextExports).length) server.saveSettings({ exports: nextExports }).catch(fail);
+    if (Object.keys(nextExports).length) session.actions.saveSettings({ exports: nextExports }).catch(fail);
     if (isEmptyOpen && targetScene) {
       const ops = [];
       if (next.width && next.height && (targetScene.width !== next.width || targetScene.height !== next.height))
         ops.push({ op: "update_scene", scene: targetScene.id, properties: { width: next.width, height: next.height } });
       if (next.fps) ops.push({ op: "update_project", properties: { fps: next.fps } });
-      if (ops.length) server.act("edit", { project: projectId, ops }).then((reply) => { if (reply?.isError) fail(new Error(reply.text || "Could not update video format.")); }).catch(fail);
+      if (ops.length) session.actions.editDocument(projectId, ops).then((reply) => { if (reply?.isError) fail(new Error(reply.text || "Could not update video format.")); }).catch(fail);
     }
-  }, [data, projectId, scene, setData, fail]);
+  }, [session, data, projectId, scene, setData, fail]);
 
   const removeStagedMedia = useCallback((id) => setStagedMedia((list) => list.filter((item) => item.id !== id)), []);
-  const stopChat = useCallback(() => { server.stopChat(projectId ? { project: projectId } : { chat: boxChat(data)?.id }).catch(fail); }, [data, projectId, fail]);
+  const stopChat = useCallback(() => { session.actions.stopChat(projectId ? { project: projectId } : { chat: boxChat(data)?.id }).catch(fail); }, [session, data, projectId, fail]);
 
   // Open the project created by an empty-stage chat automatically.
   const chatWent = data?.chatNew?.projectId ?? null;
@@ -78,7 +77,7 @@ export function useChatAndMedia({ data, setData, projectId, scene, follow, setFo
         const tempId = `up-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         setStagedMedia((list) => [...list, { id: tempId, name: file.name, mime: file.type || "", src: "", uploading: true, error: "" }]);
         try {
-          const media = await server.uploadMedia(file, projectId);
+          const media = await session.actions.uploadMedia(file, projectId);
           setStagedMedia((list) => list.map((item) => (item.id === tempId ? {
             id: media.id || tempId, src: media.src, name: media.name || file.name, mime: media.mime || file.type || "",
             width: media.width, height: media.height, duration: media.duration, uploading: false, error: "",
@@ -90,13 +89,13 @@ export function useChatAndMedia({ data, setData, projectId, scene, follow, setFo
         continue;
       }
       try {
-        const media = await server.uploadMedia(file, projectId);
+        const media = await session.actions.uploadMedia(file, projectId);
         const size = media.width && media.height ? ` ${media.width}×${media.height}` : "";
         say(`Added ${media.name} to the media library.`);
         if (projectId) await sendNote(`I added media "${media.name}" (${media.mime}${size}): src ${media.src}. Use it if it fits.`);
       } catch (cause) { fail(cause); }
     }
-  }, [data, projectId, sendNote, say, fail]);
+  }, [session, data, projectId, sendNote, say, fail]);
 
   const dragHandlers = {
     onDragEnter(event) {
