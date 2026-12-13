@@ -118,7 +118,7 @@ export function PhoneMainStack({
 
 /** Renders the active full-screen view (Projects, Settings, Turn, Variants, Crew, Library, Inspire, etc.). */
 export function SecondaryScreen({
-  session, screen, data, projectId, doc, revision, time, now, phone, still, waiting, busy,
+  session, screen, data, projectId, doc, revision, time, now, phone, still, waiting, busy, updates = null,
   cursors, setCursors, visibleProjectsRef, notificationState, setNotificationState,
   choices, rejecting, approvalNotes, setApprovalNotes, approvalNoteRef,
   stopLines, waitingStop, stopCard, brief, inspireKeys,
@@ -131,7 +131,7 @@ export function SecondaryScreen({
   const screens = {
     projects: () => <ProjectsScreen data={data} cursor={cursors.projects} onCursor={(index) => setCursors((value) => ({ ...value, projects: index }))} onOpen={onOpenProject}
       onNewVideo={onNewVideo} onDuplicate={(id) => onProjectAction("duplicate", id)} onArchive={onArchive} onRestore={onRestore} onBack={back} visibleRef={visibleProjectsRef} busy={busy.project} />,
-    settings: () => <SettingsScreen data={data} now={now} notificationState={notificationState} phone={phone} openExternalMcp={Boolean(screen.externalMcp)} onScreen={(name) => onSetScreen({ name })}
+    settings: () => <SettingsScreen data={data} now={now} notificationState={notificationState} phone={phone} openExternalMcp={Boolean(screen.externalMcp)} onScreen={(name) => onSetScreen({ name })} updates={updates}
       onAskNotifications={async () => setNotificationState(await askForNotifications())}
       onSave={onSaveSettings} stops={<StopSettings settings={data.settings} onSave={onSaveSettings} />}
       onClearCache={async () => { try { const value = await session.actions.clearCache(); say("Frame cache cleared."); return value; } catch (cause) { fail(cause); return null; } }}

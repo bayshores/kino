@@ -68,6 +68,21 @@ if (location.protocol === "file:") {
       return () => ipcRenderer.removeListener("kino:gpu-state", listener);
     },
     relaunch: () => ipcRenderer.invoke("kino:relaunch"),
+    // In-app auto-updater (desktop/updater.mjs): checks GitHub Releases, downloads with consent, installs cleanly.
+    updates: {
+      getState: () => ipcRenderer.sendSync("kino:update-state"),
+      onState: (callback) => {
+        const listener = (_event, state) => callback(state);
+        ipcRenderer.on("kino:update-state", listener);
+        const current = ipcRenderer.sendSync("kino:update-state");
+        if (current) callback(current);
+        return () => ipcRenderer.removeListener("kino:update-state", listener);
+      },
+      check: () => ipcRenderer.invoke("kino:update-check"),
+      download: () => ipcRenderer.invoke("kino:update-download"),
+      install: () => ipcRenderer.invoke("kino:update-install"),
+      setAutoCheck: (enabled) => ipcRenderer.invoke("kino:update-auto-check", Boolean(enabled)),
+    },
     editText: (action) => ipcRenderer.invoke("kino:edit-text", action),
     copyText: (text) => ipcRenderer.invoke("kino:copy-text", text),
     // Inspire's "o open the source": trusted reference/sound pages in the default browser (desktop/open-source.mjs).

@@ -162,6 +162,7 @@ Which file does what, for a first code change.
 | `desktop/agent-connect.mjs` and `engine/agentLinks.js` | Settings opens the Claude Desktop bundle, a Cursor or VS Code install link, an agent app's install page or its sign-in in Terminal (from `engine/agentApps.js`); the link builders |
 | `desktop/outside.mjs` | What leaves the app (a YouTube page, an install link, a render shown in Finder); under automation (Playwright, a temporary profile) none of it opens |
 | `desktop/settings.mjs` | The Mac app's private settings store |
+| `desktop/updater.mjs` and `frontend/dashboard/updateState.js` | Signed macOS auto-updates from GitHub Releases (`electron-updater`), menu check, Settings Updates pane, and clean shutdown before `quitAndInstall` |
 | `desktop/gpu-fallback.mjs` and `frontend/dashboard/gpuState.js` | Notices when the GPU process quit and Chromium draws on the CPU; the stage's "cpu drawing · restart" chip |
 
 ## A first change

@@ -2551,6 +2551,7 @@ edit by hand. Dark and light, no purple. Main tests: `backend/dashboard.test.mjs
   `backend/desktop-edit-commands.test.mjs`, `frontend/dashboardModules.test.js`.
 - **Packaged Mac app**: Partly verified. `npm run desktop:pack` bundles FFmpeg, ffprobe and Gifski
   (`docs/bundled-tools.md`) and passes a deep strict ad-hoc signature check. `npm run desktop:release` signs it with a Developer ID
+- **Mac app auto-updates (`desktop/updater.mjs`)**: Partly verified. Wired `electron-updater` against GitHub Releases (`bayshores/kino`), `scripts/release-mac.mjs` outputs and verifies the signed `.dmg`, `.zip`, `latest-mac.yml`, and `app-update.yml`, Settings pane 9 (Updates) and **kino → Check for Updates...** control manual/auto checks, download consent, and clean shutdown before `quitAndInstall`. Evidence: `desktop/updater.test.mjs`, `frontend/dashboard/updateState.test.js`, `tests/desktop-shell.test.mjs`, `tests/dashboard-ui-guards-browser.test.mjs`, dual-theme Electron screenshots. Gap: a live upgrade from a previously notarized release to a newer GitHub Release has not yet been run end to end on a Mac.
   certificate and the hardened runtime, has Apple notarize the app and its disk image, staples both and
   checks them with `spctl` (run 2026-12-10: "accepted, Notarized Developer ID"). Gaps: the notarized app
   not launched; no Intel build; not run on a fresh Mac;

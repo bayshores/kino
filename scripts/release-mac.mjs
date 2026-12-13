@@ -1,4 +1,6 @@
-// `npm run desktop:release`: the Mac app as a signed, notarized disk image (release/kino-<version>-arm64.dmg).
+// `npm run desktop:release`: the Mac app as a signed, notarized disk image
+// (release/kino-<version>-arm64.dmg) plus the signed zip and latest-mac.yml update feed
+// that in-app auto-updates download from GitHub Releases.
 //
 // Needs, on this Mac's keychain:
 // - a "Developer ID Application" certificate (Apple Developer membership);
@@ -42,7 +44,7 @@ const pkg = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
 if (notarize) process.env.APPLE_KEYCHAIN_PROFILE = profile;
 await build({
   projectDir: root,
-  targets: Platform.MAC.createTarget("dmg", Arch.arm64),
+  targets: Platform.MAC.createTarget(["dmg", "zip"], Arch.arm64),
   publish: "never",
   config: {
     ...pkg.build,
@@ -51,21 +53,37 @@ await build({
       // package.json's ad-hoc identity and unsigned tools are for desktop:pack; these replace them.
       identity,
       signIgnore: null,
-      target: "dmg",
+      target: ["dmg", "zip"],
       hardenedRuntime: true,
       gatekeeperAssess: false,
       entitlements: "desktop/mac/entitlements.plist",
       entitlementsInherit: "desktop/mac/entitlements.plist",
-      // electron-builder sends the signed app to Apple and attaches the ticket before the image is made.
+      // electron-builder sends the signed app to Apple and attaches the ticket before the image and zip are made.
       notarize,
     },
     dmg: { sign: true, artifactName: "kino-${version}-${arch}.${ext}" },
+    zip: { artifactName: "kino-${version}-${arch}.${ext}" },
   },
 });
 
 const release = path.join(root, "release");
-const image = path.join(release, (await readdir(release)).find((name) => name === `kino-${pkg.version}-arm64.dmg`));
+const entries = await readdir(release);
+const image = path.join(release, entries.find((name) => name === `kino-${pkg.version}-arm64.dmg`) || "");
+const zipName = `kino-${pkg.version}-arm64.zip`;
+const zipArchive = path.join(release, entries.find((name) => name === zipName) || "");
+const updateManifest = path.join(release, entries.find((name) => name === "latest-mac.yml") || "");
 const app = path.join(release, "mac-arm64", "kino.app");
+const appUpdateConfig = path.join(app, "Contents/Resources/app-update.yml");
+if (!entries.includes(`kino-${pkg.version}-arm64.dmg`)) throw new Error(`Missing release/kino-${pkg.version}-arm64.dmg.`);
+if (!entries.includes(zipName)) throw new Error(`Missing release/${zipName} (required for macOS auto-updates).`);
+if (!entries.includes("latest-mac.yml")) throw new Error("Missing release/latest-mac.yml (required for macOS auto-updates).");
+const manifestText = await readFile(updateManifest, "utf8");
+if (!manifestText.includes(zipName) || !manifestText.includes("sha512:")) {
+  throw new Error(`release/latest-mac.yml does not reference ${zipName} with a sha512 hash.`);
+}
+await readFile(appUpdateConfig, "utf8").catch(() => {
+  throw new Error("Missing Contents/Resources/app-update.yml inside kino.app (check package.json build.publish).");
+});
 run("codesign", ["--verify", "--deep", "--strict", app]);
 if (notarize) {
   // The image is its own download, so it gets its own ticket.
@@ -74,4 +92,9 @@ if (notarize) {
   run("spctl", ["--assess", "--type", "open", "--context", "context:primary-signature", "--verbose=2", image]);
   run("spctl", ["--assess", "--type", "execute", "--verbose=2", app]);
 }
+const blockmaps = entries.filter((name) => name === `${zipName}.blockmap` || name === `kino-${pkg.version}-arm64.dmg.blockmap`);
 console.log(`${notarize ? "Signed and notarized" : "Signed, not notarized"}: ${image}`);
+console.log("Upload these files to the GitHub Release for auto-updates:");
+for (const file of [image, zipArchive, updateManifest, ...blockmaps.map((name) => path.join(release, name))]) {
+  console.log(`  - ${path.relative(root, file)}`);
+}

@@ -24,6 +24,7 @@ import { Btn, Icon, Switch } from "./controls.jsx";
 import { ffmpegCommandInfo, openInstallForAgent, openScreenRecordingSettings, openSignInTerminal, useAgentApps } from "./agentApps.js";
 import { APPROVAL_KINDS, APPROVAL_WORDS, DRAFT_WIDTHS, EXPORT_FORMATS, EXPORT_FPS, FRAMES_AT_ONCE_CHOICES, VIDEO_ENCODER_WORDS, VIDEO_QUALITY_WORDS } from "./words.js";
 import { SETTING_BOUNDS } from "../../engine/settings.js";
+import { updateStatusLabel, updateStatusNote, useAppUpdates } from "./updateState.js";
 
 /** Normalizes live agent app status for Settings > Agents (engine/agentApps.js, in display order). */
 export function installedAppRows(installedApps) {
@@ -118,8 +119,8 @@ const LIMITED_FIRST = ["final-render", "large-import", ...APPROVAL_KINDS.filter(
 // Kept exported for stops.jsx; solid fill on the chosen chip already marks selection with >= 16:1 contrast.
 export const POLICY_COLORS = { ask: "var(--on-solid)", allow: "var(--on-solid)", deny: "var(--on-solid)" };
 
-// The sections, in page order: the nav at the left lists them, and 1 to 8 jump to them.
-const SECTIONS = [["1", "Agents"], ["2", "Stops"], ["3", "Approvals"], ["4", "Export"], ["5", "Render"], ["6", "Notify"], ["7", "Storage"], ["8", "Screens"]];
+// The sections, in page order: the nav at the left lists them, and 1 to 9 jump to them.
+const SECTIONS = [["1", "Agents"], ["2", "Stops"], ["3", "Approvals"], ["4", "Export"], ["5", "Render"], ["6", "Notify"], ["7", "Storage"], ["8", "Screens"], ["9", "Updates"]];
 
 // The screens the top line has no word for: each opens from here (and by its key or the command list).
 const SCREENS = [["inspire", "References"], ["library", "Library"], ["crew", "Agents"]];
@@ -391,8 +392,11 @@ function limitsFromSettings(settings) {
 
 // `stops` is the stops pane (StopSettings in stops.jsx), pane 2. `onScreen(name)` opens another
 // screen (pane 8); a phone has no library screen button, as it had no library tab.
-export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRenderCache, notificationState, onAskNotifications, now, stops = null, onScreen = null, phone = false, openExternalMcp = false }) {
+export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRenderCache, notificationState, onAskNotifications, now, stops = null, onScreen = null, phone = false, openExternalMcp = false, updates = null }) {
   const settings = data.settings;
+  const localUpdates = useAppUpdates();
+  const appUpdates = updates ?? localUpdates;
+  const updateState = appUpdates.state;
   // "saved" shows under the panes for a few seconds after each change that actually succeeded.
   const [savedAt, setSaved] = useState(0);
   useEffect(() => {
@@ -899,6 +903,41 @@ export function SettingsScreen({ data, onSave: saveTo, onClearCache, onClearRend
               </span>
             </div>
           </div>
+        </SettingsPane>
+
+        <SettingsPane number="9" name="updates" note={updateStatusNote(updateState)}>
+          <SettingRow
+            id="set-update-action"
+            label="App updates"
+            hint={updateState.status === "error" && updateState.error ? updateState.error : ""}
+            warn={updateState.status === "error" && Boolean(updateState.error)}
+            choice
+          >
+            <span className={`set-update-status is-${updateState.status}`}>{updateStatusLabel(updateState)}</span>
+            {updateState.status === "downloaded" ? (
+              <Btn id="set-update-action" className="primary" onClick={() => appUpdates.install()}>Restart to install</Btn>
+            ) : updateState.status === "available" ? (
+              <Btn id="set-update-action" className="primary" onClick={() => appUpdates.download()}>Download v{updateState.availableVersion}</Btn>
+            ) : updateState.canCheck && updateState.status !== "downloading" && updateState.status !== "checking" ? (
+              <Btn id="set-update-action" className="set-clear" icon="detect" onClick={() => appUpdates.check()}>
+                {updateState.status === "error" ? "Try again" : "Check now"}
+              </Btn>
+            ) : null}
+          </SettingRow>
+          {appUpdates.inDesktop ? (
+            <SettingRow
+              id="set-auto-update"
+              label="Check automatically on launch"
+              hint="Checks GitHub Releases when kino opens. Updates never download or restart without asking."
+            >
+              <Toggle
+                id="set-auto-update"
+                checked={Boolean(updateState.autoCheck)}
+                aria-describedby="set-auto-update-hint"
+                onChange={(event) => appUpdates.setAutoCheck(event.target.checked)}
+              />
+            </SettingRow>
+          ) : null}
         </SettingsPane>
       </div>
     </Screen>

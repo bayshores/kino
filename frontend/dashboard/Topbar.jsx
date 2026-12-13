@@ -171,7 +171,7 @@ export function RecoveryBar({ connection, restarting, onRestart }) {
 /** Main dashboard top line: brand, ProjectSwitcher, center status/messages, and right action bar. */
 export function Topbar({
   data, projectId, projectName, doc, scene, visualScene, firstOpen, screen, hasPageFoot,
-  phone, still, now, waiting, theme, follow, stripOpen, listOpen, refFront, historyShown,
+  phone, still, now, waiting, theme, follow, stripOpen, listOpen, refFront, historyShown, updates = null,
   asking, need, askingAgent, externalMcp, message, shareOpen, busy,
   onSetScreen, onOpenProject, onNewVideo, onRun, onClearMessage,
   onOpenMcpPane, onToggleStrip, onToggleChat, onStopRecording, onToggleHold,
@@ -278,6 +278,19 @@ export function Topbar({
         ) : null}
       </div>
       <span className="top-right">
+        {!phone && screen.name !== "settings" && updates?.state?.status === "downloaded" ? (
+          <Tooltip label={`Restart kino to install v${updates.state.availableVersion ?? "update"}`}>
+            <button type="button" className="tb top-button update-chip is-ready" onClick={() => updates.install()}>
+              Restart to update
+            </button>
+          </Tooltip>
+        ) : !phone && screen.name !== "settings" && updates?.state?.status === "available" ? (
+          <Tooltip label={`kino v${updates.state.availableVersion} is available. Open Updates in Settings.`}>
+            <button type="button" className="tb top-button update-chip" onClick={() => onSetScreen({ name: "settings" })}>
+              Update v{updates.state.availableVersion}
+            </button>
+          </Tooltip>
+        ) : null}
         {externalMcp.active && !phone ? (
           <Tooltip label={`${externalMcp.appLabel} is controlling this project via MCP. Press h to hold or release its edits.`}>
             <button

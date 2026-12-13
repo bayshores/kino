@@ -42,12 +42,14 @@ import { useChatAndMedia } from "./useChatAndMedia.js";
 import { useDashboardKeys } from "./useDashboardKeys.js";
 import { PROJECT_SCOPED_SCREENS } from "./dashboardCommands.js";
 import { RecoveryBar, Topbar } from "./Topbar.jsx";
+import { useAppUpdates } from "./updateState.js";
 import { DashboardBoundary, FallbackMessageBox, PaneBoundary, PhoneMainStack, PhoneNoteComposer, SecondaryScreen, StageNoteField } from "./DashboardScreens.jsx";
 
 export { PaneBoundary, DashboardBoundary };
 
 export function Dashboard() {
   const { session, data, setData, error, connection, busy, restartingService, load, followed } = useDashboardData();
+  const appUpdates = useAppUpdates();
   const phone = useMedia(PHONE_QUERY);
   const wide = useMedia(WIDE_QUERY);
   const still = useMedia(STILL_QUERY);
@@ -728,6 +730,7 @@ export function Dashboard() {
       onToggleSection={(key) => setSections((value) => ({ ...value, [key]: !value[key] }))} />
   ) : screen.name !== "main" ? (
     <SecondaryScreen session={session} screen={screen} data={data} projectId={projectId} doc={doc} revision={revision} time={time} now={now} phone={phone} still={still} waiting={waiting} busy={busy}
+      updates={appUpdates}
       cursors={cursors} setCursors={setCursors} visibleProjectsRef={visibleProjectsRef} notificationState={notificationState} setNotificationState={setNotificationState}
       choices={choices} rejecting={rejecting} approvalNotes={stops.approvalNotes} setApprovalNotes={stops.setApprovalNotes} approvalNoteRef={stops.approvalNoteRef}
       stopLines={stopLines} waitingStop={waitingStop} stopCard={stops.stopCard} brief={brief} inspireKeys={inspireKeys}
@@ -745,7 +748,7 @@ export function Dashboard() {
     <div className={`dash${phone ? " phone" : ""}${showRecovery ? " has-recovery" : ""}`} data-project={projectId ?? undefined} {...dragHandlers}>
       <Topbar data={data} projectId={projectId} projectName={projectName} doc={doc} scene={scene} visualScene={visualScene} firstOpen={firstOpen}
         screen={screen} hasPageFoot={hasPageFoot} phone={phone} still={still} now={now} waiting={waiting} theme={theme} follow={follow}
-        stripOpen={stripOpen} listOpen={listOpen} refFront={refFront} historyShown={historyShown}
+        stripOpen={stripOpen} listOpen={listOpen} refFront={refFront} historyShown={historyShown} updates={appUpdates}
         asking={asking} need={need} askingAgent={askingAgent} externalMcp={externalMcp} message={message} shareOpen={shareOpen} busy={busy}
         onSetScreen={setScreen} onOpenProject={openProject} onNewVideo={startNewVideo} onRun={run} onClearMessage={() => setMessage(null)}
         onOpenMcpPane={() => { if (screen.name !== "main") setScreen({ name: "main" }); setAgentView(firstOpen ? "log" : "chat"); setListOpen(true); focusPane(2); }}

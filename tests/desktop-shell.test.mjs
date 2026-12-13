@@ -248,6 +248,9 @@ test("real desktop Electron shell boots isolated, bridges preload copyText and p
           storageSetItem: typeof window.kinoDesktop.storage?.setItem,
           onServiceStatus: typeof window.kinoDesktop.onServiceStatus,
           restartService: typeof window.kinoDesktop.restartService,
+          updatesCheck: typeof window.kinoDesktop.updates?.check,
+          updatesOnState: typeof window.kinoDesktop.updates?.onState,
+          updatesSetAutoCheck: typeof window.kinoDesktop.updates?.setAutoCheck,
           hasFocus: document.hasFocus(),
           href: location.href,
         };
@@ -260,6 +263,9 @@ test("real desktop Electron shell boots isolated, bridges preload copyText and p
     assert.equal(preloadSurface.storageSetItem, "function");
     assert.equal(preloadSurface.onServiceStatus, "function");
     assert.equal(preloadSurface.restartService, "function");
+    assert.equal(preloadSurface.updatesCheck, "function");
+    assert.equal(preloadSurface.updatesOnState, "function");
+    assert.equal(preloadSurface.updatesSetAutoCheck, "function");
     assert.equal(preloadSurface.hasFocus, false, "hidden test BrowserWindow must never steal focus");
     assert.ok(preloadSurface.href.startsWith(`${runtime.origin}/`));
 
@@ -289,6 +295,22 @@ test("real desktop Electron shell boots isolated, bridges preload copyText and p
     assert.equal(bridgeRoundtrip.disallowedBlocked, true);
     assert.equal(bridgeRoundtrip.apiPopupBlocked, true, "window.open on /api/... must be denied");
     assert.equal(bridgeRoundtrip.renderFilePopupBlocked, true, "window.open on finished render /api/.../file must be denied");
+
+    // Confirm updates bridge reports offline disabled state in test mode and persists autoCheck preference.
+    const updateRoundtrip = await cdp.evaluate(`(async () => {
+      const initial = window.kinoDesktop.updates.getState();
+      const offResult = await window.kinoDesktop.updates.setAutoCheck(false);
+      const afterOff = window.kinoDesktop.updates.getState();
+      const onResult = await window.kinoDesktop.updates.setAutoCheck(true);
+      const afterOn = window.kinoDesktop.updates.getState();
+      return { initial, offOk: offResult.ok, afterOff, onOk: onResult.ok, afterOn };
+    })()`);
+    assert.equal(updateRoundtrip.initial.status, "disabled");
+    assert.equal(updateRoundtrip.initial.canCheck, false);
+    assert.equal(updateRoundtrip.offOk, true);
+    assert.equal(updateRoundtrip.afterOff.autoCheck, false);
+    assert.equal(updateRoundtrip.onOk, true);
+    assert.equal(updateRoundtrip.afterOn.autoCheck, true);
 
     // 4. Prove real IPC copyText -> desktop/main.mjs -> desktop/clipboard.mjs -> temp file sink.
     const smokeShareUrl = "http://127.0.0.1:12345/?project=smoke#share=ok";
