@@ -440,6 +440,7 @@
 .phone .approval-card .actions { display: grid; grid-template-columns: 1fr 1fr; }
 .phone .topline { flex-wrap: wrap; height: auto; gap: 2px 4px; padding: 0 4px 0 0; }
 .phone .topline .title { flex: 1 1 0; min-height: 44px; min-width: 9ch; }
+.phone .topline .brand-release { display: none; }
 .phone .top-agents { display: none; }
 .phone .topline::before { content: none; }
 .phone .top-right { order: 4; flex: 1 0 100%; margin-left: 0; }
