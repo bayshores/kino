@@ -11,6 +11,10 @@ members = [
     "crates/kino-quality",
     "crates/kino-store",
     "crates/kino-parity",
+    "crates/kino-render-gpu",
+    "crates/kino-audio",
+    "crates/kino-ml",
+    "crates/kino-platform",
     "crates/spike-gpui-video",
     "crates/spike-wgpu-surface",
     "crates/spike-a11y",
@@ -31,13 +35,29 @@ kino-ops = { path = "crates/kino-ops" }
 kino-blocks = { path = "crates/kino-blocks" }
 kino-quality = { path = "crates/kino-quality" }
 kino-store = { path = "crates/kino-store" }
+kino-render-gpu = { path = "crates/kino-render-gpu" }
+kino-audio = { path = "crates/kino-audio" }
+kino-ml = { path = "crates/kino-ml" }
+kino-platform = { path = "crates/kino-platform" }
 gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["runtime_shaders", "font-kit"] }
 wgpu = "31"
+bytemuck = { version = "1", features = ["derive"] }
 resvg = "0.49"
 usvg = "0.49"
 tiny-skia = "0.12"
 png = "0.18"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+gif = "0.14"
+gifski = { version = "1.34", default-features = false, features = ["gifsicle"] }
+base64 = "0.23"
+symphonia = { version = "0.6", features = ["mp3", "aac", "pcm", "flac", "ogg", "vorbis", "wav", "isomp4", "mkv"] }
+rubato = "5"
+ebur128 = "0.1"
+cpal = "0.18"
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic", "coreml", "api-31"] }
+nnnoiseless = "0.5"
+tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 uuid = { version = "1", features = ["v4", "serde"] }
