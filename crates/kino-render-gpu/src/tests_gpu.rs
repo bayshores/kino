@@ -1,0 +1,547 @@
+//! GPU integration tests, `kino-quality` pixel bridge verification, visual PNG captures,
+//! and `--release` 1080p FPS benchmarks for `kino-render-gpu`.
+
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::BufWriter;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use kino_quality::pixels::{FrameProvider, RenderFrameRequest};
+use kino_quality::{CheckContext, CheckOptions, check_scene};
+use kino_schema::{
+    Animation, Document, EasingSpec, EffectAnimation, Gradient, GradientStop, GradientType, Layer,
+    LayerType, Paint, Shadow, create_document, create_layer_with_id, create_scene_with_id,
+};
+use kino_text::FontRegistrationMetadata;
+use serde_json::{Value, json};
+
+use crate::compositor::{DitherMode, GpuCompositor, RenderFrameOptions};
+use crate::lut::CubeLut;
+use crate::quality_bridge::GpuFrameProvider;
+use crate::surface_bridge::supports_zero_copy_nv12;
+
+const CAPTURE_DIR: &str = "/Users/seane/.gemini/antigravity-cli/brain/ce529e0d-ffe8-4a2c-9575-b0a5c961a970/scratch/phase4-render";
+
+fn register_system_font(comp: &mut GpuCompositor) -> Option<String> {
+    let candidates = [
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/System/Library/Fonts/SFNS.ttf",
+    ];
+    for path in candidates {
+        if Path::new(path).exists() {
+            let meta = FontRegistrationMetadata {
+                family: Some("KinoTestSans".to_string()),
+                weight: Some(700.0),
+                ..FontRegistrationMetadata::default()
+            };
+            if comp.fonts_mut().register_file(path, meta).is_ok() {
+                return Some("KinoTestSans".to_string());
+            }
+        }
+    }
+    None
+}
+
+fn save_rgba_png(filename: &str, width: u32, height: u32, rgba: &[u8]) -> PathBuf {
+    let dir = Path::new(CAPTURE_DIR);
+    fs::create_dir_all(dir).expect("create phase4-render scratch dir");
+    let path = dir.join(filename);
+    let file = File::create(&path).expect("create png file");
+    let mut encoder = png::Encoder::new(BufWriter::new(file), width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("write png header");
+    writer.write_image_data(rgba).expect("write png data");
+    path
+}
+
+fn linear_grad(angle: f64, stops: &[(&str, f64)]) -> Paint {
+    Paint::Gradient(Gradient {
+        kind: GradientType::Linear,
+        angle,
+        stops: stops
+            .iter()
+            .map(|(color, offset)| GradientStop {
+                id: None,
+                offset: *offset,
+                color: (*color).to_string(),
+                extra: BTreeMap::new(),
+            })
+            .collect(),
+        extra: BTreeMap::new(),
+    })
+}
+
+fn radial_grad(stops: &[(&str, f64)]) -> Paint {
+    Paint::Gradient(Gradient {
+        kind: GradientType::Radial,
+        angle: 0.0,
+        stops: stops
+            .iter()
+            .map(|(color, offset)| GradientStop {
+                id: None,
+                offset: *offset,
+                color: (*color).to_string(),
+                extra: BTreeMap::new(),
+            })
+            .collect(),
+        extra: BTreeMap::new(),
+    })
+}
+
+fn make_effect(id: &str, effect: &str, params: &[(&str, Value)]) -> Animation {
+    let mut to = BTreeMap::new();
+    for (k, v) in params {
+        to.insert((*k).to_string(), v.clone());
+    }
+    Animation::Effect(EffectAnimation {
+        id: id.to_string(),
+        name: effect.to_string(),
+        effect: effect.to_string(),
+        start: 0.0,
+        duration: 4.0,
+        easing: EasingSpec::Named("linear".to_string()),
+        intensity: None,
+        from: Some(to.clone()),
+        to,
+        keep_still: None,
+        behavior: None,
+        peak: None,
+        return_duration: None,
+        enabled: Some(true),
+        extra: BTreeMap::new(),
+    })
+}
+
+fn doc_with_scene(scene: kino_schema::Scene) -> Document {
+    let mut doc = create_document();
+    doc.scenes = vec![scene];
+    doc
+}
+
+fn build_shapes_gradients_doc(width: f64, height: f64) -> Document {
+    let mut scene = create_scene_with_id("scene-shapes");
+    scene.width = width;
+    scene.height = height;
+    scene.duration = 4.0;
+    scene.background = linear_grad(135.0, &[("#0b1020", 0.0), ("#1e293b", 0.5), ("#312e81", 1.0)]);
+
+    let sx = width / 960.0;
+    let sy = height / 540.0;
+
+    let mut card = create_layer_with_id(LayerType::Rectangle, "card-grad");
+    card.x = 70.0 * sx;
+    card.y = 80.0 * sy;
+    card.width = 360.0 * sx;
+    card.height = 360.0 * sy;
+    card.radius = 36.0 * sx;
+    card.fill = linear_grad(45.0, &[("#f97316", 0.0), ("#ec4899", 0.55), ("#6366f1", 1.0)]);
+    card.stroke = Paint::solid("#f8fafc");
+    card.stroke_width = 4.0 * sx;
+    card.shadow = Some(Shadow {
+        color: "#020617".to_string(),
+        x: 0.0,
+        y: 16.0 * sy,
+        blur: 28.0 * sx,
+        extra: BTreeMap::new(),
+    });
+
+    let mut star = create_layer_with_id(LayerType::Star, "star-cyan");
+    star.x = 470.0 * sx;
+    star.y = 90.0 * sy;
+    star.width = 300.0 * sx;
+    star.height = 300.0 * sy;
+    star.spikes = 6.0;
+    star.star_thickness = 0.48;
+    star.fill = linear_grad(90.0, &[("#38bdf8", 0.0), ("#22d3ee", 0.5), ("#10b981", 1.0)]);
+    star.stroke = Paint::solid("#e0f2fe");
+    star.stroke_width = 3.0 * sx;
+
+    let mut orb_screen = create_layer_with_id(LayerType::Ellipse, "orb-screen");
+    orb_screen.x = 340.0 * sx;
+    orb_screen.y = 160.0 * sy;
+    orb_screen.width = 260.0 * sx;
+    orb_screen.height = 260.0 * sy;
+    orb_screen.fill = radial_grad(&[("#fde047", 0.0), ("#f43f5e", 0.7), ("#4c1d95", 1.0)]);
+    orb_screen.blend_mode = "screen".to_string();
+    orb_screen.opacity = 0.85;
+
+    let mut disc_mul = create_layer_with_id(LayerType::Ellipse, "disc-multiply");
+    disc_mul.x = 640.0 * sx;
+    disc_mul.y = 220.0 * sy;
+    disc_mul.width = 230.0 * sx;
+    disc_mul.height = 230.0 * sy;
+    disc_mul.fill = Paint::solid("#a855f7");
+    disc_mul.blend_mode = "multiply".to_string();
+    disc_mul.opacity = 0.85;
+
+    scene.layers = vec![card, star, orb_screen, disc_mul];
+    doc_with_scene(scene)
+}
+
+fn build_text_tilt_glow_doc(width: f64, height: f64, font_family: &str) -> Document {
+    let mut scene = create_scene_with_id("scene-tilt-glow");
+    scene.width = width;
+    scene.height = height;
+    scene.duration = 4.0;
+    scene.background = linear_grad(160.0, &[("#050814", 0.0), ("#0f172a", 0.6), ("#172554", 1.0)]);
+
+    let sx = width / 960.0;
+    let sy = height / 540.0;
+
+    let mut blur_pill = create_layer_with_id(LayerType::Ellipse, "blur-accent");
+    blur_pill.x = 580.0 * sx;
+    blur_pill.y = 40.0 * sy;
+    blur_pill.width = 300.0 * sx;
+    blur_pill.height = 300.0 * sy;
+    blur_pill.fill = radial_grad(&[("#38bdf8", 0.0), ("#1d4ed8", 1.0)]);
+    blur_pill.blur = 10.0 * sx;
+    blur_pill.opacity = 0.75;
+
+    let mut tilted = create_layer_with_id(LayerType::Rectangle, "tilted-card");
+    tilted.x = 120.0 * sx;
+    tilted.y = 90.0 * sy;
+    tilted.width = 720.0 * sx;
+    tilted.height = 340.0 * sy;
+    tilted.radius = 28.0 * sx;
+    tilted.rotate_x = Some(16.0);
+    tilted.rotate_y = Some(-20.0);
+    tilted.perspective = Some(800.0 * sx);
+    tilted.fill = linear_grad(35.0, &[("#1e293b", 0.0), ("#0ea5e9", 0.55), ("#6366f1", 1.0)]);
+    tilted.stroke = Paint::solid("#7dd3fc");
+    tilted.stroke_width = 4.0 * sx;
+    tilted.animations.push(make_effect(
+        "fx-glow",
+        "glow",
+        &[
+            ("strength", json!(1.4)),
+            ("radius", json!(18.0)),
+            ("threshold", json!(0.25)),
+            ("color", json!("#38bdf8")),
+            ("colorMix", json!(0.35)),
+        ],
+    ));
+
+    let mut title = create_layer_with_id(LayerType::Text, "hero-title");
+    title.x = 150.0 * sx;
+    title.y = 165.0 * sy;
+    title.width = 660.0 * sx;
+    title.height = 120.0 * sy;
+    title.text = "KINO GPU".to_string();
+    title.font_family = font_family.to_string();
+    title.font_size = 92.0 * sx;
+    title.font_weight = 700.0;
+    title.fill = Paint::solid("#f8fafc");
+
+    let mut subtitle = create_layer_with_id(LayerType::Text, "hero-sub");
+    subtitle.x = 155.0 * sx;
+    subtitle.y = 290.0 * sy;
+    subtitle.width = 650.0 * sx;
+    subtitle.height = 70.0 * sy;
+    subtitle.text = "METAL 3D TILT + GLOW".to_string();
+    subtitle.font_family = font_family.to_string();
+    subtitle.font_size = 38.0 * sx;
+    subtitle.font_weight = 700.0;
+    subtitle.fill = Paint::solid("#fde047");
+
+    scene.layers = vec![blur_pill, tilted, title, subtitle];
+    doc_with_scene(scene)
+}
+
+fn build_lut_effects_doc(width: f64, height: f64, font_family: &str, with_lut: bool) -> Document {
+    let mut scene = create_scene_with_id("scene-lut-fx");
+    scene.width = width;
+    scene.height = height;
+    scene.duration = 4.0;
+    scene.background = linear_grad(120.0, &[("#18181b", 0.0), ("#27272a", 1.0)]);
+
+    let sx = width / 960.0;
+    let sy = height / 540.0;
+
+    let swatches = [
+        ("swatch-red", 60.0, "#ef4444", "#f97316"),
+        ("swatch-green", 280.0, "#22c55e", "#14b8a6"),
+        ("swatch-blue", 500.0, "#3b82f6", "#8b5cf6"),
+        ("swatch-gold", 720.0, "#eab308", "#f43f5e"),
+    ];
+    let mut layers: Vec<Layer> = swatches
+        .iter()
+        .map(|(id, x, c0, c1)| {
+            let mut r = create_layer_with_id(LayerType::Rectangle, *id);
+            r.x = *x * sx;
+            r.y = 140.0 * sy;
+            r.width = 180.0 * sx;
+            r.height = 290.0 * sy;
+            r.radius = 22.0 * sx;
+            r.rotate_y = Some(12.0);
+            r.perspective = Some(900.0 * sx);
+            r.fill = linear_grad(180.0, &[(c0, 0.0), (c1, 1.0)]);
+            if with_lut {
+                r.animations.push(make_effect(
+                    &format!("fx-lut-{id}"),
+                    "lut",
+                    &[("lut", json!("cinematic-warm")), ("strength", json!(0.95))],
+                ));
+                r.animations.push(make_effect(
+                    &format!("fx-vig-{id}"),
+                    "vignette",
+                    &[("amount", json!(0.35)), ("softness", json!(0.5))],
+                ));
+            }
+            r
+        })
+        .collect();
+
+    let mut heading = create_layer_with_id(LayerType::Text, "lut-heading");
+    heading.x = 60.0 * sx;
+    heading.y = 48.0 * sy;
+    heading.width = 840.0 * sx;
+    heading.height = 70.0 * sy;
+    heading.text = "3D LUT + EFFECTS".to_string();
+    heading.font_family = font_family.to_string();
+    heading.font_size = 54.0 * sx;
+    heading.font_weight = 700.0;
+    heading.fill = Paint::solid("#f8fafc");
+    layers.push(heading);
+
+    scene.layers = layers;
+    doc_with_scene(scene)
+}
+
+fn pixel_at(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * width + x) * 4) as usize;
+    [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+}
+
+fn mean_rgb_diff(a: &[u8], b: &[u8]) -> f64 {
+    assert_eq!(a.len(), b.len());
+    let mut sum = 0.0;
+    let pixels = (a.len() / 4).max(1);
+    for (pa, pb) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()) {
+        sum += (f64::from(pa[0]) - f64::from(pb[0])).abs()
+            + (f64::from(pa[1]) - f64::from(pb[1])).abs()
+            + (f64::from(pa[2]) - f64::from(pb[2])).abs();
+    }
+    sum / (pixels as f64 * 3.0)
+}
+
+fn assert_non_degenerate_frame(rgba: &[u8], width: u32, height: u32) {
+    assert_eq!(rgba.len(), (width * height * 4) as usize);
+    let mut min_luma = 255u8;
+    let mut max_luma = 0u8;
+    let mut opaque_count = 0usize;
+    for px in rgba.as_chunks::<4>().0 {
+        let luma = ((u16::from(px[0]) * 54 + u16::from(px[1]) * 183 + u16::from(px[2]) * 19) >> 8)
+            as u8;
+        min_luma = min_luma.min(luma);
+        max_luma = max_luma.max(luma);
+        if px[3] > 200 {
+            opaque_count += 1;
+        }
+    }
+    assert!(opaque_count > (width * height) as usize / 2, "frame mostly transparent");
+    assert!(
+        max_luma.saturating_sub(min_luma) >= 40,
+        "frame has flat contrast (min={min_luma}, max={max_luma})"
+    );
+}
+
+#[test]
+fn test_gpu_shapes_gradients_and_blending() {
+    let mut comp = GpuCompositor::new().expect("init GPU compositor");
+    let doc = build_shapes_gradients_doc(960.0, 540.0);
+    let opts = RenderFrameOptions {
+        dither: DitherMode::Ordered,
+        ..RenderFrameOptions::default()
+    };
+    let rgba = comp
+        .render_frame_rgba(&doc, "scene-shapes", 0.5, &opts, None)
+        .expect("render shapes/gradients frame");
+
+    assert_non_degenerate_frame(&rgba, 960, 540);
+    let bg_px = pixel_at(&rgba, 960, 10, 10);
+    let card_px = pixel_at(&rgba, 960, 200, 200);
+    let star_px = pixel_at(&rgba, 960, 620, 220);
+    assert_ne!(bg_px, card_px, "card should differ from background");
+    assert_ne!(bg_px, star_px, "star should differ from background");
+    assert!(card_px[0] > 100, "sunset gradient card should have warm red channel: {card_px:?}");
+
+    let out = save_rgba_png("shapes_gradients.png", 960, 540, &rgba);
+    assert!(out.exists());
+}
+
+#[test]
+fn test_gpu_text_3d_tilt_and_glow() {
+    let mut comp = GpuCompositor::new().expect("init GPU compositor");
+    let family = register_system_font(&mut comp).unwrap_or_else(|| "sans-serif".to_string());
+    let doc = build_text_tilt_glow_doc(960.0, 540.0, &family);
+    let opts = RenderFrameOptions::default();
+
+    let rgba = comp
+        .render_frame_rgba(&doc, "scene-tilt-glow", 1.0, &opts, None)
+        .expect("render tilt + glow + text frame");
+
+    assert_non_degenerate_frame(&rgba, 960, 540);
+    let mut bright_text_pixels = 0usize;
+    for y in 160..360u32 {
+        for x in 150..800u32 {
+            let px = pixel_at(&rgba, 960, x, y);
+            if px[0] > 210 && px[1] > 200 {
+                bright_text_pixels += 1;
+            }
+        }
+    }
+    assert!(
+        bright_text_pixels > 500,
+        "expected visible bright text glyphs, got {bright_text_pixels} bright pixels"
+    );
+
+    let out = save_rgba_png("text_tilt_glow.png", 960, 540, &rgba);
+    assert!(out.exists());
+}
+
+#[test]
+fn test_gpu_3d_lut_and_effects() {
+    let mut comp = GpuCompositor::new().expect("init GPU compositor");
+    let family = register_system_font(&mut comp).unwrap_or_else(|| "sans-serif".to_string());
+    comp.lut_cache_mut()
+        .register_lut("cinematic-warm", CubeLut::cinematic_look("golden-hour", 17));
+
+    let doc_plain = build_lut_effects_doc(960.0, 540.0, &family, false);
+    let doc_lut = build_lut_effects_doc(960.0, 540.0, &family, true);
+    let opts = RenderFrameOptions::default();
+
+    let plain = comp
+        .render_frame_rgba(&doc_plain, "scene-lut-fx", 1.0, &opts, None)
+        .expect("render without LUT");
+    let graded = comp
+        .render_frame_rgba(&doc_lut, "scene-lut-fx", 1.0, &opts, None)
+        .expect("render with 3D LUT + vignette");
+
+    assert_non_degenerate_frame(&graded, 960, 540);
+    let diff = mean_rgb_diff(&plain, &graded);
+    assert!(
+        diff > 2.0,
+        "3D LUT + vignette should measurably change colors (mean RGB diff={diff:.2})"
+    );
+
+    let out = save_rgba_png("lut_effects.png", 960, 540, &graded);
+    assert!(out.exists());
+}
+
+#[test]
+fn test_gpu_frame_provider_quality_integration() {
+    let doc = build_shapes_gradients_doc(640.0, 360.0);
+    let provider = GpuFrameProvider::new(doc.clone()).expect("init GpuFrameProvider");
+
+    let base = provider
+        .render_rgba("scene-shapes", 0.5, 320, 180)
+        .expect("render via FrameProvider");
+    assert_non_degenerate_frame(&base.pixels, 320, 180);
+
+    let solo_req = RenderFrameRequest {
+        width: 320,
+        height: 180,
+        solo: Some(vec!["card-grad".to_string()]),
+        no_grain: true,
+        background: Some("#000000".to_string()),
+        ..RenderFrameRequest::default()
+    };
+    let solo = provider
+        .render_rgba_with_options("scene-shapes", 0.5, &solo_req)
+        .expect("render solo layer");
+    assert!(
+        mean_rgb_diff(&base.pixels, &solo.pixels) > 5.0,
+        "solo + background override should produce a distinct frame"
+    );
+
+    let ctx = CheckContext::new().with_frame_provider(&provider);
+    let opts = CheckOptions {
+        pixels: true,
+        sample_fps: Some(2.0),
+        ..CheckOptions::full()
+    };
+    let report = check_scene(&doc, &doc.scenes[0], &opts, &ctx).expect("kino-quality check_scene");
+    assert_eq!(report.scene_id, "scene-shapes");
+    assert!(
+        report.ms < 60_000,
+        "quality pixel pass completed cleanly"
+    );
+}
+
+#[test]
+fn test_nv12_zero_copy_surface_on_macos() {
+    if !supports_zero_copy_nv12() {
+        return;
+    }
+    let mut comp = GpuCompositor::new().expect("init GPU compositor");
+    let doc = build_shapes_gradients_doc(640.0, 360.0);
+    let surface = comp.create_nv12_surface(640, 360).expect("create IOSurface NV12");
+    comp.render_frame_nv12_surface(
+        &doc,
+        "scene-shapes",
+        0.5,
+        &RenderFrameOptions::default(),
+        None,
+        &surface,
+    )
+    .expect("render into zero-copy NV12 surface");
+}
+
+#[test]
+#[ignore]
+fn bench_1080p_gpu_fps() {
+    let mut comp = GpuCompositor::new().expect("init GPU compositor");
+    let family = register_system_font(&mut comp).unwrap_or_else(|| "sans-serif".to_string());
+    comp.lut_cache_mut()
+        .register_lut("cinematic-warm", CubeLut::cinematic_look("golden-hour", 17));
+
+    let shapes_doc = build_shapes_gradients_doc(1920.0, 1080.0);
+    let fx_doc = build_lut_effects_doc(1920.0, 1080.0, &family, true);
+    let opts = RenderFrameOptions {
+        width: Some(1920),
+        height: Some(1080),
+        ..RenderFrameOptions::default()
+    };
+
+    for i in 0..5 {
+        let _ = comp
+            .render_frame_rgba(&shapes_doc, "scene-shapes", i as f64 * 0.033, &opts, None)
+            .expect("warmup shapes");
+    }
+    let t0 = Instant::now();
+    for i in 0..30 {
+        let buf = comp
+            .render_frame_rgba(&shapes_doc, "scene-shapes", i as f64 * 0.033, &opts, None)
+            .expect("bench shapes");
+        assert_eq!(buf.len(), 1920 * 1080 * 4);
+    }
+    let shapes_s = t0.elapsed().as_secs_f64();
+    let shapes_fps = 30.0 / shapes_s;
+
+    for i in 0..5 {
+        let _ = comp
+            .render_frame_rgba(&fx_doc, "scene-lut-fx", i as f64 * 0.033, &opts, None)
+            .expect("warmup fx");
+    }
+    let t1 = Instant::now();
+    for i in 0..30 {
+        let buf = comp
+            .render_frame_rgba(&fx_doc, "scene-lut-fx", i as f64 * 0.033, &opts, None)
+            .expect("bench fx");
+        assert_eq!(buf.len(), 1920 * 1080 * 4);
+    }
+    let fx_s = t1.elapsed().as_secs_f64();
+    let fx_fps = 30.0 / fx_s;
+
+    println!(
+        "GPU BENCHMARK ({}): 1080p shapes = {:.1} FPS ({:.2} ms/frame), 1080p LUT+tilt+FX = {:.1} FPS ({:.2} ms/frame)",
+        comp.adapter_name(),
+        shapes_fps,
+        (shapes_s * 1000.0) / 30.0,
+        fx_fps,
+        (fx_s * 1000.0) / 30.0
+    );
+}

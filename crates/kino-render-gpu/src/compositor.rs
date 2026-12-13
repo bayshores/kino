@@ -1,0 +1,1967 @@
+//! High-performance Metal/wgpu frame compositor for `kino-render-gpu`.
+//!
+//! Evaluates `kino_anim::build_render_tree`, rasterizes & caches vector/text/media layers via
+//! `RasterCache`, composites all blend modes, masks, 4x4 perspective tilts, reveals, clips,
+//! `backgroundBlur`, `glass`, all 68 effects + 7 presets, 3D LUTs, scene finish/dither/letterbox,
+//! multi-sample shutter blur, and zero-copy macOS NV12 IOSurface output.
+
+use std::collections::{BTreeMap, HashSet};
+
+use bytemuck::Pod;
+use kino_anim::{
+    build_render_tree, EffectKind, EvaluatedEffect, RenderNode, RenderNodeKind, RenderTree,
+    RenderTreeOptions,
+};
+use kino_geom::matrix::{Affine2D, Point};
+use kino_geom::tilt::{tilt_matrix4_around_pivot, Mat4};
+use kino_schema::{Document, GradientType, LayerType, MaskMode, Paint};
+use kino_text::FontRegistry;
+
+use crate::effects_gpu::{compile_effect, EffectAuxPlan};
+use crate::ffmpeg_pipe::{FrameRenderer, RgbaFrameBuffer};
+use crate::gpu_context::{
+    AccumUniforms, BgUniforms, BlurUniforms, FinishUniforms, GlassUniforms, GpuContext,
+    LayerUniforms, MaskUniforms, RenderTarget, StagingReadback,
+};
+use crate::lut::LutCache;
+use crate::raster_cache::{
+    CachedLayerTexture, ExternalLayerSource, RasterCache, DEFAULT_CACHE_MAX_BYTES,
+    DEFAULT_CACHE_MAX_ENTRIES,
+};
+use crate::surface_bridge::{Nv12SurfaceEncoder, ZeroCopyNv12Surface};
+use crate::RenderError;
+
+/// Export dithering mode applied in the final finish pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DitherMode {
+    #[default]
+    None,
+    Ordered,
+    BlueNoise,
+}
+
+/// Per-frame rendering options for `GpuCompositor`.
+#[derive(Debug, Clone)]
+pub struct RenderFrameOptions {
+    /// Target output width in pixels (`None` uses the scene's logical width).
+    pub width: Option<u32>,
+    /// Target output height in pixels (`None` uses the scene's logical height).
+    pub height: Option<u32>,
+    /// Design canvas mode (skips animations, finish plates, and playback visibility).
+    pub design: bool,
+    /// Include scene finish and letterbox plates when `!design`.
+    pub include_finish: bool,
+    /// Suppress film grain for deterministic pixel quality analysis.
+    pub no_grain: bool,
+    /// Output dithering mode.
+    pub dither: DitherMode,
+    /// Explicit shutter motion-blur sample count (`1` = disabled, `0` = auto from `shutter_angle`).
+    pub shutter_samples: u32,
+    /// Frame rate used to convert `shutter_angle` (degrees) into a time window.
+    pub fps: f64,
+    /// Monotonic frame index for temporal blue-noise dithering.
+    pub frame_index: u32,
+    /// Layer IDs hidden for this render pass.
+    pub hide: Vec<String>,
+    /// When `Some`, only these layer IDs (plus their ancestor containers) are drawn.
+    pub solo: Option<Vec<String>>,
+    /// Optional CSS solid color overriding the scene background.
+    pub background_override: Option<String>,
+    /// Clear the canvas to transparent `(0, 0, 0, 0)` instead of drawing the scene background.
+    pub transparent_background: bool,
+}
+
+impl Default for RenderFrameOptions {
+    fn default() -> Self {
+        Self {
+            width: None,
+            height: None,
+            design: false,
+            include_finish: true,
+            no_grain: false,
+            dither: DitherMode::None,
+            shutter_samples: 1,
+            fps: 30.0,
+            frame_index: 0,
+            hide: Vec::new(),
+            solo: None,
+            background_override: None,
+            transparent_background: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct ClipRegion {
+    rect_uv: [f32; 4],
+    radius_px: f32,
+    active: bool,
+}
+
+struct TargetPool {
+    width: u32,
+    height: u32,
+    main: RenderTarget,
+    alt: RenderTarget,
+    scratch_a: RenderTarget,
+    scratch_b: RenderTarget,
+    aux_a: RenderTarget,
+    aux_b: RenderTarget,
+    accum: RenderTarget,
+}
+
+impl TargetPool {
+    fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
+        let fmt = wgpu::TextureFormat::Rgba8Unorm;
+        Self {
+            width,
+            height,
+            main: RenderTarget::new(device, width, height, fmt, "kino-main"),
+            alt: RenderTarget::new(device, width, height, fmt, "kino-alt"),
+            scratch_a: RenderTarget::new(device, width, height, fmt, "kino-scratch-a"),
+            scratch_b: RenderTarget::new(device, width, height, fmt, "kino-scratch-b"),
+            aux_a: RenderTarget::new(device, width, height, fmt, "kino-aux-a"),
+            aux_b: RenderTarget::new(device, width, height, fmt, "kino-aux-b"),
+            accum: RenderTarget::new(device, width, height, fmt, "kino-accum"),
+        }
+    }
+}
+
+/// Reusable GPU frame compositor backed by `wgpu` (Metal on macOS).
+pub struct GpuCompositor {
+    ctx: GpuContext,
+    raster_cache: RasterCache,
+    lut_cache: LutCache,
+    fonts: FontRegistry,
+    nv12_encoder: Nv12SurfaceEncoder,
+    targets: Option<TargetPool>,
+    staging: Option<StagingReadback>,
+}
+
+impl GpuCompositor {
+    /// Initializes the GPU device, compiled WGSL pipelines, LRU raster/LUT caches, and NV12 encoder.
+    pub fn new() -> Result<Self, RenderError> {
+        let ctx = GpuContext::new()?;
+        let nv12_encoder = Nv12SurfaceEncoder::new(&ctx.device);
+        Ok(Self {
+            ctx,
+            raster_cache: RasterCache::new(DEFAULT_CACHE_MAX_ENTRIES, DEFAULT_CACHE_MAX_BYTES),
+            lut_cache: LutCache::new(16),
+            fonts: FontRegistry::new(),
+            nv12_encoder,
+            targets: None,
+            staging: None,
+        })
+    }
+
+    pub fn adapter_name(&self) -> &str {
+        &self.ctx.adapter_name
+    }
+
+    pub fn context(&self) -> &GpuContext {
+        &self.ctx
+    }
+
+    pub fn raster_cache(&self) -> &RasterCache {
+        &self.raster_cache
+    }
+
+    pub fn raster_cache_mut(&mut self) -> &mut RasterCache {
+        &mut self.raster_cache
+    }
+
+    pub fn lut_cache(&self) -> &LutCache {
+        &self.lut_cache
+    }
+
+    pub fn lut_cache_mut(&mut self) -> &mut LutCache {
+        &mut self.lut_cache
+    }
+
+    pub fn fonts(&self) -> &FontRegistry {
+        &self.fonts
+    }
+
+    pub fn fonts_mut(&mut self) -> &mut FontRegistry {
+        &mut self.fonts
+    }
+
+    /// Allocates a zero-copy macOS `IOSurface`-backed NV12 surface compatible with this device.
+    pub fn create_nv12_surface(
+        &self,
+        width: u32,
+        height: u32,
+    ) -> Result<ZeroCopyNv12Surface, RenderError> {
+        ZeroCopyNv12Surface::new(&self.ctx.device, width, height)
+    }
+
+    /// Renders a scene frame and reads back tightly-packed RGBA8 bytes (`width * height * 4`).
+    pub fn render_frame_rgba(
+        &mut self,
+        doc: &Document,
+        scene_id: &str,
+        time: f64,
+        opts: &RenderFrameOptions,
+        external: Option<&dyn ExternalLayerSource>,
+    ) -> Result<Vec<u8>, RenderError> {
+        let (w, h, use_accum) = self.render_scene_gpu(doc, scene_id, time, opts, external)?;
+        let pool = self.targets.as_ref().expect("target pool allocated");
+        let tex = if use_accum {
+            &pool.accum.texture
+        } else {
+            &pool.main.texture
+        };
+        self.ctx.readback_texture(tex, w, h, &mut self.staging)
+    }
+
+    /// Renders a scene frame into an `RgbaFrameBuffer` compatible with export pipelines.
+    pub fn render_frame_buffer(
+        &mut self,
+        doc: &Document,
+        scene_id: &str,
+        time: f64,
+        opts: &RenderFrameOptions,
+        external: Option<&dyn ExternalLayerSource>,
+    ) -> Result<RgbaFrameBuffer, RenderError> {
+        let (w, h, use_accum) = self.render_scene_gpu(doc, scene_id, time, opts, external)?;
+        let pool = self.targets.as_ref().expect("target pool allocated");
+        let tex = if use_accum {
+            &pool.accum.texture
+        } else {
+            &pool.main.texture
+        };
+        let data = self.ctx.readback_texture(tex, w, h, &mut self.staging)?;
+        RgbaFrameBuffer::new(w, h, data)
+    }
+
+    /// Renders a scene frame directly into a zero-copy macOS NV12 `IOSurface` (no CPU readback).
+    pub fn render_frame_nv12_surface(
+        &mut self,
+        doc: &Document,
+        scene_id: &str,
+        time: f64,
+        opts: &RenderFrameOptions,
+        external: Option<&dyn ExternalLayerSource>,
+        surface: &ZeroCopyNv12Surface,
+    ) -> Result<(), RenderError> {
+        let mut nv12_opts = opts.clone();
+        nv12_opts.width = Some(surface.width);
+        nv12_opts.height = Some(surface.height);
+        let (_, _, use_accum) = self.render_scene_gpu(doc, scene_id, time, &nv12_opts, external)?;
+        let pool = self.targets.as_ref().expect("target pool allocated");
+        let view = if use_accum {
+            &pool.accum.view
+        } else {
+            &pool.main.view
+        };
+        let mut encoder = self
+            .ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("kino-nv12-encode"),
+            });
+        self.nv12_encoder
+            .encode_into(&self.ctx.device, &mut encoder, view, surface);
+        self.ctx.queue.submit(Some(encoder.finish()));
+        Ok(())
+    }
+
+    /// Renders a pre-built `RenderTree` directly to RGBA bytes.
+    pub fn render_tree_rgba(
+        &mut self,
+        tree: &RenderTree,
+        opts: &RenderFrameOptions,
+        external: Option<&dyn ExternalLayerSource>,
+    ) -> Result<Vec<u8>, RenderError> {
+        let w = opts.width.unwrap_or_else(|| tree.width.round().max(1.0) as u32).max(1);
+        let h = opts.height.unwrap_or_else(|| tree.height.round().max(1.0) as u32).max(1);
+        self.ensure_targets(w, h);
+        self.render_single_tree(tree, w, h, opts, external)?;
+        let pool = self.targets.as_ref().expect("target pool allocated");
+        self.ctx
+            .readback_texture(&pool.main.texture, w, h, &mut self.staging)
+    }
+
+    fn ensure_targets(&mut self, width: u32, height: u32) {
+        let needs_alloc = self
+            .targets
+            .as_ref()
+            .is_none_or(|t| t.width != width || t.height != height);
+        if needs_alloc {
+            self.targets = Some(TargetPool::new(&self.ctx.device, width, height));
+        }
+    }
+
+    fn render_scene_gpu(
+        &mut self,
+        doc: &Document,
+        scene_id: &str,
+        time: f64,
+        opts: &RenderFrameOptions,
+        external: Option<&dyn ExternalLayerSource>,
+    ) -> Result<(u32, u32, bool), RenderError> {
+        let base_tree = {
+            let tree_opts = RenderTreeOptions {
+                design: opts.design,
+                include_finish: opts.include_finish,
+                fonts: Some(&self.fonts),
+                shape_text: false,
+            };
+            build_render_tree(doc, scene_id, time, &tree_opts)
+                .map_err(|e| RenderError::Render(e.to_string()))?
+        };
+        let w = opts
+            .width
+            .unwrap_or_else(|| base_tree.width.round().max(1.0) as u32)
+            .max(1);
+        let h = opts
+            .height
+            .unwrap_or_else(|| base_tree.height.round().max(1.0) as u32)
+            .max(1);
+        self.ensure_targets(w, h);
+
+        let shutter_deg = base_tree.shutter_angle.unwrap_or(0.0).clamp(0.0, 360.0);
+        let samples = if opts.shutter_samples == 0 {
+            if shutter_deg > 1.0 && !opts.design {
+                ((shutter_deg / 45.0).round() as u32).clamp(2, 8)
+            } else {
+                1
+            }
+        } else {
+            opts.shutter_samples.clamp(1, 16)
+        };
+
+        if samples <= 1 {
+            self.render_single_tree(&base_tree, w, h, opts, external)?;
+            return Ok((w, h, false));
+        }
+
+        let fps = opts.fps.max(1.0);
+        let angle = if shutter_deg > 0.0 { shutter_deg } else { 180.0 };
+        let window_s = (angle / 360.0) / fps;
+        let weight = 1.0 / samples as f32;
+
+        for s in 0..samples {
+            let frac = (s as f64 + 0.5) / samples as f64 - 0.5;
+            let sample_t = (time + frac * window_s).max(0.0);
+            let sample_tree = {
+                let tree_opts = RenderTreeOptions {
+                    design: opts.design,
+                    include_finish: opts.include_finish,
+                    fonts: Some(&self.fonts),
+                    shape_text: false,
+                };
+                build_render_tree(doc, scene_id, sample_t, &tree_opts)
+                    .map_err(|e| RenderError::Render(e.to_string()))?
+            };
+            self.render_single_tree(&sample_tree, w, h, opts, external)?;
+
+            let pool = self.targets.as_ref().expect("target pool allocated");
+            let mut enc = self
+                .ctx
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("kino-shutter-accum"),
+                });
+            let u = AccumUniforms {
+                params: [weight, if s == 0 { 1.0 } else { 0.0 }, 0.0, 0.0],
+            };
+            let ubuf = create_uniform_buf(&self.ctx.device, &self.ctx.queue, &u, "accum-u");
+            let bg = self
+                .ctx
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("accum-bg"),
+                    layout: &self.ctx.accum_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: ubuf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&pool.main.view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&self.ctx.linear_sampler),
+                        },
+                    ],
+                });
+            let load = if s == 0 {
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+            } else {
+                wgpu::LoadOp::Load
+            };
+            {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("accum-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &pool.accum.view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&self.ctx.accum_pipeline);
+                pass.set_bind_group(0, &bg, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            self.ctx.queue.submit(Some(enc.finish()));
+        }
+
+        Ok((w, h, true))
+    }
+}
+
+/// Adapter implementing `crate::ffmpeg_pipe::FrameRenderer` on top of `GpuCompositor`.
+pub struct CompositorFrameRenderer<'a> {
+    pub compositor: &'a mut GpuCompositor,
+    pub document: &'a Document,
+    pub scene_id: String,
+    pub options: RenderFrameOptions,
+    pub external: Option<&'a dyn ExternalLayerSource>,
+    frame_counter: u32,
+}
+
+impl<'a> CompositorFrameRenderer<'a> {
+    pub fn new(
+        compositor: &'a mut GpuCompositor,
+        document: &'a Document,
+        scene_id: impl Into<String>,
+        options: RenderFrameOptions,
+        external: Option<&'a dyn ExternalLayerSource>,
+    ) -> Self {
+        Self {
+            compositor,
+            document,
+            scene_id: scene_id.into(),
+            options,
+            external,
+            frame_counter: 0,
+        }
+    }
+}
+
+impl FrameRenderer for CompositorFrameRenderer<'_> {
+    fn render_frame(
+        &mut self,
+        time_secs: f64,
+        width: u32,
+        height: u32,
+    ) -> Result<RgbaFrameBuffer, RenderError> {
+        let mut opts = self.options.clone();
+        opts.width = Some(width.max(1));
+        opts.height = Some(height.max(1));
+        opts.frame_index = self.frame_counter;
+        self.frame_counter = self.frame_counter.wrapping_add(1);
+        self.compositor.render_frame_buffer(
+            self.document,
+            &self.scene_id,
+            time_secs,
+            &opts,
+            self.external,
+        )
+    }
+}
+
+impl GpuCompositor {
+    fn render_single_tree(
+        &mut self,
+        tree: &RenderTree,
+        width: u32,
+        height: u32,
+        opts: &RenderFrameOptions,
+        external: Option<&dyn ExternalLayerSource>,
+    ) -> Result<(), RenderError> {
+        let pool = self.targets.as_ref().expect("target pool allocated");
+        let hidden: HashSet<&str> = opts.hide.iter().map(String::as_str).collect();
+        let solo_allow: Option<HashSet<&str>> = opts.solo.as_ref().map(|ids| {
+            let requested: HashSet<&str> = ids.iter().map(String::as_str).collect();
+            let mut allow = HashSet::new();
+            collect_solo_ancestors(&tree.nodes, &requested, &mut allow);
+            allow
+        });
+
+        let mut enc = self
+            .ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("kino-frame"),
+            });
+
+        // 1. Background pass -> pool.main
+        encode_background_pass(&self.ctx, &mut enc, &pool.main.view, tree, width, height, opts);
+
+        // 2. Layers in painter's order -> pool.main
+        let scene_w = tree.width.max(1.0) as f32;
+        let scene_h = tree.height.max(1.0) as f32;
+        let scale_x = width as f32 / scene_w;
+        let scale_y = height as f32 / scene_h;
+        let raster_scale = scale_x.max(scale_y).clamp(0.1, 4.0);
+
+        let mut pass_ctx = NodePassCtx {
+            ctx: &self.ctx,
+            raster_cache: &mut self.raster_cache,
+            lut_cache: &mut self.lut_cache,
+            fonts: &self.fonts,
+            external,
+            pool,
+            scene_w,
+            scene_h,
+            out_w: width,
+            out_h: height,
+            raster_scale,
+            time: tree.time,
+            design: opts.design,
+            hidden: &hidden,
+            solo_allow: solo_allow.as_ref(),
+        };
+
+        for node in &tree.nodes {
+            render_node_into(&mut pass_ctx, &mut enc, node, &pool.main, ClipRegion::default())?;
+        }
+
+        // 3. Scene finish + letterbox + export dithering
+        let finish_active = (opts.include_finish && !opts.design && tree.finish.is_some())
+            || (opts.include_finish && !opts.design && tree.letterbox_bar_px > 0.0)
+            || opts.dither != DitherMode::None;
+
+        if finish_active {
+            let fin = tree.finish.as_ref();
+            let soften = fin.and_then(|f| f.soften).unwrap_or(0.0) as f32;
+            let halation = fin.and_then(|f| f.halation).unwrap_or(0.0) as f32;
+            let black_lift = fin.and_then(|f| f.black_lift).unwrap_or(0.0) as f32;
+            let vignette = fin.and_then(|f| f.vignette).unwrap_or(0.0) as f32;
+            let grain = if opts.no_grain {
+                0.0
+            } else {
+                fin.and_then(|f| f.grain).unwrap_or(0.0) as f32
+            };
+            let haze = fin.and_then(|f| f.haze).unwrap_or(0.0) as f32;
+            let dither_mode = match opts.dither {
+                DitherMode::None => 0.0,
+                DitherMode::Ordered => 1.0,
+                DitherMode::BlueNoise => 2.0,
+            };
+            let bar_px = if opts.include_finish && !opts.design {
+                (tree.letterbox_bar_px as f32) * scale_y
+            } else {
+                0.0
+            };
+
+            let blur_view = if soften > 0.001 || halation > 0.001 {
+                let sigma = (4.0 * raster_scale).clamp(1.0, 24.0);
+                encode_blur_2pass(
+                    &self.ctx,
+                    &mut enc,
+                    &pool.main.view,
+                    &pool.scratch_b,
+                    &pool.scratch_a,
+                    width,
+                    height,
+                    sigma,
+                );
+                &pool.scratch_a.view
+            } else {
+                &pool.main.view
+            };
+
+            let u = FinishUniforms {
+                f0: [black_lift, halation, vignette, grain],
+                f1: [soften, haze, dither_mode, tree.time as f32],
+                viewport: [width as f32, height as f32, bar_px, opts.frame_index as f32],
+            };
+            let ubuf = create_uniform_buf(&self.ctx.device, &self.ctx.queue, &u, "finish-u");
+            let bg = self
+                .ctx
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("finish-bg"),
+                    layout: &self.ctx.finish_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: ubuf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&pool.main.view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(blur_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::Sampler(&self.ctx.linear_sampler),
+                        },
+                    ],
+                });
+            {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("finish-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &pool.alt.view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&self.ctx.finish_pipeline);
+                pass.set_bind_group(0, &bg, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            copy_rt(&mut enc, &pool.alt, &pool.main);
+        }
+
+        self.ctx.queue.submit(Some(enc.finish()));
+        Ok(())
+    }
+}
+
+struct NodePassCtx<'a> {
+    ctx: &'a GpuContext,
+    raster_cache: &'a mut RasterCache,
+    lut_cache: &'a mut LutCache,
+    fonts: &'a FontRegistry,
+    external: Option<&'a dyn ExternalLayerSource>,
+    pool: &'a TargetPool,
+    scene_w: f32,
+    scene_h: f32,
+    out_w: u32,
+    out_h: u32,
+    raster_scale: f32,
+    time: f64,
+    design: bool,
+    hidden: &'a HashSet<&'a str>,
+    solo_allow: Option<&'a HashSet<&'a str>>,
+}
+
+fn collect_solo_ancestors<'a>(
+    nodes: &'a [RenderNode],
+    requested: &HashSet<&str>,
+    allow: &mut HashSet<&'a str>,
+) -> bool {
+    let mut any = false;
+    for node in nodes {
+        let self_match = requested.contains(node.id.as_str());
+        let child_match = collect_solo_ancestors(&node.children, requested, allow);
+        if self_match || child_match {
+            allow.insert(node.id.as_str());
+            any = true;
+        }
+    }
+    any
+}
+
+fn render_node_into(
+    p: &mut NodePassCtx<'_>,
+    enc: &mut wgpu::CommandEncoder,
+    node: &RenderNode,
+    dest: &RenderTarget,
+    clip: ClipRegion,
+) -> Result<(), RenderError> {
+    if !node.visible || node.opacity <= 0.0 || node.layer_type == LayerType::Audio {
+        return Ok(());
+    }
+    if p.hidden.contains(node.id.as_str()) {
+        return Ok(());
+    }
+    if let Some(allow) = p.solo_allow
+        && !allow.contains(node.id.as_str())
+    {
+        return Ok(());
+    }
+    if node.reveal.as_ref().is_some_and(|r| r.hidden) {
+        return Ok(());
+    }
+    if !p.design
+        && let Some(ref media) = node.media
+        && !media.frame.visible
+    {
+        return Ok(());
+    }
+
+    // Group or component container
+    if matches!(node.kind, RenderNodeKind::Group { .. } | RenderNodeKind::Component) {
+        let mut child_clip = clip;
+        if let RenderNodeKind::Group {
+            radius,
+            clip_content: true,
+            ..
+        } = node.kind
+        {
+            child_clip = compute_group_clip(node, p.scene_w, p.scene_h, radius as f32, p.raster_scale);
+        }
+
+        // Draw group's own visual surface if styled (fill/stroke/backgroundBlur/glass)
+        let group_has_box = node.fill_enabled
+            || node.stroke_width > 0.0
+            || !node.strokes.is_empty()
+            || node.background_blur.as_ref().is_some_and(|b| b.enabled)
+            || node.glass.as_ref().is_some_and(|g| g.enabled);
+        if group_has_box {
+            render_leaf_layer(p, enc, node, dest, clip)?;
+        }
+
+        let needs_group_iso = node.mask.is_some()
+            || node.blur > 0.01
+            || !node.effects.is_empty()
+            || node.effect_preset.is_some()
+            || (node.opacity < 0.999 && !node.children.is_empty())
+            || (!is_normal_blend(&node.blend_mode) && !node.children.is_empty());
+
+        if !needs_group_iso {
+            for child in &node.children {
+                render_node_into(p, enc, child, dest, child_clip)?;
+            }
+            return Ok(());
+        }
+
+        // Render children into an isolated target, then apply blur/effects/mask and composite
+        let iso_a = RenderTarget::new(
+            &p.ctx.device,
+            p.out_w,
+            p.out_h,
+            wgpu::TextureFormat::Rgba8Unorm,
+            "kino-group-iso",
+        );
+        clear_rt(enc, &iso_a);
+        for child in &node.children {
+            render_node_into(p, enc, child, &iso_a, child_clip)?;
+        }
+        let finished = apply_post_stack(p, enc, node, &iso_a)?;
+        let fullscreen_mvp = fullscreen_quad_mvp();
+        composite_quad(
+            p.ctx,
+            enc,
+            &finished.view,
+            dest,
+            &p.pool.alt,
+            fullscreen_mvp,
+            node.opacity as f32,
+            &node.blend_mode,
+            node.reveal.as_ref(),
+            clip,
+            true,
+            p.out_w,
+            p.out_h,
+        );
+        return Ok(());
+    }
+
+    render_leaf_layer(p, enc, node, dest, clip)
+}
+
+fn render_leaf_layer(
+    p: &mut NodePassCtx<'_>,
+    enc: &mut wgpu::CommandEncoder,
+    node: &RenderNode,
+    dest: &RenderTarget,
+    clip: ClipRegion,
+) -> Result<(), RenderError> {
+    // 1. Backdrop Blur or Liquid Glass underneath the layer's own fill/stroke
+    let has_bg_blur = node.background_blur.as_ref().is_some_and(|b| b.enabled && b.radius > 0.0);
+    let has_glass = node.glass.as_ref().is_some_and(|g| g.enabled);
+
+    let cached = p.raster_cache.get_or_rasterize(
+        &p.ctx.device,
+        &p.ctx.queue,
+        node,
+        p.raster_scale,
+        Some(p.fonts),
+        p.external,
+        p.time,
+    )?;
+    let layer_view = cached.texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let mvp = build_layer_mvp(node, cached, p.scene_w, p.scene_h);
+    let premul = cached.premultiplied;
+
+    if has_bg_blur || has_glass {
+        encode_backdrop_fx(p, enc, node, dest, &layer_view, mvp, premul, clip);
+    }
+
+    let needs_post = node.blur > 0.01
+        || !node.effects.is_empty()
+        || node.effect_preset.is_some()
+        || node.mask.is_some();
+
+    if !needs_post {
+        composite_quad(
+            p.ctx,
+            enc,
+            &layer_view,
+            dest,
+            &p.pool.alt,
+            mvp,
+            node.opacity as f32,
+            &node.blend_mode,
+            node.reveal.as_ref(),
+            clip,
+            premul,
+            p.out_w,
+            p.out_h,
+        );
+        return Ok(());
+    }
+
+    // Isolated leaf render -> blur/effects/mask -> composite onto dest
+    clear_rt(enc, &p.pool.scratch_a);
+    composite_quad(
+        p.ctx,
+        enc,
+        &layer_view,
+        &p.pool.scratch_a,
+        &p.pool.alt,
+        mvp,
+        1.0,
+        "normal",
+        None,
+        ClipRegion::default(),
+        premul,
+        p.out_w,
+        p.out_h,
+    );
+    let finished = apply_post_stack(p, enc, node, &p.pool.scratch_a)?;
+    composite_quad(
+        p.ctx,
+        enc,
+        &finished.view,
+        dest,
+        &p.pool.alt,
+        fullscreen_quad_mvp(),
+        node.opacity as f32,
+        &node.blend_mode,
+        node.reveal.as_ref(),
+        clip,
+        true,
+        p.out_w,
+        p.out_h,
+    );
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_backdrop_fx(
+    p: &NodePassCtx<'_>,
+    enc: &mut wgpu::CommandEncoder,
+    node: &RenderNode,
+    dest: &RenderTarget,
+    silhouette_view: &wgpu::TextureView,
+    mvp: [[f32; 4]; 4],
+    premul: bool,
+    clip: ClipRegion,
+) {
+    // Render layer silhouette into aux_b
+    clear_rt(enc, &p.pool.aux_b);
+    composite_quad(
+        p.ctx,
+        enc,
+        silhouette_view,
+        &p.pool.aux_b,
+        &p.pool.alt,
+        mvp,
+        node.opacity as f32,
+        "normal",
+        node.reveal.as_ref(),
+        clip,
+        premul,
+        p.out_w,
+        p.out_h,
+    );
+
+    if let Some(bg_blur) = node.background_blur.as_ref().filter(|b| b.enabled && b.radius > 0.0) {
+        let sigma = ((bg_blur.radius as f32) * p.raster_scale).clamp(0.5, 32.0);
+        encode_blur_2pass(
+            p.ctx,
+            enc,
+            &dest.view,
+            &p.pool.scratch_b,
+            &p.pool.aux_a,
+            p.out_w,
+            p.out_h,
+            sigma,
+        );
+        // Mask blurred backdrop with silhouette and draw over dest
+        encode_mask_pass(
+            p.ctx,
+            enc,
+            &p.pool.aux_a.view,
+            &p.pool.aux_b.view,
+            &p.pool.scratch_b,
+            MaskMode::Alpha,
+            false,
+        );
+        composite_quad(
+            p.ctx,
+            enc,
+            &p.pool.scratch_b.view,
+            dest,
+            &p.pool.alt,
+            fullscreen_quad_mvp(),
+            1.0,
+            "normal",
+            None,
+            ClipRegion::default(),
+            true,
+            p.out_w,
+            p.out_h,
+        );
+    }
+
+    if let Some(glass) = node.glass.as_ref().filter(|g| g.enabled) {
+        let frost = (glass.frost as f32 / 100.0).clamp(0.0, 1.0);
+        let backdrop_view = if frost > 0.01 {
+            let sigma = (frost * 12.0 * p.raster_scale).clamp(0.5, 24.0);
+            encode_blur_2pass(
+                p.ctx,
+                enc,
+                &dest.view,
+                &p.pool.scratch_b,
+                &p.pool.aux_a,
+                p.out_w,
+                p.out_h,
+                sigma,
+            );
+            &p.pool.aux_a.view
+        } else {
+            copy_rt(enc, dest, &p.pool.aux_a);
+            &p.pool.aux_a.view
+        };
+
+        let bounds = node_bounds_uv(node, p.scene_w, p.scene_h);
+        let u = GlassUniforms {
+            p0: [
+                (glass.refraction as f32 / 100.0).clamp(0.0, 1.0),
+                (glass.depth as f32 / 100.0).clamp(0.0, 1.0),
+                (glass.dispersion as f32 / 100.0).clamp(0.0, 1.0),
+                (frost * 0.18).clamp(0.0, 0.2),
+            ],
+            p1: [
+                (glass.light_intensity as f32 / 100.0).clamp(0.0, 2.0),
+                (glass.light_angle as f32).to_radians(),
+                1.0 / p.out_w.max(1) as f32,
+                1.0 / p.out_h.max(1) as f32,
+            ],
+            bounds,
+        };
+        let ubuf = create_uniform_buf(&p.ctx.device, &p.ctx.queue, &u, "glass-u");
+        let bg = p.ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("glass-bg"),
+            layout: &p.ctx.glass_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: ubuf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(backdrop_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&p.pool.aux_b.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&p.ctx.linear_sampler),
+                },
+            ],
+        });
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("glass-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &p.pool.alt.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&p.ctx.glass_pipeline);
+            pass.set_bind_group(0, &bg, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        copy_rt(enc, &p.pool.alt, dest);
+    }
+}
+
+/// Applies layer Gaussian blur, all evaluated effects + effectPreset, and mask, returning
+/// an owned `RenderTarget` holding the processed premultiplied RGBA output.
+fn apply_post_stack(
+    p: &mut NodePassCtx<'_>,
+    enc: &mut wgpu::CommandEncoder,
+    node: &RenderNode,
+    input: &RenderTarget,
+) -> Result<RenderTarget, RenderError> {
+    let fmt = wgpu::TextureFormat::Rgba8Unorm;
+    let mut cur = RenderTarget::new(&p.ctx.device, p.out_w, p.out_h, fmt, "kino-post-a");
+    let mut nxt = RenderTarget::new(&p.ctx.device, p.out_w, p.out_h, fmt, "kino-post-b");
+    copy_rt(enc, input, &cur);
+
+    // 1. Layer blur
+    if node.blur > 0.01 {
+        let sigma = ((node.blur as f32) * p.raster_scale).clamp(0.5, 32.0);
+        encode_blur_2pass(p.ctx, enc, &cur.view, &p.pool.aux_a, &nxt, p.out_w, p.out_h, sigma);
+        std::mem::swap(&mut cur, &mut nxt);
+    }
+
+    // 2. Collect all effects + optional effectPreset
+    let mut all_fx: Vec<EvaluatedEffect> = node.effects.clone();
+    if let Some(preset_val) = &node.effect_preset
+        && let Some(ev) = preset_value_to_evaluated(preset_val, p.time)
+    {
+        all_fx.push(ev);
+    }
+
+    for fx in &all_fx {
+        let mut compiled = compile_effect(fx, p.out_w, p.out_h);
+        match compiled.aux {
+            EffectAuxPlan::ParticlesOverlay {
+                rgba,
+                width,
+                height,
+                additive,
+            } => {
+                let ptex = upload_rgba_tex(&p.ctx.device, &p.ctx.queue, width, height, &rgba, "fx-part");
+                let pview = ptex.create_view(&wgpu::TextureViewDescriptor::default());
+                let mode = if additive { "add" } else { "normal" };
+                composite_quad(
+                    p.ctx,
+                    enc,
+                    &pview,
+                    &cur,
+                    &p.pool.alt,
+                    fullscreen_quad_mvp(),
+                    compiled.uniforms.header[1],
+                    mode,
+                    None,
+                    ClipRegion::default(),
+                    true,
+                    p.out_w,
+                    p.out_h,
+                );
+                continue;
+            }
+            EffectAuxPlan::BlurSource { sigma_px, passes } => {
+                let sigma = (sigma_px * p.raster_scale).clamp(0.5, 32.0);
+                copy_rt(enc, &cur, &p.pool.aux_a);
+                for _ in 0..passes.clamp(1, 4) {
+                    encode_blur_2pass(
+                        p.ctx,
+                        enc,
+                        &p.pool.aux_a.view,
+                        &p.pool.aux_b,
+                        &p.pool.scratch_b,
+                        p.out_w,
+                        p.out_h,
+                        sigma,
+                    );
+                    copy_rt(enc, &p.pool.scratch_b, &p.pool.aux_a);
+                }
+                let lut_view = p
+                    .lut_cache
+                    .get_or_upload(&p.ctx.device, &p.ctx.queue, "identity")
+                    .view
+                    .clone();
+                encode_effect_pass(
+                    p.ctx,
+                    enc,
+                    &compiled.uniforms,
+                    &cur.view,
+                    &p.pool.aux_a.view,
+                    &lut_view,
+                    &nxt,
+                );
+                std::mem::swap(&mut cur, &mut nxt);
+            }
+            EffectAuxPlan::CurvesLut256(rgba) => {
+                let ctex = upload_rgba_tex(&p.ctx.device, &p.ctx.queue, 256, 1, &rgba, "fx-curves");
+                let cview = ctex.create_view(&wgpu::TextureViewDescriptor::default());
+                let lut_view = p
+                    .lut_cache
+                    .get_or_upload(&p.ctx.device, &p.ctx.queue, "identity")
+                    .view
+                    .clone();
+                encode_effect_pass(p.ctx, enc, &compiled.uniforms, &cur.view, &cview, &lut_view, &nxt);
+                std::mem::swap(&mut cur, &mut nxt);
+            }
+            EffectAuxPlan::FieldGrid { size, rgba } => {
+                let ftex = upload_rgba_tex(&p.ctx.device, &p.ctx.queue, size, size, &rgba, "fx-field");
+                let fview = ftex.create_view(&wgpu::TextureViewDescriptor::default());
+                let lut_view = p
+                    .lut_cache
+                    .get_or_upload(&p.ctx.device, &p.ctx.queue, "identity")
+                    .view
+                    .clone();
+                encode_effect_pass(p.ctx, enc, &compiled.uniforms, &cur.view, &fview, &lut_view, &nxt);
+                std::mem::swap(&mut cur, &mut nxt);
+            }
+            EffectAuxPlan::Lut3dKey(key) => {
+                let lut = p.lut_cache.get_or_upload(&p.ctx.device, &p.ctx.queue, &key);
+                compiled.uniforms.p0[1] = lut.size as f32;
+                compiled.uniforms.lut_domain_min = [
+                    lut.domain_min[0],
+                    lut.domain_min[1],
+                    lut.domain_min[2],
+                    0.0,
+                ];
+                compiled.uniforms.lut_domain_max = [
+                    lut.domain_max[0],
+                    lut.domain_max[1],
+                    lut.domain_max[2],
+                    1.0,
+                ];
+                let lut_view = lut.view.clone();
+                encode_effect_pass(
+                    p.ctx,
+                    enc,
+                    &compiled.uniforms,
+                    &cur.view,
+                    &p.ctx.dummy_2d.view,
+                    &lut_view,
+                    &nxt,
+                );
+                std::mem::swap(&mut cur, &mut nxt);
+            }
+            EffectAuxPlan::EchoTrail { .. } => {
+                // Soft blurred self-trail into aux_a for deterministic single-frame echo
+                encode_blur_2pass(
+                    p.ctx,
+                    enc,
+                    &cur.view,
+                    &p.pool.aux_b,
+                    &p.pool.aux_a,
+                    p.out_w,
+                    p.out_h,
+                    (6.0 * p.raster_scale).clamp(1.0, 24.0),
+                );
+                let lut_view = p
+                    .lut_cache
+                    .get_or_upload(&p.ctx.device, &p.ctx.queue, "identity")
+                    .view
+                    .clone();
+                encode_effect_pass(
+                    p.ctx,
+                    enc,
+                    &compiled.uniforms,
+                    &cur.view,
+                    &p.pool.aux_a.view,
+                    &lut_view,
+                    &nxt,
+                );
+                std::mem::swap(&mut cur, &mut nxt);
+            }
+            EffectAuxPlan::None => {
+                let lut_view = p
+                    .lut_cache
+                    .get_or_upload(&p.ctx.device, &p.ctx.queue, "identity")
+                    .view
+                    .clone();
+                encode_effect_pass(
+                    p.ctx,
+                    enc,
+                    &compiled.uniforms,
+                    &cur.view,
+                    &p.ctx.dummy_2d.view,
+                    &lut_view,
+                    &nxt,
+                );
+                std::mem::swap(&mut cur, &mut nxt);
+            }
+        }
+    }
+
+    // 3. Mask pass
+    if let Some(mask) = &node.mask {
+        let mask_rt = RenderTarget::new(&p.ctx.device, p.out_w, p.out_h, fmt, "kino-mask-rt");
+        clear_rt(enc, &mask_rt);
+        render_node_into(p, enc, &mask.mask_node, &mask_rt, ClipRegion::default())?;
+        encode_mask_pass(p.ctx, enc, &cur.view, &mask_rt.view, &nxt, mask.mode, mask.invert);
+        std::mem::swap(&mut cur, &mut nxt);
+    }
+
+    Ok(cur)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn composite_quad(
+    ctx: &GpuContext,
+    enc: &mut wgpu::CommandEncoder,
+    src_view: &wgpu::TextureView,
+    dest: &RenderTarget,
+    backdrop_tmp: &RenderTarget,
+    mvp: [[f32; 4]; 4],
+    opacity: f32,
+    blend_mode: &str,
+    reveal: Option<&kino_anim::RenderReveal>,
+    clip: ClipRegion,
+    premultiplied: bool,
+    out_w: u32,
+    out_h: u32,
+) {
+    let blend_id = blend_mode_to_id(blend_mode);
+    let (rev_mode, rev_prog, rev_ang, rev_soft, rev_inv) = reveal_uniform_params(reveal);
+    let u = LayerUniforms {
+        mvp,
+        params0: [opacity.clamp(0.0, 1.0), blend_id as f32, rev_mode, rev_prog],
+        params1: [
+            rev_ang,
+            rev_soft,
+            rev_inv,
+            if premultiplied { 1.0 } else { 0.0 },
+        ],
+        clip_rect: clip.rect_uv,
+        clip_params: [
+            clip.radius_px,
+            if clip.active { 1.0 } else { 0.0 },
+            out_w.max(1) as f32,
+            out_h.max(1) as f32,
+        ],
+    };
+    let ubuf = create_uniform_buf(&ctx.device, &ctx.queue, &u, "layer-u");
+
+    let (pipeline, backdrop_view) = if blend_id == 0 {
+        (&ctx.layer_normal_pipeline, &ctx.dummy_2d.view)
+    } else if blend_id == 1 {
+        (&ctx.layer_add_pipeline, &ctx.dummy_2d.view)
+    } else {
+        copy_rt(enc, dest, backdrop_tmp);
+        (&ctx.layer_blend_pipeline, &backdrop_tmp.view)
+    };
+
+    let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("layer-bg"),
+        layout: &ctx.layer_bgl,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: ubuf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(src_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(backdrop_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::Sampler(&ctx.linear_sampler),
+            },
+        ],
+    });
+
+    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("layer-quad-pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &dest.view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, &bg, &[]);
+    pass.draw(0..6, 0..1);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_blur_2pass(
+    ctx: &GpuContext,
+    enc: &mut wgpu::CommandEncoder,
+    src_view: &wgpu::TextureView,
+    tmp: &RenderTarget,
+    dst: &RenderTarget,
+    width: u32,
+    height: u32,
+    sigma: f32,
+) {
+    let radius = (sigma * 2.5).ceil().clamp(1.0, 32.0);
+    let h_u = BlurUniforms {
+        params: [1.0 / width.max(1) as f32, 0.0, sigma, radius],
+    };
+    let v_u = BlurUniforms {
+        params: [0.0, 1.0 / height.max(1) as f32, sigma, radius],
+    };
+    encode_blur_1pass(ctx, enc, src_view, &tmp.view, &h_u);
+    encode_blur_1pass(ctx, enc, &tmp.view, &dst.view, &v_u);
+}
+
+fn encode_blur_1pass(
+    ctx: &GpuContext,
+    enc: &mut wgpu::CommandEncoder,
+    src_view: &wgpu::TextureView,
+    dst_view: &wgpu::TextureView,
+    u: &BlurUniforms,
+) {
+    let ubuf = create_uniform_buf(&ctx.device, &ctx.queue, u, "blur-u");
+    let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("blur-bg"),
+        layout: &ctx.blur_bgl,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: ubuf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(src_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&ctx.linear_sampler),
+            },
+        ],
+    });
+    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("blur-pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: dst_view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(&ctx.blur_pipeline);
+    pass.set_bind_group(0, &bg, &[]);
+    pass.draw(0..3, 0..1);
+}
+
+fn encode_mask_pass(
+    ctx: &GpuContext,
+    enc: &mut wgpu::CommandEncoder,
+    content_view: &wgpu::TextureView,
+    mask_view: &wgpu::TextureView,
+    dst: &RenderTarget,
+    mode: MaskMode,
+    invert: bool,
+) {
+    let u = MaskUniforms {
+        params: [
+            match mode {
+                MaskMode::Alpha => 0.0,
+                MaskMode::Luminance => 1.0,
+            },
+            if invert { 1.0 } else { 0.0 },
+            0.0,
+            0.0,
+        ],
+    };
+    let ubuf = create_uniform_buf(&ctx.device, &ctx.queue, &u, "mask-u");
+    let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("mask-bg"),
+        layout: &ctx.mask_bgl,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: ubuf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(content_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(mask_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::Sampler(&ctx.linear_sampler),
+            },
+        ],
+    });
+    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("mask-pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &dst.view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(&ctx.mask_pipeline);
+    pass.set_bind_group(0, &bg, &[]);
+    pass.draw(0..3, 0..1);
+}
+
+fn encode_effect_pass(
+    ctx: &GpuContext,
+    enc: &mut wgpu::CommandEncoder,
+    u: &crate::effects_gpu::EffectUniforms,
+    src_view: &wgpu::TextureView,
+    aux_view: &wgpu::TextureView,
+    lut3d_view: &wgpu::TextureView,
+    dst: &RenderTarget,
+) {
+    let ubuf = create_uniform_buf(&ctx.device, &ctx.queue, u, "fx-u");
+    let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("fx-bg"),
+        layout: &ctx.effect_bgl,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: ubuf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(src_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(aux_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(lut3d_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::Sampler(&ctx.linear_sampler),
+            },
+        ],
+    });
+    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("fx-pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &dst.view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(&ctx.effect_pipeline);
+    pass.set_bind_group(0, &bg, &[]);
+    pass.draw(0..3, 0..1);
+}
+
+fn encode_background_pass(
+    ctx: &GpuContext,
+    enc: &mut wgpu::CommandEncoder,
+    dst_view: &wgpu::TextureView,
+    tree: &RenderTree,
+    width: u32,
+    height: u32,
+    opts: &RenderFrameOptions,
+) {
+    if opts.transparent_background {
+        let _pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("bg-clear"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: dst_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        return;
+    }
+
+    let bg_u = if let Some(ref css) = opts.background_override {
+        BgUniforms {
+            color0: parse_css_color(css),
+            color1: [0.0; 4],
+            color2: [0.0; 4],
+            grad: [0.0, 0.0, 2.0, 0.5],
+            viewport: [width as f32, height as f32, 0.0, 0.0],
+        }
+    } else {
+        paint_to_bg_uniforms(tree.background.as_ref(), width, height)
+    };
+
+    let ubuf = create_uniform_buf(&ctx.device, &ctx.queue, &bg_u, "bg-u");
+    let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("bg-bg"),
+        layout: &ctx.bg_bgl,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: ubuf.as_entire_binding(),
+        }],
+    });
+    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("bg-pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: dst_view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(&ctx.bg_pipeline);
+    pass.set_bind_group(0, &bg, &[]);
+    pass.draw(0..3, 0..1);
+}
+
+fn paint_to_bg_uniforms(paint: Option<&Paint>, width: u32, height: u32) -> BgUniforms {
+    let vp = [width as f32, height as f32, 0.0, 0.0];
+    match paint {
+        None => BgUniforms {
+            color0: [0.0, 0.0, 0.0, 1.0],
+            color1: [0.0; 4],
+            color2: [0.0; 4],
+            grad: [0.0, 0.0, 2.0, 0.5],
+            viewport: vp,
+        },
+        Some(Paint::Solid(css)) => BgUniforms {
+            color0: parse_css_color(css),
+            color1: [0.0; 4],
+            color2: [0.0; 4],
+            grad: [0.0, 0.0, 2.0, 0.5],
+            viewport: vp,
+        },
+        Some(Paint::Gradient(g)) => {
+            if g.stops.is_empty() {
+                return paint_to_bg_uniforms(None, width, height);
+            }
+            let c0 = parse_css_color(&g.stops[0].color);
+            if g.stops.len() == 1 {
+                return BgUniforms {
+                    color0: c0,
+                    color1: c0,
+                    color2: c0,
+                    grad: [0.0, 0.0, 2.0, 0.5],
+                    viewport: vp,
+                };
+            }
+            let kind = match g.kind {
+                GradientType::Linear => 1.0,
+                GradientType::Radial | GradientType::Conic => 2.0,
+            };
+            let angle_rad = ((g.angle - 90.0) as f32).to_radians();
+            if g.stops.len() >= 3 {
+                let mid_idx = g.stops.len() / 2;
+                let c1 = parse_css_color(&g.stops[mid_idx].color);
+                let c2 = parse_css_color(&g.stops[g.stops.len() - 1].color);
+                let mid_off = g.stops[mid_idx].offset.clamp(0.01, 0.99) as f32;
+                BgUniforms {
+                    color0: c0,
+                    color1: c1,
+                    color2: c2,
+                    grad: [kind, angle_rad, 3.0, mid_off],
+                    viewport: vp,
+                }
+            } else {
+                let c1 = parse_css_color(&g.stops[1].color);
+                BgUniforms {
+                    color0: c0,
+                    color1: c1,
+                    color2: c1,
+                    grad: [kind, angle_rad, 2.0, 0.5],
+                    viewport: vp,
+                }
+            }
+        }
+    }
+}
+
+fn create_uniform_buf<T: Pod>(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    data: &T,
+    label: &str,
+) -> wgpu::Buffer {
+    let bytes = bytemuck::bytes_of(data);
+    let buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: bytes.len() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    queue.write_buffer(&buf, 0, bytes);
+    buf
+}
+
+fn upload_rgba_tex(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    label: &str,
+) -> wgpu::Texture {
+    let w = width.max(1);
+    let h = height.max(1);
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(w * 4),
+            rows_per_image: Some(h),
+        },
+        wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+    );
+    tex
+}
+
+fn clear_rt(enc: &mut wgpu::CommandEncoder, rt: &RenderTarget) {
+    let _pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("clear-rt"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &rt.view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+}
+
+fn copy_rt(enc: &mut wgpu::CommandEncoder, src: &RenderTarget, dst: &RenderTarget) {
+    enc.copy_texture_to_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &src.texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyTextureInfo {
+            texture: &dst.texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::Extent3d {
+            width: src.width.min(dst.width),
+            height: src.height.min(dst.height),
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
+fn build_layer_mvp(
+    node: &RenderNode,
+    cached: &CachedLayerTexture,
+    scene_w: f32,
+    scene_h: f32,
+) -> [[f32; 4]; 4] {
+    let local_w = node.transform.width.max(1.0);
+    let local_h = node.transform.height.max(1.0);
+    let (x0, y0, qw, qh) = if cached.pad_x == 0.0 && cached.pad_y == 0.0 {
+        (0.0, 0.0, local_w, local_h)
+    } else {
+        let inv_s = 1.0 / f64::from(cached.scale.max(1e-5));
+        (
+            -f64::from(cached.pad_x),
+            -f64::from(cached.pad_y),
+            f64::from(cached.width) * inv_s,
+            f64::from(cached.height) * inv_s,
+        )
+    };
+
+    let uv_to_local = Mat4::from_rows([
+        [qw, 0.0, 0.0, x0],
+        [0.0, qh, 0.0, y0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]);
+    let [a, b, c, d, e, f] = node.transform.world_matrix.0;
+    let world = Mat4::from_rows([
+        [a, c, 0.0, e],
+        [b, d, 0.0, f],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]);
+
+    let mut model = world.multiply(uv_to_local);
+    if node.transform.has_tilt
+        && let Some(ref tilt_state) = node.transform.tilt_state
+    {
+        let center = node
+            .transform
+            .world_matrix
+            .transform_point(local_w * 0.5, local_h * 0.5);
+        let tilt_m = tilt_matrix4_around_pivot(tilt_state, center);
+        model = tilt_m.multiply(model);
+    }
+
+    // Zero Z row so tilted quads always stay at NDC z = 0.0 while preserving perspective W.
+    let ortho = Mat4::from_rows([
+        [2.0 / f64::from(scene_w.max(1.0)), 0.0, 0.0, -1.0],
+        [0.0, -2.0 / f64::from(scene_h.max(1.0)), 0.0, 1.0],
+        [0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]);
+    mat4_to_f32_cols(ortho.multiply(model))
+}
+
+fn fullscreen_quad_mvp() -> [[f32; 4]; 4] {
+    mat4_to_f32_cols(Mat4::from_rows([
+        [2.0, 0.0, 0.0, -1.0],
+        [0.0, -2.0, 0.0, 1.0],
+        [0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]))
+}
+
+fn mat4_to_f32_cols(m: Mat4) -> [[f32; 4]; 4] {
+    let c = m.cols;
+    [
+        [c[0][0] as f32, c[0][1] as f32, c[0][2] as f32, c[0][3] as f32],
+        [c[1][0] as f32, c[1][1] as f32, c[1][2] as f32, c[1][3] as f32],
+        [c[2][0] as f32, c[2][1] as f32, c[2][2] as f32, c[2][3] as f32],
+        [c[3][0] as f32, c[3][1] as f32, c[3][2] as f32, c[3][3] as f32],
+    ]
+}
+
+fn node_bounds_uv(node: &RenderNode, scene_w: f32, scene_h: f32) -> [f32; 4] {
+    let inv_w = 1.0 / scene_w.max(1.0);
+    let inv_h = 1.0 / scene_h.max(1.0);
+    if let Some(bb) = node.world_bounds {
+        return [
+            (bb.x as f32 * inv_w).clamp(0.0, 1.0),
+            (bb.y as f32 * inv_h).clamp(0.0, 1.0),
+            (bb.right() as f32 * inv_w).clamp(0.0, 1.0),
+            (bb.bottom() as f32 * inv_h).clamp(0.0, 1.0),
+        ];
+    }
+    let m: Affine2D = node.transform.world_matrix;
+    let w = node.transform.width.max(1.0);
+    let h = node.transform.height.max(1.0);
+    let pts: [Point; 4] = [
+        m.transform_point(0.0, 0.0),
+        m.transform_point(w, 0.0),
+        m.transform_point(w, h),
+        m.transform_point(0.0, h),
+    ];
+    let min_x = pts.iter().map(|pt| pt.x).fold(f64::INFINITY, f64::min) as f32;
+    let min_y = pts.iter().map(|pt| pt.y).fold(f64::INFINITY, f64::min) as f32;
+    let max_x = pts.iter().map(|pt| pt.x).fold(f64::NEG_INFINITY, f64::max) as f32;
+    let max_y = pts.iter().map(|pt| pt.y).fold(f64::NEG_INFINITY, f64::max) as f32;
+    [
+        (min_x * inv_w).clamp(0.0, 1.0),
+        (min_y * inv_h).clamp(0.0, 1.0),
+        (max_x * inv_w).clamp(0.0, 1.0),
+        (max_y * inv_h).clamp(0.0, 1.0),
+    ]
+}
+
+fn compute_group_clip(
+    node: &RenderNode,
+    scene_w: f32,
+    scene_h: f32,
+    radius: f32,
+    raster_scale: f32,
+) -> ClipRegion {
+    ClipRegion {
+        rect_uv: node_bounds_uv(node, scene_w, scene_h),
+        radius_px: (radius * raster_scale).max(0.0),
+        active: true,
+    }
+}
+
+fn parse_css_color(css: &str) -> [f32; 4] {
+    if let Some(rgba) = kino_geom::paint::parse_css_color(css) {
+        [
+            f32::from(rgba.r) / 255.0,
+            f32::from(rgba.g) / 255.0,
+            f32::from(rgba.b) / 255.0,
+            f32::from(rgba.a) / 255.0,
+        ]
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+}
+
+fn is_normal_blend(mode: &str) -> bool {
+    blend_mode_to_id(mode) == 0
+}
+
+fn blend_mode_to_id(mode: &str) -> i32 {
+    let key = mode.trim().to_ascii_lowercase();
+    if key.is_empty() || key == "normal" || key == "source-over" {
+        return 0;
+    }
+    if key == "add" || key == "plus-lighter" || key == "lighter" {
+        return 1;
+    }
+    const MODES: [&str; 15] = [
+        "multiply",
+        "screen",
+        "overlay",
+        "darken",
+        "lighten",
+        "color-dodge",
+        "color-burn",
+        "hard-light",
+        "soft-light",
+        "difference",
+        "exclusion",
+        "hue",
+        "saturation",
+        "color",
+        "luminosity",
+    ];
+    for (idx, name) in MODES.iter().enumerate() {
+        if key == *name {
+            return (idx as i32) + 2;
+        }
+    }
+    0
+}
+
+fn reveal_uniform_params(reveal: Option<&kino_anim::RenderReveal>) -> (f32, f32, f32, f32, f32) {
+    let Some(rev) = reveal else {
+        return (0.0, 1.0, 0.0, 0.0, 0.0);
+    };
+    if rev.hidden {
+        return (1.0, 0.0, 0.0, 0.001, 0.0);
+    }
+    let st = &rev.state;
+    let is_radial = matches!(
+        st.shape.as_deref(),
+        Some("radial") | Some("circle") | Some("iris")
+    );
+    let mode = if is_radial { 2.0 } else { 1.0 };
+    let angle_deg = st.angle.unwrap_or_else(|| match st.direction.as_str() {
+        "right" => 0.0,
+        "down" => 90.0,
+        "left" => 180.0,
+        _ => -90.0,
+    });
+    let inv = if st.invert.unwrap_or(false) { 1.0 } else { 0.0 };
+    (
+        mode,
+        st.progress.clamp(0.0, 1.0) as f32,
+        (angle_deg as f32).to_radians(),
+        (st.softness as f32).clamp(0.0, 1.0),
+        inv,
+    )
+}
+
+fn preset_value_to_evaluated(val: &serde_json::Value, time: f64) -> Option<EvaluatedEffect> {
+    if let Some(name) = val.as_str() {
+        if name.trim().is_empty() {
+            return None;
+        }
+        return Some(EvaluatedEffect {
+            operation_id: format!("preset-{name}"),
+            effect: name.to_string(),
+            kind: EffectKind::Ranged,
+            parameters: BTreeMap::new(),
+            time,
+            progress: 1.0,
+        });
+    }
+    let obj = val.as_object()?;
+    let effect = obj
+        .get("preset")
+        .or_else(|| obj.get("effect"))
+        .or_else(|| obj.get("id"))
+        .and_then(|v| v.as_str())?
+        .to_string();
+    let progress = obj
+        .get("progress")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(1.0)
+        .clamp(0.0, 1.0);
+    let mut parameters = BTreeMap::new();
+    for (k, v) in obj {
+        if k != "preset" && k != "effect" && k != "id" && k != "progress" {
+            parameters.insert(k.clone(), v.clone());
+        }
+    }
+    Some(EvaluatedEffect {
+        operation_id: format!("preset-{effect}"),
+        effect,
+        kind: EffectKind::Ranged,
+        parameters,
+        time,
+        progress,
+    })
+}

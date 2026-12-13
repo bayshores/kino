@@ -7,9 +7,7 @@ publish.workspace = true
 
 [dependencies]
 kino-schema = { workspace = true }
-kino-anim = { workspace = true }
 gpui = { workspace = true }
-gpui_platform = { workspace = true }
 objc2 = { workspace = true }
 objc2-foundation = { workspace = true }
 objc2-app-kit = { workspace = true }

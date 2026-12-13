@@ -8,6 +8,32 @@
 use std::path::PathBuf;
 use thiserror::Error;
 
+pub mod compositor;
+pub mod effects_gpu;
+pub mod export;
+pub mod ffmpeg_pipe;
+pub mod gif_codec;
+pub mod gpu_context;
+pub mod look;
+pub mod lottie;
+pub mod lut;
+pub mod quality_bridge;
+pub mod raster_cache;
+pub mod shot_detect;
+pub mod surface_bridge;
+pub mod zip_export;
+
+#[cfg(test)]
+mod tests_gpu;
+
+pub use compositor::{
+    CompositorFrameRenderer, DitherMode, GpuCompositor, RenderFrameOptions,
+};
+pub use lut::{CubeLut, LutCache};
+pub use quality_bridge::GpuFrameProvider;
+pub use raster_cache::{ExternalLayerSource, ExternalRgbaFrame, MemoryLayerSource};
+pub use surface_bridge::{supports_zero_copy_nv12, ZeroCopyNv12Surface};
+
 #[derive(Debug, Error)]
 pub enum RenderError {
     #[error("schema error: {0}")]
