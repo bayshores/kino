@@ -5,8 +5,9 @@ import assert from "node:assert/strict";
 import { AGENT_APP_KINDS } from "./agentApps.js";
 import { STANDARD_FPS } from "./frameRate.js";
 import {
-  APPROVAL_KINDS, DEFAULT_STOP_RULES, defaultSettings, EXPORT_FPS, FRAMES_AT_ONCE_CHOICES, isAbsolutePath, loadSettings, mergeSettings,
-  SETTING_BOUNDS, STOP_APPROVAL_KINDS, STOP_KINDS, STOP_SKIP_FIELDS, stopRules,
+  APPROVAL_KINDS, DEFAULT_STOP_RULES, DOCK_LAYOUTS, defaultSettings, EXPORT_FPS, FRAMES_AT_ONCE_CHOICES,
+  isAbsolutePath, loadSettings, mergeSettings, SETTING_BOUNDS, STAGE_ID_PATTERN, STAGE_MODES, STAGE_MOTIONS,
+  STOP_APPROVAL_KINDS, STOP_KINDS, STOP_SKIP_FIELDS, stopRules,
 } from "./settings.js";
 
 test("defaults: every approval asks, the stops skip short videos, and each call gives a fresh copy", () => {
@@ -83,4 +84,82 @@ test("stop rules: allow passes a stop, a bad skip length takes the default", () 
   assert.deepEqual(rules.policy, { board: "ask", rough: "ask", color: "allow", sound: "ask" });
   assert.deepEqual(rules.skipUnder, { board: 0, rough: 15, color: 15, sound: 15 });
   assert.deepEqual(Object.keys(rules.policy), [...STOP_KINDS]);
+});
+
+test("appearance settings: defaults, strict bounds, stage id lists, and forgiving load", () => {
+  const base = defaultSettings();
+  assert.deepEqual(base.appearance, {
+    dockLayout: "tahoe-glass",
+    stageMode: "rotate",
+    pinnedStageId: "rain-glass",
+    scrimOpacity: 22,
+    stageMotion: "ambient",
+    easterEggs: true,
+    unlockedStages: [],
+    disabledStages: [],
+  });
+  assert.deepEqual(DOCK_LAYOUTS, ["tahoe-glass", "split-islands", "two-tier-console", "sculpted-cradle", "whisper-rail"]);
+  assert.deepEqual(STAGE_MODES, ["rotate", "pinned", "plain"]);
+  assert.deepEqual(STAGE_MOTIONS, ["ambient", "still"]);
+  assert.ok(STAGE_ID_PATTERN.test("rain-glass"));
+  assert.ok(!STAGE_ID_PATTERN.test("../rain"));
+  assert.deepEqual(SETTING_BOUNDS.scrimOpacity, { min: 0, max: 70 });
+
+  const updated = mergeSettings(base, {
+    appearance: {
+      dockLayout: "whisper-rail",
+      stageMode: "pinned",
+      pinnedStageId: "mist-pine",
+      scrimOpacity: 45,
+      stageMotion: "still",
+      easterEggs: false,
+      unlockedStages: ["angel-hour", "angel-hour", "late-night-cut"],
+      disabledStages: ["concrete"],
+    },
+  });
+  assert.deepEqual(updated.appearance, {
+    dockLayout: "whisper-rail",
+    stageMode: "pinned",
+    pinnedStageId: "mist-pine",
+    scrimOpacity: 45,
+    stageMotion: "still",
+    easterEggs: false,
+    unlockedStages: ["angel-hour", "late-night-cut"],
+    disabledStages: ["concrete"],
+  });
+
+  const refused = (change, pattern) => assert.throws(
+    () => mergeSettings(base, change),
+    (error) => error.status === 400 && pattern.test(error.message),
+  );
+  refused({ appearance: { dockLayout: "floating-bar" } }, /appearance\.dockLayout is one of/);
+  refused({ appearance: { stageMode: "random" } }, /appearance\.stageMode is one of/);
+  refused({ appearance: { pinnedStageId: "../etc" } }, /appearance\.pinnedStageId/);
+  refused({ appearance: { scrimOpacity: -1 } }, /dark layer opacity must be a whole number from 0 to 70/);
+  refused({ appearance: { scrimOpacity: 71 } }, /dark layer opacity must be a whole number from 0 to 70/);
+  refused({ appearance: { scrimOpacity: 22.5 } }, /dark layer opacity must be a whole number from 0 to 70/);
+  refused({ appearance: { stageMotion: "fast" } }, /appearance\.stageMotion is ambient or still/);
+  refused({ appearance: { easterEggs: "yes" } }, /appearance\.easterEggs is true or false/);
+  refused({ appearance: { unlockedStages: ["Bad_Id"] } }, /appearance\.unlockedStages entries/);
+  refused({ appearance: { disabledStages: "concrete" } }, /appearance\.disabledStages must be a list/);
+  refused({ appearance: { theme: "dark" } }, /Unknown setting "appearance\.theme"/);
+
+  const loaded = loadSettings({
+    appearance: {
+      dockLayout: "split-islands",
+      scrimOpacity: 99,
+      pinnedStageId: "seascape",
+      easterEggs: "no",
+      futureFlag: true,
+    },
+  });
+  assert.equal(loaded.settings.appearance.dockLayout, "split-islands");
+  assert.equal(loaded.settings.appearance.pinnedStageId, "seascape");
+  assert.equal(loaded.settings.appearance.scrimOpacity, 22);
+  assert.equal(loaded.settings.appearance.easterEggs, true);
+  assert.deepEqual(loaded.dropped.map((entry) => entry.split(":")[0]).sort(), [
+    "appearance.easterEggs",
+    "appearance.futureFlag",
+    "appearance.scrimOpacity",
+  ]);
 });

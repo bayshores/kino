@@ -210,6 +210,17 @@ if (!app.requestSingleInstanceLock()) {
       const response = await fetch(`${origin}/api/dashboard/renders/${encodeURIComponent(job)}/where`, { headers: { "X-Kino-Owner": ownerToken }, signal: AbortSignal.timeout(5000) });
       return response.ok ? (await response.json()).path : null;
     } }));
+  // Settings -> Appearance: native folder picker for installing a local Stage Theme pack.
+  ipcMain.handle("kino:pick-stage-theme-folder", async (event) => {
+    if (!trustedSender(event) || stopping || quitting || desktopTest) return { canceled: true, path: null };
+    const window = BrowserWindow.fromWebContents(event.sender);
+    const result = await dialog.showOpenDialog(window ?? undefined, {
+      title: "Choose a stage theme folder",
+      properties: ["openDirectory"],
+    });
+    if (result.canceled || !result.filePaths?.length) return { canceled: true, path: null };
+    return { canceled: false, path: result.filePaths[0] };
+  });
   // GPU drawing turned off after the GPU process quit: the dashboard says so and offers a restart.
   installGpuFallback({ app, ipcMain, trustedSender, windows, isClosing: () => stopping || quitting });
   ipcMain.on("kino:window-state", (event) => {

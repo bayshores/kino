@@ -486,7 +486,7 @@ dashboard.onEvent((event) => {
 onRenderActivity((kind) => { if (kind === "start" || kind === "end") kickWatchRenders(0); });
 
 const apiRoutes = createApiRoutes({
-  root, host, publicOrigin, getPort: () => server.address().port, store, shares, fontCatalog, bundledFontRegistry, mediaRoot,
+  root, dataRoot, host, publicOrigin, getPort: () => server.address().port, store, shares, fontCatalog, bundledFontRegistry, mediaRoot,
   media, projectWrites, collaboration, dashboard, dashboardRoutes, agentService,
   exportBatches, exportProgress, activeExports, audioPeaks, mediaPosters, ownerSessions,
   machineSettings, videoDefaults, noteRender,

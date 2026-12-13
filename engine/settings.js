@@ -56,6 +56,18 @@ export const VIDEO_QUALITIES = Object.freeze(["small", "standard", "high"]);
 // What a chat's agent may use besides kino's tools: "kino" (nothing) or "read" (reading files and
 // web search; never a shell).
 export const AGENT_TOOLS = Object.freeze(["kino", "read"]);
+// First-open stage appearance settings (dock layouts, stage modes, motion, and stage pack ids).
+export const DOCK_LAYOUTS = Object.freeze([
+  "tahoe-glass",
+  "split-islands",
+  "two-tier-console",
+  "sculpted-cradle",
+  "whisper-rail",
+]);
+export const STAGE_MODES = Object.freeze(["rotate", "pinned", "plain"]);
+export const STAGE_MOTIONS = Object.freeze(["ambient", "still"]);
+export const STAGE_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const MAX_STAGE_LIST = 100;
 
 /** The number settings' limits, inclusive: the server refuses outside them and the inputs stop at them. */
 export const SETTING_BOUNDS = Object.freeze({
@@ -66,6 +78,7 @@ export const SETTING_BOUNDS = Object.freeze({
   framesAtOnce: Object.freeze({ min: 1, max: 8 }),
   keepFreePercent: Object.freeze({ min: 5, max: 60 }),
   graphicsName: Object.freeze({ min: 1, max: 120 }),
+  scrimOpacity: Object.freeze({ min: 0, max: 70 }),
 });
 const counting = ({ min, max }) => Array.from({ length: max - min + 1 }, (_, index) => min + index);
 /** The choices for frames at once: 1 to 8, then "auto". */
@@ -81,8 +94,9 @@ const SETTING_FIELDS = Object.freeze({
   notify: ["quiet"],
   sounds: ["search", "freesoundKey"],
   agents: ["app", "tools"],
+  appearance: ["dockLayout", "stageMode", "pinnedStageId", "scrimOpacity", "stageMotion", "easterEggs", "unlockedStages", "disabledStages"],
 });
-const SECTIONS = Object.freeze(["approvals", "limits", "exports", "compute", "channels", "notify", "sounds", "agents"]);
+const SECTIONS = Object.freeze(["approvals", "limits", "exports", "compute", "channels", "notify", "sounds", "agents", "appearance"]);
 
 export function defaultSettings() {
   return {
@@ -110,6 +124,18 @@ export function defaultSettings() {
     // app: the agent app the prompt box starts ("" picks the first one that is ready).
     // tools: "kino" (kino's tools only) or "read" (reading files and web search too).
     agents: { app: "", tools: "kino" },
+    // Stage theme and dock layout preferences for the first-open screen.
+    // Dark/light theme stays in browserStorage ("dashboard.theme") so stage rotations never flip it.
+    appearance: {
+      dockLayout: "tahoe-glass",
+      stageMode: "rotate",
+      pinnedStageId: "rain-glass",
+      scrimOpacity: 22,
+      stageMotion: "ambient",
+      easterEggs: true,
+      unlockedStages: [],
+      disabledStages: [],
+    },
   };
 }
 
@@ -140,6 +166,22 @@ function graphicsSetting(value) {
   if (typeof value !== "string" || !value.trim() || value.length > max || /[\u0000-\u001f\u007f-\u009f]/.test(value))
     throw settingsError(`The graphics card is "auto", "processor", or a card's name (1 to ${max} characters, on one line).`);
   return value;
+}
+
+function stageIdList(value, field) {
+  if (!Array.isArray(value) || value.length > MAX_STAGE_LIST)
+    throw settingsError(`appearance.${field} must be a list of at most ${MAX_STAGE_LIST} stage theme ids.`);
+  const seen = new Set();
+  const cleaned = [];
+  for (const entry of value) {
+    if (typeof entry !== "string" || !STAGE_ID_PATTERN.test(entry))
+      throw settingsError(`appearance.${field} entries must be stage theme ids (lowercase letters, digits and hyphens).`);
+    if (!seen.has(entry)) {
+      seen.add(entry);
+      cleaned.push(entry);
+    }
+  }
+  return cleaned;
 }
 
 /**
@@ -258,6 +300,35 @@ export function mergeSettings(current, change, { isAbsolute = isAbsolutePath } =
     const key = change.sounds.freesoundKey;
     if (typeof key !== "string" || (key !== "" && !/^[A-Za-z0-9]{8,64}$/.test(key))) throw settingsError("sounds.freesoundKey is a Freesound API key (letters and digits) or \"\" to remove it.");
     if (key) next.sounds.freesoundKey = key; else delete next.sounds.freesoundKey;
+  }
+  if (change.appearance) {
+    if (!next.appearance) next.appearance = defaultSettings().appearance;
+    const { dockLayout, stageMode, pinnedStageId, scrimOpacity, stageMotion, easterEggs, unlockedStages, disabledStages } = change.appearance;
+    if (dockLayout !== undefined) {
+      if (!DOCK_LAYOUTS.includes(dockLayout)) throw settingsError(`appearance.dockLayout is one of ${DOCK_LAYOUTS.join(", ")}.`);
+      next.appearance.dockLayout = dockLayout;
+    }
+    if (stageMode !== undefined) {
+      if (!STAGE_MODES.includes(stageMode)) throw settingsError(`appearance.stageMode is one of ${STAGE_MODES.join(", ")}.`);
+      next.appearance.stageMode = stageMode;
+    }
+    if (pinnedStageId !== undefined) {
+      if (typeof pinnedStageId !== "string" || !STAGE_ID_PATTERN.test(pinnedStageId))
+        throw settingsError("appearance.pinnedStageId must be a stage theme id (lowercase letters, digits and hyphens).");
+      next.appearance.pinnedStageId = pinnedStageId;
+    }
+    if (scrimOpacity !== undefined)
+      next.appearance.scrimOpacity = wholeNumber(scrimOpacity, SETTING_BOUNDS.scrimOpacity, "The dark layer opacity");
+    if (stageMotion !== undefined) {
+      if (!STAGE_MOTIONS.includes(stageMotion)) throw settingsError(`appearance.stageMotion is ${STAGE_MOTIONS.join(" or ")}.`);
+      next.appearance.stageMotion = stageMotion;
+    }
+    if (easterEggs !== undefined) {
+      if (typeof easterEggs !== "boolean") throw settingsError("appearance.easterEggs is true or false.");
+      next.appearance.easterEggs = easterEggs;
+    }
+    if (unlockedStages !== undefined) next.appearance.unlockedStages = stageIdList(unlockedStages, "unlockedStages");
+    if (disabledStages !== undefined) next.appearance.disabledStages = stageIdList(disabledStages, "disabledStages");
   }
   return next;
 }
