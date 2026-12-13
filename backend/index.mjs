@@ -504,7 +504,7 @@ const server = http.createServer(async (req, res) => {
         return json(res, 403, { error: "This server accepts requests only from its own editor." });
       const method = req.method;
       if (url.pathname === "/api/health")
-        return json(res, 200, { ready: true, version: "0.1.0", storage: "persistent", rendering: "ffmpeg" });
+        return json(res, 200, { ready: true, version: "0.1.1", storage: "persistent", rendering: "ffmpeg" });
       let access = await authorize(req, url);
       if (url.pathname === "/api/access" && method === "GET") return json(res, 200, { access });
       const upload = parts[1] === "media" && parts.length === 2 && method === "POST";

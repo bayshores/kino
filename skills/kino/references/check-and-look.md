@@ -21,9 +21,9 @@ Contents: Check · Looking · Review before final · Building in order
 - With sound in the scene, `check` adds a `mix:` line: each place the mix passes the master
   limiter at loudness `"off"` (time, dB over, layers, xN to clear it), then what the default
   `"auto"` gain does to the same peaks. `look {mode:"motion", ref:"sound"}` lists them (worst 6).
-- `check` and `look` review print a `bare background @T s` fact line (time, frames, color, brightness on both sides, closing call) where the background shows between two full-frame shots or in the scene's first or last stretch. The closing call is the last shot's Hide moved to the end, or `update_scene` duration. A fade or a card of words on it is no gap.
-- `bare strip`: a full-frame picture leaves an edge uncovered for its whole shot. The line gives the edge, the px, and the scale or x/y that covers it. Facts never block.
-- The counts line of `status`, receipts and `check` reads `err, warn`, then the open finding names, `N waived` then the waived ones, and may end `· N warn stop(s) a final render (rule xN)`: fix or waive those before a final render.
+- `check` and `look` review print `bare background @T s` (time, frames, color, brightness, closing call) where background shows between shots or at scene ends (fades or text cards excluded).
+- `bare strip`: full-frame picture leaves an edge uncovered for its shot (gives edge, px, scale or x/y fix). Facts never block.
+- Counts line (`status`, receipts, `check`): `err, warn`, open finding names, `N waived` + waived names, plus `· N warn stop(s) a final render (rule xN)`.
 - Full-frame footage added over a text shown at the same time goes under it; the receipt names the `move_layers` call that puts it back.
 - `default_font` fix: `library {topic:"fonts", search:"<type label words>"}`.
 - `check {rules:["missing_glyphs"], fix:"auto"}` applies the glyph-range fix; with no font that has the characters, the receipt names one to import.
@@ -67,6 +67,7 @@ Contents: Check · Looking · Review before final · Building in order
   result. Cropping: framing reference.
 - `board {page?}`: the storyboard, 4 shots a page (storyboard reference).
 - `heroes`: candidate moments; pick 3 by eye with `pick:[n,n,n]`.
+- `try {option?, round?, t?, from?, to?, times?, every?}`: frames of a `notes try` or sketch clip (no `option`: all ready options in rows; `option:"A"`: 12-frame sheet, single `t`, stretch, or `times`/`every`; CLI: `kino look try A`).
 - look {mode:"frames", times:[0.5,1,1.2], layer:"title"}: up to 60 chosen times as labeled pages, cropped to a layer; few times get bigger tiles. every:4 with from/to thins a range.
 - look {mode:"frame", times:[1,1.45,1.9]}: 2 to 4 times side by side; an edit that adds a move ends its receipt with this call.
 

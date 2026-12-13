@@ -752,6 +752,15 @@ export function lumaGrid(bytes) {
   return grid;
 }
 
+/** Integrated loudness (LUFS, or null without sound) of a clip file. */
+export async function measureClipLoudness(file) {
+  try {
+    const { err } = await run(["-hide_banner", "-nostats", "-nostdin", "-i", file, "-map", "0:a:0", "-af", "ebur128=framelog=quiet", "-f", "null", "-"]);
+    const found = [...err.matchAll(/I:\s+(-?[\d.]+|-inf) LUFS/g)].at(-1)?.[1];
+    return found && found !== "-inf" ? Number(found) : null;
+  } catch { return null; }
+}
+
 /** The sampled frames ([{hist, pixels, cells}]) and integrated loudness (LUFS, null without sound) of a clip file. */
 export async function measureClipFile(file) {
   const { out } = await run(["-v", "error", "-nostdin", "-i", file, "-vf", `fps=${MEASURE_FPS},scale=${MEASURE_W}:${MEASURE_H}`, "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"], { binary: true });
@@ -761,11 +770,6 @@ export async function measureClipFile(file) {
     const stats = pixelStats(out.subarray(at, at + size), MEASURE_W, MEASURE_H, { order: "rgba", palettePixels: 36 });
     frames.push({ pixels: stats.pixels, cells: lumaGrid(out.subarray(at, at + size)) });
   }
-  let lufs = null;
-  try {
-    const { err } = await run(["-hide_banner", "-nostats", "-nostdin", "-i", file, "-map", "0:a:0", "-af", "ebur128=framelog=quiet", "-f", "null", "-"]);
-    const found = [...err.matchAll(/I:\s+(-?[\d.]+|-inf) LUFS/g)].at(-1)?.[1];
-    lufs = found && found !== "-inf" ? Number(found) : null;
-  } catch { lufs = null; }
+  const lufs = await measureClipLoudness(file);
   return { frames, lufs };
 }

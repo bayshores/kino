@@ -165,3 +165,68 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+
+  # Fast macOS smoke job: builds the dashboard, compiles all five native Swift
+  # helpers, and runs the Electron desktop shell and macOS platform tests
+  # without duplicating the full Linux test suite.
+  macos:
+    name: macos
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+
+      - name: Restore the Electron download
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/electron
+          key: electron-${{ hashFiles('package-lock.json') }}-${{ runner.os }}
+
+      - name: Install packages
+        run: for try in 1 2 3; do npm ci && exit 0; echo "npm ci failed (try $try), retrying in 20 s"; sleep 20; done; exit 1
+
+      - name: Verify Electron binary
+        run: for try in 1 2 3; do node -e 'require("electron")' && exit 0; echo "Electron download failed (try $try), retrying in 20 s"; sleep 20; done; exit 1
+
+      - name: Build dashboard and script libraries
+        run: npm run build
+
+      - name: Compile native macOS Swift helpers
+        run: |
+          echo "macOS SDK: $(xcrun --show-sdk-version)"
+          mkdir -p "$RUNNER_TEMP/kino-swift-helpers"
+          target="$(uname -m)-apple-macos13.0"
+          for pair in \
+            "kino-voice:backend/voice/kino-voice.swift" \
+            "kino-cutout:backend/cutout/kino-cutout.swift" \
+            "kino-measure:backend/measure/kino-measure.swift" \
+            "kino-recorder:backend/recorder/kino-recorder.swift" \
+            "kino-frames:backend/frames/kino-frames.swift"; do
+            name="${pair%%:*}"
+            src="${pair#*:}"
+            xcrun swiftc -O -target "$target" "$src" -o "$RUNNER_TEMP/kino-swift-helpers/$name"
+            "$RUNNER_TEMP/kino-swift-helpers/$name" --version
+          done
+
+      - name: Run macOS desktop and platform smoke tests
+        run: |
+          npm test -- \
+            backend/desktop-clipboard.test.mjs \
+            backend/desktop-dialogs.test.mjs \
+            backend/desktop-edit-commands.test.mjs \
+            backend/desktop-mcpb.test.mjs \
+            backend/desktop-menu.test.mjs \
+            backend/desktop-navigation.test.mjs \
+            backend/desktop-open-source.test.mjs \
+            backend/desktop-service-restart.test.mjs \
+            backend/desktop-settings.test.mjs \
+            backend/desktop.integration.test.mjs \
+            backend/render-devices.test.mjs \
+            backend/mp4-encoder-families.test.mjs \
+            tests/desktop-shell.test.mjs \
+            tests/repo-rules.test.mjs

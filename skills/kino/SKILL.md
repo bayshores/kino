@@ -7,13 +7,12 @@ description: Makes and edits motion videos with kino, a local motion design engi
 
 ## The short path
 
-Every answer ends with `next:` (long ones also open with it): send it as is;
-fill `<angle brackets>` with your words. A new video, idea first:
+Every answer ends with `next:` (long ones open with it): send as is, filling `<slots>`. New video:
 
 1. `project {action:"create", id:"orbit", name:"Orbit promo", width:1920, height:1080, duration:15}`
-2. `notes` brief: `ask` (their message whole; `"none"` if no person), `about`, then a line per thing.
+2. `notes` brief: `ask` (their message; `"none"` if none), `about`, then lines.
 3. Save 2 references (`library {topic:"inspire"}`), study, label (`look {mode:"reference"}`).
-4. 5 treatments (3+ whos), their pick, its signature and spine; building first is refused (`order_needed`).
+4. 5 treatments (3+ whos), pick, signature, spine; earlier edits fail (`order_needed`).
 5. `edit` with one `compose` (or `format`: `library {topic:"formats"}`), then `check {fix:"auto"}`, `look {mode:"review"}`, `render`.
 
 ```json
@@ -31,12 +30,12 @@ fill `<angle brackets>` with your words. A new video, idea first:
 | `status` | The outline, `direction:`, `step:`, the plan and your inbox. Call it first. |
 | `edit {ops}` | Every change: a list of `{op, …}`, saved as one revision. |
 | `check` | Findings with fix ops; `{fix:"auto"}` fixes and re-checks. |
-| `look` | `sheet`, `review`, `changed`, `zoom`, … `source`: every clip. |
+| `look` | `sheet`, `review`, `changed`, `zoom`, `try`, `source` (every clip). |
 | `inspect {targets}` | Exact fields; several at once. |
 | `render` | Files: `{action:"start", quality:"final", out:"<absolute folder>", wait:true}`. Final waits on defects. |
 | `library` | Exact rules: `{topic:"op", name}` (fields), presets, fonts, blocks. |
 | `history` | Your turns; `{action:"revert", turn:"T3"}` undoes one. |
-| `notes` | The `brief`, stops, plan, notes, `helper` agents; `ask` them, in the app. |
+| `notes` | `brief`, stops, plan, notes, `try` sketches, `helper`, `ask` in app. |
 | `project` | `create`, `open`, `import`, `share`, `manage`. |
 
 ## The loop
@@ -67,17 +66,13 @@ fill `<angle brackets>` with your words. A new video, idea first:
   `headline.in` is its entrance. Codes (`L3`, `A2`) work too.
 - One scene: no `scene` field. Several: `scene:"s2"` or its name.
 - Positions: top-left, scene pixels; colors hex. Text needs a fitting `width` and `height`.
-- Restraint: plain cuts; 1-2 signature moves; one type style, grade, brightness. Every effect
-  needs a motivating cue; reference counts are ceilings; none is fine ([techniques](references/techniques.md)).
-- Clip sounds (look source, imports: `sounds door 5.0-6.5 s (-27 dB) · bed music`): keep one:
-  keep_line {layer, sound:"door"} or board shot sound {keep:"door"}.
-- `add_layer` takes animations inline: `animations:[{preset:"preset-fade", start, duration}]`;
-  `"mode":"out"` makes an exit.
+- Restraint: plain cuts, 1-2 moves, one type style/grade; effects need a cue; refs are ceilings ([techniques](references/techniques.md)).
+- Clip sounds (look source): keep via `keep_line {layer, sound:"door"}` or board shot `sound:{keep:"door"}`.
+- `add_layer` takes animations inline: `animations:[{preset:"preset-fade", start, duration}]`; `"mode":"out"` exits.
+- Sketches (`notes try`): set `move:"none"` when `ops` build your own motion (stops kino's automatic move); inspect clips with `look {mode:"try", option}`.
 - A refused edit saves nothing; `next` resends it fixed, or `edit {retry:"E2", fix:{"3":{"easing":"smooth"}, "7":null}}`.
-- `{status:"awaiting_approval", id:"Q1"}`: tell them; a chat yes counts (notes answer).
-  `{held:true}`: wait for "hold released".
-- `{status:"waiting_for_you", id:"C1"}` (a stop): send its `ask`, end your turn, record their
-  reply with `notes answer`. Until then writes answer `{waiting}`.
+- `{status:"awaiting_approval", id:"Q1"}`: tell them; chat yes counts (`notes answer`). `{held:true}`: wait for "hold released".
+- `{status:"waiting_for_you", id:"C1"}`: send its `ask`, end turn, save reply via `notes answer` (writes answer `{waiting}`).
 
 ## References
 

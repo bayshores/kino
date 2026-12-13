@@ -491,6 +491,11 @@ export const maskThroughShape = {
     // `to` shows it inside the shape. So `to` must be drawn above `from`; the move puts it there.
     if (from && ctx.order(to.id) < ctx.order(from.id)) ctx.raise(to.id, from.id);
     const mask = ctx.add("mask", createLayer(type, { name: "Shape mask", ...place, ...outline, fill: COLORS.mask, isMask: true, role: "decor" }), { below: to.id });
+    const startsAt = pace.at(ctx.start);
+    if (startsAt > 0) {
+      ctx.animate(mask, "show", show(startsAt));
+      ctx.animate(to.id, "show", show(startsAt), "to");
+    }
     ctx.animate(mask, "grow", grow);
     // A thin accent ring rides the edge, above `to`, gone by the time the shape fills the frame.
     const width = input.ring === undefined ? Math.max(2, Math.round(5 * ctx.scale)) : Math.round(input.ring * ctx.scale * 10) / 10;

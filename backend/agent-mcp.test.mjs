@@ -110,14 +110,17 @@ test("a tool call sends its input unchanged to client.call(verb, input) and retu
     // Fields the CLI takes reach the service from MCP too: media pages, inspire kind and count, deck swap.
     const search = { topic: "inspire", search: "app launch", kind: "shorts", count: 6, page: 2 };
     const swap = { action: "deck", swap: { out: "particles", in: "light-sweep", why: "no room" } };
+    const lookTry = { mode: "try", option: "A", round: "T1", t: 1.5 };
     await client.callTool({ name: "library", arguments: search });
     await client.callTool({ name: "notes", arguments: swap });
+    await client.callTool({ name: "look", arguments: lookTry });
     assert.deepEqual(agent.calls.map(({ verb, input }) => [verb, input]), [
       ["edit", input],
       ["status", {}],
       ["inspect", { targets: ["text[fontSize>40]"], fields: ["x"] }],
       ["library", search],
       ["notes", swap],
+      ["look", lookTry],
     ]);
     // The request's cancel signal is passed along so a long render can stop.
     assert.ok(agent.calls[0].options.signal instanceof AbortSignal);

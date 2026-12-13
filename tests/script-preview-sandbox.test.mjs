@@ -2,8 +2,9 @@
 // page backend/script-frame-page.mjs serves), in the test browser: a module cannot reach the
 // network or the page; a module stuck in an endless loop is stopped at the limit, its Worker is
 // gone and the same frame draws the next module; the preview's Worker draws the same pixels as the
-// backend's direct mode; an image input arrives as a picture. Also measures one 1920x1080 picture
-// from request to painted.
+// backend's direct mode; an image input arrives as a picture; a 3D script layer's video inputs
+// play live on 3D surfaces through ScenePreview and useScriptFrames. Also measures one 1920x1080
+// picture from request to painted.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -14,10 +15,12 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { sendScriptFrame, sendScriptLibrary } from "../backend/script-frame-page.mjs";
 import { CUBE_SCRIPT, makeGlb } from "../backend/glb.test.support.mjs";
+import { hasMediaTools, makeVideo, startTestServer } from "../backend/media.test.support.mjs";
+import { createLayer } from "../engine/model.js";
 import { SCRIPT_FRAME_CSP, SCRIPT_LIMITS, scriptFrameHtml } from "../engine/scriptRuntime.js";
 import { RIVE_LIBRARY } from "../engine/scriptLayer.js";
 import { RIVE_PLAYER_SCRIPT } from "../engine/rivePlayer.js";
-import { Browser } from "./dashboard-browser.support.mjs";
+import { Browser, freePort } from "./dashboard-browser.support.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 let browser, folder, page, other, pageUrl;
@@ -319,4 +322,175 @@ test("an image input reaches the module as a picture it can draw", async () => {
     return [...canvas.getContext("2d").getImageData(4, 4, 1, 1).data];
   })()`);
   assert.deepEqual(pixel, [255, 136, 0, 255]);
+});
+
+const VIDEO_SCREENS_SCRIPT = `import * as THREE from "three";
+
+export default function setup(layer) {
+  const renderer = new THREE.WebGLRenderer({ canvas: layer.canvas, alpha: true, antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(layer.pixelRatio);
+  renderer.setSize(layer.width, layer.height, false);
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(40, layer.width / layer.height, 0.1, 100);
+  camera.position.set(0, 0, 3);
+  camera.lookAt(0, 0, 0);
+  const screen = (key, x, turn) => {
+    const texture = new THREE.Texture();
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.flipY = false;
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 0.9), new THREE.MeshBasicMaterial({ color: 0x222222 }));
+    mesh.position.x = x;
+    mesh.rotation.y = turn;
+    mesh.scale.y = -1;
+    mesh.material.side = THREE.DoubleSide;
+    scene.add(mesh);
+    return { key, texture, mesh };
+  };
+  const screens = [screen("left", -1, 0.35), screen("right", 1, -0.35)];
+  return function draw(frame) {
+    for (const { key, texture, mesh } of screens) {
+      const picture = frame.values[key];
+      if (!picture) continue;
+      texture.image = picture;
+      texture.needsUpdate = true;
+      mesh.material.map = texture;
+      mesh.material.color.set(0xffffff);
+      mesh.material.needsUpdate = true;
+    }
+    renderer.render(scene, camera);
+  };
+}`;
+
+test("live preview renders playing video inputs on 3D script surfaces across time through ScenePreview and useScriptFrames", async (t) => {
+  if (!hasMediaTools) return t.skip("FFmpeg is required");
+  if (!(await browser.evaluate(`Boolean(new OffscreenCanvas(4, 4).getContext("webgl2"))`)))
+    return t.skip("WebGL2 is not available in the test browser");
+  const beforeRequests = otherRequests.length;
+  const previousApiPort = process.env.MOTION_API_PORT;
+  const previousDevPort = process.env.KINO_DEV_PORT;
+  let server;
+  let vite;
+  try {
+    server = await startTestServer({ ownerToken: "" });
+    const created = await server.api("/api/agent/project", {
+      method: "POST",
+      body: { action: "create", id: "screens", name: "screens", width: 320, height: 180, duration: 1.5, background: "#000000" },
+    });
+    assert.equal(created.status, 200, await created.clone().text());
+    // 2 seconds at 30 fps: top half red until 0.5 s then blue; bottom half always green.
+    const W = 64, H = 36;
+    const videoFile = await makeVideo(path.join(server.dataDirectory, "halves.mp4"), {
+      width: W,
+      height: H,
+      fps: 30,
+      frames: 60,
+      framePixels: (frame) => {
+        const pixels = Buffer.alloc(W * H * 3);
+        for (let y = 0; y < H; y += 1) {
+          for (let x = 0; x < W; x += 1) {
+            pixels.set(y >= H / 2 ? [0, 255, 0] : frame < 15 ? [255, 0, 0] : [0, 0, 255], (y * W + x) * 3);
+          }
+        }
+        return pixels;
+      },
+    });
+    const upload = await server.api("/api/media?project=screens", {
+      method: "POST",
+      headers: { "content-type": "video/mp4", "x-file-name": "halves.mp4" },
+      body: await readFile(videoFile),
+    });
+    assert.equal(upload.status, 201, await upload.clone().text());
+    const { src } = await upload.json();
+    const loaded = await (await server.api("/api/projects/screens")).json();
+    const layer = createLayer("script", {
+      name: "screens",
+      x: 0,
+      y: 0,
+      width: 320,
+      height: 180,
+      script: VIDEO_SCREENS_SCRIPT,
+      inputs: [{ key: "left", type: "video" }, { key: "right", type: "video", from: 1 }],
+      values: { left: src, right: src },
+    });
+    loaded.document.scenes[0].layers.push(layer);
+    const saved = await server.api("/api/projects/screens", {
+      method: "PUT",
+      body: { revision: loaded.revision, document: loaded.document },
+    });
+    assert.equal(saved.status, 200, await saved.clone().text());
+    const shareRes = await server.api("/api/projects/screens/shares", {
+      method: "POST",
+      body: { role: "view", label: "video-script" },
+    });
+    assert.equal(shareRes.status, 201, await shareRes.clone().text());
+    const { token } = await shareRes.json();
+
+    process.env.MOTION_API_PORT = new URL(server.baseUrl).port;
+    process.env.KINO_DEV_PORT = String(await freePort());
+    const { createServer } = await import("vite");
+    vite = await createServer({ root, logLevel: "error", cacheDir: path.join(folder, "vite"), server: { hmr: false } });
+    await vite.listen();
+    const appUrl = `http://127.0.0.1:${process.env.KINO_DEV_PORT}/`;
+
+    await browser.send("Page.navigate", { url: `${appUrl}?project=screens#share=${token}` });
+    const sample = `(() => {
+      const canvas = document.querySelector(".viewer-frame canvas[data-kino-script]");
+      if (!canvas || canvas.width < 16 || canvas.height < 16) return null;
+      const ctx = canvas.getContext("2d");
+      const at = (rx, ry) => [...ctx.getImageData(Math.round(canvas.width * rx), Math.round(canvas.height * ry), 1, 1).data];
+      const scrubber = document.querySelector(".viewer-scrubber");
+      return {
+        leftTop: at(0.25, 0.39),
+        leftBottom: at(0.25, 0.61),
+        rightTop: at(0.75, 0.39),
+        rightBottom: at(0.75, 0.61),
+        above: at(0.50, 0.08),
+        time: scrubber ? Number(scrubber.value) : -1,
+      };
+    })()`;
+    const isRed = "([r, g, b, a]) => a > 200 && r > 200 && g < 60 && b < 60";
+    const isGreen = "([r, g, b, a]) => a > 200 && g > 200 && r < 60 && b < 60";
+    const isBlue = "([r, g, b, a]) => a > 200 && b > 200 && r < 60 && g < 60";
+
+    // Initial live preview at t = 0: left shows red/green (0 s), right shows blue/green (from: 1 s).
+    const initial = await browser.waitFor(`(() => {
+      const s = ${sample};
+      if (!s) return null;
+      const red = ${isRed}, green = ${isGreen}, blue = ${isBlue};
+      return red(s.leftTop) && green(s.leftBottom) && blue(s.rightTop) && green(s.rightBottom) ? s : null;
+    })()`, { timeout: 10_000, what: "initial live 3D video frames on both screens" });
+    assert.deepEqual(initial.above, [0, 0, 0, 0], "transparent above the 3D video screens");
+    assert.equal(await browser.evaluate(`document.querySelectorAll("iframe[data-kino-script-frame][sandbox='allow-scripts']").length`), 1, "one sandboxed frame for the 3D video script layer");
+
+    // Start live playback: as time crosses 0.5 s, the left 3D surface transitions from red to blue.
+    await browser.evaluate(`document.querySelector('button[aria-label="Play"]')?.click(); true`);
+    const playing = await browser.waitFor(`(() => {
+      const s = ${sample};
+      if (!s) return null;
+      const green = ${isGreen}, blue = ${isBlue};
+      return blue(s.leftTop) && green(s.leftBottom) && blue(s.rightTop) ? s : null;
+    })()`, { timeout: 10_000, what: "playing 3D video surface to change from red to blue" });
+    await browser.evaluate(`document.querySelector('button[aria-label="Pause"]')?.click(); true`);
+    assert.ok(playing.time >= 0.45, `live playback advanced past the 0.5 s color change (t=${playing.time})`);
+    assert.notDeepEqual(initial.leftTop, playing.leftTop, "left 3D video surface pixels changed across time");
+
+    // Seeking back to 0 restores the earlier red frame on the left 3D surface.
+    await browser.evaluate(`[...document.querySelectorAll(".viewer-controls button")].find((b) => b.textContent === "Restart")?.click(); true`);
+    const restarted = await browser.waitFor(`(() => {
+      const s = ${sample};
+      if (!s) return null;
+      const red = ${isRed}, green = ${isGreen}, blue = ${isBlue};
+      return red(s.leftTop) && green(s.leftBottom) && blue(s.rightTop) ? s : null;
+    })()`, { timeout: 10_000, what: "restarted 3D video surface to seek back to red" });
+    assert.equal(restarted.time, 0, "restart returned playhead to 0 s");
+    assert.equal(otherRequests.length, beforeRequests, "nothing reached the other host");
+    console.log(`# live 3D video preview: t=0 left ${initial.leftTop} right ${initial.rightTop}; playing t=${playing.time.toFixed(2)} left ${playing.leftTop}`);
+  } finally {
+    await vite?.close();
+    await server?.stop();
+    if (previousApiPort === undefined) delete process.env.MOTION_API_PORT;
+    else process.env.MOTION_API_PORT = previousApiPort;
+    if (previousDevPort === undefined) delete process.env.KINO_DEV_PORT;
+    else process.env.KINO_DEV_PORT = previousDevPort;
+  }
 });

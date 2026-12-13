@@ -286,6 +286,7 @@ export function createAgentService(deps) {
       throw new Error(`${field}.ref ${clip.ref} is not a reference kino keeps: find and measure it with library {topic:"inspire"} first.`);
     },
     renderClip: async (document, sceneId, from, to, outputPath, { sound = false, loudness = null } = {}) => look.clip(await ctx.prepare(document, sceneId, await fontsFor(document)), { from, to, outputPath, sound, loudness }),
+    levelClip: async (document, sceneId, from, to, inputPath, outputPath, { loudness } = {}) => look.levelClip(await ctx.prepare(document, sceneId, await fontsFor(document)), { from, to, inputPath, outputPath, loudness }),
     // The one loudness a sketch round plays at when the project has one: the saved references' median, as a render's "auto".
     sketchLoudness: async (projectId) => { const lead = referenceLead(await ctx.referenceLoudness(projectId)); return lead ? { lufs: lead.targetLufs, why: lead.why } : null; },
     // Sketch rounds (sketches.mjs): the shown treatments, the clip's numbers, and the pick saved as their typed pick is.

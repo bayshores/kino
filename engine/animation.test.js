@@ -86,6 +86,40 @@ test("in operations apply their from state before start; custom and out operatio
   assert.equal(evaluateLayer(layer, 3).opacity, 0.1);
 });
 
+test("a later in operation after a Hide or earlier animation does not blank the earlier appearance", () => {
+  // No earlier opacity animation: only a Hide separates the first appearance from the re-entrance.
+  const hiddenThenIn = createLayer("rectangle", {
+    id: "reenter",
+    opacity: 1,
+    animations: [
+      { id: "h", name: "Hide", kind: "hide", start: 1.5 },
+      { id: "s", name: "Show", kind: "show", start: 6.5 },
+      operation({ id: "in", kind: "in", start: 6.8, duration: 0.2, from: { opacity: 0 }, to: { opacity: 1 } }),
+    ],
+  });
+  assert.equal(evaluateLayer(hiddenThenIn, 0.5).opacity, 1, "visible at full opacity before the Hide");
+  assert.equal(evaluateLayer(hiddenThenIn, 0.5).visible, true);
+  assert.equal(evaluateLayer(hiddenThenIn, 3).visible, false, "hidden between Hide and Show");
+  assert.equal(evaluateLayer(hiddenThenIn, 6.6).opacity, 0, "holds From after Hide and before re-entrance starts");
+  assert.ok(Math.abs(evaluateLayer(hiddenThenIn, 6.9).opacity - 0.5) < 1e-9, "fades back in during re-entrance");
+  assert.equal(evaluateLayer(hiddenThenIn, 7.2).opacity, 1, "full opacity after re-entrance");
+  assert.equal(evaluateLayer(hiddenThenIn, 7.2).visible, true);
+
+  // Earlier custom animation on the same key without a Hide: later in must not overwrite it before start.
+  const fadeOutThenIn = createLayer("rectangle", {
+    id: "fade-cycle",
+    opacity: 1,
+    animations: [
+      operation({ id: "fade", kind: "custom", start: 1, duration: 1, from: { opacity: 1 }, to: { opacity: 0 } }),
+      operation({ id: "in", kind: "in", start: 4, duration: 1, from: { opacity: 0 }, to: { opacity: 1 } }),
+    ],
+  });
+  assert.equal(evaluateLayer(fadeOutThenIn, 0.5).opacity, 1);
+  assert.equal(evaluateLayer(fadeOutThenIn, 1.5).opacity, 0.5);
+  assert.equal(evaluateLayer(fadeOutThenIn, 4.5).opacity, 0.5);
+  assert.equal(evaluateLayer(fadeOutThenIn, 5.5).opacity, 1);
+});
+
 test("fill both holds From before the start on any operation; without it the layer keeps its own values, and the first on a key wins", () => {
   const move = operation({ id: "move", start: 2, from: { x: 2000 }, to: { x: 700 } });
   assert.equal(evaluateLayer(createLayer("rectangle", { id: "slide", x: 0, animations: [{ ...move, fill: "both" }] }), 1).x, 2000, "the panel waits off screen instead of covering the frame");

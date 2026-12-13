@@ -1,4 +1,4 @@
-// Visual look verb (frame, sheet, zoom, strip, frames, motion, sound, review, compare, changed, variants).
+// Visual look verb (frame, sheet, zoom, strip, frames, motion, sound, review, compare, changed, variants, try).
 import path from "node:path";
 import { reactionRowsAt } from "./reactions.mjs";
 import { MUSIC_CUE_KINDS } from "../../engine/qualityFields.js";
@@ -15,11 +15,14 @@ import { sceneReturnsLine } from "../../engine/quality/returns.js";
 import { varietyFacts, varietyLine, varietyNarrow } from "../../engine/quality/variety.js";
 import { hasMusic, isMusicLayer } from "../../engine/quality/rules/sound.js";
 import { measureMixPeaks, sceneSoundClips, soundCurve } from "../export.mjs";
+import { probeMedia } from "../media-probe.mjs";
+import { PREVIEW_FPS } from "../preview-segments.mjs";
 import { joinsText, musicMapText, songJoins } from "../../engine/musicMap.js";
 import { makeTempFolder, removeTempFolder } from "../temp-folders.mjs";
 import { createMixMeasureStore, mixSoundKey, placedMix, portableMix, soundLayersOf } from "../mix-measure-cache.mjs";
 import { heardLines as soundLines, sectionsInVideo, soundMapImage, soundMapText, volumeDips } from "./sound-map.mjs";
-import { evenTimes, everyFrame, everyNth, FRAME_RATE, FRAMES_MOST, gridText, leftOutCall, PAGE_WIDTH, PAGES_MOST, reviewColumns, sceneKey, SEAM_EDGE, SEAM_MERGE, SEAM_OFFSETS, SHEET_FRAMES, sheetTimes, STRIP_TILES, tileSize, TIMES_MOST } from "./look.mjs";
+import { evenTimes, everyFrame, everyNth, FRAME_RATE, FRAMES_MOST, gridText, leftOutCall, PAGE_WIDTH, PAGES_MOST, reviewColumns, sceneKey, SEAM_EDGE, SEAM_MERGE, SEAM_OFFSETS, SHEET_FRAMES, sheetTimes, STRIP_TILES, TILE_LONG_EDGE, tileSize, TIMES_MOST, timesEdge, timesLabel, timesPlan, timesTile } from "./look.mjs";
+import { clipName } from "./tries.mjs";
 import { CAMERA_RULES, motionGraphImage, motionTrace, traceText } from "./motion-graph.mjs";
 import { kinoTimeline } from "../../engine/quality/kinoTimeline.js";
 import { findingsAt, frameSignature, nearDuplicate, rememberReviewed, REVIEW_COMPACT_EDGE, REVIEW_FULL_EDGE, REVIEW_IMAGE_BUDGET, REVIEW_SKIP_UNDER, REVIEW_WAIVER, reviewEvents, reviewKey, reviewSizes, unreviewed } from "./review.mjs";
@@ -246,6 +249,158 @@ export function createServiceLook(ctx) {
     return { image, text, lookKey: "all", extra: { set: found.set, members } };
   }
 
+  // look {mode:"try", option?, round?, t?, from?, to?, times?, every?, width?}: inspect rendered
+  // clips from a notes {action:"try"} round (one option's sheet/frame/frames, or all ready options
+  // in rows when option is omitted).
+  async function tryLook(input, { projectId, scene, state }) {
+    const rounds = (state.tries ?? []).filter((entry) => entry.kind !== "question");
+    if (!rounds.length) throw new AgentError("not_found", 'No try round in this project yet. Start one with notes {action:"try", ...}.');
+
+    let wantedRound = input.round ?? input.id ?? null;
+    let wantedOption = input.option ?? (input.ref != null && String(input.ref).trim() !== "" ? input.ref : null);
+    if (typeof wantedOption === "string") {
+      const pair = /^(T\d+)-([A-D])$/i.exec(wantedOption.trim());
+      if (pair) {
+        wantedRound ??= pair[1];
+        wantedOption = pair[2];
+      } else if (!wantedRound && /^T\d+$/i.test(wantedOption.trim())) {
+        wantedRound = wantedOption.trim();
+        wantedOption = null;
+      }
+    }
+
+    const round = wantedRound
+      ? (state.tries ?? []).find((entry) => entry.id.toUpperCase() === String(wantedRound).trim().toUpperCase())
+      : rounds.at(-1);
+    if (!round) throw new AgentError("not_found", `No try round "${wantedRound}". Rounds: ${rounds.map((entry) => entry.id).join(", ")}.`);
+    if (round.kind === "question") throw new AgentError("bad_input", `${round.id} is a question round, not a try round of clips.`);
+
+    const clipOf = async (option) => {
+      if (option.error) throw new AgentError("failed", `try ${round.id} option ${option.letter} (${option.name}) failed: ${option.error}`);
+      if (!option.ready) throw new AgentError("not_ready", `try ${round.id} option ${option.letter} (${option.name}) is still rendering; look again once it is ready.`);
+      const clipPath = ctx.tries?.file(projectId, clipName(round.id, option.letter));
+      if (!clipPath) throw new AgentError("not_found", `No clip path for ${round.id} option ${option.letter}.`);
+      let probed;
+      try { probed = await probeMedia(clipPath); }
+      catch { throw new AgentError("not_found", `The clip file for ${round.id} option ${option.letter} is no longer on disk.`); }
+      const duration = Math.max(0.01, probed.duration || (round.to - round.from));
+      const size = { width: probed.width || scene.width, height: probed.height || scene.height };
+      return { clipPath, duration, size };
+    };
+
+    const sceneSpan = round.from > 0 ? `, scene ${round.from}-${round.to} s` : "";
+    ctx.noteLive({ sceneId: round.sceneId ?? scene.id });
+
+    if (wantedOption == null || String(wantedOption).trim() === "") {
+      const ready = round.options.filter((option) => option.ready && !option.error);
+      if (!ready.length) {
+        if (round.status === "rendering") throw new AgentError("not_ready", `try ${round.id} is still rendering; no option clip is ready yet.`);
+        throw new AgentError("failed", `try ${round.id} has no rendered option clips (${round.error ?? "failed"}).`);
+      }
+      const columns = 4;
+      const shares = [0.1, 0.35, 0.65, 0.9];
+      const loaded = [];
+      for (const option of ready) loaded.push({ option, ...(await clipOf(option)) });
+      const tile = tileSize(loaded[0].size, Math.round(Math.min(480, Math.max(96, input.width ?? TILE_LONG_EDGE))));
+      const tiles = [];
+      for (const item of loaded) {
+        const times = shares.map((share) => sec(Math.min(Math.max(0, item.duration - 1 / PREVIEW_FPS), item.duration * share)));
+        const drawn = await look.clipFrames(item.clipPath, times, { width: tile.width, height: tile.height, fps: PREVIEW_FPS });
+        times.forEach((time, index) => tiles.push({ png: drawn[index].png, label: `${item.option.letter} · ${time}s` }));
+      }
+      const image = await look.tilesImage(tiles, { tile, columns });
+      const summary = round.options.map((option) => {
+        const tag = option.treatment ? `treatment ${option.treatment}, ` : "";
+        const status = option.error ? ` [failed: ${option.error}]` : !option.ready ? " [rendering]" : "";
+        return `${option.letter} (${tag}${option.name})${status}`;
+      }).join("; ");
+      const text = `try ${round.id} (${round.sketch ? "sketches" : "options"}, ${sec(round.to - round.from)} s${sceneSpan}): one row per ready option at 10/35/65/90%: ${summary}. look {mode:"try", option:"${ready[0].letter}"} shows 12 frames of one (or t, from/to, times, every).`;
+      return { image, text, extra: { round: round.id, options: round.options.map((option) => ({ letter: option.letter, name: option.name, ready: Boolean(option.ready), ...(option.treatment ? { treatment: option.treatment } : {}), ...(option.error ? { error: option.error } : {}) })) } };
+    }
+
+    const needle = String(wantedOption).trim();
+    const upper = needle.toUpperCase();
+    const lower = needle.toLowerCase();
+    const option = round.options.find((entry) => entry.letter === upper)
+      ?? round.options.find((entry) => entry.treatment && entry.treatment.toUpperCase() === upper)
+      ?? round.options.find((entry) => entry.name.toLowerCase() === lower);
+    if (!option) {
+      throw new AgentError("not_found", `try ${round.id} has no option "${needle}". Options: ${round.options.map((entry) => `${entry.letter} (${entry.name})`).join(", ")}.`);
+    }
+
+    const { clipPath, duration, size } = await clipOf(option);
+    const clipScene = { ...size, duration };
+    const optionTitle = `${round.id} ${option.letter} (${option.treatment ? `treatment ${option.treatment}, ` : ""}${option.name}; ${sec(duration)} s${sceneSpan}, ${size.width}×${size.height})`;
+    const roundField = round !== rounds.at(-1) ? { round: round.id } : {};
+    const clampClipTime = (value) => {
+      const time = Number(value);
+      if (!Number.isFinite(time) || time < 0) throw new AgentError("bad_input", "t is clip seconds from the start of the sketch (0 or more).");
+      return sec(Math.min(time, duration));
+    };
+
+    if (Array.isArray(input.times) || typeof input.every === "number") {
+      let times, more = null, every = null, end = null;
+      if (Array.isArray(input.times)) {
+        const bad = input.times.find((time) => typeof time !== "number" || !Number.isFinite(time) || time < 0);
+        if (bad !== undefined) throw new AgentError("bad_input", "times is a list of clip seconds (0 or more), such as [0.5, 1.5, 3].");
+        times = input.times.map(clampClipTime);
+        if (times.length > TIMES_MOST) { more = times.slice(TIMES_MOST); times = times.slice(0, TIMES_MOST); }
+      } else {
+        every = Math.round(input.every);
+        if (!(every >= 1)) throw new AgentError("bad_input", "every is a whole number of frames, 1 or more: every:2 draws every 2nd frame.");
+        const bounds = stretchBounds({ from: input.from ?? input.t ?? 0, to: input.to }, clipScene);
+        end = bounds.to;
+        const picked = everyNth(bounds.from, bounds.to, every, TIMES_MOST, PREVIEW_FPS);
+        times = picked.times;
+        more = picked.rest;
+      }
+      const longEdge = input.width != null ? Math.round(Math.min(480, Math.max(96, input.width))) : timesEdge(times.length, clipScene);
+      const { tile, scale } = timesTile(clipScene, null, { longEdge });
+      const plan = timesPlan(times.length, tile);
+      const chosen = times.slice(0, plan.shown);
+      const drawn = await look.clipFrames(clipPath, chosen, { width: tile.width, height: tile.height, fps: PREVIEW_FPS });
+      const labelMost = timesLabel(scale, false);
+      const tiles = chosen.map((time, index) => ({ png: drawn[index].png, label: `${time.toFixed(2)}s f${Math.round(time * PREVIEW_FPS)}` }));
+      const pages = [];
+      for (let first = 0; first < tiles.length; first += plan.perPage) {
+        const chunk = tiles.slice(first, first + plan.perPage);
+        pages.push(await look.tilesImage(chunk, { tile, columns: Math.min(plan.columns, chunk.length), labelMost }));
+      }
+      const shown = chosen.map(sec);
+      const left = times.slice(plan.shown);
+      const widthField = input.width != null ? { width: input.width } : {};
+      let nextCall = null;
+      if (left.length || (more != null && (!Array.isArray(more) || more.length))) {
+        nextCall = every != null
+          ? { tool: "look", input: { mode: "try", ...roundField, option: option.letter, from: sec(left.length ? left[0] : more), to: sec(end), every, ...widthField } }
+          : { tool: "look", input: { mode: "try", ...roundField, option: option.letter, times: [...left, ...(more ?? [])], ...widthField } };
+      }
+      const asked = every != null ? `every ${every === 1 ? "" : `${every}th `}frame` : `${times.length === 1 ? "1 chosen time" : `${times.length} chosen times`}`;
+      const text = `try ${optionTitle}: ${shown.length === times.length ? asked : `${shown.length} of ${asked}`} in ${pages.length === 1 ? "1 page" : `${pages.length} pages`}, tiles ${tile.width}×${tile.height}, ${plan.columns} a row, labeled clip time and frame at ${PREVIEW_FPS} fps: ${shown.join(" ")}${nextCall ? `\nnot drawn: ${every != null ? `the frames from ${sec(left.length ? left[0] : more)}s on` : plural(left.length + (more?.length ?? 0), "time")}; next draws the rest` : ""}`;
+      return { image: { pages }, text, nextCall, extra: { round: round.id, option: option.letter, times: shown, pages: pages.length } };
+    }
+
+    if (input.t != null && input.from == null && input.to == null) {
+      const time = clampClipTime(input.t);
+      const widest = Math.floor(LOOK_MAX_EDGE * Math.min(1, size.width / size.height));
+      const asked = Math.round(Math.max(64, input.width ?? Math.min(480, size.width)));
+      const width = Math.min(widest, asked);
+      const height = Math.max(2, Math.round((size.height * width) / size.width));
+      const [drawn] = await look.clipFrames(clipPath, [time], { width, height, fps: PREVIEW_FPS });
+      const text = `try ${optionTitle} @${time}s ${width}px`;
+      return { image: { png: drawn.png }, text, extra: { round: round.id, option: option.letter, t: time } };
+    }
+
+    const stretch = input.from != null || input.to != null;
+    const times = stretch ? sheetStretch(input, clipScene) : sheetTimes(duration, SHEET_FRAMES);
+    const tile = tileSize(clipScene, Math.round(Math.min(480, Math.max(96, input.width ?? TILE_LONG_EDGE))));
+    const drawn = await look.clipFrames(clipPath, times, { width: tile.width, height: tile.height, fps: PREVIEW_FPS });
+    const tiles = times.map((time, index) => ({ png: drawn[index].png, label: `${index + 1} · ${time}s` }));
+    const image = await look.tilesImage(tiles, { tile });
+    const text = `try ${optionTitle}: ${times.map((time, index) => `${index + 1}=${time}s`).join(" ")} (clip seconds; t, from/to, times or every:1 for closer frames)`;
+    return { image, text, extra: { round: round.id, option: option.letter, times } };
+  }
+
   async function lookAt(input) {
     // "time" or "at" in place of t: before, the frame was drawn at the scene's middle and the
     // answer only said "@10s", easy to miss. Now the time is read, and the answer says so.
@@ -363,7 +518,9 @@ export function createServiceLook(ctx) {
       ({ image, text, lookKey } = await changedLook(input, { record, projectId, document, codes, fonts, scene, state }));
     } else if (mode === "variants") {
       ({ image, text, lookKey, extra } = await variantsLook({ document, codes, fonts, scene }));
-    } else throw new AgentError("bad_input", `Unknown look mode "${mode}".`, { didYouMean: closest(mode, ["frame", "frames", "motion", "sound", "sheet", "zoom", "strip", "compare", "changed", "variants", "source", "board", "reference", "review", "versus", "viewer", "critique"]) });
+    } else if (mode === "try") {
+      ({ image, text, extra, nextCall = null } = await tryLook(input, { projectId, scene, state }));
+    } else throw new AgentError("bad_input", `Unknown look mode "${mode}".`, { didYouMean: closest(mode, ["frame", "frames", "motion", "sound", "sheet", "zoom", "strip", "compare", "changed", "variants", "try", "source", "board", "reference", "review", "versus", "viewer", "critique"]) });
 
     const images = [];
     // A times look can be several pages (image.pages); every other look is one image.
@@ -376,8 +533,8 @@ export function createServiceLook(ctx) {
     // A script layer that failed is left out of the frames; the agent hears why (and where).
     for (const sentence of look?.takeWarnings?.() ?? []) text += `\n${sentence}; the frame shows the layer empty`;
     const frames = image.frames;
-    // compare, source and board are looks beside the scene's own frames: changed never compares them.
-    const remember = mode !== "compare" && mode !== "source" && mode !== "board" && mode !== "reference" && mode !== "motion" && mode !== "sound";
+    // compare, try, source and board are looks beside the scene's own frames: changed never compares them.
+    const remember = mode !== "compare" && mode !== "try" && mode !== "source" && mode !== "board" && mode !== "reference" && mode !== "motion" && mode !== "sound";
     return ctx.done(projectId, { text, images, ...(nextCall ? { nextCall } : {}), data: { rev: record.revision, mode, ...(images[0] ? { path: images[0].path } : {}), ...(extra ?? {}) } }, { change(draft) {
       draft.looks ??= {};
       if (remember) draft.lastLook = lookKey;

@@ -1962,3 +1962,87 @@ test("delete_animation pair: true takes the others the same move made on that la
   assert.ok(both.scenes[0].layers.find((layer) => layer.id === "shot-a").animations.some((animation) => animation.id.startsWith("blur-dissolve.from-")));
   assert.deepEqual(animationPartners({ id: "x", animations: [{ id: "mine", kind: "in" }, { id: "title.in", kind: "in" }] }, { id: "mine" }), []);
 });
+
+test("a layer hidden by one move can be revealed cleanly by a later move without blanking its first appearance (rendered proof)", async () => {
+  const { Resvg } = await import("@resvg/resvg-js");
+  const { renderSceneSvg } = await import("./render.js");
+  const { bareGaps } = await import("./quality/bareGaps.js");
+  const W = 160;
+  const H = 90;
+  const style = styleFor({ look: "crisp", frame: { width: W, height: H } });
+  const makeScene = () => createScene({
+    id: "loop", name: "Loop", width: W, height: H, duration: 9, background: "#000000",
+    layers: [
+      createLayer("rectangle", { id: "wall", name: "wall", x: 0, y: 0, width: W, height: H, fill: "#D83030" }),
+      createLayer("rectangle", { id: "s1", name: "s1", x: 0, y: 0, width: W, height: H, fill: "#2070D8" }),
+      createLayer("rectangle", { id: "s3", name: "s3", x: 0, y: 0, width: W, height: H, fill: "#28A860" }),
+    ],
+  });
+  const apply = (scene, id, name, fields, start) => {
+    const def = MOVES[name];
+    const made = runMove(def, { id, input: readMoveInput(def, fields), scene, style, fonts: defaultFonts, start, media });
+    placeMove(scene, { id, name, settings: { at: start, ...fields } }, made);
+  };
+
+  // Forward order: wall leaves at 1 s, s1 hands to s3 at 4 s, s3 pulls back to wall at 6.9 s.
+  const scene = makeScene();
+  apply(scene, "into-s1", "zoom-through", { from: "wall", to: "s1", blur: false }, 1);
+  apply(scene, "to-s3", "zoom-through", { from: "s1", to: "s3", blur: false }, 4);
+  apply(scene, "back-out", "zoom-through", { from: "s3", to: "wall", reverse: true, blur: false }, 6.9);
+
+  const wall = () => scene.layers.find((layer) => layer.id === "wall");
+  // Before Move 1: wall is visible at full opacity and rest pose.
+  const early = evaluateLayer(wall(), 0.5);
+  assert.deepEqual([early.visible, early.opacity, early.scaleX, early.x], [true, 1, 1, 0]);
+  // During Move 1 push: still visible and pushing in.
+  const pushing = evaluateLayer(wall(), 1.25);
+  assert.ok(pushing.visible && pushing.opacity === 1 && pushing.scaleX > 1.2);
+  // Between moves: hidden.
+  assert.equal(evaluateLayer(wall(), 3).visible, false);
+  // After Move 2: visible again, pulling back and settling to rest pose.
+  const pulling = evaluateLayer(wall(), 6.95);
+  assert.ok(pulling.visible && pulling.opacity === 1 && pulling.scaleX > 1.2);
+  const returned = evaluateLayer(wall(), 7.6);
+  assert.deepEqual([returned.visible, returned.opacity, returned.scaleX, returned.x, returned.y], [true, 1, 1, 0, 0]);
+
+  // Rendered pixel proof: red wall at 0.5 s, blue s1 at 3 s, green s3 at 5.5 s, red wall again at 7.6 s.
+  const centerRgb = (sc, t) => {
+    const pixels = new Resvg(renderSceneSvg(sc, t)).render().pixels;
+    const offset = (Math.floor(H / 2) * W + Math.floor(W / 2)) * 4;
+    return [pixels[offset], pixels[offset + 1], pixels[offset + 2]];
+  };
+  assert.deepEqual(centerRgb(scene, 0.5), [216, 48, 48], "rendered frame at 0.5 s shows the wall");
+  assert.deepEqual(centerRgb(scene, 3), [32, 112, 216], "rendered frame at 3 s shows s1");
+  assert.deepEqual(centerRgb(scene, 5.5), [40, 168, 96], "rendered frame at 5.5 s shows s3");
+  assert.deepEqual(centerRgb(scene, 7.6), [216, 48, 48], "rendered frame at 7.6 s shows the wall again");
+  assert.deepEqual(bareGaps(scene, { fps: 30, edges: true }), [], "no bare background across the two-move loop");
+
+  // Order independence: adding the later reveal move first and the earlier hide move second gives the same result.
+  const reversed = makeScene();
+  apply(reversed, "back-out", "zoom-through", { from: "s3", to: "wall", reverse: true, blur: false }, 6.9);
+  apply(reversed, "to-s3", "zoom-through", { from: "s1", to: "s3", blur: false }, 4);
+  apply(reversed, "into-s1", "zoom-through", { from: "wall", to: "s1", blur: false }, 1);
+  assert.deepEqual(centerRgb(reversed, 0.5), [216, 48, 48]);
+  assert.deepEqual(centerRgb(reversed, 3), [32, 112, 216]);
+  assert.deepEqual(centerRgb(reversed, 7.6), [216, 48, 48]);
+
+  // Cross-move combinations: zoom-through (fades opacity + scales off-center) followed by whip-pan (only moves x),
+  // and whip-pan (no opacity animation) followed by mask-through-shape.
+  const twoShot = () => createScene({ ...makeScene(), layers: makeScene().layers.slice(0, 2) });
+  const cross = twoShot();
+  apply(cross, "into-s1", "zoom-through", { from: "wall", to: "s1", point: [80, 20], blur: false }, 1);
+  apply(cross, "whip-back", "whip-pan", { from: "s1", to: "wall", direction: "left", smear: 0 }, 5);
+  const crossEarly = evaluateLayer(cross.layers.find((layer) => layer.id === "wall"), 0.5);
+  const crossBack = evaluateLayer(cross.layers.find((layer) => layer.id === "wall"), 6);
+  assert.deepEqual([crossEarly.visible, crossEarly.opacity, crossEarly.x, crossEarly.scaleX], [true, 1, 0, 1]);
+  assert.deepEqual([crossBack.visible, crossBack.opacity, crossBack.x, crossBack.y, crossBack.scaleX], [true, 1, 0, 0, 1]);
+  assert.deepEqual(centerRgb(cross, 0.5), [216, 48, 48]);
+  assert.deepEqual(centerRgb(cross, 6), [216, 48, 48]);
+
+  const masked = twoShot();
+  apply(masked, "whip-out", "whip-pan", { from: "wall", to: "s1", direction: "left", smear: 0 }, 1);
+  apply(masked, "reveal", "mask-through-shape", { from: "s1", to: "wall", shape: "circle", ring: 0 }, 5);
+  assert.deepEqual(centerRgb(masked, 0.5), [216, 48, 48], "mask-through-shape mask is off before its start so wall draws whole at 0.5 s");
+  assert.deepEqual(centerRgb(masked, 3), [32, 112, 216]);
+  assert.deepEqual(centerRgb(masked, 6.2), [216, 48, 48], "mask-through-shape reveals wall again after earlier whip-pan");
+});

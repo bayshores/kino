@@ -21,7 +21,7 @@ const fakeClient = { async call() { return { text: "ok" }; }, async importFile()
 // file keep it away from any running kino app.
 async function rawSession(env = {}) {
   const child = spawn(process.execPath, [path.join(root, "backend/mcp.mjs")], {
-    env: { ...process.env, MOTION_API_URL: "http://127.0.0.1:9", KINO_RUNTIME_FILE: path.join(root, ".local/no-runtime.json"), KINO_METER_FILE: "", ...env },
+    env: { ...process.env, MOTION_API_URL: "http://127.0.0.1:9", KINO_RUNTIME_FILE: path.join(root, ".local/no-runtime.json"), KINO_METER_FILE: "", KINO_SETUP_HOME: path.join(root, ".local/no-home"), ...env },
     stdio: ["pipe", "pipe", "ignore"],
   });
   try {
@@ -99,7 +99,7 @@ test("tool schemas keep their real limits and lose the words that change nothing
   assert.deepEqual([tool("edit").properties.ops.minItems, tool("edit").properties.ops.maxItems], [1, 200]);
   assert.deepEqual(tool("check").properties.fps, { type: "number", description: "Frame rate to judge judder at (default 30)", minimum: 1, maximum: 120 });
   assert.deepEqual(tool("status").properties.page, { type: "integer", minimum: 1 });
-  assert.deepEqual(tool("look").properties.mode.enum, ["sheet", "review", "frame", "frames", "motion", "zoom", "strip", "compare", "changed", "variants", "source", "board", "heroes", "reference", "versus", "viewer", "critique"]);
+  assert.deepEqual(tool("look").properties.mode.enum, ["sheet", "review", "frame", "frames", "motion", "zoom", "strip", "compare", "changed", "variants", "try", "source", "board", "heroes", "reference", "versus", "viewer", "critique"]);
   // project is described in full once (status); the server's instructions say once for the
   // other tools that it defaults to the open one (room in the budget for why and next).
   assert.equal(tool("status").properties.project.description, "Id or name; default: the open one");
@@ -135,24 +135,31 @@ test("schema clean-up keeps data values and property order, and drops only the d
 });
 
 test("instructions are always sent, fit Claude Code's limit, and open with what kino is and the loop", async () => {
-  const plain = await inMemory({ channels: false });
-  const channels = await inMemory({ channels: true });
-  assert.equal(plain.instructions, AGENT_INSTRUCTIONS);
-  assert.ok(channels.instructions.startsWith(`${AGENT_INSTRUCTIONS}\n\n`));
-  assert.match(channels.instructions, /<channel source="kino"/);
-  for (const { instructions } of [plain, channels]) {
-    assert.ok(instructions.length < CLAUDE_CODE_INSTRUCTIONS_LIMIT, `instructions are ${instructions.length} characters`);
-    // The first 512 characters stand on their own: what kino is, when to use it, the loop.
-    const opening = instructions.slice(0, 512);
-    assert.match(opening, /motion video/i);
-    for (const name of ["status", "edit", "check", "look", "render"]) assert.match(opening, new RegExp(`mcp__kino__${name}\\b`));
-    assert.ok(opening.includes("→"), "the loop is spelled out");
-    // Nothing that goes stale: dates, versions, tool counts.
-    assert.doesNotMatch(instructions, /\b20\d\d\b|\bv?\d+\.\d+\.\d+\b|\bten tools\b/i);
+  const prevHome = process.env.KINO_SETUP_HOME;
+  process.env.KINO_SETUP_HOME = path.join(root, ".local/no-home");
+  try {
+    const plain = await inMemory({ channels: false });
+    const channels = await inMemory({ channels: true });
+    assert.equal(plain.instructions, AGENT_INSTRUCTIONS);
+    assert.ok(channels.instructions.startsWith(`${AGENT_INSTRUCTIONS}\n\n`));
+    assert.match(channels.instructions, /<channel source="kino"/);
+    for (const { instructions } of [plain, channels]) {
+      assert.ok(instructions.length < CLAUDE_CODE_INSTRUCTIONS_LIMIT, `instructions are ${instructions.length} characters`);
+      // The first 512 characters stand on their own: what kino is, when to use it, the loop.
+      const opening = instructions.slice(0, 512);
+      assert.match(opening, /motion video/i);
+      for (const name of ["status", "edit", "check", "look", "render"]) assert.match(opening, new RegExp(`mcp__kino__${name}\\b`));
+      assert.ok(opening.includes("→"), "the loop is spelled out");
+      // Nothing that goes stale: dates, versions, tool counts.
+      assert.doesNotMatch(instructions, /\b20\d\d\b|\bv?\d+\.\d+\.\d+\b|\bten tools\b/i);
+    }
+    // Over stdio, as Claude Code starts it (channels off when no kino app answers).
+    const { initialize } = await rawSession();
+    assert.equal(JSON.parse(initialize).result.instructions, AGENT_INSTRUCTIONS);
+  } finally {
+    if (prevHome === undefined) delete process.env.KINO_SETUP_HOME;
+    else process.env.KINO_SETUP_HOME = prevHome;
   }
-  // Over stdio, as Claude Code starts it (channels off when no kino app answers).
-  const { initialize } = await rawSession();
-  assert.equal(JSON.parse(initialize).result.instructions, AGENT_INSTRUCTIONS);
 });
 
 test("a channel note the session cannot take (transport closed) is not an unhandled rejection, and is tried again later", async (t) => {

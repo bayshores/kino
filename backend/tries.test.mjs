@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { beatsIn, clipFacts, colorOverlap, cutTimes, lineEntry, lineExit, lineFixText, lineWindow, moveOps, movePlan, moveText, pickedSketch, readMove, readType, sketchKey, sketchLines, sketchOps, songEntry, treatmentDefaults, typeText } from "./agent/sketches.mjs";
 import { legibleFix } from "../engine/quality/legible.js";
 import { coverBox } from "../engine/footage/layout.js";
@@ -20,6 +21,7 @@ import { openStore } from "./store.mjs";
 import { createDocument, createLayer, createScene } from "../engine/model.js";
 import { makeToneAfterSilence, skipWithoutMediaTools as skip, startTestServer } from "./media.test.support.mjs";
 import { exportScene } from "./export.mjs";
+import { remuxSceneSound } from "./export-audio.mjs";
 import { measureFileLevels } from "./audio-levels.mjs";
 
 const SCENES = [{ id: "s1", name: "Scene 1", duration: 8.8 }];
@@ -443,6 +445,24 @@ test("a sketch round plays at one loudness: two sketches 4 dB apart come out wit
   const asked = await round("asked", { sketchLoudness: async () => ({ lufs: -20, why: "median of 1 saved reference (yt:a -20)" }) });
   assert.deepEqual(rendered, [["A", -20], ["B", -20]]);
   assert.ok(asked.lufs.every((lufs) => Math.abs(lufs + 20) <= 0.5), JSON.stringify(asked.lufs));
+  // With levelClip wired (real audio-only remux via -c:v copy): B is leveled without re-rendering video or re-measuring frames.
+  rendered.length = 0;
+  let measures = 0;
+  const leveled = [];
+  const sceneFor = (document) => createScene({ id: "s1", name: "Scene 1", width: 32, height: 32, duration: 2, background: "#000000",
+    layers: [createLayer("audio", { id: "tone", name: "Tone", src: "/api/media/tone.wav", volume: document.ops.length ? 0.19 : 0.3 })] });
+  const remuxed = await round("remuxed", {
+    measureSketch: async (...args) => { measures += 1; return measureSketch(...args); },
+    levelClip: async (document, _scene, from, to, inputPath, outputPath, { loudness }) => {
+      leveled.push([document.ops.length ? "B" : "A", loudness]);
+      return remuxSceneSound(sceneFor(document), { inputPath, outputPath, from, to, fps: 10, loudness }, { mediaRoot: directory });
+    },
+  });
+  assert.deepEqual(rendered, [["A", null], ["B", null]], "video is rendered only once per sketch when levelClip remuxes audio");
+  assert.equal(leveled.length, 1);
+  assert.equal(leveled[0][0], "B");
+  assert.equal(measures, 2, "visual facts are kept from the initial render; only LUFS is re-measured");
+  assert.ok(Math.abs(remuxed.lufs[0] - remuxed.lufs[1]) <= 0.5, `remuxed A ${remuxed.lufs[0]}, B ${remuxed.lufs[1]} LUFS`);
 });
 
 test("a built sketch: the song from its strongest entry, cuts on its beats, the line on a beat in the font, the treatment's files and words by default", () => {
@@ -673,4 +693,147 @@ test("a question: the agent asks, the app shows it, the person answers there and
   const ended = await agent("notes", { project: id, action: "ask", id: "T3" });
   assert.deepEqual([ended.data.status, ended.data.withdrawn], ["withdrawn", ["T3"]]);
   assert.equal((await (await server.api(`/api/dashboard/snapshot?project=${id}`)).json()).agent.tries.rounds.find((round) => round.status === "waiting").id, "T4");
+});
+
+test('move:"none" on a built sketch option stops kino automatic moves when ops build custom motion', { skip }, async () => {
+  const dataRoot = await mkdtemp(path.join(tmpdir(), "kino-sketch-move-none-"));
+  try {
+    const store = await openStore(dataRoot);
+    const agentState = createAgentStateStore(dataRoot);
+    await store.createProject(createDocument({ id: "p", name: "p", scenes: [createScene({ id: "s1", width: 320, height: 180, duration: 4, layers: [] })] }));
+    const sampleClip = await readFile(path.join(root, "tests", "fixtures", "footage", "sintel-village-dragon.mp4"));
+    const builtDocs = [];
+    const look = {
+      clip: async (prepared, { outputPath }) => {
+        builtDocs.push(prepared.scene);
+        await writeFile(outputPath, sampleClip);
+      },
+      frame: async () => ({ png: createCanvas(4, 4).toBuffer("image/png"), key: "k" }),
+    };
+    const service = createAgentService({
+      store, agentState, agentDirectory: path.join(dataRoot, "agent"), mediaRoot: path.join(dataRoot, "media"),
+      exportBatches: {}, fontCatalog: { async loadInto() {} }, loadFonts: async () => ({ faces: [] }), operationContext: async () => ({}),
+      look,
+      saveDocument: (projectId, before, document, expectedRevision, options = {}) => store.updateProject(projectId, document, expectedRevision, options),
+    });
+    // Save treatments whose move words name kino moves (zoom-through and punch-in).
+    await agentState.update("p", (state) => {
+      state.brief = {
+        treatments: {
+          list: [
+            { idea: "hero zoom", who: "u1", move: "zoom-through between screens", type: "bold sans", source: "none", p: 0.2 },
+            { idea: "hero punch", who: "u2", move: "punch-in on the screen", type: "mono", source: "none", p: 0.3 },
+          ],
+          shown: [0, 1],
+          dropped: null,
+        },
+      };
+    });
+    const customA = [{ op: "add_layer", layerType: "rectangle", name: "custom-a", properties: { x: 0, y: 0, width: 320, height: 180, fill: "#1144ff" } }];
+    const customB = [{ op: "add_layer", layerType: "rectangle", name: "custom-b", properties: { x: 0, y: 0, width: 320, height: 180, fill: "#ff3311" } }];
+    // With move:"none", neither option gets an automatic move and 0-clip custom ops succeed cleanly.
+    const ok = await service.call("notes", {
+      project: "p", action: "try", seconds: 3,
+      options: [
+        { treatment: "A", move: "none", ops: customA },
+        { treatment: "B", move: "none", ops: customB },
+      ],
+    });
+    assert.equal(ok.isError, undefined, ok.text);
+    assert.equal(builtDocs.length, 2, "both options built and rendered");
+    for (const scene of builtDocs) assert.equal((scene.moves ?? []).length, 0, "no automatic kino move added");
+    assert.deepEqual(builtDocs.map((scene) => scene.layers.map((layer) => layer.name)), [["custom-a"], ["custom-b"]]);
+    assert.doesNotMatch(ok.text, /; move: (?:zoom-through|punch-in)/);
+    assert.match(ok.text, /; move: 1 op of yours/);
+
+    // Without move:"none", punch-in tries to target sketch-clip-1 and hints move:"none" in the refusal.
+    const autoTried = await service.call("notes", {
+      project: "p", action: "try", seconds: 3,
+      options: [
+        { treatment: "A", move: "none", ops: customA },
+        { treatment: "B", ops: customB },
+      ],
+    });
+    assert.match(autoTried.text, /set move:"none" to run only your ops/);
+  } finally {
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test('look {mode:"try", option}: inspects rendered try clips as overview, sheet, frame, times and every', { skip, timeout: 60_000 }, async () => {
+  const id = "look-try-round";
+  assert.equal((await agent("project", { action: "create", id, name: id, width: 320, height: 180, duration: 2 })).isError, undefined);
+  // Before any try round exists, look mode:"try" refuses cleanly.
+  const none = await agent("look", { project: id, mode: "try" });
+  assert.equal(none.isError, true);
+  assert.match(none.text, /No try round/);
+
+  assert.equal((await agent("edit", { project: id, ops: [{ op: "add_layer", layerType: "rectangle", name: "plate", properties: { x: 0, y: 0, width: 320, height: 180, fill: "#1040e0" } }] })).isError, undefined);
+  const started = await agent("notes", {
+    project: id, action: "try", question: "blue or red?", at: 1,
+    options: [
+      { name: "blue", ops: [] },
+      { name: "red", ops: [{ op: "update_layer", layer: "plate", properties: { fill: "#e02010" } }] },
+    ],
+  });
+  assert.equal(started.isError, undefined, started.text);
+  assert.match(started.text, /look \{mode:"try", option:"A"\}/);
+
+  let view;
+  for (const deadline = Date.now() + 45_000; Date.now() < deadline; await new Promise((resolve) => setTimeout(resolve, 200))) {
+    view = (await (await server.api(`/api/dashboard/snapshot?project=${id}`)).json()).agent.tries;
+    if (view.rounds[0]?.status !== "rendering") break;
+  }
+  assert.equal(view.rounds[0].status, "waiting");
+
+  // Overview of all ready options (no option field).
+  const overview = await agent("look", { project: id, mode: "try" });
+  assert.equal(overview.isError, undefined, overview.text);
+  assert.equal(overview.data.round, "T1");
+  assert.equal(overview.images.length, 1);
+  assert.match(overview.text, /A \(blue\); B \(red\)/);
+
+  // 12-frame sheet of one option.
+  const sheetA = await agent("look", { project: id, mode: "try", option: "A" });
+  assert.equal(sheetA.isError, undefined, sheetA.text);
+  assert.deepEqual([sheetA.data.round, sheetA.data.option, sheetA.data.times.length], ["T1", "A", 12]);
+  assert.equal(sheetA.images.length, 1);
+
+  // Single frame at t: verify actual rendered pixel colors differ between A (blue) and B (red).
+  const sampleCenter = async (reply) => {
+    const img = await loadImage(Buffer.from(reply.images[0].data, "base64"));
+    const canvas = createCanvas(img.width, img.height);
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(img, 0, 0);
+    const [r, g, b] = ctx.getImageData(Math.floor(img.width / 2), Math.floor(img.height / 2), 1, 1).data;
+    return { width: img.width, height: img.height, r, g, b };
+  };
+  const frameA = await agent("look", { project: id, mode: "try", option: "A", t: 1, width: 160 });
+  const frameB = await agent("look", { project: id, mode: "try", option: "B", t: 1, width: 160 });
+  assert.equal(frameA.isError, undefined, frameA.text);
+  assert.equal(frameB.isError, undefined, frameB.text);
+  const pxA = await sampleCenter(frameA);
+  const pxB = await sampleCenter(frameB);
+  assert.deepEqual([pxA.width, pxA.height, pxB.width, pxB.height], [160, 90, 160, 90]);
+  assert.ok(pxA.b > pxA.r + 100, `option A should be blue, got rgb(${pxA.r},${pxA.g},${pxA.b})`);
+  assert.ok(pxB.r > pxB.b + 100, `option B should be red, got rgb(${pxB.r},${pxB.g},${pxB.b})`);
+
+  // Chosen times (with "T1-B" shorthand) and stepped frames (every).
+  const chosen = await agent("look", { project: id, mode: "try", option: "T1-B", times: [0.2, 1.0, 1.8] });
+  assert.equal(chosen.isError, undefined, chosen.text);
+  assert.deepEqual(chosen.data.times, [0.2, 1, 1.8]);
+  assert.equal(chosen.images.length, 1);
+
+  const stepped = await agent("look", { project: id, mode: "try", option: "B", from: 0.5, to: 1.0, every: 5 });
+  assert.equal(stepped.isError, undefined, stepped.text);
+  assert.equal(stepped.images.length, 1);
+  assert.ok(stepped.data.times.length >= 3);
+
+  // Unknown option refuses cleanly, and look try never overwrites look changed's baseline.
+  const badOption = await agent("look", { project: id, mode: "try", option: "Z" });
+  assert.equal(badOption.isError, true);
+  assert.match(badOption.data.reason, /has no option "Z"/);
+  const changed = await agent("look", { project: id, mode: "changed" });
+  assert.equal(changed.isError, true);
+  assert.match(changed.text, /No earlier look/);
 });

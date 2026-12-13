@@ -79,26 +79,23 @@ studied reference prints a `skeleton:` line (its shots, holds, fast runs and cha
 
 - One small call per treatment, kino builds each 6 s sketch on a fresh copy:
   `notes {action:"try", options:[{treatment:"A", song:"music:<id>", font:"<family>", move:"push"},
-  {treatment:"B", song:"<title> by <artist>", move:"whip-pan"}, ...], seconds?}`. song is a project
-  file, `music:<id>` or a named song kino fetches (played from its measured drop); `line` the
-  words (default: the treatment's quoted words); `clips:[{file, in?}]` project files (default:
-  the files its source names). `type` words set the line (default: the treatment's type): its
-  size, case, low or top, on black, and how it appears (typed, one word a beat, word by word,
-  cut, slide, mask, blur, wipe, grow, fade, stream, decode, assemble). Cuts land on the song's
-  beats. `move` is the treatment's move, placed by kino (default: from its move words):
-  `push`, `pull`, `fast-cuts`, `card` or a library move by name (a transition lands on every
-  cut; `count-up` counts the line's number); `{name, ...fields}` sets it. `ops` add your own
-  on kino's layers (`sketch-clip-1`.., `sketch-line`; cues `cut-2`.., `line-in`). A pick
-  saves its song stretch and font too.
+  {treatment:"B", song:"<title> by <artist>", move:"whip-pan"}, ...], seconds?}`. `song` is a
+  project file, `music:<id>` or a named song kino fetches (played from its drop); `line` the
+  words (default: treatment's quote); `clips:[{file, in?}]` project files (default: source files).
+  `type` sets size, case, place, on black and how it appears (typed, one word a beat, word by
+  word, cut, slide, mask, blur, wipe, grow, fade, stream, decode, assemble). Cuts land on beats.
+  `move` is the treatment's move (default: read from its move words): `push`, `pull`, `fast-cuts`,
+  `card`, a library move (`{name, ...fields}`), or `"none"` (stops kino's automatic move when
+  `ops` build your own motion). `ops` run on kino's layers (`sketch-clip-1`.., `sketch-line`;
+  cues `cut-2`.., `line-in`). Inspect clips with `look {mode:"try"}` (all options) or
+  `look {mode:"try", option:"A"}` (`t`, `from`/`to`, `times`, `every`). A pick saves song and font.
 - With treatments saved, `notes {action:"try", from, to, options:[{treatment:"A", ops}]}` shows
-  2 to 4 sketches of the shown treatments (A to C, D if listed). Each is its ops on a copy over
-  2 to 10 s with sound; nothing is saved. `name` is optional (it defaults to the treatment's
-  move).
-- The person plays one on the dashboard and one click picks. The pick saves that treatment as
-  theirs, as if they had typed it; the inbox line names it with the sketch's ops and `status`
-  `next:` names the step after. Nothing waits on a round. Your own pick
-  (`fields:{treatments:{pick, why}}`) still works. If you save the treatments again before they
-  pick, the pick is not saved and the inbox line says which idea the sketch showed.
+  2 to 4 sketches (A to C, D if listed): ops on a copy over 2 to 10 s with sound (nothing saved);
+  `name` defaults to the treatment's move.
+- One click on the dashboard picks and saves that treatment as theirs (as if typed); the inbox
+  names it with its ops and `status` `next:` advances. Nothing waits. Your own pick
+  (`fields:{treatments:{pick, why}}`) still works. Resaving treatments before a pick skips saving
+  it and names the idea in the inbox.
 - With no treatments saved, `options:[{name, ops}]` over `from`, `to` makes named sketches with
   sound. A pick reaches the inbox with its ops.
 - While someone is at the kino app, `status` `next:` after the treatments is this round, filled
