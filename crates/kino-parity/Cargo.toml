@@ -10,4 +10,9 @@ kino-schema = { workspace = true }
 kino-geom = { workspace = true }
 kino-text = { workspace = true }
 kino-anim = { workspace = true }
+kino-audio-plan = { workspace = true }
+kino-ops = { workspace = true }
+kino-blocks = { workspace = true }
+kino-quality = { workspace = true }
+kino-store = { workspace = true }
 serde_json = { workspace = true }
