@@ -1,0 +1,11 @@
+/* Late Night Cut: 3am darkroom graphite and cool silver-eucalyptus backdrop (zero CRT neon). */
+.stage-backdrop[data-stage-id="late-night-cut"] {
+  --stage-base: #080a0d;
+  --stage-mid: #11171b;
+  --stage-glow: #1f2e2c;
+  --stage-accent: #7fa69d;
+  background:
+    radial-gradient(60% 44% at 48% 24%, rgba(36, 54, 52, 0.26), transparent 70%),
+    radial-gradient(68% 36% at 50% 94%, rgba(44, 68, 64, 0.28), transparent 74%),
+    linear-gradient(162deg, var(--stage-base) 0%, var(--stage-mid) 60%, #0a0f11 100%);
+}

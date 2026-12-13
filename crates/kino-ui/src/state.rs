@@ -1,0 +1,1342 @@
+//! Complete UI state model, navigation enums, GPUI actions, and deterministic snapshot fixtures.
+//!
+//! All copy in this module follows kino's plain-English design contract:
+//! - Active agent sessions are labeled `"Agent"` (or `"Agent 1"`, `"Agent 2"` for multiple).
+//! - `.riv` files are described as `"Animated vector"` / `"Vector rig"` / `"Animated vector (.riv)"`.
+//! - No `"A · B"` dot-separated label strings and no connection jargon.
+
+use gpui::actions;
+use serde::{Deserialize, Serialize};
+
+use crate::theme::ThemeMode;
+
+actions!(
+    kino,
+    [
+        ToggleTheme,
+        ToggleTimeline,
+        ToggleDrawer,
+        ToggleFollowAgent,
+        TogglePlay,
+        StepBack,
+        StepForward,
+        UndoTurn,
+        StartRender,
+        OpenPalette,
+        ToggleShortcuts,
+        GoYourVideo,
+        GoProjects,
+        GoStudioLibrary,
+        GoStudioReferences,
+        GoSettings,
+        CloseOverlay,
+    ]
+);
+
+/// Top-level screen in the consolidated 1 + 1 + 3 architecture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AppScreen {
+    /// Primary Morphing Stage ("Your video").
+    #[default]
+    YourVideo,
+    /// Secondary Screen 1: Projects grid (Active / Trash).
+    Projects,
+    /// Secondary Screen 2: Studio (Library | References).
+    Studio(StudioTab),
+    /// Secondary Screen 3: Settings (6 left-nav sections).
+    Settings(SettingsSection),
+}
+
+/// Two-item segmented switcher inside the `Studio` screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum StudioTab {
+    #[default]
+    Library,
+    References,
+}
+
+impl StudioTab {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Library => "Library",
+            Self::References => "References",
+        }
+    }
+}
+
+/// Six consolidated left-nav sections inside `Settings`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SettingsSection {
+    #[default]
+    Appearance,
+    Agents,
+    Stops,
+    Export,
+    Storage,
+    Updates,
+}
+
+impl SettingsSection {
+    pub const ALL: [Self; 6] = [
+        Self::Appearance,
+        Self::Agents,
+        Self::Stops,
+        Self::Export,
+        Self::Storage,
+        Self::Updates,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+            Self::Agents => "Agents",
+            Self::Stops => "Stops and approvals",
+            Self::Export => "Export and render",
+            Self::Storage => "Storage",
+            Self::Updates => "Updates",
+        }
+    }
+}
+
+/// Five automatic states of the Morphing Stage ("Your video").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum StageMode {
+    NewVideo,
+    #[default]
+    Live,
+    Decision(DecisionKind),
+    Reference,
+    Storyboard,
+}
+
+/// Modes supported inside the Unified Decision Overlay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DecisionKind {
+    Stop,
+    Approval,
+    TrySketch,
+    TryQuestion,
+    Variants,
+    Judge,
+    Pick,
+}
+
+impl DecisionKind {
+    pub fn uses_media_width(self) -> bool {
+        matches!(
+            self,
+            Self::Stop | Self::TrySketch | Self::Variants | Self::Judge | Self::Pick
+        )
+    }
+}
+
+/// Slim 3-view drawer tabs (`Chat`, `Activity`, `Project`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DrawerTab {
+    #[default]
+    Chat,
+    Activity,
+    Project,
+}
+
+impl DrawerTab {
+    pub const ALL: [Self; 3] = [Self::Chat, Self::Activity, Self::Project];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Chat => "Chat",
+            Self::Activity => "Activity",
+            Self::Project => "Project",
+        }
+    }
+}
+
+/// Lightweight overlays rendered above the active screen without navigating away.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OverlayState {
+    #[default]
+    None,
+    Palette {
+        query: String,
+    },
+    Shortcuts,
+    Share,
+    Confirm {
+        title: String,
+        detail: String,
+        confirm_label: String,
+        action_id: String,
+    },
+    ProjectSwitcher,
+    RenderMenu,
+    DropTarget,
+}
+
+/// Five Tahoe liquid-glass dock layouts for the `New Video` stage state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DockLayout {
+    #[default]
+    TahoeGlass,
+    SplitIslands,
+    TwoTierConsole,
+    SculptedCradle,
+    WhisperRail,
+}
+
+impl DockLayout {
+    pub const ALL: [Self; 5] = [
+        Self::TahoeGlass,
+        Self::SplitIslands,
+        Self::TwoTierConsole,
+        Self::SculptedCradle,
+        Self::WhisperRail,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::TahoeGlass => "tahoe-glass",
+            Self::SplitIslands => "split-islands",
+            Self::TwoTierConsole => "two-tier-console",
+            Self::SculptedCradle => "sculpted-cradle",
+            Self::WhisperRail => "whisper-rail",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::TahoeGlass => "Tahoe glass",
+            Self::SplitIslands => "Split islands",
+            Self::TwoTierConsole => "Two-tier console",
+            Self::SculptedCradle => "Sculpted cradle",
+            Self::WhisperRail => "Whisper rail",
+        }
+    }
+
+    pub fn cta_label(self) -> &'static str {
+        match self {
+            Self::TahoeGlass => "Make it",
+            Self::SplitIslands => "Roll",
+            Self::TwoTierConsole => "Start",
+            Self::SculptedCradle => "Go",
+            Self::WhisperRail => "Roll",
+        }
+    }
+}
+
+/// Static descriptor for one of the 12 bundled Blender Stage Theme packs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StageThemeMeta {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub tagline: &'static str,
+    pub default_dock: DockLayout,
+    pub easter_egg: bool,
+}
+
+/// All 12 bundled Stage Theme packs (10 core editions + 2 unlockable editions).
+pub const STAGE_THEMES: [StageThemeMeta; 12] = [
+    StageThemeMeta {
+        id: "rain-glass",
+        name: "Rain Glass",
+        tagline: "what's the edit?",
+        default_dock: DockLayout::TahoeGlass,
+        easter_egg: false,
+    },
+    StageThemeMeta {
+        id: "still-water",
+        name: "Still Water",
+        tagline: "put it on screen.",
+        default_dock: DockLayout::TahoeGlass,
+        easter_egg: false,
+    },
+    StageThemeMeta {
+        id: "mist-pine",
+        name: "Mist Pine",
+        tagline: "cut starts here.",
+        default_dock: DockLayout::SplitIslands,
+        easter_egg: false,
+    },
+    StageThemeMeta {
+        id: "silk-shadow",
+        name: "Silk Shadow",
+        tagline: "roll something good.",
+        default_dock: DockLayout::SculptedCradle,
+        easter_egg: false,
+    },
+    StageThemeMeta {
+        id: "studio-glass",
+        name: "Studio Glass",
+        tagline: "say the vision.",
+        default_dock: DockLayout::TahoeGlass,
+        easter_egg: false,
+    },
+    StageThemeMeta {
+        id: "concrete",
+        name: "Concrete",
+        tagline: "start from scratch.",
+        default_dock: DockLayout::TwoTierConsole,
+        easter_egg: false,
+    },
+    StageThemeMeta {
+        id: "seascape",
+        name: "Seascape",
+        tagline: "what's in your head?",
+        default_dock: DockLayout::WhisperRail,
+        easter_egg: false,
+    },
+    StageThemeMeta {
+        id: "long-shutter",
+        name: "Long Shutter",
+        tagline: "make it move.",
+        default_dock: DockLayout::SplitIslands,
+        easter_egg: false,
+    },
+    StageThemeMeta {
+        id: "monolith",
+        name: "Monolith",
+        tagline: "frame one.",
+        default_dock: DockLayout::TwoTierConsole,
+        easter_egg: false,
+    },
+    StageThemeMeta {
+        id: "horizon",
+        name: "Horizon",
+        tagline: "show me the scene.",
+        default_dock: DockLayout::WhisperRail,
+        easter_egg: false,
+    },
+    StageThemeMeta {
+        id: "angel-hour",
+        name: "Angel Hour",
+        tagline: "golden cut.",
+        default_dock: DockLayout::TahoeGlass,
+        easter_egg: true,
+    },
+    StageThemeMeta {
+        id: "late-night-cut",
+        name: "Late Night Cut",
+        tagline: "one more pass.",
+        default_dock: DockLayout::SculptedCradle,
+        easter_egg: true,
+    },
+];
+
+/// Looks up a bundled Stage Theme by ID, falling back to `rain-glass`.
+pub fn stage_theme_by_id(id: &str) -> &'static StageThemeMeta {
+    STAGE_THEMES
+        .iter()
+        .find(|t| t.id == id)
+        .unwrap_or(&STAGE_THEMES[0])
+}
+
+/// Formats an active agent label without invented pet names (`"Agent"`, `"Agent 1"`, `"Agent 2"`).
+pub fn format_agent_label(index: usize, total: usize) -> String {
+    if total <= 1 {
+        "Agent".to_string()
+    } else {
+        format!("Agent {}", index + 1)
+    }
+}
+
+/// Formats seconds as `m:ss` (or `m:ss.ff` for frame-accurate stage clocks).
+pub fn format_timecode(secs: f64, fps: u32) -> String {
+    let clamped = secs.max(0.0);
+    let total_secs = clamped.floor() as u64;
+    let mins = total_secs / 60;
+    let rem_secs = total_secs % 60;
+    let frame = ((clamped - clamped.floor()) * fps.max(1) as f64).floor() as u64;
+    format!("{mins}:{rem_secs:02}.{frame:02}")
+}
+
+/// Formats seconds as short `m:ss` timestamp for chips and durations.
+pub fn format_short_time(secs: f64) -> String {
+    let total_secs = secs.max(0.0).round() as u64;
+    let mins = total_secs / 60;
+    let rem_secs = total_secs % 60;
+    format!("{mins}:{rem_secs:02}")
+}
+
+/// Metadata for a kino video project.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProjectMeta {
+    pub id: String,
+    pub title: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub duration_secs: f64,
+    pub rev: u64,
+    pub updated_label: String,
+    pub aspect_label: String,
+    pub trashed: bool,
+}
+
+impl Default for ProjectMeta {
+    fn default() -> Self {
+        Self {
+            id: "untitled".to_string(),
+            title: "Untitled video".to_string(),
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            duration_secs: 1.0,
+            rev: 1,
+            updated_label: "Just now".to_string(),
+            aspect_label: "16:9 1080p".to_string(),
+            trashed: false,
+        }
+    }
+}
+
+/// Kind of layer bar drawn inside a `18px` timeline row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LayerKind {
+    Video,
+    Text,
+    Shape,
+    VectorRig,
+    Scene3D,
+    Audio,
+    Effect,
+}
+
+/// Single row in the expanded timeline (`TIMELINE_ROW_H = 18px`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TimelineLayer {
+    pub id: String,
+    pub name: String,
+    pub kind: LayerKind,
+    pub start_secs: f64,
+    pub end_secs: f64,
+    pub selected: bool,
+    pub muted: bool,
+    /// When `Some(idx)`, highlights this row with the `idx`-th active agent's color.
+    pub active_agent_index: Option<usize>,
+}
+
+/// Under-stage voice line state locked strictly to the video frame's left and right edges.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VoiceState {
+    pub working: bool,
+    pub headline: String,
+    pub can_undo: bool,
+    pub inline_confirm_prompt: Option<String>,
+    pub active_render: Option<ActiveRender>,
+}
+
+/// Active export/render progress displayed in Topbar `Render` and under-stage `Voice`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ActiveRender {
+    pub format_label: String,
+    pub progress_pct: u8,
+    pub eta_label: String,
+}
+
+/// Collapsible step summary rendered inside an agent `Chat` message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkStep {
+    pub summary: String,
+    pub done: bool,
+}
+
+/// Entry inside Drawer -> `Chat` (merges chat and frame-pinned notes).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChatMessage {
+    pub id: String,
+    pub sender: String,
+    pub is_user: bool,
+    pub text: String,
+    pub timestamp_label: String,
+    pub frame_time_secs: Option<f64>,
+    pub is_frame_note: bool,
+    pub work_steps: Vec<WorkStep>,
+}
+
+/// Single tool call inside Drawer -> `Activity`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolCallItem {
+    pub id: String,
+    pub agent_index: usize,
+    pub summary: String,
+    pub tool_name: String,
+    pub detail: String,
+    pub duration_label: String,
+    pub can_see: bool,
+    pub can_undo: bool,
+    pub inspected_frames: Vec<InspectedFrame>,
+}
+
+/// Inspected frame tile shown inline inside `Activity` when `See` is opened.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InspectedFrame {
+    pub label: String,
+    pub time_secs: f64,
+    pub note: String,
+}
+
+/// Chronological edit turn grouping tool calls inside `Activity`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ActivityTurn {
+    pub id: String,
+    pub number: u32,
+    pub summary: String,
+    pub timestamp_label: String,
+    pub expanded: bool,
+    pub can_undo: bool,
+    pub calls: Vec<ToolCallItem>,
+}
+
+/// Active agent session. Multi-agent Crew controls only appear when `crew.len() >= 2`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrewMember {
+    pub id: String,
+    pub index: usize,
+    pub status: String,
+    pub working: bool,
+    pub held: bool,
+    pub watched: bool,
+    pub task_summary: String,
+}
+
+/// Quality check surfaced in Drawer -> `Project` (and count badge on tab).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CheckSeverity {
+    Ok,
+    Warning,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct QualityCheck {
+    pub id: String,
+    pub severity: CheckSeverity,
+    pub title: String,
+    pub detail: String,
+    pub frame_time_secs: f64,
+}
+
+/// Checkpoint stop listed in `Project` and `Settings > Stops`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StopCheckpoint {
+    pub id: String,
+    pub label: String,
+    pub enabled: bool,
+    pub reached: bool,
+}
+
+/// Attached media file listed in `Project -> Media`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaItem {
+    pub id: String,
+    pub name: String,
+    pub kind_label: String,
+    pub duration_label: String,
+    pub size_label: String,
+}
+
+/// Completed or failed render record in `Project -> Renders`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenderRecord {
+    pub id: String,
+    pub format_label: String,
+    pub output_path: String,
+    pub size_label: String,
+    pub created_label: String,
+    pub succeeded: bool,
+}
+
+/// Single option inside the Unified Decision Overlay (`Try`, `Variants`, `Pick`, `Judge`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionOption {
+    pub id: String,
+    pub letter: char,
+    pub title: String,
+    pub detail: String,
+    pub recommended: bool,
+    pub pick_label: String,
+}
+
+/// Payload rendered by Morphing Stage -> `Decision Overlay`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DecisionPayload {
+    pub kind: DecisionKind,
+    pub question: String,
+    pub context_detail: Option<String>,
+    pub options: Vec<DecisionOption>,
+    pub watched_index: usize,
+    pub span_start_secs: Option<f64>,
+    pub span_end_secs: Option<f64>,
+    pub note_text: String,
+    pub primary_label: String,
+    pub secondary_label: Option<String>,
+    pub reject_label: Option<String>,
+}
+
+/// Payload rendered by Morphing Stage -> `Reference` mode (waveform + plain words, never a big thumbnail).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReferencePayload {
+    pub title: String,
+    pub source_label: String,
+    pub duration_secs: f64,
+    pub tempo_label: String,
+    pub mood_label: String,
+    pub reason: String,
+    pub playing: bool,
+    pub playhead_secs: f64,
+    /// Normalized peak amplitudes in `0.0..=1.0`.
+    pub waveform_peaks: Vec<f32>,
+    /// Normalized beat marker positions in `0.0..=1.0`.
+    pub beat_markers: Vec<f32>,
+}
+
+/// Shot tile inside Morphing Stage -> `Storyboard` mode.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StoryboardShot {
+    pub id: String,
+    pub index: usize,
+    pub title: String,
+    pub duration_secs: f64,
+    pub note: Option<String>,
+    pub selected: bool,
+}
+
+/// Searchable item in `Studio -> Library`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudioLibraryItem {
+    pub id: String,
+    pub title: String,
+    pub category: String,
+    pub summary: String,
+    pub starter_prompt: String,
+}
+
+/// Saved reference or sound item in `Studio -> References`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudioReferenceItem {
+    pub id: String,
+    pub title: String,
+    pub kind_label: String,
+    pub duration_label: String,
+    pub note: String,
+}
+
+/// Share capability link shown in the anchored Share popover.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareLinkItem {
+    pub id: String,
+    pub label: String,
+    pub role_label: String,
+    pub url: String,
+}
+
+/// Persisted user settings reflected across `Settings` and live UI chrome.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsState {
+    pub stage_theme_id: String,
+    pub dock_layout: DockLayout,
+    pub scrim_pct: u8,
+    pub theme_mode: ThemeMode,
+    pub reduce_motion: bool,
+    pub reduce_transparency: bool,
+    pub selected_agent_app: String,
+    pub external_agent_label: Option<String>,
+    pub stop_on_storyboard: bool,
+    pub stop_on_rough_cut: bool,
+    pub stop_on_color: bool,
+    pub stop_on_sound: bool,
+    pub max_helper_agents: u8,
+    pub export_encoder: String,
+    pub export_preset: String,
+    pub storage_path: String,
+    pub storage_used_label: String,
+    pub engine_ready: bool,
+    pub auto_check_updates: bool,
+    pub update_ready_version: Option<String>,
+    pub share_links: Vec<ShareLinkItem>,
+}
+
+impl Default for SettingsState {
+    fn default() -> Self {
+        Self {
+            stage_theme_id: "rain-glass".to_string(),
+            dock_layout: DockLayout::TahoeGlass,
+            scrim_pct: 22,
+            theme_mode: ThemeMode::Dark,
+            reduce_motion: false,
+            reduce_transparency: false,
+            selected_agent_app: "Claude Code".to_string(),
+            external_agent_label: None,
+            stop_on_storyboard: true,
+            stop_on_rough_cut: true,
+            stop_on_color: false,
+            stop_on_sound: false,
+            max_helper_agents: 2,
+            export_encoder: "Apple hardware".to_string(),
+            export_preset: "Final MP4 (1080p)".to_string(),
+            storage_path: "~/Library/Application Support/kino".to_string(),
+            storage_used_label: "420 MB".to_string(),
+            engine_ready: true,
+            auto_check_updates: true,
+            update_ready_version: None,
+            share_links: Vec::new(),
+        }
+    }
+}
+
+/// Complete single-source-of-truth UI state rendered by `crates/kino-ui`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AppState {
+    pub app_version: String,
+    pub screen: AppScreen,
+    pub stage_mode: StageMode,
+    pub drawer_tab: DrawerTab,
+    pub drawer_open: bool,
+    pub drawer_pinned: bool,
+    pub drawer_idle_rail: bool,
+    pub timeline_open: bool,
+    pub follow_agent: bool,
+    pub playing: bool,
+    pub playhead_secs: f64,
+    pub held: bool,
+    pub recording: bool,
+    pub chat_notes_only: bool,
+    pub activity_raw_calls: bool,
+    pub projects_trash_tab: bool,
+    pub overlay: OverlayState,
+
+    // Active project data
+    pub project: ProjectMeta,
+    pub brief_summary: String,
+    pub plan_steps: Vec<String>,
+    pub layers: Vec<TimelineLayer>,
+    pub voice: VoiceState,
+    pub chat_messages: Vec<ChatMessage>,
+    pub activity_turns: Vec<ActivityTurn>,
+    pub crew: Vec<CrewMember>,
+    pub checks: Vec<QualityCheck>,
+    pub stops: Vec<StopCheckpoint>,
+    pub media: Vec<MediaItem>,
+    pub renders: Vec<RenderRecord>,
+
+    // Morphing Stage payloads
+    pub decision: Option<DecisionPayload>,
+    pub reference: Option<ReferencePayload>,
+    pub storyboard: Vec<StoryboardShot>,
+
+    // New Video composer state
+    pub new_video_prompt: String,
+    pub new_video_format: String,
+    pub new_video_attachments: Vec<String>,
+
+    // Secondary screens data
+    pub projects: Vec<ProjectMeta>,
+    pub studio_query: String,
+    pub studio_library: Vec<StudioLibraryItem>,
+    pub studio_references: Vec<StudioReferenceItem>,
+    pub settings: SettingsState,
+    pub status_flash: Option<String>,
+}
+
+/// Alias used by headless snapshot harnesses and backend projections.
+pub type UiSnapshot = AppState;
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self::demo_empty_1s()
+    }
+}
+
+impl AppState {
+    /// Returns `true` when 2 or more active agents are running, enabling the automatic Crew bar.
+    pub fn show_crew_bar(&self) -> bool {
+        self.crew.len() >= 2
+    }
+
+    /// Count of non-ok quality checks surfaced as a small chip on Drawer -> `Project`.
+    pub fn open_check_count(&self) -> usize {
+        self.checks
+            .iter()
+            .filter(|c| c.severity != CheckSeverity::Ok)
+            .count()
+    }
+
+    /// Returns the active Stage Theme metadata.
+    pub fn active_stage_theme(&self) -> &'static StageThemeMeta {
+        stage_theme_by_id(&self.settings.stage_theme_id)
+    }
+
+    /// Minimal empty 1-second project fixture (verifies empty sections are completely omitted).
+    pub fn demo_empty_1s() -> Self {
+        let project = ProjectMeta {
+            id: "empty-1s".to_string(),
+            title: "Untitled video".to_string(),
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            duration_secs: 1.0,
+            rev: 1,
+            updated_label: "Just now".to_string(),
+            aspect_label: "16:9 1080p".to_string(),
+            trashed: false,
+        };
+
+        Self {
+            app_version: "0.9".to_string(),
+            screen: AppScreen::YourVideo,
+            stage_mode: StageMode::Live,
+            drawer_tab: DrawerTab::Chat,
+            drawer_open: true,
+            drawer_pinned: false,
+            drawer_idle_rail: false,
+            timeline_open: true,
+            follow_agent: true,
+            playing: false,
+            playhead_secs: 0.0,
+            held: false,
+            recording: false,
+            chat_notes_only: false,
+            activity_raw_calls: false,
+            projects_trash_tab: false,
+            overlay: OverlayState::None,
+            project: project.clone(),
+            brief_summary: String::new(),
+            plan_steps: Vec::new(),
+            layers: Vec::new(),
+            voice: VoiceState {
+                working: false,
+                headline: "Ready when you are.".to_string(),
+                can_undo: false,
+                inline_confirm_prompt: None,
+                active_render: None,
+            },
+            chat_messages: Vec::new(),
+            activity_turns: Vec::new(),
+            crew: Vec::new(),
+            checks: Vec::new(),
+            stops: Vec::new(),
+            media: Vec::new(),
+            renders: Vec::new(),
+            decision: None,
+            reference: None,
+            storyboard: Vec::new(),
+            new_video_prompt: String::new(),
+            new_video_format: "16:9 1080p".to_string(),
+            new_video_attachments: Vec::new(),
+            projects: vec![project],
+            studio_query: String::new(),
+            studio_library: default_studio_library(),
+            studio_references: Vec::new(),
+            settings: SettingsState::default(),
+            status_flash: None,
+        }
+    }
+
+    /// Populated live project fixture with timeline layers, chat, activity, checks, and renders.
+    pub fn demo_populated() -> Self {
+        let project = ProjectMeta {
+            id: "launch-teaser".to_string(),
+            title: "Autumn launch teaser".to_string(),
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            duration_secs: 18.0,
+            rev: 14,
+            updated_label: "2 min ago".to_string(),
+            aspect_label: "16:9 1080p".to_string(),
+            trashed: false,
+        };
+
+        let mut state = Self::demo_empty_1s();
+        state.project = project.clone();
+        state.playhead_secs = 4.2;
+        state.brief_summary =
+            "Crisp 18-second product teaser cut to a 120 BPM pulse with clean kinetic typography."
+                .to_string();
+        state.plan_steps = vec![
+            "Opening title card on beat 1".to_string(),
+            "Product reveal with 3D studio lighting".to_string(),
+            "Closing tagline and end hold".to_string(),
+        ];
+        state.voice = VoiceState {
+            working: true,
+            headline: "Tightening the opening title beat at 0:04.".to_string(),
+            can_undo: true,
+            inline_confirm_prompt: None,
+            active_render: None,
+        };
+        state.layers = vec![
+            TimelineLayer {
+                id: "l-title".to_string(),
+                name: "Opening title".to_string(),
+                kind: LayerKind::Text,
+                start_secs: 0.0,
+                end_secs: 4.5,
+                selected: true,
+                muted: false,
+                active_agent_index: Some(0),
+            },
+            TimelineLayer {
+                id: "l-rig".to_string(),
+                name: "Animated vector badge".to_string(),
+                kind: LayerKind::VectorRig,
+                start_secs: 2.0,
+                end_secs: 8.5,
+                selected: false,
+                muted: false,
+                active_agent_index: None,
+            },
+            TimelineLayer {
+                id: "l-3d".to_string(),
+                name: "Studio 3D turntable".to_string(),
+                kind: LayerKind::Scene3D,
+                start_secs: 4.0,
+                end_secs: 14.5,
+                selected: false,
+                muted: false,
+                active_agent_index: Some(1),
+            },
+            TimelineLayer {
+                id: "l-grade".to_string(),
+                name: "Warm film grade".to_string(),
+                kind: LayerKind::Effect,
+                start_secs: 0.0,
+                end_secs: 18.0,
+                selected: false,
+                muted: false,
+                active_agent_index: None,
+            },
+            TimelineLayer {
+                id: "l-audio".to_string(),
+                name: "Pulse Bed 120 BPM".to_string(),
+                kind: LayerKind::Audio,
+                start_secs: 0.0,
+                end_secs: 18.0,
+                selected: false,
+                muted: false,
+                active_agent_index: None,
+            },
+        ];
+        state.chat_messages = vec![
+            ChatMessage {
+                id: "m-1".to_string(),
+                sender: "You".to_string(),
+                is_user: true,
+                text: "Make an 18-second launch teaser with bold yellow accents and crisp cuts."
+                    .to_string(),
+                timestamp_label: "14:10".to_string(),
+                frame_time_secs: None,
+                is_frame_note: false,
+                work_steps: Vec::new(),
+            },
+            ChatMessage {
+                id: "m-2".to_string(),
+                sender: "Agent".to_string(),
+                is_user: false,
+                text: "Built the three-beat cut and aligned the opening title to the downbeat."
+                    .to_string(),
+                timestamp_label: "14:11".to_string(),
+                frame_time_secs: None,
+                is_frame_note: false,
+                work_steps: vec![
+                    WorkStep {
+                        summary: "Added opening title typography".to_string(),
+                        done: true,
+                    },
+                    WorkStep {
+                        summary: "Synced Pulse Bed 120 BPM".to_string(),
+                        done: true,
+                    },
+                ],
+            },
+            ChatMessage {
+                id: "m-3".to_string(),
+                sender: "You".to_string(),
+                is_user: true,
+                text: "Bring the title in 4 frames earlier so it hits the snare.".to_string(),
+                timestamp_label: "14:12".to_string(),
+                frame_time_secs: Some(4.2),
+                is_frame_note: true,
+                work_steps: Vec::new(),
+            },
+        ];
+        state.activity_turns = vec![ActivityTurn {
+            id: "turn-3".to_string(),
+            number: 3,
+            summary: "Edit 3: tightened opening title cut".to_string(),
+            timestamp_label: "14:12".to_string(),
+            expanded: true,
+            can_undo: true,
+            calls: vec![
+                ToolCallItem {
+                    id: "call-1".to_string(),
+                    agent_index: 0,
+                    summary: "Shifted opening title start by 4 frames".to_string(),
+                    tool_name: "edit".to_string(),
+                    detail: "Updated opening title layer timing to 0:00.00 through 0:04.15."
+                        .to_string(),
+                    duration_label: "42 ms".to_string(),
+                    can_see: true,
+                    can_undo: true,
+                    inspected_frames: vec![
+                        InspectedFrame {
+                            label: "Before".to_string(),
+                            time_secs: 4.2,
+                            note: "Title enters slightly after beat".to_string(),
+                        },
+                        InspectedFrame {
+                            label: "After".to_string(),
+                            time_secs: 4.07,
+                            note: "Title locks onto snare transient".to_string(),
+                        },
+                    ],
+                },
+                ToolCallItem {
+                    id: "call-2".to_string(),
+                    agent_index: 0,
+                    summary: "Checked contrast on frame 0:04".to_string(),
+                    tool_name: "look".to_string(),
+                    detail: "Verified text legibility over dark studio floor.".to_string(),
+                    duration_label: "118 ms".to_string(),
+                    can_see: true,
+                    can_undo: false,
+                    inspected_frames: Vec::new(),
+                },
+            ],
+        }];
+        state.crew = vec![
+            CrewMember {
+                id: "agent-1".to_string(),
+                index: 0,
+                status: "Editing opening title".to_string(),
+                working: true,
+                held: false,
+                watched: true,
+                task_summary: "Timing typography to beat".to_string(),
+            },
+            CrewMember {
+                id: "agent-2".to_string(),
+                index: 1,
+                status: "Lighting 3D turntable".to_string(),
+                working: true,
+                held: false,
+                watched: false,
+                task_summary: "Adjusting rim light angle".to_string(),
+            },
+        ];
+        state.checks = vec![
+            QualityCheck {
+                id: "chk-1".to_string(),
+                severity: CheckSeverity::Warning,
+                title: "Audio peak near limit".to_string(),
+                detail: "Beat drop reaches -0.4 dBFS at 0:11.".to_string(),
+                frame_time_secs: 11.0,
+            },
+            QualityCheck {
+                id: "chk-2".to_string(),
+                severity: CheckSeverity::Ok,
+                title: "Safe title margins clear".to_string(),
+                detail: "All headlines stay inside title-safe bounds.".to_string(),
+                frame_time_secs: 2.0,
+            },
+        ];
+        state.stops = vec![
+            StopCheckpoint {
+                id: "stop-storyboard".to_string(),
+                label: "Storyboard".to_string(),
+                enabled: true,
+                reached: true,
+            },
+            StopCheckpoint {
+                id: "stop-rough".to_string(),
+                label: "Rough cut".to_string(),
+                enabled: true,
+                reached: false,
+            },
+        ];
+        state.media = vec![
+            MediaItem {
+                id: "med-1".to_string(),
+                name: "pulse-bed-120bpm.wav".to_string(),
+                kind_label: "Audio".to_string(),
+                duration_label: "0:32".to_string(),
+                size_label: "5.4 MB".to_string(),
+            },
+            MediaItem {
+                id: "med-2".to_string(),
+                name: "badge-loop.riv".to_string(),
+                kind_label: "Animated vector (.riv)".to_string(),
+                duration_label: "0:04".to_string(),
+                size_label: "148 KB".to_string(),
+            },
+        ];
+        state.renders = vec![RenderRecord {
+            id: "ren-1".to_string(),
+            format_label: "Draft MP4".to_string(),
+            output_path: "~/Movies/kino/autumn-launch-draft.mp4".to_string(),
+            size_label: "12.8 MB".to_string(),
+            created_label: "5 min ago".to_string(),
+            succeeded: true,
+        }];
+        state.storyboard = vec![
+            StoryboardShot {
+                id: "sh-1".to_string(),
+                index: 1,
+                title: "Opening title card".to_string(),
+                duration_secs: 4.5,
+                note: None,
+                selected: true,
+            },
+            StoryboardShot {
+                id: "sh-2".to_string(),
+                index: 2,
+                title: "Studio 3D reveal".to_string(),
+                duration_secs: 8.5,
+                note: Some("Hold rim light longer".to_string()),
+                selected: false,
+            },
+            StoryboardShot {
+                id: "sh-3".to_string(),
+                index: 3,
+                title: "Closing mark".to_string(),
+                duration_secs: 5.0,
+                note: None,
+                selected: false,
+            },
+        ];
+        state.projects = vec![
+            project,
+            ProjectMeta {
+                id: "product-loop".to_string(),
+                title: "Homepage hero loop".to_string(),
+                width: 1920,
+                height: 1080,
+                fps: 60,
+                duration_secs: 8.0,
+                rev: 6,
+                updated_label: "Yesterday".to_string(),
+                aspect_label: "16:9 1080p".to_string(),
+                trashed: false,
+            },
+            ProjectMeta {
+                id: "vertical-cut".to_string(),
+                title: "Vertical feature reel".to_string(),
+                width: 1080,
+                height: 1920,
+                fps: 30,
+                duration_secs: 15.0,
+                rev: 9,
+                updated_label: "3 days ago".to_string(),
+                aspect_label: "9:16 Vertical".to_string(),
+                trashed: false,
+            },
+        ];
+        state.studio_references = vec![
+            StudioReferenceItem {
+                id: "ref-1".to_string(),
+                title: "Build Up 120 BPM".to_string(),
+                kind_label: "Audio".to_string(),
+                duration_label: "0:28".to_string(),
+                note: "Clean snare drop at 0:14 for the reveal.".to_string(),
+            },
+            StudioReferenceItem {
+                id: "ref-2".to_string(),
+                title: "Monochrome title timing".to_string(),
+                kind_label: "Motion reference".to_string(),
+                duration_label: "0:12".to_string(),
+                note: "Fast ease-out with zero bounce.".to_string(),
+            },
+        ];
+        state
+    }
+
+    /// `New Video` Stage Theme landing state configured with a specific Tahoe glass dock layout.
+    pub fn demo_new_video(dock: DockLayout) -> Self {
+        let mut state = Self::demo_empty_1s();
+        state.screen = AppScreen::YourVideo;
+        state.stage_mode = StageMode::NewVideo;
+        state.drawer_open = false;
+        state.timeline_open = false;
+        state.settings.dock_layout = dock;
+        state.settings.stage_theme_id = "rain-glass".to_string();
+        state.settings.scrim_pct = 22;
+        state.new_video_prompt = String::new();
+        state.new_video_format = "16:9 1080p".to_string();
+        state
+    }
+
+    /// Unified Decision Overlay fixture in `TrySketch` mode (Round 4 layout).
+    pub fn demo_decision_try() -> Self {
+        let mut state = Self::demo_populated();
+        state.screen = AppScreen::YourVideo;
+        state.stage_mode = StageMode::Decision(DecisionKind::TrySketch);
+        state.voice = VoiceState {
+            working: true,
+            headline: "Which opening title entrance fits the cut best?".to_string(),
+            can_undo: true,
+            inline_confirm_prompt: None,
+            active_render: None,
+        };
+        state.decision = Some(DecisionPayload {
+            kind: DecisionKind::TrySketch,
+            question: "Which opening title entrance fits the cut best?".to_string(),
+            context_detail: Some("Covers 0:00 to 0:04 before the 3D reveal.".to_string()),
+            options: vec![
+                DecisionOption {
+                    id: "opt-a".to_string(),
+                    letter: 'A',
+                    title: "Crisp mask wipe".to_string(),
+                    detail: "Slides upward from a tight baseline mask on beat 1.".to_string(),
+                    recommended: true,
+                    pick_label: "Pick A".to_string(),
+                },
+                DecisionOption {
+                    id: "opt-b".to_string(),
+                    letter: 'B',
+                    title: "Hard flash cut".to_string(),
+                    detail: "Instant full-frame yellow flash into dark headline.".to_string(),
+                    recommended: false,
+                    pick_label: "Pick B".to_string(),
+                },
+                DecisionOption {
+                    id: "opt-c".to_string(),
+                    letter: 'C',
+                    title: "Slow tracking settle".to_string(),
+                    detail: "Wide letter spacing pulls smoothly into lock over 1.2s.".to_string(),
+                    recommended: false,
+                    pick_label: "Pick C".to_string(),
+                },
+            ],
+            watched_index: 0,
+            span_start_secs: Some(0.0),
+            span_end_secs: Some(4.5),
+            note_text: String::new(),
+            primary_label: "Pick A".to_string(),
+            secondary_label: None,
+            reject_label: Some("Try another".to_string()),
+        });
+        state
+    }
+
+    /// Full-width `Reference` mode fixture showing an audio waveform and plain words (no stock thumbnail).
+    pub fn demo_reference_sound() -> Self {
+        let mut state = Self::demo_populated();
+        state.screen = AppScreen::YourVideo;
+        state.stage_mode = StageMode::Reference;
+        state.voice = VoiceState {
+            working: true,
+            headline: "Checking beat drops on Build Up at 0:14.".to_string(),
+            can_undo: true,
+            inline_confirm_prompt: None,
+            active_render: None,
+        };
+        state.reference = Some(ReferencePayload {
+            title: "Build Up".to_string(),
+            source_label: "Sound library".to_string(),
+            duration_secs: 28.0,
+            tempo_label: "120 BPM".to_string(),
+            mood_label: "Driving, clean percussion".to_string(),
+            reason: "Testing whether the snare build at 0:14 matches the 3D reveal cut."
+                .to_string(),
+            playing: true,
+            playhead_secs: 14.0,
+            waveform_peaks: vec![
+                0.18, 0.24, 0.20, 0.28, 0.35, 0.30, 0.42, 0.38, 0.46, 0.52, 0.44, 0.58, 0.62,
+                0.55, 0.70, 0.78, 0.85, 0.94, 0.88, 0.76, 0.82, 0.91, 0.74, 0.68, 0.60, 0.66,
+                0.54, 0.48, 0.40, 0.32, 0.25, 0.16,
+            ],
+            beat_markers: vec![0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875],
+        });
+        state
+    }
+}
+
+fn default_studio_library() -> Vec<StudioLibraryItem> {
+    vec![
+        StudioLibraryItem {
+            id: "lib-3d".to_string(),
+            title: "3D scene".to_string(),
+            category: "Motion".to_string(),
+            summary: "Interactive 3D scenes, lighting, and 3D models (.glb).".to_string(),
+            starter_prompt: "Build a lit 3D scene for: ".to_string(),
+        },
+        StudioLibraryItem {
+            id: "lib-vector-rig".to_string(),
+            title: "Animated vector".to_string(),
+            category: "Vector rig".to_string(),
+            summary: "Rigged vector characters, icons, and interactive motion (.riv).".to_string(),
+            starter_prompt: "Build around a rigged animated vector for: ".to_string(),
+        },
+        StudioLibraryItem {
+            id: "lib-color".to_string(),
+            title: "Color finish".to_string(),
+            category: "Look".to_string(),
+            summary: "Color looks, hue adjustments, color grades (.cube), and film finish."
+                .to_string(),
+            starter_prompt: "Apply a color finish to match: ".to_string(),
+        },
+        StudioLibraryItem {
+            id: "lib-cutout".to_string(),
+            title: "Subject cut-out".to_string(),
+            category: "Footage".to_string(),
+            summary: "Isolate a person or product from the background to layer typography behind."
+                .to_string(),
+            starter_prompt: "Cut out the main subject and place titles behind: ".to_string(),
+        },
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_labels_use_plain_names_and_crew_threshold() {
+        assert_eq!(format_agent_label(0, 1), "Agent");
+        assert_eq!(format_agent_label(0, 2), "Agent 1");
+        assert_eq!(format_agent_label(1, 2), "Agent 2");
+
+        let empty = AppState::demo_empty_1s();
+        assert!(!empty.show_crew_bar());
+
+        let populated = AppState::demo_populated();
+        assert!(populated.show_crew_bar());
+        assert_eq!(populated.open_check_count(), 1);
+    }
+
+    #[test]
+    fn demo_fixtures_avoid_forbidden_copy() {
+        let fixtures = [
+            AppState::demo_empty_1s(),
+            AppState::demo_populated(),
+            AppState::demo_new_video(DockLayout::TahoeGlass),
+            AppState::demo_decision_try(),
+            AppState::demo_reference_sound(),
+        ];
+
+        for fixture in fixtures {
+            let json = serde_json::to_string(&fixture).expect("serialize fixture");
+            assert!(!json.contains('\u{2014}'), "em dash found in fixture");
+            assert!(!json.contains("Rive"), "trademark found in fixture");
+            assert!(!json.contains(" · "), "dot-separated string found in fixture");
+        }
+    }
+
+    #[test]
+    fn stage_themes_registry_has_all_twelve_packs() {
+        assert_eq!(STAGE_THEMES.len(), 12);
+        let core_count = STAGE_THEMES.iter().filter(|t| !t.easter_egg).count();
+        let secret_count = STAGE_THEMES.iter().filter(|t| t.easter_egg).count();
+        assert_eq!(core_count, 10);
+        assert_eq!(secret_count, 2);
+        assert_eq!(stage_theme_by_id("rain-glass").name, "Rain Glass");
+        assert_eq!(stage_theme_by_id("late-night-cut").name, "Late Night Cut");
+        assert_eq!(stage_theme_by_id("unknown").id, "rain-glass");
+    }
+
+    #[test]
+    fn timecode_formatting_is_clean() {
+        assert_eq!(format_timecode(0.0, 30), "0:00.00");
+        assert_eq!(format_timecode(4.5, 30), "0:04.15");
+        assert_eq!(format_short_time(74.0), "1:14");
+    }
+}

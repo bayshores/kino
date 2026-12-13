@@ -3645,6 +3645,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kino-app"
+version = "0.1.0"
+dependencies = [
+ "clap 4.6.10",
+ "gpui",
+ "gpui_platform",
+ "kino-ui",
+]
+
+[[package]]
 name = "kino-audio"
 version = "0.1.0"
 dependencies = [
@@ -3948,6 +3958,17 @@ dependencies = [
  "unicode-normalization",
  "unicode-script",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "kino-ui"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "gpui_platform",
+ "png",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

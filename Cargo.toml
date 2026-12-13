@@ -19,6 +19,8 @@ members = [
     "crates/kino-server",
     "crates/kino-mcp",
     "crates/kino-cli",
+    "crates/kino-ui",
+    "crates/kino-app",
     "crates/spike-gpui-video",
     "crates/spike-wgpu-surface",
     "crates/spike-a11y",
@@ -47,6 +49,7 @@ kino-agent = { path = "crates/kino-agent" }
 kino-server = { path = "crates/kino-server" }
 kino-mcp = { path = "crates/kino-mcp" }
 kino-cli = { path = "crates/kino-cli" }
+kino-ui = { path = "crates/kino-ui" }
 axum = { version = "0.8", features = ["ws", "multipart", "macros"] }
 tower-http = { version = "0.6", features = ["cors", "fs", "limit"] }
 tokio-stream = "0.1"
@@ -60,7 +63,7 @@ bytes = "1"
 libc = "0.2"
 url = "2"
 gpui = "0.3"
-gpui_platform = { version = "0.3", features = ["runtime_shaders", "font-kit"] }
+gpui_platform = { version = "0.3", features = ["runtime_shaders", "font-kit", "test-support"] }
 wgpu = "31"
 bytemuck = { version = "1", features = ["derive"] }
 resvg = "0.49"

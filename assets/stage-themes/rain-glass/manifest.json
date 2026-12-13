@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "id": "rain-glass",
+  "name": "Rain Glass",
+  "tagline": "what's the edit?",
+  "placeholder": "drop clips, a song, or the vibe you want...",
+  "cta": "Roll",
+  "mode": "dark",
+  "dock": "tahoe-glass",
+  "alignment": "center",
+  "accent": "#8faec9",
+  "scrim": 0.22,
+  "video": "loop.mp4",
+  "poster": "poster.webp",
+  "hero": "hero.svg",
+  "author": "kino",
+  "builtin": true,
+  "easterEgg": false
+}

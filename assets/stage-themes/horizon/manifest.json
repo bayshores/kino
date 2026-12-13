@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "id": "horizon",
+  "name": "Horizon",
+  "tagline": "show me the scene.",
+  "placeholder": "sketch the world, shot scale, or drop a reference...",
+  "cta": "Go",
+  "mode": "dark",
+  "dock": "whisper-rail",
+  "alignment": "center",
+  "accent": "#6182a8",
+  "scrim": 0.20,
+  "video": "loop.mp4",
+  "poster": "poster.webp",
+  "hero": "hero.svg",
+  "author": "kino",
+  "builtin": true,
+  "easterEgg": false
+}
