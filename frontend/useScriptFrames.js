@@ -59,17 +59,19 @@ async function imageBytes(src, maxBytes = MAX_IMAGE_BYTES, signal = undefined) {
 }
 
 // The library modules the script imports, as text, loaded once per page (the frame fetches nothing).
+// The shared fetch does not take one mount's abort signal, so canceling one mount (e.g. a resize
+// or StrictMode remount) cannot poison libraryCache for the next mount.
 const libraryCache = new Map();
-async function libraryTexts(script, signal = undefined) {
+async function libraryTexts(script) {
   const texts = {};
   for (const name of scriptLibraryNames(script)) {
-    if (!libraryCache.has(name)) libraryCache.set(name, fetch(`${SCRIPT_LIBRARY_PATH}?name=${encodeURIComponent(name)}`, signal ? { signal } : undefined)
+    if (!libraryCache.has(name)) libraryCache.set(name, fetch(`${SCRIPT_LIBRARY_PATH}?name=${encodeURIComponent(name)}`)
       .then((response) => (response.ok ? response.text() : Promise.reject(new Error(String(response.status)))))
       .catch((error) => { libraryCache.delete(name); throw error; }));
     texts[name] = await libraryCache.get(name);
   }
   // The model loader imports the library itself.
-  if (texts["three/addons/loaders/GLTFLoader.js"] && !texts.three) return { ...texts, ...(await libraryTexts('import * as THREE from "three";', signal)) };
+  if (texts["three/addons/loaders/GLTFLoader.js"] && !texts.three) return { ...texts, ...(await libraryTexts('import * as THREE from "three";')) };
   return texts;
 }
 
@@ -112,18 +114,28 @@ async function videoPicture(slot, key, src, time, maxWidth, maxHeight) {
     slot.videos.set(key, entry);
   }
   const video = entry.element;
-  if (video.readyState < 1 && !(await once(video, "loadedmetadata", VIDEO_READY_MS))) return null;
+  if (video.readyState < 2 && !(await once(video, "loadeddata", VIDEO_READY_MS))) return null;
   const end = Number.isFinite(video.duration) && video.duration > 0 ? Math.max(0, video.duration - 0.002) : Infinity;
   const wanted = Math.min(Math.max(0, time), end);
-  if (Math.abs(video.currentTime - wanted) > 0.001 || video.readyState < 2) {
+  const seekTo = async (target) => {
     const seeked = once(video, "seeked", VIDEO_SEEK_MS);
-    video.currentTime = wanted;
-    if (!(await seeked)) return null;
-  }
+    video.currentTime = target;
+    if (!(await seeked)) return false;
+    return video.readyState >= 2 || once(video, "canplay", VIDEO_SEEK_MS);
+  };
+  if (Math.abs(video.currentTime - wanted) > 0.001 && !(await seekTo(wanted))) return null;
   if (!(video.videoWidth > 0 && video.videoHeight > 0)) return null;
   const scale = Math.min(1, maxWidth / video.videoWidth, maxHeight / video.videoHeight);
   const size = scale < 1 ? { resizeWidth: Math.max(1, Math.round(video.videoWidth * scale)), resizeHeight: Math.max(1, Math.round(video.videoHeight * scale)), resizeQuality: "medium" } : {};
-  return createImageBitmap(video, size).catch(() => null);
+  try {
+    return await createImageBitmap(video, size);
+  } catch {
+    // A detached <video> at t=0 can report readyState 4 before Chromium decodes its first frame;
+    // nudging a seek within frame 0 forces the decoder to produce a usable frame.
+    const nudge = Math.abs(video.currentTime - wanted) <= 0.001 ? Math.min(end, wanted + 0.001) : wanted;
+    if (!(await seekTo(nudge))) return null;
+    return createImageBitmap(video, size).catch(() => null);
+  }
 }
 
 // A request's video pictures, {key: ImageBitmap|null}.
@@ -227,7 +239,7 @@ export function useScriptFrames(scene, time, { active = true, container } = {}) 
     try {
       for (const [key, src] of Object.entries(wanted.mount.images)) images[key] = await imageBytes(src, MAX_IMAGE_BYTES, controller.signal);
       for (const [key, src] of Object.entries(wanted.mount.models ?? {})) models[key] = await imageBytes(src, MAX_MODEL_BYTES, controller.signal);
-      libraries = await libraryTexts(wanted.mount.script, controller.signal);
+      libraries = await libraryTexts(wanted.mount.script);
     } catch {
       // A picture or model that cannot be loaded is none, as for an image layer.
     }
