@@ -78,3 +78,6 @@ pub use store::{
     ProjectStore, ProjectSummary, ReadonlyProjectEntry, SaveEasingInput, SaveTextEffectInput,
     UpdateProjectOptions, UpdateProjectResult,
 };
+
+/// Alias for [`ProjectStore`] used by higher-level service crates.
+pub type Store = ProjectStore;

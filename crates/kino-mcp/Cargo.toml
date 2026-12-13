@@ -1,0 +1,19 @@
+[package]
+name = "kino-mcp"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+kino-schema = { workspace = true }
+kino-store = { workspace = true }
+kino-agent = { workspace = true }
+kino-platform = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+libc = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }

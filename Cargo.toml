@@ -15,6 +15,10 @@ members = [
     "crates/kino-audio",
     "crates/kino-ml",
     "crates/kino-platform",
+    "crates/kino-agent",
+    "crates/kino-server",
+    "crates/kino-mcp",
+    "crates/kino-cli",
     "crates/spike-gpui-video",
     "crates/spike-wgpu-surface",
     "crates/spike-a11y",
@@ -39,6 +43,22 @@ kino-render-gpu = { path = "crates/kino-render-gpu" }
 kino-audio = { path = "crates/kino-audio" }
 kino-ml = { path = "crates/kino-ml" }
 kino-platform = { path = "crates/kino-platform" }
+kino-agent = { path = "crates/kino-agent" }
+kino-server = { path = "crates/kino-server" }
+kino-mcp = { path = "crates/kino-mcp" }
+kino-cli = { path = "crates/kino-cli" }
+axum = { version = "0.8", features = ["ws", "multipart", "macros"] }
+tower-http = { version = "0.6", features = ["cors", "fs", "limit"] }
+tokio-stream = "0.1"
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+clap = { version = "4", features = ["derive"] }
+rust-embed = "8"
+mime_guess = "2"
+strsim = "0.11"
+bytes = "1"
+libc = "0.2"
+url = "2"
 gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["runtime_shaders", "font-kit"] }
 wgpu = "31"
@@ -80,7 +100,7 @@ unicode-normalization = "0.1"
 unicode-script = "0.5"
 flate2 = "1"
 lru = "0.19"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "process", "fs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "process", "fs", "net", "signal"] }
 objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-app-kit = "0.3"
