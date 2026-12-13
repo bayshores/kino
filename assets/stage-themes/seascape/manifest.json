@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "id": "seascape",
+  "name": "Seascape",
+  "tagline": "what's in your head?",
+  "placeholder": "pitch a mood, a cut, or drop footage here...",
+  "cta": "Roll",
+  "mode": "dark",
+  "dock": "two-tier-console",
+  "alignment": "center",
+  "accent": "#5b84b1",
+  "scrim": 0.22,
+  "video": "loop.mp4",
+  "poster": "poster.webp",
+  "hero": "hero.svg",
+  "author": "kino",
+  "builtin": true,
+  "easterEgg": false
+}

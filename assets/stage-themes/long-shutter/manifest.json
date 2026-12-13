@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "id": "long-shutter",
+  "name": "Long Shutter",
+  "tagline": "make it move.",
+  "placeholder": "name the motion, pace, or drop a track to cut to...",
+  "cta": "Make it",
+  "mode": "dark",
+  "dock": "split-islands",
+  "alignment": "center",
+  "accent": "#a6b8cc",
+  "scrim": 0.20,
+  "video": "loop.mp4",
+  "poster": "poster.webp",
+  "hero": "hero.svg",
+  "author": "kino",
+  "builtin": true,
+  "easterEgg": false
+}
