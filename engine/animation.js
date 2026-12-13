@@ -7,7 +7,7 @@ import { isAnimationCompatible } from "./animationCompatibility.js";
 import { isVisibilityOperation, VISIBILITY_TIME_TOLERANCE, visibleByOperations } from "./visibilityOps.js";
 import { enabledAnimations } from "./animationEnabled.js";
 import { interpolatePaint, mixHexColor } from "./paintInterpolation.js";
-import { interpolateShadowChannels } from "./shadowChannels.js";
+import { SHADOW_CHANNELS, interpolateShadowChannels, normalizeShadowChannels } from "./shadowChannels.js";
 import { isResizeAnchor, resizableSides, resizeAnchorShift } from "./resizeAnchor.js";
 import { layoutText, resizeTextLayer } from "./textLayout.js";
 import { textUnitGroup } from "./textUnitGeometry.js";
@@ -580,19 +580,36 @@ export function holdsFromBeforeStart(animation) {
   return animation.fill === "both" && !animation.fromCurrent;
 }
 
+function shadowChannelsOf(animation) {
+  return normalizeShadowChannels(animation.shadowChannels) ?? SHADOW_CHANNELS;
+}
+
+function claimKeys(claimed, keys, animation) {
+  for (const key of keys) {
+    if (key === "shadow") for (const channel of shadowChannelsOf(animation)) claimed.add(`shadow:${channel}`);
+    else claimed.add(key);
+  }
+}
+
 function applyBeforeStart(target, animation, from, to, keys, claimed, onlyKeys, start, before, onResize, reportTransform) {
   if (animation.kind === "in") {
     let changed = false;
     for (const key of Object.keys(from)) {
-      if ((onlyKeys && !onlyKeys.includes(key)) || claimed.has(key)) continue;
+      if (onlyKeys && !onlyKeys.includes(key)) continue;
+      if (key === "shadow") {
+        const unclaimed = shadowChannelsOf(animation).filter((channel) => !claimed.has(`shadow:${channel}`));
+        if (!unclaimed.length) continue;
+        changed = true;
+        target.shadow = interpolateShadowChannels(target.shadow, from.shadow, to.shadow, 0, unclaimed);
+        continue;
+      }
+      if (claimed.has(key)) continue;
       changed = true;
-      target[key] = key === "shadow"
-        ? interpolateShadowChannels(target.shadow, from[key], to[key], 0, animation.shadowChannels)
-        : key === "axes"
-          ? { ...target.axes, ...interpolateAxes(from.axes, to.axes, 0, target) }
-          : key === "values"
-            ? { ...target.values, ...cloneData(from.values, "animation.from.values") }
-            : cloneData(from[key], `animation.from.${key}`);
+      target[key] = key === "axes"
+        ? { ...target.axes, ...interpolateAxes(from.axes, to.axes, 0, target) }
+        : key === "values"
+          ? { ...target.values, ...cloneData(from.values, "animation.from.values") }
+          : cloneData(from[key], `animation.from.${key}`);
     }
     if (Object.hasOwn(from, "effectPreset") && (!onlyKeys || onlyKeys.includes("effectPreset")) && !claimed.has("effectPreset"))
       target._effectPresetOperation = { id: animation.id, start: animation.start };
@@ -606,7 +623,16 @@ function applyBeforeStart(target, animation, from, to, keys, claimed, onlyKeys, 
     }
   } else if (holdsFromBeforeStart(animation)) {
     for (const key of keys) {
-      if (Object.hasOwn(from, key) && !claimed.has(key)) {
+      if (!Object.hasOwn(from, key)) continue;
+      if (key === "shadow") {
+        const unclaimed = shadowChannelsOf(animation).filter((channel) => !claimed.has(`shadow:${channel}`));
+        if (!unclaimed.length) continue;
+        target.shadow = unclaimed.length === SHADOW_CHANNELS.length
+          ? cloneData(from.shadow, "animation.from.shadow")
+          : interpolateShadowChannels(target.shadow, from.shadow, to.shadow, 0, unclaimed);
+        continue;
+      }
+      if (!claimed.has(key)) {
         target[key] = key === "values"
           ? { ...target.values, ...cloneData(from.values, "animation.from.values") }
           : cloneData(from[key], `animation.from.${key}`);
@@ -688,11 +714,11 @@ function applyOperations(target, layer, ordered, time, options, {
     if (time < start) {
       if (!hiddenAhead) {
         applyBeforeStart(target, animation, from, to, keys, claimed, onlyKeys, start, before, onResize, reportTransform);
-        for (const key of keys) claimed.add(key);
+        claimKeys(claimed, keys, animation);
       }
       continue;
     }
-    for (const key of keys) claimed.add(key);
+    claimKeys(claimed, keys, animation);
 
     const duration = numberForAnimation(animation.duration, 0);
     const local = behaviorTime(animation, time - start, duration);
