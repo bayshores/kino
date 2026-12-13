@@ -1,9 +1,15 @@
 //! Differential parity test harness comparing Node JS reference engine modules
-//! against the Rust Phase 1 crates (`kino-schema`, `kino-geom`, `kino-text`, `kino-anim`).
+//! against the Rust Phase 1, 2, and 3 crates (`kino-schema`, `kino-geom`, `kino-text`,
+//! `kino-anim`, `kino-audio-plan`, `kino-ops`, `kino-blocks`, `kino-quality`, `kino-store`).
 
 pub use kino_anim;
+pub use kino_audio_plan;
+pub use kino_blocks;
 pub use kino_geom;
+pub use kino_ops;
+pub use kino_quality;
 pub use kino_schema;
+pub use kino_store;
 pub use kino_text;
 
 use serde_json::Value;

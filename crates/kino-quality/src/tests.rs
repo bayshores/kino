@@ -1,0 +1,1075 @@
+//! Comprehensive unit tests and 60-layer performance benchmark for `kino-quality`.
+
+use std::collections::{BTreeMap, HashSet};
+use std::time::Instant;
+
+use kino_schema::{
+    create_document, create_layer, create_scene, Animation, CheckWaiver, ClipLink, Cue, CueKind,
+    Document, FrameRate, Layer, LayerRole, LayerType, Paint, Scene, TextCase, VideoType,
+    VisibilityAnimation,
+};
+use serde_json::json;
+
+use crate::auto_fix::{fix_ops_for, keep_layouts};
+use crate::catalog::{
+    blocks_final, check_scene, rule_of, run_quality, taste_notes, FINAL_GATES, RULES, SILENCED_BY,
+    TASTE_RULES, TASTE_WARNINGS,
+};
+use crate::check_view::{create_check_view, CheckViewOptions};
+use crate::pixels::{FrameProvider, RgbaFrame};
+use crate::signatures::{
+    layout_distance, layout_moments, layout_signature, same_type, shape_of, structure_signature,
+    type_signature,
+};
+use crate::techniques::{technique_counts, techniques_line, techniques_used, TECHNIQUES};
+use crate::types::{
+    CheckContext, CheckOptions, Finding, FixSpec, HouseMemoryEntry, HouseMoment, MediaSize,
+    QualityError, ReferenceFingerprint, ReferenceSpec, ScriptIssue, Severity, StyleContext,
+    StyleSpineBeat,
+};
+use crate::waivers::{stale_waivers, waiver_for};
+
+// ---------------------------------------------------------------- Test helpers
+
+fn solid_frame(width: u32, height: u32, r: u8, g: u8, b: u8, a: u8) -> RgbaFrame {
+    RgbaFrame::solid(width, height, [r, g, b, a])
+}
+
+fn checkerboard_frame(width: u32, height: u32) -> RgbaFrame {
+    let mut data = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let v = if (x + y) % 2 == 0 { 255 } else { 0 };
+            data.extend_from_slice(&[v, v, v, 255]);
+        }
+    }
+    RgbaFrame {
+        width,
+        height,
+        pixels: data,
+        cover: None,
+        script_issues: Vec::new(),
+    }
+}
+
+struct FnFrameProvider<F>
+where
+    F: Fn(&str, f64, u32, u32) -> Result<RgbaFrame, QualityError> + Send + Sync,
+{
+    func: F,
+}
+
+impl<F> FrameProvider for FnFrameProvider<F>
+where
+    F: Fn(&str, f64, u32, u32) -> Result<RgbaFrame, QualityError> + Send + Sync,
+{
+    fn render_rgba(
+        &self,
+        scene_id: &str,
+        time: f64,
+        width: u32,
+        height: u32,
+    ) -> Result<RgbaFrame, QualityError> {
+        (self.func)(scene_id, time, width, height)
+    }
+}
+
+fn make_doc_and_scene(duration: f64) -> (Document, Scene) {
+    let mut doc = create_document();
+    doc.name = "Test Project".to_string();
+    doc.fps = Some(FrameRate { num: 30, den: 1 });
+    let mut scene = create_scene();
+    scene.name = "Main".to_string();
+    scene.width = 1920.0;
+    scene.height = 1080.0;
+    scene.duration = duration;
+    scene.background = Paint::solid("#141821");
+    doc.scenes = vec![scene.clone()];
+    (doc, scene)
+}
+
+fn make_show_hide(id: &str, start: f64, end: f64, duration: f64) -> Vec<Animation> {
+    let mut anims = Vec::new();
+    if start > 0.01 {
+        anims.push(Animation::Hide(VisibilityAnimation {
+            id: format!("{id}_hide0"),
+            name: String::new(),
+            start: 0.0,
+            enabled: Some(true),
+            extra: BTreeMap::new(),
+        }));
+        anims.push(Animation::Show(VisibilityAnimation {
+            id: format!("{id}_show"),
+            name: String::new(),
+            start,
+            enabled: Some(true),
+            extra: BTreeMap::new(),
+        }));
+    }
+    if end < duration - 0.01 {
+        anims.push(Animation::Hide(VisibilityAnimation {
+            id: format!("{id}_hide1"),
+            name: String::new(),
+            start: end,
+            enabled: Some(true),
+            extra: BTreeMap::new(),
+        }));
+    }
+    anims
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_text_layer(
+    id: &str,
+    text: &str,
+    x: f64,
+    y: f64,
+    font_size: f64,
+    start: f64,
+    end: f64,
+    scene_dur: f64,
+) -> Layer {
+    let mut l = create_layer(LayerType::Text);
+    l.id = id.to_string();
+    l.name = id.to_string();
+    l.text = text.to_string();
+    l.x = x;
+    l.y = y;
+    l.width = (text.len() as f64 * font_size * 0.6).max(200.0);
+    l.height = font_size * 1.4;
+    l.font_size = font_size;
+    l.font_family = "Space Grotesk".to_string();
+    l.fill = Paint::solid("#f2f4f8");
+    l.animations.extend(make_show_hide(id, start, end, scene_dur));
+    l
+}
+
+fn make_timed_anim(
+    id: &str,
+    prop: &str,
+    from: f64,
+    to: f64,
+    start: f64,
+    end: f64,
+    easing: &str,
+) -> Animation {
+    serde_json::from_value(json!({
+        "id": id,
+        "name": "",
+        "kind": "custom",
+        "start": start,
+        "duration": (end - start).max(0.01),
+        "easing": easing,
+        "from": { prop: from },
+        "to": { prop: to },
+        "enabled": true
+    }))
+    .expect("valid timed animation")
+}
+
+// ---------------------------------------------------------------- 1. Catalog parity & counts
+
+#[test]
+fn catalog_matches_exact_153_rule_counts_and_flags() {
+    assert_eq!(RULES.len(), 153, "must register all 153 quality rules");
+
+    let mut seen = HashSet::new();
+    let mut errors = 0usize;
+    let mut warns = 0usize;
+    let mut infos = 0usize;
+    let mut pixels = 0usize;
+    let mut finals = 0usize;
+    let mut ask_only = 0usize;
+    let mut unlisted = 0usize;
+    let mut taste = 0usize;
+
+    for r in RULES {
+        assert!(seen.insert(r.code), "duplicate rule code: {}", r.code);
+        match r.severity {
+            Severity::Error => errors += 1,
+            Severity::Warn => warns += 1,
+            Severity::Info => infos += 1,
+        }
+        if r.needs_pixels {
+            pixels += 1;
+        }
+        if r.final_only {
+            finals += 1;
+        }
+        if r.ask_only {
+            ask_only += 1;
+        }
+        if r.unlisted {
+            unlisted += 1;
+        }
+        if r.taste {
+            taste += 1;
+            assert!(
+                TASTE_RULES.contains(&r.code),
+                "rule {} marked taste=true but missing from TASTE_RULES",
+                r.code
+            );
+        }
+    }
+
+    assert_eq!(errors, 28, "exact error gate count");
+    assert_eq!(warns, 109, "exact warn rule count");
+    assert_eq!(infos, 16, "exact info rule count");
+    assert_eq!(pixels, 13, "exact pixel rule count");
+    assert_eq!(finals, 2, "exact final_only gate count");
+    assert_eq!(ask_only, 1, "exact ask_only count");
+    assert_eq!(unlisted, 1, "exact unlisted count");
+    assert_eq!(taste, 17, "exact taste rule count");
+    assert_eq!(TASTE_RULES.len(), 17);
+    assert_eq!(TASTE_WARNINGS.len(), 8);
+    assert_eq!(FINAL_GATES, &["signature_missing", "effect_fit"]);
+    assert_eq!(SILENCED_BY.len(), 5);
+
+    let expected_pixels = [
+        "contrast",
+        "flashing",
+        "luma_jump",
+        "frozen_picture",
+        "script_layer_error",
+        "source_jump",
+        "dark_under_title",
+        "text_on_busy",
+        "small_on_empty",
+        "script_layer_empty",
+        "render_artifact",
+        "reference_drift",
+        "reference_range",
+    ];
+    for code in expected_pixels {
+        let spec = rule_of(code).expect("pixel rule exists");
+        assert!(spec.needs_pixels, "{code} must require pixels");
+    }
+}
+
+// ---------------------------------------------------------------- 2. Waivers & final gating
+
+#[test]
+fn waivers_clear_matching_findings_and_report_stale_ones() {
+    let (mut doc, mut scene) = make_doc_and_scene(4.0);
+    let mut title = make_text_layer("t1", "Hello world", 200.0, 200.0, 64.0, 0.0, 4.0, 4.0);
+    title.animations.push(make_timed_anim(
+        "a1", "x", 200.0, 600.0, 0.2, 1.2, "linear",
+    ));
+    scene.layers.push(title);
+    doc.scenes = vec![scene.clone()];
+
+    let ctx = CheckContext::new();
+    let opts = CheckOptions {
+        codes: Some(vec!["linear_motion".to_string()]),
+        pixels: false,
+        sample_fps: Some(30.0),
+        reuse_still: true,
+    };
+
+    let rep1 = check_scene(&doc, &scene, &opts, &ctx).unwrap();
+    assert_eq!(rep1.counts.error, 1);
+    assert!(rep1.final_render_blocked);
+
+    doc.check_waivers = Some(vec![
+        CheckWaiver {
+            code: "linear_motion".to_string(),
+            target: "t1".to_string(),
+            reason: "Intentional mechanical crawl".to_string(),
+            detail: None,
+            extra: BTreeMap::new(),
+        },
+        CheckWaiver {
+            code: "safe_zone".to_string(),
+            target: "nonexistent".to_string(),
+            reason: "Old waiver".to_string(),
+            detail: None,
+            extra: BTreeMap::new(),
+        },
+    ]);
+
+    let rep2 = check_scene(&doc, &scene, &opts, &ctx).unwrap();
+    assert_eq!(rep2.counts.error, 0);
+    assert_eq!(rep2.counts.waived, 1);
+    assert!(!rep2.final_render_blocked);
+    assert_eq!(rep2.stale_waivers.len(), 1);
+    assert_eq!(rep2.stale_waivers[0].code, "safe_zone");
+
+    let view = create_check_view(&doc, &scene.id, &CheckViewOptions::default()).unwrap();
+    let jc = Finding::new("jump_cut", Severity::Warn, "jump cut")
+        .with_item("shot_b")
+        .with_items(vec!["shot_a".to_string(), "shot_b".to_string()])
+        .with_other("shot_a");
+    let w = vec![CheckWaiver {
+        code: "jump_cut".to_string(),
+        target: "shot_a".to_string(),
+        reason: "stylistic jump".to_string(),
+        detail: None,
+        extra: BTreeMap::new(),
+    }];
+    assert!(waiver_for(&jc, &view, &w).is_none());
+    let matched = crate::waivers::waivers_for(&jc, &view, &w);
+    assert!(matched.waiver.is_some());
+    let mut used = HashSet::new();
+    used.insert(0usize);
+    assert!(stale_waivers(&w, &used, false).is_empty());
+}
+
+#[test]
+fn taste_notes_and_blocks_final_behave_like_js() {
+    let f_taste = Finding::new("restraint", Severity::Warn, "msg");
+    let f_defect = Finding::new("hold", Severity::Warn, "msg");
+    let f_final = Finding::new("signature_missing", Severity::Warn, "msg");
+    assert!(!blocks_final(&f_taste, true));
+    assert!(blocks_final(&f_defect, true));
+    assert!(!blocks_final(&f_defect, false));
+    assert!(blocks_final(&f_final, false));
+    assert_eq!(
+        taste_notes(&[f_taste.clone(), f_taste, f_defect]),
+        "restraint x2"
+    );
+}
+
+// ---------------------------------------------------------------- 3. Synthetic pixel rules
+
+#[test]
+fn pixel_contrast_catches_dark_text_on_dark_frame_and_passes_white() {
+    let (mut doc, mut scene) = make_doc_and_scene(2.0);
+    let mut bad = make_text_layer(
+        "dark-text",
+        "Unreadable Copy",
+        300.0,
+        400.0,
+        48.0,
+        0.0,
+        2.0,
+        2.0,
+    );
+    bad.fill = Paint::solid("#1e2028");
+    scene.layers.push(bad);
+    doc.scenes = vec![scene.clone()];
+
+    let dark_provider = FnFrameProvider {
+        func: |_sid, _t, w, h| Ok(solid_frame(w, h, 20, 22, 28, 255)),
+    };
+    let ctx = CheckContext::new().with_frame_provider(&dark_provider);
+    let opts = CheckOptions {
+        codes: Some(vec!["contrast".to_string()]),
+        pixels: true,
+        sample_fps: Some(15.0),
+        reuse_still: true,
+    };
+    let rep = check_scene(&doc, &scene, &opts, &ctx).unwrap();
+    assert!(
+        rep.findings.iter().any(|f| f.rule == "contrast"),
+        "expected contrast finding on dark-on-dark"
+    );
+
+    scene.layers[0].fill = Paint::solid("#ffffff");
+    doc.scenes = vec![scene.clone()];
+    let rep_ok = check_scene(&doc, &scene, &opts, &ctx).unwrap();
+    assert!(
+        rep_ok.findings.is_empty(),
+        "white on dark should pass contrast"
+    );
+}
+
+#[test]
+fn pixel_flashing_detects_strobe_over_3hz() {
+    let (mut doc, mut scene) = make_doc_and_scene(1.2);
+    // Add a full-frame layer whose opacity alternates 10 times/sec (>3 Hz)
+    let mut strobe_layer = create_layer(LayerType::Rectangle);
+    strobe_layer.id = "strobe".to_string();
+    strobe_layer.name = "strobe".to_string();
+    strobe_layer.width = 1920.0;
+    strobe_layer.height = 1080.0;
+    strobe_layer.fill = Paint::solid("#ffffff");
+    for k in 0..10 {
+        let t0 = k as f64 * 0.1;
+        let from_op = if k % 2 == 0 { 0.0 } else { 1.0 };
+        let to_op = if k % 2 == 0 { 1.0 } else { 0.0 };
+        strobe_layer.animations.push(make_timed_anim(
+            &format!("fl_{k}"),
+            "opacity",
+            from_op,
+            to_op,
+            t0,
+            t0 + 0.08,
+            "linear",
+        ));
+    }
+    scene.layers.push(strobe_layer);
+    doc.scenes = vec![scene.clone()];
+
+    let strobe = FnFrameProvider {
+        func: |_sid, t, w, h| {
+            let phase = (t * 10.0).floor() as i64;
+            if phase % 2 == 0 {
+                Ok(solid_frame(w, h, 250, 250, 250, 255))
+            } else {
+                Ok(solid_frame(w, h, 5, 5, 5, 255))
+            }
+        },
+    };
+    let ctx = CheckContext::new().with_frame_provider(&strobe);
+    let opts = CheckOptions {
+        codes: Some(vec!["flashing".to_string()]),
+        pixels: true,
+        sample_fps: Some(30.0),
+        reuse_still: true,
+    };
+    let rep = check_scene(&doc, &scene, &opts, &ctx).unwrap();
+    assert!(
+        rep.findings
+            .iter()
+            .any(|f| f.rule == "flashing" && f.severity == Severity::Error),
+        "expected flashing error"
+    );
+}
+
+#[test]
+fn pixel_luma_jump_and_frozen_picture_and_dark_under_title_and_busy() {
+    let (mut doc, mut scene) = make_doc_and_scene(2.5);
+    let mut vid = create_layer(LayerType::Video);
+    vid.id = "clip1".to_string();
+    vid.name = "clip1".to_string();
+    vid.src = "/api/media/clip1.mp4".to_string();
+    vid.x = 0.0;
+    vid.y = 0.0;
+    vid.width = 1920.0;
+    vid.height = 1080.0;
+    vid.media_start = 0.0;
+    vid.media_duration = 2.5;
+
+    let mut title = make_text_layer(
+        "hero-title",
+        "BIG LAUNCH",
+        300.0,
+        400.0,
+        140.0,
+        0.2,
+        2.2,
+        2.5,
+    );
+    title.role = Some(LayerRole::Headline);
+
+    scene.layers.push(vid);
+    scene.layers.push(title);
+    doc.scenes = vec![scene.clone()];
+
+    let flat_black = FnFrameProvider {
+        func: |_sid, _t, w, h| Ok(solid_frame(w, h, 8, 8, 8, 255)),
+    };
+    let ctx = CheckContext::new().with_frame_provider(&flat_black);
+    let opts = CheckOptions {
+        codes: Some(vec![
+            "frozen_picture".to_string(),
+            "dark_under_title".to_string(),
+        ]),
+        pixels: true,
+        sample_fps: Some(15.0),
+        reuse_still: true,
+    };
+    let rep = check_scene(&doc, &scene, &opts, &ctx).unwrap();
+    assert!(rep.findings.iter().any(|f| f.rule == "frozen_picture"));
+    assert!(rep.findings.iter().any(|f| f.rule == "dark_under_title"));
+
+    // Add a large non-text panel that pops on at t=1.0s off a cut -> triggers luma_jump
+    let mut pop_panel = create_layer(LayerType::Rectangle);
+    pop_panel.id = "pop_panel".to_string();
+    pop_panel.name = "pop_panel".to_string();
+    pop_panel.x = 100.0;
+    pop_panel.y = 100.0;
+    pop_panel.width = 1200.0;
+    pop_panel.height = 700.0;
+    pop_panel.fill = Paint::solid("#e0e0e0");
+    pop_panel
+        .animations
+        .extend(make_show_hide("pop_panel", 1.0, 2.5, 2.5));
+    let mut scene_j = scene.clone();
+    scene_j.layers.push(pop_panel);
+    let mut doc_j = doc.clone();
+    doc_j.scenes = vec![scene_j.clone()];
+
+    let jumper = FnFrameProvider {
+        func: |_sid, t, w, h| {
+            if t < 1.0 {
+                Ok(solid_frame(w, h, 20, 20, 20, 255))
+            } else {
+                Ok(solid_frame(w, h, 220, 220, 220, 255))
+            }
+        },
+    };
+    let ctx_j = CheckContext::new().with_frame_provider(&jumper);
+    let rep_j = check_scene(
+        &doc_j,
+        &scene_j,
+        &CheckOptions {
+            codes: Some(vec!["luma_jump".to_string()]),
+            pixels: true,
+            sample_fps: Some(15.0),
+            reuse_still: true,
+        },
+        &ctx_j,
+    )
+    .unwrap();
+    assert!(rep_j.findings.iter().any(|f| f.rule == "luma_jump"));
+
+    let busy = FnFrameProvider {
+        func: |_sid, _t, w, h| Ok(checkerboard_frame(w, h)),
+    };
+    let ctx_b = CheckContext::new().with_frame_provider(&busy);
+    let rep_b = check_scene(
+        &doc,
+        &scene,
+        &CheckOptions {
+            codes: Some(vec!["text_on_busy".to_string()]),
+            pixels: true,
+            sample_fps: Some(15.0),
+            reuse_still: true,
+        },
+        &ctx_b,
+    )
+    .unwrap();
+    assert!(rep_b.findings.iter().any(|f| f.rule == "text_on_busy"));
+}
+
+#[test]
+fn pixel_script_layer_and_reference_range() {
+    let (mut doc, mut scene) = make_doc_and_scene(2.0);
+    let mut sc = create_layer(LayerType::Script);
+    sc.id = "fx-script".to_string();
+    sc.name = "fx-script".to_string();
+    sc.width = 400.0;
+    sc.height = 400.0;
+    scene.layers.push(sc);
+    doc.scenes = vec![scene.clone()];
+
+    let err_provider = FnFrameProvider {
+        func: |_sid, _t, w, h| {
+            let mut f = solid_frame(w, h, 10, 10, 10, 255);
+            f.script_issues.push(ScriptIssue {
+                layer_id: "fx-script".to_string(),
+                kind: "error".to_string(),
+                message: "ReferenceError: ctx is undefined".to_string(),
+            });
+            Ok(f)
+        },
+    };
+    let mut ctx = CheckContext::new().with_frame_provider(&err_provider);
+    ctx.range_refs = vec![
+        ReferenceSpec {
+            id: "ref1".to_string(),
+            fingerprint: Some(ReferenceFingerprint {
+                brightness: Some(150.0),
+                contrast: Some(60.0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        ReferenceSpec {
+            id: "ref2".to_string(),
+            fingerprint: Some(ReferenceFingerprint {
+                brightness: Some(180.0),
+                contrast: Some(70.0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    ];
+    let rep = check_scene(
+        &doc,
+        &scene,
+        &CheckOptions {
+            codes: Some(vec![
+                "script_layer_error".to_string(),
+                "reference_range".to_string(),
+            ]),
+            pixels: true,
+            sample_fps: Some(15.0),
+            reuse_still: true,
+        },
+        &ctx,
+    )
+    .unwrap();
+    assert!(rep.findings.iter().any(|f| f.rule == "script_layer_error"));
+    assert!(rep.findings.iter().any(|f| f.rule == "reference_range"));
+}
+
+// ---------------------------------------------------------------- 4. Core data rules & auto-fix
+
+#[test]
+fn data_rules_and_auto_fix_op_generation() {
+    let (mut doc, mut scene) = make_doc_and_scene(6.0);
+    scene.background = Paint::solid("#000000");
+    doc.video_type = Some(VideoType::Promo);
+
+    let mut t1 = make_text_layer(
+        "t1",
+        "Lorem ipsum headline",
+        10.0,
+        10.0,
+        16.0,
+        0.0,
+        3.0,
+        6.0,
+    );
+    t1.role = Some(LayerRole::Headline);
+    t1.animations
+        .push(make_timed_anim("a_lin", "x", 10.0, 200.0, 0.5, 1.5, "linear"));
+
+    let t2 = make_text_layer(
+        "t2",
+        "Unlock the power of widgets",
+        300.0,
+        500.0,
+        56.0,
+        0.0,
+        3.0,
+        6.0,
+    );
+
+    let mut img = create_layer(LayerType::Image);
+    img.id = "lowres".to_string();
+    img.name = "lowres".to_string();
+    img.src = "/api/media/small.png".to_string();
+    img.x = 0.0;
+    img.y = 0.0;
+    img.width = 1920.0;
+    img.height = 1080.0;
+
+    scene.layers = vec![img, t1, t2];
+    doc.scenes = vec![scene.clone()];
+
+    let mut ctx = CheckContext::new();
+    ctx.media_sizes.insert(
+        "/api/media/small.png".to_string(),
+        MediaSize {
+            width: 400.0,
+            height: 300.0,
+            is_screenshot: false,
+        },
+    );
+    ctx.style = Some(StyleContext {
+        rejected: vec!["widgets".to_string()],
+        ..Default::default()
+    });
+
+    let opts = CheckOptions::data_only();
+    let rep = check_scene(&doc, &scene, &opts, &ctx).unwrap();
+
+    let rules_hit: HashSet<&str> = rep.findings.iter().map(|f| f.rule.as_str()).collect();
+    assert!(rules_hit.contains("linear_motion"), "linear_motion missing");
+    assert!(rules_hit.contains("type_min"), "type_min missing");
+    assert!(rules_hit.contains("safe_zone"), "safe_zone missing");
+    assert!(rules_hit.contains("placeholder_text"), "placeholder_text missing");
+    assert!(rules_hit.contains("rejected_text"), "rejected_text missing");
+    assert!(rules_hit.contains("stock_copy"), "stock_copy missing");
+    assert!(rules_hit.contains("pure_frame"), "pure_frame missing");
+    assert!(rules_hit.contains("soft_upscale"), "soft_upscale missing");
+
+    assert!(
+        rep.auto_fixes
+            .iter()
+            .any(|af| af.rule == "linear_motion" && !af.ops.is_empty()),
+        "linear_motion should produce auto-fix ops"
+    );
+    assert!(
+        rep.auto_fixes
+            .iter()
+            .any(|af| af.rule == "pure_frame" && !af.ops.is_empty()),
+        "pure_frame should produce auto-fix ops"
+    );
+    assert!(
+        rep.auto_fixes
+            .iter()
+            .any(|af| af.rule == "type_min" && !af.ops.is_empty()),
+        "type_min should produce auto-fix ops"
+    );
+
+    let view = create_check_view(&doc, &scene.id, &CheckViewOptions::default()).unwrap();
+    let fix = FixSpec::Move {
+        item_id: "t1".to_string(),
+        dx: 20.0,
+        dy: 20.0,
+        auto: true,
+        why: None,
+    };
+    let mut fake_finding = vec![Finding::new("safe_zone", Severity::Error, "out")
+        .with_item("t1")
+        .with_fix(fix.clone())];
+    let sug = fix_ops_for(&fix, &fake_finding[0], &view, &doc);
+    assert!(!sug.ops.is_empty());
+    keep_layouts(&view, &mut fake_finding);
+    assert!(fake_finding[0].fix.as_ref().unwrap().is_auto());
+}
+
+#[test]
+fn out_of_sync_and_spine_drift_and_silenced_by_work() {
+    let (mut doc, mut scene) = make_doc_and_scene(6.0);
+    doc.clip_links = Some(vec![ClipLink {
+        a: "/api/media/mic.wav".to_string(),
+        b: "/api/media/cam.mp4".to_string(),
+        lag: 0.0,
+        confidence: Some(0.95),
+        extra: BTreeMap::new(),
+    }]);
+
+    let mut cam = create_layer(LayerType::Video);
+    cam.id = "cam".to_string();
+    cam.name = "cam".to_string();
+    cam.src = "/api/media/cam.mp4".to_string();
+    cam.width = 1920.0;
+    cam.height = 1080.0;
+    cam.media_offset = 1.5;
+    cam.media_start = 0.0;
+    cam.media_duration = 5.0;
+
+    let mut mic = create_layer(LayerType::Audio);
+    mic.id = "mic".to_string();
+    mic.name = "mic".to_string();
+    mic.src = "/api/media/mic.wav".to_string();
+    mic.media_offset = 0.0;
+    mic.media_start = 0.0;
+    mic.media_duration = 5.0;
+
+    scene.layers = vec![cam, mic];
+    doc.scenes = vec![scene.clone()];
+
+    let mut ctx = CheckContext::new();
+    ctx.style = Some(StyleContext {
+        backed: vec!["dissolve".to_string()],
+        spine: vec![StyleSpineBeat {
+            role: "hook".to_string(),
+            from: 0.0,
+            to: 1.0,
+            uses: vec![],
+            purpose: None,
+        }],
+        ..Default::default()
+    });
+
+    let rep = check_scene(
+        &doc,
+        &scene,
+        &CheckOptions {
+            codes: Some(vec![
+                "out_of_sync".to_string(),
+                "spine_drift".to_string(),
+                "soft_cuts".to_string(),
+            ]),
+            pixels: false,
+            sample_fps: Some(15.0),
+            reuse_still: true,
+        },
+        &ctx,
+    )
+    .unwrap();
+
+    assert!(rep.findings.iter().any(|f| f.rule == "out_of_sync"));
+    assert!(rep.findings.iter().any(|f| f.rule == "spine_drift"));
+    assert!(
+        rep.notes.iter().any(|n| n.contains("soft_cuts is off")),
+        "expected SILENCED_BY note for soft_cuts"
+    );
+}
+
+// ---------------------------------------------------------------- 5. Signatures & Techniques
+
+#[test]
+fn house_memory_signatures_and_techniques_detector() {
+    assert_eq!(TECHNIQUES.len(), 58, "all 58 techniques from engine/techniques.js");
+    let detectable = TECHNIQUES.iter().filter(|t| t.detect).count();
+    assert_eq!(detectable, 55, "55 detectable techniques");
+
+    let (mut doc, mut scene) = make_doc_and_scene(6.0);
+    let mut h1 = make_text_layer("h1", "LAUNCH DAY", 300.0, 260.0, 96.0, 0.0, 6.0, 6.0);
+    h1.role = Some(LayerRole::Headline);
+    h1.font_family = "Syne".to_string();
+    h1.font_weight = 700.0;
+    h1.text_case = TextCase::Upper;
+    h1.animations.push(make_timed_anim(
+        "ent1", "opacity", 0.0, 1.0, 0.0, 0.4, "easeOutCubic",
+    ));
+    let mut sub = make_text_layer("sub", "Built for speed", 300.0, 420.0, 44.0, 0.0, 6.0, 6.0);
+    sub.role = Some(LayerRole::Subhead);
+    sub.font_family = "Syne".to_string();
+    let mut cta = make_text_layer("cta", "Try it now", 300.0, 620.0, 40.0, 0.0, 6.0, 6.0);
+    cta.role = Some(LayerRole::Cta);
+    cta.font_family = "Syne".to_string();
+    scene.layers = vec![h1, sub, cta];
+    doc.cues = Some(vec![Cue {
+        name: "beat 1".to_string(),
+        time: 1.0,
+        kind: CueKind::Beat,
+        layer: None,
+        media: None,
+        weight: Some(1.0),
+        band: None,
+        rank: None,
+        downbeat: None,
+        fitted: None,
+        extra: BTreeMap::new(),
+    }]);
+    doc.scenes = vec![scene.clone()];
+
+    let view = create_check_view(&doc, &scene.id, &CheckViewOptions::default()).unwrap();
+
+    let sig = layout_signature(&view, 1.0, None);
+    assert_eq!(sig.items.len(), 3);
+    assert!((layout_distance(&sig, &sig)).abs() < 1e-6);
+    let shp = shape_of(&sig).expect("layout shape with 3 rows");
+    assert_eq!(shp.order, "T");
+    let moments = layout_moments(&view, 1.5, 16, None);
+    assert!(!moments.is_empty());
+
+    let tsig = type_signature(&view, None).expect("type signature");
+    assert_eq!(tsig.family, "syne");
+    assert_eq!(tsig.case, "caps");
+
+    let house = vec![HouseMemoryEntry {
+        project_id: "old-proj".to_string(),
+        name: "Prior Launch".to_string(),
+        rev: 1,
+        saved_at: None,
+        sig_version: 2,
+        struct_version: 1,
+        type_version: 1,
+        moments: vec![HouseMoment {
+            t: 1.0,
+            scene: Some("Main".to_string()),
+            sig: sig.clone(),
+        }],
+        structure: structure_signature(&view, &[], &[]),
+        r#type: Some(tsig.clone()),
+    }];
+
+    assert!(same_type(&tsig, &tsig));
+
+    let mut ctx = CheckContext::new();
+    ctx.house = house;
+    let rep = run_quality(
+        &view,
+        &CheckOptions {
+            codes: Some(vec!["seen_before".to_string(), "type_seen".to_string()]),
+            pixels: false,
+            sample_fps: None,
+            reuse_still: true,
+        },
+        &ctx,
+        &[],
+    );
+    assert!(rep.findings.iter().any(|f| f.rule == "seen_before"));
+    assert!(rep.findings.iter().any(|f| f.rule == "type_seen"));
+
+    let used = techniques_used(&view);
+    let counts = technique_counts(&used);
+    let line = techniques_line(&counts, 6);
+    let _ = line;
+}
+
+// ---------------------------------------------------------------- 6. 60-layer performance benchmark
+
+#[test]
+fn benchmark_60_layer_animated_scene_check_speed() {
+    let (mut doc, mut scene) = make_doc_and_scene(6.0);
+    let mut layers = Vec::with_capacity(60);
+
+    for i in 0..60 {
+        let start = (i % 6) as f64 * 0.9;
+        let end = (start + 1.4).min(6.0);
+        let mut l = if i % 3 == 0 {
+            make_text_layer(
+                &format!("txt_{i}"),
+                &format!("Headline number {i}"),
+                180.0 + (i % 5) as f64 * 260.0,
+                160.0 + ((i / 5) % 4) as f64 * 180.0,
+                48.0,
+                start,
+                end,
+                6.0,
+            )
+        } else {
+            let mut sh = create_layer(LayerType::Rectangle);
+            sh.id = format!("card_{i}");
+            sh.name = format!("card_{i}");
+            sh.x = 120.0 + (i % 6) as f64 * 280.0;
+            sh.y = 140.0 + ((i / 6) % 4) as f64 * 200.0;
+            sh.width = 220.0;
+            sh.height = 140.0;
+            sh.fill = Paint::solid("#2a3347");
+            sh.animations.extend(make_show_hide(&sh.id, start, end, 6.0));
+            sh
+        };
+        l.animations.push(make_timed_anim(
+            &format!("anim_op_{i}"),
+            "opacity",
+            0.0,
+            1.0,
+            start,
+            start + 0.35,
+            "easeOutCubic",
+        ));
+        l.animations.push(make_timed_anim(
+            &format!("anim_y_{i}"),
+            "y",
+            l.y + 40.0,
+            l.y,
+            start,
+            start + 0.45,
+            "easeOutExpo",
+        ));
+        layers.push(l);
+    }
+
+    scene.layers = layers;
+    doc.scenes = vec![scene.clone()];
+
+    let ctx = CheckContext::new();
+    let opts = CheckOptions::data_only();
+
+    let _warm = check_scene(&doc, &scene, &opts, &ctx).unwrap();
+
+    let mut times_ms = Vec::with_capacity(5);
+    let mut last_count = 0usize;
+    for _ in 0..5 {
+        let t0 = Instant::now();
+        let rep = check_scene(&doc, &scene, &opts, &ctx).unwrap();
+        let dt = t0.elapsed().as_secs_f64() * 1000.0;
+        times_ms.push(dt);
+        last_count = rep.findings.len();
+    }
+    times_ms.sort_by(|a, b| a.total_cmp(b));
+    let median_ms = times_ms[times_ms.len() / 2];
+    println!(
+        "[bench] 60-layer animated scene check_scene median: {:.2} ms (findings={})",
+        median_ms, last_count
+    );
+
+    let limit_ms = if cfg!(debug_assertions) { 250.0 } else { 15.0 };
+    assert!(
+        median_ms < limit_ms,
+        "60-layer check_scene took {:.2} ms (limit {:.1} ms)",
+        median_ms,
+        limit_ms
+    );
+}
+
+#[test]
+fn extra_rules_overlap_spring_fade_covered_stacked_no_music_signature_missing() {
+    let (mut doc, mut scene) = make_doc_and_scene(12.0);
+    scene.background = Paint::solid("#0b0d12");
+
+    // Overlapping texts (triggers overlap + text_collision)
+    let mut t_a = make_text_layer("ta", "First Title", 400.0, 400.0, 72.0, 0.0, 4.0, 12.0);
+    t_a.role = Some(LayerRole::Headline);
+    // Spring overshoot on opacity -> spring_on_fade
+    t_a.animations.push(make_timed_anim(
+        "spring_op",
+        "opacity",
+        0.0,
+        1.0,
+        0.0,
+        0.5,
+        "spring",
+    ));
+    let t_b = make_text_layer("tb", "Second Title", 410.0, 405.0, 72.0, 0.0, 4.0, 12.0);
+
+    // Small eyebrow label right above headline -> stacked_label
+    let mut eyebrow = make_text_layer("eye", "INTRODUCING", 400.0, 340.0, 24.0, 0.0, 4.0, 12.0);
+    eyebrow.role = Some(LayerRole::Label);
+
+    // Layer hidden underneath a full-frame opaque rectangle -> covered_layer
+    let mut hidden_card = create_layer(LayerType::Rectangle);
+    hidden_card.id = "hidden_card".to_string();
+    hidden_card.name = "hidden_card".to_string();
+    hidden_card.x = 500.0;
+    hidden_card.y = 500.0;
+    hidden_card.width = 300.0;
+    hidden_card.height = 200.0;
+    hidden_card.fill = Paint::solid("#4466aa");
+
+    let mut cover = create_layer(LayerType::Rectangle);
+    cover.id = "cover".to_string();
+    cover.name = "cover".to_string();
+    cover.x = 0.0;
+    cover.y = 0.0;
+    cover.width = 1920.0;
+    cover.height = 1080.0;
+    cover.fill = Paint::solid("#161a24");
+
+    scene.layers = vec![hidden_card, cover, eyebrow, t_a, t_b];
+    doc.scenes = vec![scene.clone()];
+
+    let mut ctx = CheckContext::new();
+    ctx.style = Some(StyleContext {
+        idea: Some("Reveal the engine core in one dramatic split".to_string()),
+        ..Default::default()
+    });
+
+    let rep = check_scene(&doc, &scene, &CheckOptions::data_only(), &ctx).unwrap();
+    let hit: HashSet<&str> = rep.findings.iter().map(|f| f.rule.as_str()).collect();
+    assert!(hit.contains("overlap"), "overlap should trigger");
+    assert!(hit.contains("spring_on_fade"), "spring_on_fade should trigger");
+    assert!(hit.contains("covered_layer"), "covered_layer should trigger");
+    assert!(hit.contains("stacked_label"), "stacked_label should trigger");
+    assert!(hit.contains("no_music"), "no_music should trigger on 12s silent scene");
+    assert!(
+        hit.contains("signature_missing"),
+        "signature_missing should trigger when style.idea has no signature_ranges"
+    );
+    let sig_f = rep
+        .findings
+        .iter()
+        .find(|f| f.rule == "signature_missing")
+        .unwrap();
+    assert!(sig_f.final_gate, "signature_missing must be marked final_gate");
+}
+
+#[test]
+fn ask_only_source_jump_skipped_by_default_and_runs_when_requested() {
+    let (mut doc, mut scene) = make_doc_and_scene(2.0);
+    let mut vid = create_layer(LayerType::Video);
+    vid.id = "clip".to_string();
+    vid.name = "clip".to_string();
+    vid.src = "/api/media/clip.mp4".to_string();
+    vid.width = 1920.0;
+    vid.height = 1080.0;
+    vid.media_start = 0.0;
+    vid.media_duration = 2.0;
+    scene.layers.push(vid);
+    doc.scenes = vec![scene.clone()];
+
+    // Flash frame right near t=0.05s inside clip
+    let flash_in = FnFrameProvider {
+        func: |_sid, t, w, h| {
+            if (t - 0.06).abs() < 0.025 {
+                Ok(solid_frame(w, h, 250, 250, 250, 255))
+            } else {
+                Ok(solid_frame(w, h, 30, 30, 30, 255))
+            }
+        },
+    };
+    let ctx = CheckContext::new().with_frame_provider(&flash_in);
+
+    // Default full check skips ask_only source_jump
+    let rep_default = check_scene(&doc, &scene, &CheckOptions::full(), &ctx).unwrap();
+    assert!(
+        !rep_default.findings.iter().any(|f| f.rule == "source_jump"),
+        "source_jump must not run unless explicitly requested"
+    );
+
+    // Explicitly requesting source_jump runs it cleanly
+    let rep_ask = check_scene(
+        &doc,
+        &scene,
+        &CheckOptions {
+            codes: Some(vec!["source_jump".to_string()]),
+            pixels: true,
+            sample_fps: Some(30.0),
+            reuse_still: true,
+        },
+        &ctx,
+    )
+    .unwrap();
+    let _ = rep_ask;
+}

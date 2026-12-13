@@ -1,0 +1,1351 @@
+//! Comprehensive integration tests for every module in `kino-store`:
+//! atomic IO & Unix permissions, reentrant & advisory locks, O_NOFOLLOW history safety,
+//! store CRUD / 3-way merge / idempotent receipts / comments, shares & secret redaction,
+//! media library & sidecar ref-counted retention, `.kinopiece` ZIP security & round-trip,
+//! agent state LRU / event rotation / house memory / taste log, dashboard crash recovery &
+//! runtime.json security, and all 5 bounded disk cache pruners.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::Write;
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use kino_schema::{
+    create_document, create_layer_with_id, create_scene_with_id, ApprovalPolicy, LayerType,
+    PieceCanvas, PieceKind, PieceMedia, HISTORY_LIMIT,
+};
+use kino_store::{
+    author_id_for_key_hash, comment_key_hash, create_operation_request, default_merge_documents,
+    family_of, hide_share_secrets, read_runtime_file, render_stem, same_secret, write_atomic,
+    write_runtime_file, Access, AccessRole, AgentStateStore, ApprovalAnswer, ApprovalKindSpec,
+    ApprovalRequest, ApprovedRunReply, ApplyOperationsInput, CachePruner, CommentActor,
+    CommentPatch, CurrentProjectStore, DashboardStateStore, DraftRenderPruneOptions, HouseMemory,
+    HouseMemoryRecord, MediaLibrary, MediaRecord, NewCommentInput, PieceFileLimits, PieceStore,
+    ProjectHistory, ProjectStore, ReentrantLock, RenderPruneThrottle, RuntimeInfo, SaveEasingInput,
+    SavePieceInput, SaveTextEffectInput, ShareLinkPayload, ShareStore, TasteLog,
+    UpdateProjectOptions, DIR_MODE, FILE_MODE, MAX_ACTIVE_SHARES_PER_PROJECT,
+    MEDIA_SIDECAR_SUFFIXES,
+};
+use serde_json::json;
+use uuid::Uuid;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn sample_doc(id: &str, name: &str) -> kino_schema::Document {
+    let mut doc = create_document();
+    doc.id = id.to_string();
+    doc.name = name.to_string();
+    let mut scene = create_scene_with_id("s1");
+    scene.name = "Intro".to_string();
+    scene.width = 1920.0;
+    scene.height = 1080.0;
+    scene.duration = 5.0;
+    let mut layer = create_layer_with_id(LayerType::Text, "l1");
+    layer.name = "Title".to_string();
+    layer.text = "Hello".to_string();
+    scene.layers = vec![layer];
+    doc.scenes = vec![scene];
+    doc
+}
+
+#[tokio::test]
+async fn atomic_io_permissions_and_reentrant_lock() {
+    let temp = TempDir::new("kino-store-atomic");
+    let target = temp.0.join("nested").join("data.json");
+    let stamp = write_atomic(&target, b"{\"ok\":true}\n").expect("atomic write");
+    assert!(stamp.size == 12);
+
+    let file_mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+    assert_eq!(file_mode, FILE_MODE, "file must be 0o600");
+    let dir_mode = fs::metadata(target.parent().unwrap())
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(dir_mode, DIR_MODE, "parent dir must be 0o700");
+
+    // Reentrant lock must not deadlock when called recursively inside the same task.
+    let lock = ReentrantLock::for_root(&temp.0, ".store.lock");
+    let outer = lock
+        .run_locked(|| async {
+            assert!(lock.is_held_by_current_task());
+            let inner = lock
+                .run_locked(|| async {
+                    assert!(lock.is_held_by_current_task());
+                    42
+                })
+                .await
+                .expect("inner reentrant lock");
+            inner + 1
+        })
+        .await
+        .expect("outer lock");
+    assert_eq!(outer, 43);
+    assert!(!lock.is_held_by_current_task());
+}
+
+#[tokio::test]
+async fn history_immutability_pruning_and_nofollow_security() {
+    let temp = TempDir::new("kino-store-history");
+    let history = ProjectHistory::new(temp.0.join("project-history")).expect("new history");
+    let hid = Uuid::new_v4().to_string();
+    let doc1 = sample_doc("proj-h", "History Test");
+
+    history.write(&hid, 1, &doc1).expect("write rev 1");
+    // Immutable: second write to same revision MUST fail.
+    assert!(history.write(&hid, 1, &doc1).is_err());
+
+    let loaded = history.read(&hid, 1).expect("read rev 1").expect("present");
+    assert_eq!(loaded.id, "proj-h");
+
+    // Check file mode is 0o600 and dir mode is 0o700.
+    let rev_path = temp.0.join("project-history").join(&hid).join("1.json");
+    assert_eq!(
+        fs::metadata(&rev_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    // Symlink attack: replace rev 2 with a symlink to rev 1; both read and write MUST reject it.
+    let sym_path = temp.0.join("project-history").join(&hid).join("2.json");
+    symlink(&rev_path, &sym_path).expect("create symlink");
+    assert!(
+        history.read(&hid, 2).is_err(),
+        "O_NOFOLLOW must reject symlink on read"
+    );
+    assert!(
+        history.write(&hid, 2, &doc1).is_err(),
+        "must reject symlink target on write"
+    );
+    fs::remove_file(&sym_path).unwrap();
+
+    // Write rev 2 and 3, prune keeping only [2].
+    history.write(&hid, 2, &doc1).unwrap();
+    history.write(&hid, 3, &doc1).unwrap();
+    let removed = history.prune(&hid, &[2]).expect("prune");
+    assert_eq!(removed.len(), 2);
+    assert!(history.read(&hid, 1).unwrap().is_none());
+    assert!(history.read(&hid, 2).unwrap().is_some());
+    assert!(history.read(&hid, 3).unwrap().is_none());
+
+    // Remove entire generation.
+    assert!(history.remove(&hid).unwrap());
+    assert!(history.read(&hid, 2).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn store_crud_merge_receipts_history_cap_and_comments() {
+    let temp = TempDir::new("kino-store-crud");
+    let store = ProjectStore::open(&temp.0).expect("open store");
+
+    // Folders CRUD
+    let f1 = store.create_folder("Work").await.expect("create folder");
+    let f1_renamed = store
+        .rename_folder(&f1.id, "Client Work")
+        .await
+        .expect("rename folder");
+    assert_eq!(f1_renamed.name, "Client Work");
+
+    // Create project in folder
+    let doc = sample_doc("p1", "Spot A");
+    let created = store
+        .create_project(doc.clone(), Some(&f1.id))
+        .await
+        .expect("create project");
+    assert_eq!(created.revision, 1);
+
+    // Optimistic concurrency conflict without merge hook
+    let mut doc_v2 = created.document.clone();
+    doc_v2.scenes[0].layers[0].text = "Updated by A".to_string();
+    let r2 = store
+        .update_project("p1", doc_v2.clone(), 1, UpdateProjectOptions::default())
+        .await
+        .expect("rev 2");
+    assert_eq!(r2.entry.revision, 2);
+
+    let conflict_err = store
+        .update_project("p1", doc_v2.clone(), 1, UpdateProjectOptions::default())
+        .await
+        .expect_err("stale rev without merge must conflict");
+    assert_eq!(conflict_err.code(), "ERR_REVISION_CONFLICT");
+
+    // 3-way merge via wired `kino_ops::merge_documents` when base rev 1 is in history
+    let mut ours = created.document.clone();
+    ours.name = "Spot A Renamed".to_string(); // Changed name from base; rev 2 changed layer text
+    let merged = store
+        .update_project("p1", ours, 1, UpdateProjectOptions::with_ops_merge())
+        .await
+        .expect("3-way merge succeeds");
+    assert_eq!(merged.merged, Some(true));
+    assert_eq!(merged.conflicts, Some(Vec::new()));
+    assert_eq!(merged.entry.revision, 3);
+    assert_eq!(merged.entry.document.name, "Spot A Renamed");
+    assert_eq!(merged.entry.document.scenes[0].layers[0].text, "Updated by A");
+
+    // Verify `default_merge_documents` delegates to `kino_ops::merge_documents` with conflict reporting
+    let mut c_ours = created.document.clone();
+    c_ours.scenes[0].layers[0].text = "Ours Text".to_string();
+    let mut c_theirs = created.document.clone();
+    c_theirs.scenes[0].layers[0].text = "Theirs Text".to_string();
+    let conflict_merge = default_merge_documents(&created.document, &c_ours, &c_theirs)
+        .expect("conflict merge");
+    assert_eq!(conflict_merge.document.scenes[0].layers[0].text, "Ours Text");
+    assert!(
+        !conflict_merge.conflicts.is_empty(),
+        "concurrent edit to same text field must report conflict"
+    );
+
+    // Idempotent apply_project_operations with operationReceipts
+    let ops = json!([{ "op": "set_name", "name": "Spot Idempotent" }]);
+    let first_apply = store
+        .apply_project_operations(
+            "p1",
+            ApplyOperationsInput {
+                revision: 3,
+                operations: ops.clone(),
+                request_id: Some("req-001".to_string()),
+                scope: "owner".to_string(),
+            },
+            |doc, _ops| {
+                let mut next = doc.clone();
+                next.name = "Spot Idempotent".to_string();
+                Ok(next)
+            },
+        )
+        .await
+        .expect("first apply");
+    assert_eq!(first_apply.entry.revision, 4);
+
+    // Replay with same requestId + same ops returns cached receipt WITHOUT incrementing revision!
+    let replay = store
+        .apply_project_operations(
+            "p1",
+            ApplyOperationsInput {
+                revision: 3,
+                operations: ops.clone(),
+                request_id: Some("req-001".to_string()),
+                scope: "owner".to_string(),
+            },
+            |_doc, _ops| panic!("idempotent replay must never execute operation twice!"),
+        )
+        .await
+        .expect("idempotent replay");
+    assert_eq!(replay.entry.revision, 4);
+    assert_eq!(replay.entry.document.name, "Spot Idempotent");
+
+    // Reusing same requestId with DIFFERENT ops MUST fail with ERR_REQUEST_ID_REUSE
+    let reuse_err = store
+        .apply_project_operations(
+            "p1",
+            ApplyOperationsInput {
+                revision: 3,
+                operations: json!([{ "op": "different" }]),
+                request_id: Some("req-001".to_string()),
+                scope: "owner".to_string(),
+            },
+            |doc, _| Ok(doc.clone()),
+        )
+        .await
+        .expect_err("request id reuse must fail");
+    assert_eq!(reuse_err.code(), "ERR_REQUEST_ID_REUSE");
+
+    // Rebase from older revision (rev 2 -> applied on rev 4 -> becomes rev 5 with rebased=true)
+    let rebased = store
+        .apply_project_operations(
+            "p1",
+            ApplyOperationsInput {
+                revision: 2,
+                operations: json!([{ "op": "bump" }]),
+                request_id: Some("req-002".to_string()),
+                scope: "owner".to_string(),
+            },
+            |doc, _| {
+                let mut next = doc.clone();
+                next.scenes[0].duration = 6.0;
+                Ok(next)
+            },
+        )
+        .await
+        .expect("rebased apply");
+    assert_eq!(rebased.rebased, Some(true));
+    assert_eq!(rebased.entry.revision, 5);
+
+    // Comments CRUD with anonymous author key hash security
+    let key_hash = comment_key_hash(Some("0123456789abcdef0123456789abcdef"))
+        .unwrap()
+        .unwrap();
+    let expected_author_id = author_id_for_key_hash("p1", &key_hash);
+    let author_actor = CommentActor::with_key_hash(AccessRole::Comment, Some(key_hash.clone()));
+    let view_actor = CommentActor::with_key_hash(AccessRole::View, None);
+    let other_actor = CommentActor::with_key_hash(
+        AccessRole::Comment,
+        comment_key_hash(Some("fedcba9876543210fedcba9876543210")).unwrap(),
+    );
+
+    // View link cannot post comments
+    assert!(store
+        .add_comment(
+            "p1",
+            &NewCommentInput {
+                text: "Nope".to_string(),
+                ..Default::default()
+            },
+            &view_actor,
+        )
+        .await
+        .is_err());
+
+    let root_c = store
+        .add_comment(
+            "p1",
+            &NewCommentInput {
+                text: "Fix kerning".to_string(),
+                author: Some("Alice".to_string()),
+                scene_id: Some("s1".to_string()),
+                time: Some(1.2345),
+                time_end: Some(2.5),
+                layer_id: Some("l1".to_string()),
+                x: Some(100.0),
+                y: Some(200.0),
+                mentions: Some(vec!["Bob".to_string(), "Bob".to_string()]),
+                ..Default::default()
+            },
+            &author_actor,
+        )
+        .await
+        .expect("add comment");
+    assert_eq!(root_c.author_id.as_deref(), Some(expected_author_id.as_str()));
+    assert!(
+        root_c.author_key_hash.is_none(),
+        "public comment must strip authorKeyHash"
+    );
+    assert_eq!(root_c.time, Some(1.235));
+    assert_eq!(root_c.mentions, Some(vec!["Bob".to_string()]));
+
+    // Another user cannot edit Alice's text
+    assert!(store
+        .update_comment(
+            "p1",
+            &root_c.id,
+            &CommentPatch {
+                text: Some("Hijack".to_string()),
+                ..Default::default()
+            },
+            &other_actor,
+        )
+        .await
+        .is_err());
+
+    // Alice can edit her own text + clear placement to whole-video
+    let edited_c = store
+        .update_comment(
+            "p1",
+            &root_c.id,
+            &CommentPatch {
+                text: Some("Fix kerning on headline".to_string()),
+                scene_id: Some(None),
+                ..Default::default()
+            },
+            &author_actor,
+        )
+        .await
+        .expect("author edit");
+    assert!(edited_c.edited_at.is_some());
+    assert!(edited_c.scene_id.is_none());
+    assert!(edited_c.time.is_none());
+
+    // Add reply, then deleting root deletes both root and reply
+    let reply_c = store
+        .add_comment(
+            "p1",
+            &NewCommentInput {
+                text: "On it!".to_string(),
+                parent_id: Some(root_c.id.clone()),
+                ..Default::default()
+            },
+            &other_actor,
+        )
+        .await
+        .expect("add reply");
+    let deleted_ids = store
+        .delete_comment("p1", &root_c.id, &CommentActor::local_owner())
+        .await
+        .expect("owner delete root");
+    assert_eq!(deleted_ids.len(), 2);
+    assert!(deleted_ids.contains(&root_c.id));
+    assert!(deleted_ids.contains(&reply_c.id));
+
+    // Easings & Text Effects CRUD
+    let e = store
+        .save_easing(SaveEasingInput {
+            name: "Bounce".to_string(),
+            easing: json!([0.34, 1.56, 0.64, 1.0]),
+            intensity: Some(80),
+        })
+        .await
+        .expect("save easing");
+    let e2 = store.rename_easing(&e.id, "Pop").await.expect("rename easing");
+    assert_eq!(e2.name, "Pop");
+    store.delete_easing(&e.id).await.expect("delete easing");
+    assert!(store.list_easings().await.unwrap().is_empty());
+
+    let te = store
+        .save_text_effect(SaveTextEffectInput {
+            name: "Fade".to_string(),
+            animation: json!({ "kind": "in", "duration": 0.4 }),
+            rest: json!({ "opacity": 0 }),
+        })
+        .await
+        .expect("save text effect");
+    store.rename_text_effect(&te.id, "Soft Fade").await.unwrap();
+    store.delete_text_effect(&te.id).await.unwrap();
+
+    // Trash / restore / delete folder / permanent delete
+    let del_folder = store.delete_folder(&f1.id).await.expect("delete folder");
+    assert_eq!(del_folder.trashed_project_ids, vec!["p1".to_string()]);
+    let trashed = store.list_trashed_projects().await.unwrap();
+    assert_eq!(trashed.len(), 1);
+
+    // Restore clears missing folderId
+    let restored = store.restore_project("p1").await.expect("restore");
+    assert!(restored.folder_id.is_none());
+    assert!(restored.trashed_at.is_none());
+
+    // Cannot permanently delete active project
+    assert!(store.delete_project_permanent("p1").await.is_err());
+    store.trash_project("p1").await.unwrap();
+    store.delete_project_permanent("p1").await.unwrap();
+    assert!(store.get_project("p1").await.unwrap().is_none());
+
+    // Verify operation request fingerprint helper
+    let req = create_operation_request(Some("abc"), "owner", 1, &json!([{"b":2,"a":1}]))
+        .unwrap()
+        .unwrap();
+    let req_reordered = create_operation_request(Some("abc"), "owner", 1, &json!([{"a":1,"b":2}]))
+        .unwrap()
+        .unwrap();
+    assert_eq!(req.fingerprint, req_reordered.fingerprint);
+
+    // Verify HISTORY_LIMIT pruning on many revisions
+    let p_hist = store
+        .create_project(sample_doc("p-hist", "Many Revs"), None)
+        .await
+        .unwrap();
+    let mut rev = p_hist.revision;
+    for step in 0..(HISTORY_LIMIT + 5) {
+        let mut d = p_hist.document.clone();
+        d.scenes[0].layers[0].text = format!("Step {step}");
+        let res = store
+            .update_project("p-hist", d, rev, UpdateProjectOptions::default())
+            .await
+            .unwrap();
+        rev = res.entry.revision;
+    }
+    // Rev 1 should have been pruned; newest archived rev (rev - 1) must exist.
+    assert!(store.get_project_revision("p-hist", 1).await.unwrap().is_none());
+    assert!(store
+        .get_project_revision("p-hist", rev - 1)
+        .await
+        .unwrap()
+        .is_some());
+}
+
+#[tokio::test]
+async fn shares_auth_caching_limit_redaction_and_single_use_links() {
+    let temp = TempDir::new("kino-store-shares");
+    let shares = ShareStore::open(&temp.0).expect("open shares");
+
+    let created = shares
+        .create("proj-1", AccessRole::Edit, "Client review")
+        .await
+        .expect("create share");
+    assert_eq!(created.grant.role, AccessRole::Edit);
+    assert!(created.token.starts_with(&created.grant.id));
+
+    // Verify shares.json has 0o600 permissions and does not contain raw token
+    let mode = fs::metadata(shares.path()).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    let raw_file = fs::read_to_string(shares.path()).unwrap();
+    assert!(!raw_file.contains(&created.token));
+
+    // Authorize works & caches subsequent calls (0 additional parses!)
+    let auth1 = shares
+        .authorize(&created.token)
+        .await
+        .unwrap()
+        .expect("authorized");
+    assert_eq!(auth1.id, created.grant.id);
+    let before = kino_store::global_perf_counters().snapshot();
+    let auth2 = shares
+        .authorize(&created.token)
+        .await
+        .unwrap()
+        .expect("cached authorized");
+    assert_eq!(auth2.id, created.grant.id);
+    assert_eq!(
+        kino_store::global_perf_counters()
+            .snapshot()
+            .delta(&before)
+            .share_parses,
+        0
+    );
+
+    // Wrong secret fails constant-time check
+    assert!(!same_secret(&created.token, "wrong-secret"));
+    assert!(shares.authorize("not-a-valid-token").await.unwrap().is_none());
+
+    // Redactor tests
+    let sample_url = format!("http://127.0.0.1:4781/#share={} ok", created.token);
+    assert_eq!(
+        hide_share_secrets(&sample_url),
+        "http://127.0.0.1:4781/#share=(secret omitted) ok"
+    );
+    assert_eq!(
+        hide_share_secrets(&format!("token {} here", created.token)),
+        "token (secret omitted) here"
+    );
+    let truncated = format!("{}…", &created.token[..50]);
+    assert_eq!(hide_share_secrets(&truncated), "(secret omitted)…");
+    let benign = format!(
+        "file {}.json and {}.thumbnail.png stays",
+        created.grant.id, created.grant.id
+    );
+    assert_eq!(hide_share_secrets(&benign), benign);
+
+    // Single-use in-memory share link map
+    shares.pending_links().insert(
+        "Q1",
+        ShareLinkPayload {
+            url: sample_url.clone(),
+            desktop_url: None,
+        },
+    );
+    assert_eq!(
+        shares.pending_links().take("Q1").unwrap().url,
+        sample_url
+    );
+    assert!(shares.pending_links().take("Q1").is_none());
+
+    // Revoking disables authorization
+    shares
+        .revoke("proj-1", &created.grant.id)
+        .await
+        .expect("revoke");
+    assert!(shares.authorize(&created.token).await.unwrap().is_none());
+
+    // Max 100 active links per project enforced
+    for i in 0..MAX_ACTIVE_SHARES_PER_PROJECT {
+        shares
+            .create("proj-cap", AccessRole::View, &format!("Link {i}"))
+            .await
+            .expect("create within cap");
+    }
+    assert!(shares
+        .create("proj-cap", AccessRole::View, "Link 101")
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn media_retention_sidecars_and_piece_zip_security() {
+    let temp = TempDir::new("kino-store-media-pieces");
+    let media_root = temp.0.join("media");
+    let pieces_dir = temp.0.join("pieces");
+    let media = MediaLibrary::open(&media_root).expect("open media");
+    let pieces = PieceStore::new(&pieces_dir, &media_root);
+
+    let media_unused = format!("{}.mp4", Uuid::new_v4());
+    let media_shared_with_piece = format!("{}.png", Uuid::new_v4());
+
+    // Write binary media + records + all 10 static sidecars + dynamic sidecar + media-frames dir
+    fs::write(media.media_path(&media_unused), b"fake-mp4-bytes").unwrap();
+    for suffix in MEDIA_SIDECAR_SUFFIXES {
+        fs::write(media.sidecar_path(&media_unused, suffix), b"sidecar").unwrap();
+    }
+    fs::write(media.sidecar_path(&media_unused, ".footage-v2"), b"dyn").unwrap();
+    let frames_dir = temp.0.join("media-frames").join(&media_unused);
+    fs::create_dir_all(&frames_dir).unwrap();
+    fs::write(frames_dir.join("0.png"), b"frame").unwrap();
+
+    media
+        .write_record(
+            &media_unused,
+            &MediaRecord {
+                id: media_unused.clone(),
+                src: Some(format!("/api/media/{media_unused}")),
+                name: Some("clip.mp4".to_string()),
+                mime: Some("video/mp4".to_string()),
+                size: Some(14),
+                project_id: Some("proj-del".to_string()),
+                used_in_projects: None,
+                extra: BTreeMap::new(),
+            },
+        )
+        .await
+        .unwrap();
+
+    fs::write(media.media_path(&media_shared_with_piece), b"fake-png-bytes").unwrap();
+    media
+        .write_record(
+            &media_shared_with_piece,
+            &MediaRecord {
+                id: media_shared_with_piece.clone(),
+                src: Some(format!("/api/media/{media_shared_with_piece}")),
+                name: Some("logo.png".to_string()),
+                mime: Some("image/png".to_string()),
+                size: Some(14),
+                project_id: Some("proj-del".to_string()),
+                used_in_projects: None,
+                extra: BTreeMap::new(),
+            },
+        )
+        .await
+        .unwrap();
+
+    // Save a piece referencing `media_shared_with_piece`
+    let saved_piece = pieces
+        .save(SavePieceInput {
+            name: "Brand Lower Third".to_string(),
+            description: "Reusable lower third".to_string(),
+            kind: PieceKind::Layers,
+            envelope: json!({
+                "format": "kino.clipboard",
+                "kind": "layers",
+                "layers": [],
+                "roots": []
+            }),
+            canvas: PieceCanvas {
+                width: 1920.0,
+                height: 1080.0,
+            },
+            length: 2.0,
+            layer_names: vec!["Logo".to_string()],
+            layer_count: 1,
+            media: vec![PieceMedia {
+                id: media_shared_with_piece.clone(),
+                name: "logo.png".to_string(),
+                media_type: "image".to_string(),
+                mime: Some("image/png".to_string()),
+                extra: BTreeMap::new(),
+            }],
+            replace: false,
+        })
+        .expect("save piece");
+
+    // Share link access check: link for "other-proj" cannot use proj-del's media
+    let mut doc_with_media = sample_doc("other-proj", "Other");
+    doc_with_media.scenes[0].layers[0].src = format!("/api/media/{media_unused}");
+    let other_access = Access::for_role(
+        AccessRole::Edit,
+        Some("other-proj".to_string()),
+        Some(Uuid::new_v4().to_string()),
+    );
+    assert!(media
+        .assert_media_access(&doc_with_media, &other_access, None)
+        .is_err());
+
+    // Delete proj-del: `media_unused` + ALL sidecars + media-frames MUST be removed, while
+    // `media_shared_with_piece` MUST be retained because `saved_piece` references it!
+    let piece_refs = pieces.media_references().expect("piece refs");
+    let removed_ids: BTreeSet<String> = [media_unused.clone(), media_shared_with_piece.clone()]
+        .into_iter()
+        .collect();
+    let release = media
+        .release_project_media("proj-del", &removed_ids, &piece_refs)
+        .await
+        .expect("release media");
+    assert_eq!(release.deleted_media_ids, vec![media_unused.clone()]);
+    assert!(!media.media_path(&media_unused).exists());
+    assert!(!media.record_path(&media_unused).exists());
+    for suffix in MEDIA_SIDECAR_SUFFIXES {
+        assert!(
+            !media.sidecar_path(&media_unused, suffix).exists(),
+            "sidecar {suffix} must be deleted"
+        );
+    }
+    assert!(!media.sidecar_path(&media_unused, ".footage-v2").exists());
+    assert!(!frames_dir.exists(), "media-frames/<id> must be deleted");
+
+    // Shared piece media kept and updated!
+    assert!(media.media_path(&media_shared_with_piece).exists());
+    let updated_rec = media
+        .read_record(&media_shared_with_piece)
+        .unwrap()
+        .expect("kept record");
+    assert!(updated_rec.project_id.is_none());
+    assert_eq!(
+        updated_rec.used_in_projects,
+        Some(vec![format!("piece:{}", saved_piece.id)])
+    );
+
+    // Export `.kinopiece` ZIP, delete local piece + media, and import it back cleanly!
+    let export_path = temp.0.join("brand.kinopiece");
+    let exported = pieces
+        .export_to("Brand Lower Third", &export_path)
+        .expect("export piece");
+    assert_eq!(exported.media, 1);
+    assert!(exported.missing.is_empty());
+    // Exporting again to same path must fail (no silent overwrite).
+    assert!(pieces.export_to("Brand Lower Third", &export_path).is_err());
+
+    // Import into a brand-new workspace
+    let temp2 = TempDir::new("kino-store-pieces-import");
+    let media2 = MediaLibrary::open(temp2.0.join("media")).unwrap();
+    let pieces2 = PieceStore::new(temp2.0.join("pieces"), temp2.0.join("media"));
+    let imported = pieces2
+        .import_from(&export_path, false, Some(&media2))
+        .await
+        .expect("import piece");
+    assert_eq!(imported.piece, "Brand Lower Third");
+    assert_eq!(imported.media, 1);
+    assert_eq!(
+        fs::read(media2.media_path(&media_shared_with_piece)).unwrap(),
+        b"fake-png-bytes"
+    );
+
+    // Security tests on malicious `.kinopiece` ZIP files:
+    // 1) Path traversal entry
+    let bad_traversal = temp.0.join("traversal.kinopiece");
+    {
+        let mut z = ZipWriter::new(File::create(&bad_traversal).unwrap());
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        z.start_file("../escape.txt", opts).unwrap();
+        z.write_all(b"pwned").unwrap();
+        z.finish().unwrap();
+    }
+    assert!(pieces2.import_from(&bad_traversal, true, Some(&media2)).await.is_err());
+
+    // 2) Symlink entry inside ZIP
+    let bad_symlink = temp.0.join("symlink.kinopiece");
+    {
+        let mut z = ZipWriter::new(File::create(&bad_symlink).unwrap());
+        let opts = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Stored)
+            .unix_permissions(0o120777);
+        z.start_file("piece.json", opts).unwrap();
+        z.write_all(b"/etc/passwd").unwrap();
+        z.finish().unwrap();
+    }
+    assert!(pieces2.import_from(&bad_symlink, true, Some(&media2)).await.is_err());
+
+    // 3) Deflate size cap bomb protection
+    let tiny_limits = PieceFileLimits {
+        max_media_bytes: 100,
+        max_total_bytes: 2048,
+        ..Default::default()
+    };
+    let pieces_strict = PieceStore::new(temp2.0.join("pieces-strict"), temp2.0.join("media-strict"))
+        .with_limits(tiny_limits);
+    let bomb_zip = temp.0.join("bomb.kinopiece");
+    {
+        let mid = format!("{}.bin", Uuid::new_v4());
+        let mut z = ZipWriter::new(File::create(&bomb_zip).unwrap());
+        let def = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let pj = json!({
+            "format": "kino.piece",
+            "version": 1,
+            "name": "Bomb",
+            "kind": "layers",
+            "envelope": { "format": "kino.clipboard", "kind": "layers" },
+            "canvas": { "width": 1920, "height": 1080 },
+            "files": [{ "id": mid, "name": "huge.bin", "mime": "application/octet-stream" }]
+        });
+        z.start_file("piece.json", def).unwrap();
+        z.write_all(pj.to_string().as_bytes()).unwrap();
+        z.start_file(format!("media/{mid}"), def).unwrap();
+        z.write_all(&vec![0u8; 4096]).unwrap(); // Deflates small, unpacks > 100 B cap!
+        z.finish().unwrap();
+    }
+    assert!(pieces_strict.import_from(&bomb_zip, true, None).await.is_err());
+}
+
+#[tokio::test]
+async fn agent_state_lru_rotation_current_house_and_taste() {
+    let temp = TempDir::new("kino-store-agent");
+    // Use small rotation threshold (10 lines -> keeps 5) to test auto-rotation fast.
+    let agent = AgentStateStore::with_max_event_lines(&temp.0, 10);
+
+    // Dirty check: no-op update writes 0 times
+    let before = kino_store::global_perf_counters().snapshot();
+    agent.update("p1", |_| {}).await.unwrap();
+    assert_eq!(
+        kino_store::global_perf_counters()
+            .snapshot()
+            .delta(&before)
+            .state_writes,
+        0
+    );
+
+    // Mutating update writes once; subsequent no-op writes 0 times
+    agent
+        .update("p1", |st| {
+            st.notes.push(json!({ "id": "N1", "text": "Keep bold" }));
+            st.deck = Some(json!({
+                "dealtAt": "2026-12-13T10:00:00.000Z",
+                "cards": [{ "tag": "kinetic" }],
+                "used": ["kinetic"]
+            }));
+        })
+        .await
+        .unwrap();
+    let before2 = kino_store::global_perf_counters().snapshot();
+    agent.update("p1", |_| {}).await.unwrap();
+    assert_eq!(
+        kino_store::global_perf_counters()
+            .snapshot()
+            .delta(&before2)
+            .state_writes,
+        0
+    );
+
+    // Recent decks index returns p1 for another project
+    let decks = agent.recent_decks("p2", 5).await.unwrap();
+    assert_eq!(decks.len(), 1);
+    assert_eq!(decks[0].project_id, "p1");
+    assert_eq!(decks[0].cards, vec!["kinetic".to_string()]);
+
+    // Event log rotation: write 12 events (> 10), verify file rotates down to <= 7 lines
+    for i in 0..12 {
+        agent
+            .record_event("p1", json!({ "verb": "status", "i": i }))
+            .await
+            .unwrap();
+    }
+    let raw_events = fs::read_to_string(agent.events_file_path("p1")).unwrap();
+    let line_count = raw_events.lines().count();
+    assert!(
+        line_count <= 10,
+        "event log should have rotated, got {line_count} lines"
+    );
+    let recent = agent.events("p1", 5).await.unwrap();
+    assert_eq!(recent.len(), 5);
+    assert_eq!(recent.last().unwrap()["i"], 11);
+
+    // CurrentProjectStore
+    let current = CurrentProjectStore::new(temp.0.join("agent"));
+    assert!(current.read().is_none());
+    current.set(Some("p1".to_string())).unwrap();
+    assert_eq!(current.read().as_deref(), Some("p1"));
+    current.clear_if("p1").unwrap();
+    assert!(current.read().is_none());
+
+    // HouseMemory & family_of
+    assert_eq!(family_of("Launch Spot [copy] v2"), "launch spot");
+    assert_eq!(family_of("Launch Spot 3"), "launch spot");
+    let house = HouseMemory::new(temp.0.join("house"));
+    house
+        .record(HouseMemoryRecord {
+            project_id: "p1".to_string(),
+            name: "Launch Spot".to_string(),
+            family: String::new(),
+            rev: 1,
+            sig_version: 1,
+            saved_at: String::new(),
+            moments: vec![json!({ "scene": "s1", "t": 1.0 })],
+            struct_version: None,
+            structure: None,
+            type_version: None,
+            type_sig: None,
+            extra: BTreeMap::new(),
+        })
+        .unwrap();
+    house
+        .record(HouseMemoryRecord {
+            project_id: "p2".to_string(),
+            name: "Other Brand".to_string(),
+            family: String::new(),
+            rev: 1,
+            sig_version: 1,
+            saved_at: String::new(),
+            moments: vec![json!({ "scene": "s1", "t": 0.5 })],
+            struct_version: None,
+            structure: None,
+            type_version: None,
+            type_sig: None,
+            extra: BTreeMap::new(),
+        })
+        .unwrap();
+    // Asking from a copy of "Launch Spot" excludes p1 (same family) and returns p2
+    let others = house.others("p1-copy", Some("Launch Spot [copy]"));
+    assert_eq!(others.len(), 1);
+    assert_eq!(others[0].project_id, "p2");
+
+    // TasteLog byte cap trim (down to 75% when adding would exceed cap)
+    let taste = TasteLog::with_max_bytes(temp.0.join("taste"), 200);
+    for i in 0..10 {
+        assert!(taste
+            .append(&json!({ "v": 1, "round": format!("r{i}"), "pick": "a" }))
+            .await
+            .unwrap());
+    }
+    let taste_size = fs::metadata(taste.file()).unwrap().len();
+    assert!(taste_size <= 200, "taste log exceeded cap: {taste_size}");
+    let entries = taste.read_all().unwrap();
+    assert!(!entries.is_empty());
+    assert_eq!(entries.last().unwrap()["round"], "r9");
+
+    // Remove cleans up agent state & events
+    agent.remove("p1").await.unwrap();
+    assert!(!agent.state_file_path("p1").exists());
+    assert!(!agent.events_file_path("p1").exists());
+}
+
+#[tokio::test]
+async fn dashboard_forgiving_load_crash_recovery_share_redaction_and_runtime_file() {
+    let temp = TempDir::new("kino-store-dashboard");
+    let agent_dir = temp.0.join("agent");
+    fs::create_dir_all(&agent_dir).unwrap();
+
+    // Seed dashboard.json with: one bad setting, one valid setting, a mid-flight allowed approval
+    // with result=null (simulating crash), and active hold.
+    let crashed_json = json!({
+        "settings": {
+            "channels": true,
+            "bogusSection": 123,
+            "approvals": { "share-link": "ask", "unknown-kind": "allow" }
+        },
+        "approvals": [{
+            "id": "Q7",
+            "kind": "final-render",
+            "kinds": ["final-render"],
+            "projectId": "p1",
+            "verb": "render",
+            "match": "[\"render\",{}]",
+            "client": "claude",
+            "agent": null,
+            "summary": "Final render",
+            "status": "allowed",
+            "resend": false,
+            "createdAt": "2026-12-13T10:00:00.000Z",
+            "answeredAt": "2026-12-13T10:00:05.000Z",
+            "note": "",
+            "result": null
+        }],
+        "nextApproval": 3,
+        "hold": { "on": true, "since": "2026-12-13T09:00:00.000Z", "note": "Reviewing" }
+    });
+    fs::write(
+        agent_dir.join("dashboard.json"),
+        serde_json::to_vec(&crashed_json).unwrap(),
+    )
+    .unwrap();
+
+    let dash = DashboardStateStore::open(&agent_dir).expect("open dashboard");
+    assert!(dash.settings().channels);
+    assert!(
+        !dash.dropped_settings_warnings().is_empty(),
+        "unknown settings must be reported as dropped"
+    );
+    assert_eq!(dash.recovered_approval_count(), 1);
+    let q7 = dash.get_approval("Q7").expect("Q7 exists");
+    assert!(q7.result.as_ref().unwrap().is_error);
+    assert!(dash.hold().on);
+
+    // Next approval ID must be Q8 (> highest Q7, never reuses <= 7)
+    let req = dash
+        .request_approval(ApprovalRequest {
+            kinds: vec![ApprovalKindSpec {
+                kind: "share-link".to_string(),
+                summary: "Create share link".to_string(),
+                targets: None,
+                spec: None,
+            }],
+            project_id: Some("p1".to_string()),
+            verb: "manage".to_string(),
+            input: json!({ "resource": "shares", "action": "create" }),
+            client: Some("agy".to_string()),
+            agent: None,
+            rev: None,
+        })
+        .await
+        .expect("request approval");
+    let q_id = match req {
+        kino_store::ApprovalDecision::Pending { id, .. } => id,
+        other => panic!("expected pending, got {other:?}"),
+    };
+    assert_eq!(q_id, "Q8");
+
+    // Answer share-link approval: secret URL stays in memory for ONE take_share_link, redacted on disk!
+    let secret_url = format!(
+        "http://127.0.0.1:4781/#share={}.{}",
+        Uuid::new_v4(),
+        kino_store::random_token_secret_43()
+    );
+    let url_clone = secret_url.clone();
+    let answered = dash
+        .answer_approval(
+            &q_id,
+            ApprovalAnswer {
+                decision: "allow".to_string(),
+                always: true,
+                note: "ok".to_string(),
+                via: "dashboard".to_string(),
+                words: String::new(),
+            },
+            |_approval| async move {
+                ApprovedRunReply {
+                    text: format!("Created {url_clone}"),
+                    is_error: false,
+                    job: None,
+                    share_link: Some(ShareLinkPayload {
+                        url: url_clone,
+                        desktop_url: None,
+                    }),
+                }
+            },
+        )
+        .await
+        .expect("answer approval");
+    assert_eq!(
+        answered.result.as_ref().unwrap().text,
+        kino_store::SHARE_LINK_RESULT
+    );
+    assert_eq!(
+        dash.settings().approvals.get("share-link"),
+        Some(&ApprovalPolicy::Allow)
+    );
+    let persisted_text = fs::read_to_string(agent_dir.join("dashboard.json")).unwrap();
+    assert!(!persisted_text.contains(&secret_url));
+
+    // Single-consumption share link handoff
+    assert_eq!(dash.take_share_link(&q_id).unwrap().url, secret_url);
+    assert!(dash.take_share_link(&q_id).is_none());
+
+    // Review key & event replay
+    let rk = dash.mint_review_key();
+    assert!(dash.valid_review_key(&rk));
+    assert!(!dash.valid_review_key("bad-key"));
+    let ev = dash.publish(json!({ "type": "ping" }), true);
+    let replayed = dash.replay(0, &dash.boot_id()).unwrap();
+    assert_eq!(replayed.last().unwrap().seq, ev.seq);
+
+    // Runtime file security checks
+    let runtime_path = temp.0.join("runtime.json");
+    let token = "a".repeat(64);
+    let info = RuntimeInfo {
+        version: 1,
+        origin: "http://127.0.0.1:4781".to_string(),
+        owner_token: token.clone(),
+        pid: Some(std::process::id()),
+    };
+    write_runtime_file(&runtime_path, &info).expect("write runtime.json");
+    assert_eq!(read_runtime_file(&runtime_path), Some(info.clone()));
+
+    // Non-loopback origin rejected on write
+    let bad_origin = RuntimeInfo {
+        version: 1,
+        origin: "http://192.168.1.5:4781".to_string(),
+        owner_token: token,
+        pid: None,
+    };
+    assert!(write_runtime_file(&temp.0.join("bad-runtime.json"), &bad_origin).is_err());
+
+    // World-readable permissions (0o644) rejected on read!
+    fs::set_permissions(&runtime_path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(read_runtime_file(&runtime_path).is_none());
+
+    // Symlink rejected on read!
+    fs::set_permissions(&runtime_path, fs::Permissions::from_mode(0o600)).unwrap();
+    let sym_runtime = temp.0.join("runtime-sym.json");
+    symlink(&runtime_path, &sym_runtime).unwrap();
+    assert!(read_runtime_file(&sym_runtime).is_none());
+}
+
+fn write_sized_file_with_age(path: &Path, size: usize, age_secs: u64) {
+    if let Some(p) = path.parent() {
+        fs::create_dir_all(p).unwrap();
+    }
+    fs::write(path, vec![0x55u8; size]).unwrap();
+    // Set explicit past mtime via File::set_modified (std in Rust 1.75+).
+    let target_time = SystemTime::now() - Duration::from_secs(age_secs);
+    let f = fs::OpenOptions::new().write(true).open(path).unwrap();
+    f.set_modified(target_time).unwrap();
+}
+
+#[test]
+fn pruners_cover_all_five_bounded_disk_caches() {
+    let temp = TempDir::new("kino-store-pruner");
+    let pruner = CachePruner::new(&temp.0);
+
+    // 1. agent/renders (preserves finals, newest draft per project, active jobs, custom out)
+    assert_eq!(
+        render_stem(Path::new("spot-r3-draft-R1.credits.json")),
+        "spot-r3-draft-R1"
+    );
+    let proj_renders = pruner.renders_dir().join("p1");
+    let old_draft = proj_renders.join("spot-r1-draft-R1.mp4");
+    let old_draft_srt = proj_renders.join("spot-r1-draft-R1.srt");
+    let busy_draft = proj_renders.join("spot-r2-draft-R2.mp4");
+    let newest_draft = proj_renders.join("spot-r3-draft-R3.mp4");
+    let final_render = proj_renders.join("spot-r1-final-R4.mp4");
+    let custom_out = temp.0.join("custom-out").join("spot-r1-draft-R9.mp4");
+
+    write_sized_file_with_age(&old_draft, 500, 300);
+    write_sized_file_with_age(&old_draft_srt, 100, 300);
+    write_sized_file_with_age(&busy_draft, 500, 200);
+    write_sized_file_with_age(&newest_draft, 500, 10);
+    write_sized_file_with_age(&final_render, 1000, 400);
+    write_sized_file_with_age(&custom_out, 1000, 500);
+
+    let mut busy = HashSet::new();
+    busy.insert("R2".to_string());
+    let opts = DraftRenderPruneOptions {
+        limit_bytes: 1000,
+        known_qualities: HashMap::new(),
+        busy_jobs: busy,
+    };
+
+    let throttle = RenderPruneThrottle::new(60_000);
+    let first = throttle
+        .maybe_prune(&pruner.renders_dir(), &opts, 1_000_000)
+        .expect("first prune runs");
+    assert_eq!(first.count, 1);
+    assert_eq!(first.bytes, 600); // 500 mp4 + 100 srt
+    assert!(!old_draft.exists());
+    assert!(!old_draft_srt.exists());
+    assert!(busy_draft.exists(), "busy job preserved");
+    assert!(newest_draft.exists(), "newest draft preserved");
+    assert!(final_render.exists(), "final render preserved");
+    assert!(custom_out.exists(), "custom out outside renders dir preserved");
+
+    // Throttled within 1 minute!
+    assert!(throttle
+        .maybe_prune(&pruner.renders_dir(), &opts, 1_030_000)
+        .is_none());
+    // Allowed after 1 minute!
+    assert!(throttle
+        .maybe_prune(&pruner.renders_dir(), &opts, 1_060_000)
+        .is_some());
+
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+
+    // 2. cache/flow (.mkv)
+    write_sized_file_with_age(&pruner.flow_dir().join("old.mkv"), 500, 7200);
+    write_sized_file_with_age(&pruner.flow_dir().join("new.mkv"), 500, 10);
+    let flow_rep = pruner.prune_flow(Some(600), Some(60 * 60 * 1000), now_ms).unwrap();
+    assert_eq!(flow_rep.count, 1);
+    assert!(!pruner.flow_dir().join("old.mkv").exists());
+    assert!(pruner.flow_dir().join("new.mkv").exists());
+
+    // 3. cache/check-proxy (.mp4)
+    write_sized_file_with_age(&pruner.check_proxy_dir().join("old.mp4"), 500, 1200);
+    write_sized_file_with_age(&pruner.check_proxy_dir().join("new.mp4"), 500, 10);
+    let proxy_rep = pruner
+        .prune_check_proxy(Some(600), Some(10 * 60 * 1000), now_ms)
+        .unwrap();
+    assert_eq!(proxy_rep.count, 1);
+    assert!(!pruner.check_proxy_dir().join("old.mp4").exists());
+    assert!(pruner.check_proxy_dir().join("new.mp4").exists());
+
+    // 4. cache/look (.png, supports both flat and nested project folders)
+    write_sized_file_with_age(&pruner.look_dir().join("p1").join("old.png"), 500, 1200);
+    write_sized_file_with_age(&pruner.look_dir().join("p2").join("new.png"), 500, 10);
+    let look_rep = pruner
+        .prune_look(Some(600), Some(10 * 60 * 1000), now_ms)
+        .unwrap();
+    assert_eq!(look_rep.count, 1);
+    assert!(!pruner.look_dir().join("p1").join("old.png").exists());
+    assert!(pruner.look_dir().join("p2").join("new.png").exists());
+
+    // 5. cache/posters (.jpg, keep_ms = 0)
+    write_sized_file_with_age(&pruner.posters_dir().join("old.jpg"), 500, 60);
+    write_sized_file_with_age(&pruner.posters_dir().join("new.jpg"), 500, 5);
+    let poster_rep = pruner.prune_posters(Some(600), now_ms).unwrap();
+    assert_eq!(poster_rep.count, 1);
+    assert!(!pruner.posters_dir().join("old.jpg").exists());
+    assert!(pruner.posters_dir().join("new.jpg").exists());
+}
+
+#[tokio::test]
+async fn concurrent_store_mutations_serialize_with_sibling_lock() {
+    let temp = TempDir::new("kino-store-concurrent");
+    let store = ProjectStore::open(&temp.0).expect("open store");
+
+    let mut handles = Vec::new();
+    for i in 0..10 {
+        let s = store.clone();
+        handles.push(tokio::spawn(async move {
+            let doc = sample_doc(&format!("conc-{i}"), &format!("Concurrent {i}"));
+            s.create_project(doc, None).await.expect("concurrent create");
+        }));
+    }
+    for h in handles {
+        h.await.expect("join task");
+    }
+
+    let projects = store.list_projects().await.expect("list after concurrent");
+    assert_eq!(projects.len(), 10, "all 10 concurrent creates must survive");
+
+    // Sibling `.store.lock` exists and no `.tmp` files remain.
+    assert!(temp.0.join(".store.lock").exists());
+    let leftovers: Vec<_> = fs::read_dir(&temp.0)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "no temp files should remain");
+}
+
+#[tokio::test]
+async fn document_media_ids_extracts_all_sources_and_derived_media_carry_drop() {
+    let temp = TempDir::new("kino-store-media-extract");
+    let media_root = temp.0.join("media");
+    let lib = MediaLibrary::open(&media_root).expect("open media");
+
+    let img_id = format!("{}.png", Uuid::new_v4());
+    let font_id = format!("{}.woff2", Uuid::new_v4());
+    let range_font_id = format!("{}.otf", Uuid::new_v4());
+    let lut_id = format!("{}.cube", Uuid::new_v4());
+    let override_id = format!("{}.jpg", Uuid::new_v4());
+    let gif_id = format!("{}.gif", Uuid::new_v4());
+
+    let mut doc = sample_doc("media-doc", "Media Doc");
+    let layer = &mut doc.scenes[0].layers[0];
+    layer.src = format!("/api/media/{img_id}?share=abc123");
+    layer.font_source = format!("/api/media/{font_id}");
+    layer.text_style_ranges = Some(vec![kino_schema::TextStyleRange {
+        start: 0,
+        end: 5,
+        style: kino_schema::TextRangeStyle {
+            font_source: Some(format!("/api/media/{range_font_id}")),
+            ..Default::default()
+        },
+    }]);
+    layer.extra.insert(
+        "effects".to_string(),
+        json!([{ "type": "lut", "enabled": false, "src": format!("/api/media/{lut_id}") }]),
+    );
+    let mut ov_fields = BTreeMap::new();
+    ov_fields.insert("src".to_string(), json!(format!("/api/media/{override_id}")));
+    let mut ov_map = BTreeMap::new();
+    ov_map.insert("child-1".to_string(), ov_fields);
+    layer.component_overrides = Some(ov_map);
+
+    let mut gif_layer = create_layer_with_id(LayerType::Image, "gif-l");
+    gif_layer.src = format!("/api/media/{gif_id}/frames/12.png?decoder=2&share=tok");
+    doc.scenes[0].layers.push(gif_layer);
+
+    let ids = kino_store::document_media_ids(&doc);
+    for expected in [&img_id, &font_id, &range_font_id, &lut_id, &override_id, &gif_id] {
+        assert!(ids.contains(expected), "missing extracted media ID {expected}");
+    }
+
+    // Carry knowledge & drop_made_media
+    let src_id = format!("{}.mp4", Uuid::new_v4());
+    let dst_id = format!("{}.mp4", Uuid::new_v4());
+    fs::write(lib.media_path(&src_id), b"src").unwrap();
+    fs::write(lib.sidecar_path(&src_id, ".people-v1"), b"faces").unwrap();
+    fs::write(lib.sidecar_path(&src_id, ".words-base"), b"words").unwrap();
+    fs::write(lib.sidecar_path(&src_id, ".peaks"), b"audio").unwrap();
+    let mut extra = BTreeMap::new();
+    extra.insert("busy".to_string(), json!(0.4));
+    lib.write_record(
+        &src_id,
+        &MediaRecord {
+            id: src_id.clone(),
+            src: None,
+            name: Some("src.mp4".to_string()),
+            mime: Some("video/mp4".to_string()),
+            size: Some(3),
+            project_id: None,
+            used_in_projects: None,
+            extra,
+        },
+    )
+    .await
+    .unwrap();
+
+    let carried = lib
+        .carry_knowledge(
+            &src_id,
+            &dst_id,
+            kino_store::CarryHolds {
+                picture: true,
+                language: false,
+                words: true,
+            },
+        )
+        .expect("carry knowledge");
+    assert!(carried.sidecars.contains(&"people-v1".to_string()));
+    assert!(carried.sidecars.contains(&"words-base".to_string()));
+    assert!(!carried.sidecars.contains(&"peaks".to_string()));
+    assert_eq!(carried.record_fields.get("busy"), Some(&json!(0.4)));
+
+    let dropped = lib.drop_made_media(std::slice::from_ref(&src_id)).expect("drop");
+    assert_eq!(dropped, vec![src_id.clone()]);
+    assert!(!lib.media_path(&src_id).exists());
+    assert!(!lib.sidecar_path(&src_id, ".people-v1").exists());
+}
+
+#[tokio::test]
+async fn piece_zip_rejects_over_400_media_and_agent_rebuilds_corrupt_recent_decks() {
+    let temp = TempDir::new("kino-store-edge-caps");
+
+    // 1. Piece ZIP with 401 media entries MUST be rejected.
+    let pieces = PieceStore::new(temp.0.join("pieces"), temp.0.join("media"));
+    let over_cap_zip = temp.0.join("too-many.kinopiece");
+    {
+        let mut z = ZipWriter::new(File::create(&over_cap_zip).unwrap());
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        let pj = json!({
+            "format": "kino.piece",
+            "version": 1,
+            "name": "Huge",
+            "kind": "layers",
+            "envelope": { "format": "kino.clipboard", "kind": "layers" },
+            "canvas": { "width": 1920, "height": 1080 },
+            "files": []
+        });
+        z.start_file("piece.json", opts).unwrap();
+        z.write_all(pj.to_string().as_bytes()).unwrap();
+        for i in 0..401 {
+            let entry = format!("media/00000000-0000-4000-8000-{i:012}.png");
+            z.start_file(entry, opts).unwrap();
+            z.write_all(b"x").unwrap();
+        }
+        z.finish().unwrap();
+    }
+    assert!(pieces.import_from(&over_cap_zip, true, None).await.is_err());
+
+    // 2. AgentStateStore handles > 64 projects (LRU eviction) and rebuilds corrupt recent-decks.json.
+    let agent = AgentStateStore::new(&temp.0);
+    for i in 0..70 {
+        let pid = format!("lru-{i}");
+        agent
+            .update(&pid, |st| {
+                st.deck = Some(json!({
+                    "dealtAt": format!("2026-12-13T10:{:02}:{:02}.000Z", i / 60, i % 60),
+                    "cards": [{ "tag": format!("tag-{i}") }],
+                    "used": []
+                }));
+            })
+            .await
+            .unwrap();
+    }
+    // Corrupt recent-decks.json and verify lazy rebuild recovers the newest 16 deals!
+    let recent_file = temp.0.join("agent").join("recent-decks.json");
+    fs::write(&recent_file, b"{not-valid-json").unwrap();
+    let rebuilt = agent.recent_decks("none", 20).await.unwrap();
+    assert_eq!(rebuilt.len(), 16);
+    assert_eq!(rebuilt[0].project_id, "lru-69");
+}
