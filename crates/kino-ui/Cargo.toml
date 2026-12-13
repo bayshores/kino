@@ -11,6 +11,16 @@ gpui_platform = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 png = { workspace = true }
+image = { workspace = true }
+smallvec = { workspace = true }
+resvg = { workspace = true }
+usvg = { workspace = true }
+tiny-skia = { workspace = true }
+thiserror = { workspace = true }
+kino-agent = { workspace = true }
+kino-render-gpu = { workspace = true }
+kino-schema = { workspace = true }
+kino-platform = { workspace = true }
 
 [[test]]
 name = "headless_render"

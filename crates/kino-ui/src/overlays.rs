@@ -1,0 +1,1321 @@
+//! Lightweight utility overlays rendered above the active workspace without navigating away.
+//!
+//! Covers all 7 `OverlayState` variants: `Palette` (all 23 kino commands), `Shortcuts`,
+//! `Share`, `ProjectSwitcher`, `RenderMenu`, `Confirm`, and `DropTarget`.
+
+use gpui::{App, Div, FontWeight, SharedString, Window, div, prelude::*, px};
+
+use crate::components::{
+    ChipTone, badge_chip, compact_button, hairline_divider, segment_item, segmented_control,
+    solid_button, top_button,
+};
+use crate::state::{
+    AppState, CloseOverlay, GoProjects, GoSettings, GoStudioLibrary, GoStudioReferences,
+    GoYourVideo, OverlayState, ProjectMeta, ShareLinkItem, StartRender, ToggleFollowAgent,
+    ToggleShortcuts, ToggleTheme, format_short_time,
+};
+use crate::theme::{BundledFonts, Geometry, KinoTheme};
+
+/// Single searchable command in the `Cmd+K` / `:` Command Palette.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaletteCommand {
+    pub id: &'static str,
+    pub words: &'static str,
+    pub hint: &'static str,
+    pub keys: Option<&'static str>,
+}
+
+/// Returns all 23 kino catalog commands reflecting live `held` and `follow_agent` state.
+pub fn palette_commands(state: &AppState) -> Vec<PaletteCommand> {
+    vec![
+        PaletteCommand {
+            id: "chat",
+            words: "chat",
+            hint: "Chat with your agent and inline work steps",
+            keys: Some("2"),
+        },
+        PaletteCommand {
+            id: "notes",
+            words: "notes",
+            hint: "Frame-pinned notes and share-link comments",
+            keys: None,
+        },
+        PaletteCommand {
+            id: "activity",
+            words: "activity",
+            hint: "Agent tool calls, edits, and inspected frames",
+            keys: None,
+        },
+        PaletteCommand {
+            id: "project",
+            words: "project",
+            hint: "Brief, plan, stops, checks, media, and renders",
+            keys: None,
+        },
+        PaletteCommand {
+            id: "checks",
+            words: "checks",
+            hint: "Quality findings on your video",
+            keys: None,
+        },
+        PaletteCommand {
+            id: "seen",
+            words: "seen",
+            hint: "Frames the agent looked at",
+            keys: None,
+        },
+        PaletteCommand {
+            id: "transcript",
+            words: "transcript",
+            hint: "Every raw tool call",
+            keys: Some("t"),
+        },
+        PaletteCommand {
+            id: "agents",
+            words: "agents",
+            hint: "Multi-agent controls or agent settings",
+            keys: Some("F2"),
+        },
+        PaletteCommand {
+            id: "references",
+            words: "references",
+            hint: "Saved references, music, and sounds",
+            keys: Some("F3"),
+        },
+        PaletteCommand {
+            id: "library",
+            words: "library",
+            hint: "Looks, moves, and tools the agent can use",
+            keys: Some("F4"),
+        },
+        PaletteCommand {
+            id: "projects",
+            words: "projects",
+            hint: "Open, duplicate, or trash videos",
+            keys: None,
+        },
+        PaletteCommand {
+            id: "theme",
+            words: "theme",
+            hint: "Switch between dark and light themes",
+            keys: None,
+        },
+        PaletteCommand {
+            id: "storyboard",
+            words: "storyboard",
+            hint: "View the proportional shot storyboard",
+            keys: None,
+        },
+        PaletteCommand {
+            id: "try",
+            words: "try options",
+            hint: "Compare options for one moment",
+            keys: None,
+        },
+        PaletteCommand {
+            id: "variants",
+            words: "variants",
+            hint: "Compare and pick a visual variant",
+            keys: None,
+        },
+        PaletteCommand {
+            id: "render",
+            words: "render",
+            hint: "Export a final MP4 of this video",
+            keys: Some("r"),
+        },
+        PaletteCommand {
+            id: "draft",
+            words: "export draft",
+            hint: "Export a fast preview MP4",
+            keys: None,
+        },
+        PaletteCommand {
+            id: "cancel",
+            words: "cancel render",
+            hint: "Stop the active export",
+            keys: Some("x"),
+        },
+        PaletteCommand {
+            id: "shares",
+            words: "shares",
+            hint: "Create or revoke share links",
+            keys: None,
+        },
+        PaletteCommand {
+            id: "hold",
+            words: if state.held { "release" } else { "hold" },
+            hint: if state.held {
+                "Allow agent edits again"
+            } else {
+                "Pause agent edits"
+            },
+            keys: Some("h"),
+        },
+        PaletteCommand {
+            id: "follow",
+            words: "follow",
+            hint: if state.follow_agent {
+                "Follow agent is on, turn off"
+            } else {
+                "Follow agent is off, turn on"
+            },
+            keys: Some("f"),
+        },
+        PaletteCommand {
+            id: "settings",
+            words: "settings",
+            hint: "Appearance, agents, stops, export, storage",
+            keys: Some("Cmd+,"),
+        },
+        PaletteCommand {
+            id: "shortcuts",
+            words: "shortcuts",
+            hint: "Every keyboard shortcut",
+            keys: Some("?"),
+        },
+    ]
+}
+
+/// Filters all 23 kino catalog commands against `query` (case-insensitive substring match).
+pub fn filter_palette_commands(state: &AppState, query: &str) -> Vec<PaletteCommand> {
+    let q = query.trim().trim_start_matches(':').to_ascii_lowercase();
+    palette_commands(state)
+        .into_iter()
+        .filter(|cmd| {
+            q.is_empty()
+                || cmd.words.to_ascii_lowercase().contains(&q)
+                || cmd.hint.to_ascii_lowercase().contains(&q)
+                || cmd.id.to_ascii_lowercase().contains(&q)
+        })
+        .collect()
+}
+
+/// Interactive events emitted by active utility overlays.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OverlayEvent {
+    Close,
+    RunCommand(String),
+    CreateShareLink { role: String },
+    CopyShareLink(String),
+    RevokeShareLink(String),
+    SwitchProject(String),
+    NewVideo,
+    AllProjects,
+    OpenStudio,
+    StartExport(String),
+    ConfirmAction(String),
+}
+
+/// Renders the active overlay with default GPUI action dispatch, or `None` when closed.
+pub fn render_overlay(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    window_w: f32,
+    window_h: f32,
+) -> Option<Div> {
+    render_overlay_with(state, theme, fonts, window_w, window_h, |event, window, cx| match event {
+        OverlayEvent::Close => window.dispatch_action(Box::new(CloseOverlay), cx),
+        OverlayEvent::NewVideo | OverlayEvent::SwitchProject(_) => {
+            window.dispatch_action(Box::new(GoYourVideo), cx);
+        }
+        OverlayEvent::AllProjects => window.dispatch_action(Box::new(GoProjects), cx),
+        OverlayEvent::OpenStudio => window.dispatch_action(Box::new(GoStudioLibrary), cx),
+        OverlayEvent::StartExport(_) => window.dispatch_action(Box::new(StartRender), cx),
+        OverlayEvent::RunCommand(cmd) => match cmd.as_str() {
+            "theme" => window.dispatch_action(Box::new(ToggleTheme), cx),
+            "projects" => window.dispatch_action(Box::new(GoProjects), cx),
+            "library" => window.dispatch_action(Box::new(GoStudioLibrary), cx),
+            "references" => window.dispatch_action(Box::new(GoStudioReferences), cx),
+            "settings" | "agents" => window.dispatch_action(Box::new(GoSettings), cx),
+            "shortcuts" => window.dispatch_action(Box::new(ToggleShortcuts), cx),
+            "render" | "draft" => window.dispatch_action(Box::new(StartRender), cx),
+            "follow" => window.dispatch_action(Box::new(ToggleFollowAgent), cx),
+            _ => window.dispatch_action(Box::new(CloseOverlay), cx),
+        },
+        _ => window.dispatch_action(Box::new(CloseOverlay), cx),
+    })
+}
+
+/// Renders the active overlay and routes interactive clicks through `on_event`.
+pub fn render_overlay_with<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    window_w: f32,
+    window_h: f32,
+    on_event: F,
+) -> Option<Div>
+where
+    F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    match &state.overlay {
+        OverlayState::None => None,
+        OverlayState::Palette { query } => Some(render_palette(
+            state, query, window_w, window_h, theme, fonts, on_event,
+        )),
+        OverlayState::Shortcuts => Some(render_shortcuts(window_w, window_h, theme, fonts, on_event)),
+        OverlayState::Share => Some(render_share_popover(state, window_w, theme, fonts, on_event)),
+        OverlayState::ProjectSwitcher => {
+            Some(render_project_switcher(state, window_w, theme, fonts, on_event))
+        }
+        OverlayState::RenderMenu => Some(render_render_menu(window_w, theme, fonts, on_event)),
+        OverlayState::Confirm {
+            title,
+            detail,
+            confirm_label,
+            action_id,
+        } => Some(render_confirm_dialog(
+            title,
+            detail,
+            confirm_label,
+            action_id,
+            window_w,
+            theme,
+            fonts,
+            on_event,
+        )),
+        OverlayState::DropTarget => Some(render_drop_target(theme, fonts)),
+    }
+}
+
+fn render_palette<F>(
+    state: &AppState,
+    query: &str,
+    window_w: f32,
+    window_h: f32,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let matches = filter_palette_commands(state, query);
+    let total_matches = matches.len();
+    let panel_w = (window_w - 32.0).clamp(300.0, 580.0);
+    let row_h = 32.0_f32;
+    let visible_rows = ((window_h - 220.0) / row_h).floor().clamp(6.0, 12.0);
+    let max_list_h = visible_rows * row_h;
+    let has_query = !query.is_empty();
+
+    let mut list = div()
+        .id("palette-commands-scroll")
+        .w_full()
+        .max_h(px(max_list_h))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col();
+
+    if matches.is_empty() {
+        list = list.child(
+            div()
+                .w_full()
+                .px(px(Geometry::INSET))
+                .py(px(20.0))
+                .text_size(px(Geometry::TEXT_BODY))
+                .text_color(theme.fg1)
+                .child(format!("No commands match \"{query}\".")),
+        );
+    } else {
+        for (idx, cmd) in matches.into_iter().enumerate() {
+            let cmd_id = cmd.id.to_string();
+            let on_run = on_event.clone();
+            let bg = if idx == 0 { theme.bg2 } else { theme.bg1 };
+            let hover_bg = theme.bg2;
+
+            let mut row = div()
+                .id(SharedString::from(format!("palette-cmd-{}", cmd.id)))
+                .w_full()
+                .h(px(row_h))
+                .flex_shrink_0()
+                .px(px(Geometry::INSET))
+                .bg(bg)
+                .border_b_1()
+                .border_color(theme.line_soft)
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .on_click(move |_, window, cx| {
+                    on_run(OverlayEvent::RunCommand(cmd_id.clone()), window, cx);
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .text_size(px(Geometry::TEXT_BODY))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.fg0)
+                                .whitespace_nowrap()
+                                .child(cmd.words),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                                .text_color(theme.fg1)
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(cmd.hint),
+                        ),
+                );
+
+            if let Some(keys) = cmd.keys {
+                row = row.child(badge_chip(keys, ChipTone::Neutral, theme, fonts));
+            }
+            list = list.child(row);
+        }
+    }
+
+    let on_close = on_event;
+    div()
+        .absolute()
+        .inset_0()
+        .bg(theme.modal_backdrop())
+        .flex()
+        .items_start()
+        .justify_center()
+        .pt(px(72.0))
+        .px(px(16.0))
+        .child(
+            div()
+                .w(px(panel_w))
+                .bg(theme.bg1)
+                .border_1()
+                .border_color(theme.line)
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(44.0))
+                        .px(px(Geometry::INSET))
+                        .bg(theme.well)
+                        .border_b_1()
+                        .border_color(theme.line)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .font_family(fonts.mono.clone())
+                                        .text_size(px(Geometry::TEXT_MONO_CLOCK))
+                                        .text_color(theme.accent)
+                                        .child(":"),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .text_size(px(Geometry::TEXT_BODY))
+                                        .text_color(if has_query { theme.fg0 } else { theme.fg2 })
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .child(if has_query {
+                                            query.to_string()
+                                        } else {
+                                            "Type a command or filter...".to_string()
+                                        }),
+                                ),
+                        )
+                        .child(
+                            compact_button("palette-close", "Esc", false, theme).on_click(
+                                move |_, window, cx| {
+                                    on_close(OverlayEvent::Close, window, cx);
+                                },
+                            ),
+                        ),
+                )
+                .child(list)
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(30.0))
+                        .px(px(Geometry::INSET))
+                        .bg(theme.well)
+                        .border_t_1()
+                        .border_color(theme.line_soft)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(Geometry::TEXT_MONO_META))
+                                .text_color(theme.fg1)
+                                .child("Enter to run, Esc to close"),
+                        )
+                        .child(
+                            div()
+                                .font_family(fonts.mono.clone())
+                                .text_size(px(Geometry::TEXT_MONO_CHIP))
+                                .text_color(theme.fg2)
+                                .child(format!("{total_matches} commands")),
+                        ),
+                ),
+        )
+}
+
+fn render_shortcuts<F>(
+    window_w: f32,
+    window_h: f32,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let panel_w = (window_w - 32.0).clamp(320.0, 720.0);
+    let max_body_h = (window_h - 160.0).clamp(220.0, 520.0);
+    let two_cols = panel_w >= 580.0;
+
+    let groups: [(&str, &[(&str, &str)]); 5] = [
+        (
+            "Playback",
+            &[
+                ("Play or pause", "Space"),
+                ("Step one frame", ", / ."),
+                ("Jump to start", "0"),
+                ("Render final MP4", "r"),
+                ("Cancel active render", "x"),
+            ],
+        ),
+        (
+            "Stage",
+            &[
+                ("Follow agent", "f"),
+                ("Hold or release agent", "h"),
+                ("Toggle safe area", "s"),
+                ("Toggle alignment grid", "g"),
+                ("Toggle layer bounds", "b"),
+            ],
+        ),
+        (
+            "Drawer",
+            &[
+                ("Focus stage", "1"),
+                ("Toggle side drawer", "2"),
+                ("Focus timeline", "3"),
+                ("Raw tool calls", "t"),
+                ("Mark timeline changes seen", "l"),
+            ],
+        ),
+        (
+            "Navigation",
+            &[
+                ("Return to your video", "F1"),
+                ("Agents", "F2"),
+                ("Studio references", "F3"),
+                ("Studio library", "F4"),
+                ("Command palette", "Cmd+K / :"),
+            ],
+        ),
+        (
+            "Editing",
+            &[
+                ("Undo last edit", "Cmd+Z / u"),
+                ("Approve decision", "a"),
+                ("Redo decision", "d"),
+                ("Close overlay", "Esc"),
+                ("Toggle shortcuts", "?"),
+            ],
+        ),
+    ];
+
+    let group_cards: Vec<Div> = groups
+        .into_iter()
+        .map(|(title, rows)| render_shortcut_group(title, rows, theme, fonts))
+        .collect();
+
+    let body = if two_cols {
+        let mut left = div().flex_1().min_w(px(0.0)).flex().flex_col().gap(px(16.0));
+        let mut right = div().flex_1().min_w(px(0.0)).flex().flex_col().gap(px(16.0));
+        for (i, card) in group_cards.into_iter().enumerate() {
+            if i % 2 == 0 {
+                left = left.child(card);
+            } else {
+                right = right.child(card);
+            }
+        }
+        div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap(px(24.0))
+            .child(left)
+            .child(right)
+    } else {
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(16.0))
+            .children(group_cards)
+    };
+
+    div()
+        .absolute()
+        .inset_0()
+        .bg(theme.modal_backdrop())
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(16.0))
+        .child(
+            div()
+                .w(px(panel_w))
+                .bg(theme.bg1)
+                .border_1()
+                .border_color(theme.line)
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(20.0))
+                        .py(px(14.0))
+                        .border_b_1()
+                        .border_color(theme.line_soft)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .font_family(fonts.display.clone())
+                                .text_size(px(Geometry::TEXT_SECTION))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(theme.fg0)
+                                .child("Keyboard shortcuts"),
+                        )
+                        .child(
+                            compact_button("shortcuts-close", "Close", false, theme).on_click(
+                                move |_, window, cx| {
+                                    on_event(OverlayEvent::Close, window, cx);
+                                },
+                            ),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("shortcuts-scroll")
+                        .w_full()
+                        .max_h(px(max_body_h))
+                        .overflow_y_scroll()
+                        .p(px(20.0))
+                        .child(body),
+                ),
+        )
+}
+
+fn render_shortcut_group(
+    title: &'static str,
+    rows: &[(&'static str, &'static str)],
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+) -> Div {
+    let mut group = div().w_full().flex().flex_col().gap(px(4.0)).child(
+        div()
+            .pb(px(4.0))
+            .font_family(fonts.display.clone())
+            .text_size(px(Geometry::TEXT_ROW_TITLE))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.fg0)
+            .child(title),
+    );
+
+    for &(desc, key) in rows {
+        group = group.child(
+            div()
+                .w_full()
+                .h(px(32.0))
+                .flex_shrink_0()
+                .border_b_1()
+                .border_color(theme.line_soft)
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                        .text_color(theme.fg_mid)
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(desc),
+                )
+                .child(badge_chip(key, ChipTone::Neutral, theme, fonts)),
+        );
+    }
+
+    group
+}
+
+fn render_share_popover<F>(
+    state: &AppState,
+    window_w: f32,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let pop_w = (window_w - 16.0).clamp(280.0, 360.0);
+    let right_edge = Geometry::gutter_for_width(window_w).max(Geometry::POPOVER_EDGE);
+    let on_close = on_event.clone();
+    let on_watch = on_event.clone();
+    let on_comment = on_event.clone();
+    let on_create = on_event.clone();
+
+    let role_switcher = segmented_control(
+        vec![
+            segment_item("share-role-watch", "Watch", true, theme).on_click(
+                move |_, window, cx| {
+                    on_watch(
+                        OverlayEvent::CreateShareLink {
+                            role: "Watch".to_string(),
+                        },
+                        window,
+                        cx,
+                    );
+                },
+            ),
+            segment_item("share-role-comment", "Comment", false, theme).on_click(
+                move |_, window, cx| {
+                    on_comment(
+                        OverlayEvent::CreateShareLink {
+                            role: "Comment".to_string(),
+                        },
+                        window,
+                        cx,
+                    );
+                },
+            ),
+        ],
+        theme,
+    );
+
+    let mut panel = div()
+        .w(px(pop_w))
+        .bg(theme.bg1)
+        .border_1()
+        .border_color(theme.line)
+        .p(px(Geometry::INSET))
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .font_family(fonts.display.clone())
+                        .text_size(px(Geometry::TEXT_ROW_TITLE))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.fg0)
+                        .child("Share video"),
+                )
+                .child(
+                    compact_button("share-close", "Close", false, theme).on_click(
+                        move |_, window, cx| {
+                            on_close(OverlayEvent::Close, window, cx);
+                        },
+                    ),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                        .text_color(theme.fg_mid)
+                        .child("Link access"),
+                )
+                .child(role_switcher),
+        )
+        .child(
+            div()
+                .w_full()
+                .h(px(Geometry::BTN_H))
+                .px(px(10.0))
+                .bg(theme.well)
+                .border_1()
+                .border_color(theme.line)
+                .flex()
+                .items_center()
+                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                .text_color(theme.fg2)
+                .child("Label (optional, for example Client review)"),
+        )
+        .child(
+            solid_button("share-create-link", "Create link", false, theme).on_click(
+                move |_, window, cx| {
+                    on_create(
+                        OverlayEvent::CreateShareLink {
+                            role: "Watch".to_string(),
+                        },
+                        window,
+                        cx,
+                    );
+                },
+            ),
+        );
+
+    if !state.settings.share_links.is_empty() {
+        let mut links_col = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(hairline_divider(false, true, theme));
+        for link in &state.settings.share_links {
+            links_col = links_col.child(render_share_link_row(link, theme, fonts, on_event.clone()));
+        }
+        panel = panel.child(links_col);
+    }
+
+    div()
+        .absolute()
+        .inset_0()
+        .child(
+            div()
+                .absolute()
+                .top(px(Geometry::TOPBAR_H + Geometry::POPOVER_GAP))
+                .right(px(right_edge))
+                .child(panel),
+        )
+}
+
+fn render_share_link_row<F>(
+    link: &ShareLinkItem,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let copy_url = link.url.clone();
+    let revoke_id = link.id.clone();
+    let on_copy = on_event.clone();
+    let on_revoke = on_event;
+
+    div()
+        .w_full()
+        .py(px(6.0))
+        .border_b_1()
+        .border_color(theme.line_soft)
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.fg0)
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(link.label.clone()),
+                )
+                .child(badge_chip(
+                    link.role_label.clone(),
+                    ChipTone::Neutral,
+                    theme,
+                    fonts,
+                )),
+        )
+        .child(
+            div()
+                .w_full()
+                .font_family(fonts.mono.clone())
+                .text_size(px(Geometry::TEXT_MONO_CHIP))
+                .text_color(theme.fg1)
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(link.url.clone()),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(Geometry::GAP))
+                .child(
+                    compact_button(
+                        SharedString::from(format!("share-copy-{}", link.id)),
+                        "Copy",
+                        false,
+                        theme,
+                    )
+                    .on_click(move |_, window, cx| {
+                        on_copy(OverlayEvent::CopyShareLink(copy_url.clone()), window, cx);
+                    }),
+                )
+                .child(
+                    compact_button(
+                        SharedString::from(format!("share-revoke-{}", link.id)),
+                        "Revoke",
+                        false,
+                        theme,
+                    )
+                    .on_click(move |_, window, cx| {
+                        on_revoke(OverlayEvent::RevokeShareLink(revoke_id.clone()), window, cx);
+                    }),
+                ),
+        )
+}
+
+fn render_project_switcher<F>(
+    state: &AppState,
+    window_w: f32,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let pop_w = (window_w - 16.0).clamp(240.0, 300.0);
+    let left_edge = (Geometry::mac_left_pad_for_width(window_w, false) + 74.0)
+        .min((window_w - pop_w - Geometry::POPOVER_EDGE).max(Geometry::POPOVER_EDGE));
+
+    let recent: Vec<&ProjectMeta> = state
+        .projects
+        .iter()
+        .filter(|p| !p.trashed)
+        .take(6)
+        .collect();
+
+    let mut list = div().w_full().flex().flex_col();
+    for project in recent {
+        let is_current = project.id == state.project.id;
+        let bg = if is_current { theme.bg2 } else { theme.bg1 };
+        let hover_bg = theme.bg2;
+        let proj_id = project.id.clone();
+        let on_pick = on_event.clone();
+        let bar_color = if is_current { theme.accent } else { bg };
+
+        list = list.child(
+            div()
+                .id(SharedString::from(format!("switcher-proj-{}", project.id)))
+                .w_full()
+                .h(px(40.0))
+                .flex_shrink_0()
+                .bg(bg)
+                .border_b_1()
+                .border_color(theme.line_soft)
+                .flex()
+                .flex_row()
+                .items_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .on_click(move |_, window, cx| {
+                    on_pick(OverlayEvent::SwitchProject(proj_id.clone()), window, cx);
+                })
+                .child(div().w(px(2.0)).h_full().flex_shrink_0().bg(bar_color))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .px(px(12.0))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_size(px(Geometry::TEXT_BODY))
+                                .font_weight(if is_current {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(theme.fg0)
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(project.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .font_family(fonts.mono.clone())
+                                .text_size(px(Geometry::TEXT_MONO_CHIP))
+                                .text_color(theme.fg1)
+                                .child(format_short_time(project.duration_secs)),
+                        ),
+                ),
+        );
+    }
+
+    let on_new = on_event.clone();
+    let on_all = on_event.clone();
+    let on_studio = on_event;
+    let footer = div()
+        .w_full()
+        .p(px(6.0))
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(switcher_action_row(
+            "switcher-new-video",
+            "New video",
+            None,
+            theme,
+            fonts,
+            move |w, cx| on_new(OverlayEvent::NewVideo, w, cx),
+        ))
+        .child(switcher_action_row(
+            "switcher-all-projects",
+            "All projects",
+            None,
+            theme,
+            fonts,
+            move |w, cx| on_all(OverlayEvent::AllProjects, w, cx),
+        ))
+        .child(switcher_action_row(
+            "switcher-studio",
+            "Studio",
+            Some("F4"),
+            theme,
+            fonts,
+            move |w, cx| on_studio(OverlayEvent::OpenStudio, w, cx),
+        ));
+
+    div().absolute().inset_0().child(
+        div()
+            .absolute()
+            .top(px(Geometry::TOPBAR_H + Geometry::POPOVER_GAP))
+            .left(px(left_edge))
+            .w(px(pop_w))
+            .bg(theme.bg1)
+            .border_1()
+            .border_color(theme.line)
+            .flex()
+            .flex_col()
+            .child(list)
+            .child(hairline_divider(false, true, theme))
+            .child(footer),
+    )
+}
+
+fn switcher_action_row<F>(
+    id: &'static str,
+    label: &'static str,
+    key_hint: Option<&'static str>,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_click: F,
+) -> gpui::Stateful<Div>
+where
+    F: Fn(&mut Window, &mut App) + 'static,
+{
+    let hover_bg = theme.bg2;
+    let mut row = div()
+        .id(id)
+        .w_full()
+        .h(px(Geometry::BTN_H))
+        .px(px(10.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.fg0)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
+        .on_click(move |_, window, cx| on_click(window, cx))
+        .child(label);
+
+    if let Some(key) = key_hint {
+        row = row.child(badge_chip(key, ChipTone::Neutral, theme, fonts));
+    }
+
+    row
+}
+
+fn render_render_menu<F>(
+    window_w: f32,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let pop_w = (window_w - 16.0).clamp(240.0, 290.0);
+    let right_edge = Geometry::gutter_for_width(window_w).max(Geometry::POPOVER_EDGE);
+
+    let options: [(&str, &str, &str); 6] = [
+        ("final-mp4", "Final MP4", "Full quality video"),
+        ("draft-mp4", "Draft MP4", "Fast preview export"),
+        ("final-gif", "Final GIF", "Looping animation"),
+        ("final-webm", "Final WebM", "Web video with alpha"),
+        ("final-mov", "Final MOV", "Studio master file"),
+        (
+            "vector-lottie",
+            "Animated vector JSON / Lottie",
+            "Lightweight vector export",
+        ),
+    ];
+
+    let mut list = div().w_full().flex().flex_col();
+    for (id, label, detail) in options {
+        let on_pick = on_event.clone();
+        let hover_bg = theme.bg2;
+        list = list.child(
+            div()
+                .id(SharedString::from(format!("render-opt-{id}")))
+                .w_full()
+                .min_h(px(44.0))
+                .px(px(12.0))
+                .py(px(8.0))
+                .border_b_1()
+                .border_color(theme.line_soft)
+                .flex()
+                .flex_col()
+                .justify_center()
+                .gap(px(2.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .on_click(move |_, window, cx| {
+                    on_pick(OverlayEvent::StartExport(id.to_string()), window, cx);
+                })
+                .child(
+                    div()
+                        .font_family(fonts.ui_sans.clone())
+                        .text_size(px(Geometry::TEXT_BODY))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.fg0)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .text_size(px(Geometry::TEXT_MONO_META))
+                        .text_color(theme.fg1)
+                        .child(detail),
+                ),
+        );
+    }
+
+    div().absolute().inset_0().child(
+        div()
+            .absolute()
+            .top(px(Geometry::TOPBAR_H + Geometry::POPOVER_GAP))
+            .right(px(right_edge))
+            .w(px(pop_w))
+            .bg(theme.bg1)
+            .border_1()
+            .border_color(theme.line)
+            .child(list),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_confirm_dialog<F>(
+    title: &str,
+    detail: &str,
+    confirm_label: &str,
+    action_id: &str,
+    window_w: f32,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let dialog_w = (window_w - 32.0).clamp(280.0, 420.0);
+    let on_cancel = on_event.clone();
+    let on_confirm = on_event;
+    let action_owned = action_id.to_string();
+
+    div()
+        .absolute()
+        .inset_0()
+        .bg(theme.modal_backdrop())
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(16.0))
+        .child(
+            div()
+                .w(px(dialog_w))
+                .bg(theme.bg1)
+                .border_1()
+                .border_color(theme.line)
+                .p(px(20.0))
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .font_family(fonts.display.clone())
+                        .text_size(px(Geometry::TEXT_CHOICE_TITLE))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.fg0)
+                        .child(title.to_string()),
+                )
+                .child(
+                    div()
+                        .text_size(px(Geometry::TEXT_BODY))
+                        .text_color(theme.fg_mid)
+                        .child(detail.to_string()),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .pt(px(8.0))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(
+                            top_button("confirm-cancel", "Cancel", false, theme).on_click(
+                                move |_, window, cx| {
+                                    on_cancel(OverlayEvent::Close, window, cx);
+                                },
+                            ),
+                        )
+                        .child(
+                            solid_button(
+                                "confirm-accept",
+                                confirm_label.to_string(),
+                                false,
+                                theme,
+                            )
+                            .on_click(move |_, window, cx| {
+                                on_confirm(
+                                    OverlayEvent::ConfirmAction(action_owned.clone()),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ),
+                ),
+        )
+}
+
+fn render_drop_target(theme: &KinoTheme, fonts: &BundledFonts) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .bg(theme.modal_backdrop())
+        .p(px(24.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .size_full()
+                .bg(theme.glass_surface_strong)
+                .border_2()
+                .border_color(theme.yellow)
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(10.0))
+                .px(px(24.0))
+                .child(
+                    div()
+                        .font_family(fonts.display.clone())
+                        .text_size(px(Geometry::TEXT_SECTION))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme.fg0)
+                        .child("Drop video, audio, image, or animated vector (.riv)"),
+                )
+                .child(
+                    div()
+                        .text_size(px(Geometry::TEXT_BODY))
+                        .text_color(theme.fg_mid)
+                        .child("Release to attach files to your project."),
+                ),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn palette_catalog_has_all_23_commands_and_filters_cleanly() {
+        let state = AppState::demo_populated();
+        let all = palette_commands(&state);
+        assert_eq!(all.len(), 23);
+
+        for cmd in &all {
+            assert!(!cmd.words.contains('\u{2014}'));
+            assert!(!cmd.hint.contains('\u{2014}'));
+            assert!(!cmd.hint.contains(" \u{00b7} "));
+        }
+
+        let filtered = filter_palette_commands(&state, ":render");
+        assert!(filtered.iter().any(|c| c.id == "render"));
+        assert!(filtered.iter().any(|c| c.id == "cancel"));
+        assert!(filtered.len() < all.len());
+
+        let mut held_state = state.clone();
+        held_state.held = true;
+        let held_cmds = palette_commands(&held_state);
+        let hold_cmd = held_cmds.iter().find(|c| c.id == "hold").expect("hold cmd");
+        assert_eq!(hold_cmd.words, "release");
+    }
+}

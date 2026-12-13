@@ -7,6 +7,12 @@ publish.workspace = true
 
 [dependencies]
 kino-ui = { workspace = true }
+kino-cli = { workspace = true }
+kino-agent = { workspace = true }
+kino-server = { workspace = true }
+kino-platform = { workspace = true }
+kino-schema = { workspace = true }
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true }
 clap = { workspace = true }
+tokio = { workspace = true }

@@ -1,8 +1,25 @@
-//! Shared GPUI design system, state model, and reusable primitives for kino's macOS desktop app.
+//! Consolidated native GPUI desktop UI for kino (`crates/kino-ui`).
+//!
+//! Architecture: 1 Morphing Stage ("Your video") + 1 Slim 3-View Drawer + 3 Secondary Screens
+//! (`Projects`, `Studio`, `Settings`) + Lightweight Utility Overlays + `KinoWorkspaceView`.
 
 pub mod components;
+pub mod decision;
+pub mod drawer;
+pub mod new_video;
+pub mod overlays;
+pub mod projects;
+pub mod reference;
+pub mod settings;
+pub mod shell;
+pub mod stage;
 pub mod state;
+pub mod statusbar;
+pub mod storyboard;
+pub mod studio;
 pub mod theme;
+pub mod timeline;
+pub mod topbar;
 
 use std::fs::{self, File};
 use std::io::BufWriter;
@@ -10,25 +27,90 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{App, AppContext, HeadlessAppContext, Render, px, size};
+use thiserror::Error;
 
 pub use components::{
     ChipTone, badge_chip, card_panel, compact_button, hairline_divider, icon_button,
     segment_item, segmented_control, setting_row, solid_button, timeline_bar, timeline_row_shell,
     top_button, voice_banner, yellow_button,
 };
-pub use state::{
-    ActiveRender, ActivityTurn, AppScreen, AppState, ChatMessage, CheckSeverity, CrewMember,
-    DecisionKind, DecisionOption, DecisionPayload, DockLayout, DrawerTab, InspectedFrame,
-    LayerKind, MediaItem, OverlayState, ProjectMeta, QualityCheck, ReferencePayload, RenderRecord,
-    STAGE_THEMES, SettingsSection, SettingsState, ShareLinkItem, StageMode, StageThemeMeta,
-    StopCheckpoint, StoryboardShot, StudioLibraryItem, StudioReferenceItem, StudioTab,
-    TimelineLayer, ToolCallItem, UiSnapshot, VoiceState, WorkStep, format_agent_label,
-    format_short_time, format_timecode, stage_theme_by_id,
+pub use decision::render_decision;
+pub use drawer::{render_drawer, render_drawer_rail};
+pub use new_video::{NEW_VIDEO_STARTERS, render_new_video, render_new_video_with_surface};
+pub use overlays::{
+    OverlayEvent, PaletteCommand, filter_palette_commands, palette_commands, render_overlay,
+    render_overlay_with,
 };
+pub use projects::{ProjectsEvent, render_projects, render_projects_with};
+pub use reference::render_reference;
+pub use settings::{SettingsEvent, render_settings, render_settings_with};
+pub use shell::{
+    GoCrewOrAgents, KinoWorkspaceView, build_synthetic_preview_image,
+    register_workspace_keybindings, render_document_preview_image, rgba_to_render_image,
+};
+pub use stage::{
+    StageEvent, StageEventHandler, StageOptions, build_voice_trailing, compute_video_frame_size,
+    render_live_stage, render_stage, render_stage_transport, render_stage_with_options,
+};
+pub use state::{
+    ActiveRender, ActivityTurn, AppScreen, AppState, ChatMessage, CheckSeverity, CloseOverlay,
+    CrewMember, DecisionKind, DecisionOption, DecisionPayload, DockLayout, DrawerTab, GoProjects,
+    GoSettings, GoStudioLibrary, GoStudioReferences, GoYourVideo, InspectedFrame, LayerKind,
+    MediaItem, OpenPalette, OverlayState, ProjectMeta, QualityCheck, ReferencePayload,
+    RenderRecord, STAGE_THEMES, SettingsSection, SettingsState, ShareLinkItem, StageMode,
+    StageThemeMeta, StartRender, StepBack, StepForward, StopCheckpoint, StoryboardShot,
+    StudioLibraryItem, StudioReferenceItem, StudioTab, TimelineLayer, ToggleDrawer,
+    ToggleFollowAgent, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline, ToolCallItem,
+    UiSnapshot, UndoTurn, VoiceState, WorkStep, format_agent_label, format_short_time,
+    format_timecode, stage_theme_by_id,
+};
+pub use statusbar::render_statusbar;
+pub use storyboard::render_storyboard;
+pub use studio::{StudioEvent, render_studio, render_studio_with};
 pub use theme::{
     Breakpoint, BundledFonts, FONT_CODE_MONO, FONT_DISPLAY, FONT_MONO, FONT_UI_SANS, Geometry,
     KinoTheme, SpringAnim, ThemeMode, hex, hexa, register_bundled_fonts,
 };
+pub use timeline::render_timeline;
+pub use topbar::{render_topbar, render_topbar_with_fullscreen};
+
+/// Errors returned by `kino-ui` rendering and offscreen snapshot helpers.
+#[derive(Debug, Error)]
+pub enum UiError {
+    #[error("invalid snapshot dimensions: {width}x{height}")]
+    InvalidDimensions { width: u32, height: u32 },
+
+    #[error("headless GPUI window failed: {0}")]
+    HeadlessWindow(String),
+
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("png encoding error: {0}")]
+    Png(String),
+}
+
+/// Renders `KinoWorkspaceView` offscreen through Metal (`HeadlessAppContext` +
+/// `MetalHeadlessRenderer`) for the given `AppState` and logical `width x height`, writing a
+/// Retina PNG to `out_path` without opening any visible window or stealing focus.
+///
+/// Must be called on the macOS main thread.
+pub fn capture_workspace_png(
+    state: AppState,
+    width: u32,
+    height: u32,
+    out_path: &Path,
+) -> Result<(), UiError> {
+    if width == 0 || height == 0 {
+        return Err(UiError::InvalidDimensions { width, height });
+    }
+    capture_headless_png(width as f32, height as f32, out_path, move |fonts, cx| {
+        register_workspace_keybindings(cx);
+        KinoWorkspaceView::new(state, fonts, None, cx)
+    })
+    .map(|_| ())
+    .map_err(UiError::HeadlessWindow)
+}
 
 /// Renders any GPUI `Render` view offscreen through Metal (`HeadlessAppContext` +
 /// `MetalHeadlessRenderer`) and writes an RGBA PNG to `output_path` without opening an NSWindow
@@ -39,7 +121,7 @@ pub fn capture_headless_png<V: Render + 'static>(
     width: f32,
     height: f32,
     output_path: &Path,
-    build_view: impl FnOnce(BundledFonts, &mut App) -> V + 'static,
+    build_view: impl FnOnce(BundledFonts, &mut gpui::Context<V>) -> V + 'static,
 ) -> Result<(u32, u32), String> {
     let text_system = gpui_platform::current_platform(true).text_system();
     let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || {

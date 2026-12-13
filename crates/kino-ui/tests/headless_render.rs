@@ -1,212 +1,176 @@
-//! Main-thread headless Metal render test for `kino-ui` shared design system primitives
-//! and bundled `.ttf` font registration in both Dark and Light themes.
+//! Main-thread headless Metal render suite for `kino-ui`'s full `KinoWorkspaceView`
+//! across Dark & Light themes, Wide / Medium / Narrow breakpoints, Morphing Stage modes,
+//! 3-View Drawer tabs, Secondary Screens, and Overlays.
 
 use std::fs;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use gpui::{Context, FontWeight, Render, Window, div, prelude::*, px};
 use kino_ui::{
-    AppState, BundledFonts, ChipTone, FONT_CODE_MONO, FONT_DISPLAY, FONT_MONO, Geometry, KinoTheme,
-    ThemeMode, badge_chip, capture_headless_png, card_panel, compact_button, icon_button,
-    segment_item, segmented_control, setting_row, solid_button, timeline_bar, timeline_row_shell,
-    top_button, voice_banner, yellow_button,
+    AppScreen, AppState, BundledFonts, DockLayout, DrawerTab, FONT_CODE_MONO, FONT_DISPLAY,
+    FONT_MONO, KinoWorkspaceView, OverlayState, SettingsSection, StageMode, StudioTab, ThemeMode,
+    capture_headless_png, capture_workspace_png, register_workspace_keybindings,
 };
 
-struct DesignSystemShowcase {
-    theme: KinoTheme,
-    fonts: BundledFonts,
-    state: AppState,
-}
+fn verify_png(path: &PathBuf, min_w: u32, min_h: u32) -> (u32, u32, u64) {
+    let meta = fs::metadata(path).expect("snapshot PNG exists");
+    assert!(meta.len() > 4_000, "expected non-empty PNG at {}", path.display());
 
-impl Render for DesignSystemShowcase {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let t = &self.theme;
-        let f = &self.fonts;
-        let w = 1160.0;
-        let gutter = Geometry::gutter_for_width(w);
-        let label_w = Geometry::timeline_label_w_for_width(w);
-
-        div()
-            .size_full()
-            .bg(t.bg0)
-            .text_color(t.fg0)
-            .font_family(f.ui_sans.clone())
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .child(
-                div()
-                    .w_full()
-                    .h(px(Geometry::TOPBAR_H))
-                    .pl(px(Geometry::MAC_LEFT_PAD))
-                    .pr(px(gutter))
-                    .border_b_1()
-                    .border_color(t.line_soft)
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(
-                                div()
-                                    .font_family(f.display.clone())
-                                    .text_size(px(Geometry::TEXT_BRAND))
-                                    .font_weight(FontWeight::EXTRA_BOLD)
-                                    .child("kino"),
-                            )
-                            .child(badge_chip("0.9", ChipTone::Neutral, t, f))
-                            .child(top_button(
-                                "proj",
-                                self.state.project.title.clone(),
-                                false,
-                                t,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(Geometry::GAP))
-                            .child(top_button("tl", "Timeline", true, t))
-                            .child(top_button("chat", "Chat", true, t))
-                            .child(top_button("follow", "Follow agent [x]", true, t))
-                            .child(icon_button("theme", "T", false, w, t))
-                            .child(solid_button("render", "Render", false, t)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .w_full()
-                    .px(px(gutter))
-                    .py(px(Geometry::INSET))
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
-                    .overflow_hidden()
-                    .child(voice_banner(
-                        &self.state.voice,
-                        w,
-                        false,
-                        Some(yellow_button("pick", "Pick A", true, t).into_any_element()),
-                        t,
-                        f,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(12.0))
-                            .child(segmented_control(
-                                vec![
-                                    segment_item("seg-lib", "Library", true, t),
-                                    segment_item("seg-ref", "References", false, t),
-                                ],
-                                t,
-                            ))
-                            .child(badge_chip("Agent 1", ChipTone::Agent(0), t, f))
-                            .child(badge_chip("Agent 2", ChipTone::Agent(1), t, f))
-                            .child(badge_chip("REC", ChipTone::Rec, t, f))
-                            .child(badge_chip("Ready", ChipTone::Ok, t, f)),
-                    )
-                    .child(card_panel(t, false).child(setting_row(
-                        "Theme",
-                        Some("Switch between dark and light Screening surfaces.".into()),
-                        compact_button("toggle-mode", t.mode.label(), false, t),
-                        t,
-                    )))
-                    .child(
-                        div()
-                            .w_full()
-                            .border_1()
-                            .border_color(t.line)
-                            .bg(t.well)
-                            .flex()
-                            .flex_col()
-                            .children(self.state.layers.iter().map(|layer| {
-                                let left_px = (layer.start_secs
-                                    / self.state.project.duration_secs)
-                                    as f32
-                                    * 640.0;
-                                let width_px = ((layer.end_secs - layer.start_secs)
-                                    / self.state.project.duration_secs)
-                                    as f32
-                                    * 640.0;
-                                timeline_row_shell(
-                                    layer.name.clone(),
-                                    label_w,
-                                    layer.selected,
-                                    timeline_bar(
-                                        left_px,
-                                        width_px,
-                                        layer.selected,
-                                        layer.active_agent_index,
-                                        t,
-                                    ),
-                                    t,
-                                    f,
-                                )
-                            })),
-                    ),
-            )
-    }
+    let file = fs::File::open(path).expect("open PNG");
+    let decoder = png::Decoder::new(std::io::BufReader::new(file));
+    let reader = decoder.read_info().expect("decode PNG header");
+    let info = reader.info();
+    assert!(
+        info.width >= min_w && info.height >= min_h,
+        "unexpected PNG size {}x{} (expected at least {}x{}) for {}",
+        info.width,
+        info.height,
+        min_w,
+        min_h,
+        path.display()
+    );
+    (info.width, info.height, meta.len())
 }
 
 fn main() {
-    let keep_dir = std::env::var_os("KINO_KEEP_SNAPSHOT_DIR").map(std::path::PathBuf::from);
+    let keep_dir = std::env::var_os("KINO_KEEP_SNAPSHOT_DIR").map(PathBuf::from);
+    if let Some(dir) = &keep_dir {
+        fs::create_dir_all(dir).expect("create keep dir");
+    }
+
+    // 1. Verify bundled TTF font resolution inside full KinoWorkspaceView.
+    let font_check_path = match &keep_dir {
+        Some(dir) => dir.join("workspace-font-check.png"),
+        None => std::env::temp_dir().join("kino-workspace-font-check.png"),
+    };
+    let captured_fonts = Arc::new(Mutex::new(None::<BundledFonts>));
+    let captured_fonts_clone = Arc::clone(&captured_fonts);
+    let (fw, fh) = capture_headless_png(1440.0, 900.0, &font_check_path, move |fonts, cx| {
+        register_workspace_keybindings(cx);
+        *captured_fonts_clone.lock().expect("lock fonts") = Some(fonts.clone());
+        KinoWorkspaceView::new(AppState::demo_populated(), fonts, None, cx)
+    })
+    .expect("capture workspace font check");
+    assert!(fw >= 1440 && fh >= 900);
+    let fonts = captured_fonts
+        .lock()
+        .expect("lock fonts")
+        .clone()
+        .expect("fonts captured");
+    assert_eq!(fonts.display.as_ref(), FONT_DISPLAY);
+    assert_eq!(fonts.mono.as_ref(), FONT_MONO);
+    assert_eq!(fonts.code_mono.as_ref(), FONT_CODE_MONO);
+    if keep_dir.is_none() {
+        let _ = fs::remove_file(&font_check_path);
+    }
+
+    // 2. Render key workspace states across Dark & Light themes and all 3 breakpoints.
+    let scenarios: Vec<(&str, AppState, u32, u32)> = vec![
+        ("wide-1440-populated", AppState::demo_populated(), 1440, 900),
+        ("wide-1160-empty", AppState::demo_empty_1s(), 1160, 760),
+        ("medium-900", AppState::demo_populated(), 900, 700),
+        ("narrow-640", AppState::demo_populated(), 640, 900),
+        (
+            "new-video",
+            AppState::demo_new_video(DockLayout::TahoeGlass),
+            1280,
+            800,
+        ),
+        ("decision-try", AppState::demo_decision_try(), 1280, 800),
+        ("reference-sound", AppState::demo_reference_sound(), 1280, 800),
+        (
+            "storyboard",
+            {
+                let mut s = AppState::demo_populated();
+                s.stage_mode = StageMode::Storyboard;
+                s
+            },
+            1280,
+            800,
+        ),
+        (
+            "drawer-activity",
+            {
+                let mut s = AppState::demo_populated();
+                s.drawer_tab = DrawerTab::Activity;
+                s
+            },
+            1280,
+            800,
+        ),
+        (
+            "drawer-project",
+            {
+                let mut s = AppState::demo_populated();
+                s.drawer_tab = DrawerTab::Project;
+                s
+            },
+            1280,
+            800,
+        ),
+        (
+            "screen-projects",
+            {
+                let mut s = AppState::demo_populated();
+                s.screen = AppScreen::Projects;
+                s
+            },
+            1280,
+            800,
+        ),
+        (
+            "screen-studio",
+            {
+                let mut s = AppState::demo_populated();
+                s.screen = AppScreen::Studio(StudioTab::Library);
+                s
+            },
+            1280,
+            800,
+        ),
+        (
+            "screen-settings",
+            {
+                let mut s = AppState::demo_populated();
+                s.screen = AppScreen::Settings(SettingsSection::Appearance);
+                s
+            },
+            1280,
+            800,
+        ),
+        (
+            "overlay-palette",
+            {
+                let mut s = AppState::demo_populated();
+                s.overlay = OverlayState::Palette {
+                    query: String::new(),
+                };
+                s
+            },
+            1280,
+            800,
+        ),
+    ];
 
     for mode in [ThemeMode::Dark, ThemeMode::Light] {
-        let filename = format!("kino-ui-scaffold-{}.png", mode.label().to_ascii_lowercase());
-        let out_path = match &keep_dir {
-            Some(dir) => dir.join(&filename),
-            None => std::env::temp_dir().join(&filename),
-        };
-        let captured_fonts = Arc::new(Mutex::new(None::<BundledFonts>));
-        let captured_fonts_clone = Arc::clone(&captured_fonts);
+        let mode_tag = mode.label().to_ascii_lowercase();
+        for (name, base_state, w, h) in &scenarios {
+            let mut state = base_state.clone();
+            state.settings.theme_mode = mode;
 
-        let (w, h) = capture_headless_png(1160.0, 760.0, &out_path, move |fonts, _cx| {
-            *captured_fonts_clone.lock().expect("lock fonts") = Some(fonts.clone());
-            DesignSystemShowcase {
-                theme: KinoTheme::for_mode(mode, false),
-                fonts,
-                state: AppState::demo_populated(),
+            let filename = format!("kino-p7-{name}-{mode_tag}.png");
+            let out_path = match &keep_dir {
+                Some(dir) => dir.join(&filename),
+                None => std::env::temp_dir().join(&filename),
+            };
+
+            capture_workspace_png(state, *w, *h, &out_path).expect("capture_workspace_png");
+            let (pw, ph, bytes) = verify_png(&out_path, *w, *h);
+            println!("headless_render [{name} / {mode_tag}]: {pw}x{ph} ({bytes} bytes)");
+
+            if keep_dir.is_none() {
+                let _ = fs::remove_file(&out_path);
             }
-        })
-        .expect("headless Metal capture");
-
-        assert!(w >= 1160 && h >= 760, "unexpected image dimensions {w}x{h}");
-        let meta = fs::metadata(&out_path).expect("snapshot file exists");
-        assert!(meta.len() > 2_000, "expected non-empty PNG");
-
-        let fonts = captured_fonts
-            .lock()
-            .expect("lock fonts")
-            .clone()
-            .expect("fonts captured");
-        assert_eq!(fonts.display.as_ref(), FONT_DISPLAY);
-        assert_eq!(fonts.mono.as_ref(), FONT_MONO);
-        assert_eq!(fonts.code_mono.as_ref(), FONT_CODE_MONO);
-
-        println!(
-            "headless_render [{}]: {}x{} ({} bytes) fonts=[{}, {}, {}]",
-            mode.label(),
-            w,
-            h,
-            meta.len(),
-            fonts.display,
-            fonts.mono,
-            fonts.code_mono
-        );
-
-        if keep_dir.is_none() {
-            let _ = fs::remove_file(&out_path);
         }
     }
 }

@@ -3651,7 +3651,13 @@ dependencies = [
  "clap 4.6.10",
  "gpui",
  "gpui_platform",
+ "kino-agent",
+ "kino-cli",
+ "kino-platform",
+ "kino-schema",
+ "kino-server",
  "kino-ui",
+ "tokio",
 ]
 
 [[package]]
@@ -3966,9 +3972,19 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "gpui_platform",
+ "image",
+ "kino-agent",
+ "kino-platform",
+ "kino-render-gpu",
+ "kino-schema",
  "png",
+ "resvg",
  "serde",
  "serde_json",
+ "smallvec",
+ "thiserror 2.0.21",
+ "tiny-skia",
+ "usvg",
 ]
 
 [[package]]
