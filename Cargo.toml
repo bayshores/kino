@@ -9,11 +9,12 @@ members = [
 
 [workspace.package]
 edition = "2024"
-license = "MIT"
+license = "AGPL-3.0-only"
 publish = false
 
 [workspace.dependencies]
 gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["runtime_shaders", "font-kit"] }
 wgpu = "31"
 resvg = "0.49"
 usvg = "0.49"

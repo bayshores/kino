@@ -7,6 +7,10 @@ publish.workspace = true
 
 [dependencies]
 gpui = { workspace = true }
+gpui_platform = { workspace = true }
 objc2 = { workspace = true }
 objc2-foundation = { workspace = true }
 objc2-app-kit = { workspace = true }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
