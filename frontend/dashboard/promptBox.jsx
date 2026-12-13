@@ -1,7 +1,7 @@
 // The prompt box: where you type what you want while there is no visual video yet.
-// kino starts your own agent app with it, in a chat kino runs (backend/agent/chat.mjs): the inline
-// composer footer holds Attach, Agent picker, Format picker (aspect ratio + resolution), FPS picker,
-// and Send. All three popovers portal into .dash via popover.js so overflow containers never clip them.
+// Supports all 5 D03-family Tahoe glass dock layouts (tahoe-glass, split-islands,
+// two-tier-console, sculpted-cradle, whisper-rail), inline Attach, Agent picker with
+// custom 3-bar kinetic signal mark, Format picker, FPS picker, and dimensional launch keys.
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ffmpegCommandInfo,
@@ -36,7 +36,7 @@ export {
 };
 
 const LINES_SHOWN = 6;
-const POPOVER_GAP = 6;
+const POPOVER_GAP = 8;
 const POPOVER_EDGE = 8;
 const DEFAULT_VIDEO_SPEC = Object.freeze({
   aspect: "16:9",
@@ -47,7 +47,24 @@ const DEFAULT_VIDEO_SPEC = Object.freeze({
   custom: false,
 });
 
-/** Clickable studio starters under the prompt input: short labels, direct starter asks. */
+const DOCK_DEFAULT_CTA = Object.freeze({
+  "tahoe-glass": "Make it",
+  "split-islands": "Roll",
+  "two-tier-console": "Start",
+  "sculpted-cradle": "Go",
+  "whisper-rail": "Roll",
+});
+
+const BANNED_CTA_GLYPHS = /[\u2190-\u21ff\u25b2-\u25c5\u2726-\u2728\u27a1-\u27af\u2b05-\u2b07]/g;
+
+/** Clean natural launch copy for the primary button (never arrows, triangles, wedges, or sparkles). */
+export function resolveSendLabel(dockLayout = "tahoe-glass", editionCta = "") {
+  const fallback = DOCK_DEFAULT_CTA[dockLayout] ?? "Make it";
+  const cleaned = String(editionCta ?? "").replace(BANNED_CTA_GLYPHS, "").replace(/\s+/g, " ").trim();
+  return cleaned || fallback;
+}
+
+/** Clickable studio starters: short labels, direct starter asks. */
 export const STUDIO_STARTERS = Object.freeze([
   { id: "3d-scene", label: "3D scene", prompt: "Build a 3D scene with lighting and camera motion: " },
   { id: "hand-drawn", label: "Hand-drawn", prompt: "Animate with hand-drawn boiling outlines and sketched marks: " },
@@ -66,6 +83,22 @@ export function applyStarter(current, prompt) {
   if (!trimmed) return prompt;
   if (STUDIO_STARTERS.some((starter) => starter.prompt.trim() === trimmed)) return prompt;
   return `${raw.trimEnd()} ${prompt}`;
+}
+
+/** Custom minimal 3-bar kinetic signal mark (replaces circular green status dots). */
+function AgentSignalMark({ state = "unknown", running = false }) {
+  return (
+    <svg
+      className={`pb-signal is-${state}${running ? " is-running" : ""}`}
+      viewBox="0 0 14 14"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <rect className="pb-signal-bar b1" x="1.5" y="7.5" width="2.3" height="5" rx="1.15" />
+      <rect className="pb-signal-bar b2" x="5.85" y="4.5" width="2.3" height="8" rx="1.15" />
+      <rect className="pb-signal-bar b3" x="10.2" y="1.5" width="2.3" height="11" rx="1.15" />
+    </svg>
+  );
 }
 
 /**
@@ -89,6 +122,10 @@ export function PromptBox({
   onRemoveMedia,
   onOpenMcpSettings,
   onStarterFocus,
+  onPromptTextChange,
+  dockLayout = "tahoe-glass",
+  ctaLabel = "",
+  placeholder = "",
   initialApps,
   initialTools,
   onSend,
@@ -119,6 +156,8 @@ export function PromptBox({
   const fpsMenuRef = useRef(null);
   const sendingRef = useRef(false);
 
+  const activeDock = DOCK_DEFAULT_CTA[dockLayout] ? dockLayout : "tahoe-glass";
+
   const propSpecKey = videoSpec
     ? `${videoSpec.aspect}|${videoSpec.resolution}|${videoSpec.width}|${videoSpec.height}|${videoSpec.fps}|${Boolean(videoSpec.custom)}`
     : "";
@@ -131,6 +170,7 @@ export function PromptBox({
   useEffect(() => {
     if (!initialPrompt) return;
     setText(initialPrompt);
+    onPromptTextChange?.(initialPrompt);
     onInitialPromptConsumed?.();
     const input = field.current;
     if (!input) return;
@@ -138,7 +178,7 @@ export function PromptBox({
     const moveEnd = () => { input.setSelectionRange?.(initialPrompt.length, initialPrompt.length); };
     if (typeof requestAnimationFrame === "function") requestAnimationFrame(moveEnd);
     else moveEnd();
-  }, [initialPrompt, onInitialPromptConsumed]);
+  }, [initialPrompt, onInitialPromptConsumed, onPromptTextChange]);
 
   useEffect(() => {
     if (!copiedCmd) return undefined;
@@ -298,6 +338,7 @@ export function PromptBox({
   const pickStarter = (starter) => {
     const next = applyStarter(text, starter.prompt);
     setText(next);
+    onPromptTextChange?.(next);
     setSelectedStarter(starter.id);
     onStarterFocus?.(starter.id);
     const input = field.current;
@@ -324,15 +365,218 @@ export function PromptBox({
     : `${activeSpec.aspect} ${resolutionLabel(activeSpec.resolution)}`;
   const fpsTriggerText = `${fpsLabel(activeSpec.fps)} fps`;
   const portalRoot = portalRootFor(field.current);
+  const sendText = resolveSendLabel(activeDock, ctaLabel);
+  const showKeycap = activeDock === "sculpted-cradle" || activeDock === "whisper-rail";
+  const showSlit = activeDock === "split-islands";
+  const showAttachWord = activeDock === "two-tier-console" || activeDock === "sculpted-cradle";
+  const promptPlaceholder = chat?.messages?.length
+    ? "Reply"
+    : (placeholder || "Describe your video, or drop footage...");
+
+  const stagedMediaList = stagedMedia.length > 0 ? (
+    <ul className="pb-media-row" aria-label="Attached media">
+      {stagedMedia.map((item) => {
+        const isImage = item.mime?.startsWith("image/") && item.src && !item.uploading && !item.error;
+        const tokens = mediaMetaTokens(item);
+        return (
+          <li key={item.id} className={`pb-media-chip${item.uploading ? " is-uploading" : ""}${item.error ? " is-error" : ""}`}>
+            {isImage ? <img className="pb-media-thumb" src={item.src} alt="" /> : <MediaIcon mime={item.mime} name={item.name} />}
+            <span className="pb-media-name" title={item.name}>{cut(item.name, 24)}</span>
+            {tokens.length > 0 ? (
+              <span className="pb-media-meta">
+                {tokens.map((token, idx) => <span key={idx} className="pb-media-token">{token}</span>)}
+              </span>
+            ) : null}
+            <button type="button" className="pb-media-remove" aria-label={`Remove ${item.name}`} onClick={() => onRemoveMedia?.(item.id)}>
+              <svg className="ui-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  ) : null;
+
+  const textareaEl = (
+    <textarea
+      ref={field}
+      value={text}
+      rows={activeDock === "sculpted-cradle" ? 2 : 1}
+      maxLength={8000}
+      placeholder={promptPlaceholder}
+      aria-label="What you want"
+      onChange={(event) => {
+        const nextVal = event.target.value;
+        setText(nextVal);
+        onPromptTextChange?.(nextVal);
+      }}
+      onKeyDown={(event) => {
+        if (event.nativeEvent?.isComposing) return;
+        if (event.key === "Enter" && (!event.shiftKey || event.metaKey || event.ctrlKey)) {
+          send(event);
+        }
+      }}
+    />
+  );
+
+  const attachButtonEl = (
+    <>
+      <button
+        type="button"
+        className={`pb-attach${showAttachWord ? " has-label" : " is-compact"}`}
+        disabled={!onAttachFiles}
+        aria-label="Attach media files"
+        onClick={() => fileRef.current?.click()}
+        title="Attach video, audio, images, fonts, or 3D models"
+      >
+        <svg className="ui-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 3.2v9.6M3.2 8h9.6" /></svg>
+        {showAttachWord ? <span className="pb-attach-label">Attach</span> : null}
+      </button>
+      <input
+        ref={fileRef}
+        type="file"
+        multiple
+        accept={ATTACH_ACCEPT}
+        hidden
+        aria-label="Attach media files"
+        onChange={(event) => {
+          const files = [...(event.target.files ?? [])];
+          event.target.value = "";
+          if (files.length) onAttachFiles?.(files);
+        }}
+      />
+    </>
+  );
+
+  const formatButtonEl = (
+    <button
+      ref={formatTriggerRef}
+      type="button"
+      className={`pb-format-trigger${openMenu === "format" ? " is-open" : ""}`}
+      aria-haspopup="dialog"
+      aria-expanded={openMenu === "format"}
+      aria-label={`Video format: ${formatTriggerText}`}
+      disabled={running}
+      title={`Video format (${activeSpec.width} x ${activeSpec.height})`}
+      onClick={() => setOpenMenu((current) => (current === "format" ? null : "format"))}
+    >
+      <AspectIcon aspect={activeSpec.aspect} />
+      <span>{formatTriggerText}</span>
+      <svg className={`ui-icon pb-chevron${openMenu === "format" ? " open" : ""}`} viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+        <path d="M4.5 6.5L8 10l3.5-3.5" />
+      </svg>
+    </button>
+  );
+
+  const fpsButtonEl = (
+    <button
+      ref={fpsTriggerRef}
+      type="button"
+      className={`pb-fps-trigger${openMenu === "fps" ? " is-open" : ""}`}
+      aria-haspopup="menu"
+      aria-expanded={openMenu === "fps"}
+      aria-label={`Frame rate: ${fpsTriggerText}`}
+      disabled={running}
+      title="Frame rate"
+      onClick={() => setOpenMenu((current) => (current === "fps" ? null : "fps"))}
+    >
+      <span>{fpsTriggerText}</span>
+      <svg className={`ui-icon pb-chevron${openMenu === "fps" ? " open" : ""}`} viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+        <path d="M4.5 6.5L8 10l3.5-3.5" />
+      </svg>
+    </button>
+  );
+
+  const agentButtonEl = readiness.kind === "checking" ? (
+    <span className="pb-agent-checking">Checking agents...</span>
+  ) : activeEntry ? (
+    <div className="pb-agent-wrap">
+      <button
+        ref={agentTriggerRef}
+        type="button"
+        className={`pb-app pb-agent-trigger is-${activeEntry.state}${activeEntry.kind === app ? " on" : ""}${openMenu === "agent" ? " is-open" : ""}`}
+        aria-haspopup={hasAgentMenu ? "menu" : undefined}
+        aria-expanded={hasAgentMenu ? openMenu === "agent" : undefined}
+        disabled={running}
+        title={activeEntry.state === "signed-out" ? `Sign in required: ${activeEntry.signIn}` : `kino runs your ${activeEntry.label}`}
+        onClick={() => {
+          if (hasAgentMenu) setOpenMenu((current) => (current === "agent" ? null : "agent"));
+          else pick(activeEntry);
+        }}
+      >
+        <AgentSignalMark state={activeEntry.state} running={running && !still} />
+        <span className="pb-agent-name">{activeEntry.label}</span>
+        {activeEntry.state === "signed-out" ? <span className="pb-tag-note">Signed out</span> : null}
+        {hasAgentMenu ? (
+          <svg className={`ui-icon pb-chevron${openMenu === "agent" ? " open" : ""}`} viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+            <path d="M4.5 6.5L8 10l3.5-3.5" />
+          </svg>
+        ) : null}
+      </button>
+    </div>
+  ) : readiness.kind === "none" ? (
+    <div className="pb-agent-wrap">
+      <button
+        type="button"
+        className="pb-app pb-agent-trigger is-missing"
+        title="No agent app found. Install an agent or connect via MCP."
+        onClick={() => {
+          if (onOpenMcpSettings) onOpenMcpSettings();
+          else onboardingActionRef.current?.focus();
+        }}
+      >
+        <AgentSignalMark state="missing" running={false} />
+        <span>No agent</span>
+      </button>
+    </div>
+  ) : null;
+
+  const sendButtonEl = (
+    <button
+      type="submit"
+      className={`pb-send pb-send-${activeDock}${canSend ? " is-ready" : ""}`}
+      disabled={!canSend}
+      aria-label={sendText}
+      title={uploadingMedia ? "Waiting for upload" : allSignedOut ? "Sign in to an agent app first" : `${sendText} (Enter)`}
+    >
+      {showSlit ? <span className="pb-send-slit" aria-hidden="true" /> : null}
+      <span className="pb-send-label">{sendText}</span>
+      {showKeycap ? <span className="pb-send-kbd" aria-hidden="true">⌘↩</span> : null}
+    </button>
+  );
+
+  const startersEl = (
+    <div
+      className={`pb-starters pb-starters-${activeDock}`}
+      role="group"
+      aria-label="Studio starters"
+    >
+      {STUDIO_STARTERS.map((starter) => (
+        <button
+          key={starter.id}
+          type="button"
+          className={`pb-starter${selectedStarter === starter.id ? " on" : ""}`}
+          aria-pressed={selectedStarter === starter.id}
+          onMouseEnter={() => onStarterFocus?.(starter.id)}
+          onMouseLeave={() => onStarterFocus?.(selectedStarter)}
+          onFocus={() => onStarterFocus?.(starter.id)}
+          onBlur={() => onStarterFocus?.(selectedStarter)}
+          onClick={() => pickStarter(starter)}
+        >
+          <StarterIcon id={starter.id} />
+          <span>{starter.label}</span>
+        </button>
+      ))}
+    </div>
+  );
 
   return (
-    <form className="prompt-box" onSubmit={send} aria-label="Ask your agent for a video">
+    <form className="prompt-box" data-dock={activeDock} onSubmit={send} aria-label="Ask your agent for a video">
       {lines.length || running ? (
         <div className="pb-chat" role="log" aria-live="polite" aria-label="The chat with your agent">
           {lines.map((line) => <p key={line.id} className={`pb-line from-${line.from}`}>{line.text}</p>)}
           {running ? (
             <p className="pb-line from-agent now">
-              <span className="pb-pulse" aria-hidden="true" />
+              <AgentSignalMark state="ready" running={!still} />
               {toolActivity ? <span className="pb-tool-tag">{toolActivity.tag}</span> : null}
               <span className="pb-now-text">{now}</span>
               <button type="button" className="pb-stop" onClick={() => onStop()} title="Stop your agent">Stop</button>
@@ -341,159 +585,76 @@ export function PromptBox({
         </div>
       ) : null}
 
-      <div className="pb-field">
-        {stagedMedia.length > 0 ? (
-          <ul className="pb-media-row" aria-label="Attached media">
-            {stagedMedia.map((item) => {
-              const isImage = item.mime?.startsWith("image/") && item.src && !item.uploading && !item.error;
-              const tokens = mediaMetaTokens(item);
-              return (
-                <li key={item.id} className={`pb-media-chip${item.uploading ? " is-uploading" : ""}${item.error ? " is-error" : ""}`}>
-                  {isImage ? <img className="pb-media-thumb" src={item.src} alt="" /> : <MediaIcon mime={item.mime} name={item.name} />}
-                  <span className="pb-media-name" title={item.name}>{cut(item.name, 24)}</span>
-                  {tokens.length > 0 ? (
-                    <span className="pb-media-meta">
-                      {tokens.map((token, idx) => <span key={idx} className="pb-media-token">{token}</span>)}
-                    </span>
-                  ) : null}
-                  <button type="button" className="pb-media-remove" aria-label={`Remove ${item.name}`} onClick={() => onRemoveMedia?.(item.id)}>
-                    <svg className="ui-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 4l8 8M12 4l-8 8" /></svg>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        ) : null}
+      {activeDock !== "two-tier-console" ? startersEl : null}
 
-        <textarea
-          ref={field}
-          value={text}
-          rows={2}
-          maxLength={8000}
-          placeholder={chat?.messages?.length ? "Reply" : "Describe your video, or drop footage..."}
-          aria-label="What you want"
-          onChange={(event) => setText(event.target.value)}
-          onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) send(event); }}
-        />
-
-        <div className="pb-field-rail">
-          <div className="pb-rail-left">
-            <button
-              type="button"
-              className="pb-attach"
-              disabled={!onAttachFiles}
-              aria-label="Attach media files"
-              onClick={() => fileRef.current?.click()}
-              title="Attach video, audio, images, fonts, or 3D models"
-            >
-              <svg className="ui-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 3v10M3 8h10" /></svg>
-              <span className="pb-attach-label">Attach</span>
-            </button>
-            <input
-              ref={fileRef}
-              type="file"
-              multiple
-              accept={ATTACH_ACCEPT}
-              hidden
-              aria-label="Attach media files"
-              onChange={(event) => {
-                const files = [...(event.target.files ?? [])];
-                event.target.value = "";
-                if (files.length) onAttachFiles?.(files);
-              }}
-            />
-
-            {readiness.kind === "checking" ? (
-              <span className="pb-agent-checking">Checking agents...</span>
-            ) : activeEntry ? (
-              <div className="pb-agent-wrap">
-                <button
-                  ref={agentTriggerRef}
-                  type="button"
-                  className={`pb-app pb-agent-trigger is-${activeEntry.state}${activeEntry.kind === app ? " on" : ""}${openMenu === "agent" ? " is-open" : ""}`}
-                  aria-haspopup={hasAgentMenu ? "menu" : undefined}
-                  aria-expanded={hasAgentMenu ? openMenu === "agent" : undefined}
-                  disabled={running}
-                  title={activeEntry.state === "signed-out" ? `Sign in required: ${activeEntry.signIn}` : `kino runs your ${activeEntry.label}`}
-                  onClick={() => {
-                    if (hasAgentMenu) setOpenMenu((current) => (current === "agent" ? null : "agent"));
-                    else pick(activeEntry);
-                  }}
-                >
-                  <span className="pb-dot" aria-hidden="true" />
-                  <span>{activeEntry.label}</span>
-                  {activeEntry.state === "signed-out" ? <span className="pb-tag-note">Signed out</span> : null}
-                  {hasAgentMenu ? (
-                    <svg className={`ui-icon pb-chevron${openMenu === "agent" ? " open" : ""}`} viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                      <path d="M4.5 6.5L8 10l3.5-3.5" />
-                    </svg>
-                  ) : null}
-                </button>
-              </div>
-            ) : readiness.kind === "none" ? (
-              <div className="pb-agent-wrap">
-                <button
-                  type="button"
-                  className="pb-app pb-agent-trigger is-missing"
-                  title="No agent app found. Install an agent or connect via MCP."
-                  onClick={() => {
-                    if (onOpenMcpSettings) onOpenMcpSettings();
-                    else onboardingActionRef.current?.focus();
-                  }}
-                >
-                  <span className="pb-dot" aria-hidden="true" />
-                  <span>No agent</span>
-                </button>
-              </div>
-            ) : null}
-
-            <button
-              ref={formatTriggerRef}
-              type="button"
-              className={`pb-format-trigger${openMenu === "format" ? " is-open" : ""}`}
-              aria-haspopup="dialog"
-              aria-expanded={openMenu === "format"}
-              aria-label={`Video format: ${formatTriggerText}`}
-              disabled={running}
-              title={`Video format (${activeSpec.width} x ${activeSpec.height})`}
-              onClick={() => setOpenMenu((current) => (current === "format" ? null : "format"))}
-            >
-              <AspectIcon aspect={activeSpec.aspect} />
-              <span>{formatTriggerText}</span>
-              <svg className={`ui-icon pb-chevron${openMenu === "format" ? " open" : ""}`} viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                <path d="M4.5 6.5L8 10l3.5-3.5" />
-              </svg>
-            </button>
-
-            <button
-              ref={fpsTriggerRef}
-              type="button"
-              className={`pb-fps-trigger${openMenu === "fps" ? " is-open" : ""}`}
-              aria-haspopup="menu"
-              aria-expanded={openMenu === "fps"}
-              aria-label={`Frame rate: ${fpsTriggerText}`}
-              disabled={running}
-              title="Frame rate"
-              onClick={() => setOpenMenu((current) => (current === "fps" ? null : "fps"))}
-            >
-              <span>{fpsTriggerText}</span>
-              <svg className={`ui-icon pb-chevron${openMenu === "fps" ? " open" : ""}`} viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                <path d="M4.5 6.5L8 10l3.5-3.5" />
-              </svg>
-            </button>
+      {activeDock === "split-islands" ? (
+        <div className="pb-field pb-split-wrap">
+          <div className="pb-island pb-island-prompt">
+            {stagedMediaList}
+            <div className="pb-inline-input">
+              {attachButtonEl}
+              {textareaEl}
+            </div>
           </div>
-
-          <button
-            type="submit"
-            className={`pb-send${canSend ? " is-ready" : ""}`}
-            disabled={!canSend}
-            aria-label="Send"
-            title={uploadingMedia ? "Waiting for upload" : allSignedOut ? "Sign in to an agent app first" : "Send (Enter)"}
-          >
-            <svg className="ui-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" /></svg>
-          </button>
+          <div className="pb-island pb-island-controls pb-field-rail">
+            <div className="pb-rail-left">
+              {formatButtonEl}
+              {fpsButtonEl}
+              {agentButtonEl}
+            </div>
+            {sendButtonEl}
+          </div>
         </div>
-      </div>
+      ) : activeDock === "two-tier-console" ? (
+        <div className="pb-field pb-two-tier">
+          <div className="pb-tier-top">
+            {stagedMediaList}
+            <div className="pb-inline-input">
+              {textareaEl}
+              {sendButtonEl}
+            </div>
+          </div>
+          <div className="pb-tier-shelf pb-field-rail">
+            <div className="pb-rail-left">
+              {attachButtonEl}
+              {formatButtonEl}
+              {fpsButtonEl}
+              {agentButtonEl}
+            </div>
+            {startersEl}
+          </div>
+        </div>
+      ) : activeDock === "sculpted-cradle" ? (
+        <div className="pb-field pb-cradle">
+          {stagedMediaList}
+          {textareaEl}
+          <div className="pb-field-rail">
+            <div className="pb-rail-left">
+              {attachButtonEl}
+              {formatButtonEl}
+              {fpsButtonEl}
+              {agentButtonEl}
+            </div>
+            {sendButtonEl}
+          </div>
+        </div>
+      ) : (
+        <div className={`pb-field pb-single-dock pb-dock-${activeDock}`}>
+          {stagedMediaList}
+          <div className="pb-field-rail pb-single-row">
+            <div className="pb-inline-input">
+              {attachButtonEl}
+              {textareaEl}
+            </div>
+            <div className="pb-rail-left">
+              {formatButtonEl}
+              {fpsButtonEl}
+              {agentButtonEl}
+            </div>
+            {sendButtonEl}
+          </div>
+        </div>
+      )}
 
       {failed ? <p className="pb-problem" role="alert">{failed}</p> : null}
 
@@ -518,24 +679,6 @@ export function PromptBox({
         onOpenRecordingSettings={openRecordingSettings}
         onRecheck={recheck}
       />
-
-      <div className="pb-starters" role="group" aria-label="Studio starters">
-        {STUDIO_STARTERS.map((starter) => (
-          <button
-            key={starter.id}
-            type="button"
-            className={`pb-starter${selectedStarter === starter.id ? " on" : ""}`}
-            onMouseEnter={() => onStarterFocus?.(starter.id)}
-            onMouseLeave={() => onStarterFocus?.(selectedStarter)}
-            onFocus={() => onStarterFocus?.(starter.id)}
-            onBlur={() => onStarterFocus?.(selectedStarter)}
-            onClick={() => pickStarter(starter)}
-          >
-            <StarterIcon id={starter.id} />
-            <span>{starter.label}</span>
-          </button>
-        ))}
-      </div>
 
       <PromptMenus
         openMenu={openMenu}
