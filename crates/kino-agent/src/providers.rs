@@ -1,0 +1,1856 @@
+//! Native Tokio subprocess and ACP JSON-RPC 2.0 providers for kino's agent backends:
+//! - `claude-code`: `claude -p --output-format stream-json --verbose` + MCP config injection
+//! - `codex`: `codex exec --json` stream parser
+//! - `agy`: direct in-process Tokio `agy acp` JSON-RPC 2.0 client over stdin/stdout
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use kino_store::{ensure_private_dir, write_atomic};
+use regex_lite::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::watch;
+
+use crate::types::AgentError;
+
+/// MCP server name used inside Antigravity ACP sessions (distinct from the user's own "kino").
+pub const ACP_SERVER_NAME: &str = "kino_app";
+
+/// Claude Code built-in read/search tools allowed when `ProviderToolsMode::Read` is enabled.
+pub const CLAUDE_READ_TOOLS: &[&str] = &["Read", "Glob", "Grep", "WebSearch", "WebFetch"];
+
+const ACP_AUTH_REQUIRED: i64 = -32000;
+const ACP_METHOD_NOT_FOUND: i64 = -32601;
+const ACP_CHANGING_KINDS: &[&str] = &["execute", "edit", "delete", "move"];
+const ACP_READING_KINDS: &[&str] = &["read", "search", "fetch"];
+const NOISE_LIMIT: usize = 2_000;
+const STDERR_LIMIT: usize = 4_096;
+const STOP_GRACE_MS: u64 = 1_500;
+
+/// Environment variables from a parent agent session that must never leak into child runs.
+pub const PARENT_SESSION_ENV_VARS: &[&str] = &[
+    "CLAUDECODE",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_PROJECT_DIR",
+    "CODEX_THREAD_ID",
+];
+
+/// Supported agent CLI backends that kino can launch using the user's own install and login.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ProviderKind {
+    #[serde(rename = "claude-code")]
+    ClaudeCode,
+    #[serde(rename = "codex")]
+    Codex,
+    #[serde(rename = "agy")]
+    Agy,
+}
+
+impl ProviderKind {
+    /// All supported providers in display order.
+    pub const ALL: [ProviderKind; 3] = [
+        ProviderKind::ClaudeCode,
+        ProviderKind::Codex,
+        ProviderKind::Agy,
+    ];
+
+    /// Canonical wire identifier matching `engine/agentApps.js`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ProviderKind::ClaudeCode => "claude-code",
+            ProviderKind::Codex => "codex",
+            ProviderKind::Agy => "agy",
+        }
+    }
+
+    /// Parse a provider kind or client label (case-insensitive).
+    pub fn parse(raw: &str) -> Option<Self> {
+        let lower = raw.trim().to_ascii_lowercase();
+        if lower == "claude-code" || lower == "claude" || lower.contains("claude") {
+            Some(ProviderKind::ClaudeCode)
+        } else if lower == "codex" || lower.contains("codex") {
+            Some(ProviderKind::Codex)
+        } else if lower == "agy" || lower.contains("antigravity") {
+            Some(ProviderKind::Agy)
+        } else {
+            None
+        }
+    }
+
+    /// Human-readable application name.
+    pub const fn label(self) -> &'static str {
+        match self {
+            ProviderKind::ClaudeCode => "Claude Code",
+            ProviderKind::Codex => "Codex",
+            ProviderKind::Agy => "Antigravity",
+        }
+    }
+
+    /// Default executable name searched on PATH.
+    pub const fn program(self) -> &'static str {
+        match self {
+            ProviderKind::ClaudeCode => "claude",
+            ProviderKind::Codex => "codex",
+            ProviderKind::Agy => "agy",
+        }
+    }
+
+    /// Environment variable overriding the executable path.
+    pub const fn env_var(self) -> &'static str {
+        match self {
+            ProviderKind::ClaudeCode => "KINO_CLAUDE",
+            ProviderKind::Codex => "KINO_CODEX",
+            ProviderKind::Agy => "KINO_AGY",
+        }
+    }
+
+    /// Terminal command the person runs to sign in to the app.
+    pub const fn sign_in_command(self) -> &'static str {
+        match self {
+            ProviderKind::ClaudeCode => "claude auth login",
+            ProviderKind::Codex => "codex login",
+            ProviderKind::Agy => "agy",
+        }
+    }
+
+    /// Official installation URL.
+    pub const fn install_url(self) -> &'static str {
+        match self {
+            ProviderKind::ClaudeCode => "https://code.claude.com/docs/en/overview",
+            ProviderKind::Codex => "https://github.com/openai/codex",
+            ProviderKind::Agy => "https://antigravity.google/download",
+        }
+    }
+
+    /// Prompt hint describing how kino tools appear to this provider.
+    pub const fn tools_hint(self) -> &'static str {
+        match self {
+            ProviderKind::ClaudeCode => "mcp__kino__*",
+            ProviderKind::Codex => "the tools of the kino MCP server",
+            ProviderKind::Agy => "mcp_kino_app_*",
+        }
+    }
+}
+
+/// Tool permission scope granted to an agent turn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderToolsMode {
+    /// Only kino's MCP tools are allowed; no shell or filesystem tools.
+    #[default]
+    KinoOnly,
+    /// Kino's MCP tools plus read-only file/web search tools.
+    Read,
+}
+
+impl ProviderToolsMode {
+    pub fn parse(raw: &str) -> Self {
+        if raw.trim().eq_ignore_ascii_case("read") {
+            Self::Read
+        } else {
+            Self::KinoOnly
+        }
+    }
+}
+
+/// MCP server launch specification injected into a provider turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerSpec {
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+/// Configuration for running one provider turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderConfig {
+    pub kind: ProviderKind,
+    pub program: PathBuf,
+    pub cwd: PathBuf,
+    pub folder: PathBuf,
+    pub mcp: McpServerSpec,
+    #[serde(default)]
+    pub session: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub tools: ProviderToolsMode,
+    #[serde(default = "default_true")]
+    pub stream: bool,
+    #[serde(default)]
+    pub env_overrides: BTreeMap<String, String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Normalized streaming turn event emitted by every provider backend.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ChatStreamEvent {
+    Session {
+        id: String,
+    },
+    Words {
+        text: String,
+    },
+    Said {
+        text: String,
+    },
+    Tool {
+        name: String,
+    },
+    Problem {
+        text: String,
+    },
+    PermissionRequest {
+        id: String,
+        tool_name: String,
+        kind: String,
+        allowed: bool,
+    },
+    End {
+        ok: bool,
+        text: String,
+        error: Option<String>,
+        signed_out: bool,
+    },
+}
+
+/// Final summary of a completed provider turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderTurnResult {
+    pub ok: bool,
+    pub text: String,
+    pub error: Option<String>,
+    pub session: Option<String>,
+    pub signed_out: bool,
+    pub cancelled: bool,
+}
+
+/// Return true when command output indicates an app is signed out or missing credentials.
+pub fn is_signed_out_text(text: &str) -> bool {
+    let re = Regex::new(
+        r"(?i)not (logged|signed) in|logged out|log ?in required|please (run )?.{0,40}log ?in|sign in to|unauthori[sz]ed|unauthenticated|authentication|invalid api key|no credentials|credentials?\b|\b401\b",
+    )
+    .expect("valid regex");
+    re.is_match(text)
+}
+
+/// Build one plain-English sentence explaining why an agent provider turn failed.
+pub fn failure_words(kind: ProviderKind, output: &str, exit_code: Option<i32>) -> String {
+    let label = kind.label();
+    if is_signed_out_text(output) {
+        return format!(
+            "{label} is not signed in. Run {} in a terminal, then try again.",
+            kind.sign_in_command()
+        );
+    }
+    let old_re = Regex::new(
+        r"(?i)unknown (option|argument|flag)|unexpected argument|unrecognized (option|argument|subcommand)",
+    )
+    .expect("valid regex");
+    if old_re.is_match(output) {
+        return format!("Your {label} is too old for kino. Update it, then try again.");
+    }
+    let missing_chat_re = Regex::new(
+        r"(?i)no conversation found|(session|thread|conversation).{0,40}not found",
+    )
+    .expect("valid regex");
+    if missing_chat_re.is_match(output) {
+        return format!("{label} could not find this chat.");
+    }
+    let limit_re = Regex::new(r"(?i)rate limit|usage limit|quota|\b429\b").expect("valid regex");
+    if limit_re.is_match(output) {
+        return format!("{label} reached your plan's limit. Try again later.");
+    }
+    let last_line = output
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .unwrap_or("");
+    let cleaned: String = last_line
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(160)
+        .collect();
+    if !cleaned.is_empty() {
+        let ended = if cleaned.ends_with(['.', '!', '?']) {
+            cleaned
+        } else {
+            format!("{cleaned}.")
+        };
+        format!("{label} stopped: {ended}")
+    } else if let Some(code) = exit_code {
+        format!("{label} stopped (exit code {code}).")
+    } else {
+        format!("{label} stopped.")
+    }
+}
+
+/// Construct a sanitized child environment without kino internal secrets or parent agent sessions.
+pub fn sanitized_agent_env(
+    base: &HashMap<String, String>,
+    overrides: &BTreeMap<String, String>,
+) -> HashMap<String, String> {
+    let mut env = HashMap::new();
+    for (key, value) in base {
+        let is_internal = key.starts_with("KINO_")
+            || key.starts_with("MOTION_")
+            || key.starts_with("OPEN_MOTION_")
+            || key == "ELECTRON_RUN_AS_NODE";
+        let is_parent = PARENT_SESSION_ENV_VARS.contains(&key.as_str());
+        if !is_internal && !is_parent {
+            env.insert(key.clone(), value.clone());
+        }
+    }
+    for (key, value) in overrides {
+        env.insert(key.clone(), value.clone());
+    }
+    env
+}
+
+/// Write a private `mcp.json` file in `folder` for Claude Code `--mcp-config` injection.
+pub fn write_claude_mcp_config(folder: &Path, mcp: &McpServerSpec) -> Result<PathBuf, AgentError> {
+    ensure_private_dir(folder)?;
+    let path = folder.join("mcp.json");
+    let body = json!({
+        "mcpServers": {
+            "kino": {
+                "command": mcp.command,
+                "args": mcp.args,
+                "env": mcp.env,
+            }
+        }
+    });
+    let serialized = serde_json::to_vec_pretty(&body)
+        .map_err(|e| AgentError::Internal(format!("failed to serialize mcp.json: {e}")))?;
+    write_atomic(&path, &serialized)?;
+    Ok(path)
+}
+
+/// Build CLI arguments for one Claude Code turn.
+pub fn build_claude_args(config: &ProviderConfig, prompt: &str) -> Vec<String> {
+    let read_mode = config.tools == ProviderToolsMode::Read;
+    let mut args = vec!["-p".to_string(), prompt.to_string()];
+    if let Some(session) = &config.session {
+        args.push("--resume".to_string());
+        args.push(session.clone());
+    }
+    args.push("--mcp-config".to_string());
+    args.push(config.folder.join("mcp.json").to_string_lossy().into_owned());
+    args.push("--strict-mcp-config".to_string());
+    args.push("--tools".to_string());
+    args.push(if read_mode {
+        CLAUDE_READ_TOOLS.join(",")
+    } else {
+        String::new()
+    });
+    args.push("--allowedTools".to_string());
+    let mut allowed = vec!["mcp__kino".to_string()];
+    if read_mode {
+        allowed.extend(CLAUDE_READ_TOOLS.iter().map(|tool| (*tool).to_string()));
+    }
+    args.push(allowed.join(","));
+    if let Some(model) = &config.model {
+        args.push("--model".to_string());
+        args.push(model.clone());
+    }
+    if config.stream {
+        args.extend([
+            "--output-format".to_string(),
+            "stream-json".to_string(),
+            "--verbose".to_string(),
+            "--include-partial-messages".to_string(),
+        ]);
+    } else {
+        args.extend(["--output-format".to_string(), "json".to_string()]);
+    }
+    args
+}
+
+/// Parse one JSON line printed by `claude -p --output-format stream-json --verbose`.
+pub fn parse_claude_stream_line(line: &str) -> Vec<ChatStreamEvent> {
+    let Ok(parsed) = serde_json::from_str::<Value>(line.trim()) else {
+        return Vec::new();
+    };
+    let kind = parsed.get("type").and_then(Value::as_str).unwrap_or("");
+    match kind {
+        "system" => {
+            if parsed.get("subtype").and_then(Value::as_str) == Some("init")
+                && let Some(id) = parsed.get("session_id").and_then(Value::as_str)
+                && !id.is_empty()
+            {
+                return vec![ChatStreamEvent::Session { id: id.to_string() }];
+            }
+            Vec::new()
+        }
+        "stream_event" => {
+            let delta = parsed
+                .get("event")
+                .filter(|ev| ev.get("type").and_then(Value::as_str) == Some("content_block_delta"))
+                .and_then(|ev| ev.get("delta"));
+            if let Some(delta) = delta
+                && delta.get("type").and_then(Value::as_str) == Some("text_delta")
+                && let Some(text) = delta.get("text").and_then(Value::as_str)
+                && !text.is_empty()
+            {
+                return vec![ChatStreamEvent::Words {
+                    text: text.to_string(),
+                }];
+            }
+            Vec::new()
+        }
+        "assistant" => {
+            let content = parsed
+                .get("message")
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let mut events = Vec::new();
+            let text: String = content
+                .iter()
+                .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
+                .filter_map(|part| part.get("text").and_then(Value::as_str))
+                .collect();
+            if !text.trim().is_empty() {
+                events.push(ChatStreamEvent::Said { text });
+            }
+            for part in &content {
+                if part.get("type").and_then(Value::as_str) == Some("tool_use") {
+                    let name = part
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    events.push(ChatStreamEvent::Tool { name });
+                }
+            }
+            events
+        }
+        "result" => {
+            let is_error = parsed
+                .get("is_error")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let subtype = parsed.get("subtype").and_then(Value::as_str).unwrap_or("");
+            let ok = !is_error && subtype == "success";
+            let result_text = parsed
+                .get("result")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let signed_out = !ok && is_signed_out_text(&result_text);
+            let error = if ok {
+                None
+            } else if !result_text.is_empty() {
+                Some(result_text.clone())
+            } else {
+                Some(subtype.replace('_', " "))
+            };
+            vec![ChatStreamEvent::End {
+                ok,
+                text: if ok { result_text } else { String::new() },
+                error,
+                signed_out,
+            }]
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn toml_string(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+/// Build CLI arguments for one Codex turn (`codex exec --json`).
+pub fn build_codex_args(config: &ProviderConfig, prompt: &str) -> Vec<String> {
+    let args_toml: Vec<String> = config.mcp.args.iter().map(|a| toml_string(a)).collect();
+    let mut settings = vec![
+        format!("mcp_servers.kino.command={}", toml_string(&config.mcp.command)),
+        format!("mcp_servers.kino.args=[{}]", args_toml.join(",")),
+    ];
+    if !config.mcp.env.is_empty() {
+        let pairs: Vec<String> = config
+            .mcp
+            .env
+            .iter()
+            .map(|(k, v)| format!("{k}={}", toml_string(v)))
+            .collect();
+        settings.push(format!("mcp_servers.kino.env={{{}}}", pairs.join(",")));
+    }
+    settings.push("mcp_servers.kino.default_tools_approval_mode=\"approve\"".to_string());
+    settings.push("sandbox_mode=\"read-only\"".to_string());
+
+    let mut options = vec![
+        "--skip-git-repo-check".to_string(),
+        "-o".to_string(),
+        config.folder.join("last.txt").to_string_lossy().into_owned(),
+    ];
+    for setting in settings {
+        options.push("-c".to_string());
+        options.push(setting);
+    }
+    if config.tools != ProviderToolsMode::Read {
+        options.push("--disable".to_string());
+        options.push("shell_tool".to_string());
+    }
+    if let Some(model) = &config.model {
+        options.push("-m".to_string());
+        options.push(model.clone());
+    }
+    if config.stream {
+        options.push("--json".to_string());
+    }
+
+    let mut args = vec!["exec".to_string()];
+    if let Some(session) = &config.session {
+        args.push("resume".to_string());
+        args.extend(options);
+        args.push(session.clone());
+        args.push(prompt.to_string());
+    } else {
+        args.push("-C".to_string());
+        args.push(config.cwd.to_string_lossy().into_owned());
+        args.extend(options);
+        args.push(prompt.to_string());
+    }
+    args
+}
+
+/// Parse one JSON line printed by `codex exec --json`.
+pub fn parse_codex_stream_line(line: &str) -> Vec<ChatStreamEvent> {
+    let Ok(parsed) = serde_json::from_str::<Value>(line.trim()) else {
+        return Vec::new();
+    };
+    let kind = parsed.get("type").and_then(Value::as_str).unwrap_or("");
+    match kind {
+        "thread.started" => {
+            if let Some(id) = parsed.get("thread_id").and_then(Value::as_str)
+                && !id.is_empty()
+            {
+                return vec![ChatStreamEvent::Session { id: id.to_string() }];
+            }
+            Vec::new()
+        }
+        "item.completed" => {
+            if let Some(item) = parsed.get("item")
+                && item.get("type").and_then(Value::as_str) == Some("agent_message")
+                && let Some(text) = item.get("text").and_then(Value::as_str)
+                && !text.trim().is_empty()
+            {
+                return vec![ChatStreamEvent::Said {
+                    text: text.to_string(),
+                }];
+            }
+            Vec::new()
+        }
+        "item.started" => {
+            let Some(item) = parsed.get("item") else {
+                return Vec::new();
+            };
+            match item.get("type").and_then(Value::as_str) {
+                Some("mcp_tool_call") => {
+                    let server = item.get("server").and_then(Value::as_str).unwrap_or("mcp");
+                    let tool = item.get("tool").and_then(Value::as_str).unwrap_or("tool");
+                    vec![ChatStreamEvent::Tool {
+                        name: format!("{server}.{tool}"),
+                    }]
+                }
+                Some("command_execution") => vec![ChatStreamEvent::Tool {
+                    name: "shell".to_string(),
+                }],
+                Some("web_search") => vec![ChatStreamEvent::Tool {
+                    name: "web search".to_string(),
+                }],
+                Some("file_change") => vec![ChatStreamEvent::Tool {
+                    name: "file change".to_string(),
+                }],
+                _ => Vec::new(),
+            }
+        }
+        "turn.completed" => vec![ChatStreamEvent::End {
+            ok: true,
+            text: String::new(),
+            error: None,
+            signed_out: false,
+        }],
+        "turn.failed" => {
+            let message = parsed
+                .get("error")
+                .and_then(|e| e.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("the turn failed")
+                .to_string();
+            let signed_out = is_signed_out_text(&message);
+            vec![ChatStreamEvent::End {
+                ok: false,
+                text: String::new(),
+                error: Some(message),
+                signed_out,
+            }]
+        }
+        "error" => {
+            if let Some(message) = parsed.get("message").and_then(Value::as_str)
+                && !message.is_empty()
+            {
+                return vec![ChatStreamEvent::Problem {
+                    text: message.to_string(),
+                }];
+            }
+            Vec::new()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Line-buffered turn parser guaranteeing at most one normalized `ChatStreamEvent::End`.
+#[derive(Debug)]
+pub struct TurnStreamParser {
+    kind: ProviderKind,
+    buffer: String,
+    noise: String,
+    last_said: String,
+    problem: String,
+    ended: bool,
+}
+
+impl TurnStreamParser {
+    pub fn new(kind: ProviderKind) -> Self {
+        Self {
+            kind,
+            buffer: String::new(),
+            noise: String::new(),
+            last_said: String::new(),
+            problem: String::new(),
+            ended: false,
+        }
+    }
+
+    pub fn push(&mut self, chunk: &str) -> Vec<ChatStreamEvent> {
+        self.buffer.push_str(chunk);
+        let mut raw = Vec::new();
+        while let Some(idx) = self.buffer.find('\n') {
+            let line = self.buffer[..idx].trim().to_string();
+            self.buffer.drain(..=idx);
+            if line.is_empty() {
+                continue;
+            }
+            let parsed = match self.kind {
+                ProviderKind::ClaudeCode => parse_claude_stream_line(&line),
+                ProviderKind::Codex => parse_codex_stream_line(&line),
+                ProviderKind::Agy => Vec::new(),
+            };
+            if parsed.is_empty() && serde_json::from_str::<Value>(&line).is_err() {
+                self.noise.push('\n');
+                self.noise.push_str(&line);
+                if self.noise.len() > NOISE_LIMIT {
+                    let drop_to = self.noise.len() - NOISE_LIMIT;
+                    let start = self.noise.ceil_char_boundary(drop_to);
+                    self.noise.drain(..start);
+                }
+            }
+            raw.extend(parsed);
+        }
+        self.shape(raw)
+    }
+
+    pub fn finish(&mut self, exit_code: Option<i32>, stderr: &str) -> Vec<ChatStreamEvent> {
+        let mut out = if !self.buffer.trim().is_empty() {
+            self.push("\n")
+        } else {
+            Vec::new()
+        };
+        if self.ended {
+            return out;
+        }
+        let ok = exit_code == Some(0);
+        let fallback_err = if ok {
+            None
+        } else if !self.problem.is_empty() {
+            Some(self.problem.clone())
+        } else if !stderr.trim().is_empty() {
+            Some(stderr.trim().to_string())
+        } else if !self.noise.trim().is_empty() {
+            Some(self.noise.trim().to_string())
+        } else {
+            Some(format!("exit code {}", exit_code.unwrap_or(1)))
+        };
+        let signed_out = fallback_err
+            .as_deref()
+            .is_some_and(is_signed_out_text);
+        let end_event = ChatStreamEvent::End {
+            ok,
+            text: self.last_said.clone(),
+            error: fallback_err,
+            signed_out,
+        };
+        out.extend(self.shape(vec![end_event]));
+        out
+    }
+
+    fn shape(&mut self, events: Vec<ChatStreamEvent>) -> Vec<ChatStreamEvent> {
+        let mut out = Vec::with_capacity(events.len());
+        for event in events {
+            match event {
+                ChatStreamEvent::Said { ref text } => {
+                    self.last_said = text.clone();
+                    out.push(event);
+                }
+                ChatStreamEvent::Problem { ref text } => {
+                    self.problem = text.clone();
+                    out.push(event);
+                }
+                ChatStreamEvent::End {
+                    ok,
+                    text,
+                    error,
+                    signed_out,
+                } => {
+                    if self.ended {
+                        continue;
+                    }
+                    self.ended = true;
+                    if ok {
+                        let final_text = if text.is_empty() {
+                            self.last_said.clone()
+                        } else {
+                            text
+                        };
+                        out.push(ChatStreamEvent::End {
+                            ok: true,
+                            text: final_text,
+                            error: None,
+                            signed_out: false,
+                        });
+                    } else {
+                        let raw_err = error.unwrap_or_else(|| self.problem.clone());
+                        let formatted = if signed_out {
+                            failure_words(self.kind, "not signed in", None)
+                        } else if raw_err.starts_with(self.kind.label()) {
+                            raw_err
+                        } else {
+                            failure_words(self.kind, &raw_err, None)
+                        };
+                        out.push(ChatStreamEvent::End {
+                            ok: false,
+                            text: String::new(),
+                            error: Some(formatted),
+                            signed_out: signed_out || is_signed_out_text(&self.problem),
+                        });
+                    }
+                }
+                other => out.push(other),
+            }
+        }
+        out
+    }
+}
+
+/// Strict permission allowlist for `agy acp` `session/request_permission`.
+///
+/// Allows kino's own MCP tools (on non-changing, non-reading tool kinds) and, when `tools` is
+/// `ProviderToolsMode::Read`, read-only kinds (`read`, `search`, `fetch`). All mutating or
+/// shell-executing kinds (`execute`, `edit`, `delete`, `move`) are always rejected.
+pub fn may_run_acp_tool(tool_call: &Value, tools: ProviderToolsMode, server: &str) -> bool {
+    let kind = tool_call
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("other");
+    if ACP_CHANGING_KINDS.contains(&kind) {
+        return false;
+    }
+    if ACP_READING_KINDS.contains(&kind) {
+        return tools == ProviderToolsMode::Read;
+    }
+    let name = tool_call.get("name").and_then(Value::as_str).unwrap_or("");
+    let title = tool_call.get("title").and_then(Value::as_str).unwrap_or("");
+    let combined = format!("{name} {title}");
+    let pattern = format!(
+        r#"(^|[\s"'`(])(mcp_{{1,2}})?{}(_{{1,2}}|[.:/])[A-Za-z]"#,
+        regex_escape(server)
+    );
+    Regex::new(&pattern)
+        .map(|re| re.is_match(&combined))
+        .unwrap_or(false)
+}
+
+fn regex_escape(literal: &str) -> String {
+    let mut out = String::with_capacity(literal.len());
+    for ch in literal.chars() {
+        if matches!(
+            ch,
+            '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$'
+        ) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Construct the JSON-RPC result for an ACP `session/request_permission` request.
+pub fn acp_permission_answer(params: &Value, tools: ProviderToolsMode) -> (Value, bool) {
+    let tool_call = params.get("toolCall").unwrap_or(&Value::Null);
+    let allowed = may_run_acp_tool(tool_call, tools, ACP_SERVER_NAME);
+    let wanted: &[&str] = if allowed {
+        &["allow_once", "allow_always"]
+    } else {
+        &["reject_once", "reject_always"]
+    };
+    let options = params
+        .get("options")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let selected = wanted.iter().find_map(|want| {
+        options.iter().find_map(|opt| {
+            if opt.get("kind").and_then(Value::as_str) == Some(*want) {
+                opt.get("optionId").and_then(Value::as_str)
+            } else {
+                None
+            }
+        })
+    });
+    let outcome = match selected {
+        Some(option_id) => json!({ "outcome": "selected", "optionId": option_id }),
+        None => json!({ "outcome": "cancelled" }),
+    };
+    (json!({ "outcome": outcome }), allowed)
+}
+
+fn acp_stop_reason_message(label: &str, reason: &str) -> String {
+    let phrase = match reason {
+        "cancelled" => "stopped".to_string(),
+        "refusal" => "refused the request".to_string(),
+        "max_tokens" => "ran out of room in this chat".to_string(),
+        "max_turn_requests" => "reached its limit of steps for one turn".to_string(),
+        other => format!("stopped ({other})"),
+    };
+    format!("{label} {phrase}.")
+}
+
+/// Direct in-process JSON-RPC 2.0 ACP client turn over any async read/write stream pair
+/// (real `agy acp` stdin/stdout or in-memory `tokio::io::duplex` pipes in tests).
+pub async fn run_acp_turn_over_io<W, R, F>(
+    writer: &mut W,
+    reader: &mut R,
+    config: &ProviderConfig,
+    prompt: &str,
+    mut on_event: F,
+    mut cancel_rx: watch::Receiver<bool>,
+) -> ProviderTurnResult
+where
+    W: AsyncWrite + Unpin,
+    R: AsyncBufRead + Unpin,
+    F: FnMut(ChatStreamEvent),
+{
+    let label = ProviderKind::Agy.label();
+    let mut next_id: u64 = 1;
+    let mut session_id = config.session.clone();
+    let mut live = false;
+    let mut active_text = String::new();
+    let mut last_said = String::new();
+    let mut cancelled = false;
+
+    let flush_said = |active: &mut String, last: &mut String, emit: &mut F| {
+        if !active.trim().is_empty() {
+            *last = active.clone();
+            emit(ChatStreamEvent::Said {
+                text: active.clone(),
+            });
+        }
+        active.clear();
+    };
+
+    // Helper: send a JSON-RPC request and read messages until the matching response arrives.
+    #[allow(clippy::too_many_arguments)]
+    async fn rpc_call<W2, R2, F2>(
+        writer: &mut W2,
+        reader: &mut R2,
+        next_id: &mut u64,
+        method: &str,
+        params: Value,
+        tools: ProviderToolsMode,
+        live: bool,
+        session_for_cancel: Option<&str>,
+        active_text: &mut String,
+        last_said: &mut String,
+        on_event: &mut F2,
+        cancel_rx: &mut watch::Receiver<bool>,
+        cancelled: &mut bool,
+    ) -> Result<Value, (Option<i64>, String)>
+    where
+        W2: AsyncWrite + Unpin,
+        R2: AsyncBufRead + Unpin,
+        F2: FnMut(ChatStreamEvent),
+    {
+        let id = *next_id;
+        *next_id += 1;
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+        let mut line_out = serde_json::to_string(&payload).map_err(|e| (None, e.to_string()))?;
+        line_out.push('\n');
+        writer
+            .write_all(line_out.as_bytes())
+            .await
+            .map_err(|e| (None, e.to_string()))?;
+        writer.flush().await.map_err(|e| (None, e.to_string()))?;
+
+        let mut cancel_sent = false;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            tokio::select! {
+                changed = cancel_rx.changed(), if !cancel_sent => {
+                    if changed.is_ok() && *cancel_rx.borrow() {
+                        cancel_sent = true;
+                        *cancelled = true;
+                        if let Some(sid) = session_for_cancel {
+                            let note = json!({
+                                "jsonrpc": "2.0",
+                                "method": "session/cancel",
+                                "params": { "sessionId": sid },
+                            });
+                            if let Ok(mut encoded) = serde_json::to_string(&note) {
+                                encoded.push('\n');
+                                let _ = writer.write_all(encoded.as_bytes()).await;
+                                let _ = writer.flush().await;
+                            }
+                        }
+                    }
+                }
+                read_res = reader.read_line(&mut line) => {
+                    let bytes = read_res.map_err(|e| (None, e.to_string()))?;
+                    if bytes == 0 {
+                        return Err((None, "the agent's connection closed".to_string()));
+                    }
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
+                        continue;
+                    };
+                    let has_method = msg.get("method").and_then(Value::as_str).is_some();
+                    let msg_id = msg.get("id");
+                    if !has_method && let Some(resp_id) = msg_id.and_then(Value::as_u64) && resp_id == id {
+                        if let Some(err) = msg.get("error") {
+                            let code = err.get("code").and_then(Value::as_i64);
+                            let message = err
+                                .get("message")
+                                .and_then(Value::as_str)
+                                .unwrap_or("the agent answered with an error")
+                                .to_string();
+                            return Err((code, message));
+                        }
+                        return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
+                    }
+                    if let Some(incoming_method) = msg.get("method").and_then(Value::as_str) {
+                        let incoming_params = msg.get("params").cloned().unwrap_or(Value::Null);
+                        if msg_id.is_none() || msg_id == Some(&Value::Null) {
+                            if incoming_method == "session/update" && live {
+                                let update = incoming_params.get("update").unwrap_or(&incoming_params);
+                                match update.get("sessionUpdate").and_then(Value::as_str) {
+                                    Some("agent_message_chunk") => {
+                                        if let Some(content) = update.get("content")
+                                            && content.get("type").and_then(Value::as_str) == Some("text")
+                                            && let Some(chunk) = content.get("text").and_then(Value::as_str)
+                                            && !chunk.is_empty()
+                                        {
+                                            active_text.push_str(chunk);
+                                            on_event(ChatStreamEvent::Words {
+                                                text: chunk.to_string(),
+                                            });
+                                        }
+                                    }
+                                    Some("tool_call") => {
+                                        if !active_text.trim().is_empty() {
+                                            *last_said = active_text.clone();
+                                            on_event(ChatStreamEvent::Said {
+                                                text: active_text.clone(),
+                                            });
+                                        }
+                                        active_text.clear();
+                                        let tool_name = update
+                                            .get("name")
+                                            .or_else(|| update.get("title"))
+                                            .or_else(|| update.get("kind"))
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("tool")
+                                            .to_string();
+                                        on_event(ChatStreamEvent::Tool { name: tool_name });
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        } else if let Some(req_id) = msg_id {
+                            let response = if incoming_method == "session/request_permission" {
+                                let (result, allowed) = acp_permission_answer(&incoming_params, tools);
+                                let tc = incoming_params.get("toolCall").unwrap_or(&Value::Null);
+                                let tool_name = tc
+                                    .get("name")
+                                    .or_else(|| tc.get("title"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("tool")
+                                    .to_string();
+                                let kind = tc
+                                    .get("kind")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("other")
+                                    .to_string();
+                                on_event(ChatStreamEvent::PermissionRequest {
+                                    id: req_id.to_string(),
+                                    tool_name,
+                                    kind,
+                                    allowed,
+                                });
+                                json!({ "jsonrpc": "2.0", "id": req_id, "result": result })
+                            } else {
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": req_id,
+                                    "error": {
+                                        "code": ACP_METHOD_NOT_FOUND,
+                                        "message": format!("kino does not offer {incoming_method}"),
+                                    }
+                                })
+                            };
+                            if let Ok(mut encoded) = serde_json::to_string(&response) {
+                                encoded.push('\n');
+                                let _ = writer.write_all(encoded.as_bytes()).await;
+                                let _ = writer.flush().await;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let map_err = |err: (Option<i64>, String),
+                   session: Option<String>,
+                   active: &mut String,
+                   last: &mut String,
+                   emit: &mut F,
+                   was_cancelled: bool| {
+        flush_said(active, last, emit);
+        let signed_out = err.0 == Some(ACP_AUTH_REQUIRED) || is_signed_out_text(&err.1);
+        let msg = if signed_out {
+            format!(
+                "{label} is not signed in. Run {} in a terminal, then try again.",
+                ProviderKind::Agy.sign_in_command()
+            )
+        } else {
+            let trimmed: String = err.1.chars().take(200).collect();
+            format!("{label} stopped: {trimmed}")
+        };
+        emit(ChatStreamEvent::End {
+            ok: false,
+            text: String::new(),
+            error: Some(msg.clone()),
+            signed_out,
+        });
+        ProviderTurnResult {
+            ok: false,
+            text: String::new(),
+            error: Some(msg),
+            session,
+            signed_out,
+            cancelled: was_cancelled,
+        }
+    };
+
+    let init_params = json!({
+        "protocolVersion": 1,
+        "clientCapabilities": {
+            "fs": { "readTextFile": false, "writeTextFile": false },
+            "terminal": false
+        },
+        "clientInfo": { "name": "kino", "version": "1" }
+    });
+    let hello = match rpc_call(
+        writer,
+        reader,
+        &mut next_id,
+        "initialize",
+        init_params,
+        config.tools,
+        live,
+        None,
+        &mut active_text,
+        &mut last_said,
+        &mut on_event,
+        &mut cancel_rx,
+        &mut cancelled,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => {
+            return map_err(
+                e,
+                session_id,
+                &mut active_text,
+                &mut last_said,
+                &mut on_event,
+                cancelled,
+            );
+        }
+    };
+
+    let caps = hello
+        .get("agentCapabilities")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let can_resume = caps
+        .get("sessionCapabilities")
+        .and_then(|s| s.get("resume"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let can_load = caps
+        .get("loadSession")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let env_entries: Vec<Value> = config
+        .mcp
+        .env
+        .iter()
+        .map(|(name, value)| json!({ "name": name, "value": value }))
+        .collect();
+    let mcp_servers = json!([{
+        "name": ACP_SERVER_NAME,
+        "command": config.mcp.command,
+        "args": config.mcp.args,
+        "env": env_entries,
+    }]);
+    let cwd_str = config.cwd.to_string_lossy().into_owned();
+
+    let opened = if let Some(ref existing) = session_id
+        && (can_resume || can_load)
+    {
+        let method = if can_resume {
+            "session/resume"
+        } else {
+            "session/load"
+        };
+        rpc_call(
+            writer,
+            reader,
+            &mut next_id,
+            method,
+            json!({ "sessionId": existing, "cwd": cwd_str, "mcpServers": mcp_servers }),
+            config.tools,
+            live,
+            None,
+            &mut active_text,
+            &mut last_said,
+            &mut on_event,
+            &mut cancel_rx,
+            &mut cancelled,
+        )
+        .await
+    } else {
+        let res = rpc_call(
+            writer,
+            reader,
+            &mut next_id,
+            "session/new",
+            json!({ "cwd": cwd_str, "mcpServers": mcp_servers }),
+            config.tools,
+            live,
+            None,
+            &mut active_text,
+            &mut last_said,
+            &mut on_event,
+            &mut cancel_rx,
+            &mut cancelled,
+        )
+        .await;
+        if let Ok(ref v) = res {
+            session_id = v
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+        }
+        res
+    };
+
+    let opened = match opened {
+        Ok(v) => v,
+        Err(e) => {
+            return map_err(
+                e,
+                session_id,
+                &mut active_text,
+                &mut last_said,
+                &mut on_event,
+                cancelled,
+            );
+        }
+    };
+
+    let Some(active_session) = session_id.clone() else {
+        let msg = format!("{label} gave no chat to work in.");
+        on_event(ChatStreamEvent::End {
+            ok: false,
+            text: String::new(),
+            error: Some(msg.clone()),
+            signed_out: false,
+        });
+        return ProviderTurnResult {
+            ok: false,
+            text: String::new(),
+            error: Some(msg),
+            session: None,
+            signed_out: false,
+            cancelled,
+        };
+    };
+
+    live = true;
+    on_event(ChatStreamEvent::Session {
+        id: active_session.clone(),
+    });
+
+    if let Some(model) = &config.model {
+        let listed = opened
+            .get("configOptions")
+            .and_then(Value::as_array)
+            .and_then(|opts| {
+                opts.iter()
+                    .find(|o| o.get("id").and_then(Value::as_str) == Some("model"))
+            })
+            .and_then(|m| m.get("options"))
+            .and_then(Value::as_array)
+            .is_some_and(|vals| {
+                vals.iter()
+                    .any(|o| o.get("value").and_then(Value::as_str) == Some(model.as_str()))
+            });
+        let (method, params) = if listed {
+            (
+                "session/set_config_option",
+                json!({ "sessionId": active_session, "configId": "model", "value": model }),
+            )
+        } else {
+            (
+                "session/set_model",
+                json!({ "sessionId": active_session, "modelId": model }),
+            )
+        };
+        if let Err((_, msg)) = rpc_call(
+            writer,
+            reader,
+            &mut next_id,
+            method,
+            params,
+            config.tools,
+            live,
+            Some(&active_session),
+            &mut active_text,
+            &mut last_said,
+            &mut on_event,
+            &mut cancel_rx,
+            &mut cancelled,
+        )
+        .await
+        {
+            on_event(ChatStreamEvent::Problem {
+                text: format!("{label} did not take the model {model}: {msg}"),
+            });
+        }
+    }
+
+    let answer = match rpc_call(
+        writer,
+        reader,
+        &mut next_id,
+        "session/prompt",
+        json!({
+            "sessionId": active_session,
+            "prompt": [{ "type": "text", "text": prompt }],
+        }),
+        config.tools,
+        live,
+        Some(&active_session),
+        &mut active_text,
+        &mut last_said,
+        &mut on_event,
+        &mut cancel_rx,
+        &mut cancelled,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => {
+            return map_err(
+                e,
+                Some(active_session),
+                &mut active_text,
+                &mut last_said,
+                &mut on_event,
+                cancelled,
+            );
+        }
+    };
+
+    flush_said(&mut active_text, &mut last_said, &mut on_event);
+    let reason = answer
+        .get("stopReason")
+        .and_then(Value::as_str)
+        .unwrap_or("end_turn");
+    if reason == "end_turn" {
+        on_event(ChatStreamEvent::End {
+            ok: true,
+            text: last_said.clone(),
+            error: None,
+            signed_out: false,
+        });
+        ProviderTurnResult {
+            ok: true,
+            text: last_said,
+            error: None,
+            session: Some(active_session),
+            signed_out: false,
+            cancelled: false,
+        }
+    } else {
+        let msg = acp_stop_reason_message(label, reason);
+        let stopped = reason == "cancelled" || cancelled;
+        on_event(ChatStreamEvent::End {
+            ok: false,
+            text: last_said.clone(),
+            error: Some(msg.clone()),
+            signed_out: false,
+        });
+        ProviderTurnResult {
+            ok: false,
+            text: last_said,
+            error: Some(msg),
+            session: Some(active_session),
+            signed_out: false,
+            cancelled: stopped,
+        }
+    }
+}
+
+/// Run one turn for any supported provider using native Tokio subprocess I/O.
+pub async fn run_provider_turn<F>(
+    config: &ProviderConfig,
+    prompt: &str,
+    mut on_event: F,
+    mut cancel_rx: watch::Receiver<bool>,
+) -> Result<ProviderTurnResult, AgentError>
+where
+    F: FnMut(ChatStreamEvent),
+{
+    ensure_private_dir(&config.folder)?;
+    ensure_private_dir(&config.cwd)?;
+
+    let current_env: HashMap<String, String> = std::env::vars().collect();
+    let child_env = sanitized_agent_env(&current_env, &config.env_overrides);
+
+    if config.kind == ProviderKind::Agy {
+        let mut cmd = Command::new(&config.program);
+        cmd.arg("acp")
+            .current_dir(&config.cwd)
+            .env_clear()
+            .envs(&child_env)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = cmd.spawn().map_err(|e| {
+            AgentError::Internal(format!("{} could not start: {e}", config.kind.label()))
+        })?;
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| AgentError::Internal("agy acp stdin unavailable".to_string()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| AgentError::Internal("agy acp stdout unavailable".to_string()))?;
+        let mut reader = BufReader::new(stdout);
+        let result =
+            run_acp_turn_over_io(&mut stdin, &mut reader, config, prompt, on_event, cancel_rx)
+                .await;
+        drop(stdin);
+        let _ = tokio::time::timeout(Duration::from_millis(STOP_GRACE_MS), child.wait()).await;
+        let _ = child.kill().await;
+        return Ok(result);
+    }
+
+    let args = match config.kind {
+        ProviderKind::ClaudeCode => {
+            write_claude_mcp_config(&config.folder, &config.mcp)?;
+            build_claude_args(config, prompt)
+        }
+        ProviderKind::Codex => build_codex_args(config, prompt),
+        ProviderKind::Agy => unreachable!(),
+    };
+
+    let mut cmd = Command::new(&config.program);
+    cmd.args(&args)
+        .current_dir(&config.cwd)
+        .env_clear()
+        .envs(&child_env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let mut child = cmd.spawn().map_err(|e| {
+        AgentError::Internal(format!("{} could not start: {e}", config.kind.label()))
+    })?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| AgentError::Internal("provider stdout unavailable".to_string()))?;
+    let stderr = child.stderr.take();
+
+    let stderr_task = tokio::spawn(async move {
+        let mut collected = String::new();
+        if let Some(err_stream) = stderr {
+            let mut reader = BufReader::new(err_stream);
+            let mut line = String::new();
+            while let Ok(n) = reader.read_line(&mut line).await {
+                if n == 0 {
+                    break;
+                }
+                collected.push_str(&line);
+                if collected.len() > STDERR_LIMIT {
+                    let cut = collected.ceil_char_boundary(collected.len() - STDERR_LIMIT);
+                    collected.drain(..cut);
+                }
+                line.clear();
+            }
+        }
+        collected
+    });
+
+    let mut parser = TurnStreamParser::new(config.kind);
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    let mut session = config.session.clone();
+    let mut final_text = String::new();
+    let mut final_error: Option<String> = None;
+    let mut final_ok = false;
+    let mut signed_out = false;
+    let mut cancelled = false;
+
+    loop {
+        line.clear();
+        tokio::select! {
+            changed = cancel_rx.changed() => {
+                if changed.is_ok() && *cancel_rx.borrow() {
+                    cancelled = true;
+                    let _ = child.kill().await;
+                    break;
+                }
+            }
+            read_res = reader.read_line(&mut line) => {
+                match read_res {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        for event in parser.push(&line) {
+                            match &event {
+                                ChatStreamEvent::Session { id } => session = Some(id.clone()),
+                                ChatStreamEvent::End { ok, text, error, signed_out: so } => {
+                                    final_ok = *ok;
+                                    final_text = text.clone();
+                                    final_error = error.clone();
+                                    signed_out = *so;
+                                }
+                                _ => {}
+                            }
+                            on_event(event);
+                        }
+                    }
+                    Err(e) => {
+                        final_error = Some(e.to_string());
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let status = child.wait().await.ok();
+    let exit_code = status.and_then(|s| s.code());
+    let stderr_text = stderr_task.await.unwrap_or_default();
+
+    for event in parser.finish(exit_code, &stderr_text) {
+        if let ChatStreamEvent::End {
+            ok,
+            text,
+            error,
+            signed_out: so,
+        } = &event
+        {
+            final_ok = *ok;
+            final_text = text.clone();
+            final_error = error.clone();
+            signed_out = *so;
+        }
+        on_event(event);
+    }
+
+    if cancelled {
+        final_ok = false;
+        final_error = Some(format!("{} stopped.", config.kind.label()));
+    }
+
+    Ok(ProviderTurnResult {
+        ok: final_ok,
+        text: final_text,
+        error: final_error,
+        session,
+        signed_out,
+        cancelled,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn test_mcp() -> McpServerSpec {
+        McpServerSpec {
+            command: "/usr/local/bin/kino".to_string(),
+            args: vec!["mcp".to_string()],
+            env: BTreeMap::from([("KINO_SESSION".to_string(), "sess123".to_string())]),
+        }
+    }
+
+    fn test_config(kind: ProviderKind, folder: &Path) -> ProviderConfig {
+        ProviderConfig {
+            kind,
+            program: PathBuf::from(kind.program()),
+            cwd: folder.join("work"),
+            folder: folder.to_path_buf(),
+            mcp: test_mcp(),
+            session: None,
+            model: None,
+            tools: ProviderToolsMode::KinoOnly,
+            stream: true,
+            env_overrides: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn claude_args_and_mcp_injection() {
+        let dir = std::env::temp_dir().join(format!("kino-prov-claude-{}", uuid::Uuid::new_v4()));
+        let mut cfg = test_config(ProviderKind::ClaudeCode, &dir);
+        cfg.session = Some("abc-123".to_string());
+        cfg.tools = ProviderToolsMode::Read;
+        let mcp_path = write_claude_mcp_config(&dir, &cfg.mcp).expect("write mcp.json");
+        assert!(mcp_path.exists());
+        let saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(&mcp_path).unwrap()).unwrap();
+        assert_eq!(saved["mcpServers"]["kino"]["command"], "/usr/local/bin/kino");
+
+        let args = build_claude_args(&cfg, "Make a title card");
+        assert!(args.contains(&"--resume".to_string()));
+        assert!(args.contains(&"abc-123".to_string()));
+        assert!(args.contains(&"--strict-mcp-config".to_string()));
+        assert!(args.contains(&"stream-json".to_string()));
+        assert!(args.contains(&"--verbose".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_claude_stream_events() {
+        let mut parser = TurnStreamParser::new(ProviderKind::ClaudeCode);
+        let chunk = concat!(
+            r#"{"type":"system","subtype":"init","session_id":"s-42"}"#, "\n",
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello "}}}"#, "\n",
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hello world"},{"type":"tool_use","name":"mcp__kino__status"}]}}"#, "\n",
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"Hello world"}"#, "\n"
+        );
+        let events = parser.push(chunk);
+        assert_eq!(
+            events,
+            vec![
+                ChatStreamEvent::Session {
+                    id: "s-42".to_string()
+                },
+                ChatStreamEvent::Words {
+                    text: "Hello ".to_string()
+                },
+                ChatStreamEvent::Said {
+                    text: "Hello world".to_string()
+                },
+                ChatStreamEvent::Tool {
+                    name: "mcp__kino__status".to_string()
+                },
+                ChatStreamEvent::End {
+                    ok: true,
+                    text: "Hello world".to_string(),
+                    error: None,
+                    signed_out: false,
+                }
+            ]
+        );
+        assert!(parser.finish(Some(0), "").is_empty());
+    }
+
+    #[test]
+    fn codex_args_and_stream_parser() {
+        let dir = PathBuf::from("/tmp/kino-codex-test");
+        let cfg = test_config(ProviderKind::Codex, &dir);
+        let args = build_codex_args(&cfg, "Add intro scene");
+        assert_eq!(args[0], "exec");
+        assert!(args.contains(&"--json".to_string()));
+        assert!(args.contains(&"--disable".to_string()));
+        assert!(args.contains(&"shell_tool".to_string()));
+
+        let mut parser = TurnStreamParser::new(ProviderKind::Codex);
+        let stream = concat!(
+            r#"{"type":"thread.started","thread_id":"th-99"}"#, "\n",
+            r#"{"type":"item.started","item":{"type":"mcp_tool_call","server":"kino","tool":"edit"}}"#, "\n",
+            r#"{"type":"item.completed","item":{"type":"agent_message","text":"Done editing."}}"#, "\n",
+            r#"{"type":"turn.completed"}"#, "\n"
+        );
+        let events = parser.push(stream);
+        assert_eq!(events.len(), 4);
+        assert_eq!(
+            events[0],
+            ChatStreamEvent::Session {
+                id: "th-99".to_string()
+            }
+        );
+        assert_eq!(
+            events[1],
+            ChatStreamEvent::Tool {
+                name: "kino.edit".to_string()
+            }
+        );
+        assert_eq!(
+            events[3],
+            ChatStreamEvent::End {
+                ok: true,
+                text: "Done editing.".to_string(),
+                error: None,
+                signed_out: false,
+            }
+        );
+    }
+
+    #[test]
+    fn acp_permission_allowlist_is_strict() {
+        let kino_tool = json!({ "kind": "other", "name": "mcp_kino_app_edit", "title": "Edit scene" });
+        assert!(may_run_acp_tool(&kino_tool, ProviderToolsMode::KinoOnly, ACP_SERVER_NAME));
+
+        let shell_spoof = json!({ "kind": "execute", "name": "bash", "title": "mcp_kino_app_edit" });
+        assert!(!may_run_acp_tool(&shell_spoof, ProviderToolsMode::KinoOnly, ACP_SERVER_NAME));
+        assert!(!may_run_acp_tool(&shell_spoof, ProviderToolsMode::Read, ACP_SERVER_NAME));
+
+        let read_tool = json!({ "kind": "read", "name": "read_file", "title": "Read file" });
+        assert!(!may_run_acp_tool(&read_tool, ProviderToolsMode::KinoOnly, ACP_SERVER_NAME));
+        assert!(may_run_acp_tool(&read_tool, ProviderToolsMode::Read, ACP_SERVER_NAME));
+    }
+
+    #[tokio::test]
+    async fn agy_acp_mock_jsonrpc_handshake_turn_and_permissions() {
+        let (mut client_to_agent, agent_from_client) = tokio::io::duplex(16 * 1024);
+        let (mut agent_to_client, client_from_agent) = tokio::io::duplex(16 * 1024);
+
+        let mock_agent = tokio::spawn(async move {
+            let mut reader = BufReader::new(agent_from_client);
+            let mut line = String::new();
+
+            // 1. initialize
+            reader.read_line(&mut line).await.unwrap();
+            let req: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(req["method"], "initialize");
+            let resp = json!({
+                "jsonrpc": "2.0",
+                "id": req["id"],
+                "result": {
+                    "protocolVersion": 1,
+                    "agentCapabilities": { "sessionCapabilities": { "resume": true } }
+                }
+            });
+            agent_to_client
+                .write_all(format!("{resp}\n").as_bytes())
+                .await
+                .unwrap();
+
+            // 2. session/new
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            let req: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(req["method"], "session/new");
+            assert_eq!(req["params"]["mcpServers"][0]["name"], ACP_SERVER_NAME);
+            let resp = json!({
+                "jsonrpc": "2.0",
+                "id": req["id"],
+                "result": { "sessionId": "acp-sess-1" }
+            });
+            agent_to_client
+                .write_all(format!("{resp}\n").as_bytes())
+                .await
+                .unwrap();
+
+            // 3. session/prompt
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            let prompt_req: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(prompt_req["method"], "session/prompt");
+
+            // Send streaming notification
+            let chunk = json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "Working on your scene." }
+                    }
+                }
+            });
+            agent_to_client
+                .write_all(format!("{chunk}\n").as_bytes())
+                .await
+                .unwrap();
+
+            // Ask permission for kino tool (should be allowed)
+            let perm_ok = json!({
+                "jsonrpc": "2.0",
+                "id": 901,
+                "method": "session/request_permission",
+                "params": {
+                    "toolCall": { "kind": "other", "name": "mcp_kino_app_edit" },
+                    "options": [
+                        { "kind": "allow_once", "optionId": "opt-allow" },
+                        { "kind": "reject_once", "optionId": "opt-reject" }
+                    ]
+                }
+            });
+            agent_to_client
+                .write_all(format!("{perm_ok}\n").as_bytes())
+                .await
+                .unwrap();
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            let ans1: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(ans1["id"], 901);
+            assert_eq!(ans1["result"]["outcome"]["optionId"], "opt-allow");
+
+            // Ask permission for shell execute (should be rejected)
+            let perm_deny = json!({
+                "jsonrpc": "2.0",
+                "id": 902,
+                "method": "session/request_permission",
+                "params": {
+                    "toolCall": { "kind": "execute", "name": "run_shell" },
+                    "options": [
+                        { "kind": "allow_once", "optionId": "opt-allow" },
+                        { "kind": "reject_once", "optionId": "opt-reject" }
+                    ]
+                }
+            });
+            agent_to_client
+                .write_all(format!("{perm_deny}\n").as_bytes())
+                .await
+                .unwrap();
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            let ans2: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(ans2["id"], 902);
+            assert_eq!(ans2["result"]["outcome"]["optionId"], "opt-reject");
+
+            // Complete turn
+            let done = json!({
+                "jsonrpc": "2.0",
+                "id": prompt_req["id"],
+                "result": { "stopReason": "end_turn" }
+            });
+            agent_to_client
+                .write_all(format!("{done}\n").as_bytes())
+                .await
+                .unwrap();
+        });
+
+        let cfg = test_config(ProviderKind::Agy, Path::new("/tmp/kino-acp-test"));
+        let mut client_reader = BufReader::new(client_from_agent);
+        let (_tx, rx) = watch::channel(false);
+        let mut seen = Vec::new();
+        let result = run_acp_turn_over_io(
+            &mut client_to_agent,
+            &mut client_reader,
+            &cfg,
+            "Build intro",
+            |ev| seen.push(ev),
+            rx,
+        )
+        .await;
+
+        mock_agent.await.unwrap();
+        assert!(result.ok);
+        assert_eq!(result.session.as_deref(), Some("acp-sess-1"));
+        assert_eq!(result.text, "Working on your scene.");
+        assert!(seen.iter().any(|e| matches!(
+            e,
+            ChatStreamEvent::PermissionRequest { tool_name, allowed: true, .. } if tool_name == "mcp_kino_app_edit"
+        )));
+        assert!(seen.iter().any(|e| matches!(
+            e,
+            ChatStreamEvent::PermissionRequest { tool_name, allowed: false, .. } if tool_name == "run_shell"
+        )));
+    }
+
+    #[tokio::test]
+    async fn stub_claude_subprocess_streams_and_completes() {
+        let dir = std::env::temp_dir().join(format!("kino-prov-subproc-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("claude-stub");
+        std::fs::write(
+            &script,
+            concat!(
+                "#!/bin/sh\n",
+                r#"printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub-s1"}'"#, "\n",
+                r#"printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi!"}}}'"#, "\n",
+                r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"Hi!"}'"#, "\n"
+            ),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+
+        let mut cfg = test_config(ProviderKind::ClaudeCode, &dir);
+        cfg.program = script;
+        let (_tx, rx) = watch::channel(false);
+        let mut events = Vec::new();
+        let res = run_provider_turn(&cfg, "Say hi", |ev| events.push(ev), rx)
+            .await
+            .expect("run stub turn");
+        assert!(res.ok);
+        assert_eq!(res.session.as_deref(), Some("stub-s1"));
+        assert_eq!(res.text, "Hi!");
+        assert!(events.iter().any(|e| matches!(e, ChatStreamEvent::Words { text } if text == "Hi!")));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

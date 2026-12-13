@@ -3691,20 +3691,25 @@ dependencies = [
 name = "kino-cli"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "chrono",
  "clap 4.6.10",
+ "futures-util",
  "kino-agent",
  "kino-mcp",
  "kino-platform",
  "kino-schema",
  "kino-server",
  "kino-store",
+ "libc",
  "reqwest",
  "serde",
  "serde_json",
+ "strsim 0.11.1",
  "thiserror 2.0.21",
  "tokio",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -3724,6 +3729,7 @@ dependencies = [
 name = "kino-mcp"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "chrono",
  "kino-agent",
  "kino-platform",
@@ -3732,6 +3738,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
  "uuid",
@@ -3873,26 +3880,36 @@ name = "kino-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "bytes",
  "chrono",
  "futures-util",
+ "http-body-util",
  "kino-agent",
+ "kino-ops",
  "kino-platform",
  "kino-render-gpu",
  "kino-schema",
  "kino-store",
+ "lru",
  "mime_guess",
+ "png",
+ "regex-lite",
  "rust-embed",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "subtle",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
+ "tokio-tungstenite",
+ "tower",
  "tower-http",
  "url",
  "uuid",
+ "zip",
 ]
 
 [[package]]

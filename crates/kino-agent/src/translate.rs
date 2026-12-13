@@ -1,0 +1,1307 @@
+//! Agent-friendly operation translation and `common-mistakes` auto-repair matching
+//! `backend/agent/translate.mjs` and `backend/agent/common-mistakes.mjs`.
+//!
+//! Converts ergonomic agent JSON (`op`, short codes `s1`/`L1`/`A1`, `add_text`, `color:"white"`,
+//! `"48px"`, `"2s"`, opacity `50`, `easeOutBack`, inline `animations` on `add_layer`) into
+//! canonical `kino_ops` or `blocks_bridge` operations with plain-English error messages and
+//! `fix:` hints.
+
+use std::collections::BTreeMap;
+
+use kino_ops::ENGINE_OPERATION_TYPES;
+use kino_schema::{Document, EasingSpec};
+use serde_json::{json, Map, Value};
+use uuid::Uuid;
+
+use crate::blocks_bridge::{is_block_op, BLOCK_OP_TYPES};
+use crate::refs::{closest, RefKind, RefResolver};
+
+/// Error returned when an operation cannot be auto-repaired.
+#[derive(Debug, Clone)]
+pub struct TranslationError {
+    pub index: usize,
+    pub op_type: Option<String>,
+    pub message: String,
+    pub fix_hint: Option<String>,
+    pub suggestions: Vec<String>,
+    pub example: Option<Value>,
+}
+
+impl std::fmt::Display for TranslationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "op {}: {}", self.index + 1, self.message)?;
+        if let Some(hint) = &self.fix_hint {
+            write!(f, " fix: {hint}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Output of translating a batch of raw agent operations.
+#[derive(Debug, Clone)]
+pub struct TranslationResult {
+    pub operations: Vec<Value>,
+    pub fixes: Vec<String>,
+    pub notes: Vec<String>,
+    pub reserved_codes: BTreeMap<String, String>,
+}
+
+const NO_SCENE_OPS: &[&str] = &[
+    "rename_project",
+    "update_project",
+    "waive_check",
+    "unwaive_check",
+    "add_scene",
+    "set_cues",
+    "add_sequence",
+    "deal_deck",
+];
+
+const ONE_LAYER_OPS: &[&str] = &[
+    "delete_layer",
+    "add_animation",
+    "convert_to_shape",
+    "outline_text",
+    "ungroup_layer",
+    "remove_mask",
+    "detach_component",
+];
+
+const LIST_LAYER_OPS: &[&str] = &[
+    "place",
+    "align_layers",
+    "group_layers",
+    "create_mask",
+    "move_layers",
+    "duplicate_layers",
+    "update_layers",
+    "set_layer_flags",
+];
+
+fn all_known_ops() -> Vec<String> {
+    let mut ops: Vec<String> = ENGINE_OPERATION_TYPES
+        .iter()
+        .chain(BLOCK_OP_TYPES.iter())
+        .map(|s| (*s).to_string())
+        .collect();
+    ops.sort();
+    ops.dedup();
+    ops
+}
+
+fn to_snake_case(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 4);
+    let mut prev_lower_or_digit = false;
+    for ch in raw.trim().chars() {
+        if ch == '-' || ch == ' ' {
+            if !out.ends_with('_') {
+                out.push('_');
+            }
+            prev_lower_or_digit = false;
+        } else if ch.is_ascii_uppercase() {
+            if prev_lower_or_digit && !out.ends_with('_') {
+                out.push('_');
+            }
+            out.push(ch.to_ascii_lowercase());
+            prev_lower_or_digit = false;
+        } else {
+            out.push(ch.to_ascii_lowercase());
+            prev_lower_or_digit = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+        }
+    }
+    out
+}
+
+fn op_alias(snake: &str) -> Option<(&'static str, Option<&'static str>)> {
+    match snake {
+        "add_text" | "add_title" | "add_label" => Some(("add_layer", Some("text"))),
+        "add_rectangle" | "add_rect" | "add_box" | "add_shape" | "add_square" => {
+            Some(("add_layer", Some("rectangle")))
+        }
+        "add_ellipse" | "add_circle" | "add_oval" => Some(("add_layer", Some("ellipse"))),
+        "add_star" => Some(("add_layer", Some("star"))),
+        "add_path" | "add_line" => Some(("add_layer", Some("path"))),
+        "add_image" | "add_picture" | "add_photo" | "add_logo" => {
+            Some(("add_layer", Some("image")))
+        }
+        "add_video" => Some(("add_layer", Some("video"))),
+        "add_audio" | "add_music" | "add_sound" => Some(("add_layer", Some("audio"))),
+        "add_group" => Some(("add_layer", Some("group"))),
+        "create_layer" | "new_layer" => Some(("add_layer", None)),
+        "animate" | "add_anim" | "create_animation" => Some(("add_animation", None)),
+        "edit_layer" | "modify_layer" | "change_layer" | "set_layer" | "set_text"
+        | "update_text" | "edit_text" => Some(("update_layer", None)),
+        "remove_layer" | "delete_layers" | "remove_layers" => Some(("delete_layer", None)),
+        "edit_animation" | "modify_animation" => Some(("update_animation", None)),
+        "remove_animation" => Some(("delete_animation", None)),
+        "create_scene" | "new_scene" => Some(("add_scene", None)),
+        "remove_scene" => Some(("delete_scene", None)),
+        "edit_scene" | "set_scene" => Some(("update_scene", None)),
+        "generate_captions" | "auto_captions" | "add_subtitles" => Some(("add_captions", None)),
+        "duplicate_layer" | "duplicate" | "copy_layer" => Some(("duplicate_layers", None)),
+        "align" => Some(("align_layers", None)),
+        "group" => Some(("group_layers", None)),
+        "ungroup" => Some(("ungroup_layer", None)),
+        _ => None,
+    }
+}
+
+/// Map friendly layer-type synonyms (`"circle"`, `"box"`, `"photo"`) to canonical `LayerType` strings.
+pub fn layer_type_from_word(word: &str) -> Option<&'static str> {
+    match word.trim().to_ascii_lowercase().as_str() {
+        "rectangle" | "rect" | "box" | "square" | "shape" | "card" | "panel" | "block" | "bar"
+        | "button" | "background" | "bg" => Some("rectangle"),
+        "ellipse" | "circle" | "oval" | "dot" | "ring" | "disc" | "disk" => Some("ellipse"),
+        "text" | "txt" | "textbox" | "label" | "title" | "heading" | "caption" | "paragraph"
+        | "string" => Some("text"),
+        "image" | "img" | "picture" | "photo" | "logo" | "icon" | "bitmap" | "png" | "jpg"
+        | "jpeg" | "gif" => Some("image"),
+        "video" | "movie" | "clip" | "mp4" | "film" => Some("video"),
+        "audio" | "sound" | "music" | "voice" | "mp3" | "wav" | "song" | "track" => Some("audio"),
+        "group" | "frame" | "container" | "folder" => Some("group"),
+        "path" | "line" | "vector" | "curve" | "bezier" | "polyline" => Some("path"),
+        "star" | "polygon" => Some("star"),
+        "component" => Some("component"),
+        "script" => Some("script"),
+        _ => None,
+    }
+}
+
+fn layer_type_from_src(src: &str) -> Option<&'static str> {
+    let ext = src
+        .split(['?', '#'])
+        .next()?
+        .rsplit('.')
+        .next()?
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "avif" | "heic" => Some("image"),
+        "mp4" | "mov" | "webm" | "m4v" | "mkv" => Some("video"),
+        "mp3" | "wav" | "m4a" | "aac" | "ogg" | "flac" | "opus" => Some("audio"),
+        _ => None,
+    }
+}
+
+/// Parse time strings (`"2s"`, `"500ms"`, `"1.5sec"`) into seconds.
+pub fn time_from_text(val: &Value) -> Option<f64> {
+    if let Some(n) = val.as_f64() {
+        return Some(n);
+    }
+    let s = val.as_str()?.trim().to_ascii_lowercase();
+    if let Some(ms) = s.strip_suffix("ms") {
+        return ms.trim().parse::<f64>().ok().map(|v| v / 1000.0);
+    }
+    let stripped = s
+        .trim_end_matches("seconds")
+        .trim_end_matches("second")
+        .trim_end_matches("secs")
+        .trim_end_matches("sec")
+        .trim_end_matches('s')
+        .trim();
+    stripped.parse::<f64>().ok()
+}
+
+/// Parse pixel strings (`"48px"`, `"120"`) into numeric pixels.
+fn number_from_unit(val: &Value) -> Option<f64> {
+    if let Some(n) = val.as_f64() {
+        return Some(n);
+    }
+    let s = val.as_str()?.trim().to_ascii_lowercase();
+    let stripped = s
+        .trim_end_matches("px")
+        .trim_end_matches("pt")
+        .trim_end_matches("deg")
+        .trim();
+    stripped.parse::<f64>().ok()
+}
+
+/// Normalize CSS named colors (`"white"`, `"black"`, `"transparent"`) and `rgb(...)`/`rgba(...)`.
+pub fn normalize_color_value(raw: &Value, fixes: &mut Vec<String>) -> Value {
+    let Some(s) = raw.as_str() else {
+        return raw.clone();
+    };
+    let trimmed = s.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let named = match lower.as_str() {
+        "white" => Some("#ffffff"),
+        "black" => Some("#000000"),
+        "red" => Some("#ff3b30"),
+        "green" => Some("#34c759"),
+        "blue" => Some("#007aff"),
+        "yellow" => Some("#f7d417"),
+        "orange" => Some("#ff9500"),
+        "cyan" => Some("#32ade6"),
+        "gray" | "grey" => Some("#8e8e93"),
+        "transparent" | "none" => Some("#00000000"),
+        _ => None,
+    };
+    if let Some(hex) = named {
+        fixes.push(format!("color \"{trimmed}\" -> {hex}"));
+        return Value::String(hex.to_string());
+    }
+    if (lower.starts_with("rgb(") || lower.starts_with("rgba(")) && lower.ends_with(')') {
+        let inner = &lower[lower.find('(').unwrap() + 1..lower.len() - 1];
+        let parts: Vec<f64> = inner
+            .split([',', '/'])
+            .filter_map(|p| p.trim().parse::<f64>().ok())
+            .collect();
+        if parts.len() >= 3 {
+            let r = parts[0].clamp(0.0, 255.0).round() as u8;
+            let g = parts[1].clamp(0.0, 255.0).round() as u8;
+            let b = parts[2].clamp(0.0, 255.0).round() as u8;
+            let hex = if parts.len() >= 4 {
+                let a = if parts[3] <= 1.0 {
+                    (parts[3].clamp(0.0, 1.0) * 255.0).round() as u8
+                } else {
+                    parts[3].clamp(0.0, 255.0).round() as u8
+                };
+                format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+            } else {
+                format!("#{r:02x}{g:02x}{b:02x}")
+            };
+            fixes.push(format!("color \"{trimmed}\" -> {hex}"));
+            return Value::String(hex);
+        }
+    }
+    raw.clone()
+}
+
+fn font_weight_from_word(val: &Value) -> Option<f64> {
+    if let Some(n) = val.as_f64() {
+        return Some(n);
+    }
+    let s = val.as_str()?.trim().to_ascii_lowercase();
+    match s.as_str() {
+        "thin" => Some(100.0),
+        "extralight" | "extra-light" | "ultralight" => Some(200.0),
+        "light" => Some(300.0),
+        "regular" | "normal" => Some(400.0),
+        "medium" => Some(500.0),
+        "semibold" | "semi-bold" | "demibold" => Some(600.0),
+        "bold" => Some(700.0),
+        "extrabold" | "extra-bold" | "ultrabold" => Some(800.0),
+        "black" | "heavy" => Some(900.0),
+        other => other.parse::<f64>().ok(),
+    }
+}
+
+fn is_known_layer_prop(key: &str) -> bool {
+    matches!(
+        key,
+        "id" | "name"
+            | "parentId"
+            | "x"
+            | "y"
+            | "width"
+            | "height"
+            | "rotation"
+            | "scaleX"
+            | "scaleY"
+            | "skewX"
+            | "skewY"
+            | "anchor"
+            | "rotateX"
+            | "rotateY"
+            | "perspective"
+            | "opacity"
+            | "fill"
+            | "fillEnabled"
+            | "stroke"
+            | "strokeWidth"
+            | "strokeAlign"
+            | "radius"
+            | "cornerRadii"
+            | "donut"
+            | "sweep"
+            | "startAngle"
+            | "spikes"
+            | "starThickness"
+            | "visible"
+            | "locked"
+            | "lockAspect"
+            | "blur"
+            | "backgroundBlur"
+            | "glass"
+            | "blendMode"
+            | "isMask"
+            | "isMaskGroup"
+            | "maskInvert"
+            | "maskMode"
+            | "clipContent"
+            | "aboveLetterbox"
+            | "shadow"
+            | "shadows"
+            | "strokes"
+            | "text"
+            | "textStyleRanges"
+            | "fontFamily"
+            | "fontSource"
+            | "fontSize"
+            | "fontWeight"
+            | "fontStyle"
+            | "lineHeight"
+            | "letterSpacing"
+            | "textAlign"
+            | "verticalAlign"
+            | "textResize"
+            | "textCase"
+            | "kerning"
+            | "ligatures"
+            | "tabularNumbers"
+            | "jitter"
+            | "textLoop"
+            | "axes"
+            | "path"
+            | "fillRule"
+            | "pathBounds"
+            | "src"
+            | "mediaStart"
+            | "mediaDuration"
+            | "mediaOffset"
+            | "mediaFreeze"
+            | "mediaSourceDuration"
+            | "volume"
+            | "mediaSpeed"
+            | "mediaReverse"
+            | "role"
+            | "script"
+            | "inputs"
+            | "values"
+    )
+}
+
+fn layer_prop_alias(key: &str) -> Option<&'static str> {
+    match key {
+        "color" | "colour" | "bg" | "background" | "backgroundColor" => Some("fill"),
+        "font" | "family" => Some("fontFamily"),
+        "size" => Some("fontSize"),
+        "weight" => Some("fontWeight"),
+        "align" => Some("textAlign"),
+        "w" => Some("width"),
+        "h" => Some("height"),
+        "r" | "borderRadius" | "cornerRadius" => Some("radius"),
+        "rot" | "angle" => Some("rotation"),
+        "alpha" => Some("opacity"),
+        "content" | "label" | "value" => Some("text"),
+        "source" | "file" | "url" => Some("src"),
+        "borderColor" | "strokeColor" => Some("stroke"),
+        "borderWidth" => Some("strokeWidth"),
+        _ => None,
+    }
+}
+
+/// Repair common mistakes inside a layer's `properties` object.
+pub fn fix_layer_properties(props: &mut Map<String, Value>, fixes: &mut Vec<String>) {
+    // Expand `pos` / `position: [x, y]` or `{x, y}`.
+    for pos_key in ["pos", "position"] {
+        if let Some(pos) = props.remove(pos_key) {
+            if let Some(arr) = pos.as_array()
+                && arr.len() >= 2
+            {
+                props.entry("x".to_string()).or_insert_with(|| arr[0].clone());
+                props.entry("y".to_string()).or_insert_with(|| arr[1].clone());
+                fixes.push(format!("{pos_key} -> x, y"));
+            } else if let Some(obj) = pos.as_object() {
+                if let Some(x) = obj.get("x") {
+                    props.entry("x".to_string()).or_insert_with(|| x.clone());
+                }
+                if let Some(y) = obj.get("y") {
+                    props.entry("y".to_string()).or_insert_with(|| y.clone());
+                }
+                fixes.push(format!("{pos_key} -> x, y"));
+            }
+        }
+    }
+
+    // Rename known property aliases.
+    let keys: Vec<String> = props.keys().cloned().collect();
+    for key in keys {
+        if let Some(canonical) = layer_prop_alias(&key)
+            && !props.contains_key(canonical)
+            && let Some(val) = props.remove(&key)
+        {
+            props.insert(canonical.to_string(), val);
+            fixes.push(format!("{key} -> {canonical}"));
+        }
+    }
+
+    // Normalize numeric unit strings ("48px" -> 48.0).
+    for num_key in [
+        "x",
+        "y",
+        "width",
+        "height",
+        "rotation",
+        "fontSize",
+        "radius",
+        "strokeWidth",
+        "blur",
+        "letterSpacing",
+        "lineHeight",
+    ] {
+        if let Some(val) = props.get(num_key)
+            && val.is_string()
+            && let Some(n) = number_from_unit(val)
+        {
+            let raw = val.as_str().unwrap_or("");
+            fixes.push(format!("{num_key} \"{raw}\" -> {n}"));
+            props.insert(num_key.to_string(), json!(n));
+        }
+    }
+
+    // Normalize opacity percentage (50 -> 0.5).
+    if let Some(val) = props.get("opacity").and_then(Value::as_f64)
+        && val > 1.0
+        && val <= 100.0
+    {
+        let normalized = (val / 100.0 * 1000.0).round() / 1000.0;
+        fixes.push(format!("opacity {val} -> {normalized}"));
+        props.insert("opacity".to_string(), json!(normalized));
+    }
+
+    // Normalize fontWeight words ("bold" -> 700).
+    if let Some(val) = props.get("fontWeight")
+        && val.is_string()
+        && let Some(w) = font_weight_from_word(val)
+    {
+        let raw = val.as_str().unwrap_or("");
+        fixes.push(format!("fontWeight \"{raw}\" -> {w}"));
+        props.insert("fontWeight".to_string(), json!(w));
+    }
+
+    // Normalize color names and rgb()/rgba() strings.
+    for color_key in ["fill", "stroke"] {
+        if let Some(val) = props.get(color_key).cloned() {
+            let fixed = normalize_color_value(&val, fixes);
+            if fixed != val {
+                props.insert(color_key.to_string(), fixed);
+            }
+        }
+    }
+
+    // Normalize time strings on media properties.
+    for t_key in ["mediaStart", "mediaDuration", "mediaOffset"] {
+        if let Some(val) = props.get(t_key)
+            && val.is_string()
+            && let Some(sec) = time_from_text(val)
+        {
+            fixes.push(format!("{t_key} -> {sec}"));
+            props.insert(t_key.to_string(), json!(sec));
+        }
+    }
+}
+
+/// Normalize an animation payload (`kind`, `start`, `duration`, `easing`, `preset`, `from`, `to`).
+fn fix_animation_object(anim: &mut Map<String, Value>, fixes: &mut Vec<String>) {
+    if !anim.contains_key("id") {
+        anim.insert(
+            "id".to_string(),
+            Value::String(format!("anim-{}", &Uuid::new_v4().to_string()[..8])),
+        );
+    }
+
+    let raw_preset = anim
+        .get("preset")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase());
+
+    if !anim.contains_key("kind") {
+        let inferred = if anim.contains_key("effect") {
+            "effect"
+        } else if let Some(preset) = raw_preset.as_deref() {
+            if preset == "show" {
+                "show"
+            } else if preset == "hide" {
+                "hide"
+            } else if preset.ends_with("-out") || preset.contains("exit") {
+                "out"
+            } else {
+                "in"
+            }
+        } else if anim.contains_key("from") || anim.contains_key("to") || anim.contains_key("keys") {
+            "custom"
+        } else {
+            "in"
+        };
+        anim.insert("kind".to_string(), Value::String(inferred.to_string()));
+        fixes.push(format!("animation kind -> \"{inferred}\""));
+    }
+
+    if let Some(start_val) = anim.get("start").cloned()
+        && start_val.is_string()
+        && let Some(s) = time_from_text(&start_val)
+    {
+        anim.insert("start".to_string(), json!(s));
+        fixes.push(format!("animation start -> {s}"));
+    }
+    if !anim.contains_key("start") {
+        anim.insert("start".to_string(), json!(0.0));
+    }
+
+    if let Some(dur_val) = anim.get("duration").cloned()
+        && dur_val.is_string()
+        && let Some(d) = time_from_text(&dur_val)
+    {
+        anim.insert("duration".to_string(), json!(d));
+        fixes.push(format!("animation duration -> {d}"));
+    }
+    if let Some(ease_val) = anim.get("easing").cloned()
+        && let Ok(norm) = EasingSpec::from_value(&ease_val)
+    {
+        let next = norm.to_value();
+        if next != ease_val {
+            fixes.push(format!("easing -> {next}"));
+            anim.insert("easing".to_string(), next);
+        }
+    }
+
+    let kind = anim
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("in")
+        .to_string();
+
+    if !anim.contains_key("name") {
+        let name = raw_preset
+            .clone()
+            .or_else(|| anim.get("effect").and_then(Value::as_str).map(String::from))
+            .unwrap_or_else(|| kind.clone());
+        anim.insert("name".to_string(), Value::String(name));
+    }
+
+    // Expand ergonomic string preset names (e.g. `preset: "fade"`) into canonical PresetMetadata
+    // and default `from` / `to` values for `TimedAnimation` (`in` | `out` | `custom`).
+    if matches!(kind.as_str(), "in" | "out" | "custom") {
+        if !anim.contains_key("duration") {
+            anim.insert("duration".to_string(), json!(0.45));
+        }
+        if !anim.contains_key("easing") {
+            anim.insert("easing".to_string(), json!("smooth"));
+        }
+
+        if let Some(preset_str) = raw_preset {
+            let base_id = preset_str
+                .strip_suffix("-in")
+                .or_else(|| preset_str.strip_suffix("-out"))
+                .unwrap_or(&preset_str)
+                .to_string();
+            let mode = if kind == "out" { "out" } else { "in" };
+            anim.insert(
+                "preset".to_string(),
+                json!({
+                    "id": base_id,
+                    "mode": mode,
+                    "parameters": {},
+                }),
+            );
+            fixes.push(format!("preset \"{preset_str}\" -> PresetMetadata"));
+
+            if !anim.contains_key("from") && !anim.contains_key("to") {
+                let (default_from, default_to) = match (base_id.as_str(), mode) {
+                    ("scale" | "pop" | "zoom", "out") => (
+                        json!({ "opacity": 1.0, "scaleX": 1.0, "scaleY": 1.0 }),
+                        json!({ "opacity": 0.0, "scaleX": 0.85, "scaleY": 0.85 }),
+                    ),
+                    ("scale" | "pop" | "zoom", _) => (
+                        json!({ "opacity": 0.0, "scaleX": 0.85, "scaleY": 0.85 }),
+                        json!({ "opacity": 1.0, "scaleX": 1.0, "scaleY": 1.0 }),
+                    ),
+                    (_, "out") => (json!({ "opacity": 1.0 }), json!({ "opacity": 0.0 })),
+                    _ => (json!({ "opacity": 0.0 }), json!({ "opacity": 1.0 })),
+                };
+                anim.insert("from".to_string(), default_from);
+                anim.insert("to".to_string(), default_to);
+            }
+        }
+
+        anim.entry("from".to_string()).or_insert_with(|| json!({}));
+        anim.entry("to".to_string()).or_insert_with(|| json!({}));
+    } else if matches!(kind.as_str(), "show" | "hide") {
+        anim.remove("preset");
+        anim.remove("duration");
+        anim.remove("easing");
+    }
+}
+
+/// Reshape one raw agent op (aliases, nested `layer:{...}`, fanout over `layers:[...]`).
+fn reshape_raw(raw: &Value, fixes: &mut Vec<String>, known: &[String]) -> Vec<Value> {
+    let Some(orig) = raw.as_object() else {
+        return vec![raw.clone()];
+    };
+    let mut obj = orig.clone();
+
+    // Normalize `op` -> `type`.
+    if let Some(op_val) = obj.remove("op")
+        && !obj.contains_key("type")
+    {
+        obj.insert("type".to_string(), op_val);
+    }
+
+    if let Some(name) = obj.get("type").and_then(Value::as_str).map(String::from)
+        && !known.iter().any(|k| k == &name)
+    {
+        let snake = to_snake_case(&name);
+        if let Some((canonical, layer_type)) = op_alias(&snake) {
+            obj.insert("type".to_string(), Value::String(canonical.to_string()));
+            if let Some(lt) = layer_type
+                && !obj.contains_key("layerType")
+            {
+                obj.insert("layerType".to_string(), Value::String(lt.to_string()));
+            }
+            fixes.push(format!(
+                "op {name} -> {canonical}{}",
+                layer_type
+                    .map(|lt| format!(" (layerType {lt})"))
+                    .unwrap_or_default()
+            ));
+        } else if snake != name && known.iter().any(|k| k == &snake) {
+            obj.insert("type".to_string(), Value::String(snake.clone()));
+            fixes.push(format!("op {name} -> {snake}"));
+        } else if snake == "move_layer"
+            && (obj.contains_key("x") || obj.contains_key("y") || obj.contains_key("properties"))
+        {
+            obj.insert("type".to_string(), Value::String("update_layer".to_string()));
+            fixes.push("op move_layer -> update_layer".to_string());
+        }
+    }
+
+    let op_type = obj
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    // Flatten `add_layer { layer: { type, name, ... } }`.
+    if op_type == "add_layer" {
+        if let Some(Value::Object(nested)) = obj.get("layer").cloned() {
+            obj.remove("layer");
+            for (k, v) in nested {
+                if k == "type" && !obj.contains_key("layerType") {
+                    obj.insert("layerType".to_string(), v);
+                } else {
+                    obj.entry(k).or_insert(v);
+                }
+            }
+            fixes.push("layer:{...} -> add_layer fields".to_string());
+        } else if let Some(Value::String(name)) = obj.get("layer").cloned()
+            && !obj.contains_key("name")
+        {
+            obj.remove("layer");
+            obj.insert("name".to_string(), Value::String(name));
+        }
+
+        // Map friendly layerType word or infer from text/src.
+        if let Some(lt) = obj.get("layerType").and_then(Value::as_str).map(String::from) {
+            if let Some(canon) = layer_type_from_word(&lt)
+                && canon != lt
+            {
+                obj.insert("layerType".to_string(), Value::String(canon.to_string()));
+                fixes.push(format!("layerType \"{lt}\" -> \"{canon}\""));
+            }
+        } else {
+            let inferred = obj
+                .get("src")
+                .or_else(|| obj.get("properties").and_then(|p| p.get("src")))
+                .and_then(Value::as_str)
+                .and_then(layer_type_from_src)
+                .or_else(|| {
+                    if obj.contains_key("text")
+                        || obj
+                            .get("properties")
+                            .and_then(|p| p.get("text"))
+                            .is_some()
+                    {
+                        Some("text")
+                    } else if obj.contains_key("path")
+                        || obj
+                            .get("properties")
+                            .and_then(|p| p.get("path"))
+                            .is_some()
+                    {
+                        Some("path")
+                    } else {
+                        None
+                    }
+                });
+            if let Some(lt) = inferred {
+                obj.insert("layerType".to_string(), Value::String(lt.to_string()));
+                fixes.push(format!("inferred layerType \"{lt}\""));
+            }
+        }
+    }
+
+    // `update_layer` given `layers: [...]` -> `update_layers`.
+    if op_type == "update_layer"
+        && (obj.get("layers").is_some_and(Value::is_array)
+            || obj.get("layerIds").is_some_and(Value::is_array))
+        && !obj.contains_key("layer")
+        && !obj.contains_key("layerId")
+    {
+        obj.insert(
+            "type".to_string(),
+            Value::String("update_layers".to_string()),
+        );
+        fixes.push("update_layer with layers -> update_layers".to_string());
+    }
+
+    let op_type = obj
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    // List ops given a single `layer` string -> `layers: [layer]`.
+    if LIST_LAYER_OPS.contains(&op_type.as_str())
+        && let Some(Value::String(single)) = obj.get("layer").cloned()
+        && !obj.contains_key("layers")
+        && !obj.contains_key("layerIds")
+    {
+        obj.remove("layer");
+        obj.insert("layers".to_string(), json!([single]));
+        fixes.push("layer -> layers:[...]".to_string());
+    }
+
+    // Single-layer ops given `layers: [...]` -> fan out into N ops.
+    if ONE_LAYER_OPS.contains(&op_type.as_str())
+        && !obj.contains_key("layer")
+        && !obj.contains_key("layerId")
+        && let Some(list) = obj
+            .get("layers")
+            .or_else(|| obj.get("layerIds"))
+            .and_then(Value::as_array)
+            .cloned()
+        && !list.is_empty()
+    {
+        obj.remove("layers");
+        obj.remove("layerIds");
+        fixes.push(format!(
+            "{op_type} layers:[{}] -> {} ops",
+            list.len(),
+            list.len()
+        ));
+        return list
+            .into_iter()
+            .map(|layer_ref| {
+                let mut copy = obj.clone();
+                copy.insert("layerId".to_string(), layer_ref);
+                Value::Object(copy)
+            })
+            .collect();
+    }
+
+    vec![Value::Object(obj)]
+}
+
+/// Translate a list of ergonomic agent operations into canonical `kino_ops` (and block) operations.
+#[allow(clippy::result_large_err)]
+pub fn translate_operations(
+    doc: &Document,
+    resolver: &mut RefResolver,
+    default_scene_id: &str,
+    raw_ops: &[Value],
+) -> Result<TranslationResult, TranslationError> {
+    let known = all_known_ops();
+    let mut out_ops = Vec::new();
+    let mut fixes = Vec::new();
+    let notes = Vec::new();
+
+    for (raw_idx, raw_op) in raw_ops.iter().enumerate() {
+        let shaped_list = reshape_raw(raw_op, &mut fixes, &known);
+        for shaped in shaped_list {
+            let mut obj = match shaped {
+                Value::Object(m) => m,
+                _ => {
+                    return Err(TranslationError {
+                        index: raw_idx,
+                        op_type: None,
+                        message: "Operation must be a JSON object with \"op\" or \"type\"."
+                            .to_string(),
+                        fix_hint: Some(
+                            "Pass {\"op\":\"add_layer\",\"layerType\":\"text\",\"text\":\"Hello\"}"
+                                .to_string(),
+                        ),
+                        suggestions: Vec::new(),
+                        example: Some(json!({
+                            "op": "add_layer",
+                            "layerType": "text",
+                            "text": "Hello"
+                        })),
+                    });
+                }
+            };
+
+            let op_type = match obj.get("type").and_then(Value::as_str) {
+                Some(t) if !t.trim().is_empty() => t.to_string(),
+                _ => {
+                    return Err(TranslationError {
+                        index: raw_idx,
+                        op_type: None,
+                        message: "Operation is missing \"op\" (or \"type\").".to_string(),
+                        fix_hint: Some("Add \"op\": \"add_layer\" (or another valid op).".to_string()),
+                        suggestions: Vec::new(),
+                        example: Some(json!({
+                            "op": "update_layer",
+                            "layer": "L1",
+                            "properties": { "opacity": 0.8 }
+                        })),
+                    });
+                }
+            };
+
+            if !known.iter().any(|k| k == &op_type) {
+                let near = closest(&op_type, &known, 3);
+                let fix = if near.is_empty() {
+                    Some("Check `library {topic:\"recipes\"}` or valid engine operation names.".to_string())
+                } else {
+                    Some(format!("Did you mean {}?", near.join(", ")))
+                };
+                return Err(TranslationError {
+                    index: raw_idx,
+                    op_type: Some(op_type.clone()),
+                    message: format!("Unknown operation \"{op_type}\"."),
+                    fix_hint: fix,
+                    suggestions: near,
+                    example: None,
+                });
+            }
+
+            // Apply standard short field aliases (`scene` -> `sceneId`, `layer` -> `layerId`, etc.).
+            for (short, full) in [
+                ("scene", "sceneId"),
+                ("layer", "layerId"),
+                ("layers", "layerIds"),
+                ("parent", "parentId"),
+                ("component", "componentSceneId"),
+            ] {
+                if obj.contains_key(short) && !obj.contains_key(full)
+                    && let Some(val) = obj.remove(short)
+                {
+                    obj.insert(full.to_string(), val);
+                }
+            }
+            if op_type != "add_animation"
+                && obj.get("animation").is_some_and(Value::is_string)
+                && !obj.contains_key("animationId")
+                && let Some(val) = obj.remove("animation")
+            {
+                obj.insert("animationId".to_string(), val);
+            }
+
+            // Lift top-level scene properties on `add_scene` / `update_scene`.
+            if op_type == "add_scene" || op_type == "update_scene" {
+                let mut props = obj
+                    .remove("properties")
+                    .and_then(|v| v.as_object().cloned())
+                    .unwrap_or_default();
+                for k in [
+                    "id",
+                    "name",
+                    "width",
+                    "height",
+                    "duration",
+                    "background",
+                    "backgroundEnabled",
+                    "letterbox",
+                ] {
+                    if let Some(v) = obj.remove(k) {
+                        if k == "background" {
+                            let fixed = normalize_color_value(&v, &mut fixes);
+                            props.entry(k.to_string()).or_insert(fixed);
+                        } else if k == "duration" && v.is_string() {
+                            if let Some(s) = time_from_text(&v) {
+                                props.entry(k.to_string()).or_insert_with(|| json!(s));
+                            } else {
+                                props.entry(k.to_string()).or_insert(v);
+                            }
+                        } else {
+                            props.entry(k.to_string()).or_insert(v);
+                        }
+                    }
+                }
+                if !props.is_empty() {
+                    obj.insert("properties".to_string(), Value::Object(props));
+                }
+            }
+
+            // Lift top-level layer fields into `properties` on `add_layer` / `update_layer`.
+            let mut trailing_animations: Vec<Value> = Vec::new();
+            if op_type == "add_layer" || op_type == "update_layer" {
+                let mut props = obj
+                    .remove("properties")
+                    .and_then(|v| v.as_object().cloned())
+                    .unwrap_or_default();
+                let keep_top = ["type", "sceneId", "layerId", "layerType", "animations"];
+                let extra_keys: Vec<String> = obj
+                    .keys()
+                    .filter(|k| !keep_top.contains(&k.as_str()))
+                    .cloned()
+                    .collect();
+
+                for k in extra_keys {
+                    if is_known_layer_prop(&k)
+                        || layer_prop_alias(&k).is_some()
+                        || k == "pos"
+                        || k == "position"
+                    {
+                        if let Some(v) = obj.remove(&k) {
+                            props.entry(k.clone()).or_insert(v);
+                            fixes.push(format!("{k} -> properties.{k}"));
+                        }
+                    } else if op_type == "update_layer" && k == "animations" {
+                        return Err(TranslationError {
+                            index: raw_idx,
+                            op_type: Some(op_type),
+                            message: "update_layer does not take animations directly.".to_string(),
+                            fix_hint: Some("Use a separate add_animation op instead.".to_string()),
+                            suggestions: vec!["add_animation".to_string()],
+                            example: Some(json!({
+                                "op": "add_animation",
+                                "layer": "L1",
+                                "animation": { "kind": "in", "preset": "fade", "start": 0, "duration": 0.4 }
+                            })),
+                        });
+                    } else {
+                        let timed_hint = if op_type == "add_layer"
+                            && ["start", "duration", "end", "delay"].contains(&k.as_str())
+                        {
+                            " A layer has no start or duration; attach an add_animation op instead."
+                        } else {
+                            ""
+                        };
+                        return Err(TranslationError {
+                            index: raw_idx,
+                            op_type: Some(op_type.clone()),
+                            message: format!("\"{k}\" is not a valid field of {op_type}.{timed_hint}"),
+                            fix_hint: Some("Move layer properties into \"properties\" or remove unknown keys.".to_string()),
+                            suggestions: Vec::new(),
+                            example: None,
+                        });
+                    }
+                }
+
+                fix_layer_properties(&mut props, &mut fixes);
+
+                if op_type == "add_layer" {
+                    if let Some(Value::Array(anims)) = obj.remove("animations") {
+                        trailing_animations = anims;
+                    }
+                    if !obj.contains_key("layerType") {
+                        obj.insert("layerType".to_string(), Value::String("rectangle".to_string()));
+                        fixes.push("defaulted missing layerType -> \"rectangle\"".to_string());
+                    }
+                    if !props.contains_key("id") {
+                        props.insert(
+                            "id".to_string(),
+                            Value::String(format!("layer-{}", &Uuid::new_v4().to_string()[..8])),
+                        );
+                    }
+                }
+                obj.insert("properties".to_string(), Value::Object(props));
+            }
+
+            // Resolve layer references first (so we can infer `sceneId` from the layer when omitted).
+            let mut inferred_scene: Option<String> = None;
+            for field in ["layerId", "referenceId", "parentId", "maskLayerId"] {
+                if let Some(raw_ref) = obj.get(field).and_then(Value::as_str).map(String::from) {
+                    let resolved = resolver.resolve(&raw_ref, RefKind::Layer).map_err(|e| {
+                        TranslationError {
+                            index: raw_idx,
+                            op_type: Some(op_type.clone()),
+                            message: e.message,
+                            fix_hint: if e.suggestions.is_empty() {
+                                Some("Run `inspect` or `status` to see layer short codes (L1, L2).".to_string())
+                            } else {
+                                Some(format!("Use one of: {}", e.suggestions.join(", ")))
+                            },
+                            suggestions: e.suggestions,
+                            example: None,
+                        }
+                    })?;
+                    if inferred_scene.is_none() {
+                        inferred_scene = resolver.scene_of_layer(&resolved).map(String::from);
+                    }
+                    obj.insert(field.to_string(), Value::String(resolved));
+                }
+            }
+
+            // Resolve `layerIds` arrays.
+            if let Some(arr) = obj.get("layerIds").and_then(Value::as_array).cloned() {
+                let mut resolved_ids = Vec::with_capacity(arr.len());
+                for item in arr {
+                    let raw_ref = item.as_str().ok_or_else(|| TranslationError {
+                        index: raw_idx,
+                        op_type: Some(op_type.clone()),
+                        message: "layerIds entries must be layer IDs, names, or short codes."
+                            .to_string(),
+                        fix_hint: Some("Pass strings such as [\"L1\", \"L2\"].".to_string()),
+                        suggestions: Vec::new(),
+                        example: None,
+                    })?;
+                    let resolved = resolver.resolve(raw_ref, RefKind::Layer).map_err(|e| {
+                        TranslationError {
+                            index: raw_idx,
+                            op_type: Some(op_type.clone()),
+                            message: e.message,
+                            fix_hint: Some("Check layer IDs with `status` or `inspect`.".to_string()),
+                            suggestions: e.suggestions,
+                            example: None,
+                        }
+                    })?;
+                    if inferred_scene.is_none() {
+                        inferred_scene = resolver.scene_of_layer(&resolved).map(String::from);
+                    }
+                    resolved_ids.push(Value::String(resolved));
+                }
+                obj.insert("layerIds".to_string(), Value::Array(resolved_ids));
+            }
+
+            // Resolve `animationId` references and infer owner scene/layer if omitted.
+            if let Some(raw_ref) = obj
+                .get("animationId")
+                .and_then(Value::as_str)
+                .map(String::from)
+            {
+                let resolved = resolver
+                    .resolve(&raw_ref, RefKind::Animation)
+                    .map_err(|e| TranslationError {
+                        index: raw_idx,
+                        op_type: Some(op_type.clone()),
+                        message: e.message,
+                        fix_hint: Some("Use short code A1 or layer.kind like \"title.in\".".to_string()),
+                        suggestions: e.suggestions,
+                        example: None,
+                    })?;
+                if let Some((sid, lid)) = resolver.owner_of_animation(&resolved) {
+                    if inferred_scene.is_none() {
+                        inferred_scene = Some(sid.to_string());
+                    }
+                    if !obj.contains_key("layerId")
+                        && let Some(layer_id) = lid
+                    {
+                        obj.insert("layerId".to_string(), Value::String(layer_id.to_string()));
+                    }
+                }
+                obj.insert("animationId".to_string(), Value::String(resolved));
+            }
+
+            // Resolve `sceneId` (or fill default scene for scene-scoped ops).
+            if let Some(raw_scene) = obj.get("sceneId").and_then(Value::as_str).map(String::from) {
+                let resolved = resolver
+                    .resolve(&raw_scene, RefKind::Scene)
+                    .map_err(|e| TranslationError {
+                        index: raw_idx,
+                        op_type: Some(op_type.clone()),
+                        message: e.message,
+                        fix_hint: Some("Pass scene short code like \"s1\".".to_string()),
+                        suggestions: e.suggestions,
+                        example: None,
+                    })?;
+                obj.insert("sceneId".to_string(), Value::String(resolved));
+            } else if !NO_SCENE_OPS.contains(&op_type.as_str()) {
+                let fallback = inferred_scene
+                    .or_else(|| {
+                        if !default_scene_id.is_empty() {
+                            Some(default_scene_id.to_string())
+                        } else {
+                            doc.scenes.first().map(|s| s.id.clone())
+                        }
+                    })
+                    .ok_or_else(|| TranslationError {
+                        index: raw_idx,
+                        op_type: Some(op_type.clone()),
+                        message: "No scene available for this operation.".to_string(),
+                        fix_hint: Some("Create a scene first with add_scene.".to_string()),
+                        suggestions: Vec::new(),
+                        example: None,
+                    })?;
+                obj.insert("sceneId".to_string(), Value::String(fallback));
+            }
+
+            // Fix animation payload on `add_animation` / `update_animation`.
+            if op_type == "add_animation" {
+                let mut anim_map = if let Some(Value::Object(a)) = obj.remove("animation") {
+                    a
+                } else {
+                    let mut a = Map::new();
+                    for k in [
+                        "id", "name", "kind", "preset", "effect", "start", "duration", "easing",
+                        "from", "to", "keys", "text", "enabled",
+                    ] {
+                        if let Some(v) = obj.remove(k) {
+                            a.insert(k.to_string(), v);
+                        }
+                    }
+                    a
+                };
+                fix_animation_object(&mut anim_map, &mut fixes);
+                let sid = obj
+                    .get("sceneId")
+                    .and_then(Value::as_str)
+                    .unwrap_or(default_scene_id)
+                    .to_string();
+                let lid = obj.get("layerId").and_then(Value::as_str).map(String::from);
+                let aid = anim_map
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let akind = anim_map
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("in")
+                    .to_string();
+                let aname = anim_map
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let aeffect = anim_map
+                    .get("effect")
+                    .and_then(Value::as_str)
+                    .map(String::from);
+                if !aid.is_empty() {
+                    resolver.declare_animation(aid, sid, lid, akind, aname, aeffect);
+                }
+                obj.insert("animation".to_string(), Value::Object(anim_map));
+            }
+
+            // Track batch creations, renames, and removals inside `resolver`.
+            match op_type.as_str() {
+                "add_scene" => {
+                    let props = obj
+                        .entry("properties".to_string())
+                        .or_insert_with(|| json!({}));
+                    if let Some(p) = props.as_object_mut() {
+                        let id = p
+                            .entry("id".to_string())
+                            .or_insert_with(|| {
+                                Value::String(format!("scene-{}", &Uuid::new_v4().to_string()[..8]))
+                            })
+                            .as_str()
+                            .unwrap_or("")
+                            .to_string();
+                        let name = p
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Scene")
+                            .to_string();
+                        resolver.declare_scene(id, name);
+                    }
+                }
+                "add_layer" => {
+                    let sid = obj
+                        .get("sceneId")
+                        .and_then(Value::as_str)
+                        .unwrap_or(default_scene_id)
+                        .to_string();
+                    let (lid, lname) = obj
+                        .get("properties")
+                        .and_then(Value::as_object)
+                        .map(|p| {
+                            (
+                                p.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
+                                p.get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("Layer")
+                                    .to_string(),
+                            )
+                        })
+                        .unwrap_or_default();
+                    if !lid.is_empty() {
+                        resolver.declare_layer(lid.clone(), sid.clone(), lname);
+                    }
+                    out_ops.push(Value::Object(obj));
+                    // Emit any inline `animations: [...]` as follow-up `add_animation` ops.
+                    for raw_anim in trailing_animations {
+                        if let Value::Object(mut anim_map) = raw_anim {
+                            fix_animation_object(&mut anim_map, &mut fixes);
+                            let aid = anim_map
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let akind = anim_map
+                                .get("kind")
+                                .and_then(Value::as_str)
+                                .unwrap_or("in")
+                                .to_string();
+                            let aname = anim_map
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let aeffect = anim_map
+                                .get("effect")
+                                .and_then(Value::as_str)
+                                .map(String::from);
+                            if !aid.is_empty() {
+                                resolver.declare_animation(
+                                    aid,
+                                    sid.clone(),
+                                    Some(lid.clone()),
+                                    akind,
+                                    aname,
+                                    aeffect,
+                                );
+                            }
+                            out_ops.push(json!({
+                                "type": "add_animation",
+                                "sceneId": sid,
+                                "layerId": lid,
+                                "animation": Value::Object(anim_map),
+                            }));
+                        }
+                    }
+                    continue;
+                }
+                "update_layer" => {
+                    if let (Some(lid), Some(new_name)) = (
+                        obj.get("layerId").and_then(Value::as_str),
+                        obj.get("properties")
+                            .and_then(|p| p.get("name"))
+                            .and_then(Value::as_str),
+                    ) {
+                        resolver.rename(RefKind::Layer, lid, new_name);
+                    }
+                }
+                "update_scene" => {
+                    if let (Some(sid), Some(new_name)) = (
+                        obj.get("sceneId").and_then(Value::as_str),
+                        obj.get("properties")
+                            .and_then(|p| p.get("name"))
+                            .and_then(Value::as_str),
+                    ) {
+                        resolver.rename(RefKind::Scene, sid, new_name);
+                    }
+                }
+                "delete_layer" => {
+                    if let Some(lid) = obj.get("layerId").and_then(Value::as_str) {
+                        resolver.mark_removed(RefKind::Layer, lid);
+                    }
+                }
+                "delete_scene" => {
+                    if let Some(sid) = obj.get("sceneId").and_then(Value::as_str) {
+                        resolver.mark_removed(RefKind::Scene, sid);
+                    }
+                }
+                "delete_animation" => {
+                    if let Some(aid) = obj.get("animationId").and_then(Value::as_str) {
+                        resolver.mark_removed(RefKind::Animation, aid);
+                    }
+                }
+                _ => {
+                    let _ = is_block_op(&op_type);
+                }
+            }
+
+            out_ops.push(Value::Object(obj));
+        }
+    }
+
+    Ok(TranslationResult {
+        operations: out_ops,
+        fixes,
+        notes,
+        reserved_codes: resolver.reserved_codes().clone(),
+    })
+}
