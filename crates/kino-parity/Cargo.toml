@@ -1,0 +1,13 @@
+[package]
+name = "kino-parity"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+kino-schema = { workspace = true }
+kino-geom = { workspace = true }
+kino-text = { workspace = true }
+kino-anim = { workspace = true }
+serde_json = { workspace = true }

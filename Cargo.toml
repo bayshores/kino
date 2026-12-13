@@ -2,6 +2,10 @@
 resolver = "2"
 members = [
     "crates/kino-schema",
+    "crates/kino-geom",
+    "crates/kino-text",
+    "crates/kino-anim",
+    "crates/kino-parity",
     "crates/spike-gpui-video",
     "crates/spike-wgpu-surface",
     "crates/spike-a11y",
@@ -13,6 +17,10 @@ license = "AGPL-3.0-only"
 publish = false
 
 [workspace.dependencies]
+kino-schema = { path = "crates/kino-schema" }
+kino-geom = { path = "crates/kino-geom" }
+kino-text = { path = "crates/kino-text" }
+kino-anim = { path = "crates/kino-anim" }
 gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["runtime_shaders", "font-kit"] }
 wgpu = "31"
@@ -22,7 +30,21 @@ tiny-skia = "0.12"
 png = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+regex-lite = "0.1"
 thiserror = "2"
+kurbo = "0.13"
+smallvec = "1"
+roxmltree = "0.21"
+skrifa = "0.44"
+read-fonts = "0.41"
+rustybuzz = "0.20"
+unicode-bidi = "0.3"
+unicode-segmentation = "1"
+unicode-normalization = "0.1"
+unicode-script = "0.5"
+flate2 = "1"
+lru = "0.19"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "process"] }
 objc2 = "0.6"
 objc2-foundation = "0.3"
