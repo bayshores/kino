@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "id": "studio-glass",
+  "name": "Studio Glass",
+  "tagline": "say the vision.",
+  "placeholder": "pitch the look, the rhythm, or drop raw footage...",
+  "cta": "Build",
+  "mode": "dark",
+  "dock": "tahoe-glass",
+  "alignment": "center",
+  "accent": "#78a2dc",
+  "scrim": 0.22,
+  "video": "loop.mp4",
+  "poster": "poster.webp",
+  "hero": "hero.svg",
+  "author": "kino",
+  "builtin": true,
+  "easterEgg": false
+}

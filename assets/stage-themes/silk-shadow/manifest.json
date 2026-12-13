@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "id": "silk-shadow",
+  "name": "Silk Shadow",
+  "tagline": "roll something good.",
+  "placeholder": "bring a track, a mood, or a rough idea...",
+  "cta": "Make",
+  "mode": "dark",
+  "dock": "sculpted-cradle",
+  "alignment": "center",
+  "accent": "#b8c2cf",
+  "scrim": 0.20,
+  "video": "loop.mp4",
+  "poster": "poster.webp",
+  "hero": "hero.svg",
+  "author": "kino",
+  "builtin": true,
+  "easterEgg": false
+}

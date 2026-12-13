@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "id": "still-water",
+  "name": "Still Water",
+  "tagline": "put it on screen.",
+  "placeholder": "describe the shot, the pacing, or paste a link...",
+  "cta": "Cut",
+  "mode": "dark",
+  "dock": "tahoe-glass",
+  "alignment": "center",
+  "accent": "#7d92ad",
+  "scrim": 0.22,
+  "video": "loop.mp4",
+  "poster": "poster.webp",
+  "hero": "hero.svg",
+  "author": "kino",
+  "builtin": true,
+  "easterEgg": false
+}

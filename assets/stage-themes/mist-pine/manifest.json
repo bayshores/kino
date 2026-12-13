@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "id": "mist-pine",
+  "name": "Mist Pine",
+  "tagline": "cut starts here.",
+  "placeholder": "set the pace, drop footage, or pitch a scene...",
+  "cta": "Start",
+  "mode": "dark",
+  "dock": "tahoe-glass",
+  "alignment": "left",
+  "accent": "#5ea892",
+  "scrim": 0.22,
+  "video": "loop.mp4",
+  "poster": "poster.webp",
+  "hero": "hero.svg",
+  "author": "kino",
+  "builtin": true,
+  "easterEgg": false
+}
