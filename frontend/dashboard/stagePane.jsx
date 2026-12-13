@@ -197,7 +197,8 @@ export const StagePane = memo(function StagePane({
   timeStore, fontVersion, sound, onSoundOn, still, onToggleOutlines, onKey, onScene, onZoomPane, onNow, phone, onSeek,
   need = null, draft = null, previewList = null, soundTime = null, marks = [], onUnmark, onClearMarks,
   onChat, onChatStop, dragging = false, stagedMedia = [], initialPrompt = "", onInitialPromptConsumed,
-  onAttachFiles, onRemoveMedia, onOpenMcpSettings, onChangeVideoSpec, ...pane
+  onAttachFiles, onRemoveMedia, onOpenMcpSettings, onChangeVideoSpec,
+  stageOffstage = false, onStageEditionChange, onUnlockStage, ...pane
 }) {
   const wrapRef = useRef(null);
   const labelRef = useRef(null);
@@ -563,6 +564,9 @@ export const StagePane = memo(function StagePane({
                 onRemoveMedia={onRemoveMedia}
                 onOpenMcpSettings={onOpenMcpSettings}
                 onChangeVideoSpec={onChangeVideoSpec}
+                offstage={stageOffstage}
+                onStageEditionChange={onStageEditionChange}
+                onUnlockStage={onUnlockStage}
                 onSend={onChat}
                 onStop={onChatStop}
               />

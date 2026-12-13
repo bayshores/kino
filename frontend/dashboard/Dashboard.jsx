@@ -114,7 +114,33 @@ export function Dashboard() {
   const [sections, setSections] = useSections();
   const [rejecting, setRejecting] = useState(false);
   const [initialPrompt, setInitialPrompt] = useState("");
+  const [stageEdition, setStageEdition] = useState(null);
   const [reconnectingLong, setReconnectingLong] = useState(false);
+
+  const handleStageEditionChange = useCallback((edition) => {
+    setStageEdition(edition ?? null);
+  }, []);
+
+  const cycleStageEdition = useCallback(() => {
+    if (data?.settings?.appearance?.stageMode === "plain") {
+      setScreen({ name: "settings", section: "appearance" });
+      return;
+    }
+    window.dispatchEvent(new CustomEvent("kino:stage-edition-cycle"));
+  }, [data?.settings?.appearance?.stageMode]);
+
+  const secretStageEdition = useCallback(() => {
+    window.dispatchEvent(new CustomEvent("kino:stage-edition-secret"));
+  }, []);
+
+  const unlockStage = useCallback((eggId) => {
+    if (!eggId) return;
+    const current = Array.isArray(data?.settings?.appearance?.unlockedStages)
+      ? data.settings.appearance.unlockedStages
+      : [];
+    if (current.includes(eggId)) return;
+    session.actions.saveSettings({ appearance: { unlockedStages: [...current, eggId] } }).catch(() => {});
+  }, [data?.settings?.appearance?.unlockedStages, session]);
   const visibleProjectsRef = useRef(null);
   const [notificationState, setNotificationState] = useState(() => (typeof Notification === "undefined" ? "unsupported" : Notification.permission));
   const noteRef = useRef(null);
@@ -619,10 +645,20 @@ export function Dashboard() {
   const historyShown = showAgentPane && !(zoomed && pane !== 2);
   const hasPageFoot = !phone && screen.name !== "main" && screen.name !== "try" && Boolean(projectId && doc && visualScene);
 
+  const saveSettings = async (change) => {
+    try { await session.actions.saveSettings(change); say("Saved."); return true; }
+    catch (cause) { fail(cause); return false; }
+  };
+
+  const stageEditionName = data?.settings?.appearance?.stageMode === "plain"
+    ? "Plain"
+    : (stageEdition?.name ?? null);
+
   const stage = (
     <StagePane {...paneProps(1)} data={data} scene={visualScene ? scene : null} onChat={sendChat} onChatStop={stopChat}
       dragging={dragging} stagedMedia={stagedMedia} initialPrompt={initialPrompt} onInitialPromptConsumed={() => setInitialPrompt("")}
       onAttachFiles={dropFiles} onRemoveMedia={removeStagedMedia} onOpenMcpSettings={() => setScreen({ name: "settings", externalMcp: true })} onChangeVideoSpec={changeVideoSpec}
+      stageOffstage={screen.name !== "main"} onStageEditionChange={handleStageEditionChange} onUnlockStage={unlockStage}
       time={time} rev={stageRev} checkpoint={checkpoint?.turn ?? null} full={full} playing={playing} fps={fps} still={still} previewList={previewList}
       marks={reactions.marks} onUnmark={reactions.remove} onClearMarks={reactions.clear}
       overlays={overlays} findings={findings} selectedLayer={selectedLayer} onPin={(area, extra) => startNote(area, true, extra)} draft={draft}
@@ -632,11 +668,6 @@ export function Dashboard() {
       onKey={run} onScene={showScene} phone={phone} onNow={() => { setCheckpoint(null); say("Showing now."); }}
       onZoomPane={() => { if (zoomed && pane === 1) setZoomed(false); else { setPane(1); setZoomed(true); } }} />
   );
-
-  const saveSettings = async (change) => {
-    try { await session.actions.saveSettings(change); say("Saved."); return true; }
-    catch (cause) { fail(cause); return false; }
-  };
 
   const inlineAsk = askInline
     ? { ...confirm.ask, onYes: () => { const { run: yes } = confirm; setConfirm(null); yes(); }, onNo: () => setConfirm(null) } : null;
@@ -735,7 +766,9 @@ export function Dashboard() {
       choices={choices} rejecting={rejecting} approvalNotes={stops.approvalNotes} setApprovalNotes={stops.setApprovalNotes} approvalNoteRef={stops.approvalNoteRef}
       stopLines={stopLines} waitingStop={waitingStop} stopCard={stops.stopCard} brief={brief} inspireKeys={inspireKeys}
       onSetScreen={setScreen} onOpenProject={openProject} onNewVideo={startNewVideo} onProjectAction={projectAction}
-      onArchive={archive} onRestore={restore} onSaveSettings={saveSettings} onUndo={undo}
+      onArchive={archive} onRestore={restore} onSaveSettings={saveSettings}
+      onThemeChange={(_choice, resolved) => { if (resolved === "light" || resolved === "dark") setTheme(resolved); }}
+      onUndo={undo}
       onPickVariant={pickVariant} onRejectVariants={rejectVariants} onAnswer={stops.answer} onReopenStop={stops.reopenStop}
       onKeepAsking={stops.keepAsking} onToggleHold={() => toggleHold()} onConfirm={setConfirm} say={say} fail={fail}
       onWatchAgent={watchAgent} onLeftForAgent={leftForAgent}
@@ -750,6 +783,8 @@ export function Dashboard() {
         screen={screen} hasPageFoot={hasPageFoot} phone={phone} still={still} now={now} waiting={waiting} theme={theme} follow={follow}
         stripOpen={stripOpen} listOpen={listOpen} refFront={refFront} historyShown={historyShown} updates={appUpdates}
         asking={asking} need={need} askingAgent={askingAgent} externalMcp={externalMcp} message={message} shareOpen={shareOpen} busy={busy}
+        stageEditionName={stageEditionName} onCycleStageEdition={cycleStageEdition} onStageEditionSecretClick={secretStageEdition}
+        onOpenAppearanceSettings={() => setScreen({ name: "settings", section: "appearance" })}
         onSetScreen={setScreen} onOpenProject={openProject} onNewVideo={startNewVideo} onRun={run} onClearMessage={() => setMessage(null)}
         onOpenMcpPane={() => { if (screen.name !== "main") setScreen({ name: "main" }); setAgentView(firstOpen ? "log" : "chat"); setListOpen(true); focusPane(2); }}
         onToggleStrip={() => setStripOpen(!stripOpen)}

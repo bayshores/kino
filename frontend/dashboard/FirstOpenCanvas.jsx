@@ -380,6 +380,7 @@ export function FirstOpenCanvas({
   easterEggs: easterEggsProp = null,
   unlockedStages: unlockedStagesProp = null,
   disabledStages: disabledStagesProp = null,
+  offstage = false,
   onStageEditionChange,
   onUnlockStage,
 }) {
@@ -395,7 +396,8 @@ export function FirstOpenCanvas({
   const parallaxRef = useRef(null);
   const parallaxRafRef = useRef(0);
   const konamiIndexRef = useRef(0);
-  const hidden = useDocumentHidden();
+  const docHidden = useDocumentHidden();
+  const hidden = docHidden || Boolean(offstage);
 
   const appearance = data?.settings?.appearance ?? {};
   const dockLayout = resolveDockLayout(dockLayoutProp ?? appearance.dockLayout, "tahoe-glass");
@@ -429,19 +431,36 @@ export function FirstOpenCanvas({
     return undefined;
   }, []);
 
-  // Load installed Stage Themes once from /api/stage-themes unless supplied via props.
+  // Load installed Stage Themes from /api/stage-themes unless supplied via props, and refresh if packs change.
   useEffect(() => {
     if (Array.isArray(stageThemesProp) && stageThemesProp.length > 0) return undefined;
     if (typeof fetch !== "function") return undefined;
-    const controller = new AbortController();
-    api("/stage-themes", { signal: controller.signal })
-      .then((payload) => {
-        const list = Array.isArray(payload?.themes) ? payload.themes.map(normalizeStageTheme).filter(Boolean) : [];
-        if (list.length > 0) setFetchedThemes(list);
-      })
-      .catch(() => {});
-    return () => controller.abort();
+    let controller = null;
+    const loadThemes = () => {
+      controller?.abort();
+      controller = new AbortController();
+      api("/stage-themes", { signal: controller.signal })
+        .then((payload) => {
+          const list = Array.isArray(payload?.themes) ? payload.themes.map(normalizeStageTheme).filter(Boolean) : [];
+          if (list.length > 0) setFetchedThemes(list);
+        })
+        .catch(() => {});
+    };
+    loadThemes();
+    if (typeof window !== "undefined" && window.addEventListener) {
+      window.addEventListener("kino:stage-themes-updated", loadThemes);
+      return () => {
+        controller?.abort();
+        window.removeEventListener("kino:stage-themes-updated", loadThemes);
+      };
+    }
+    return () => controller?.abort();
   }, [stageThemesProp]);
+
+  // Clear temporary cycle override when the user changes stageMode or pinnedStageId in Settings.
+  useEffect(() => {
+    setExplicitEditionId("");
+  }, [stageMode, pinnedStageId]);
 
   const themes = useMemo(() => {
     if (Array.isArray(stageThemesProp) && stageThemesProp.length > 0) {

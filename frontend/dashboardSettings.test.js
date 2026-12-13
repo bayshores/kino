@@ -50,7 +50,7 @@ test("PromptBox studio starters prefill, switch cleanly and append to existing t
   assert.equal(applyStarter("Launch trailer for my app.", first), `Launch trailer for my app. ${first}`);
 });
 
-test("PromptBox renders studio starter chips, running pulse dot, and omits kino setup even when setup=true", () => {
+test("PromptBox renders studio starter chips, running kinetic signal, and omits kino setup even when setup=true", () => {
   const { PromptBox, STUDIO_STARTERS } = promptBoxMod;
   const idleHtml = renderToStaticMarkup(React.createElement(PromptBox, {
     chat: null,
@@ -72,7 +72,7 @@ test("PromptBox renders studio starter chips, running pulse dot, and omits kino 
     onSend: () => {},
     onStop: () => {},
   }));
-  assert.ok(runningHtml.includes("pb-pulse"), "running PromptBox shows pulse indicator");
+  assert.ok(runningHtml.includes("pb-signal") && runningHtml.includes("is-running"), "running PromptBox shows kinetic signal indicator");
   assert.ok(runningHtml.includes("Building the 3D arena."), "running PromptBox shows live words");
 });
 
@@ -234,9 +234,10 @@ test("PromptBox readiness states, staged media chips, FirstOpenCanvas, BootScree
     onStop: () => {},
   }));
   const gateText = gateHtml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-  assert.ok(gateHtml.includes("Direct your next cut."), "First-Open canvas renders default headline");
-  assert.ok(gateHtml.includes("chrome-loop-stage"), "First-Open canvas renders .chrome-loop-stage centerpiece");
-  assert.ok(gateHtml.includes("chrome-loop-3d"), "First-Open canvas renders .chrome-loop-3d container");
+  assert.ok(gateHtml.includes("stage-backdrop"), "First-Open canvas renders ambient StageBackdrop");
+  assert.ok(gateHtml.includes("stage-hero-svg"), "First-Open canvas renders custom hero SVG lettering");
+  assert.equal(gateHtml.includes("chrome-loop-stage"), false, "First-Open canvas removes idle ChromeLoop3D stage");
+  assert.equal(gateHtml.includes("chrome-loop-3d"), false, "First-Open canvas removes idle ChromeLoop3D WebGL mount");
   assert.ok(gateHtml.includes("pb-format-trigger"), "First-Open composer renders interactive Format picker trigger");
   assert.ok(gateHtml.includes("pb-fps-trigger"), "First-Open composer renders interactive FPS picker trigger");
   assert.ok(gateText.includes("16:9"), "First-Open Format picker shows active aspect ratio");
@@ -258,7 +259,7 @@ test("PromptBox readiness states, staged media chips, FirstOpenCanvas, BootScree
     onStop: () => {},
   }));
   const newVideoText = newVideoHtml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-  assert.ok(newVideoHtml.includes("Direct your next cut."), 'default "New video" project keeps hero headline');
+  assert.ok(newVideoHtml.includes("stage-hero-svg"), 'default "New video" project keeps edition hero SVG');
   assert.ok(newVideoText.includes("9:16"), "empty project initializes Format picker from scene dimensions");
   assert.match(newVideoText, /\b60\s*fps\b/i, "empty project initializes FPS picker from document fps");
 

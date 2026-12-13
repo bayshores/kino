@@ -342,6 +342,9 @@ export function AppearanceSettings({
       const normalized = normalizeThemePayload(payload);
       if (normalized.themes.length) setThemes(normalized.themes);
       if (normalized.curated && normalized.curated.length) setCuratedPacks(normalized.curated);
+      if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+        window.dispatchEvent(new CustomEvent("kino:stage-themes-updated"));
+      }
     } catch {
       /* Fallback built-in metadata stays visible without noisy errors. */
     }

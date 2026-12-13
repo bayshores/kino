@@ -68,7 +68,10 @@
   overflow: hidden;
 }
 .dash:not(.phone):not(.has-recovery):has(> .topline.is-first-open) {
-  grid-template-rows: minmax(0, 1fr) auto auto;
+  grid-template-rows: minmax(0, 1fr);
+}
+.dash:not(.phone):not(.has-recovery):has(> .topline.is-first-open) > .bottomline {
+  display: none;
 }
 .dash.has-recovery {
   grid-template-rows: auto auto minmax(0, 1fr) auto auto;

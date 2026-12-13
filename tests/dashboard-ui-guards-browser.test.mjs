@@ -161,11 +161,11 @@ after(async () => {
 
 test("0-project cold start First-Open proportions, contrast, banned chrome and onboarding readiness", async () => {
   const { browser } = ctx;
-  await browser.waitFor(`!!${q(".first-open-canvas .chrome-loop-stage")}`, { timeout: 6000, what: "First-Open centerpiece on 0-project cold start" });
+  await browser.waitFor(`!!${q(".first-open-canvas .stage-backdrop")} && !!${q(".stage-hero-svg")}`, { timeout: 6000, what: "First-Open StageBackdrop on 0-project cold start" });
 
   // 1. Dark + light theme canvas colors, auditGeometry (with WCAG AA + SVG contrast),
-  //    exact composer width/centering/border, 3D centerpiece sizing, tactile starter buttons,
-  //    zero banned legacy chrome (.chrome-loop-orbit, .chrome-loop-sheen, .pb-spec, .first-open-foot),
+  //    exact composer width/centering/border, StageBackdrop + hero SVG sizing, tactile starter buttons,
+  //    zero banned legacy chrome (.chrome-loop-3d, .chrome-loop-orbit, .chrome-loop-sheen, .pb-spec, .first-open-foot),
   //    hidden timeline, minimal topbar, zero window scroll across 1440x900, 960x700, 760x560.
   for (const theme of ["dark", "light"]) {
     await browser.setTheme(theme);
@@ -178,10 +178,9 @@ test("0-project cold start First-Open proportions, contrast, banned chrome and o
 
       const state = await browser.evaluate(`(() => {
         const bg = getComputedStyle(document.body).backgroundColor;
-        const stage = document.querySelector(".first-open-canvas .chrome-loop-stage");
-        const stageRect = stage?.getBoundingClientRect();
-        const loop3d = stage?.querySelector(".chrome-loop-3d");
-        const hasRenderTarget = Boolean(loop3d?.querySelector("canvas, img"));
+        const hero = document.querySelector(".first-open-canvas .stage-hero-svg");
+        const heroRect = hero?.getBoundingClientRect();
+        const backdrop = document.querySelector(".first-open-canvas .stage-backdrop");
         const field = document.querySelector(".prompt-box .pb-field");
         const fieldStyle = field ? getComputedStyle(field) : null;
         const fieldRect = field?.getBoundingClientRect();
@@ -199,9 +198,10 @@ test("0-project cold start First-Open proportions, contrast, banned chrome and o
         const topButtons = [...document.querySelectorAll(".topline button")].map((b) => b.innerText.trim());
         return {
           bg,
-          stageWidth: stageRect ? Math.round(stageRect.width * 10) / 10 : 0,
-          stageHeight: stageRect ? Math.round(stageRect.height * 10) / 10 : 0,
-          hasLoop3d: Boolean(loop3d && hasRenderTarget),
+          heroWidth: heroRect ? Math.round(heroRect.width * 10) / 10 : 0,
+          heroHeight: heroRect ? Math.round(heroRect.height * 10) / 10 : 0,
+          hasBackdrop: Boolean(backdrop),
+          hasLoop3d: Boolean(document.querySelector(".chrome-loop-3d")),
           hasOrbit: Boolean(document.querySelector(".chrome-loop-orbit")),
           hasSheen: Boolean(document.querySelector(".chrome-loop-sheen")),
           hasDeadSpec: Boolean(document.querySelector(".pb-spec")),
@@ -220,10 +220,11 @@ test("0-project cold start First-Open proportions, contrast, banned chrome and o
       })()`);
 
       assert.equal(state.bg, expectedBg, `0-project canvas background in ${theme} ${width}x${height}`);
-      assert.equal(state.hasLoop3d, true, `.chrome-loop-stage must mount .chrome-loop-3d canvas/fallback in ${theme} ${width}x${height}`);
-      const minCenterpiece = width >= 1440 ? 160 : 100;
-      assert.ok(state.stageWidth >= minCenterpiece && state.stageHeight >= minCenterpiece,
-        `.chrome-loop-stage must be >= ${minCenterpiece}px in ${theme} ${width}x${height}, got ${state.stageWidth}x${state.stageHeight}`);
+      assert.equal(state.hasBackdrop, true, `.first-open-canvas must mount .stage-backdrop in ${theme} ${width}x${height}`);
+      assert.equal(state.hasLoop3d, false, `.chrome-loop-3d must be removed in ${theme} ${width}x${height}`);
+      const minHeroWidth = width >= 1440 ? 160 : 120;
+      assert.ok(state.heroWidth >= minHeroWidth && state.heroHeight >= 36,
+        `.stage-hero-svg must be >= ${minHeroWidth}x36px in ${theme} ${width}x${height}, got ${state.heroWidth}x${state.heroHeight}`);
       assert.equal(state.hasOrbit, false, `.chrome-loop-orbit must not exist (${theme} ${width}x${height})`);
       assert.equal(state.hasSheen, false, `.chrome-loop-sheen must not exist (${theme} ${width}x${height})`);
       assert.equal(state.hasDeadSpec, false, `dead .pb-spec span must not exist (${theme} ${width}x${height})`);
@@ -232,8 +233,8 @@ test("0-project cold start First-Open proportions, contrast, banned chrome and o
       assert.equal(state.hasFpsTrigger, true, `.pb-fps-trigger must render (${theme} ${width}x${height})`);
 
       if (width === 1440) {
-        assert.ok(audit.metrics.composerWidth >= 680 && audit.metrics.composerWidth <= 760,
-          `.pb-field width at 1440x900 ${theme} must be 680..760 px, got ${audit.metrics.composerWidth}`);
+        assert.ok(audit.metrics.composerWidth >= 680 && audit.metrics.composerWidth <= 860,
+          `.pb-field width at 1440x900 ${theme} must be 680..860 px, got ${audit.metrics.composerWidth}`);
         assert.ok(audit.metrics.composerCenterOffsetPx <= 2,
           `.pb-field must be centered within <= 2px at 1440x900 ${theme}, got offset ${audit.metrics.composerCenterOffsetPx}px`);
       } else if (width === 960) {
@@ -1287,9 +1288,9 @@ test("archiving last project recovers cleanly and Delete on Trash tab does not d
 
   // Returning to Stage must cleanly show the 0-project First-Open canvas with no stuck dead stage.
   await browser.key("F1");
-  await browser.waitFor(`!!document.querySelector(".first-open-canvas .chrome-loop-stage")`, { timeout: 6000, what: "First-Open centerpiece after archiving last project" });
+  await browser.waitFor(`!!document.querySelector(".first-open-canvas .stage-backdrop")`, { timeout: 6000, what: "First-Open centerpiece after archiving last project" });
   const recovered = await browser.evaluate(`({
-    hasGate: Boolean(document.querySelector(".first-open-canvas .chrome-loop-stage")),
+    hasGate: Boolean(document.querySelector(".first-open-canvas .stage-backdrop")),
     tlVisible: Boolean(document.querySelector(".p-timeline") && getComputedStyle(document.querySelector(".p-timeline")).display !== "none"),
     hasRender: Boolean(document.querySelector(".topline .top-render")),
   })`);

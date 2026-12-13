@@ -122,7 +122,7 @@ export function SecondaryScreen({
   cursors, setCursors, visibleProjectsRef, notificationState, setNotificationState,
   choices, rejecting, approvalNotes, setApprovalNotes, approvalNoteRef,
   stopLines, waitingStop, stopCard, brief, inspireKeys,
-  onSetScreen, onOpenProject, onNewVideo, onProjectAction, onArchive, onRestore, onSaveSettings,
+  onSetScreen, onOpenProject, onNewVideo, onProjectAction, onArchive, onRestore, onSaveSettings, onThemeChange,
   onUndo, onPickVariant, onRejectVariants, onAnswer, onReopenStop, onKeepAsking, onToggleHold,
   onConfirm, say, fail, onWatchAgent, onLeftForAgent, onStartWithPrompt, onSendNote, onStartNote,
   onDropFiles, onCancelRender, onOpenRender,
@@ -132,6 +132,7 @@ export function SecondaryScreen({
     projects: () => <ProjectsScreen data={data} cursor={cursors.projects} onCursor={(index) => setCursors((value) => ({ ...value, projects: index }))} onOpen={onOpenProject}
       onNewVideo={onNewVideo} onDuplicate={(id) => onProjectAction("duplicate", id)} onArchive={onArchive} onRestore={onRestore} onBack={back} visibleRef={visibleProjectsRef} busy={busy.project} />,
     settings: () => <SettingsScreen data={data} now={now} notificationState={notificationState} phone={phone} openExternalMcp={Boolean(screen.externalMcp)} onScreen={(name) => onSetScreen({ name })} updates={updates}
+      onThemeChange={onThemeChange}
       onAskNotifications={async () => setNotificationState(await askForNotifications())}
       onSave={onSaveSettings} stops={<StopSettings settings={data.settings} onSave={onSaveSettings} />}
       onClearCache={async () => { try { const value = await session.actions.clearCache(); say("Frame cache cleared."); return value; } catch (cause) { fail(cause); return null; } }}
