@@ -76,10 +76,11 @@ export function createServiceNotes(ctx) {
       const lines = await tries.sketchReceipt(projectId, round.id);
       const head = `sketches ${round.id}: ${round.options.length} of ${round.to - round.from > 0 ? Math.round((round.to - round.from) * 100) / 100 : 0} s (${round.from} to ${round.to} s) with sound${round.options.some((option) => option.treatment) ? `, treatments ${round.options.map((option) => option.treatment).join(", ")}` : ""}`;
       const tail = sketchTail({ appSeen: appSeenWithin(), treatments: round.options.some((option) => option.treatment) });
-      const text = lines ? [`${head}:`, ...lines, tail].join("\n") : `${head}: still rendering; their numbers reach your inbox when ready. ${tail}`;
+      const inspect = 'Inspect frames: look {mode:"try"} (all options) or look {mode:"try", option:"A"} (sheet, t, from/to, times, every).';
+      const text = lines ? [`${head}:`, ...lines, inspect, tail].join("\n") : `${head}: still rendering; their numbers reach your inbox when ready. ${inspect} ${tail}`;
       return ctx.done(projectId, { text, data: { id: round.id, rev: round.rev, sketch: true, options: round.options.map((option) => ({ letter: option.letter, treatment: option.treatment })) } });
     }
-    const text = `try ${round.id} started: ${round.options.length} options of ${round.from} to ${round.to} s render one by one; the person picks on the dashboard and the pick arrives in your inbox (with the ops to apply). Keep working on other parts.`;
+    const text = `try ${round.id} started: ${round.options.length} options of ${round.from} to ${round.to} s render one by one; look {mode:"try", option:"A"} inspects rendered frames. The person picks on the dashboard and the pick arrives in your inbox (with the ops to apply). Keep working on other parts.`;
     return ctx.done(projectId, { text, data: { id: round.id, rev: round.rev, status: round.status, options: round.options.map((option) => option.letter) } });
   }
 

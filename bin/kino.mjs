@@ -41,6 +41,7 @@ const HELP = `kino: make motion videos from the command line or an AI agent.
   kino check fix=auto                  apply the fixes marked (auto)
   kino look sheet                      the scene in one image (saved as a PNG; the path is printed)
   kino look frame t=2.5                one frame
+  kino look try A                      frames of a notes try / sketch option (or t=, from=/to=, times=)
   kino look source layer=clip t=2      a clip's whole frame, crop and boxes
   kino look board page=2               the storyboard, 4 shots a page
   kino inspect title "text[fontSize>40]"   (or layers=title,body)
@@ -497,6 +498,10 @@ export async function parseCommand(argv) {
     // ~ in path=~/song.wav as typed); ids kino resolves itself (openverse:, archive:, yt:, sfx:,
     // music:, clip: and footage codes F1 or F1.15) stay as typed.
     if (typeof input.file === "string" && !KINO_IMPORT.test(input.file.trim())) input.file = absoluteFolder(input.file);
+  } else if (verb === "look" && (input.mode ?? free[0]) === "try") {
+    if (input.mode === undefined) input.mode = free.shift();
+    if (free.length >= 2 && /^T\d+$/i.test(free[0]) && input.round === undefined) input.round = free.shift();
+    if (free.length && input.option === undefined) input.option = free.shift();
   } else {
     // Words in these places are names and text, kept as typed ("1.50" stays a string). A note's
     // text may be several words: `kino notes add Make the logo bigger`.

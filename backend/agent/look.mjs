@@ -2,14 +2,16 @@
 // agent sees the same pixels a final render has. Frames are cached by content, in memory and on
 // disk, so asking again costs milliseconds.
 // Pure planning/caching lives in look-plan.mjs; Canvas2D compositing lives in look-canvas.mjs.
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { point } from "../../engine/geometry.js";
 import { checkPictures } from "../check-pictures.mjs";
 import { exportScene, renderStills } from "../export.mjs";
+import { PICTURE_COLOR_FILTERS, runMediaTool } from "../media-probe.mjs";
 import { sceneShutterOptions, shutterFps } from "../../engine/previewBlur.js";
 import { PREVIEW_FPS, PREVIEW_QUALITY, previewSize, stillKeyScene } from "../preview-segments.mjs";
+import { makeTempFolder, removeTempFolder } from "../temp-folders.mjs";
 import { renderContentKey } from "../render-segment-cache.mjs";
 import { graphicsCacheInput } from "../render-devices.mjs";
 import { coverImage } from "./judge.mjs";
@@ -201,8 +203,64 @@ export function createLook({ cache, outDirectory, mediaRoot, renderSettings }) {
 
     // sheetImage's grid for stills already drawn ([{png, label}], all `tile` big): a found
     // video's saved shot sheet (footage-finder/sheet.mjs) gets the same labels as a scene's sheet.
-    async tilesImage(tiles, { tile, columns }) {
-      return { png: await composeSheet(tiles, { columns: columns ?? columnsFor(tiles.length, tile), tile }), tile };
+    async tilesImage(tiles, { tile, columns, labelMost = Infinity }) {
+      return { png: await composeSheet(tiles, { columns: columns ?? columnsFor(tiles.length, tile), tile, labelMost }), tile };
+    },
+
+    // Frames of an already-rendered preview clip (tries.mjs) at `times` (clip seconds), scaled to
+    // `width` x `height` and cached by file size, modified time, frame number and size. All
+    // uncached frames are decoded in one FFmpeg pass into a temporary folder.
+    async clipFrames(clipPath, times, { width, height, fps = PREVIEW_FPS } = {}) {
+      const info = await stat(clipPath);
+      const frameWidth = Math.max(2, Math.round(width));
+      const frameHeight = height ? Math.max(2, Math.round(height)) : null;
+      const found = [];
+      const missing = new Map();
+      for (const time of times) {
+        const frameIndex = Math.max(0, Math.round(time * fps));
+        const key = hash(`${RENDERER_VERSION}\nclip-frame\n${clipPath}\n${info.size}\n${info.mtimeMs}\n${frameIndex}\n${frameWidth}x${frameHeight ?? ""}`).slice(0, 40);
+        const png = missing.has(key) ? null : await cache.get(key);
+        found.push({ key, png, cached: Boolean(png), frameIndex });
+        if (!png && !missing.has(key)) missing.set(key, frameIndex);
+      }
+      if (missing.size) {
+        const entries = [...missing.entries()].sort((a, b) => a[1] - b[1]);
+        const uniqueFrames = [...new Set(entries.map(([, index]) => index))];
+        const maxFrame = uniqueFrames.at(-1);
+        const folder = await makeTempFolder("kino-try-look-");
+        try {
+          const select = uniqueFrames.map((index) => `eq(n,${index})`).join("+");
+          const scale = `scale=${frameWidth}:${frameHeight ?? -2}:flags=bicubic+accurate_rnd+full_chroma_int`;
+          const graph = [
+            `fps=fps=${fps}:start_time=0:round=near`,
+            `tpad=stop=${Math.max(2, maxFrame + 2)}:stop_mode=clone`,
+            `select='${select}'`,
+            scale,
+            ...PICTURE_COLOR_FILTERS,
+          ].join(",");
+          await runMediaTool("ffmpeg", [
+            "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+            "-i", clipPath,
+            "-map", "0:v:0",
+            "-vf", graph,
+            "-fps_mode", "vfr",
+            "-frames:v", String(uniqueFrames.length),
+            path.join(folder, "%06d.png"),
+          ], { timeoutMs: 60_000 });
+          const byFrame = new Map();
+          for (const [position, frameIndex] of uniqueFrames.entries()) {
+            byFrame.set(frameIndex, await readFile(path.join(folder, `${String(position + 1).padStart(6, "0")}.png`)));
+          }
+          for (const [key, frameIndex] of entries) {
+            const png = byFrame.get(frameIndex);
+            await cache.set(key, png);
+            for (const entry of found) if (entry.key === key) entry.png = png;
+          }
+        } finally {
+          await removeTempFolder(folder);
+        }
+      }
+      return found.map(({ key, png, cached }) => ({ key, png, cached }));
     },
 
     clipsImage: composeClipsImage,

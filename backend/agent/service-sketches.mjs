@@ -103,7 +103,8 @@ export function createServiceSketches(ctx) {
       const over = ordersLine ? [] : plain.scenes[0].layers.map((layer) => layer.name).filter((name) => /^sketch-/.test(name ?? "") && !/^sketch-(clip-\d+|song)$/.test(name));
       try { return await documentWith({ ...record, document: fresh }, [...kino, ...extra, ...(over.length ? [{ op: "move_layers", layers: over, position: "top" }] : [])]); }
       catch (error) {
-        throw new Error(`its ${own.length ? "ops" : `move ${plan.name}`} (the move) were refused: ${String(error?.message ?? error).split("\n")[0].slice(0, 300)} kino's layers in a sketch: ${clips.map((_, index) => `sketch-clip-${index + 1}`).join(", ") || "no clips"}${line ? ", sketch-line" : ""}; cues: ${[clips.length > 1 && !together ? "cut-2.." : null, song ? "beat-1.." : null, line ? "line-in, line-out" : null].filter(Boolean).join(", ") || "none"}.`);
+        const autoMove = own.length && plan ? ` (kino also added move "${plan.name}"; set move:"none" to run only your ops)` : "";
+        throw new Error(`its ${own.length ? "ops" : `move ${plan.name}`} (the move) were refused${autoMove}: ${String(error?.message ?? error).split("\n")[0].slice(0, 300)} kino's layers in a sketch: ${clips.map((_, index) => `sketch-clip-${index + 1}`).join(", ") || "no clips"}${line ? ", sketch-line" : ""}; cues: ${[clips.length > 1 && !together ? "cut-2.." : null, song ? "beat-1.." : null, line ? "line-in, line-out" : null].filter(Boolean).join(", ") || "none"}.`);
       }
     };
     let ops = base();

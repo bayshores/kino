@@ -113,6 +113,7 @@ function lookLabel(input, names) {
   if (mode === "compare") return Number.isSafeInteger(input.rev) ? `compare with rev ${input.rev}` : "compare with a rev";
   if (mode === "changed") return "look at what changed";
   if (mode === "variants") return "look at the variants";
+  if (mode === "try") return typeof input.option === "string" ? `look at try option ${plain(input.option)}` : "look at try options";
   if (mode === "board") return "look at the storyboard";
   return `look ${words(mode)}`;
 }

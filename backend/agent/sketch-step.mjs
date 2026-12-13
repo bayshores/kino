@@ -12,7 +12,7 @@ const LINE_PLACEHOLDER = "<the words on screen>";
 
 export const SKETCH_STEP = "show sketches: their pick in the app";
 // A sketch shows its treatment's move: kino places a named one on the sketch's layers itself.
-export const MOVE_HINT = `move: ${Object.keys(SKETCH_MOVES).join(", ")}, or one of library {topic:"moves"} by name (a transition lands on every cut; {name, ...its fields} sets it); ops add your own on kino's layers`;
+export const MOVE_HINT = `move: ${Object.keys(SKETCH_MOVES).join(", ")}, or one of library {topic:"moves"} by name (a transition lands on every cut; {name, ...its fields} sets it); ops add your own on kino's layers (set move:"none" to stop kino's automatic move)`;
 // The move slot of a treatment whose move words name none of kino's: the agent names the nearest.
 const movePlaceholder = (move) => `<kino move for: ${move}>`;
 // Before the round, when the song finder is on and the project has no song candidate yet: the

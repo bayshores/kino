@@ -127,30 +127,31 @@ export const AGENT_TOOLS = withSaid([
     title: "See frames",
     hints: READS, // renders the saved project to images; changes nothing
     alwaysLoad: true,
-    // times:[s] (source, frame, frames) and every (true: a strip's every frame; a number: frames
-    // every nth frame) are not listed (the tool list's budget): keepUnknownKeys passes them on.
+    // times:[s] (source, frame, frames, try), every (strip/frames/try) and option/round (try) are
+    // not listed (the tool list's budget): keepUnknownKeys passes them on.
     keepUnknownKeys: true,
     description: [
-      "See the saved animation. Modes:",
-      "sheet (default): 12 frames a scene, by shot; from/to a stretch.",
-      "review: each moment that matters, findings, seams; again: what changed. Final needs it.",
+      "See frames. Modes:",
+      "sheet (default): 12 frames by shot; from/to stretch.",
+      "review: key moments, findings, seams; repeat: changed. Final needs it.",
       "frame: at t, 1280 px max; times:[2-4] side by side.",
       "frames: from/to (every:n), or times:[60]; layer crops.",
-      "motion: graph + trace of pushes, movers, cover, slivers, cuts.",
+      "motion: graph + trace (movers, cover, slivers, cuts).",
       "zoom: one layer close up.",
-      "strip: 6 frames of one animation (anim); every:true all.",
+      "strip: 6 frames of anim; every:true all.",
       "compare: beside rev.",
       "changed: since your last look.",
       "variants: in rows.",
-      "source: every clip, or a layer's crop; times:[s].",
+      "try: try/sketch clip (option?, round?, t|from/to|times|every).",
+      "source: all clips or layer crop; times:[s].",
       "board: storyboard, 4 shots a page.",
       "reference: an inspire ref near t.",
       "versus: beside saved refs, gaps; final runs it.",
-      "viewer: packet for a fresh viewer; beats: intents.",
-      "critique: packet for a fresh critic; P0s block final.",
+      "viewer: fresh-viewer packet; beats: intents.",
+      "critique: fresh-critic packet; P0s block final.",
     ].join("\n"),
     input: {
-      mode: z.enum(["sheet", "review", "frame", "frames", "motion", "zoom", "strip", "compare", "changed", "variants", "source", "board", "heroes", "reference", "versus", "viewer", "critique"]).optional(),
+      mode: z.enum(["sheet", "review", "frame", "frames", "motion", "zoom", "strip", "compare", "changed", "variants", "try", "source", "board", "heroes", "reference", "versus", "viewer", "critique"]).optional(),
       scene,
       t: z.number().min(0).optional(),
       from: z.number().min(0).optional(),
