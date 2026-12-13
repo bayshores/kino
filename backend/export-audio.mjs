@@ -1,6 +1,6 @@
 // Export sound mixing, voice leveling, loudness curves, peak measurement, and master limiter
 // planning shared by backend/export.mjs, backend/dashboard-routes.mjs, and audio checks.
-import { readFile, stat } from "node:fs/promises";
+import { copyFile, readFile, rename, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { animatesVolume } from "../engine/animation.js";
 import { exportFrameTimes } from "../engine/exportOptions.js";
@@ -269,7 +269,7 @@ export async function audioLayerSoundClips(layer, mediaRoot, sceneDuration, { si
  * The sound clips a video export of `scene` mixes, collected without preparing any pictures.
  * Used for live dashboard playback (`lead: false`), checks, and segmented MP4 exports (`lead: true`).
  */
-export async function sceneSoundClips(scene, { mediaRoot, directory, duration, signal, warnings = [], lead = false }) {
+export async function sceneSoundClips(scene, { mediaRoot, directory, duration, soundStart = 0, signal, warnings = [], lead = false }) {
   const soundClip = soundClipMaker(directory, duration, signal, { lead });
   const renderedIds = visibleLayerIds(scene);
   const clips = [];
@@ -284,9 +284,9 @@ export async function sceneSoundClips(scene, { mediaRoot, directory, duration, s
         if (!reportMissingMedia(layer, error, warnings)) throw error;
         continue;
       }
-      clips.push(...await videoSoundClips(scene.layers, layer, path, duration, { signal, soundClip }));
+      clips.push(...await videoSoundClips(scene.layers, layer, path, duration, { signal, soundClip, soundStart }));
     } else if (layer.type === "audio") {
-      clips.push(...await audioLayerSoundClips(layer, mediaRoot, duration, { signal, soundClip }));
+      clips.push(...await audioLayerSoundClips(layer, mediaRoot, duration, { signal, soundClip, soundStart }));
     }
   }
   return clips;
@@ -469,5 +469,57 @@ export async function fitSound(audio, duration, format, options, directory, sign
     aborted(signal);
     warnings.push({ code: "audio-level-unmeasured", message: `The sound mix could not be measured, so the master limiter kept its first ceiling: ${error.message.slice(0, 200)}` });
     return {};
+  }
+}
+
+/**
+ * Replaces the audio track of an already-rendered MP4 clip (`inputPath`) with a freshly mixed
+ * scene sound track leveled to `loudness` (LUFS), copying the video stream without re-rendering
+ * any video frames. Returns true when audio was remuxed, false when the clip has no audible sound.
+ */
+export async function remuxSceneSound(scene, { inputPath, outputPath = inputPath, from = 0, to = null, fps = 30, loudness }, { mediaRoot, signal } = {}) {
+  const sceneDuration = Math.max(1 / fps, finite(scene.duration, 1));
+  const allTimes = exportFrameTimes(sceneDuration, fps, { format: "mp4" });
+  const first = Math.max(0, Math.round(from * fps));
+  const wantedEnd = to == null ? sceneDuration : to;
+  const count = Math.max(1, Math.round((wantedEnd - from) * fps));
+  const frameCount = Math.max(1, allTimes.slice(first, first + count).length);
+  const audioStart = first / fps;
+  const clipDuration = frameCount / fps;
+  const soundDuration = audioStart + clipDuration;
+  const directory = await makeTempFolder("kino-remux-");
+  try {
+    const warnings = [];
+    const clips = await sceneSoundClips(scene, { mediaRoot, directory, duration: soundDuration, soundStart: audioStart, signal, warnings });
+    const audio = audibleClips(clips, clipDuration, audioStart);
+    if (!audio.length) return false;
+    const encoder = await resolveMp4Encoder().catch(() => null);
+    const codecOptions = encoder ? { mp4Encoder: encoder.id, mp4AacCodec: encoder.aacCodec } : {};
+    const fitted = await fitSound(audio, clipDuration, "mp4", { ...codecOptions, loudness, audioStart }, directory, signal, warnings);
+    const gain = fitted.loudnessFilter ? `${fitted.loudnessFilter},` : "";
+    const remuxed = join(directory, "leveled.mp4");
+    await runProcess(ffmpegCommand(), [
+      "-hide_banner", "-loglevel", "error", "-y",
+      "-i", inputPath,
+      ...audioInputArgs(audio),
+      "-t", String(clipDuration),
+      "-map", "0:v:0",
+      "-filter_complex", `${audioMixGraph(audio, clipDuration, "mp4", 1, audioStart)},${gain}${masterLimiter(fitted.limiterCeiling)}[audio]`,
+      "-map", "[audio]",
+      "-c:v", "copy",
+      ...audioCodecArgs("mp4", codecOptions),
+      "-movflags", "+faststart",
+      "-f", "mp4",
+      remuxed,
+    ], signal);
+    try {
+      await rename(remuxed, outputPath);
+    } catch (error) {
+      if (error?.code !== "EXDEV") throw error;
+      await copyFile(remuxed, outputPath);
+    }
+    return true;
+  } finally {
+    await removeTempFolder(directory);
   }
 }

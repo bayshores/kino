@@ -8,6 +8,7 @@ import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { point } from "../../engine/geometry.js";
 import { checkPictures } from "../check-pictures.mjs";
 import { exportScene, renderStills } from "../export.mjs";
+import { remuxSceneSound } from "../export-audio.mjs";
 import { PICTURE_COLOR_FILTERS, runMediaTool } from "../media-probe.mjs";
 import { sceneShutterOptions, shutterFps } from "../../engine/previewBlur.js";
 import { PREVIEW_FPS, PREVIEW_QUALITY, previewSize, stillKeyScene } from "../preview-segments.mjs";
@@ -506,6 +507,12 @@ export function createLook({ cache, outDirectory, mediaRoot, renderSettings }) {
         mediaRoot, fonts: prepared.fonts, render, outputPath, silent: !sound, previewBlur: true, signal, frameRange: { first, count },
       });
       return { outputPath, ...size };
+    },
+
+    // Replaces only the audio track of an already-rendered sketch clip at `loudness` (LUFS),
+    // copying the video stream without re-rendering any frames.
+    async levelClip(prepared, { from, to, inputPath, outputPath, loudness, signal }) {
+      return remuxSceneSound(prepared.scene, { inputPath, outputPath, from, to, fps: PREVIEW_FPS, loudness }, { mediaRoot, signal });
     },
   };
 }

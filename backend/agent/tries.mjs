@@ -31,7 +31,7 @@
 // the taste log (taste-log.mjs) through deps.label, so the pick outlives the 12 rounds kept here.
 import { mkdir, readdir, rm } from "node:fs/promises";
 import path from "node:path";
-import { isBuiltSketch, isSketchInput, readSketch, sketchCache, sketchCarry, sketchKey, sketchLines, treatmentOf } from "./sketches.mjs";
+import { isBuiltSketch, isSketchInput, measureClipLoudness, readSketch, sketchCache, sketchCarry, sketchKey, sketchLines, treatmentOf } from "./sketches.mjs";
 import { LOUDNESS_RANGE } from "../audio-levels.mjs";
 
 export const TRY_LETTERS = ["A", "B", "C", "D"];
@@ -549,12 +549,12 @@ export function createTries(deps) {
     const folder = await sweep(projectId);
     let made = 0;
     const asked = keys && deps.sketchLoudness ? await deps.sketchLoudness(projectId).catch(() => null) : null;
-    const one = async (index, target) => {
+    const one = async (index, target, existing = null) => {
       const option = round.options[index];
       try {
         const outputPath = path.join(folder, clipName(round.id, option.letter));
         let done = {};
-        if (keys) done = await sketchClip(projectId, round, documents[index], keys[index], outputPath, target);
+        if (keys) done = await sketchClip(projectId, round, documents[index], keys[index], outputPath, target, existing);
         else await deps.renderClip(documents[index], round.sceneId, round.from, round.to, outputPath, { sound: false });
         await change(projectId, round.id, (found) => { Object.assign(found.options[index], done, { ready: true }); });
         return true;
@@ -566,10 +566,15 @@ export function createTries(deps) {
     };
     for (const index of round.options.keys()) if (documents[index] && await one(index, asked?.lufs ?? null)) made += 1;
     if (keys) {
-      const heard = (await agentState.read(projectId)).tries?.find((entry) => entry.id === round.id)?.options.map((option) => (option.ready ? option.facts?.lufs : null)) ?? [];
+      const savedOptions = (await agentState.read(projectId)).tries?.find((entry) => entry.id === round.id)?.options ?? [];
+      const heard = savedOptions.map((option) => (option.ready ? option.facts?.lufs : null));
       const loudest = Math.max(...heard.filter(Number.isFinite));
       const target = asked ?? (Number.isFinite(loudest) ? { lufs: Math.min(LOUDNESS_RANGE[1], Math.max(LOUDNESS_RANGE[0], loudest)), why: "the loudest sketch's level" } : null);
-      if (!asked && target) for (const [index, lufs] of heard.entries()) if (Number.isFinite(lufs) && lufs < target.lufs - SAME_LOUDNESS_LU) await one(index, target.lufs);
+      if (!asked && target) for (const [index, lufs] of heard.entries()) {
+        if (Number.isFinite(lufs) && lufs < target.lufs - SAME_LOUDNESS_LU) {
+          await one(index, target.lufs, { path: path.join(folder, clipName(round.id, round.options[index].letter)), facts: savedOptions[index]?.facts ?? null });
+        }
+      }
       if (target && heard.some(Number.isFinite)) await change(projectId, round.id, (found) => { found.loudness = target; });
     }
     const refs = keys && made >= 2 ? await referencePace(projectId) : [];
@@ -587,14 +592,28 @@ export function createTries(deps) {
   }
 
   // One sketch: from the cache when its key was rendered before, else rendered with its sound
-  // (timed) and measured, then kept. Answers what the option keeps: renderSeconds, cached, facts.
-  async function sketchClip(projectId, round, document, sketch, outputPath, loudness = null) {
+  // (timed) and measured, then kept. When leveling an already-rendered clip to a louder target,
+  // deps.levelClip remuxes only the audio stream (-c:v copy) and re-measures LUFS instead of
+  // re-rendering every video frame. Answers what the option keeps: renderSeconds, cached, facts.
+  async function sketchClip(projectId, round, document, sketch, outputPath, loudness = null, existing = null) {
     const cache = cacheOf(projectId);
     // A clip leveled to a loudness is its own cache entry.
     const key = Number.isFinite(loudness) ? `${sketch}-${Math.round(loudness * 10)}` : sketch;
     const saved = await cache.take(key, outputPath);
     if (saved) return { cached: true, renderSeconds: 0, facts: saved.facts, key };
     const began = now();
+    if (existing?.path && Number.isFinite(loudness) && deps.levelClip) {
+      const remuxed = await deps.levelClip(document, round.sceneId, round.from, round.to, existing.path, outputPath, { loudness });
+      if (remuxed !== false) {
+        const renderSeconds = Math.round((now() - began) / 10) / 100;
+        const lufs = await measureClipLoudness(outputPath);
+        const facts = existing.facts
+          ? { ...existing.facts, lufs: lufs === null ? null : Math.round(lufs * 10) / 10 }
+          : await deps.measureSketch(document, round.sceneId, round.from, round.to, outputPath);
+        await cache.keep(key, outputPath, { facts, renderSeconds }).catch(() => {});
+        return { cached: false, renderSeconds, facts, key };
+      }
+    }
     await deps.renderClip(document, round.sceneId, round.from, round.to, outputPath, { sound: true, ...(Number.isFinite(loudness) ? { loudness } : {}) });
     const renderSeconds = Math.round((now() - began) / 10) / 100;
     const facts = await deps.measureSketch(document, round.sceneId, round.from, round.to, outputPath);

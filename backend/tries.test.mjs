@@ -21,6 +21,7 @@ import { openStore } from "./store.mjs";
 import { createDocument, createLayer, createScene } from "../engine/model.js";
 import { makeToneAfterSilence, skipWithoutMediaTools as skip, startTestServer } from "./media.test.support.mjs";
 import { exportScene } from "./export.mjs";
+import { remuxSceneSound } from "./export-audio.mjs";
 import { measureFileLevels } from "./audio-levels.mjs";
 
 const SCENES = [{ id: "s1", name: "Scene 1", duration: 8.8 }];
@@ -444,6 +445,24 @@ test("a sketch round plays at one loudness: two sketches 4 dB apart come out wit
   const asked = await round("asked", { sketchLoudness: async () => ({ lufs: -20, why: "median of 1 saved reference (yt:a -20)" }) });
   assert.deepEqual(rendered, [["A", -20], ["B", -20]]);
   assert.ok(asked.lufs.every((lufs) => Math.abs(lufs + 20) <= 0.5), JSON.stringify(asked.lufs));
+  // With levelClip wired (real audio-only remux via -c:v copy): B is leveled without re-rendering video or re-measuring frames.
+  rendered.length = 0;
+  let measures = 0;
+  const leveled = [];
+  const sceneFor = (document) => createScene({ id: "s1", name: "Scene 1", width: 32, height: 32, duration: 2, background: "#000000",
+    layers: [createLayer("audio", { id: "tone", name: "Tone", src: "/api/media/tone.wav", volume: document.ops.length ? 0.19 : 0.3 })] });
+  const remuxed = await round("remuxed", {
+    measureSketch: async (...args) => { measures += 1; return measureSketch(...args); },
+    levelClip: async (document, _scene, from, to, inputPath, outputPath, { loudness }) => {
+      leveled.push([document.ops.length ? "B" : "A", loudness]);
+      return remuxSceneSound(sceneFor(document), { inputPath, outputPath, from, to, fps: 10, loudness }, { mediaRoot: directory });
+    },
+  });
+  assert.deepEqual(rendered, [["A", null], ["B", null]], "video is rendered only once per sketch when levelClip remuxes audio");
+  assert.equal(leveled.length, 1);
+  assert.equal(leveled[0][0], "B");
+  assert.equal(measures, 2, "visual facts are kept from the initial render; only LUFS is re-measured");
+  assert.ok(Math.abs(remuxed.lufs[0] - remuxed.lufs[1]) <= 0.5, `remuxed A ${remuxed.lufs[0]}, B ${remuxed.lufs[1]} LUFS`);
 });
 
 test("a built sketch: the song from its strongest entry, cuts on its beats, the line on a beat in the font, the treatment's files and words by default", () => {
