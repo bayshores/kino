@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "id": "late-night-cut",
+  "name": "Late Night Cut",
+  "tagline": "locked in.",
+  "placeholder": "3am timeline, no filler, just the cut",
+  "cta": "Roll",
+  "mode": "dark",
+  "dock": "whisper-rail",
+  "alignment": "center",
+  "accent": "#7fa69d",
+  "scrim": 0.28,
+  "video": null,
+  "poster": "poster.webp",
+  "hero": "hero.svg",
+  "stylesheet": "backdrop.css",
+  "author": "kino",
+  "builtin": true,
+  "easterEgg": true,
+  "tags": ["secret", "3am", "editorial", "studio"],
+  "backdrop": {
+    "base": "#080a0d",
+    "mid": "#11171b",
+    "glow": "#1f2e2c",
+    "angle": 162
+  }
+}

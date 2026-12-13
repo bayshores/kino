@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "id": "angel-hour",
+  "name": "Angel Hour",
+  "tagline": "get in the timeline.",
+  "placeholder": "sync ratio 100%, drop the opening cut",
+  "cta": "Start",
+  "mode": "dark",
+  "dock": "two-tier-console",
+  "alignment": "center",
+  "accent": "#7b9bb8",
+  "scrim": 0.26,
+  "video": null,
+  "poster": "poster.webp",
+  "hero": "hero.svg",
+  "stylesheet": "backdrop.css",
+  "author": "kino",
+  "builtin": true,
+  "easterEgg": true,
+  "tags": ["secret", "brutalist", "twilight", "angular"],
+  "backdrop": {
+    "base": "#090c11",
+    "mid": "#131c28",
+    "glow": "#22344a",
+    "angle": 148
+  }
+}
