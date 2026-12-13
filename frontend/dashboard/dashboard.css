@@ -183,11 +183,20 @@
 }
 .topline .title { display: flex; align-items: center; gap: 14px; flex: 0 1 auto; min-width: 112px; max-width: none; }
 .topline:has(.topbar:empty) .title { max-width: none; }
+.topline .brand-group { display: inline-flex; align-items: center; gap: 8px; flex: none; }
 .topline .brand {
   all: unset; flex: none; cursor: pointer; color: var(--fg0);
   font-size: 20px; font-weight: 800; letter-spacing: -0.02em; line-height: 1;
 }
 .topline .brand:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
+.topline .brand-release {
+  display: inline-flex; align-items: center; gap: 5px; flex: none;
+  height: 20px; padding: 0 6px; border: 1px solid var(--line); background: var(--well);
+  font-family: var(--mono-ui); font-size: 11px; line-height: 1; font-variant-numeric: tabular-nums;
+  color: var(--fg1); user-select: none;
+}
+.topline .brand-release-stage { color: var(--fg0); font-weight: 600; }
+.topline .brand-release-ver { color: var(--fg1); font-weight: 500; }
 .topline .project-name {
   all: unset; box-sizing: border-box; height: 34px; padding: 0 8px; display: inline-flex; align-items: center; gap: 6px; line-height: 34px; color: var(--fg1); min-width: 98px; max-width: 100%;
   cursor: pointer; -webkit-app-region: no-drag;
@@ -523,6 +532,8 @@
 @media (max-width: 899px) {
   .dash:not(.phone) .topline { padding: 0 14px; gap: 6px; }
   .dash:not(.phone) .topline .title { gap: 8px; }
+  .dash:not(.phone) .topline .brand-group { gap: 6px; }
+  .dash:not(.phone) .topline .brand-release { padding: 0 5px; gap: 4px; font-size: 10px; height: 18px; }
   .dash:not(.phone) .topline .project-name { padding: 0 6px; gap: 4px; }
   .dash:not(.phone) .top-right { gap: 2px; }
   .dash:not(.phone) .top-right .top-button.icon-only { width: 32px; padding: 0; }

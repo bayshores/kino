@@ -5,6 +5,7 @@
 **An open-source motion design engine that coding agents drive.**<br>
 Claude Code, Codex, Antigravity or any MCP client makes the video. You watch, approve, undo and leave notes.
 
+[![Alpha v0.1.1](https://img.shields.io/badge/alpha-v0.1.1-FF6B4A?style=flat-square&labelColor=111111)](https://github.com/bayshores/kino/releases/tag/v0.1.1)
 [![CI](https://github.com/bayshores/kino/actions/workflows/ci.yml/badge.svg)](https://github.com/bayshores/kino/actions/workflows/ci.yml)
 ![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-FF6B4A?style=flat-square&labelColor=111111)
 ![macOS arm64](https://img.shields.io/badge/macOS-arm64-FF6B4A?style=flat-square&labelColor=111111)
@@ -149,6 +150,8 @@ npm run eval -- --brief promo-01    # a real agent run on one test brief
 More: [docs/testing.md](docs/testing.md). Every feature and its evidence: [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Status
+
+kino is in **alpha** (`v0.1.1`).
 
 Built: the agent tools, checker, building blocks, dashboard, fast rendering, audio and captions,
 the brief from the chat, stops and the storyboard, and live agent presence. The plan and what is

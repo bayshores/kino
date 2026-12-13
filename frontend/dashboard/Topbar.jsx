@@ -14,6 +14,7 @@ import { useRenderFill } from "./renderFill.js";
 import { renderStageInfo, renderTooltip } from "./agentView.js";
 import { useNow } from "./useDashboardData.js";
 import { handleMenuKeyDown, portalRootFor, useAnchoredPopover } from "./popover.js";
+import { APP_STAGE, APP_VERSION, APP_VERSION_LABEL } from "../../engine/version.js";
 
 // A screen recording's running time: 75 000 ms -> "1:15".
 const recClock = (ms) => {
@@ -213,9 +214,15 @@ export function Topbar({
   return (
     <header className="topline" inert={waiting}>
       <span className="title" title={projectName ? `kino: ${projectName}` : undefined}>
-        <Tooltip label="All projects">
-          <button type="button" className="brand" onClick={() => onSetScreen({ name: "projects" })} aria-label="kino: all projects">kino</button>
-        </Tooltip>
+        <span className="brand-group">
+          <Tooltip label="All projects">
+            <button type="button" className="brand" onClick={() => onSetScreen({ name: "projects" })} aria-label="kino: all projects">kino</button>
+          </Tooltip>
+          <span className="brand-release" title={`kino ${APP_VERSION_LABEL} (${APP_STAGE})`} aria-label={`Version ${APP_VERSION}, ${APP_STAGE}`}>
+            <span className="brand-release-stage">{APP_STAGE}</span>
+            <span className="brand-release-ver">{APP_VERSION_LABEL}</span>
+          </span>
+        </span>
         {(data.projects?.length ?? 0) > 0 ? (
           <>
             <span className="sr-only">, </span>

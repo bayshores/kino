@@ -8,6 +8,7 @@ import { defaultFonts } from "../engine/fonts.js";
 import { parseDocument } from "../engine/model.js";
 import { SCRIPT_FRAME_PATH, SCRIPT_LIBRARY_PATH } from "../engine/scriptLayer.js";
 import { shareUrl } from "../engine/shareUrls.js";
+import { APP_VERSION } from "../engine/version.js";
 import { createChats } from "./agent/chat.mjs";
 import { createCrew } from "./agent/crew.mjs";
 import { createDashboard } from "./agent/dashboard.mjs";
@@ -504,7 +505,7 @@ const server = http.createServer(async (req, res) => {
         return json(res, 403, { error: "This server accepts requests only from its own editor." });
       const method = req.method;
       if (url.pathname === "/api/health")
-        return json(res, 200, { ready: true, version: "0.1.1", storage: "persistent", rendering: "ffmpeg" });
+        return json(res, 200, { ready: true, version: APP_VERSION, storage: "persistent", rendering: "ffmpeg" });
       let access = await authorize(req, url);
       if (url.pathname === "/api/access" && method === "GET") return json(res, 200, { access });
       const upload = parts[1] === "media" && parts.length === 2 && method === "POST";

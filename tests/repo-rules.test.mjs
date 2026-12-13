@@ -96,6 +96,18 @@ test("the README's counts are the code's counts", async () => {
   }
 });
 
+test("app version in engine/version.js and README.md matches package.json", async () => {
+  const { APP_VERSION, APP_STAGE } = await import("../engine/version.js");
+  const pkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8"));
+  const readme = readFileSync(path.join(ROOT, "README.md"), "utf8");
+  assert.equal(APP_VERSION, pkg.version, "engine/version.js APP_VERSION must match package.json version");
+  assert.ok(APP_STAGE && typeof APP_STAGE === "string", "engine/version.js APP_STAGE must be non-empty");
+  assert.ok(
+    readme.includes(`v${pkg.version}`) && readme.toLowerCase().includes(APP_STAGE.toLowerCase()),
+    `README.md must show v${pkg.version} alongside ${APP_STAGE}`,
+  );
+});
+
 // ---- UI CSS motion, theme-safety, dual-theme WCAG contrast and copy guards ---------------------
 
 const CSS_MOTION_FILES = () => trackedFiles().filter((file) =>
