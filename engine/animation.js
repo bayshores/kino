@@ -4,7 +4,7 @@ import { effectiveBoxStyle } from "./boxStyles.js";
 import { mediaFrameState, resolvePlayback } from "./playback.js";
 import { MAX_MEDIA_SPEED, MAX_VOLUME } from "./mediaTime.js";
 import { isAnimationCompatible } from "./animationCompatibility.js";
-import { isVisibilityOperation, visibleByOperations } from "./visibilityOps.js";
+import { isVisibilityOperation, VISIBILITY_TIME_TOLERANCE, visibleByOperations } from "./visibilityOps.js";
 import { enabledAnimations } from "./animationEnabled.js";
 import { interpolatePaint, mixHexColor } from "./paintInterpolation.js";
 import { interpolateShadowChannels } from "./shadowChannels.js";
@@ -582,8 +582,10 @@ export function holdsFromBeforeStart(animation) {
 
 function applyBeforeStart(target, animation, from, to, keys, claimed, onlyKeys, start, before, onResize, reportTransform) {
   if (animation.kind === "in") {
+    let changed = false;
     for (const key of Object.keys(from)) {
-      if (onlyKeys && !onlyKeys.includes(key)) continue;
+      if ((onlyKeys && !onlyKeys.includes(key)) || claimed.has(key)) continue;
+      changed = true;
       target[key] = key === "shadow"
         ? interpolateShadowChannels(target.shadow, from[key], to[key], 0, animation.shadowChannels)
         : key === "axes"
@@ -592,14 +594,16 @@ function applyBeforeStart(target, animation, from, to, keys, claimed, onlyKeys, 
             ? { ...target.values, ...cloneData(from.values, "animation.from.values") }
             : cloneData(from[key], `animation.from.${key}`);
     }
-    if (Object.hasOwn(from, "effectPreset") && (!onlyKeys || onlyKeys.includes("effectPreset")))
+    if (Object.hasOwn(from, "effectPreset") && (!onlyKeys || onlyKeys.includes("effectPreset")) && !claimed.has("effectPreset"))
       target._effectPresetOperation = { id: animation.id, start: animation.start };
-    if (keys.includes("opacity")) {
+    if (keys.includes("opacity") && !claimed.has("opacity")) {
       if (animation.discrete) target._discreteOpacity = `${animation.id}:0`;
       else delete target._discreteOpacity;
     }
-    onResize?.(animation, start, before);
-    reportTransform();
+    if (changed) {
+      onResize?.(animation, start, before);
+      reportTransform();
+    }
   } else if (holdsFromBeforeStart(animation)) {
     for (const key of keys) {
       if (Object.hasOwn(from, key) && !claimed.has(key)) {
@@ -630,10 +634,29 @@ function applyOperations(target, layer, ordered, time, options, {
 } = {}) {
   let alignment = null;
   const claimed = new Set();
+  // An entrance (kind: "in") or fill: "both" after a Hide belongs to a later appearance of the
+  // layer, so it must not hold its From values back across that Hide into an earlier appearance.
+  let hiddenAhead = false;
   for (let index = 0; index < ordered.length; index++) {
     let animation = ordered[index].animation;
     if (!animation || typeof animation !== "object") continue;
-    if (isVisibilityOperation(animation) || isEffectAnimation(animation)) continue;
+    if (isVisibilityOperation(animation)) {
+      if (animation.kind === "hide") {
+        const hideStart = numberForAnimation(animation.start, 0);
+        let canceled = false;
+        for (let next = index + 1; next < ordered.length; next++) {
+          const item = ordered[next].animation;
+          if (!item || numberForAnimation(item.start, 0) > hideStart + 1e-6) break;
+          if (item.kind === "show") { canceled = true; break; }
+        }
+        if (!canceled) {
+          if (hideStart > time + VISIBILITY_TIME_TOLERANCE) hiddenAhead = true;
+          else claimed.clear();
+        }
+      }
+      continue;
+    }
+    if (isEffectAnimation(animation)) continue;
     if (!isAnimationCompatible(layer, animation)) continue;
     if (animation.preset?.text) {
       const values = presetValues(animation.preset, layer);
@@ -663,8 +686,10 @@ function applyOperations(target, layer, ordered, time, options, {
     const reportTransform = () => { if (beforeTransform) onTransform(animation, beforeTransform, layerMatrix(target)); };
 
     if (time < start) {
-      applyBeforeStart(target, animation, from, to, keys, claimed, onlyKeys, start, before, onResize, reportTransform);
-      for (const key of keys) claimed.add(key);
+      if (!hiddenAhead) {
+        applyBeforeStart(target, animation, from, to, keys, claimed, onlyKeys, start, before, onResize, reportTransform);
+        for (const key of keys) claimed.add(key);
+      }
       continue;
     }
     for (const key of keys) claimed.add(key);

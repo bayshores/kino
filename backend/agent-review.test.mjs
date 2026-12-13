@@ -1044,3 +1044,35 @@ test("the edit receipt and check name a shifted full-frame picture's bare strip 
   assert.equal(short.isError, undefined, short.text);
   assert.match(line((await call("check", { pixels: false })).text, "bare background") ?? "", /^bare background @5\.87s: 4 frames \(5\.87–6 s\) at the end of the scene show the scene background #15191e \(brightness 25\) after pic.*close it with \{op:"update_animation", animation:"[^"]+", properties:\{start:6\}\} keeps pic to the end, or \{op:"update_scene", properties:\{duration:5\.85\}\} ends the scene where pic does$/);
 });
+
+test("check recognizes a full-frame create_mask group as coverage and reports bare background when the mask is shrunk", async (t) => {
+  const mediaRoot = await mkdtemp(path.join(os.tmpdir(), "kino-mask-cover-"));
+  t.after(() => rm(mediaRoot, { recursive: true, force: true }));
+  const card = createCanvas(64, 36);
+  card.getContext("2d").fillStyle = "#306090";
+  card.getContext("2d").fillRect(0, 0, 64, 36);
+  await writeFile(path.join(mediaRoot, "card.png"), card.toBuffer("image/png"));
+  const next = createCanvas(64, 36);
+  next.getContext("2d").fillStyle = "#904030";
+  next.getContext("2d").fillRect(0, 0, 64, 36);
+  await writeFile(path.join(mediaRoot, "next.png"), next.toBuffer("image/png"));
+
+  const mask = createLayer("rectangle", { id: "crop", name: "crop", x: 0, y: 0, width: 640, height: 360, fill: "#FFFFFF" });
+  const pic = createLayer("image", { id: "pic", name: "pic", src: "/api/media/card.png", x: -80, y: -45, width: 800, height: 450 });
+  const after = createLayer("image", { id: "after", name: "after", src: "/api/media/next.png", x: 0, y: 0, width: 640, height: 360, animations: [{ id: "after.show", name: "Show", kind: "show", start: 2 }] });
+  const document = createDocument({ id: "mask-cover", name: "Mask Cover", scenes: [createScene({ id: "main", width: 640, height: 360, duration: 4, background: "#101214", layers: [mask, pic, after] })] });
+  const { call } = await serviceFor(t, { document, mediaRoot });
+  const line = (text, start) => String(text).split("\n").find((entry) => entry.startsWith(start));
+
+  // Crop pic to the frame with create_mask and hide the mask group at 2 s when after appears.
+  const masked = await call("edit", { ops: [{ op: "create_mask", layers: ["crop", "pic"], mask: "crop", name: "cropped" }] });
+  assert.equal(masked.isError, undefined, masked.text);
+  const hideGroup = await call("edit", { ops: [{ op: "add_animation", layer: "cropped", animation: { kind: "hide", start: 2 } }] });
+  assert.equal(hideGroup.isError, undefined, hideGroup.text);
+  assert.equal(line((await call("check", { pixels: false })).text, "bare background"), undefined);
+
+  // Shrink the mask so it covers only a corner (under 50%): check now reports bare background for 0 to 2 s.
+  const shrunk = await call("edit", { ops: [{ op: "update_layer", layer: "crop", properties: { width: 200, height: 120 } }] });
+  assert.equal(shrunk.isError, undefined, shrunk.text);
+  assert.match(line((await call("check", { pixels: false })).text, "bare background") ?? "", /^bare background @0s: 60 frames \(0–2 s\)/);
+});

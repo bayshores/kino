@@ -541,8 +541,13 @@ export const shapeWipe = {
     ctx.animate(color, "grow", grow(ctx.start, ctx.duration * 0.6));
     const mask = ctx.add("mask", createLayer(type, { name: "Wipe mask", ...place, ...outline, fill: ctx.color("mask", COLORS.mask), isMask: true, role: "decor" }), { below: to.id });
     const opens = ctx.start + ctx.duration * 0.3;
+    const opensAt = pace.at(opens);
+    if (opensAt > 0) {
+      ctx.animate(mask, "show", show(opensAt));
+      ctx.animate(to.id, "show", show(opensAt), "to");
+    }
     ctx.animate(mask, "grow", grow(opens, ctx.end - opens));
-    startClips(ctx, to.id, pace.at(opens));
+    startClips(ctx, to.id, opensAt);
     ctx.animate(color, "hide", hide(pace.at(ctx.end)), null);
     ctx.animate(from.id, "hide", hide(pace.at(ctx.end)), "from");
     return { end: ctx.end };

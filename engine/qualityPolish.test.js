@@ -1384,3 +1384,95 @@ test("bareStrips: a full-frame picture moved or scaled off the frame names the e
   // A picture much smaller than the frame is an inset or a card, not meant to fill it.
   assert.deepEqual(bareStrips(stretch(shot("a", { width: 900, height: 500 }))), []);
 });
+
+test("bareGaps: a masked group that fills the frame counts as cover; partial, translucent or black luminance masks still report bare background", async () => {
+  const { bareGaps, bareStrips, fullFrameLayers } = await import("./quality/bareGaps.js");
+  const { createMask } = await import("./masking.js");
+  const show = (start) => ({ id: `show-${start}`, name: "Show", kind: "show", start });
+  const hide = (start) => ({ id: `hide-${start}`, name: "Hide", kind: "hide", start });
+
+  // Build a scene using createMask (cropping an oversized image to 1920x1080 with a white rectangle mask),
+  // followed by an unmasked shot from 3 to 6 s.
+  const maskedScene = (maskProps = {}, groupAnims = [hide(3)], secondAnims = [show(3)]) => {
+    const base = scene({
+      duration: 6, background: "#101010",
+      layers: [
+        { type: "rectangle", id: "crop-mask", name: "crop-mask", x: 0, y: 0, width: 1920, height: 1080, fill: "#FFFFFF", opacity: 1, ...maskProps },
+        { type: "image", id: "pic", name: "pic", src: "/api/media/frame.png", x: -240, y: -260, width: 2400, height: 1600 },
+        { type: "image", id: "next", name: "next", src: "/api/media/frame2.png", x: 0, y: 0, width: 1920, height: 1080, animations: secondAnims },
+      ],
+    });
+    const { layers, groupId } = createMask(base, base.scenes[0].id, ["crop-mask", "pic"], { maskLayerId: "crop-mask", id: "mg" });
+    return {
+      ...base.scenes[0],
+      layers: layers.map((layer) => (layer.id === groupId ? { ...layer, animations: groupAnims } : layer)),
+    };
+  };
+
+  // White full-frame rectangle mask: full coverage, no bare gap and no bare strip.
+  const full = maskedScene();
+  assert.deepEqual(bareGaps(full, { edges: true }), []);
+  assert.deepEqual(fullFrameLayers(full, 1).map((layer) => layer.id), ["pic"]);
+  assert.deepEqual(bareStrips(full), []);
+
+  // Rendered pixel proof: a createMask group with a white rectangle mask fills the rendered frame
+  // identically to what bareGaps measures, and shrinking the mask reveals the scene background.
+  const { Resvg } = await import("@resvg/resvg-js");
+  const { renderSceneSvg } = await import("./render.js");
+  const renderScene = (maskProps) => {
+    const base = scene({
+      width: 160, height: 90, duration: 4, background: "#101214",
+      layers: [
+        { type: "rectangle", id: "m", name: "m", x: 0, y: 0, width: 160, height: 90, fill: "#FFFFFF", ...maskProps },
+        { type: "rectangle", id: "fill", name: "fill", x: -20, y: -15, width: 200, height: 120, fill: "#306090" },
+        { type: "rectangle", id: "after", name: "after", x: 0, y: 0, width: 160, height: 90, fill: "#904030", animations: [show(2)] },
+      ],
+    });
+    const { layers, groupId } = createMask(base, base.scenes[0].id, ["m", "fill"], { maskLayerId: "m", id: "mg" });
+    return { ...base.scenes[0], layers: layers.map((layer) => (layer.id === groupId ? { ...layer, animations: [hide(2)] } : layer)) };
+  };
+  const rgbAt = (sc, t, x, y) => {
+    const pixels = new Resvg(renderSceneSvg(sc, t)).render().pixels;
+    const off = (y * 160 + x) * 4;
+    return [pixels[off], pixels[off + 1], pixels[off + 2]];
+  };
+  const fullRendered = renderScene({});
+  assert.deepEqual(rgbAt(fullRendered, 1, 140, 75), [48, 96, 144], "rendered corner inside full white mask shows the masked fill");
+  assert.deepEqual(bareGaps(fullRendered, { edges: true }), []);
+  const shrunkRendered = renderScene({ width: 50, height: 30 });
+  assert.deepEqual(rgbAt(shrunkRendered, 1, 20, 15), [48, 96, 144], "inside small mask shows the fill");
+  assert.deepEqual(rgbAt(shrunkRendered, 1, 140, 75), [16, 18, 20], "outside small mask shows bare scene background");
+  assert.equal(bareGaps(shrunkRendered, { edges: true }).length, 1);
+
+  // A real gap after the masked group hides is still caught.
+  const withGap = maskedScene({}, [hide(2.5)], [show(3)]);
+  assert.equal(bareGaps(withGap, { edges: true }).length, 1);
+  assert.equal(bareGaps(withGap, { edges: true })[0].start, 2.5);
+
+  // Small mask (600x400, ~11% of frame): does NOT cover the frame -> bare background reported, and not a full-frame bare strip.
+  const small = maskedScene({ width: 600, height: 400 });
+  const [smallGap] = bareGaps(small, { edges: true });
+  assert.ok(smallGap && smallGap.edge === "start" && smallGap.end === 3 && smallGap.cover < 0.25, JSON.stringify(smallGap));
+  assert.deepEqual(bareStrips(small), []);
+
+  // Translucent white mask (opacity 0.25): cover is 0.25 < 0.5 -> bare background reported.
+  const translucent = maskedScene({ opacity: 0.25 });
+  const [dimGap] = bareGaps(translucent, { edges: true });
+  assert.ok(dimGap && Math.abs(dimGap.cover - 0.25) < 0.02, JSON.stringify(dimGap));
+
+  // Black luminance mask hides the picture -> bare background reported; black alpha mask reveals it -> full coverage.
+  const blackLum = maskedScene({ fill: "#000000" });
+  assert.equal(bareGaps(blackLum, { edges: true }).length, 1);
+  const blackAlpha = maskedScene({ fill: "#000000", maskMode: "alpha" });
+  assert.deepEqual(bareGaps(blackAlpha, { edges: true }), []);
+
+  // Inverted masks: small inverted hole leaves >80% covered (no bare gap); full-frame inverted mask hides everything (bare gap).
+  const invertedHole = maskedScene({ width: 400, height: 300, maskInvert: true });
+  assert.deepEqual(bareGaps(invertedHole, { edges: true }), []);
+  const invertedFull = maskedScene({ maskInvert: true });
+  assert.equal(bareGaps(invertedFull, { edges: true }).length, 1);
+
+  // Switched-off mask (Hide on mask): masked picture draws whole -> no bare gap even when mask is black.
+  const switchedOff = maskedScene({ fill: "#000000", animations: [hide(0)] });
+  assert.deepEqual(bareGaps(switchedOff, { edges: true }), []);
+});

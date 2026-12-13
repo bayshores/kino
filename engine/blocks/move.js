@@ -11,10 +11,20 @@ import { seeded } from "./build.js";
 import { frameScale, isPortraitFrame } from "./formats.js";
 import { evaluateLayer } from "../animation.js";
 import { enabledAnimations } from "../animationEnabled.js";
-import { visibleByOperations } from "../visibilityOps.js";
+import { isVisibilityOperation, visibleByOperations } from "../visibilityOps.js";
 import { CURVES, motion, round } from "./moves/kit.js";
 import { RESTORED } from "../blockFields.js";
 import { subjectOf } from "./subject.js";
+
+// Visual properties a leaving move can mutate on `from` that are restored to the layer's own
+// design values once hidden, so a later move or Show brings the layer back at its rest pose.
+const REST_DEFAULTS = Object.freeze({
+  x: 0, y: 0, width: 0, height: 0,
+  scaleX: 1, scaleY: 1, rotation: 0,
+  rotateX: 0, rotateY: 0, skewX: 0, skewY: 0,
+  opacity: 1, blur: 0, radius: 0,
+});
+const REVEAL_ROLES = new Set(["to", "into", "next"]);
 
 const PART = /^[a-z0-9][a-z0-9-]{0,40}$/;
 const MAX_TEXT = 200;
@@ -316,6 +326,7 @@ export function runMove(definition, options) {
   const raises = [];
   const sets = [];
   const keys = new Set();
+  const roles = new Map();
   // Layers inside a group a move works on as they are (definition.nested): layer ID -> its group.
   const lifted = new Map();
   // A move that stays (a status line) lasts to the end of the scene unless dur says otherwise.
@@ -495,6 +506,7 @@ export function runMove(definition, options) {
       const animationId = `${id}.${role ?? target}-${name}`;
       if (keys.has(animationId)) throw new Error(`${definition.name}: animation ${animationId} is made twice.`);
       keys.add(animationId);
+      roles.set(animationId, role);
       animations.push({ layerId: target, animation: { id: animationId, ...animation } });
       // A card the move carries out stays until the move hides it: a hold that ends while the move
       // still runs (a hide step of the card's own inside the move) is shown again at that time. The
@@ -637,6 +649,69 @@ export function runMove(definition, options) {
     raise(layerId, aboveId) { raises.push({ layerId, aboveId }); notes.push(`put ${layerId} above ${aboveId}`); },
   };
   const built = definition.build(ctx, input) ?? {};
+  // A scene layer revealed by a transition move (or any entrance on a layer hidden before it)
+  // gets a Show at that entrance's start, so a layer hidden by an earlier move can come back on
+  // screen regardless of the order moves are added.
+  const byLayer = new Map();
+  for (const entry of animations) {
+    if (!byLayer.has(entry.layerId)) byLayer.set(entry.layerId, []);
+    byLayer.get(entry.layerId).push(entry);
+  }
+  for (const [layerId, list] of byLayer) {
+    if (list.some(({ animation }) => animation.kind === "show")) continue;
+    const entrances = list.filter(({ animation }) => animation.kind === "in" && Number.isFinite(animation.start));
+    if (!entrances.length) continue;
+    const earliest = entrances.reduce((best, entry) => (entry.animation.start < best.animation.start ? entry : best));
+    const revealAt = earliest.animation.start;
+    if (!(revealAt > 0)) continue;
+    const role = roles.get(earliest.animation.id);
+    const layer = scene.layers.find((item) => item.id === layerId);
+    const hiddenBefore = layer ? !visibleByOperations(layer.animations ?? [], revealAt) : false;
+    if (!REVEAL_ROLES.has(role) && !hiddenBefore) continue;
+    const roleName = role ?? layerId;
+    let showId = `${id}.${roleName}-show`;
+    if (keys.has(showId)) showId = `${id}.${roleName}-reveal-show`;
+    keys.add(showId);
+    animations.push({ layerId, animation: { id: showId, name: "Show", kind: "show", start: revealAt } });
+  }
+  // A leaving layer hidden by this move resets the visual properties this move changed back to
+  // the layer's rest values just after the hide (while hidden), so a later move or Show does not
+  // inherit 5x zoom, offscreen x, tilt or 0 opacity. Starting 1 ms after the hide keeps the
+  // leaving pose intact at the exact hide timestamp.
+  for (const [layerId, list] of byLayer) {
+    const hides = list.filter(({ animation }) => roles.get(animation.id) === "from" && animation.kind === "hide" && Number.isFinite(animation.start));
+    if (!hides.length) continue;
+    const layer = scene.layers.find((item) => item.id === layerId);
+    if (!layer) continue;
+    const hideEntry = hides.reduce((latest, entry) => (entry.animation.start > latest.animation.start ? entry : latest));
+    const hideAt = hideEntry.animation.start;
+    const timed = list.filter(({ animation }) => !isVisibilityOperation(animation) && animation.kind !== "effect");
+    const afterKeys = new Set(timed.filter(({ animation }) => (animation.start ?? 0) >= hideAt - 1e-6)
+      .flatMap(({ animation }) => [...Object.keys(animation.from ?? {}), ...Object.keys(animation.to ?? {})]));
+    const lastValue = new Map();
+    for (const { animation } of timed.filter(({ animation }) => (animation.start ?? 0) < hideAt - 1e-6)
+      .sort((left, right) => (left.animation.start ?? 0) - (right.animation.start ?? 0))) {
+      for (const key of [...Object.keys(animation.from ?? {}), ...Object.keys(animation.to ?? {})]) {
+        if (Object.hasOwn(animation.to ?? {}, key)) lastValue.set(key, animation.to[key]);
+        else if (Object.hasOwn(animation.from ?? {}, key)) lastValue.set(key, animation.from[key]);
+      }
+    }
+    const rest = {};
+    for (const [key, value] of lastValue) {
+      if (afterKeys.has(key)) continue;
+      let targetValue;
+      if (Object.hasOwn(REST_DEFAULTS, key)) targetValue = layer[key] ?? REST_DEFAULTS[key];
+      else if (key === "perspective" && Number.isFinite(layer.perspective)) targetValue = layer.perspective;
+      else if (key === "fill" && layer.fill !== undefined) targetValue = layer.fill;
+      else continue;
+      if (value !== targetValue) rest[key] = targetValue;
+    }
+    if (!Object.keys(rest).length) continue;
+    const resetId = `${hideEntry.animation.id}-reset`;
+    if (keys.has(resetId)) continue;
+    keys.add(resetId);
+    animations.push({ layerId, animation: { id: resetId, ...motion({ name: "Reset", start: round(hideAt + 0.001), duration: 0.001, easing: CURVES.fade, from: rest, to: rest }) } });
+  }
   const end = round(built.end ?? ctx.end);
   if (end > scene.duration + 1e-6)
     throw Object.assign(new Error(`${definition.name} ${id} would end at ${end} s, after the scene ends (${scene.duration} s). Start it earlier, shorten dur, or lengthen the scene (retime {scene, duration}).`), { needs: end });
