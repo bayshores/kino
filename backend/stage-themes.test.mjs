@@ -308,13 +308,17 @@ test("registry list & pack install enforce host, no-redirect, size cap, subpath 
   await mkdir(builtinDir, { recursive: true });
   clearStageThemeCache();
 
-  // Registry fetch parses valid entries, drops malformed ones, keeps first duplicate id.
+  // Registry fetch parses valid entries (including multi-segment paths like "packs/<id>"), drops malformed ones, keeps first duplicate id.
   const registryPayload = {
     version: 1,
     packs: [
       { id: "ocean-fog", name: "Ocean Fog", tagline: "salt air.", repo: "bayshores/kino-stage-themes", tag: "v1.0.0", path: "ocean-fog", accent: "#5A7D9A" },
       { id: "ocean-fog", name: "Duplicate", tagline: "ignored.", repo: "other/repo", tag: "v2.0.0" },
+      { id: "tokyo-overpass", name: "Tokyo Overpass", tagline: "midnight sodium drift.", repo: "bayshores/kino-stage-themes", tag: "v1.0.0", path: "packs/tokyo-overpass", accent: "#6B8EAE" },
       { id: "bad-path", name: "Bad", repo: "bayshores/kino-stage-themes", tag: "v1.0.0", path: "../escape" },
+      { id: "bad-hidden", name: "Bad Hidden", repo: "bayshores/kino-stage-themes", tag: "v1.0.0", path: "packs/.hidden" },
+      { id: "bad-reserved", name: "Bad Reserved", repo: "bayshores/kino-stage-themes", tag: "v1.0.0", path: "packs/con" },
+      { id: "too-deep", name: "Too Deep", repo: "bayshores/kino-stage-themes", tag: "v1.0.0", path: "a/b/c/d/e" },
     ],
   };
   const listed = await fetchStageThemeRegistry({
@@ -325,15 +329,17 @@ test("registry list & pack install enforce host, no-redirect, size cap, subpath 
     },
   });
   assert.equal(listed.stale, false);
-  assert.equal(listed.packs.length, 1);
-  assert.equal(listed.packs[0].id, "ocean-fog");
+  assert.deepEqual(listed.packs.map((pack) => [pack.id, pack.path]), [
+    ["ocean-fog", "ocean-fog"],
+    ["tokyo-overpass", "packs/tokyo-overpass"],
+  ]);
 
   // Network failure or redirect falls back to last valid list.
   const redirectFallback = await fetchStageThemeRegistry({
     fetchImpl: async () => new Response(null, { status: 302, headers: { location: "https://example.com" } }),
   });
   assert.equal(redirectFallback.stale, true);
-  assert.equal(redirectFallback.packs.length, 1);
+  assert.equal(redirectFallback.packs.length, 2);
   assert.equal(redirectFallback.packs[0].id, "ocean-fog");
 
   // Oversized list (> 256 KB) is refused cleanly and falls back.
@@ -364,6 +370,39 @@ test("registry list & pack install enforce host, no-redirect, size cap, subpath 
   assert.deepEqual(installed.source, { repo: "bayshores/kino-stage-themes", tag: "v1.0.0", path: "ocean-fog" });
   const savedSource = JSON.parse(await readFile(path.join(dataDir, "stage-themes", "ocean-fog", ".source.json"), "utf8"));
   assert.deepEqual(savedSource, { repo: "bayshores/kino-stage-themes", tag: "v1.0.0", path: "ocean-fog" });
+
+  // Multi-segment subpath ("packs/tokyo-overpass") installs cleanly and round-trips through .source.json and listStageThemes.
+  const nestedRepoZip = zipSync({
+    "kino-stage-themes-1.0.0/.gitignore": Buffer.from("node_modules\n"),
+    "kino-stage-themes-1.0.0/packs/tokyo-overpass/manifest.json": Buffer.from(JSON.stringify(sampleManifest({ id: "tokyo-overpass", name: "Tokyo Overpass" }))),
+    "kino-stage-themes-1.0.0/packs/tokyo-overpass/loop.mp4": SAMPLE_MP4,
+    "kino-stage-themes-1.0.0/packs/tokyo-overpass/poster.webp": SAMPLE_WEBP,
+    "kino-stage-themes-1.0.0/packs/tokyo-overpass/hero.svg": Buffer.from(SAMPLE_SVG),
+  });
+  const nestedInstalled = await installStageThemeFromPack(dataDir, { id: "tokyo-overpass", repo: "bayshores/kino-stage-themes", tag: "v1.0.0", path: "packs/tokyo-overpass" }, {
+    builtinDir,
+    fetchImpl: async () => new Response(nestedRepoZip, { status: 200 }),
+  });
+  assert.equal(nestedInstalled.id, "tokyo-overpass");
+  assert.deepEqual(nestedInstalled.source, { repo: "bayshores/kino-stage-themes", tag: "v1.0.0", path: "packs/tokyo-overpass" });
+  const listedAfterNested = await listStageThemes(dataDir, { builtinDir });
+  assert.deepEqual(listedAfterNested.find((entry) => entry.id === "tokyo-overpass")?.source, {
+    repo: "bayshores/kino-stage-themes",
+    tag: "v1.0.0",
+    path: "packs/tokyo-overpass",
+  });
+
+  // Unsafe multi-segment subpaths are rejected.
+  for (const badPath of ["../escape", "packs/../escape", "/packs/tokyo", "packs/tokyo/", "packs\\tokyo", "packs/.hidden", "packs/con", "a/b/c/d/e"]) {
+    await assert.rejects(
+      installStageThemeFromPack(dataDir, { id: "tokyo-overpass", repo: "bayshores/kino-stage-themes", tag: "v1.0.0", path: badPath }, {
+        builtinDir,
+        fetchImpl: async () => new Response(nestedRepoZip, { status: 200 }),
+      }),
+      (error) => error.status === 400,
+      `bad subpath should be rejected: ${badPath}`,
+    );
+  }
 
   // Mismatched manifest id in tag is refused and installs nothing.
   await assert.rejects(

@@ -12,7 +12,7 @@
 // - Installs stage into a sibling temp folder on the same filesystem and swap into place cleanly.
 // - Read-only calls never write to disk, and parsed pack metadata is cached by file mtime and size.
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pipeline } from "node:stream/promises";
@@ -52,7 +52,8 @@ const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 const GITHUB_REPO_PATTERN = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
 const GITHUB_TAG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
-const SUBPATH_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const SUBPATH_SEGMENT = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const MAX_SUBPATH_SEGMENTS = 4;
 const MAX_FOLDER_DEPTH = 5;
 const MAX_ARCHIVE_CENTRAL_ENTRIES = 2000;
 const PACK_CACHE_LIMIT = 256;
@@ -99,6 +100,16 @@ function isSafeSegment(segment) {
   const base = segment.split(".")[0];
   if (WINDOWS_RESERVED.test(base)) return false;
   return true;
+}
+
+function isValidSubpath(value) {
+  if (typeof value !== "string" || !value || value.length > 260) return false;
+  if (value.startsWith("/") || value.endsWith("/") || value.includes("\\") || value.includes(":") || CONTROL_CHARS.test(value)) {
+    return false;
+  }
+  const segments = value.split("/");
+  if (segments.length < 1 || segments.length > MAX_SUBPATH_SEGMENTS) return false;
+  return segments.every((segment) => SUBPATH_SEGMENT.test(segment) && !WINDOWS_RESERVED.test(segment));
 }
 
 export function validateThemeId(id) {
@@ -266,7 +277,7 @@ function parseSourceJson(text) {
     if (typeof raw.tag !== "string" || !GITHUB_TAG_PATTERN.test(raw.tag)) return null;
     const result = { repo: raw.repo, tag: raw.tag };
     if (raw.path !== undefined) {
-      if (typeof raw.path !== "string" || !SUBPATH_PATTERN.test(raw.path)) return null;
+      if (!isValidSubpath(raw.path)) return null;
       result.path = raw.path;
     }
     return result;
@@ -663,8 +674,8 @@ function inspectZipCentralDirectory(buffer) {
 
 function selectZipPackEntries(entries, { stripTopDir = false, subpath = null } = {}) {
   if (subpath !== null && subpath !== undefined) {
-    if (typeof subpath !== "string" || !SUBPATH_PATTERN.test(subpath)) {
-      throw httpError(400, "Stage theme pack subpath must be one lowercase folder name.");
+    if (!isValidSubpath(subpath)) {
+      throw httpError(400, "Stage theme pack subpath must be 1 to 4 lowercase folder segments separated by '/'.");
     }
   }
   // Check raw archive safety on every entry first (traversal, backslashes, drive letters, roots).
@@ -835,7 +846,7 @@ function sanitizeRegistryEntry(raw) {
   if (typeof raw.id !== "string" || !STAGE_ID_PATTERN.test(raw.id) || WINDOWS_RESERVED.test(raw.id)) return null;
   if (typeof raw.repo !== "string" || !GITHUB_REPO_PATTERN.test(raw.repo)) return null;
   if (typeof raw.tag !== "string" || !GITHUB_TAG_PATTERN.test(raw.tag)) return null;
-  if (raw.path !== undefined && (typeof raw.path !== "string" || !SUBPATH_PATTERN.test(raw.path))) return null;
+  if (raw.path !== undefined && !isValidSubpath(raw.path)) return null;
   const name = typeof raw.name === "string" && !CONTROL_CHARS.test(raw.name) ? raw.name.trim().slice(0, 80) : raw.id;
   const tagline = typeof raw.tagline === "string" && !CONTROL_CHARS.test(raw.tagline) ? raw.tagline.trim().slice(0, 120) : "";
   const dock = DOCK_LAYOUTS.includes(raw.dock) ? raw.dock : "tahoe-glass";
@@ -920,8 +931,8 @@ export async function installStageThemeFromPack(dataDir, spec, options = {}) {
     throw httpError(400, 'Pack "tag" must use letters, digits, dots, underscores, or hyphens.');
   }
   if (subpath !== undefined && subpath !== null && subpath !== "") {
-    if (typeof subpath !== "string" || !SUBPATH_PATTERN.test(subpath)) {
-      throw httpError(400, 'Pack "path" must be one lowercase folder name.');
+    if (!isValidSubpath(subpath)) {
+      throw httpError(400, 'Pack "path" must be 1 to 4 lowercase folder segments separated by "/".');
     }
   } else {
     subpath = null;
