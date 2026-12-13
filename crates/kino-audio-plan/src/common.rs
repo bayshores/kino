@@ -459,11 +459,10 @@ pub fn with_cues(existing: Option<&[Cue]>, add: Vec<Cue>, remove: &RemoveCuesFil
                 return false;
             }
             if kinds.contains(&cue.kind) {
-                if let Some(prefix) = &remove.prefix {
-                    if !cue.name.starts_with(prefix.as_str()) {
+                if let Some(prefix) = &remove.prefix
+                    && !cue.name.starts_with(prefix.as_str()) {
                         return true;
                     }
-                }
                 return false;
             }
             true
@@ -646,7 +645,7 @@ fn switch_times(chain: &[&Layer]) -> Vec<f64> {
 
 /// Stretches `[start, end]` where `layer` (or an ancestor group) is hidden (`engine/videoSound.js`).
 pub fn hidden_spans(layers: &[Layer], layer: &Layer, start: f64, end: f64) -> Vec<(f64, f64)> {
-    if !(end > start) {
+    if end.partial_cmp(&start) != Some(std::cmp::Ordering::Greater) {
         return Vec::new();
     }
     let chain = layer_chain(layers, layer);
@@ -664,12 +663,11 @@ pub fn hidden_spans(layers: &[Layer], layer: &Layer, start: f64, end: f64) -> Ve
         if chain_drawn_at(&chain, (from + to) / 2.0) {
             continue;
         }
-        if let Some(last) = spans.last_mut() {
-            if (last.1 - from).abs() < 1e-12 {
+        if let Some(last) = spans.last_mut()
+            && (last.1 - from).abs() < 1e-12 {
                 last.1 = to;
                 continue;
             }
-        }
         spans.push((from, to));
     }
     spans
@@ -746,7 +744,7 @@ fn without_ducks(samples: &[(f64, f64)], effects: &[MediaPlaybackRange]) -> Vec<
     while i < out.len() {
         let before = out[i - 1];
         let level = churn_db_of(before.1) - DUCK_BACK_DB;
-        if !(churn_db_of(out[i].1) < level) {
+        if churn_db_of(out[i].1).partial_cmp(&level) != Some(std::cmp::Ordering::Less) {
             i += 1;
             continue;
         }
@@ -854,15 +852,15 @@ pub fn churn_run(layer: &Layer, scene: &Scene) -> Option<Vec<VolumeTurn>> {
             || other.src.is_empty()
             || other.layer_type != LayerType::Audio
             || !layer_enabled(other)
-            || !(other.volume > 0.0)
+            || other.volume.is_nan()
+            || other.volume <= 0.0
         {
             continue;
         }
-        if let Some(span) = media_playback_range(other, scene.duration) {
-            if span.end - span.start < BED_SECONDS {
+        if let Some(span) = media_playback_range(other, scene.duration)
+            && span.end - span.start < BED_SECONDS {
                 effects.push(span);
             }
-        }
     }
 
     let turns = volume_turns(steady, range.start, range.end, &effects);
@@ -1000,7 +998,9 @@ pub fn split_media_layer_in_place(
     if !reversed {
         second.media_offset = cut_source;
     }
-    second.media_duration = if !reversed && !(layer.media_duration > 0.0) {
+    second.media_duration = if !reversed
+        && (layer.media_duration.is_nan() || layer.media_duration <= 0.0)
+    {
         0.0
     } else {
         round_places(rest_len, 6)

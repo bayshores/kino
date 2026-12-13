@@ -354,64 +354,56 @@ impl TextSourceMap {
 
 /// Validates a single `TextStyleOverrides` struct against kino's exact field limits.
 pub fn validate_style_overrides(style: &TextStyleOverrides) -> Result<(), TextError> {
-    if let Some(ref family) = style.font_family {
-        if family.is_empty() || family.len() > 256 {
+    if let Some(ref family) = style.font_family
+        && (family.is_empty() || family.len() > 256) {
             return Err(TextError::InvalidRange(
                 "fontFamily must be 1 to 256 bytes".to_string(),
             ));
         }
-    }
-    if let Some(weight) = style.font_weight {
-        if !weight.is_finite() || !(1.0..=1_000.0).contains(&weight) {
+    if let Some(weight) = style.font_weight
+        && (!weight.is_finite() || !(1.0..=1_000.0).contains(&weight)) {
             return Err(TextError::InvalidRange(
                 "fontWeight must be from 1 to 1000".to_string(),
             ));
         }
-    }
-    if let Some(size) = style.font_size {
-        if !size.is_finite() || !(0.1..=10_000.0).contains(&size) {
+    if let Some(size) = style.font_size
+        && (!size.is_finite() || !(0.1..=10_000.0).contains(&size)) {
             return Err(TextError::InvalidRange(
                 "fontSize must be from 0.1 to 10000".to_string(),
             ));
         }
-    }
-    if let Some(spacing) = style.letter_spacing {
-        if !spacing.is_finite() || !(-LETTER_SPACING_LIMIT..=LETTER_SPACING_LIMIT).contains(&spacing)
+    if let Some(spacing) = style.letter_spacing
+        && (!spacing.is_finite() || !(-LETTER_SPACING_LIMIT..=LETTER_SPACING_LIMIT).contains(&spacing))
         {
             return Err(TextError::InvalidRange(format!(
                 "letterSpacing must be from -{} to {}",
                 LETTER_SPACING_LIMIT, LETTER_SPACING_LIMIT
             )));
         }
-    }
-    if let Some(rot) = style.rotation {
-        if !rot.is_finite() || !(-360.0..=360.0).contains(&rot) {
+    if let Some(rot) = style.rotation
+        && (!rot.is_finite() || !(-360.0..=360.0).contains(&rot)) {
             return Err(TextError::InvalidRange(
                 "rotation must be from -360 to 360".to_string(),
             ));
         }
-    }
-    if let Some(shift) = style.baseline_shift {
-        if !shift.is_finite() || !(-200.0..=200.0).contains(&shift) {
+    if let Some(shift) = style.baseline_shift
+        && (!shift.is_finite() || !(-200.0..=200.0).contains(&shift)) {
             return Err(TextError::InvalidRange(
                 "baselineShift must be from -200 to 200".to_string(),
             ));
         }
-    }
-    if let Some(sx) = style.scale_x {
-        if !sx.is_finite() || !(-10.0..=10.0).contains(&sx) || sx == 0.0 {
+    if let Some(sx) = style.scale_x
+        && (!sx.is_finite() || !(-10.0..=10.0).contains(&sx) || sx == 0.0) {
             return Err(TextError::InvalidRange(
                 "scaleX must be from -10 to 10 and cannot be 0".to_string(),
             ));
         }
-    }
-    if let Some(sy) = style.scale_y {
-        if !sy.is_finite() || !(-10.0..=10.0).contains(&sy) || sy == 0.0 {
+    if let Some(sy) = style.scale_y
+        && (!sy.is_finite() || !(-10.0..=10.0).contains(&sy) || sy == 0.0) {
             return Err(TextError::InvalidRange(
                 "scaleY must be from -10 to 10 and cannot be 0".to_string(),
             ));
         }
-    }
     Ok(())
 }
 
@@ -422,12 +414,11 @@ pub fn merge_adjacent_ranges(ranges: Vec<TextStyleRange>) -> Result<Vec<TextStyl
         if range.start == range.end || range.style.is_empty() {
             continue;
         }
-        if let Some(prev) = merged.last_mut() {
-            if prev.end == range.start && prev.style == range.style {
+        if let Some(prev) = merged.last_mut()
+            && prev.end == range.start && prev.style == range.style {
                 prev.end = range.end;
                 continue;
             }
-        }
         merged.push(range);
     }
     if merged.len() > MAX_TEXT_STYLE_RANGES {
@@ -471,20 +462,18 @@ pub fn normalize_text_style_ranges(
                 "textStyleRanges[{idx}]: end must be >= start"
             )));
         }
-        if let Some(ps) = prev_start {
-            if r.start < ps {
+        if let Some(ps) = prev_start
+            && r.start < ps {
                 return Err(TextError::InvalidRange(
                     "textStyleRanges must be sorted by start offset".to_string(),
                 ));
             }
-        }
-        if let Some(pe) = prev_end {
-            if r.start < pe {
+        if let Some(pe) = prev_end
+            && r.start < pe {
                 return Err(TextError::InvalidRange(
                     "textStyleRanges cannot overlap".to_string(),
                 ));
             }
-        }
         validate_style_overrides(&r.style)?;
         offsets.push(r.start);
         offsets.push(r.end);
@@ -553,14 +542,12 @@ pub fn slice_text_style_ranges(
             .map(|r| r.style.clone())
             .unwrap_or_default();
 
-        if !preserve_boundaries {
-            if let Some(prev) = segments.last_mut() {
-                if prev.end == seg_start && prev.overrides == active {
+        if !preserve_boundaries
+            && let Some(prev) = segments.last_mut()
+                && prev.end == seg_start && prev.overrides == active {
                     prev.end = seg_end;
                     continue;
                 }
-            }
-        }
         segments.push(TextStyleSegment {
             start: seg_start,
             end: seg_end,
@@ -850,12 +837,11 @@ fn append_styled_span(
     if style.is_empty() || start == end {
         return;
     }
-    if let Some(prev) = output.last_mut() {
-        if prev.end == start && prev.style == *style {
+    if let Some(prev) = output.last_mut()
+        && prev.end == start && prev.style == *style {
             prev.end = end;
             return;
         }
-    }
     output.push(TextStyleRange {
         start,
         end,

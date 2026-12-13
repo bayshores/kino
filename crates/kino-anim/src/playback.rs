@@ -156,7 +156,7 @@ pub fn media_motion_blur_of(layer: &Layer) -> f64 {
 /// Motion blur strength on VideoToolbox's `0..=100` scale.
 pub fn motion_blur_strength(angle: f64, speed: f64) -> u32 {
     let amount = (angle / 3.6) * speed.abs();
-    if !(amount > 0.0) {
+    if amount.is_nan() || amount <= 0.0 {
         return 0;
     }
     (amount.round() as i64).clamp(1, 100) as u32
@@ -248,9 +248,7 @@ impl<'a> SpeedMap<'a> {
                 }
                 continue;
             }
-            let count = (((to - from) / STEP - 1e-9).ceil() as usize)
-                .max(1)
-                .min(MAX_STEPS);
+            let count = (((to - from) / STEP - 1e-9).ceil() as usize).clamp(1, MAX_STEPS);
             let step = (to - from) / count as f64;
             let mut speeds = vec![0.0; count + 1];
             for (edge, slot) in speeds.iter_mut().enumerate() {
@@ -300,7 +298,7 @@ impl<'a> SpeedMap<'a> {
     }
 
     fn read_until(&self, clock: f64) -> f64 {
-        if !(clock > self.start) {
+        if clock.partial_cmp(&self.start) != Some(std::cmp::Ordering::Greater) {
             return 0.0;
         }
         match self.piece_at(clock) {
@@ -325,7 +323,7 @@ impl<'a> SpeedMap<'a> {
                 let edge = (((clock - from) / step).floor() as usize).min(last - 1);
                 let edge_from = from + edge as f64 * step;
                 let width = clock - edge_from;
-                if !(width > 0.0) {
+                if width.is_nan() || width <= 0.0 {
                     return before + sums[edge];
                 }
                 before
@@ -339,7 +337,7 @@ impl<'a> SpeedMap<'a> {
     }
 
     fn clock_for(&self, amount: f64) -> f64 {
-        if !(amount > 0.0) {
+        if amount.is_nan() || amount <= 0.0 {
             return self.start;
         }
         for piece in &self.pieces {
@@ -415,7 +413,7 @@ impl<'a> SpeedMap<'a> {
 
 /// Seconds of the file that Play reads in its first `local` seconds (before `mediaReverse`).
 pub fn file_seconds_played(layer: &Layer, local: f64) -> f64 {
-    if !(local > 0.0) {
+    if local.is_nan() || local <= 0.0 {
         return 0.0;
     }
     if speed_animations(layer).is_empty() {
@@ -427,7 +425,7 @@ pub fn file_seconds_played(layer: &Layer, local: f64) -> f64 {
 
 /// Seconds of Play needed to read `amount` seconds of the file (inverse of `file_seconds_played`).
 pub fn play_seconds_for(layer: &Layer, amount: f64) -> f64 {
-    if !(amount > 0.0) {
+    if amount.is_nan() || amount <= 0.0 {
         return 0.0;
     }
     if !amount.is_finite() {
@@ -459,7 +457,7 @@ pub fn speed_at_file_time(layer: &Layer, file_time: f64) -> f64 {
 /// Stepped play time for choppy clips (`mediaFrameRate`), rounded down to a whole `1/rate` step.
 pub fn stepped_play_time(layer: &Layer, local: f64, tolerance: f64) -> f64 {
     let rate = media_frame_rate_of(layer);
-    if !(rate > 0.0) || !local.is_finite() {
+    if rate.is_nan() || rate <= 0.0 || !local.is_finite() {
         return local;
     }
     (((local + tolerance) * rate).floor() / rate).max(0.0)
@@ -482,7 +480,8 @@ pub fn effective_media_duration(layer: &Layer) -> f64 {
         f64::INFINITY
     };
     if !matches!(layer.layer_type, LayerType::Video | LayerType::Audio)
-        || !(layer.media_source_duration > 0.0)
+        || layer.media_source_duration.is_nan()
+        || layer.media_source_duration <= 0.0
     {
         return stored;
     }
@@ -605,7 +604,7 @@ pub fn gif_frame_index(durations: &[f64], source_time: f64) -> isize {
         return -1;
     }
     let total: f64 = durations.iter().map(|&d| if d > 0.0 { d } else { 0.0 }).sum();
-    if !(total > 0.0) {
+    if total.is_nan() || total <= 0.0 {
         return 0;
     }
     let mut local = (source_time + MEDIA_SAMPLE_TOLERANCE).max(0.0) % total;
@@ -666,7 +665,7 @@ pub fn media_playback_range(layer: &Layer, duration: f64) -> Option<MediaPlaybac
         start = start.max(window.start);
         end = end.min(window.end);
     }
-    if !(end > start) {
+    if end.partial_cmp(&start) != Some(std::cmp::Ordering::Greater) {
         return None;
     }
     if !is_remapped(layer) {
@@ -907,11 +906,10 @@ pub fn get_scene_playback_duration(
             ));
         }
         let plain = !has_overrides(level_overrides);
-        if plain {
-            if let Some(&cached) = memo.get(id) {
+        if plain
+            && let Some(&cached) = memo.get(id) {
                 return Ok(cached);
             }
-        }
         let scene = scenes.get(id).ok_or_else(|| {
             AnimError::InvalidParameter(format!("Component source {id} was not found."))
         })?;
@@ -945,8 +943,8 @@ pub fn get_scene_playback_duration(
             if has_media_play(layer) && eff_dur.is_finite() {
                 duration = duration.max((finite_or(layer.media_start, 0.0) + eff_dur).min(MAX_PLAY_END));
             }
-            if layer.layer_type == LayerType::Component {
-                if let Some(child_scene_id) = &layer.component_scene_id {
+            if layer.layer_type == LayerType::Component
+                && let Some(child_scene_id) = &layer.component_scene_id {
                     let under = overrides_under(level_overrides, &layer.id);
                     let nested = merge_overrides(layer.component_overrides.as_ref(), Some(&under));
                     let mut next_stack = stack.to_vec();
@@ -968,7 +966,6 @@ pub fn get_scene_playback_duration(
                         duration = duration.max(layer.component_start.unwrap_or(0.0) + child_dur);
                     }
                 }
-            }
             for window in &layer.playback_windows {
                 duration = duration.max(window.end);
             }

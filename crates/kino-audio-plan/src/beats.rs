@@ -254,7 +254,7 @@ pub fn moving_average(values: &[f64], radius: usize) -> Vec<f64> {
     let mut sum = 0.0;
     let mut from = 0usize;
     let mut to: isize = -1;
-    for i in 0..n {
+    for (i, slot) in out.iter_mut().enumerate() {
         let target_to = (n - 1).min(i + radius) as isize;
         while to < target_to {
             to += 1;
@@ -265,7 +265,7 @@ pub fn moving_average(values: &[f64], radius: usize) -> Vec<f64> {
             sum -= values[from];
             from += 1;
         }
-        out[i] = sum / ((to as usize) - from + 1) as f64;
+        *slot = sum / ((to as usize) - from + 1) as f64;
     }
     out
 }
@@ -279,7 +279,7 @@ fn moving_max(values: &[f64], radius: usize) -> Vec<f64> {
     let mut queue: Vec<usize> = Vec::new();
     let mut head = 0usize;
     let mut to = 0usize;
-    for i in 0..n {
+    for (i, slot) in out.iter_mut().enumerate() {
         let limit = n.min(i + radius + 1);
         while to < limit {
             while queue.len() > head && values[*queue.last().unwrap()] <= values[to] {
@@ -292,7 +292,7 @@ fn moving_max(values: &[f64], radius: usize) -> Vec<f64> {
         while queue[head] < min_idx {
             head += 1;
         }
-        out[i] = values[queue[head]];
+        *slot = values[queue[head]];
     }
     out
 }
@@ -404,7 +404,7 @@ fn refine_onset(samples: &[f32], sample_rate: f64, guess: f64) -> f64 {
             peak_index = idx;
         }
     }
-    if !(strongest > 0.0) {
+    if strongest.is_nan() || strongest <= 0.0 {
         return guess;
     }
     let mut index = peak_index;
@@ -529,8 +529,8 @@ pub fn find_onsets(samples: &[f32], sample_rate: f64, strength: &OnsetStrength) 
         let mut is_peak = true;
         let lo = i.saturating_sub(spacing);
         let hi = (n - 1).min(i + spacing);
-        for j in lo..=hi {
-            if strength.flux[j] > value || (strength.flux[j] == value && j < i) {
+        for (j, &flux_j) in strength.flux.iter().enumerate().take(hi + 1).skip(lo) {
+            if flux_j > value || (flux_j == value && j < i) {
                 is_peak = false;
                 break;
             }
@@ -539,8 +539,8 @@ pub fn find_onsets(samples: &[f32], sample_rate: f64, strength: &OnsetStrength) 
             continue;
         }
         let mut low_peak = 0.0_f64;
-        for j in i.saturating_sub(1)..=(n - 1).min(i + 2) {
-            low_peak = low_peak.max(strength.low[j]);
+        for &low_j in &strength.low[i.saturating_sub(1)..=(n - 1).min(i + 2)] {
+            low_peak = low_peak.max(low_j);
         }
         let low_denom = if largest_low[i] != 0.0 {
             largest_low[i]
@@ -736,7 +736,7 @@ pub fn estimate_tempo(strength: &OnsetStrength, min_bpm: f64, max_bpm: f64) -> T
         }
         candidate += 0.25;
     }
-    if !(best > 0.0) {
+    if best.is_nan() || best <= 0.0 {
         return TempoEstimate {
             period: None,
             alt: None,
@@ -952,11 +952,10 @@ fn nearby_beat(grid: &FittedGrid, index: i64) -> f64 {
     if near.len() >= 4 {
         let min_i = near.iter().map(|e| e.index).min().unwrap();
         let max_i = near.iter().map(|e| e.index).max().unwrap();
-        if max_i - min_i >= 4 {
-            if let Some((period, phase)) = fit_line(&near) {
+        if max_i - min_i >= 4
+            && let Some((period, phase)) = fit_line(&near) {
                 return phase + index as f64 * period;
             }
-        }
     }
     let mut weight = 0.0;
     let mut shift = 0.0;
@@ -988,7 +987,7 @@ fn cap_start(values: &mut [f64]) {
     for &v in values.iter().skip(start) {
         largest = largest.max(v);
     }
-    if !(largest > 0.0) {
+    if largest.is_nan() || largest <= 0.0 {
         return;
     }
     let count = start.min(values.len());
@@ -1274,7 +1273,7 @@ pub fn bar_lines(analysis: &BeatAnalysis, sections: &[SongSection]) -> Option<Ba
         .collect();
     let beat_gaps: Vec<f64> = beats.windows(2).map(|w| w[1] - w[0]).collect();
     let beat = median_f64(&beat_gaps);
-    if !(beat > 0.0) || measured.is_empty() {
+    if beat.is_nan() || beat <= 0.0 || measured.is_empty() {
         return None;
     }
     let bar_length = |list: &[f64]| -> f64 {
@@ -1329,8 +1328,8 @@ pub fn bar_index_at(lines: &[f64], time: f64) -> usize {
 /// Index of the bar containing `time`: last line at or before `time` (`songBars.js barOf`).
 pub fn bar_of(lines: &[f64], time: f64) -> usize {
     let mut index = 0usize;
-    for i in 1..lines.len() {
-        if lines[i] <= time {
+    for (i, &line) in lines.iter().enumerate().skip(1) {
+        if line <= time {
             index = i;
         } else {
             break;
@@ -1953,14 +1952,13 @@ pub fn move_beat_cues(
     cues.sort_by(|a, b| a.time.total_cmp(&b.time));
     document.cues = if cues.is_empty() { None } else { Some(cues) };
 
-    if rhythm_moves {
-        if let Some(rhythm) = &mut document.rhythm {
+    if rhythm_moves
+        && let Some(rhythm) = &mut document.rhythm {
             let at = round3(move_time(rhythm.offset));
             if at.is_finite() {
                 rhythm.offset = at.max(0.0);
             }
         }
-    }
 
     let plays_now = range.map(|r| file_span(&sound, r));
     let played_before = before_range.map(|r| file_span(&sound_before, r));

@@ -250,8 +250,8 @@ fn build_layer_hierarchy(layers: &[Layer]) -> Result<(Vec<TreeItem<'_>>, Vec<usi
         });
     }
     let mut roots = Vec::new();
-    for idx in 0..layers.len() {
-        match layers[idx].parent_id.as_deref() {
+    for (idx, layer) in layers.iter().enumerate() {
+        match layer.parent_id.as_deref() {
             Some(pid) => {
                 if let Some(&pidx) = id_to_idx.get(pid) {
                     items[pidx].children.push(idx);
@@ -549,8 +549,8 @@ fn build_node(
     let reveal = evaluate_reveal_for(&state);
     let media = evaluate_media_for(layer, time, opts.design);
 
-    if let Some(ref m) = media {
-        if matches!(layer.layer_type, LayerType::Audio | LayerType::Video) {
+    if let Some(ref m) = media
+        && matches!(layer.layer_type, LayerType::Audio | LayerType::Video) {
             audio_tracks.push(RenderAudioTrack {
                 layer_id: state.id.clone(),
                 name: state.name.clone(),
@@ -559,7 +559,6 @@ fn build_node(
                 visible: state.visible,
             });
         }
-    }
 
     let children = if !items[idx].children.is_empty() {
         let mask_group = if state.is_mask_group {
@@ -697,8 +696,8 @@ fn build_siblings(
     mask_group: Option<&Layer>,
     audio_tracks: &mut Vec<RenderAudioTrack>,
 ) -> Result<Vec<RenderNode>, AnimError> {
-    if let Some(group_layer) = mask_group {
-        if let Some(pos) = indices.iter().position(|&i| items[i].layer.is_mask) {
+    if let Some(group_layer) = mask_group
+        && let Some(pos) = indices.iter().position(|&i| items[i].layer.is_mask) {
             let mask_idx = indices[pos];
             let mask_layer = items[mask_idx].layer;
             if mask_layer.visible {
@@ -811,7 +810,6 @@ fn build_siblings(
                 return Ok(below);
             }
         }
-    }
 
     let visible_indices: Vec<usize> = indices
         .iter()

@@ -387,11 +387,10 @@ pub fn resolve_component_path(
     let mut inherited = source_layer.clone();
     for position in (0..chain_layers.len()).rev() {
         let rest = segments[position + 1..].join("/");
-        if let Some(overrides) = chain_layers[position].component_overrides.as_ref() {
-            if let Some(entry) = overrides.get(&rest) {
+        if let Some(overrides) = chain_layers[position].component_overrides.as_ref()
+            && let Some(entry) = overrides.get(&rest) {
                 inherited = apply_component_override(&inherited, entry);
             }
-        }
     }
 
     Some(ResolvedComponentPath {
@@ -483,11 +482,10 @@ pub fn normalize_component_overrides(
                 kept.insert((*k).to_string(), v.clone());
             }
         }
-        if kept.contains_key("src") && applicable.contains(&"mediaSourceDuration") {
-            if let Some(dur) = checked_val.get("mediaSourceDuration") {
+        if kept.contains_key("src") && applicable.contains(&"mediaSourceDuration")
+            && let Some(dur) = checked_val.get("mediaSourceDuration") {
                 kept.insert("mediaSourceDuration".to_string(), dur.clone());
             }
-        }
         if !kept.contains_key("src") {
             kept.remove("mediaSourceDuration");
         }

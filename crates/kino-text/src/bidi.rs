@@ -366,8 +366,8 @@ pub fn bidi_text_line(context: &BidiContext, byte_start: usize, byte_end: usize)
     // Coalesce adjacent graphemes with equal (level, script, mirrored).
     let mut runs: Vec<BidiRun> = Vec::new();
     for part in &parts {
-        if let Some(prev) = runs.last_mut() {
-            if prev.level == part.level
+        if let Some(prev) = runs.last_mut()
+            && prev.level == part.level
                 && prev.script == part.script
                 && prev.mirrored == part.mirrored
             {
@@ -375,7 +375,6 @@ pub fn bidi_text_line(context: &BidiContext, byte_start: usize, byte_end: usize)
                 prev.utf16_end = part.utf16_end;
                 continue;
             }
-        }
         runs.push(BidiRun {
             byte_start: part.byte_start,
             byte_end: part.byte_end,

@@ -359,11 +359,10 @@ impl ColorFontTables {
 
     /// Returns true if `glyph_id` is only defined in `COLR` v1 (not supported).
     pub fn is_unsupported_colr_v1(&self, glyph_id: u16) -> bool {
-        if let Some(n) = self.num_glyphs {
-            if glyph_id >= n {
+        if let Some(n) = self.num_glyphs
+            && glyph_id >= n {
                 return false;
             }
-        }
         let Some(ref colr) = self.colr else {
             return false;
         };
@@ -381,16 +380,15 @@ impl ColorFontTables {
         if self.formats.is_empty() {
             return None;
         }
-        if let Some(n) = self.num_glyphs {
-            if glyph_id >= n {
+        if let Some(n) = self.num_glyphs
+            && glyph_id >= n {
                 return None;
             }
-        }
         let clamped_ppem = ppem.clamp(1.0, f64::from(MAX_PNG_AXIS)).ceil();
         let mut last_error: Option<String> = None;
 
-        if let Some(ref svg) = self.svg {
-            if let Some(rec) = find_svg_record(svg, glyph_id) {
+        if let Some(ref svg) = self.svg
+            && let Some(rec) = find_svg_record(svg, glyph_id) {
                 let raw_doc = &svg.bytes[rec.doc_at..rec.doc_at + rec.doc_len];
                 let doc_id = format!("{}:{}", rec.doc_at, rec.doc_len);
                 match decompress_svg_if_gzip(raw_doc)
@@ -409,7 +407,6 @@ impl ColorFontTables {
                     Err(e) => last_error = Some(e.to_string()),
                 }
             }
-        }
 
         if let Some(ref cbdt) = self.cbdt {
             match cbdt_glyph(cbdt, glyph_id, metrics.units_per_em, clamped_ppem) {
@@ -427,11 +424,10 @@ impl ColorFontTables {
             }
         }
 
-        if let Some(ref colr) = self.colr {
-            if let Some(layers) = colr_v0_glyph(colr, glyph_id) {
+        if let Some(ref colr) = self.colr
+            && let Some(layers) = colr_v0_glyph(colr, glyph_id) {
                 return Some(ColorGlyphData::Layers { layers });
             }
-        }
 
         if self.is_unsupported_colr_v1(glyph_id) {
             return Some(ColorGlyphData::Unsupported {
@@ -583,11 +579,10 @@ fn parse_colr(
         let at = layer_offset + i * 4;
         let glyph_id = r.u16(at)?;
         let palette_index = r.u16(at + 2)?;
-        if let Some(n) = num_glyphs {
-            if glyph_id >= n {
+        if let Some(n) = num_glyphs
+            && glyph_id >= n {
                 return Err(fail_table("COLR layer glyph exceeds maxp"));
             }
-        }
         if palette_index != 0xffff && usize::from(palette_index) >= palette_len {
             return Err(fail_table("COLR palette index is out of range"));
         }
@@ -801,11 +796,10 @@ fn parse_cbdt(
             if sub_at < array_offset + subtable_count * 8 || sub_at >= index_end {
                 return Err(fail_table("CBLC index subtable offset is invalid"));
             }
-            if let Some(&(_, _, prev_sub_at)) = index_records.last() {
-                if sub_at <= prev_sub_at {
+            if let Some(&(_, _, prev_sub_at)) = index_records.last()
+                && sub_at <= prev_sub_at {
                     return Err(fail_table("CBLC index subtable offsets are not increasing"));
                 }
-            }
             index_records.push((first, last, sub_at));
             prev_end = i32::from(last);
         }
@@ -922,7 +916,7 @@ fn parse_cbdt(
                 }
             }
 
-            let supported_image = matches!(image_format, 17 | 18 | 19);
+            let supported_image = matches!(image_format, 17..=19);
             if image_format == 19 && shared_metrics.is_none() {
                 return Err(fail_table("CBDT image format 19 requires shared CBLC metrics"));
             }
@@ -1774,11 +1768,10 @@ fn validate_attr_value(elem: &str, name: &str, value: &str, path: &str) -> Resul
             }
         }
         "color" => validate_color(value, path, false)?,
-        "version" => {
-            if !matches!(value, "1.1" | "1.2") {
+        "version"
+            if !matches!(value, "1.1" | "1.2") => {
                 return Err(fail_svg(format!("{path} must be 1.1 or 1.2")));
             }
-        }
         _ => {}
     }
     Ok(())
@@ -1889,11 +1882,10 @@ pub fn sanitize_color_glyph_svg(
                 let mut found = extract_url_references(attr.value(), &key, &path)?;
                 node_refs.append(&mut found);
             }
-            if key == "id" {
-                if ids.insert(attr.value().to_string(), node.id()).is_some() {
+            if key == "id"
+                && ids.insert(attr.value().to_string(), node.id()).is_some() {
                     return Err(fail_svg(format!("duplicate ID {}", attr.value())));
                 }
-            }
             attrs.push((key, attr.value().to_string()));
         }
         attrs_map.insert(node.id(), attrs);
@@ -1979,6 +1971,7 @@ pub fn sanitize_color_glyph_svg(
     let mut active_ids: HashSet<String> = HashSet::new();
     let mut dep_elem_count = 0usize;
 
+    #[allow(clippy::too_many_arguments)]
     fn visit_dep<'a>(
         doc: &'a Document<'a>,
         root_id: roxmltree::NodeId,

@@ -391,8 +391,8 @@ fn mix_levels_ducking_and_readout_compute_accurate_lufs_and_envelopes() {
     assert!(ways.dip.is_some());
 
     let mut curve = flat_curve(5.0, -20.0);
-    for i in 10..15 {
-        curve.momentary[i] = Some(-12.0);
+    for slot in &mut curve.momentary[10..15] {
+        *slot = Some(-12.0);
     }
     let evening = line_evening(
         &curve,

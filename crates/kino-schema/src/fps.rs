@@ -76,7 +76,7 @@ impl FrameRate {
         if !value.is_finite() || value <= 0.0 {
             return None;
         }
-        if value.fract() == 0.0 && value >= 1.0 && value <= 120.0 {
+        if value.fract() == 0.0 && (1.0..=120.0).contains(&value) {
             return Some(Self {
                 num: value as u32,
                 den: 1,

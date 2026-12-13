@@ -459,11 +459,10 @@ impl FontRegistry {
         if is_whitespace_or_ignorable(text) {
             return true;
         }
-        if let Ok(mut cache) = resolved.face.coverage_cache.lock() {
-            if let Some(&cached) = cache.get(text) {
+        if let Ok(mut cache) = resolved.face.coverage_cache.lock()
+            && let Some(&cached) = cache.get(text) {
                 return cached;
             }
-        }
         let supported = compute_face_coverage(resolved, text);
         if let Ok(mut cache) = resolved.face.coverage_cache.lock() {
             if cache.len() >= 10_000 {
@@ -536,13 +535,12 @@ impl FontRegistry {
             };
 
             let run_id = chosen.run_id();
-            if let Some(prev) = runs.last_mut() {
-                if prev.face.run_id() == run_id {
+            if let Some(prev) = runs.last_mut()
+                && prev.face.run_id() == run_id {
                     prev.text.push_str(grapheme);
                     u16_cursor += grapheme.encode_utf16().count();
                     continue;
                 }
-            }
             runs.push(FaceRun {
                 text: grapheme.to_string(),
                 byte_start,
@@ -715,11 +713,10 @@ fn resolve_face_variation(
         &face.static_variations
     };
 
-    if let Ok(mut guard) = cache.lock() {
-        if let Some(hit) = guard.get(&key) {
+    if let Ok(mut guard) = cache.lock()
+        && let Some(hit) = guard.get(&key) {
             return Ok(Some(Arc::clone(hit)));
         }
-    }
 
     let font = face.font_ref()?;
     let skrifa_settings: Vec<(Tag, f32)> = settings
@@ -771,14 +768,13 @@ fn compute_face_coverage(resolved: &ResolvedFace, text: &str) -> bool {
             return false;
         }
         let gid16 = gid.to_u32() as u16;
-        if has_color {
-            if let Some(color) = resolved.face.color_tables.glyph(gid16, 128.0, metrics) {
+        if has_color
+            && let Some(color) = resolved.face.color_tables.glyph(gid16, 128.0, metrics) {
                 if matches!(color, ColorGlyphData::Unsupported { .. }) {
                     return false;
                 }
                 continue;
             }
-        }
         match extract_glyph_outline_unscaled(&font, gid16, loc) {
             Ok(outline) if !outline.is_empty() => {}
             _ => return false,

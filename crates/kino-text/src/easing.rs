@@ -422,7 +422,7 @@ fn back_out_at(time: f64, intensity: f64) -> f64 {
 }
 
 fn steps_at(time: f64, intensity: u8) -> f64 {
-    let count = intensity.min(100).max(1) as f64;
+    let count = intensity.clamp(1, 100) as f64;
     if count <= 1.0 {
         return 0.0;
     }
@@ -668,6 +668,7 @@ pub fn order_position(order: TextUnitOrder, seed: u64, index: usize, units: usiz
 }
 
 /// Delay before unit `index` of `count`, mirroring `unitDelay` in `textTiming.js`.
+#[allow(clippy::too_many_arguments)]
 pub fn unit_delay(
     stagger: f64,
     order: TextUnitOrder,
@@ -836,13 +837,10 @@ pub fn text_range_progress(
                             0.0
                         }
                     }
-                    RangeShape::RampDown => {
-                        if c < s {
+                    RangeShape::RampDown
+                        if c < s => {
                             1.0
-                        } else {
-                            0.0
                         }
-                    }
                     _ => 0.0,
                 }
             } else {

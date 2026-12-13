@@ -5,7 +5,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -210,7 +210,7 @@ struct AvVideoLoopPlayer {
 }
 
 impl AvVideoLoopPlayer {
-    fn new(video_path: &PathBuf, mtm: MainThreadMarker) -> Result<Self, String> {
+    fn new(video_path: &Path, mtm: MainThreadMarker) -> Result<Self, String> {
         let path_str = video_path
             .to_str()
             .ok_or_else(|| "video path is not valid UTF-8".to_string())?;
@@ -434,10 +434,10 @@ fn parse_args() -> SpikeConfig {
                 auto_frames = None;
             }
             "--timeout" => {
-                if let Some(s) = args.next() {
-                    if let Ok(v) = s.parse::<u64>() {
-                        timeout_secs = v;
-                    }
+                if let Some(s) = args.next()
+                    && let Ok(v) = s.parse::<u64>()
+                {
+                    timeout_secs = v;
                 }
             }
             "--hidden" => {

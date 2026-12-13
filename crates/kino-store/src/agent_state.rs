@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::atomic::{
     append_private, ensure_private_dir, file_stamp, percent_decode_component,
-    percent_encode_component, write_atomic, FileStamp, LruMap,
+    percent_encode_component, write_atomic_fast, FileStamp, LruMap, FILE_MODE,
 };
 use crate::error::{StoreError, StoreResult};
 use crate::lock::KeyedSerialQueue;
@@ -429,9 +429,8 @@ impl AgentStateStore {
                 let next_text = serde_json::to_string(&draft)?;
                 if next_text != prev_text {
                     global_perf_counters().inc_state_writes();
-                    ensure_private_dir(&self.projects_dir)?;
                     let target = self.state_file_path(&pid);
-                    write_atomic(&target, next_text.as_bytes())?;
+                    write_atomic_fast(&target, next_text.as_bytes(), FILE_MODE)?;
 
                     if draft.deck != state.deck {
                         self.update_recent_decks_index(&pid, draft.deck.as_ref())
@@ -458,7 +457,7 @@ impl AgentStateStore {
             decks: decks.clone(),
         };
         let bytes = serde_json::to_vec(&file)?;
-        let stamp = write_atomic(&self.recent_decks_file, &bytes)?;
+        let stamp = write_atomic_fast(&self.recent_decks_file, &bytes, FILE_MODE)?;
         let mut inner = self.inner.lock().expect("agent state lock poisoned");
         inner.recent_decks_cache = Some((stamp, decks.clone()));
         Ok(decks)
@@ -584,7 +583,7 @@ impl AgentStateStore {
                     let kept = &lines[lines.len() - self.half_event_lines..];
                     let mut out = kept.join("\n");
                     out.push('\n');
-                    write_atomic(&file, out.as_bytes())?;
+                    write_atomic_fast(&file, out.as_bytes(), FILE_MODE)?;
                     kept.len()
                 } else {
                     lines.len()
@@ -645,7 +644,7 @@ impl AgentStateStore {
             let kept = &lines[lines.len() - self.half_event_lines..];
             let mut out = kept.join("\n");
             out.push('\n');
-            write_atomic(file, out.as_bytes())?;
+            write_atomic_fast(file, out.as_bytes(), FILE_MODE)?;
             kept.len()
         } else {
             lines.len()
@@ -779,7 +778,7 @@ impl CurrentProjectStore {
         let payload = serde_json::to_vec(&CurrentProjectFile {
             project: project_id.clone(),
         })?;
-        write_atomic(&self.file, &payload)?;
+        write_atomic_fast(&self.file, &payload, FILE_MODE)?;
         *self.cached.lock().expect("current project lock poisoned") = Some(project_id);
         Ok(())
     }
@@ -896,7 +895,7 @@ impl HouseMemory {
         ensure_private_dir(&self.directory)?;
         let target = self.file_of(&entry.project_id);
         let bytes = serde_json::to_vec(&entry)?;
-        let stamp = write_atomic(&target, &bytes)?;
+        let stamp = write_atomic_fast(&target, &bytes, FILE_MODE)?;
         self.cache
             .lock()
             .expect("house cache poisoned")
@@ -1028,7 +1027,7 @@ impl TasteLog {
             next = kept.join("\n");
             next.push('\n');
         }
-        write_atomic(&self.file, next.as_bytes())?;
+        write_atomic_fast(&self.file, next.as_bytes(), FILE_MODE)?;
         Ok(())
     }
 

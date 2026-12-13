@@ -411,6 +411,7 @@ fn create_iosurface_nv12_pixel_buffer(width: usize, height: usize) -> CFRetained
 }
 
 /// Wraps one plane of an IOSurface-backed CVPixelBuffer as a zero-copy wgpu::Texture on Metal.
+#[allow(clippy::too_many_arguments)]
 fn wrap_iosurface_plane_in_wgpu(
     device: &wgpu::Device,
     mtl_device: &ProtocolObject<dyn MTLDevice>,

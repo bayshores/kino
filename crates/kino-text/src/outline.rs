@@ -404,15 +404,14 @@ pub fn outline_glyphs(glyphs: &[ShapedGlyph]) -> Option<OutlinedShape> {
             continue;
         }
         let placed = place_glyph_outline(glyph);
-        if let Some(b) = placed.ink_box {
-            if b.width > 0.0 || b.height > 0.0 {
+        if let Some(b) = placed.ink_box
+            && (b.width > 0.0 || b.height > 0.0) {
                 left = left.min(b.x);
                 top = top.min(b.y);
                 right = right.max(b.x + b.width);
                 bottom = bottom.max(b.y + b.height);
                 placed_contours.extend(placed.contours);
             }
-        }
     }
 
     if !left.is_finite() || placed_contours.is_empty() {

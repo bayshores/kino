@@ -520,7 +520,8 @@ pub fn resolve_preset(
     parameters: &BTreeMap<String, Value>,
     text: Option<bool>,
 ) -> Result<Option<PresetMetadata>, AnimError> {
-    let alias: Option<(&str, &str, Option<(&str, &str)>)> = match id {
+    type PresetAlias<'a> = (&'a str, &'a str, Option<(&'a str, &'a str)>);
+    let alias: Option<PresetAlias<'_>> = match id {
         "fade-in" => Some(("fade", "in", None)),
         "fade-out" => Some(("fade", "out", None)),
         "slide-up" => Some(("slide", "in", Some(("direction", "up")))),

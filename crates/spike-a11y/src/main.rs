@@ -432,7 +432,8 @@ impl Render for KinoA11yAuditView {
                     .gap_1()
                     .children(self.rows.iter().enumerate().map(|(index, row)| {
                         let is_selected = index == self.selected_row;
-                        let item = div()
+                        
+                        div()
                             .id(row.id)
                             .role(Role::ListItem)
                             .accessibility_id(SharedString::from(format!("kino.timeline.{}", row.id)))
@@ -451,8 +452,7 @@ impl Render for KinoA11yAuditView {
                                 this.selected_row = index;
                                 cx.notify();
                             }))
-                            .child(text!(format!("{} ({})", row.name, row.span_summary)));
-                        item
+                            .child(text!(format!("{} ({})", row.name, row.span_summary)))
                     })),
             )
             // 4. Status line + custom polite LiveRegionElement (PresenceAnnouncer)
@@ -581,7 +581,7 @@ mod tests {
 
     #[gpui::test]
     fn gpui_window_appearance_observer_registers_cleanly(cx: &mut TestAppContext) {
-        let window = cx.add_window(|window, cx| KinoA11yAuditView::new(window, cx));
+        let window = cx.add_window(KinoA11yAuditView::new);
         let seen = Rc::new(Cell::new(None));
         let _sub = window
             .update(cx, {
@@ -600,7 +600,7 @@ mod tests {
 
     #[gpui::test]
     fn gpui_a11y_tree_exposes_buttons_toggles_timeline_and_status(cx: &mut TestAppContext) {
-        let window = cx.add_window(|window, cx| KinoA11yAuditView::new(window, cx));
+        let window = cx.add_window(KinoA11yAuditView::new);
         let mut vcx = VisualTestContext::from_window(window.into(), cx);
 
         // Before a screen reader connects, accessibility is enabled but inactive (zero overhead).

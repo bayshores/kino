@@ -157,28 +157,24 @@ fn validate_wipe_fields(knobs: &BTreeMap<String, Value>, label: &str) -> Result<
             )));
         }
     }
-    if let Some(angle) = knobs.get("angle") {
-        if !angle.as_f64().is_some_and(|v| v.is_finite() && (-360.0..=360.0).contains(&v)) {
+    if let Some(angle) = knobs.get("angle")
+        && !angle.as_f64().is_some_and(|v| v.is_finite() && (-360.0..=360.0).contains(&v)) {
             return Err(fail(format!("{label}: angle must be -360 to 360.")));
         }
-    }
     for key in ["centerX", "centerY"] {
-        if let Some(val) = knobs.get(key) {
-            if !val.as_f64().is_some_and(|v| v.is_finite() && (0.0..=1.0).contains(&v)) {
+        if let Some(val) = knobs.get(key)
+            && !val.as_f64().is_some_and(|v| v.is_finite() && (0.0..=1.0).contains(&v)) {
                 return Err(fail(format!("{label}: {key} must be 0 to 1.")));
             }
-        }
     }
-    if let Some(ew) = knobs.get("edgeWidth") {
-        if !ew.as_f64().is_some_and(|v| v.is_finite() && (0.0..=100.0).contains(&v)) {
+    if let Some(ew) = knobs.get("edgeWidth")
+        && !ew.as_f64().is_some_and(|v| v.is_finite() && (0.0..=100.0).contains(&v)) {
             return Err(fail(format!("{label}: edgeWidth must be 0 to 100.")));
         }
-    }
-    if let Some(ec) = knobs.get("edgeColor") {
-        if !ec.as_str().is_some_and(|s| s.starts_with('#') && (s.len() == 7 || s.len() == 9)) {
+    if let Some(ec) = knobs.get("edgeColor")
+        && !ec.as_str().is_some_and(|s| s.starts_with('#') && (s.len() == 7 || s.len() == 9)) {
             return Err(fail(format!("{label}: edgeColor must be a hex color.")));
         }
-    }
     Ok(())
 }
 
@@ -288,6 +284,7 @@ fn normalize_transition(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_effect_anim(
     name: impl Into<String>,
     effect: &str,
@@ -720,14 +717,13 @@ pub fn plan_sequence(
         knobs: BTreeMap::new(),
     };
     let fallback = normalize_transition(op.transition.as_ref(), Some(&default_cut), "transition")?;
-    if let Some(ref list) = op.transitions {
-        if list.len() != parts.len() - 1 {
+    if let Some(ref list) = op.transitions
+        && list.len() != parts.len() - 1 {
             return Err(fail(format!(
                 "transitions must list {} transitions, one between each pair of scenes.",
                 parts.len() - 1
             )));
         }
-    }
     let mut transitions = Vec::with_capacity(parts.len() - 1);
     for idx in 0..(parts.len() - 1) {
         let item = op.transitions.as_ref().and_then(|l| l.get(idx));

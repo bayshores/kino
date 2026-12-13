@@ -598,8 +598,7 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                             None => dropped.push("compute.draftWidth: invalid draft width".to_string()),
                         },
                         "frameCacheMegabytes" => match field_val.as_u64().filter(|&n| {
-                            n >= SettingsBounds::CACHE_MEGABYTES.min
-                                && n <= SettingsBounds::CACHE_MEGABYTES.max
+                            (SettingsBounds::CACHE_MEGABYTES.min..=SettingsBounds::CACHE_MEGABYTES.max).contains(&n)
                         }) {
                             Some(n) => settings.compute.frame_cache_megabytes = n,
                             None => dropped.push("compute.frameCacheMegabytes: out of bounds".to_string()),
@@ -619,8 +618,7 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                             if field_val.as_str() == Some("auto") {
                                 settings.compute.frames_at_once = FramesAtOnce::Auto(FramesAtOnceAuto::Auto);
                             } else if let Some(n) = field_val.as_u64().filter(|&n| {
-                                n >= SettingsBounds::FRAMES_AT_ONCE.min
-                                    && n <= SettingsBounds::FRAMES_AT_ONCE.max
+                                (SettingsBounds::FRAMES_AT_ONCE.min..=SettingsBounds::FRAMES_AT_ONCE.max).contains(&n)
                             }) {
                                 settings.compute.frames_at_once = FramesAtOnce::Count(n as u32);
                             } else {
@@ -628,15 +626,13 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                             }
                         }
                         "keepFreePercent" => match field_val.as_u64().filter(|&n| {
-                            n >= SettingsBounds::KEEP_FREE_PERCENT.min
-                                && n <= SettingsBounds::KEEP_FREE_PERCENT.max
+                            (SettingsBounds::KEEP_FREE_PERCENT.min..=SettingsBounds::KEEP_FREE_PERCENT.max).contains(&n)
                         }) {
                             Some(n) => settings.compute.keep_free_percent = n,
                             None => dropped.push("compute.keepFreePercent: out of bounds".to_string()),
                         },
                         "renderCacheMegabytes" => match field_val.as_u64().filter(|&n| {
-                            n >= SettingsBounds::CACHE_MEGABYTES.min
-                                && n <= SettingsBounds::CACHE_MEGABYTES.max
+                            (SettingsBounds::CACHE_MEGABYTES.min..=SettingsBounds::CACHE_MEGABYTES.max).contains(&n)
                         }) {
                             Some(n) => settings.compute.render_cache_megabytes = n,
                             None => dropped.push("compute.renderCacheMegabytes: out of bounds".to_string()),
@@ -646,8 +642,7 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                             None => dropped.push("compute.previewCache: must be true or false".to_string()),
                         },
                         "previewCacheMegabytes" => match field_val.as_u64().filter(|&n| {
-                            n >= SettingsBounds::CACHE_MEGABYTES.min
-                                && n <= SettingsBounds::CACHE_MEGABYTES.max
+                            (SettingsBounds::CACHE_MEGABYTES.min..=SettingsBounds::CACHE_MEGABYTES.max).contains(&n)
                         }) {
                             Some(n) => settings.compute.preview_cache_megabytes = n,
                             None => dropped.push("compute.previewCacheMegabytes: out of bounds".to_string()),
@@ -761,9 +756,10 @@ pub fn load_settings(stored: &Value) -> (DashboardSettings, Vec<String>) {
                             }
                         }
                         "scrimOpacity" => {
-                            match field_val.as_u64().filter(|&n| {
-                                n >= SettingsBounds::SCRIM_OPACITY.min
-                                    && n <= SettingsBounds::SCRIM_OPACITY.max
+                            match field_val.as_u64().filter(|n| {
+                                (SettingsBounds::SCRIM_OPACITY.min
+                                    ..=SettingsBounds::SCRIM_OPACITY.max)
+                                    .contains(n)
                             }) {
                                 Some(n) => settings.appearance.scrim_opacity = n,
                                 None => dropped.push(

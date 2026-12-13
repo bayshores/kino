@@ -625,11 +625,10 @@ fn style_for(
     }
     let keys: Vec<String> = style.keys().cloned().collect();
     for k in keys {
-        if style.get(&k).map(|v| v.as_str()) == Some("inherit") {
-            if let Some(parent_val) = inherited.get(&k) {
+        if style.get(&k).map(|v| v.as_str()) == Some("inherit")
+            && let Some(parent_val) = inherited.get(&k) {
                 style.insert(k, parent_val.clone());
             }
-        }
     }
     let fill_rule = style
         .get("fill-rule")
@@ -743,13 +742,12 @@ fn parse_gradient(
     if node.attribute("gradientUnits").unwrap_or("objectBoundingBox") != "objectBoundingBox" {
         return Err(fail("userSpaceOnUse gradients cannot be represented faithfully."));
     }
-    if let Some(tr) = node.attribute("gradientTransform") {
-        if !is_identity_gradient_transform(tr) {
+    if let Some(tr) = node.attribute("gradientTransform")
+        && !is_identity_gradient_transform(tr) {
             return Err(fail(
                 "gradientTransform cannot be represented by this layer model.",
             ));
         }
-    }
     if node.attribute("spreadMethod").unwrap_or("pad") != "pad" {
         return Err(fail("Only pad-spread gradients are supported."));
     }
@@ -785,11 +783,10 @@ fn parse_gradient(
         op_map.insert("opacity".to_string(), opacity_str.to_string());
         let opacity = parse_opacity(&op_map, "opacity")?;
         let color = with_opacity(color_val, opacity, "gradient stop color")?;
-        if let Some(last) = stops.last() {
-            if offset < last.offset {
+        if let Some(last) = stops.last()
+            && offset < last.offset {
                 return Err(fail("Gradient stop offsets must be ordered."));
             }
-        }
         stops.push(GradientStop { offset, color });
     }
     if stops.len() < 2 {
@@ -1055,7 +1052,7 @@ fn parse_text_style(
         ));
     }
     let font_size = parse_length(Some(raw_fs), 16.0, viewport.1, &format!("{label} font-size"), true)?;
-    if !(font_size > 0.0) || font_size > 10_000.0 {
+    if font_size.is_nan() || font_size <= 0.0 || font_size > 10_000.0 {
         return Err(fail(format!(
             "{label} font-size must be from 0 to 10,000 pixels."
         )));
@@ -1280,12 +1277,11 @@ fn parse_text(
     for run in &runs {
         let delta = text_style_delta(&run.style, &base);
         if !delta.is_empty() {
-            if let Some(last) = text_style_ranges.last_mut() {
-                if last.end == run.start && last.style == delta {
+            if let Some(last) = text_style_ranges.last_mut()
+                && last.end == run.start && last.style == delta {
                     last.end = run.end;
                     continue;
                 }
-            }
             text_style_ranges.push(TextStyleRange {
                 start: run.start,
                 end: run.end,
@@ -1327,8 +1323,8 @@ fn parse_text(
     let width = width_acc.max(1.0);
 
     let mut line_height = 1.2;
-    if let Some(raw_lh) = style.get("line-height") {
-        if raw_lh != "normal" {
+    if let Some(raw_lh) = style.get("line-height")
+        && raw_lh != "normal" {
             if let Ok(parsed_lh) = raw_lh.trim().parse::<f64>() {
                 if parsed_lh.is_finite() && parsed_lh > 0.0 && parsed_lh <= 100.0 {
                     line_height = parsed_lh;
@@ -1345,7 +1341,6 @@ fn parse_text(
                 );
             }
         }
-    }
     let max_fs = runs
         .iter()
         .map(|r| r.style.font_size)
@@ -1404,11 +1399,10 @@ fn inspect_tree(root: Node<'_, '_>) -> Result<(), GeomError> {
             )));
         }
         let tag = node.tag_name().name();
-        if let Some(ns) = node.tag_name().namespace() {
-            if ns != SVG_NS {
+        if let Some(ns) = node.tag_name().namespace()
+            && ns != SVG_NS {
                 return Err(fail("elements from non-SVG namespaces are unsupported."));
             }
-        }
         if is_blocked_tag(tag) {
             return Err(fail(format!(
                 "<{tag}> elements are executable, linked, animated, or unsupported."
@@ -1493,16 +1487,14 @@ fn root_dimensions(
     if width < 1.0 || height < 1.0 {
         return Err(fail("root width and height must be at least one pixel."));
     }
-    if raw_w.is_none() && raw_h.is_some() {
-        if let Some(vb) = view_box {
+    if raw_w.is_none() && raw_h.is_some()
+        && let Some(vb) = view_box {
             width = height * (vb.width / vb.height);
         }
-    }
-    if raw_h.is_none() && raw_w.is_some() {
-        if let Some(vb) = view_box {
+    if raw_h.is_none() && raw_w.is_some()
+        && let Some(vb) = view_box {
             height = width * (vb.height / vb.width);
         }
-    }
     if width > 65_536.0 || height > 65_536.0 {
         return Err(fail(
             "root width and height must fit within the 65,536-pixel project limit.",
@@ -1854,7 +1846,7 @@ fn parse_element(
                 ));
             }
             let mut pts = Vec::with_capacity(nums.len() / 2);
-            for pair in nums.chunks_exact(2) {
+            for pair in nums.as_chunks::<2>().0 {
                 pts.push(Point::new(pair[0], pair[1]));
             }
             let b = BoundingBox::from_points(&pts).unwrap_or(BoundingBox::ZERO);
@@ -2234,11 +2226,10 @@ pub fn import_svg(
     if root.tag_name().name() != "svg" {
         return Err(fail("the document root must be <svg>."));
     }
-    if let Some(ns) = root.tag_name().namespace() {
-        if ns != SVG_NS {
+    if let Some(ns) = root.tag_name().namespace()
+        && ns != SVG_NS {
             return Err(fail("the root element must use the SVG namespace."));
         }
-    }
 
     inspect_tree(root)?;
 
@@ -2303,8 +2294,8 @@ pub fn import_svg(
         }
     }
 
-    if let Some(ref name) = options.name {
-        if !name.is_empty() {
+    if let Some(ref name) = options.name
+        && !name.is_empty() {
             let root_indices: Vec<usize> = items
                 .iter()
                 .enumerate()
@@ -2339,7 +2330,6 @@ pub fn import_svg(
                 }
             }
         }
-    }
 
     Ok(ImportedSvgDocument {
         width,

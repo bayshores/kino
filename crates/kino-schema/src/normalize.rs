@@ -325,14 +325,13 @@ fn normalize_scene_value(
 
     let is_component = require_bool(scene.get("isComponent"), &format!("{path}.isComponent"))?;
     scene.insert("isComponent".to_string(), Value::Bool(is_component));
-    if let Some(cp) = scene.get("componentPlayback") {
-        if !matches!(cp.as_str(), Some("content" | "scene")) {
+    if let Some(cp) = scene.get("componentPlayback")
+        && !matches!(cp.as_str(), Some("content" | "scene")) {
             return Err(SchemaError::validation(
                 format!("{path}.componentPlayback"),
                 "must be content or scene",
             ));
         }
-    }
 
     let raw_layers = require_array(
         scene.get("layers").unwrap_or(&Value::Null),
@@ -464,14 +463,13 @@ fn normalize_layer_value(
         }
     }
 
-    if let Some(lso) = raw_obj.get("legacyStyleOverrides") {
-        if layer_type != LayerType::Component || lso.as_bool() != Some(true) {
+    if let Some(lso) = raw_obj.get("legacyStyleOverrides")
+        && (layer_type != LayerType::Component || lso.as_bool() != Some(true)) {
             return Err(SchemaError::validation(
                 format!("{path}.legacyStyleOverrides"),
                 "is only a migration marker on component instances",
             ));
         }
-    }
 
     // Key legacy normalization: missing mediaFreeze -> "both" on video layers, null -> "none".
     match raw_obj.get("mediaFreeze") {
@@ -601,8 +599,8 @@ fn normalize_layer_value(
         ));
     }
     require_number(layer.get("radius"), &format!("{path}.radius"), 0.0, MAX_DIMENSION)?;
-    if let Some(radii_val) = layer.get("cornerRadii") {
-        if !radii_val.is_null() {
+    if let Some(radii_val) = layer.get("cornerRadii")
+        && !radii_val.is_null() {
             let radii = require_array(radii_val, &format!("{path}.cornerRadii"), 4)?;
             if radii.len() != 4 {
                 return Err(SchemaError::validation(
@@ -614,7 +612,6 @@ fn normalize_layer_value(
                 require_number(Some(r), &format!("{path}.cornerRadii[{i}]"), 0.0, MAX_DIMENSION)?;
             }
         }
-    }
 
     require_number(layer.get("donut"), &format!("{path}.donut"), 0.0, 1.0)?;
     require_number(layer.get("sweep"), &format!("{path}.sweep"), 0.0, 1.0)?;
@@ -759,11 +756,10 @@ fn normalize_layer_value(
     }
 
     // Shadow, stacked shadows, stacked strokes
-    if let Some(shadow_val) = layer.get("shadow") {
-        if !shadow_val.is_null() {
+    if let Some(shadow_val) = layer.get("shadow")
+        && !shadow_val.is_null() {
             validate_shadow_value(shadow_val, &format!("{path}.shadow"))?;
         }
-    }
     match layer.get("shadows").cloned() {
         None | Some(Value::Null) => {
             layer.remove("shadows");
@@ -912,16 +908,15 @@ fn normalize_layer_value(
 
     // Vector path fields
     require_string(layer.get("path"), &format!("{path}.path"), MAX_STRING_LENGTH)?;
-    if let Some(cf) = layer.get("convertedFrom") {
-        if layer_type != LayerType::Path
-            || !matches!(cf.as_str(), Some("rectangle" | "ellipse" | "star"))
+    if let Some(cf) = layer.get("convertedFrom")
+        && (layer_type != LayerType::Path
+            || !matches!(cf.as_str(), Some("rectangle" | "ellipse" | "star")))
         {
             return Err(SchemaError::validation(
                 format!("{path}.convertedFrom"),
                 "must identify a rectangle, ellipse, or star converted to a path",
             ));
         }
-    }
     if layer_type == LayerType::Path {
         if !matches!(
             layer.get("fillRule").and_then(Value::as_str),
@@ -1177,14 +1172,13 @@ fn normalize_media_timing(
             Some(Value::Null) => {
                 layer.remove(key);
             }
-            Some(_) => {
-                if !allowed.contains(&layer_type) {
-                    return Err(SchemaError::validation(
-                        format!("{path}.{key}"),
-                        format!("not supported on a {} layer", layer_type.as_str()),
-                    ));
-                }
+            Some(_) if !allowed.contains(&layer_type) => {
+                return Err(SchemaError::validation(
+                    format!("{path}.{key}"),
+                    format!("not supported on a {} layer", layer_type.as_str()),
+                ));
             }
+            Some(_) => {}
         }
     }
     if let Some(v) = layer.get("mediaSpeed") {
@@ -1212,28 +1206,29 @@ fn normalize_media_timing(
             require_number(Some(v), &format!("{path}.frameRate"), 1.0, 120.0)?;
         }
     }
-    if let Some(v) = layer.get("mediaInterpolation") {
-        if !matches!(v.as_str(), Some("nearest" | "blend" | "flow")) {
+    if let Some(v) = layer.get("mediaInterpolation")
+        && !matches!(v.as_str(), Some("nearest" | "blend" | "flow")) {
             return Err(SchemaError::validation(
                 format!("{path}.mediaInterpolation"),
                 "must be nearest, blend, flow",
             ));
         }
-    }
-    if let Some(v) = layer.get("mediaPitch") {
-        if !matches!(v.as_str(), Some("keep" | "follow")) {
+    if let Some(v) = layer.get("mediaPitch")
+        && !matches!(v.as_str(), Some("keep" | "follow")) {
             return Err(SchemaError::validation(
                 format!("{path}.mediaPitch"),
                 "must be keep or follow",
             ));
         }
-    }
     if let Some(v) = layer.get("mediaMotionBlur") {
         require_number(Some(v), &format!("{path}.mediaMotionBlur"), 0.0, MAX_SHUTTER_ANGLE)?;
     }
     if let Some(v) = layer.get("mediaReverse") {
         let rev = require_bool(Some(v), &format!("{path}.mediaReverse"))?;
-        if rev && !(media_dur > 0.0) && !(layer_type != LayerType::Image && media_src_dur > 0.0) {
+        if rev
+            && (media_dur.is_nan() || media_dur <= 0.0)
+            && !(layer_type != LayerType::Image && media_src_dur > 0.0)
+        {
             return Err(SchemaError::validation(
                 format!("{path}.mediaReverse"),
                 "needs a known end: set mediaDuration or mediaSourceDuration",
@@ -1743,14 +1738,13 @@ fn normalize_animation_value(
                         "keepStill is only available on ranged effects",
                     ));
                 }
-            } else if let Some(ks) = anim.get("keepStill") {
-                if !matches!(ks.as_str(), Some("off" | "start" | "end" | "both")) {
+            } else if let Some(ks) = anim.get("keepStill")
+                && !matches!(ks.as_str(), Some("off" | "start" | "end" | "both")) {
                     return Err(SchemaError::validation(
                         format!("{path}.keepStill"),
                         "must be off, start, end, or both",
                     ));
                 }
-            }
             Ok(raw)
         }
         "in" | "out" | "custom" => {
@@ -1918,16 +1912,16 @@ fn validate_components(scenes: &mut [Value]) -> Result<(), SchemaError> {
         } else {
             false
         };
-        if remove {
-            if let Some(obj) = scene.as_object_mut() {
+        if remove
+            && let Some(obj) = scene.as_object_mut() {
                 obj.remove("bulkVariant");
             }
-        }
     }
 
     // Build lookup of scene metadata for cycle/depth/size checks.
-    let mut scene_info: HashMap<String, (bool, f64, f64, Vec<(String, Option<String>)>)> =
-        HashMap::with_capacity(scenes.len());
+    type SceneInfoEntry = (bool, f64, f64, Vec<(String, Option<String>)>);
+    type SceneInfoMap = HashMap<String, SceneInfoEntry>;
+    let mut scene_info: SceneInfoMap = HashMap::with_capacity(scenes.len());
     let mut scene_layer_types: HashMap<String, HashMap<String, String>> = HashMap::new();
     for scene in scenes.iter() {
         let sid = scene.get("id").and_then(Value::as_str).unwrap_or("").to_string();
@@ -1959,7 +1953,7 @@ fn validate_components(scenes: &mut [Value]) -> Result<(), SchemaError> {
     fn visit(
         sid: &str,
         chain: &mut Vec<String>,
-        scene_info: &HashMap<String, (bool, f64, f64, Vec<(String, Option<String>)>)>,
+        scene_info: &SceneInfoMap,
         counts: &mut HashMap<String, (usize, usize)>,
     ) -> Result<(usize, usize), SchemaError> {
         if chain.iter().any(|c| c == sid) {
@@ -2097,8 +2091,8 @@ fn validate_components(scenes: &mut [Value]) -> Result<(), SchemaError> {
                             "must be an object with at least one overridden property",
                         ));
                     }
-                    if legacy_styles && segments.len() == 1 {
-                        if let Some(target_type) = scene_layer_types
+                    if legacy_styles && segments.len() == 1
+                        && let Some(target_type) = scene_layer_types
                             .get(&target_id)
                             .and_then(|m| m.get(segments[0]))
                         {
@@ -2107,7 +2101,6 @@ fn validate_components(scenes: &mut [Value]) -> Result<(), SchemaError> {
                                 empty_paths.push(comp_path.clone());
                             }
                         }
-                    }
                 }
                 for p in empty_paths {
                     overrides_map.remove(&p);
@@ -2707,8 +2700,8 @@ fn normalize_text_effect(
     out.insert("stagger".to_string(), serde_json::json!(stagger));
     out.insert("order".to_string(), Value::String(order.to_string()));
 
-    if let Some(seed_val) = obj.get("orderSeed") {
-        if !seed_val.is_null() {
+    if let Some(seed_val) = obj.get("orderSeed")
+        && !seed_val.is_null() {
             if order != "random" {
                 return Err(SchemaError::validation(
                     format!("{path}.orderSeed"),
@@ -2718,26 +2711,23 @@ fn normalize_text_effect(
             let seed = require_integer(Some(seed_val), &format!("{path}.orderSeed"), 0, 4_294_967_295)?;
             out.insert("orderSeed".to_string(), serde_json::json!(seed));
         }
-    }
     if let Some(int_val) = obj.get("intensity") {
         let i = require_integer(Some(int_val), &format!("{path}.intensity"), 0, 100)?;
         out.insert("intensity".to_string(), serde_json::json!(i));
     }
-    if let Some(sm_val) = obj.get("smoothing") {
-        if !sm_val.is_null() {
+    if let Some(sm_val) = obj.get("smoothing")
+        && !sm_val.is_null() {
             let sm = EasingSpec::from_value(sm_val)
                 .map_err(|msg| SchemaError::validation(format!("{path}.smoothing"), msg))?;
             out.insert("smoothing".to_string(), sm.to_value());
         }
-    }
-    if let Some(smi_val) = obj.get("smoothingIntensity") {
-        if !smi_val.is_null() {
+    if let Some(smi_val) = obj.get("smoothingIntensity")
+        && !smi_val.is_null() {
             let i = require_integer(Some(smi_val), &format!("{path}.smoothingIntensity"), 0, 100)?;
             out.insert("smoothingIntensity".to_string(), serde_json::json!(i));
         }
-    }
-    if let Some(range_val) = obj.get("range") {
-        if !range_val.is_null() {
+    if let Some(range_val) = obj.get("range")
+        && !range_val.is_null() {
             if unit == "layer" {
                 return Err(SchemaError::validation(
                     format!("{path}.range"),
@@ -2746,7 +2736,6 @@ fn normalize_text_effect(
             }
             out.insert("range".to_string(), range_val.clone());
         }
-    }
     let is_slide = matches!(
         preset,
         "slide-up" | "slide-down" | "slide-left" | "slide-right"

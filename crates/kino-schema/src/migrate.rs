@@ -61,8 +61,8 @@ fn scene_to_version_3(mut scene: Value) -> Value {
     }
 
     let mut background_enabled = true;
-    if let Some(bg_str) = obj.get("background").and_then(Value::as_str) {
-        if zero_alpha_hex_regex().is_match(bg_str) {
+    if let Some(bg_str) = obj.get("background").and_then(Value::as_str)
+        && zero_alpha_hex_regex().is_match(bg_str) {
             background_enabled = false;
             let replacement = if bg_str.eq_ignore_ascii_case("#00000000") {
                 "#ffffff".to_string()
@@ -73,7 +73,6 @@ fn scene_to_version_3(mut scene: Value) -> Value {
             };
             obj.insert("background".to_string(), Value::String(replacement));
         }
-    }
 
     obj.insert(
         "backgroundEnabled".to_string(),
@@ -114,11 +113,10 @@ fn layer_to_version_4(mut layer: Value) -> Value {
                 serde_json::json!(["stroke", "corners"]),
             );
         }
-        "component" => {
-            if obj.get("componentOverrides").is_some_and(is_truthy_json) {
+        "component"
+            if obj.get("componentOverrides").is_some_and(is_truthy_json) => {
                 obj.insert("legacyStyleOverrides".to_string(), Value::Bool(true));
             }
-        }
         _ => {}
     }
     layer
@@ -139,17 +137,15 @@ pub fn migrate_scene_value(mut scene: Value, from_version: u32) -> Value {
         return scene;
     }
     for step in from_version..DOCUMENT_VERSION {
-        if matches!(step, 1 | 3) {
-            if let Some(obj) = scene.as_object_mut() {
-                if let Some(Value::Array(layers)) = obj.remove("layers") {
+        if matches!(step, 1 | 3)
+            && let Some(obj) = scene.as_object_mut()
+                && let Some(Value::Array(layers)) = obj.remove("layers") {
                     let migrated = layers
                         .into_iter()
                         .map(|layer| apply_layer_step(layer, step))
                         .collect();
                     obj.insert("layers".to_string(), Value::Array(migrated));
                 }
-            }
-        }
         if step == 2 {
             scene = scene_to_version_3(scene);
         }

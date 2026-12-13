@@ -1555,15 +1555,14 @@ pub fn stroke_trim(contours: &[Contour], start: f64, end: f64, offset: f64) -> V
                 }
                 acc = seg_end;
             }
-            if let Some(st) = piece_start {
-                if !piece_segs.is_empty() {
+            if let Some(st) = piece_start
+                && !piece_segs.is_empty() {
                     out.push(Contour {
                         start: st,
                         segments: piece_segs,
                         closed: false,
                     });
                 }
-            }
         }
     }
     out

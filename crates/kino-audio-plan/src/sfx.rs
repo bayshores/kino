@@ -180,7 +180,7 @@ fn pitch_fall(track: &[(f64, f64)]) -> i32 {
 
 /// Measure envelope, spectral, and pitch-sweep features of mono PCM samples (`soundFeatures`).
 pub fn sound_features(samples: &[f32], sample_rate: f64) -> Option<SoundFeatures> {
-    if samples.is_empty() || !(sample_rate > 0.0) {
+    if samples.is_empty() || sample_rate.is_nan() || sample_rate <= 0.0 {
         return None;
     }
     let (db, width) = envelope_db(samples, sample_rate, ENVELOPE_SECONDS);
@@ -194,15 +194,15 @@ pub fn sound_features(samples: &[f32], sample_rate: f64) -> Option<SoundFeatures
         }
     }
     let top = db[loudest];
-    if !(top > -90.0) {
+    if top.is_nan() || top <= -90.0 {
         return None;
     }
     let win_sec = |idx: usize| (idx * width) as f64 / sample_rate;
     let first = db.iter().position(|&v| v >= top - 40.0)?;
     let last = db.iter().rposition(|&v| v >= top - 40.0)?;
     let mut rise = loudest;
-    for i in first..=loudest {
-        if db[i] >= top - 20.0 {
+    for (i, &v) in db.iter().enumerate().take(loudest + 1).skip(first) {
+        if v >= top - 20.0 {
             rise = i;
             break;
         }
@@ -287,7 +287,7 @@ pub fn sound_features(samples: &[f32], sample_rate: f64) -> Option<SoundFeatures
         .iter()
         .map(|f| f.energy)
         .fold(0.0_f64, f64::max);
-    if !(loudest_frame > 0.0) {
+    if loudest_frame.is_nan() || loudest_frame <= 0.0 {
         return None;
     }
 
@@ -302,7 +302,10 @@ pub fn sound_features(samples: &[f32], sample_rate: f64) -> Option<SoundFeatures
     let mut track: Vec<(f64, f64)> = Vec::new();
 
     for frame in &frames {
-        if !(frame.energy > 0.0) || 10.0 * (frame.energy / loudest_frame).log10() < -30.0 {
+        if frame.energy.is_nan()
+            || frame.energy <= 0.0
+            || 10.0 * (frame.energy / loudest_frame).log10() < -30.0
+        {
             continue;
         }
         if 10.0 * (frame.energy / loudest_frame).log10() >= -20.0 && lowest_tonal_bin < half {
@@ -315,8 +318,8 @@ pub fn sound_features(samples: &[f32], sample_rate: f64) -> Option<SoundFeatures
             let a = top_k.saturating_sub(NEIGHBORS).max(1);
             let b = (top_k + NEIGHBORS).min(half - 1);
             let mut mean_log = 0.0_f64;
-            for k in a..=b {
-                mean_log += (frame.power[k] + 1e-20).log10();
+            for &power in &frame.power[a..=b] {
+                mean_log += (power + 1e-20).log10();
             }
             mean_log /= (b - a + 1) as f64;
             if 10.0 * ((frame.power[top_k] + 1e-20).log10() - mean_log) >= PEAK_DB {
@@ -325,17 +328,17 @@ pub fn sound_features(samples: &[f32], sample_rate: f64) -> Option<SoundFeatures
         }
 
         let mut sum_f = 0.0_f64;
-        for k in 1..half {
-            sum_f += k as f64 * bin_hz * frame.power[k];
+        for (k, &power) in frame.power.iter().enumerate().take(half).skip(1) {
+            sum_f += k as f64 * bin_hz * power;
         }
         let c = sum_f / frame.energy;
         let mut sum_spread = 0.0_f64;
         let mut low_energy = 0.0_f64;
-        for k in 1..half {
+        for (k, &power) in frame.power.iter().enumerate().take(half).skip(1) {
             let hz = k as f64 * bin_hz;
-            sum_spread += (hz - c).powi(2) * frame.power[k];
+            sum_spread += (hz - c).powi(2) * power;
             if hz < 150.0 {
-                low_energy += frame.power[k];
+                low_energy += power;
             }
         }
 
@@ -363,7 +366,7 @@ pub fn sound_features(samples: &[f32], sample_rate: f64) -> Option<SoundFeatures
         low += low_energy;
     }
 
-    if !(weight > 0.0) {
+    if weight.is_nan() || weight <= 0.0 {
         return None;
     }
     let tonality = if upper > 0.0 { tonal / upper } else { 0.0 };
@@ -866,21 +869,19 @@ pub fn sound_family(words: &str, clap: &[(String, f64)], facts: Option<&SoundFac
         }
     }
     for (rank, (label, score)) in clap.iter().take(3).enumerate() {
-        if *score >= CLAP_MIN {
-            if let Some(&(_, fam)) = SOUND_LABELS.iter().find(|&&(name, _)| name == label.as_str()) {
+        if *score >= CLAP_MIN
+            && let Some(&(_, fam)) = SOUND_LABELS.iter().find(|&&(name, _)| name == label.as_str()) {
                 add(fam, CLAP_POINTS[rank]);
             }
-        }
     }
     if let Some(f) = facts {
         if is_laser_sweep(f.tonality, f.fall) {
             add("sci-fi", (f.fall as f64 / 8.0).min(3.0));
         }
-        if let Some(kind) = f.kind.as_deref() {
-            if let Some(fam) = kind_family(kind) {
+        if let Some(kind) = f.kind.as_deref()
+            && let Some(fam) = kind_family(kind) {
                 add(fam, 1.0);
             }
-        }
     }
     let mut entries: Vec<(&'static str, f64)> = points.into_iter().collect();
     entries.sort_by(|a, b| {
@@ -895,11 +896,10 @@ pub fn sound_family(words: &str, clap: &[(String, f64)], facts: Option<&SoundFac
 
 /// Resolve a sound's family from its `heard` record or id/words (`familyOfSound`).
 pub fn family_of_sound(id: &str, words: &str, heard: Option<&HeardRecord>) -> String {
-    if let Some(h) = heard {
-        if !h.family.is_empty() {
+    if let Some(h) = heard
+        && !h.family.is_empty() {
             return h.family.clone();
         }
-    }
     let combined = format!("{id} {words}");
     for &fam in THEMED_FAMILIES {
         if matches_family_words(fam, &combined) {
@@ -962,11 +962,10 @@ pub fn name_and_use(answer: &str) -> (String, String) {
         "used as",
         "used to",
     ] {
-        if let Some(pos) = find_word_boundary(&rest_lower, kw) {
-            if pos > 0 {
+        if let Some(pos) = find_word_boundary(&rest_lower, kw)
+            && pos > 0 {
                 cut = Some(cut.map_or(pos, |c| c.min(pos)));
             }
-        }
     }
     match cut {
         None => (clip(rest, 60), String::new()),
@@ -1218,9 +1217,9 @@ pub fn visible_actions(
                 tag: "clip impact".to_string(),
                 layer: event.layer.clone(),
             });
-        } else if event.kind == "light" {
-            if let Some(from) = event.from {
-                if from.is_finite() && event.at - from <= LIGHT_FRAMES / fps + 1e-6 {
+        } else if event.kind == "light"
+            && let Some(from) = event.from
+                && from.is_finite() && event.at - from <= LIGHT_FRAMES / fps + 1e-6 {
                     raw.push(RawAction {
                         at: event.at,
                         kind: "flash",
@@ -1228,8 +1227,6 @@ pub fn visible_actions(
                         layer: event.layer.clone(),
                     });
                 }
-            }
-        }
     }
 
     let kind_rank = |k: &str| KIND_ORDER.iter().position(|&x| x == k).unwrap_or(99);
@@ -1517,15 +1514,14 @@ pub fn sound_placement(
     let mut loudest: Option<(usize, f64)> = None;
     if let Some(c) = curve {
         for (idx, val_opt) in c.momentary.iter().enumerate() {
-            if let Some(val) = *val_opt {
-                if val.is_finite()
+            if let Some(val) = *val_opt
+                && val.is_finite()
                     && val > -70.0
                     && idx as f64 * step >= media_offset - step / 2.0
                     && loudest.is_none_or(|(_, best_v)| val > best_v)
                 {
                     loudest = Some((idx, val));
                 }
-            }
         }
     }
 
@@ -1611,7 +1607,7 @@ pub fn louder_sound(
     let eff = placement.effect?;
     let short = round1(bed - eff - 20.0 * placement.volume.log10() - under);
     let own = own.filter(|v| v.is_finite())?;
-    if !(short > 0.05) {
+    if short.is_nan() || short <= 0.05 {
         return None;
     }
     let mut louder: Vec<(&PoolSound, f64)> = pool
@@ -1672,12 +1668,15 @@ pub struct EffectRoom {
 
 pub fn effect_room(mix: f64, rest: f64, own: f64, ceiling: f64) -> Option<EffectRoom> {
     let share = mix - rest;
-    if !(share > 0.0) || !(rest < ceiling) {
+    if share.is_nan()
+        || share <= 0.0
+        || rest.partial_cmp(&ceiling) != Some(std::cmp::Ordering::Less)
+    {
         return None;
     }
     let floor2 = |v: f64| (100.0 * v).floor() / 100.0;
     let mut factor = if own > ceiling { ceiling / own } else { 1.0 };
-    if !(rest > 0.0) {
+    if rest.is_nan() || rest <= 0.0 {
         return Some(EffectRoom {
             gain: 1.0,
             factor: floor2(factor.min(ceiling / share)),
@@ -1697,11 +1696,10 @@ pub fn effect_room(mix: f64, rest: f64, own: f64, ceiling: f64) -> Option<Effect
 
 /// Library catalog level for `louder_sound` (`catalogLevel`).
 pub fn catalog_level(lufs: Option<f64>, peak: Option<f64>) -> Option<f64> {
-    if let Some(l) = lufs {
-        if l.is_finite() && l > -70.0 {
+    if let Some(l) = lufs
+        && l.is_finite() && l > -70.0 {
             return Some(l);
         }
-    }
     peak.filter(|p| p.is_finite())
         .map(|p| p - PEAK_OVER_MOMENTARY)
 }
@@ -1863,7 +1861,7 @@ fn add_pump(layer: &mut Layer, range: MediaPlaybackRange, at: f64) -> Result<(),
         return Err(format!("it animates volume there ({})", busy.name()));
     }
     let level = round3(volume_at(layer, from));
-    if !(level > 0.0) {
+    if level.is_nan() || level <= 0.0 {
         return Err("it is silent there".to_string());
     }
     let low = round3(level * 10f64.powf(-PUMP_DB / 20.0));
@@ -2175,14 +2173,13 @@ pub fn apply_place_sounds(
             .filter(|e| matches!(e.kind.as_str(), "impact" | "flash"))
         {
             for bed_id in &op.beds {
-                if let Some(layer) = scene.layers.iter_mut().find(|l| l.id == *bed_id) {
-                    if let Some(range) = media_playback_range(layer, scene_duration) {
+                if let Some(layer) = scene.layers.iter_mut().find(|l| l.id == *bed_id)
+                    && let Some(range) = media_playback_range(layer, scene_duration) {
                         match add_pump(layer, range, entry.at) {
                             Ok(()) => pump_made.push((layer.id.clone(), entry.at)),
                             Err(reason) => pump_skipped.push((layer.id.clone(), entry.at, reason)),
                         }
                     }
-                }
             }
         }
     }
@@ -2420,8 +2417,8 @@ pub fn apply_place_sounds(
     }
 
     let mut song_move_reports = Vec::new();
-    if op.pass.is_some() {
-        if let Some(sm_input) = &op.song_moves {
+    if op.pass.is_some()
+        && let Some(sm_input) = &op.song_moves {
             let sm_op = SongMoveOp {
                 scene_id: scene_id.clone(),
                 layer_id: op.song.clone(),
@@ -2430,14 +2427,12 @@ pub fn apply_place_sounds(
                 actions: sm_input.actions.clone(),
                 fps: sm_input.fps,
             };
-            if let Ok(res) = apply_song_move_operation(document, &sm_op) {
-                if !res.moves.is_empty() {
+            if let Ok(res) = apply_song_move_operation(document, &sm_op)
+                && !res.moves.is_empty() {
                     summary_lines.push(res.summary);
                     song_move_reports = res.moves;
                 }
-            }
         }
-    }
 
     summary_lines.push(total_line);
     let _ = round_places(0.0, 2);

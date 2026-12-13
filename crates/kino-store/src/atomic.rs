@@ -121,6 +121,7 @@ pub fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<FileStamp> {
             .write(true)
             .create_new(true)
             .mode(FILE_MODE)
+            .custom_flags(O_NOFOLLOW)
             .open(&temp_path)?;
         file.write_all(bytes)?;
         file.sync_all()?;
@@ -128,6 +129,82 @@ pub fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<FileStamp> {
         drop(file);
         fs::rename(&temp_path, target)?;
         sync_dir_best_effort(parent);
+        Ok(stamp)
+    })();
+
+    if write_res.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    write_res
+}
+
+/// Atomically write `bytes` to `target` without per-call kernel `F_FULLFSYNC` or directory
+/// `fsync`, matching Node's `agent/state.mjs` and `agent/dashboard.mjs` atomic write path for
+/// ephemeral agent bookkeeping (`agent/projects/*.json`, `agent/dashboard.json`, etc.).
+///
+/// Preserves all security and crash-consistency guarantees:
+/// - Ensures parent directory exists (`0o700`) and rejects symlinked parent or target paths.
+/// - Creates a sibling temp file with `O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW` and `mode`.
+/// - Writes all bytes, reads `FileStamp`, closes, and atomically `rename`s over `target`.
+/// - Removes the temp file on any error so partial writes are never visible.
+pub fn write_atomic_fast(target: &Path, bytes: &[u8], mode: u32) -> io::Result<FileStamp> {
+    let parent = target.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "target path has no parent directory",
+        )
+    })?;
+    match fs::symlink_metadata(parent) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "target parent directory must not be a symbolic link.",
+                ));
+            }
+            if !meta.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "target parent path is not a directory.",
+                ));
+            }
+            if (meta.mode() & 0o777) != DIR_MODE {
+                fs::set_permissions(parent, fs::Permissions::from_mode(DIR_MODE))?;
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            ensure_private_dir(parent)?;
+        }
+        Err(err) => return Err(err),
+    }
+
+    if let Ok(meta) = fs::symlink_metadata(target)
+        && meta.file_type().is_symlink()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "target path must not be a symbolic link.",
+        ));
+    }
+
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let temp_name = format!(".{file_name}.{}.{}.tmp", std::process::id(), Uuid::new_v4());
+    let temp_path = parent.join(temp_name);
+
+    let write_res = (|| -> io::Result<FileStamp> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .custom_flags(O_NOFOLLOW)
+            .open(&temp_path)?;
+        file.write_all(bytes)?;
+        let stamp = FileStamp::from_metadata(&file.metadata()?);
+        drop(file);
+        fs::rename(&temp_path, target)?;
         Ok(stamp)
     })();
 

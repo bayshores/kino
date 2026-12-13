@@ -413,8 +413,8 @@ pub fn without_glued_tag(text: &str) -> String {
 }
 
 fn ends_line(text: &str) -> bool {
-    let trimmed = text.trim_end_matches(|c| matches!(c, '"' | '\'' | ')'));
-    trimmed.ends_with(|c| matches!(c, '.' | '?' | '!' | '…'))
+    let trimmed = text.trim_end_matches(['"', '\'', ')']);
+    trimmed.ends_with(['.', '?', '!', '…'])
 }
 
 fn ends_said(text: &str, no_space: bool) -> bool {
@@ -422,8 +422,8 @@ fn ends_said(text: &str, no_space: bool) -> bool {
         return true;
     }
     if no_space {
-        let trimmed = text.trim_end_matches(|c| matches!(c, '"' | '\'' | ')' | '」' | '』'));
-        return trimmed.ends_with(|c| matches!(c, '。' | '！' | '？'));
+        let trimmed = text.trim_end_matches(['"', '\'', ')', '」', '』']);
+        return trimmed.ends_with(['。', '！', '？']);
     }
     false
 }
@@ -447,11 +447,10 @@ fn is_speech_type(layer_type: LayerType) -> bool {
 }
 
 fn is_piece_of(head_base: &str, candidate_name: &str) -> bool {
-    if let Some(rest) = candidate_name.strip_prefix(head_base) {
-        if let Some(digits) = rest.strip_prefix('-') {
+    if let Some(rest) = candidate_name.strip_prefix(head_base)
+        && let Some(digits) = rest.strip_prefix('-') {
             return !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit());
         }
-    }
     false
 }
 
@@ -627,13 +626,11 @@ pub fn speech_flags(words: &[SpeechWord]) -> SpeechFlags {
             if is_maybe_word(&plain) {
                 flags.maybe.push(vec![word.index]);
             }
-            if plain == "you" {
-                if let Some(next) = words.get(pos + 1) {
-                    if plain_word(&next.text) == "know" {
+            if plain == "you"
+                && let Some(next) = words.get(pos + 1)
+                    && plain_word(&next.text) == "know" {
                         flags.maybe.push(vec![word.index, next.index]);
                     }
-                }
-            }
             if !is_maybe_word(&plain) && word.p < LOW_CONFIDENCE {
                 flags.low.push(vec![word.index]);
             }
@@ -800,11 +797,10 @@ pub fn speech_text(opts: &SpeechTextOptions<'_>) -> String {
         }
     }
 
-    if let Some(names) = &opts.transcript.names {
-        if !names.is_empty() {
+    if let Some(names) = &opts.transcript.names
+        && !names.is_empty() {
             lines.push(format!("heard with the project's names: {}", names.join(", ")));
         }
-    }
     if let Some(pinned) = opts.pinned {
         let joined = if pinned.is_empty() {
             "nothing".to_string()
@@ -850,12 +846,11 @@ pub fn speech_text(opts: &SpeechTextOptions<'_>) -> String {
     if !opts.cut.is_empty() {
         let mut runs: Vec<Vec<usize>> = Vec::new();
         for &idx in opts.cut {
-            if let Some(last_run) = runs.last_mut() {
-                if last_run.last().copied() == Some(idx.saturating_sub(1)) && idx > 0 {
+            if let Some(last_run) = runs.last_mut()
+                && last_run.last().copied() == Some(idx.saturating_sub(1)) && idx > 0 {
                     last_run.push(idx);
                     continue;
                 }
-            }
             runs.push(vec![idx]);
         }
         let all_text: HashMap<usize, &str> = opts
@@ -1056,22 +1051,20 @@ pub fn names_other_language(text: &str) -> bool {
             continue;
         }
         let mut next_idx = i + 1;
-        if let Some(&w) = words.get(next_idx) {
-            if w.eq_ignore_ascii_case("in") {
+        if let Some(&w) = words.get(next_idx)
+            && w.eq_ignore_ascii_case("in") {
                 next_idx += 1;
             }
-        }
         if let Some(&target) = words.get(next_idx) {
             if has_lower {
                 let mut chars = target.chars();
-                if let Some(first) = chars.next() {
-                    if first.is_ascii_uppercase()
+                if let Some(first) = chars.next()
+                    && first.is_ascii_uppercase()
                         && chars.clone().count() >= 1
                         && chars.all(|c| c.is_ascii_lowercase())
                     {
                         return true;
                     }
-                }
             } else if target.chars().all(|c| c.is_ascii_uppercase())
                 && !NOT_A_LANGUAGE.contains(&target)
             {
@@ -1083,7 +1076,7 @@ pub fn names_other_language(text: &str) -> bool {
 }
 
 fn closes_tag(text: &str, opened_here: bool) -> bool {
-    let trimmed = text.trim_end_matches(|c| matches!(c, '.' | ',' | '!' | '?'));
+    let trimmed = text.trim_end_matches(['.', ',', '!', '?']);
     if trimmed.ends_with(']') || trimmed.ends_with(')') {
         return true;
     }
@@ -1110,7 +1103,7 @@ pub fn read_clip_sound(transcript: &Transcript) -> ClipSoundSummary {
             continue;
         }
         if open.is_none()
-            && text.starts_with(|c| matches!(c, '[' | '(' | '*'))
+            && text.starts_with(['[', '(', '*'])
         {
             open = Some(i);
         }
@@ -1263,11 +1256,10 @@ pub fn read_clip_sound(transcript: &Transcript) -> ClipSoundSummary {
             close_line(&mut current, &mut lines, &mut voice);
             continue;
         }
-        if let Some((last_word, _)) = current.last() {
-            if word.start - last_word.end >= LONG_PAUSE {
+        if let Some((last_word, _)) = current.last()
+            && word.start - last_word.end >= LONG_PAUSE {
                 close_line(&mut current, &mut lines, &mut voice);
             }
-        }
         let end_now = ends_said(&text, no_space);
         current.push((word.clone(), text));
         if end_now {
@@ -1276,8 +1268,8 @@ pub fn read_clip_sound(transcript: &Transcript) -> ClipSoundSummary {
     }
     close_line(&mut current, &mut lines, &mut voice);
 
-    if language.is_some() {
-        if let Some(segments) = &transcript.english {
+    if language.is_some()
+        && let Some(segments) = &transcript.english {
             let mut glosses: Vec<Vec<String>> = vec![Vec::new(); lines.len()];
             for seg in segments {
                 let mut best: Option<usize> = None;
@@ -1300,7 +1292,6 @@ pub fn read_clip_sound(transcript: &Transcript) -> ClipSoundSummary {
                 }
             }
         }
-    }
 
     let mut free: Vec<TimeSpan> = voice
         .into_iter()
@@ -1309,12 +1300,11 @@ pub fn read_clip_sound(transcript: &Transcript) -> ClipSoundSummary {
     free.sort_by(|a, b| a.start.total_cmp(&b.start));
     let mut joined: Vec<TimeSpan> = Vec::new();
     for span in free {
-        if let Some(last) = joined.last_mut() {
-            if span.start - last.end < VOICE_JOIN {
+        if let Some(last) = joined.last_mut()
+            && span.start - last.end < VOICE_JOIN {
                 last.end = round3(last.end.max(span.end));
                 continue;
             }
-        }
         joined.push(TimeSpan {
             start: round3(span.start),
             end: round3(span.end),
@@ -1373,7 +1363,7 @@ pub fn sound_events(windows: &[SoundWindow], sure: f64) -> SoundEventsResult {
             .into_iter()
             .filter(|&(_, count)| count as f64 / sorted.len() as f64 >= BED_SHARE)
             .collect();
-        entries.sort_by(|a, b| b.1.cmp(&a.1));
+        entries.sort_by_key(|a| std::cmp::Reverse(a.1));
         entries.into_iter().map(|(l, _)| l.to_string()).collect()
     } else {
         Vec::new()
@@ -1385,17 +1375,19 @@ pub fn sound_events(windows: &[SoundWindow], sure: f64) -> SoundEventsResult {
         let end = w.t + w.d;
         let db = w.db.unwrap_or(-120.0);
         for (label, value) in &w.top {
-            if !(*value >= sure) {
+            if !matches!(
+                value.partial_cmp(&sure),
+                Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+            ) {
                 continue;
             }
-            if let Some(&idx) = open.get(label) {
-                if w.t <= events[idx].end + 1e-6 {
+            if let Some(&idx) = open.get(label)
+                && w.t <= events[idx].end + 1e-6 {
                     events[idx].end = round3(events[idx].end.max(end));
                     events[idx].sure = round3(events[idx].sure.max(*value));
                     events[idx].db = events[idx].db.max(db);
                     continue;
                 }
-            }
             let idx = events.len();
             events.push(SoundEvent {
                 label: label.clone(),
@@ -1413,7 +1405,7 @@ pub fn sound_events(windows: &[SoundWindow], sure: f64) -> SoundEventsResult {
     for w in &sorted {
         let db = w.db.unwrap_or(-120.0);
         for (label, value) in &w.top {
-            if !(*value < sure)
+            if value.partial_cmp(&sure) != Some(std::cmp::Ordering::Less)
                 || *value < SOUND_LISTED
                 || named.contains(label.as_str())
                 || bed.iter().any(|b| b == label)
@@ -1676,7 +1668,7 @@ pub fn caption_words_from_speech(
             meant: meant.clone(),
         });
     }
-    rules.sort_by(|a, b| b.parts.len().cmp(&a.parts.len()));
+    rules.sort_by_key(|a| std::cmp::Reverse(a.parts.len()));
 
     let spoken: Vec<&SpeechWord> = words
         .iter()
@@ -1764,12 +1756,11 @@ fn merged_intervals(list: &[TimeSpan]) -> Vec<TimeSpan> {
     sorted.sort_by(|a, b| a.start.total_cmp(&b.start));
     let mut out: Vec<TimeSpan> = Vec::new();
     for item in sorted {
-        if let Some(last) = out.last_mut() {
-            if item.start <= last.end + 1e-6 {
+        if let Some(last) = out.last_mut()
+            && item.start <= last.end + 1e-6 {
                 last.end = last.end.max(item.end);
                 continue;
             }
-        }
         out.push(item);
     }
     out
@@ -2041,11 +2032,10 @@ fn ripple_scene(
             ])
             .to_string();
             item.animations = ripple_animations(&item.animations, map);
-            if item.layer_type == LayerType::Component {
-                if let Some(cs) = item.component_start {
+            if item.layer_type == LayerType::Component
+                && let Some(cs) = item.component_start {
                     item.component_start = Some(map(cs));
                 }
-            }
             if has_media_play(item) {
                 item.media_start = map(item.media_start);
             }
@@ -2089,11 +2079,10 @@ fn ripple_scene(
         if let Some(tpl) = &mut scene.template {
             tpl.length = scene.duration;
         }
-        if let Some(comp) = &mut scene.composition {
-            if let Some(obj) = comp.as_object_mut() {
+        if let Some(comp) = &mut scene.composition
+            && let Some(obj) = comp.as_object_mut() {
                 obj.insert("duration".to_string(), serde_json::json!(scene.duration));
             }
-        }
     }
 
     let mut cues_moved = 0usize;
@@ -2169,11 +2158,10 @@ pub fn shift_scene(
             }
             if has_media_play(item) {
                 times.push(item.media_start);
-                if let Some(range) = media_playback_range(item, duration) {
-                    if range.end.is_finite() && range.end < duration - 1e-6 {
+                if let Some(range) = media_playback_range(item, duration)
+                    && range.end.is_finite() && range.end < duration - 1e-6 {
                         times.push(range.end);
                     }
-                }
             }
             if times.into_iter().any(inside) {
                 blockers.push(format!("\"{}\"", item.name));
@@ -2231,11 +2219,10 @@ pub fn shift_scene(
                 })
         });
     let saved_rhythm = document.rhythm.clone();
-    if staying {
-        if let Some(cues) = &mut document.cues {
+    if staying
+        && let Some(cues) = &mut document.cues {
             cues.retain(|c| !MUSIC_CUE_KINDS.contains(&c.kind));
         }
-    }
     let across: Vec<String> = document.scenes[scene_idx]
         .layers
         .iter()
@@ -2410,7 +2397,7 @@ fn morph_of(
             .find_map(|p| p.morph_in)
             .unwrap_or(MORPH_DEFAULT)),
         Some(MorphSetting::Seconds(v)) => {
-            if !(v >= MORPH_MIN && v <= MORPH_MAX) {
+            if !(MORPH_MIN..=MORPH_MAX).contains(&v) {
                 return Err(fail(
                     op_type,
                     format!(
@@ -2487,11 +2474,10 @@ fn remember_cut(
         return;
     }
     set_cut_words_extra(&mut made[0], &cut);
-    if let Some(names) = &transcript.names {
-        if !names.is_empty() {
+    if let Some(names) = &transcript.names
+        && !names.is_empty() {
             set_heard_with_extra(&mut made[0], Some(names));
         }
-    }
 }
 
 fn replace_pieces(scene: &mut Scene, old_ids: &HashSet<String>, first_id: &str, made: Vec<Layer>) {
@@ -2600,9 +2586,9 @@ pub fn apply_cut_speech(
         let unique: HashSet<usize> = word_indices.iter().copied().collect();
         for index in unique {
             for word in &by_index[&index] {
-                if let Some(pid) = &word.piece_id {
-                    if let Some(piece) = old_pieces.iter().find(|p| &p.id == pid) {
-                        if let Some(range) = media_playback_range(piece, scene_duration) {
+                if let Some(pid) = &word.piece_id
+                    && let Some(piece) = old_pieces.iter().find(|p| &p.id == pid)
+                        && let Some(range) = media_playback_range(piece, scene_duration) {
                             let next_file = op
                                 .transcript
                                 .words
@@ -2618,8 +2604,6 @@ pub fn apply_cut_speech(
                                 end: end.max(word.end),
                             });
                         }
-                    }
-                }
             }
         }
     }
@@ -2634,7 +2618,7 @@ pub fn apply_cut_speech(
         for item in spans {
             if !item.from.is_finite()
                 || !item.to.is_finite()
-                || !(item.to > item.from)
+                || item.to <= item.from
                 || item.from < 0.0
             {
                 return Err(fail(
@@ -2661,7 +2645,7 @@ pub fn apply_cut_speech(
                 pause_cuts(&words, &existing_merged, keep, over)
             }
             PauseSetting::Seconds(sec) => {
-                if !sec.is_finite() || !(sec >= 0.05 && sec <= 10.0) {
+                if !sec.is_finite() || !(0.05..=10.0).contains(&sec) {
                     return Err(fail(
                         op_type,
                         "pauses is a pace (natural, tight, fast) or the longest pause to keep between words, in seconds (0.05 to 10), for example 0.4.",
@@ -2979,8 +2963,8 @@ fn restore_speech(
 
     let mut joined: Vec<PieceStretch> = Vec::new();
     for stretch in all {
-        if let Some(last) = joined.last_mut() {
-            if (last.offset + last.duration - stretch.offset).abs() < 2e-3
+        if let Some(last) = joined.last_mut()
+            && (last.offset + last.duration - stretch.offset).abs() < 2e-3
                 && (last.start + last.duration - stretch.start).abs() < 2e-3
             {
                 last.duration = stretch.offset + stretch.duration - last.offset;
@@ -2989,7 +2973,6 @@ fn restore_speech(
                 }
                 continue;
             }
-        }
         joined.push(stretch);
     }
 

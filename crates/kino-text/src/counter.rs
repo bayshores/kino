@@ -151,9 +151,9 @@ fn read_number(rest: &str) -> ReadNumber {
     while lead_digits < bytes.len() && bytes[lead_digits].is_ascii_digit() {
         lead_digits += 1;
     }
-    if (1..=3).contains(&lead_digits) {
-        if let Some(sep) = rest[lead_digits..].chars().next() {
-            if is_group_separator(sep) {
+    if (1..=3).contains(&lead_digits)
+        && let Some(sep) = rest[lead_digits..].chars().next()
+            && is_group_separator(sep) {
                 let sep_len = sep.len_utf8();
                 let mut pos = lead_digits;
                 let mut group_count = 0usize;
@@ -198,8 +198,6 @@ fn read_number(rest: &str) -> ReadNumber {
                     };
                 }
             }
-        }
-    }
 
     // 3. Dot thousands groups:
     // - Two or more dot groups: "1.234.567" (lead 1..=3 digits)

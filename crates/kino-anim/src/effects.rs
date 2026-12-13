@@ -198,11 +198,10 @@ pub fn effect_initial_values(key: &str) -> Result<BTreeMap<String, Value>, AnimE
     let def = effect_definition(key)?;
     let mut out = BTreeMap::new();
     for field in &def.parameters {
-        if field.has_initial {
-            if let Some(init) = &field.initial {
+        if field.has_initial
+            && let Some(init) = &field.initial {
                 out.insert(field.name.clone(), init.clone());
             }
-        }
     }
     Ok(out)
 }
@@ -553,9 +552,9 @@ fn parameters_at(
                 }
             }
             EffectParamType::Curve => {
-                if progress > 0.0 && progress < 1.0 {
-                    if let (Some(aa), Some(bb)) = (a.as_array(), b.as_array()) {
-                        if aa.len() == bb.len() {
+                if progress > 0.0 && progress < 1.0
+                    && let (Some(aa), Some(bb)) = (a.as_array(), b.as_array())
+                        && aa.len() == bb.len() {
                             let mut pts = Vec::with_capacity(aa.len());
                             for (pa, pb) in aa.iter().zip(bb.iter()) {
                                 let x0 = pa.get(0).and_then(|v| v.as_f64()).unwrap_or(0.0);
@@ -570,8 +569,6 @@ fn parameters_at(
                             out.insert(field.name.clone(), Value::Array(pts));
                             continue;
                         }
-                    }
-                }
                 out.insert(
                     field.name.clone(),
                     if progress < 0.5 { a.clone() } else { b.clone() },
@@ -825,6 +822,7 @@ pub struct EffectPresetDefinition {
     pub parameters: BTreeMap<String, Value>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn num_field(
     name: &str,
     label: &str,

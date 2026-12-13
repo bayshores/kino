@@ -747,8 +747,8 @@ pub fn validate_stage_theme_manifest(raw: &Value) -> Result<StageThemeManifest, 
     }
 
     let mut backdrop = None;
-    if let Some(bd_val) = obj.get("backdrop") {
-        if !bd_val.is_null() {
+    if let Some(bd_val) = obj.get("backdrop")
+        && !bd_val.is_null() {
             if let Some(bd) = bd_val.as_object() {
                 let base = match bd.get("base").and_then(Value::as_str) {
                     Some(s) if hex6_re().is_match(s) => s.to_ascii_lowercase(),
@@ -793,7 +793,6 @@ pub fn validate_stage_theme_manifest(raw: &Value) -> Result<StageThemeManifest, 
                 errors.push("backdrop must be an object when provided.".to_string());
             }
         }
-    }
 
     if !errors.is_empty() {
         return Err(errors);

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::atomic::{current_uid, ensure_private_dir, write_atomic};
+use crate::atomic::{current_uid, write_atomic, write_atomic_fast, FILE_MODE};
 use crate::error::{StoreError, StoreResult};
 use crate::lock::KeyedSerialQueue;
 use crate::shares::{
@@ -208,7 +208,6 @@ struct DashboardInner {
 /// link handoff (`<dataRoot>/agent/dashboard.json`).
 #[derive(Clone)]
 pub struct DashboardStateStore {
-    agent_directory: PathBuf,
     file: PathBuf,
     inner: Arc<StdMutex<DashboardInner>>,
     write_queue: Arc<KeyedSerialQueue>,
@@ -304,7 +303,6 @@ impl DashboardStateStore {
 
         let boot = Uuid::new_v4().to_string()[..8].to_string();
         let store = Self {
-            agent_directory: dir,
             file,
             inner: Arc::new(StdMutex::new(DashboardInner {
                 saved,
@@ -355,8 +353,7 @@ impl DashboardStateStore {
             let inner = self.inner.lock().expect("dashboard lock poisoned");
             serde_json::to_vec(&inner.saved)?
         };
-        ensure_private_dir(&self.agent_directory)?;
-        write_atomic(&self.file, &bytes)?;
+        write_atomic_fast(&self.file, &bytes, FILE_MODE)?;
         Ok(())
     }
 

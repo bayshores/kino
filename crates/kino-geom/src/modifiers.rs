@@ -428,9 +428,12 @@ fn sub_cubic(p0: [f64; 2], s: CubicSegment, t0: f64, t1: f64) -> ([f64; 2], Cubi
     (head.end, tail)
 }
 
+type MeasuredSegment = ([f64; 2], CubicSegment, Vec<(f64, f64)>);
+type SampledContour = (Vec<[f64; 2]>, bool, Option<Vec<usize>>);
+
 /// Rounds sharp corners of a contour by `radius`, matching `shapeModifiers.js` `roundCorners`.
 pub fn round_corners(contour: &Contour, radius: f64) -> Contour {
-    let parts: Vec<([f64; 2], CubicSegment, Vec<(f64, f64)>)> = segments_of(contour)
+    let parts: Vec<MeasuredSegment> = segments_of(contour)
         .into_iter()
         .map(|(from, seg)| {
             let table = length_table(from, seg, 32);
@@ -571,8 +574,7 @@ fn twist_internal(
         .sum();
     let step = TWIST_STEP.max(total / TWIST_POINTS);
 
-    let mut sampled: Vec<(Vec<[f64; 2]>, bool, Option<Vec<usize>>)> =
-        Vec::with_capacity(contours.len());
+    let mut sampled: Vec<SampledContour> = Vec::with_capacity(contours.len());
     let mut far = 0.0_f64;
     for contour in contours {
         let mut points = Vec::new();
@@ -648,7 +650,7 @@ fn zig_zag_internal(
     sign: f64,
 ) -> Contour {
     let table_steps = if spans.is_some() { 1 } else { 32 };
-    let parts: Vec<([f64; 2], CubicSegment, Vec<(f64, f64)>)> = segments_of(contour)
+    let parts: Vec<MeasuredSegment> = segments_of(contour)
         .into_iter()
         .map(|(from, seg)| (from, seg, length_table(from, seg, table_steps)))
         .collect();
@@ -896,7 +898,7 @@ pub fn wiggle_paths(
 
     let mut result = Vec::with_capacity(contours.len());
     for (which, contour) in contours.iter().enumerate() {
-        let parts: Vec<([f64; 2], CubicSegment, Vec<(f64, f64)>)> = segments_of(contour)
+        let parts: Vec<MeasuredSegment> = segments_of(contour)
             .into_iter()
             .map(|(from, seg)| (from, seg, length_table(from, seg, 32)))
             .filter(|(_, _, table)| table.last().map(|x| x.1).unwrap_or(0.0) > 1e-6)
@@ -1235,13 +1237,11 @@ fn within_limit(contours: Vec<Contour>) -> Vec<Contour> {
                 .filter(|(i, _)| (i + 1) % stride == 0)
                 .map(|(_, s)| s.end)
                 .collect();
-            if contour.closed {
-                if let Some(&last) = ends.last() {
-                    if len(sub(last, contour.start)) < 1e-9 {
+            if contour.closed
+                && let Some(&last) = ends.last()
+                    && len(sub(last, contour.start)) < 1e-9 {
                         ends.pop();
                     }
-                }
-            }
             let mut pts = Vec::with_capacity(ends.len() + 1);
             pts.push(contour.start);
             pts.extend(ends);
@@ -1411,7 +1411,7 @@ pub fn repeater_of(config: &RepeaterConfig) -> Option<RepeaterResult> {
         (if v.is_finite() { v } else { fallback }).clamp(min, max)
     };
     let copies = clamp_fin(config.copies, 1.0, 1.0, REPEAT_MAX_COPIES);
-    if !(copies > 1.0) {
+    if copies <= 1.0 {
         return None;
     }
     let count = (copies - 1e-9).ceil() as usize;

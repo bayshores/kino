@@ -3796,16 +3796,20 @@ dependencies = [
 name = "kino-parity"
 version = "0.1.0"
 dependencies = [
+ "kino-agent",
  "kino-anim",
  "kino-audio-plan",
  "kino-blocks",
  "kino-geom",
  "kino-ops",
  "kino-quality",
+ "kino-render-gpu",
  "kino-schema",
  "kino-store",
  "kino-text",
  "serde_json",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -3836,7 +3840,6 @@ version = "0.1.0"
 dependencies = [
  "kino-anim",
  "kino-audio-plan",
- "kino-blocks",
  "kino-geom",
  "kino-schema",
  "kino-text",

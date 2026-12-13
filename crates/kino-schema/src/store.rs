@@ -226,21 +226,18 @@ fn valid_stored_comments(
         } else {
             roots.insert(id.to_string());
         }
-        if let Some(aid) = obj.get("authorId") {
-            if !aid.as_str().is_some_and(|s| author_id_re.is_match(s)) {
+        if let Some(aid) = obj.get("authorId")
+            && !aid.as_str().is_some_and(|s| author_id_re.is_match(s)) {
                 return false;
             }
-        }
-        if let Some(hash) = obj.get("authorKeyHash") {
-            if !hash.as_str().is_some_and(|s| hash_re.is_match(s)) {
+        if let Some(hash) = obj.get("authorKeyHash")
+            && !hash.as_str().is_some_and(|s| hash_re.is_match(s)) {
                 return false;
             }
-        }
-        if let Some(edited) = obj.get("editedAt") {
-            if !edited.is_string() {
+        if let Some(edited) = obj.get("editedAt")
+            && !edited.is_string() {
                 return false;
             }
-        }
         let time_val = obj.get("time").and_then(Value::as_f64);
         if obj.contains_key("time") && !time_val.is_some_and(|t| t.is_finite() && t >= 0.0) {
             return false;
@@ -251,18 +248,16 @@ fn valid_stored_comments(
                 return false;
             }
         }
-        if let Some(lid) = obj.get("layerId") {
-            if !lid.as_str().is_some_and(|s| scene_id_re.is_match(s)) {
+        if let Some(lid) = obj.get("layerId")
+            && !lid.as_str().is_some_and(|s| scene_id_re.is_match(s)) {
                 return false;
             }
-        }
-        if let Some(mentions) = obj.get("mentions") {
-            if !mentions.as_array().is_some_and(|arr| {
+        if let Some(mentions) = obj.get("mentions")
+            && !mentions.as_array().is_some_and(|arr| {
                 arr.len() <= MAX_COMMENT_MENTIONS && arr.iter().all(Value::is_string)
             }) {
                 return false;
             }
-        }
     }
     comments.iter().all(|c| {
         c.get("parentId")
@@ -350,14 +345,13 @@ pub fn parse_store_value(mut value: Value) -> Result<StoreFile, SchemaError> {
                 )
             })?;
             rec.insert("easing".to_string(), normalized_easing.to_value());
-            if let Some(intensity) = rec.get("intensity") {
-                if !intensity.as_u64().is_some_and(|n| n <= 100) {
+            if let Some(intensity) = rec.get("intensity")
+                && !intensity.as_u64().is_some_and(|n| n <= 100) {
                     return Err(SchemaError::validation(
                         "store.easings",
                         "The project store contains an invalid saved easing.",
                     ));
                 }
-            }
         }
     }
 
@@ -506,14 +500,13 @@ pub fn parse_store_value(mut value: Value) -> Result<StoreFile, SchemaError> {
                     "The project store contains an invalid comment.",
                 ));
             }
-            if let Some(hid) = rec.get("historyId") {
-                if !hid.as_str().is_some_and(|s| history_id_re.is_match(s)) {
+            if let Some(hid) = rec.get("historyId")
+                && !hid.as_str().is_some_and(|s| history_id_re.is_match(s)) {
                     return Err(SchemaError::validation(
                         "store.projects",
                         "The project store contains invalid revision history.",
                     ));
                 }
-            }
             if let Some(hrevs) = rec.get("historyRevisions") {
                 let valid_revs = rec.contains_key("historyId")
                     && hrevs.as_array().is_some_and(|arr| {

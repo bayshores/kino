@@ -28,8 +28,8 @@ pub use agent_state::{
 pub use atomic::{
     append_private, current_uid, ensure_private_dir, file_stamp, open_dir_nofollow,
     open_file_nofollow_read, percent_decode_component, percent_encode_component,
-    remove_tree_nofollow, sync_dir_best_effort, sync_dir_handle, write_atomic, FileStamp, LruMap,
-    DIR_MODE, FILE_MODE, O_DIRECTORY, O_NOFOLLOW,
+    remove_tree_nofollow, sync_dir_best_effort, sync_dir_handle, write_atomic, write_atomic_fast,
+    FileStamp, LruMap, DIR_MODE, FILE_MODE, O_DIRECTORY, O_NOFOLLOW,
 };
 pub use comments::{
     author_id_for_key_hash, can_write_comments, change_comment, comment_inbox_line,

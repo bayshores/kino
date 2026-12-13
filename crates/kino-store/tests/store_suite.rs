@@ -19,6 +19,7 @@ use kino_schema::{
 use kino_store::{
     author_id_for_key_hash, comment_key_hash, create_operation_request, default_merge_documents,
     family_of, hide_share_secrets, read_runtime_file, render_stem, same_secret, write_atomic,
+    write_atomic_fast,
     write_runtime_file, Access, AccessRole, AgentStateStore, ApprovalAnswer, ApprovalKindSpec,
     ApprovalRequest, ApprovedRunReply, ApplyOperationsInput, CachePruner, CommentActor,
     CommentPatch, CurrentProjectStore, DashboardStateStore, DraftRenderPruneOptions, HouseMemory,
@@ -81,6 +82,45 @@ async fn atomic_io_permissions_and_reentrant_lock() {
         .mode()
         & 0o777;
     assert_eq!(dir_mode, DIR_MODE, "parent dir must be 0o700");
+
+    // Fast atomic write preserves 0o600 permissions, atomic replacement, and symlink rejection.
+    let fast_target = temp.0.join("fast").join("agent.json");
+    let fast_stamp =
+        write_atomic_fast(&fast_target, b"{\"turn\":1}\n", FILE_MODE).expect("fast atomic write");
+    assert_eq!(fast_stamp.size, 11);
+    assert_eq!(
+        fs::metadata(&fast_target).unwrap().permissions().mode() & 0o777,
+        FILE_MODE
+    );
+    assert_eq!(
+        fs::metadata(fast_target.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        DIR_MODE
+    );
+    let _ = write_atomic_fast(&fast_target, b"{\"turn\":2}\n", FILE_MODE)
+        .expect("fast atomic overwrite");
+    assert_eq!(fs::read_to_string(&fast_target).unwrap(), "{\"turn\":2}\n");
+    let leftover_tmp = fs::read_dir(fast_target.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().ends_with(".tmp"));
+    assert!(!leftover_tmp, "no leftover temp files after write_atomic_fast");
+
+    let link_target = temp.0.join("fast").join("link.json");
+    std::os::unix::fs::symlink(&fast_target, &link_target).expect("create symlink");
+    assert!(
+        write_atomic_fast(&link_target, b"nope", FILE_MODE).is_err(),
+        "write_atomic_fast must reject symlink target"
+    );
+    let link_dir = temp.0.join("link-dir");
+    std::os::unix::fs::symlink(fast_target.parent().unwrap(), &link_dir).expect("create dir link");
+    assert!(
+        write_atomic_fast(&link_dir.join("x.json"), b"nope", FILE_MODE).is_err(),
+        "write_atomic_fast must reject symlink parent directory"
+    );
 
     // Reentrant lock must not deadlock when called recursively inside the same task.
     let lock = ReentrantLock::for_root(&temp.0, ".store.lock");

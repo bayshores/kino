@@ -179,16 +179,11 @@ pub fn find_line(words: &[CaptionWord], line: &str) -> Option<FoundLine> {
         if want.len() > keys.len() {
             return None;
         }
-        for i in 0..=(keys.len() - want.len()) {
-            if want
-                .iter()
+        (0..=(keys.len() - want.len())).find(|&i| {
+            want.iter()
                 .enumerate()
                 .all(|(off, k)| same(&keys[i + off], k, prefix && off + 1 == want.len()))
-            {
-                return Some(i);
-            }
-        }
-        None
+        })
     };
 
     if let Some(at) = run_in(&said, &wanted, false).or_else(|| run_in(&said, &wanted, true)) {
@@ -311,15 +306,14 @@ fn merge_kept_ranges(mut ranges: Vec<KeptRange>) -> Vec<KeptRange> {
     ranges.sort_by(|a, b| a.start.total_cmp(&b.start));
     let mut out: Vec<KeptRange> = Vec::new();
     for r in ranges {
-        if let Some(last) = out.last_mut() {
-            if r.start - last.end < UP_PAD + DOWN_PAD + 0.05 {
+        if let Some(last) = out.last_mut()
+            && r.start - last.end < UP_PAD + DOWN_PAD + 0.05 {
                 last.end = last.end.max(r.end);
                 if !r.sound {
                     last.sound = false;
                 }
                 continue;
             }
-        }
         out.push(r);
     }
     out
@@ -1101,11 +1095,10 @@ fn mix_over(
                 energy += 10f64.powf(val / 10.0);
             }
         }
-        if let Some((ls, le, lh)) = line {
-            if lh.is_finite() && time + 0.05 >= ls && time + 0.05 < le {
+        if let Some((ls, le, lh)) = line
+            && lh.is_finite() && time + 0.05 >= ls && time + 0.05 < le {
                 energy += 10f64.powf(lh / 10.0);
             }
-        }
         if energy > 0.0 {
             totals.push(10.0 * energy.log10());
         }
@@ -1171,14 +1164,13 @@ fn return_time(
         _ if !spacing.is_empty() => 2.0 * spacing[spacing.len() / 2],
         _ => SECTION_REACH,
     };
-    if dropout {
-        if let Some(cue) = sections
+    if dropout
+        && let Some(cue) = sections
             .iter()
             .find(|c| c.time >= end - 0.001 && c.time - end <= limit + 1e-6 && open(c.time))
         {
             return Some((round3(cue.time), "section", Some(cue.name.clone()), None));
         }
-    }
     let analysis = analysis?;
     if !has_beats {
         return None;
@@ -1224,12 +1216,10 @@ fn hit_back(scene: &mut Scene, music_id: &str, end: f64, at: f64) {
             if anim.name() == DUCK_NAME_UP
                 && anim.start() + anim_duration(anim) >= end - 0.01
                 && anim.start() < at
-            {
-                if let Animation::Custom(t) = anim {
+                && let Animation::Custom(t) = anim {
                     t.start = round3(t.start.max(at - HIT_IN));
                     t.duration = round3(at - t.start).max(SHORTEST);
                 }
-            }
         }
     }
 }
@@ -1281,6 +1271,9 @@ fn set_anim_volume(anim: &mut Animation, is_to: bool, val: f64) {
     }
 }
 
+type ShareBedResult = (Option<(f64, f64)>, Option<f64>, String);
+
+#[allow(clippy::too_many_arguments)]
 fn share_bed(
     scene: &mut Scene,
     music_id: &str,
@@ -1290,7 +1283,7 @@ fn share_bed(
     own_ids: &HashSet<String>,
     silent: bool,
     given: bool,
-) -> Option<(Option<(f64, f64)>, Option<f64>, String)> {
+) -> Option<ShareBedResult> {
     let piece_ids = song_piece_ids(scene, music_id);
     let head_id = piece_ids.first()?.clone();
     let song_set: HashSet<String> = piece_ids.iter().cloned().collect();
@@ -1513,6 +1506,8 @@ fn other_sound_in(
     None
 }
 
+type RemovedDipsResult = (Vec<[f64; 2]>, Vec<([f64; 2], String)>);
+
 fn remove_dips(
     scene: &mut Scene,
     music_id: &str,
@@ -1520,7 +1515,7 @@ fn remove_dips(
     end: f64,
     own_ids: &HashSet<String>,
     levels: &HashMap<String, LoudnessCurve>,
-) -> (Vec<[f64; 2]>, Vec<([f64; 2], String)>) {
+) -> RemovedDipsResult {
     let piece_ids = song_piece_ids(scene, music_id);
     let song_set: HashSet<String> = piece_ids.iter().cloned().collect();
     let others: Vec<SceneKeptLine> = scene_kept_lines(scene, &song_set)
@@ -1596,6 +1591,7 @@ fn remove_dips(
     (removed, stays)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn line_over_music_at(
     scene: &Scene,
     owner: &Layer,
@@ -1677,8 +1673,8 @@ fn song_under_factor(
             note: None,
         }
     };
-    if let Some(asked_v) = asked {
-        if (low - asked_v).abs() > 0.002 || (high - asked_v).abs() > 0.002 {
+    if let Some(asked_v) = asked
+        && ((low - asked_v).abs() > 0.002 || (high - asked_v).abs() > 0.002) {
             let pair = duck_pairs(music)
                 .into_iter()
                 .find(|p| p.start < end && p.end > start && (p.level - asked_v).abs() > 0.002);
@@ -1719,7 +1715,6 @@ fn song_under_factor(
                 ));
             }
         }
-    }
     Some(factor)
 }
 
@@ -1776,44 +1771,38 @@ pub fn apply_keep_line(
                 "give line (words said in the clip) or from and to (scene seconds).",
             ));
         }
-        if let Some(ref line) = op.line {
-            if line.trim().is_empty() {
+        if let Some(ref line) = op.line
+            && line.trim().is_empty() {
                 return Err(fail("line is the words to keep, as said."));
             }
-        }
-        if let Some(lvl) = op.level {
-            if !lvl.is_finite() || lvl.abs() > 24.0 {
+        if let Some(lvl) = op.level
+            && (!lvl.is_finite() || lvl.abs() > 24.0) {
                 return Err(fail(
                     "level is dB to add to this line's level, a number from -24 to 24 (level:3 is 3 dB louder).",
                 ));
             }
-        }
-        if let Some(ref t) = op.text {
-            if t.trim().is_empty() {
+        if let Some(ref t) = op.text
+            && t.trim().is_empty() {
                 return Err(fail("text is the subtitle's words, a string."));
             }
-        }
-        if let Some(d) = op.dip {
-            if !d.is_finite() || !(0.0..=1.0).contains(&d) {
+        if let Some(d) = op.dip
+            && (!d.is_finite() || !(0.0..=1.0).contains(&d)) {
                 return Err(fail(
                     "dip is the music's volume under the line, a number from 0 to 1.",
                 ));
             }
-        }
-        if let Some(w) = op.wait {
-            if !w.is_finite() || !(0.0..=4.0).contains(&w) {
+        if let Some(w) = op.wait
+            && (!w.is_finite() || !(0.0..=4.0).contains(&w)) {
                 return Err(fail(
                     "wait is how many seconds the music may stay out for the next downbeat, 0 to 4 (default half a bar; past it the music hits back on the next beat).",
                 ));
             }
-        }
-        if let Some(ref lift) = op.lift {
-            if matches!(lift, KeepLineLift::Mode(s) if s != "gain") {
+        if let Some(ref lift) = op.lift
+            && matches!(lift, KeepLineLift::Mode(s) if s != "gain") {
                 return Err(fail(
                     "lift is true (the song stays untouched and the line is lifted over it), \"gain\" (the same, past the lift cap by a gain stage on this line, the limiter after it) or false.",
                 ));
             }
-        }
 
         let plays: Vec<(String, String, MediaPlaybackRange)> = speech_pieces(scene, layer)
             .into_iter()
@@ -2050,7 +2039,7 @@ pub fn apply_keep_line(
             }
             start = f.max(range_start);
             end = t.min(range_end);
-            if !(end - start >= 0.1) {
+            if (end - start).is_nan() || end - start < 0.1 {
                 return Err(fail(format!(
                     "from {f} to {t} is under 0.1 s of what \"{}\" plays ({} to {} s).",
                     layer.name,
@@ -2453,14 +2442,13 @@ pub fn apply_keep_line(
                 )
             };
             let is_own_sound = sound_info.is_some();
-            if is_own_sound {
-                if let Some((ref mut over, ref measured)) = over_pair {
+            if is_own_sound
+                && let Some((ref mut over, ref measured)) = over_pair {
                     if op.dip.is_none() && op.dropout.is_none() {
                         over.dip_db = sound_room(measured.line, measured.under);
                     }
                     over.short = None;
                 }
-            }
 
             let ways = if !is_own_sound {
                 over_pair.as_ref().and_then(|(_, m)| line_ways(*m))
@@ -2737,19 +2725,19 @@ pub fn apply_keep_line(
                 }
             };
 
-            if is_own_sound && over_pair.is_some() {
+            if is_own_sound
+                && let Some((_, measured)) = over_pair.as_ref()
+            {
                 for k in &kept {
-                    if !k.ranges.iter().any(|r| !r.sound) {
-                        if let Some(l) = document.scenes[scene_idx]
+                    if !k.ranges.iter().any(|r| !r.sound)
+                        && let Some(l) = document.scenes[scene_idx]
                             .layers
                             .iter_mut()
                             .find(|l| l.id == k.id)
                         {
                             l.voice_level = None;
                         }
-                    }
                 }
-                let (_, measured) = over_pair.as_ref().unwrap();
                 let dip_db = if out {
                     f64::NEG_INFINITY
                 } else {
@@ -3106,18 +3094,16 @@ pub fn apply_keep_line(
                     }
                 }
 
-                if let Some(ref d) = duck {
-                    if let Some(ref payoff) = d.payoff {
+                if let Some(ref d) = duck
+                    && let Some(ref payoff) = d.payoff {
                         notes.push(payoff.clone());
                     }
-                }
-                if out {
-                    if let Some((at, _, _, _)) = back {
+                if out
+                    && let Some((at, _, _, _)) = back {
                         hit_back(&mut document.scenes[scene_idx], &music_id, end, at);
                     }
-                }
-                if out && duck.is_some() {
-                    if let Some((gap_span, shared_bed, shared_note)) = share_bed(
+                if out && duck.is_some()
+                    && let Some((gap_span, shared_bed, shared_note)) = share_bed(
                         &mut document.scenes[scene_idx],
                         &music_id,
                         &op.levels,
@@ -3144,8 +3130,7 @@ pub fn apply_keep_line(
                             bed_wording(&mut notes, sb);
                             if let (Some(m), Some((_, measured))) =
                                 (mix_info.as_mut(), over_pair.as_ref())
-                            {
-                                if let Some(ml) = m.line {
+                                && let Some(ml) = m.line {
                                     let total = round1(power_sum(&[
                                         ml,
                                         measured.under + db_from_volume(sb / music_level),
@@ -3153,10 +3138,8 @@ pub fn apply_keep_line(
                                     m.under = total;
                                     m.change = m.around.map(|a| round1(total - a));
                                 }
-                            }
                         }
                     }
-                }
 
                 let (music_out, up_at) = {
                     let music = document.scenes[scene_idx]
@@ -3342,9 +3325,9 @@ pub fn apply_keep_line(
                     ));
                 }
             }
-            if way == Some("lift") && ways.is_some() {
-                if let (Some(m), Some((_, measured))) = (mix_info.as_mut(), over_pair.as_ref()) {
-                    if let Some(ml) = m.line {
+            if way == Some("lift") && ways.is_some()
+                && let (Some(m), Some((_, measured))) = (mix_info.as_mut(), over_pair.as_ref())
+                    && let Some(ml) = m.line {
                         let scene = &document.scenes[scene_idx];
                         let music = scene.layers.iter().find(|l| l.id == music_id).unwrap();
                         let heard = media_playback_range(music, scene.duration).and_then(|r| {
@@ -3352,8 +3335,8 @@ pub fn apply_keep_line(
                                 .get(&music_id)
                                 .and_then(|c| heard_loudness(c, music, r, start, end, 1.0))
                         });
-                        if let Some(h) = heard {
-                            if h < measured.under - 0.5 {
+                        if let Some(h) = heard
+                            && h < measured.under - 0.5 {
                                 let song_r = round1(h);
                                 notes.push(format!(
                                     "a dip already under this stretch holds {music_name} at {song_r} LUFS ({} LU from its own {}): the line is {} LU over the song as heard",
@@ -3367,10 +3350,7 @@ pub fn apply_keep_line(
                                     m.change = Some(round1(total - a));
                                 }
                             }
-                        }
                     }
-                }
-            }
 
             if let Some(ref w) = ways {
                 let w_str = way.unwrap_or(if out { "out" } else { "dip" }).to_string();
@@ -3406,8 +3386,8 @@ pub fn apply_keep_line(
         } else {
             None
         };
-        if sound_info.is_none() {
-            if let Some(lvl) = op.level {
+        if sound_info.is_none()
+            && let Some(lvl) = op.level {
                 for k in &kept {
                     if let Some(l) = document.scenes[scene_idx]
                         .layers
@@ -3418,7 +3398,6 @@ pub fn apply_keep_line(
                     }
                 }
             }
-        }
         let shift = op.level.or(stored_shift).unwrap_or(0.0);
         if shift != 0.0 {
             if sound_info.is_some() {
@@ -3495,8 +3474,8 @@ pub fn apply_keep_line(
                 let mut over_lu: Option<f64> = None;
                 let mut music_out = false;
                 let mut bed_lufs: Option<f64> = None;
-                if let Some(ref mut m) = mix_info {
-                    if let Some(ml) = m.line {
+                if let Some(ref mut m) = mix_info
+                    && let Some(ml) = m.line {
                         let bed_energy = if let Some(ref mid) = resolved_music_id {
                             if let Some(curve) = op.levels.get(mid) {
                                 let pids = song_piece_ids(&document.scenes[scene_idx], mid);
@@ -3529,7 +3508,6 @@ pub fn apply_keep_line(
                             m.change = Some(round1(under - a));
                         }
                     }
-                }
                 let owner_lift = document.scenes[scene_idx]
                     .layers
                     .iter()
@@ -3587,8 +3565,8 @@ pub fn apply_keep_line(
 
     // Step 8: evenLine (loud/quiet word leveling within the line)
     let mut even_info: Option<KeepLineEvenInfo> = None;
-    if sound_info.is_none() && op.even != Some(false) {
-        if let Some(curve) = op.levels.get(&owner_id) {
+    if sound_info.is_none() && op.even != Some(false)
+        && let Some(curve) = op.levels.get(&owner_id) {
             let forced = op.even == Some(true);
             let in_piece: Vec<&WordWithProb> = said
                 .iter()
@@ -3690,12 +3668,11 @@ pub fn apply_keep_line(
                                 owner_layer.voice_level =
                                     Some(round1((vl - evening.shift).clamp(-60.0, cap)));
                             }
-                            if lifted && evening.shift < 0.0 {
-                                if let Some(vlift) = owner_layer.voice_lift {
+                            if lifted && evening.shift < 0.0
+                                && let Some(vlift) = owner_layer.voice_lift {
                                     owner_layer.voice_lift =
                                         Some(round1((vlift - evening.shift).min(60.0)));
                                 }
-                            }
                             let shown = places
                                 .iter()
                                 .take(3)
@@ -3731,7 +3708,6 @@ pub fn apply_keep_line(
                 }
             }
         }
-    }
 
     // Step 9: build receipt
     let scene = &document.scenes[scene_idx];
@@ -3901,13 +3877,13 @@ pub fn apply_keep_line(
 /// Update a `KeepLineReceipt` in place after the peak cap lowers the kept line by `delta_db` (< 0)
 /// (`engine/keepLineMix.js lowerKeptLine`). Returns `true` if any field was updated.
 pub fn lower_kept_line(receipt: &mut KeepLineReceipt, delta_db: f64) -> bool {
-    if !(delta_db < 0.0) {
+    if delta_db.is_nan() || delta_db >= 0.0 {
         return false;
     }
     let mut changed = false;
 
-    if let Some(ref mut m) = receipt.mix {
-        if let Some(old_line) = m.line {
+    if let Some(ref mut m) = receipt.mix
+        && let Some(old_line) = m.line {
             let bed_energy =
                 (10f64.powf(m.under / 10.0) - 10f64.powf(old_line / 10.0)).max(0.0);
             let new_line = round1(old_line + delta_db);
@@ -3920,8 +3896,8 @@ pub fn lower_kept_line(receipt: &mut KeepLineReceipt, delta_db: f64) -> bool {
                 .map(|l| format!("level {} dB and ", signed_str(l.db)))
                 .unwrap_or_default();
             for note in &mut receipt.notes {
-                if let Some(rest) = note.strip_prefix("line leveled to ") {
-                    if let Some(pos) = rest.find(" LUFS") {
+                if let Some(rest) = note.strip_prefix("line leveled to ")
+                    && let Some(pos) = rest.find(" LUFS") {
                         let num_str = &rest[..pos];
                         let tail = &rest[pos + " LUFS".len()..];
                         if num_str.parse::<f64>().ok() == Some(old_line) {
@@ -3936,7 +3912,6 @@ pub fn lower_kept_line(receipt: &mut KeepLineReceipt, delta_db: f64) -> bool {
                             );
                         }
                     }
-                }
             }
             m.line = Some(new_line);
             m.under = new_under;
@@ -3953,7 +3928,6 @@ pub fn lower_kept_line(receipt: &mut KeepLineReceipt, delta_db: f64) -> bool {
             }
             changed = true;
         }
-    }
 
     if let Some(ref mut lvl) = receipt.level {
         let was_line = lvl.line;
@@ -3992,11 +3966,10 @@ pub fn lower_kept_line(receipt: &mut KeepLineReceipt, delta_db: f64) -> bool {
         changed = true;
     }
 
-    if let Some(ref mut vl) = receipt.voice_level {
-        if let Some(after) = vl.after {
+    if let Some(ref mut vl) = receipt.voice_level
+        && let Some(after) = vl.after {
             vl.after = Some(round1(after + delta_db));
         }
-    }
 
     if let Some(ref mut link) = receipt.levels_link {
         let shift = receipt.level.as_ref().map_or(0.0, |l| l.db);
@@ -4018,8 +3991,8 @@ pub fn lower_kept_line(receipt: &mut KeepLineReceipt, delta_db: f64) -> bool {
                 let new_hr = adjust_headroom(old.reach, old.over, new_reach, old.headroom);
                 let new_factor = round2(10f64.powf(new_db / 20.0));
                 let new_short = round1((LINE_OVER_BED - new_over).max(0.0));
-                if let Some(ni) = link.note {
-                    if let Some(note) = receipt.notes.get_mut(ni) {
+                if let Some(ni) = link.note
+                    && let Some(note) = receipt.notes.get_mut(ni) {
                         *note = note
                             .replace(
                                 &format!("{} LUFS, {} LU over", old.reach, signed_str(old.over)),
@@ -4041,7 +4014,6 @@ pub fn lower_kept_line(receipt: &mut KeepLineReceipt, delta_db: f64) -> bool {
                             );
                         }
                     }
-                }
                 link.ways.lift.reach = new_reach;
                 link.ways.lift.db = new_db;
                 link.ways.lift.over = new_over;
@@ -4058,8 +4030,8 @@ pub fn lower_kept_line(receipt: &mut KeepLineReceipt, delta_db: f64) -> bool {
                     let new_db = round1(old.db + shift + delta_db);
                     let new_over = round1(old.over + shift + delta_db);
                     let new_hr = adjust_headroom(old.reach, old.over, new_reach, old.headroom);
-                    if let Some(ni) = link.note {
-                        if let Some(note) = receipt.notes.get_mut(ni) {
+                    if let Some(ni) = link.note
+                        && let Some(note) = receipt.notes.get_mut(ni) {
                             *note = note
                                 .replace(
                                     &format!(
@@ -4074,7 +4046,6 @@ pub fn lower_kept_line(receipt: &mut KeepLineReceipt, delta_db: f64) -> bool {
                                     &format!("the line at {new_reach} LUFS"),
                                 );
                         }
-                    }
                     d.reach = new_reach;
                     d.db = new_db;
                     d.over = new_over;

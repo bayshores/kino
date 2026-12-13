@@ -544,12 +544,11 @@ pub fn union_offsets(first: &[f64], second: &[f64]) -> Vec<f64> {
         sorted.sort_by(|a, b| a.total_cmp(b));
         let mut result: Vec<(f64, usize)> = Vec::new();
         for offset in sorted {
-            if let Some(last) = result.last_mut() {
-                if (last.0 - offset).abs() <= SAME_OFFSET {
+            if let Some(last) = result.last_mut()
+                && (last.0 - offset).abs() <= SAME_OFFSET {
                     last.1 += 1;
                     continue;
                 }
-            }
             result.push((offset, 1));
         }
         result
@@ -560,12 +559,11 @@ pub fn union_offsets(first: &[f64], second: &[f64]) -> Vec<f64> {
 
     let mut union: Vec<(f64, usize)> = Vec::new();
     for (offset, count) in merged {
-        if let Some(last) = union.last_mut() {
-            if (last.0 - offset).abs() <= SAME_OFFSET {
+        if let Some(last) = union.last_mut()
+            && (last.0 - offset).abs() <= SAME_OFFSET {
                 last.1 = last.1.max(count);
                 continue;
             }
-        }
         union.push((offset, count));
     }
     let mut out = Vec::new();

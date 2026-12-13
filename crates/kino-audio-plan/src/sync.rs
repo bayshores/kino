@@ -91,7 +91,7 @@ pub fn sync_envelopes(
         }
     }
 
-    let mut floors = vec![0.0_f64; BANDS];
+    let mut floors = [0.0_f64; BANDS];
     for band in 0..BANDS {
         let mut values = Vec::with_capacity(count / 4 + 1);
         let mut frame = 0;
@@ -497,7 +497,7 @@ pub fn apply_sync_clips(
                 )));
             }
         };
-        if !(m.confidence >= SYNC_CONFIDENT) {
+        if m.confidence.is_nan() || m.confidence < SYNC_CONFIDENT {
             let (gl, gt) = same_moment(offset);
             return Err(fail_sync(format!(
                 "{pair} could not be matched by sound: confidence {}, needs {SYNC_CONFIDENT}. The best guess ({gl} s of \"{layer_name}\" = {gt} s of \"{}\") is barely better than other places, so they may not be the same moment. {SYNC_FALLBACK}",
@@ -529,7 +529,7 @@ pub fn apply_sync_clips(
     };
     let both_start = to_range.start.max(file_start);
     let both_end = to_range.end.min(file_end);
-    if !(both_end > both_start) {
+    if both_end.partial_cmp(&both_start) != Some(std::cmp::Ordering::Greater) {
         return Err(fail_sync(format!(
             "in step, \"{layer_name}\" covers {} to {} s of the scene but \"{}\" plays {} to {} s, so they never play together. Lengthen or move \"{}\", or lengthen the scene, then sync again.",
             round_places(file_start, 2),

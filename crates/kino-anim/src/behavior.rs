@@ -52,7 +52,7 @@ pub fn behavior_time(behavior: Option<&BehaviorSpec>, elapsed: f64, duration: f6
     let Some(loop_spec) = behavior.and_then(|b| b.loop_mode.as_ref()) else {
         return elapsed;
     };
-    if !(duration > 0.0) || elapsed <= 0.0 {
+    if duration.is_nan() || duration <= 0.0 || elapsed <= 0.0 {
         return elapsed;
     }
     match loop_spec.mode {
@@ -101,7 +101,7 @@ pub fn wiggle_offset(wiggle: &WiggleBehavior, key: &str, local: f64, duration: f
     let Some(amount) = amount_for(Some(&wiggle.amount), key) else {
         return 0.0;
     };
-    if amount == 0.0 || !(duration > 0.0) {
+    if amount == 0.0 || duration.is_nan() || duration <= 0.0 {
         return 0.0;
     }
     let rate = wiggle
@@ -245,11 +245,10 @@ fn sampled(values: &[f64], index: f64) -> f64 {
 
 /// Follow offset: `scale` times the leader's baked sampled move (`track`) at `local`, plus `offset`.
 pub fn follow_offset(follow: &FollowBehavior, key: &str, local: f64, duration: f64) -> f64 {
-    if let Some(AmountSpec::PerKey(map)) = follow.offset.as_ref() {
-        if !map.contains_key(key) {
+    if let Some(AmountSpec::PerKey(map)) = follow.offset.as_ref()
+        && !map.contains_key(key) {
             return 0.0;
         }
-    }
     let Some(track) = follow.track.as_ref().and_then(|v| v.as_object()) else {
         return 0.0;
     };
@@ -297,7 +296,7 @@ pub fn audio_level_at(audio: &AudioBehavior, local: f64) -> f64 {
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let smoothing = audio.smoothing.unwrap_or(0.0);
-    if shaped || !(smoothing > 0.0) {
+    if shaped || smoothing.is_nan() || smoothing <= 0.0 {
         return raw;
     }
     let keep = (-1.0 / (rate * smoothing)).exp();
@@ -370,7 +369,12 @@ pub fn overshoot_offset(
 ) -> f64 {
     let bounce = overshoot.bounce.unwrap_or(0.0);
     let settle = overshoot.settle.unwrap_or(0.0);
-    if !(after > 0.0) || after >= settle || bounce == 0.0 || (change == 0.0 && speed == 0.0) {
+    if after.is_nan()
+        || after <= 0.0
+        || after >= settle
+        || bounce == 0.0
+        || (change == 0.0 && speed == 0.0)
+    {
         return 0.0;
     }
     let omega = (PI * (2.0 + 4.0 * bounce)) / settle;
@@ -406,8 +410,10 @@ pub fn retime_behavior(behavior: &BehaviorSpec, before: f64, after: f64) -> Beha
     let Some(ramp) = &behavior.ramp else {
         return behavior.clone();
     };
-    if !(before > 0.0)
-        || !(after > 0.0)
+    if before.is_nan()
+        || before <= 0.0
+        || after.is_nan()
+        || after <= 0.0
         || before == after
         || (ramp.start.unwrap_or(0.0) == 0.0 && ramp.duration.is_none())
     {
@@ -448,14 +454,13 @@ pub fn behavior_jumps(behavior: Option<&BehaviorSpec>, local: f64, duration: f64
     };
     let time = local.clamp(0.0, duration);
     let mut marks = String::new();
-    if let Some(rand) = &b.randomize {
-        if rand.mode == Some(RandomizeMode::Stepped) {
+    if let Some(rand) = &b.randomize
+        && rand.mode == Some(RandomizeMode::Stepped) {
             let step = (time * rand.rate.unwrap_or(WIGGLE_RATE)).floor() as i64;
             marks.push_str(&format!("r{step}"));
         }
-    }
-    if let Some(osc) = &b.oscillate {
-        if matches!(osc.wave, Some(WaveShape::Square) | Some(WaveShape::Saw)) {
+    if let Some(osc) = &b.oscillate
+        && matches!(osc.wave, Some(WaveShape::Square) | Some(WaveShape::Saw)) {
             let cycles = time / osc.period.unwrap_or(1.0) + osc.phase.unwrap_or(0.0);
             let step = match osc.wave {
                 Some(WaveShape::Square) => (cycles * 2.0).floor() as i64,
@@ -463,9 +468,8 @@ pub fn behavior_jumps(behavior: Option<&BehaviorSpec>, local: f64, duration: f64
             };
             marks.push_str(&format!("o{step}"));
         }
-    }
-    if let Some(ramp) = &b.ramp {
-        if matches!(&ramp.ease, Some(kino_schema::EasingSpec::Named(s)) if s == "steps") {
+    if let Some(ramp) = &b.ramp
+        && matches!(&ramp.ease, Some(kino_schema::EasingSpec::Named(s)) if s == "steps") {
             let probe = RampBehavior {
                 to: AmountSpec::Scalar(1.0),
                 from: Some(AmountSpec::Scalar(0.0)),
@@ -476,7 +480,6 @@ pub fn behavior_jumps(behavior: Option<&BehaviorSpec>, local: f64, duration: f64
             let v = ramp_offset(&probe, "", local, duration);
             marks.push_str(&format!("s{v}"));
         }
-    }
     marks
 }
 

@@ -1,74 +1,92 @@
 # Third-Party Notices
 
 kino itself is licensed under [AGPL-3.0-only](LICENSE). It bundles or integrates the third-party
-software, models, fonts and media listed below under their respective licenses. Full license texts
-ship inside the repository and inside the packaged Mac app under `Contents/Resources/licenses/`.
+software, crates, Swift helpers, web-sandbox libraries, models, fonts, and media listed below under
+their respective licenses. Full license texts ship inside the repository and inside the packaged
+Mac app under `Contents/Resources/licenses/` and `Contents/Resources/fonts/`.
 
-## Desktop Runtime and Bundled Media Tools
+## Native Desktop Runtime, Graphics, and Rust Dependencies
 
-- **Electron** (MIT) and **Chromium** (BSD / third-party open-source licenses): full notices ship in
-  `licenses/electron-LICENSE.txt` and `licenses/LICENSES.chromium.html` in the Mac app (from
-  `node_modules/electron/dist/`).
-- **FFmpeg 9.0.2** (GPL-2.0-or-later build with x264, no non-free flags) and **x264 r3222**
-  (GPL-2.0-or-later): built from source; corresponding source archives, OpenPGP verification records
-  and licenses ship in `Contents/Resources/sources/` and `Contents/Resources/licenses/`.
-- **libvpx 1.17.0** (BSD-3-Clause) and **Opus 1.6.1** (BSD-3-Clause): built from source with
-  corresponding source archives and licenses in `Contents/Resources/sources/` and `licenses/`.
-- **Gifski 1.34.0** (AGPL-3.0-or-later, PNG-only build): built from source with vendored Rust crate
-  sources and license metadata (`gifski-cargo-crates.json`) in `Contents/Resources/sources/` and
-  `licenses/`.
-- **pkgconf 2.5.1** (ISC, BSD-4-Clause, BSD-2-Clause, MIT; build-only): source archive and license
-  kept in `Contents/Resources/sources/` for build reproducibility.
-- **sharp / @img/sharp-libvips** (Apache-2.0 / LGPL-3.0-or-later and component licenses, pulled when
-  optional `@huggingface/transformers` is installed): see
-  [backend/licenses/sharp-libvips-NOTICES.md](backend/licenses/sharp-libvips-NOTICES.md),
-  [backend/licenses/LGPL-3.0.txt](backend/licenses/LGPL-3.0.txt) and
-  [backend/licenses/GPL-3.0.txt](backend/licenses/GPL-3.0.txt). Upstream source:
-  https://github.com/lovell/sharp-libvips and https://github.com/libvips/libvips.
+- **GPUI (`gpui`, `gpui_platform`)** by Zed Industries (Apache-2.0): native GPU-accelerated macOS
+  desktop interface framework (https://github.com/zed-industries/zed).
+- **wgpu** by the gfx-rs developers (MIT OR Apache-2.0): cross-platform Metal-backed GPU compute
+  and rasterization engine (https://github.com/gfx-rs/wgpu).
+- **Sparkle 2** by the Sparkle Project (MIT): consent-first macOS app update framework configured
+  with automatic downloads disabled (https://sparkle-project.org).
+- **resvg** and **usvg** (MPL-2.0) and **tiny-skia** (BSD-3-Clause): vector SVG parsing and
+  2D software rasterization.
+- **skrifa**, **read-fonts**, and **kurbo** (MIT OR Apache-2.0), plus **rustybuzz** (MIT): font
+  loading, OpenType shaping, and Bezier path geometry.
+- **symphonia** (MPL-2.0), **rubato** (MIT), **ebur128** (MIT), and **cpal** (Apache-2.0): audio
+  decoding, resampling, loudness metering, and playback.
+- **ort** (MIT OR Apache-2.0), **nnnoiseless** (BSD-3-Clause), and **tokenizers** (Apache-2.0):
+  ONNX Runtime bindings, RNNoise speech denoising, and tokenizer support.
+- **axum**, **tokio**, and **tower-http** (MIT), plus **reqwest**, **clap**, **serde**,
+  **serde_json**, **rayon**, **objc2**, and Apple framework bindings (`objc2-foundation`,
+  `objc2-app-kit`, `objc2-av-foundation`, `objc2-core-media`, `objc2-core-video`, `objc2-metal`,
+  `objc2-io-surface`) (MIT OR Apache-2.0).
 
-## Bundled Script Libraries and Ported Code
+## Bundled Media Tools and macOS Helpers
 
-- **Three.js** (MIT): bundled in `dist/script-libraries/` with `dist/script-libraries/LICENSE`.
-- **Rive Canvas (`@rive-app/canvas-advanced-single`)** (MIT): bundled in `dist/script-libraries/`
-  with [backend/licenses/rive-wasm-LICENSE.txt](backend/licenses/rive-wasm-LICENSE.txt).
+- **FFmpeg** (GPL-2.0-or-later build with x264, no non-free flags; or LGPL-2.1-or-later when built
+  without GPL codecs) and **x264** (GPL-2.0-or-later): media encoding, muxing, and probing
+  (`ffmpeg`, `ffprobe`). When bundled from source, corresponding source archives, verification
+  records, and licenses ship in `Contents/Resources/sources/` and `Contents/Resources/licenses/`.
+- **libvpx** (BSD-3-Clause) and **Opus** (BSD-3-Clause): WebM video and audio codecs used with
+  FFmpeg.
+- **Gifski** (`gifski` 1.34, AGPL-3.0-or-later): high-quality animated GIF encoding.
+- **macOS Swift Helpers** (`kino-script-host`, `kino-recorder`, `kino-cutout`, `kino-measure`,
+  `kino-frames`, `kino-voice`): first-party kino helpers licensed under AGPL-3.0-only, linked
+  against Apple system frameworks (AppKit, WebKit, AVFoundation, Vision, VideoToolbox,
+  ScreenCaptureKit).
+- **pkgconf** (ISC, BSD-4-Clause, BSD-2-Clause, MIT; build-only): kept in build provenance
+  archives when building bundled media tools from source.
+
+## Web-Sandbox Script Libraries and Ported Code
+
+- **Three.js (`three`)** (MIT): 3D WebGL scene library loaded inside the isolated
+  `kino-script-host` sandbox (`dist/script-libraries/`).
+- **Rive Canvas (`@rive-app/canvas-advanced-single`)** (MIT): `.riv` vector animation runtime
+  loaded inside the isolated `kino-script-host` sandbox; full license in
+  [backend/licenses/rive-wasm-LICENSE.txt](backend/licenses/rive-wasm-LICENSE.txt).
 - **ArtCraft Team (FilmCraft, EffectCraft, SoundCraft)** (MIT OR Apache-2.0,
-  https://github.com/storytold): ported algorithms in `backend/voice-chain.mjs`,
-  `engine/animation.js`, `engine/audioDucking.js`, `engine/behavior.js`, `engine/blocks/move.js`,
-  `engine/easing.js`, `engine/effects/colorMatch.js`, `engine/morphCut.js`,
-  `engine/quality/rules/motion.js` and `engine/textTiming.js`. Full MIT notice in
+  https://github.com/storytold): ported motion, audio, and color algorithms. Full MIT notice in
   [backend/licenses/artcraft-LICENSE-MIT.txt](backend/licenses/artcraft-LICENSE-MIT.txt).
-- **perfect-freehand** (MIT, Copyright (c) 2021 Stephen Ruiz Ltd): full notice in
-  [engine/pen.js](engine/pen.js).
-- **rough.js** (MIT, Copyright (c) 2019 Preet Shihn): full notice in
-  [engine/hatch.js](engine/hatch.js).
+- **perfect-freehand** (MIT, Copyright (c) 2021 Stephen Ruiz Ltd): variable-width stroke outline
+  algorithm (notice preserved in [engine/pen.js](engine/pen.js)).
+- **rough.js** (MIT, Copyright (c) 2019 Preet Shihn): hand-drawn hatch and sketch primitives
+  (notice preserved in [engine/hatch.js](engine/hatch.js)).
 
 ## Fonts
 
-All bundled and built-in catalog fonts are licensed under the **SIL Open Font License 1.1 (OFL-1.1)**:
+All bundled and built-in catalog fonts are licensed under the **SIL Open Font License 1.1
+(OFL-1.1)**:
 
-- **Inter**, **Montserrat** and **Noto Serif** (bundled project fonts):
-  [assets/fonts/README.md](assets/fonts/README.md), `assets/fonts/OFL.txt`,
-  `assets/fonts/Montserrat-OFL.txt`, `assets/fonts/NotoSerif-OFL.txt`.
-- **Bricolage Grotesque**, **DM Mono** and **JetBrains Mono** (bundled dashboard UI fonts):
-  [frontend/dashboard/fonts/README.md](frontend/dashboard/fonts/README.md),
-  `frontend/dashboard/fonts/BricolageGrotesque-OFL.txt`, `frontend/dashboard/fonts/DMMono-OFL.txt`,
-  `frontend/dashboard/fonts/JetBrainsMono-OFL.txt`.
-- **Open-foundry catalog** (Velvetyne, Collletttivo, independent SIL OFL 1.1 designers, downloaded
-  on demand from pinned commits with SHA-256 verification): full OFL-1.1 texts and attributions in
-  `assets/foundry-fonts.json`.
+- **Bricolage Grotesque** (SIL OFL-1.1): bundled UI display typeface; full license text in
+  `assets/fonts/BricolageGrotesque-OFL.txt` and `frontend/dashboard/fonts/BricolageGrotesque-OFL.txt`.
+- **DM Mono** (SIL OFL-1.1): bundled UI monospace typeface; full license text in
+  `assets/fonts/DMMono-OFL.txt` and `frontend/dashboard/fonts/DMMono-OFL.txt`.
+- **JetBrains Mono** (SIL OFL-1.1): bundled UI code and timecode typeface; full license text in
+  `assets/fonts/JetBrainsMono-OFL.txt` and `frontend/dashboard/fonts/JetBrainsMono-OFL.txt`.
+- **Inter**, **Montserrat**, and **Noto Serif** (SIL OFL-1.1): bundled project fonts; full license
+  texts in [assets/fonts/README.md](assets/fonts/README.md), `assets/fonts/OFL.txt`,
+  `assets/fonts/Montserrat-OFL.txt`, and `assets/fonts/NotoSerif-OFL.txt`.
+- **Open-foundry catalog** (Velvetyne, Collletttivo, and independent SIL OFL-1.1 designers,
+  downloaded on demand from pinned commits with SHA-256 verification): full OFL-1.1 texts and
+  attributions in `assets/foundry-fonts.json`.
 
-## Speech, Audio and Vision Models (Downloaded on First Use)
+## Speech, Audio, and Vision Models (Downloaded on First Use)
 
+- **whisper.cpp** (MIT) and OpenAI Whisper weights (MIT): optional local speech transcription.
 - **DPDFNet** by Ceva (Apache-2.0) and **sherpa-onnx** by k2-fsa (Apache-2.0): see
   [assets/voice/README.md](assets/voice/README.md) and `assets/voice/Apache-2.0.txt`.
 - **ONNX Runtime** (MIT) and **RNNoise** (BSD-3-Clause): see
   [assets/voice/README.md](assets/voice/README.md).
-- **whisper.cpp** (MIT) and OpenAI Whisper weights (MIT): optional local speech transcription.
-- **@huggingface/transformers** (Apache-2.0), **LAION-CLAP** (`clap-htsat-unfused`, weights
-  Apache-2.0, original code CC0) and **SigLIP** (`google/siglip-base-patch16-224`, weights
-  Apache-2.0): optional local embeddings (see [docs/bundled-tools.md](docs/bundled-tools.md)).
+- **LAION-CLAP** (`clap-htsat-unfused`, weights Apache-2.0, original code CC0) and **SigLIP**
+  (`google/siglip-base-patch16-224`, weights Apache-2.0): optional local embeddings (see
+  [docs/bundled-tools.md](docs/bundled-tools.md)).
 
-## Sound Library, Artwork and Test Fixtures
+## Sound Library, Artwork, and Test Fixtures
 
 - **Built-in sound library** (`assets/sound-library.json`, downloaded on first use with SHA-256
   checks): CC0 1.0 sound effects (Kenney, OpenGameArt, BigSoundBank) and CC BY 4.0 music by Kevin
@@ -81,4 +99,4 @@ All bundled and built-in catalog fonts are licensed under the **SIL Open Font Li
 - **Test fixtures** (not shipped in the Mac app): Sintel trailer clip (Copyright Blender Foundation,
   CC BY 3.0, [tests/fixtures/footage/SOURCES.md](tests/fixtures/footage/SOURCES.md)), LibriSpeech
   speech clip (CC BY 4.0, [tests/fixtures/speech/SOURCES.md](tests/fixtures/speech/SOURCES.md)),
-  Rive animation fixture (MIT, [tests/fixtures/rive/SOURCES.md](tests/fixtures/rive/SOURCES.md)).
+  and Rive animation fixture (MIT, [tests/fixtures/rive/SOURCES.md](tests/fixtures/rive/SOURCES.md)).

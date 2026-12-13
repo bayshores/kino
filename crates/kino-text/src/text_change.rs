@@ -340,7 +340,7 @@ pub fn text_change_effect_seconds(op: &TextChangeOp) -> f64 {
 /// (`fittedEffect` in `counterSchedule.js`).
 pub fn fitted_effect(effect: &TextEffect, interval: f64, count: usize) -> TextEffect {
     let len = text_effect_length(effect, count);
-    if !(interval < len) || len <= 0.0 {
+    if interval.partial_cmp(&len) != Some(std::cmp::Ordering::Less) || len <= 0.0 {
         return effect.clone();
     }
     let factor = interval.max(0.0) / len;
@@ -503,7 +503,7 @@ pub fn text_schedule_at(
     let at = now + VISIBILITY_TIME_TOLERANCE;
 
     let count_units = |text: &str, eff: &TextEffect| -> usize {
-        if !(eff.stagger > 0.0) || eff.unit == TextUnitMode::Layer {
+        if eff.stagger.is_nan() || eff.stagger <= 0.0 || eff.unit == TextUnitMode::Layer {
             1
         } else {
             text_unit_count(base_input, text, eff.unit, fonts)
@@ -899,8 +899,6 @@ pub fn shown_text_at(
 ) -> String {
     let schedule = text_schedule_at(base_input, ops, clock, fonts);
     schedule
-        .into_iter()
-        .filter(|s| is_string_drawn(s, clock))
-        .last()
+        .into_iter().rfind(|s| is_string_drawn(s, clock))
         .map_or_else(|| base_input.text.clone(), |s| s.text)
 }

@@ -294,9 +294,7 @@ pub fn normalize_paint_value(value: &Value, path: &str) -> Result<Value, SchemaE
             "must be linear, radial, or conic",
         ));
     }
-    let angle = if kind == "radial" && !obj.contains_key("angle") {
-        0.0
-    } else if kind == "conic" && !obj.contains_key("angle") {
+    let angle = if matches!(kind, "radial" | "conic") && !obj.contains_key("angle") {
         0.0
     } else {
         require_number(obj.get("angle"), &format!("{path}.angle"), -36_000.0, 36_000.0)?

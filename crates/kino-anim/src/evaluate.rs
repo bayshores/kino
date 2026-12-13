@@ -304,7 +304,7 @@ pub fn visible_by_operations(animations: &[Animation], time: f64) -> bool {
 /// Time intervals `[start, end]` where visibility operations hide the layer.
 pub fn hidden_ranges(animations: &[Animation], duration: f64) -> Vec<(f64, f64)> {
     let ops = ordered_visibility_operations(animations);
-    if ops.is_empty() || !(duration > 0.0) {
+    if ops.is_empty() || duration.is_nan() || duration <= 0.0 {
         return Vec::new();
     }
     let mut ranges = Vec::new();
@@ -317,22 +317,20 @@ pub fn hidden_ranges(animations: &[Animation], duration: f64) -> Vec<(f64, f64)>
         }
         let at = op.start.clamp(0.0, duration);
         if next_visible {
-            if let Some(since) = hidden_since {
-                if at > since {
+            if let Some(since) = hidden_since
+                && at > since {
                     ranges.push((since, at));
                 }
-            }
             hidden_since = None;
         } else {
             hidden_since = Some(at);
         }
         visible = next_visible;
     }
-    if let Some(since) = hidden_since {
-        if since < duration {
+    if let Some(since) = hidden_since
+        && since < duration {
             ranges.push((since, duration));
         }
-    }
     ranges
 }
 
@@ -490,6 +488,7 @@ pub fn resizable_sides(layer: &Layer) -> (bool, bool) {
 
 /// Computes `(dx, dy)` shift keeping `anchor` fixed under a `(dw, dh)` size change
 /// (`engine/resizeAnchor.js resizeAnchorShift`).
+#[allow(clippy::too_many_arguments)]
 pub fn resize_anchor_shift(
     anchor: ResizeAnchor,
     dw: f64,
@@ -863,17 +862,15 @@ pub fn apply_pin(evaluated: &mut Layer, saved_layer: &Layer, t: f64) {
     let [dx, dy] = pin.offset;
     evaluated.x += at[0] + dx - (saved_layer.x + saved_layer.width / 2.0);
     evaluated.y += at[1] + dy - (saved_layer.y + saved_layer.height / 2.0);
-    if pin.scale {
-        if let Some([bw, bh]) = pin.base {
-            if bw > 0.0 && bh > 0.0 {
+    if pin.scale
+        && let Some([bw, bh]) = pin.base
+            && bw > 0.0 && bh > 0.0 {
                 let grow = ((at[2] / bw) * (at[3] / bh)).sqrt();
                 if grow.is_finite() && grow > 0.0 {
                     evaluated.scale_x *= grow;
                     evaluated.scale_y *= grow;
                 }
             }
-        }
-    }
 }
 
 /// Runs of low-confidence samples lasting longer than `seconds`.
@@ -889,17 +886,15 @@ pub fn low_runs(path: &[[f64; 6]], seconds: f64) -> Vec<(f64, f64)> {
             prev = s[0];
             continue;
         }
-        if let Some(st) = start.take() {
-            if prev - st > seconds {
+        if let Some(st) = start.take()
+            && prev - st > seconds {
                 runs.push((st, prev));
             }
-        }
     }
-    if let Some(st) = start {
-        if prev - st > seconds {
+    if let Some(st) = start
+        && prev - st > seconds {
             runs.push((st, prev));
         }
-    }
     runs
 }
 
@@ -957,12 +952,11 @@ pub fn unit_delay(anim: &TimedAnimation, index: usize, count: usize) -> f64 {
     if anim.range.is_some() {
         return 0.0;
     }
-    if let Some(delays) = &anim.delays {
-        if !delays.is_empty() {
+    if let Some(delays) = &anim.delays
+        && !delays.is_empty() {
             let idx = index.min(delays.len() - 1);
             return delays[idx].max(0.0);
         }
-    }
     let units = count.max(1);
     let stagger = anim.stagger.unwrap_or(0.0).max(0.0);
     if units <= 1 || stagger <= 0.0 {
@@ -994,8 +988,8 @@ pub fn total_unit_delay(anim: &TimedAnimation, count: usize) -> f64 {
         return 0.0;
     }
     let units = count.max(1);
-    if let Some(delays) = &anim.delays {
-        if !delays.is_empty() {
+    if let Some(delays) = &anim.delays
+        && !delays.is_empty() {
             return delays
                 .iter()
                 .take(units)
@@ -1003,7 +997,6 @@ pub fn total_unit_delay(anim: &TimedAnimation, count: usize) -> f64 {
                 .filter(|v| v.is_finite())
                 .fold(0.0_f64, f64::max);
         }
-    }
     let stagger = anim.stagger.unwrap_or(0.0).max(0.0);
     if units <= 1 || stagger <= 0.0 {
         return 0.0;
@@ -1395,14 +1388,13 @@ pub fn is_animation_compatible(layer: &Layer, animation: &Animation) -> bool {
                             return false;
                         }
                     }
-                    "speed" => {
+                    "speed"
                         if !matches!(
                             layer.layer_type,
                             LayerType::Video | LayerType::Audio | LayerType::Image
-                        ) {
+                        ) => {
                             return false;
                         }
-                    }
                     _ => {}
                 }
             }
@@ -1558,15 +1550,14 @@ fn interpolate_json_value(from: &Value, to: &Value, progress: f64) -> Value {
                     .collect(),
             );
         }
-        (Value::Object(a), Value::Object(b)) => {
-            if a.len() == b.len() && a.keys().all(|k| b.contains_key(k)) {
+        (Value::Object(a), Value::Object(b))
+            if a.len() == b.len() && a.keys().all(|k| b.contains_key(k)) => {
                 let mut res = Map::with_capacity(a.len());
                 for (k, va) in a {
                     res.insert(k.clone(), interpolate_json_value(va, &b[k], progress));
                 }
                 return Value::Object(res);
             }
-        }
         _ => {}
     }
     if progress >= 1.0 {
@@ -1635,47 +1626,42 @@ fn has_per_op_unit_opt_in(anim: &TimedAnimation) -> bool {
 }
 
 fn operation_unit_index(anim: &TimedAnimation, ctx: &EvalContext<'_>) -> usize {
-    if has_per_op_unit_opt_in(anim) {
-        if let Some(groups) = &ctx.unit_groups {
+    if has_per_op_unit_opt_in(anim)
+        && let Some(groups) = &ctx.unit_groups {
             let mode = anim.unit.unwrap_or(TextUnit::Layer);
             return groups.get(&mode).map(|g| g.index).unwrap_or(0);
         }
-    }
-    if let Some(ctx_unit) = ctx.unit {
-        if anim.unit.unwrap_or(TextUnit::Layer) != ctx_unit {
+    if let Some(ctx_unit) = ctx.unit
+        && anim.unit.unwrap_or(TextUnit::Layer) != ctx_unit {
             return 0;
         }
-    }
     ctx.unit_index
 }
 
 fn operation_unit_count(anim: &TimedAnimation, ctx: &EvalContext<'_>) -> usize {
-    if has_per_op_unit_opt_in(anim) {
-        if let Some(groups) = &ctx.unit_groups {
+    if has_per_op_unit_opt_in(anim)
+        && let Some(groups) = &ctx.unit_groups {
             let mode = anim.unit.unwrap_or(TextUnit::Layer);
             return groups.get(&mode).map(|g| g.count).unwrap_or(1).max(1);
         }
-    }
-    if let Some(ctx_unit) = ctx.unit {
-        if anim.unit.unwrap_or(TextUnit::Layer) != ctx_unit {
+    if let Some(ctx_unit) = ctx.unit
+        && anim.unit.unwrap_or(TextUnit::Layer) != ctx_unit {
             return 1;
         }
-    }
     ctx.unit_count.max(1)
 }
 
 /// Computes an animation's stagger offset for the unit being evaluated (`engine/animation.js operationStagger`).
 pub fn operation_stagger(anim: &TimedAnimation, ctx: &EvalContext<'_>) -> f64 {
     let stagger = anim.stagger.unwrap_or(0.0);
-    if has_per_op_unit_opt_in(anim) {
-        if let Some(groups) = &ctx.unit_groups {
+    if has_per_op_unit_opt_in(anim)
+        && let Some(groups) = &ctx.unit_groups {
             let mode = anim.unit.unwrap_or(TextUnit::Layer);
             return groups
                 .get(&mode)
                 .map(|g| unit_delay(anim, g.index, g.count))
                 .unwrap_or(0.0);
         }
-    }
     let has_delays = anim.delays.as_ref().is_some_and(|d| !d.is_empty());
     if (stagger <= 0.0 && !has_delays)
         || ctx
@@ -1857,8 +1843,8 @@ fn overshoot_move_info(
     ctx: &EvalContext<'_>,
 ) -> OvershootMoveInfo {
     let step = (END_TIME / duration).min(1.0);
-    if let Some(keys) = &anim.keys {
-        if keys.len() > 1 {
+    if let Some(keys) = &anim.keys
+        && keys.len() > 1 {
             let a = &keys[keys.len() - 2];
             let b = &keys[keys.len() - 1];
             let ease = a.ease.clone().unwrap_or_else(|| anim.easing.clone());
@@ -1867,7 +1853,7 @@ fn overshoot_move_info(
             let slope = (easing_at_or_linear(Some(&ease), 1.0, anim.intensity)
                 - easing_at_or_linear(Some(&ease), 1.0 - share, anim.intensity))
                 / share;
-            let rate = if b.t < 1.0 || !(span > 0.0) {
+            let rate = if b.t < 1.0 || span.is_nan() || span <= 0.0 {
                 0.0
             } else {
                 slope / (span * duration)
@@ -1880,7 +1866,6 @@ fn overshoot_move_info(
                 is_keyed: true,
             };
         }
-    }
     let rate = (eval_single_progress(anim, 1.0, ctx)
         - eval_single_progress(anim, 1.0 - step, ctx))
         / (step * duration);
@@ -1946,6 +1931,7 @@ fn merge_axes_value(
     serde_json::to_value(base).unwrap_or(Value::Object(Map::new()))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn interpolate_channel(
     key: &str,
     target: &Map<String, Value>,
@@ -1958,11 +1944,10 @@ fn interpolate_channel(
 ) -> Value {
     match key {
         "path" => {
-            if let (Some(fs), Some(ts)) = (from_v.as_str(), to_v.as_str()) {
-                if let Ok(p) = interpolate_path(fs, ts, eased) {
+            if let (Some(fs), Some(ts)) = (from_v.as_str(), to_v.as_str())
+                && let Ok(p) = interpolate_path(fs, ts, eased) {
                     return Value::String(p);
                 }
-            }
             if eased >= 1.0 {
                 to_v.clone()
             } else {
@@ -2098,9 +2083,9 @@ fn apply_operations(
         };
 
         // Explicit text preset dynamic line-height travel
-        if let Some(preset) = &anim.preset {
-            if preset.text == Some(true) {
-                if let Ok(values) = preset_values(preset, layer) {
+        if let Some(preset) = &anim.preset
+            && preset.text == Some(true)
+                && let Ok(values) = preset_values(preset, layer) {
                     for key in ["x", "y"] {
                         let Some(vf) = values.from.get(key).and_then(|v| v.as_f64()) else {
                             continue;
@@ -2125,8 +2110,6 @@ fn apply_operations(
                         }
                     }
                 }
-            }
-        }
 
         if anim.scatter.is_some() {
             let unit_idx = operation_unit_index(&anim, ctx);
@@ -2177,11 +2160,10 @@ fn apply_operations(
                 let mut changed = false;
                 if kind_str == "in" {
                     for (key, from_val) in &anim.from {
-                        if let Some(ok) = only_keys {
-                            if !ok.contains(&key.as_str()) {
+                        if let Some(ok) = only_keys
+                            && !ok.contains(&key.as_str()) {
                                 continue;
                             }
-                        }
                         if key == "shadow" {
                             let unclaimed: Vec<ShadowChannel> = shadow_channels_of(&anim)
                                 .iter()
@@ -2270,19 +2252,16 @@ fn apply_operations(
                             ctx,
                             initial_states,
                         );
-                        if let (Some(pv), Some(bm)) = (&mut pivots, before_mat) {
-                            if layer.layer_type == LayerType::Text {
-                                if let Some(ta) = anim.text_anchor {
-                                    if ta != TextUnit::Layer {
+                        if let (Some(pv), Some(bm)) = (&mut pivots, before_mat)
+                            && layer.layer_type == LayerType::Text
+                                && let Some(ta) = anim.text_anchor
+                                    && ta != TextUnit::Layer {
                                         pv.push(RecordedPivot {
                                             mode: ta,
                                             before: bm,
                                             after: map_layer_matrix(target),
                                         });
                                     }
-                                }
-                            }
-                        }
                     }
                 } else if holds_from_before_start(&anim) {
                     for key in &keys {
@@ -2331,19 +2310,16 @@ fn apply_operations(
                             target.insert(key.clone(), val);
                         }
                     }
-                    if let (Some(pv), Some(bm)) = (&mut pivots, before_mat) {
-                        if layer.layer_type == LayerType::Text {
-                            if let Some(ta) = anim.text_anchor {
-                                if ta != TextUnit::Layer {
+                    if let (Some(pv), Some(bm)) = (&mut pivots, before_mat)
+                        && layer.layer_type == LayerType::Text
+                            && let Some(ta) = anim.text_anchor
+                                && ta != TextUnit::Layer {
                                     pv.push(RecordedPivot {
                                         mode: ta,
                                         before: bm,
                                         after: map_layer_matrix(target),
                                     });
                                 }
-                            }
-                        }
-                    }
                 }
                 claim_keys(&mut claimed, &keys, &anim);
             }
@@ -2370,8 +2346,8 @@ fn apply_operations(
             .filter(|ov| after > 0.0 && duration > 0.0 && after < ov.settle.unwrap_or(0.0));
         let last_move = overshoot.map(|_| overshoot_move_info(&anim, duration, ctx));
 
-        if let Some(b) = &anim.behavior {
-            if b.loop_mode.as_ref().is_some_and(|l| l.mode == kino_schema::LoopMode::Cycle)
+        if let Some(b) = &anim.behavior
+            && b.loop_mode.as_ref().is_some_and(|l| l.mode == kino_schema::LoopMode::Cycle)
                 && duration > 0.0
             {
                 let pass = ((time - start) / duration).floor() as i64;
@@ -2384,7 +2360,6 @@ fn apply_operations(
                     Value::String(format!("{prev}{}:{pass};", anim.id)),
                 );
             }
-        }
 
         let mut progress = if duration <= 0.0 {
             1.0
@@ -2518,8 +2493,8 @@ fn apply_operations(
             );
         }
 
-        if follows_path {
-            if let Some(mp) = &anim.motion_path {
+        if follows_path
+            && let Some(mp) = &anim.motion_path {
                 let start_pt = Point::new(
                     anim.from
                         .get("x")
@@ -2550,8 +2525,8 @@ fn apply_operations(
                     alignment_offset: mp.alignment_offset,
                 };
                 if let Ok(mut pose) = motion_path_at(start_pt, end_pt, Some(&geom_mp), eased) {
-                    if let (Some(ov), Some(lm)) = (overshoot, &last_move) {
-                        if !lm.is_keyed {
+                    if let (Some(ov), Some(lm)) = (overshoot, &last_move)
+                        && !lm.is_keyed {
                             let near_eased = eval_single_progress(&anim, 1.0 - lm.step, ctx);
                             if let Ok(near) =
                                 motion_path_at(start_pt, end_pt, Some(&geom_mp), near_eased)
@@ -2570,7 +2545,6 @@ fn apply_operations(
                                 );
                             }
                         }
-                    }
                     if only_keys.is_none_or(|ok| ok.contains(&"x")) {
                         target.insert("x".to_string(), json!(pose.x));
                     }
@@ -2582,7 +2556,6 @@ fn apply_operations(
                     }
                 }
             }
-        }
 
         record_resize_if_needed(
             &mut resizes,
@@ -2599,30 +2572,26 @@ fn apply_operations(
             ctx,
             initial_states,
         );
-        if let (Some(pv), Some(bm)) = (&mut pivots, before_mat) {
-            if layer.layer_type == LayerType::Text {
-                if let Some(ta) = anim.text_anchor {
-                    if ta != TextUnit::Layer {
+        if let (Some(pv), Some(bm)) = (&mut pivots, before_mat)
+            && layer.layer_type == LayerType::Text
+                && let Some(ta) = anim.text_anchor
+                    && ta != TextUnit::Layer {
                         pv.push(RecordedPivot {
                             mode: ta,
                             before: bm,
                             after: map_layer_matrix(target),
                         });
                     }
-                }
-            }
-        }
     }
 
-    if include_alignment {
-        if let Some(align) = alignment {
+    if include_alignment
+        && let Some(align) = alignment {
             let cur = target
                 .get("rotation")
                 .and_then(|v| v.as_f64())
                 .unwrap_or(0.0);
             target.insert("rotation".to_string(), json!(cur + align));
         }
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2786,11 +2755,10 @@ fn range_rest_fill(
                         t.to.insert("fill".to_string(), rf.clone());
                     }
                 }
-                Animation::Out(t) => {
-                    if t.from.get("fill") == Some(layer_fill) {
+                Animation::Out(t)
+                    if t.from.get("fill") == Some(layer_fill) => {
                         t.from.insert("fill".to_string(), rf.clone());
                     }
-                }
                 _ => {}
             }
             next
@@ -2852,9 +2820,9 @@ pub fn evaluate_layer(
     );
 
     // Styled text runs evaluate `fill` and `letterSpacing` with `rangeRestFill`.
-    if styled.layer_type == LayerType::Text {
-        if let Some(ranges) = &styled.text_style_ranges {
-            if !ranges.is_empty() {
+    if styled.layer_type == LayerType::Text
+        && let Some(ranges) = &styled.text_style_ranges
+            && !ranges.is_empty() {
                 let layer_fill_val = layer_map.get("fill").cloned().unwrap_or(Value::Null);
                 let mut evaluated_ranges: Vec<TextStyleRange> = Vec::with_capacity(ranges.len());
                 for range in ranges {
@@ -2904,8 +2872,6 @@ pub fn evaluate_layer(
                     serde_json::to_value(&evaluated_ranges)?,
                 );
             }
-        }
-    }
 
     let mut evaluated: Layer = serde_json::from_value(Value::Object(target))?;
 
@@ -2913,8 +2879,7 @@ pub fn evaluate_layer(
     if styled.layer_type == LayerType::Text
         && styled.text_resize == TextResize::Height
         && !resizes.is_empty()
-    {
-        if let Some(reg) = ctx.fonts {
+        && let Some(reg) = ctx.fonts {
             let mut total_dh = 0.0;
             for r in &mut resizes {
                 let mut before_l = evaluated.clone();
@@ -2934,7 +2899,6 @@ pub fn evaluate_layer(
                 evaluated.height += total_dh;
             }
         }
-    }
 
     // Apply Resize anchor shifts.
     if !resizes.is_empty() {
@@ -2968,8 +2932,8 @@ pub fn evaluate_layer(
     }
 
     // Per-unit text pivot shifts.
-    if !pivots.is_empty() {
-        if let Some(bounds_map) = &ctx.text_unit_bounds {
+    if !pivots.is_empty()
+        && let Some(bounds_map) = &ctx.text_unit_bounds {
             let measured_w = if let Some(reg) = ctx.fonts {
                 let style = layer_to_text_style(&evaluated);
                 layout_text(&style, reg)
@@ -2993,11 +2957,10 @@ pub fn evaluate_layer(
                 }
             }
         }
-    }
 
     // Per-unit text loop (`engine/textLoop.js`).
-    if styled.layer_type == LayerType::Text {
-        if let (Some(text_loop), Some(groups)) = (&styled.text_loop, &ctx.unit_groups) {
+    if styled.layer_type == LayerType::Text
+        && let (Some(text_loop), Some(groups)) = (&styled.text_loop, &ctx.unit_groups) {
             let loop_unit = text_loop_unit(text_loop);
             if let Some(group) = groups.get(&loop_unit) {
                 let mut from = f64::NEG_INFINITY;
@@ -3069,7 +3032,6 @@ pub fn evaluate_layer(
                 }
             }
         }
-    }
 
     // Tracked pin is ALWAYS applied LAST, using scene `pin_time`.
     if styled.pin.is_some() {
@@ -3146,7 +3108,7 @@ pub fn letterbox_bar(width: f64, height: f64, ratio: Option<f64>) -> f64 {
     let Some(r) = ratio else {
         return 0.0;
     };
-    if !(r > 0.0) {
+    if r.is_nan() || r <= 0.0 {
         return 0.0;
     }
     let bar = (height - width / r) / 2.0;
@@ -3425,7 +3387,7 @@ fn filter_cutoff_at(
     is_open: impl Fn(f64) -> bool,
 ) -> f64 {
     let cutoff = |hz: f64| {
-        if is_open(hz) || !(hz > 0.0) {
+        if is_open(hz) || hz.is_nan() || hz <= 0.0 {
             0.0
         } else {
             hz.clamp(20.0, 20_000.0)
@@ -3752,11 +3714,10 @@ pub fn stagger_plan(
             longest_delay = None;
             break;
         }
-        if slot > 0 {
-            if let Some(ld) = longest_delay.as_mut() {
+        if slot > 0
+            && let Some(ld) = longest_delay.as_mut() {
                 *ld = ld.min(floor_ms(room / slot as f64));
             }
-        }
     }
     if let Some(ld) = longest_delay.as_mut() {
         *ld = ld.clamp(0.0, MAX_TIME);
@@ -3771,20 +3732,19 @@ pub fn stagger_plan(
                 round_ms(end),
                 round_ms(scene_end)
             );
-            return if longest_delay.is_none() || slot == 0 {
-                refused(
-                    format!("{what}, even without a delay. Make the scene longer or the animations shorter."),
-                    longest_delay,
-                )
-            } else {
-                refused(
+            return match longest_delay {
+                Some(longest) if slot != 0 => refused(
                     format!(
                         "With a {} s delay, {what}. The longest delay that fits is {} s.",
                         round_ms(delay),
-                        round_ms(longest_delay.unwrap())
+                        round_ms(longest)
                     ),
                     longest_delay,
-                )
+                ),
+                _ => refused(
+                    format!("{what}, even without a delay. Make the scene longer or the animations shorter."),
+                    longest_delay,
+                ),
             };
         }
     }

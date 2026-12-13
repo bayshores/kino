@@ -522,7 +522,7 @@ pub fn energy_mean(values: &[f64]) -> Option<f64> {
 
 /// Extract momentary curve values falling in `spans` (file seconds) (`curveValues`).
 pub fn curve_values(curve: &LoudnessCurve, spans: &[TimeSpan]) -> Vec<f64> {
-    if !(curve.step > 0.0) || curve.momentary.is_empty() {
+    if curve.step.is_nan() || curve.step <= 0.0 || curve.momentary.is_empty() {
         return Vec::new();
     }
     let len = curve.momentary.len();
@@ -534,10 +534,8 @@ pub fn curve_values(curve: &LoudnessCurve, spans: &[TimeSpan]) -> Vec<f64> {
             continue;
         }
         let last = (last_f as usize).min(len - 1);
-        for item in &curve.momentary[first..=last] {
-            if let Some(v) = item {
-                values.push(*v);
-            }
+        for v in curve.momentary[first..=last].iter().flatten() {
+            values.push(*v);
         }
     }
     values
@@ -734,7 +732,7 @@ pub fn line_evening(
     words: &[TimeSpan],
     band: f64,
 ) -> Option<LineEveningResult> {
-    if !(curve.step > 0.0) {
+    if curve.step.is_nan() || curve.step <= 0.0 {
         return None;
     }
     let word_lufs = |word: TimeSpan| -> Option<f64> {
@@ -746,13 +744,11 @@ pub fn line_evening(
             return loudness_over(curve, &[inner]);
         }
         let idx = ((word.start + word.end) / 2.0 / curve.step).round();
-        if idx >= 0.0 {
-            if let Some(Some(val)) = curve.momentary.get(idx as usize) {
-                if val.is_finite() && *val > SILENCE_LUFS {
+        if idx >= 0.0
+            && let Some(Some(val)) = curve.momentary.get(idx as usize)
+                && val.is_finite() && *val > SILENCE_LUFS {
                     return Some(*val);
                 }
-            }
-        }
         loudness_over(curve, &[word])
     };
 
@@ -781,8 +777,8 @@ pub fn line_evening(
         if db == 0.0 {
             continue;
         }
-        if let Some(last) = places.last_mut() {
-            if last.db.signum() == db.signum() && word.start - last.end < 2.0 * EVEN_RAMP {
+        if let Some(last) = places.last_mut()
+            && last.db.signum() == db.signum() && word.start - last.end < 2.0 * EVEN_RAMP {
                 last.end = word.end;
                 if let Some(new_lufs) = word_lufs(TimeSpan {
                     start: last.start,
@@ -796,7 +792,6 @@ pub fn line_evening(
                 }
                 continue;
             }
-        }
         places.push(LineEveningPlace {
             start: word.start,
             end: word.end,
@@ -889,23 +884,21 @@ pub fn loudest_heard(
     layer: &Layer,
     range: MediaPlaybackRange,
 ) -> Option<f64> {
-    if !(curve.step > 0.0) || curve.momentary.is_empty() {
+    if curve.step.is_nan() || curve.step <= 0.0 || curve.momentary.is_empty() {
         return None;
     }
     let mut loudest: Option<f64> = None;
     let mut time = range.start;
     while time < range.end {
         let idx = ((range.offset + (time - range.start)) / curve.step).floor();
-        if idx >= 0.0 {
-            if let Some(Some(val)) = curve.momentary.get(idx as usize) {
-                if val.is_finite() && *val > SILENCE_LUFS {
+        if idx >= 0.0
+            && let Some(Some(val)) = curve.momentary.get(idx as usize)
+                && val.is_finite() && *val > SILENCE_LUFS {
                     let heard = *val + db_from_volume(volume_at(layer, time + curve.step / 2.0));
                     if loudest.is_none_or(|cur| heard > cur) {
                         loudest = Some(heard);
                     }
                 }
-            }
-        }
         time += curve.step;
     }
     loudest.map(round1)
@@ -923,12 +916,11 @@ pub fn voice_leveling(
     sorted.sort_by(|a, b| a.start.total_cmp(&b.start));
     let mut groups: Vec<Vec<TimeSpan>> = Vec::new();
     for span in sorted {
-        if let Some(group) = groups.last_mut() {
-            if span.start - group.last().unwrap().end <= LINE_PAUSE {
+        if let Some(group) = groups.last_mut()
+            && span.start - group.last().unwrap().end <= LINE_PAUSE {
                 group.push(span);
                 continue;
             }
-        }
         groups.push(vec![span]);
     }
     let lines: Vec<(f64, f64, f64)> = groups
@@ -977,11 +969,10 @@ pub fn level_at(leveling: Option<&VoiceLevelingResult>, time: f64) -> f64 {
     let Some(lev) = leveling else {
         return 0.0;
     };
-    if let Some(lines) = &lev.lines {
-        if let Some(seg) = lines.iter().find(|l| time >= l.from && time < l.to) {
+    if let Some(lines) = &lev.lines
+        && let Some(seg) = lines.iter().find(|l| time >= l.from && time < l.to) {
             return seg.gain;
         }
-    }
     lev.gain
 }
 
@@ -1049,12 +1040,11 @@ pub fn with_own_level(
         } else {
             level_at(Some(leveling), probe)
         };
-        if let Some(last) = lines.last_mut() {
-            if (last.gain - gain).abs() < 1e-12 {
+        if let Some(last) = lines.last_mut()
+            && (last.gain - gain).abs() < 1e-12 {
                 last.to = to;
                 continue;
             }
-        }
         lines.push(VoiceLevelingSegment { from, to, gain });
     }
     VoiceLevelingResult {
@@ -1081,7 +1071,7 @@ pub fn heard_loudness(
     to: f64,
     gain: f64,
 ) -> Option<f64> {
-    if !(curve.step > 0.0) || curve.momentary.is_empty() {
+    if curve.step.is_nan() || curve.step <= 0.0 || curve.momentary.is_empty() {
         return None;
     }
     let mut values = Vec::new();
@@ -1090,13 +1080,11 @@ pub fn heard_loudness(
     let end = to.min(range.end);
     while time < end {
         let idx = ((range.offset + (time - range.start)) / step).floor();
-        if idx >= 0.0 {
-            if let Some(Some(val)) = curve.momentary.get(idx as usize) {
-                if val.is_finite() && *val > SILENCE_LUFS {
+        if idx >= 0.0
+            && let Some(Some(val)) = curve.momentary.get(idx as usize)
+                && val.is_finite() && *val > SILENCE_LUFS {
                     values.push(*val + gain + db_from_volume(volume_at(layer, time + step / 2.0)));
                 }
-            }
-        }
         time += step;
     }
     energy_mean(&values)
@@ -1109,19 +1097,21 @@ pub fn bed_loudness(beds: &[BedSpec<'_>], from: f64, to: f64) -> Option<f64> {
     while time < to - 1e-9 {
         let mut energy = 0.0;
         for bed in beds {
-            if !(bed.curve.step > 0.0) || time < bed.range.start || time >= bed.range.end {
+            if bed.curve.step.is_nan()
+                || bed.curve.step <= 0.0
+                || time < bed.range.start
+                || time >= bed.range.end
+            {
                 continue;
             }
             let idx = ((bed.range.offset + (time - bed.range.start)) / bed.curve.step).floor();
-            if idx >= 0.0 {
-                if let Some(Some(val)) = bed.curve.momentary.get(idx as usize) {
-                    if val.is_finite() && *val > SILENCE_LUFS {
+            if idx >= 0.0
+                && let Some(Some(val)) = bed.curve.momentary.get(idx as usize)
+                    && val.is_finite() && *val > SILENCE_LUFS {
                         let heard =
                             *val + db_from_volume(volume_at(bed.layer, time + BED_STEP / 2.0));
                         energy += 10f64.powf(heard / 10.0);
                     }
-                }
-            }
         }
         if energy > 0.0 {
             totals.push(10.0 * energy.log10());
@@ -1172,8 +1162,8 @@ pub fn voice_lines(
             })
             .collect();
         let lufs_vals: Vec<f64> = heard.iter().filter_map(|w| w.lufs).collect();
-        if let Some(lufs) = energy_mean(&lufs_vals) {
-            if end - start >= 0.4 {
+        if let Some(lufs) = energy_mean(&lufs_vals)
+            && end - start >= 0.4 {
                 lines.push(VoiceLine {
                     words: words_taken,
                     start,
@@ -1182,15 +1172,13 @@ pub fn voice_lines(
                     heard,
                 });
             }
-        }
     };
 
     for word in words {
-        if let Some(last) = run.last() {
-            if word.1 - last.2 > LINE_PAUSE {
+        if let Some(last) = run.last()
+            && word.1 - last.2 > LINE_PAUSE {
                 close(&mut run, &mut lines);
             }
-        }
         run.push(word.clone());
     }
     close(&mut run, &mut lines);
@@ -1259,7 +1247,7 @@ pub fn is_drop_cue_name(name: &str) -> bool {
 }
 
 /// Filter cues down to song section cues (`sectionCues`).
-pub fn section_cues<'a>(cues: &'a [Cue]) -> Vec<&'a Cue> {
+pub fn section_cues(cues: &[Cue]) -> Vec<&Cue> {
     cues.iter()
         .filter(|c| c.time.is_finite() && is_section_cue_name(&c.name))
         .collect()
@@ -1300,7 +1288,7 @@ pub fn song_dips(layer: &Layer, at: f64, lines: &[NamedLineSpan]) -> Vec<SongDip
         level = level.max(volume_at(layer, t));
         t += MIX_STEP;
     }
-    if !(level > MIX_SILENT) {
+    if level.is_nan() || level <= MIX_SILENT {
         return Vec::new();
     }
     let is_low = |time: f64| volume_at(layer, time) < level / 2.0;
@@ -1463,7 +1451,7 @@ pub fn volume_fall(layer: &Layer, end: f64, start: f64) -> Option<VolumeFall> {
         t += MIX_STEP;
     }
     let last = volume_at(layer, end - 0.001);
-    if !(top > MIX_SILENT) || last > top * 0.3 {
+    if top.is_nan() || top <= MIX_SILENT || last > top * 0.3 {
         return None;
     }
     let walk = |mut time: f64, keep: &dyn Fn(f64, f64) -> bool| -> f64 {
@@ -1499,22 +1487,18 @@ pub fn song_ending_readout(
         return None;
     }
     let sound_end = windows
-        .iter()
-        .filter(|w| w.peak > HEARD_DBFS)
-        .last()
+        .iter().rfind(|w| w.peak > HEARD_DBFS)
         .map(|w| round2((w.t + MIX_WINDOW_STEP).min(duration)));
     let after = sound_end.map(|s| round2((duration - s).max(0.0)));
     let onsets: &[f64] = grid.map(|g| g.onsets.as_slice()).unwrap_or(&[]);
 
     let onset_facts = |at: f64| -> (Option<f64>, Option<f64>) {
         if let Some(&onset) = onsets
-            .iter()
-            .filter(|&&t| t <= at + 1e-6 && at - t <= HARD_STOP + 1e-6)
-            .last()
+            .iter().rfind(|&&t| t <= at + 1e-6 && at - t <= HARD_STOP + 1e-6)
         {
             return (Some(round2(onset)), None);
         }
-        let nearest = onsets.iter().filter(|&&t| t <= at + 1e-6).last().copied();
+        let nearest = onsets.iter().rfind(|&&t| t <= at + 1e-6).copied();
         (None, nearest.map(round2))
     };
 
@@ -1698,7 +1682,7 @@ pub fn song_presence(layer: &Layer, scene: &Scene) -> SongPresenceResult {
             _ => 0.0,
         };
         let is_out = vol <= MIX_SILENT;
-        if !is_out && !(vol < half) {
+        if !is_out && vol.partial_cmp(&half) != Some(std::cmp::Ordering::Less) {
             continue;
         }
         if is_out {
@@ -1707,14 +1691,17 @@ pub fn song_presence(layer: &Layer, scene: &Scene) -> SongPresenceResult {
             quiet += 1;
         }
         for &(entry, plays) in &sounds {
-            if at < plays.start || at >= plays.end || !(volume_at(entry, at) > MIX_SILENT) {
+            if at < plays.start
+                || at >= plays.end
+                || volume_at(entry, at).partial_cmp(&MIX_SILENT) != Some(std::cmp::Ordering::Greater)
+            {
                 continue;
             }
             *times.entry(entry.name.clone()).or_insert(0) += 1;
         }
     }
     let mut entries: Vec<(String, usize)> = times.into_iter().collect();
-    entries.sort_by(|a, b| b.1.cmp(&a.1));
+    entries.sort_by_key(|a| std::cmp::Reverse(a.1));
     SongPresenceResult {
         runtime: round1(duration),
         out: round1(out as f64 * MIX_STEP),
@@ -1884,7 +1871,7 @@ pub fn quiet_text(name: &str, quiet: Option<&QuietShareResult>, call: Option<&st
     let Some(q) = quiet else {
         return String::new();
     };
-    if !(q.share > QUIET_SHARE) {
+    if q.share.is_nan() || q.share <= QUIET_SHARE {
         return String::new();
     }
     let suffix = call
@@ -1930,12 +1917,11 @@ pub fn without_dips(layer: &Layer) -> Layer {
                     let target = round3(volume_at(&bare, t.start + t.duration));
                     t.to.insert("volume".to_string(), serde_json::json!(target));
                 }
-            } else if anim.name() == FIT_NAME_OUT {
-                if let Animation::Custom(ref mut t) = anim {
+            } else if anim.name() == FIT_NAME_OUT
+                && let Animation::Custom(ref mut t) = anim {
                     let target = round3(volume_at(&bare, t.start));
                     t.from.insert("volume".to_string(), serde_json::json!(target));
                 }
-            }
             anim
         })
         .collect();
@@ -1991,7 +1977,7 @@ pub fn loud_spans(
     range: MediaPlaybackRange,
     spans: &[TimeSpan],
 ) -> Option<Vec<TimeSpan>> {
-    if !(curve.step > 0.0) || curve.momentary.is_empty() {
+    if curve.step.is_nan() || curve.step <= 0.0 || curve.momentary.is_empty() {
         return None;
     }
     let gain = db_from_volume(layer.volume);
@@ -1999,21 +1985,18 @@ pub fn loud_spans(
     let mut time = range.start;
     while time < range.end {
         let idx = ((range.offset + (time - range.start)) / curve.step).floor();
-        if idx >= 0.0 {
-            if let Some(Some(val)) = curve.momentary.get(idx as usize) {
-                if val.is_finite() && *val + gain > LOUD_LUFS {
+        if idx >= 0.0
+            && let Some(Some(val)) = curve.momentary.get(idx as usize)
+                && val.is_finite() && *val + gain > LOUD_LUFS {
                     let end = (time + curve.step).min(range.end);
-                    if let Some(last) = runs.last_mut() {
-                        if time - last.end < LOUD_GAP {
+                    if let Some(last) = runs.last_mut()
+                        && time - last.end < LOUD_GAP {
                             last.end = end;
                             time += curve.step;
                             continue;
                         }
-                    }
                     runs.push(TimeSpan { start: time, end });
                 }
-            }
-        }
         time += curve.step;
     }
     let loud: Vec<TimeSpan> = runs
@@ -2095,13 +2078,12 @@ pub fn duck_stretches(
             cue.is_none() && span.start - down < last.end + up.max(join) + MIN_UP
         });
 
-        let target_idx: usize;
-        if should_chain {
-            if let Some(last) = joined.last_mut() {
-                if span.start < last.end {
+        
+        let target_idx: usize = if should_chain {
+            if let Some(last) = joined.last_mut()
+                && span.start < last.end {
                     last.end = span.start;
                 }
-            }
             joined.push(DuckStretch {
                 start: span.start,
                 end: span.end,
@@ -2117,24 +2099,22 @@ pub fn duck_stretches(
                 only_earlier: false,
             });
             fresh_flags.push(false);
-            target_idx = joined.len() - 1;
+            joined.len() - 1
         } else if should_merge {
             let last = joined.last_mut().unwrap();
             last.end = last.end.max(span.end);
             if span.earlier.is_none() || last.ramps != span.ramps {
                 last.ramps = None;
             }
-            target_idx = joined.len() - 1;
+            joined.len() - 1
         } else {
             let mut down_from = None;
-            if let Some(c) = cue {
-                if let Some(last) = joined.last_mut() {
-                    if span.start - down <= last.end + up {
+            if let Some(c) = cue
+                && let Some(last) = joined.last_mut()
+                    && span.start - down <= last.end + up {
                         last.up_by = Some(c);
                         down_from = Some(c);
                     }
-                }
-            }
             joined.push(DuckStretch {
                 start: span.start,
                 end: span.end,
@@ -2150,18 +2130,17 @@ pub fn duck_stretches(
                 only_earlier: false,
             });
             fresh_flags.push(false);
-            target_idx = joined.len() - 1;
-        }
+            joined.len() - 1
+        };
 
         let last = &mut joined[target_idx];
         if let Some(lv) = level {
             last.level = Some(last.level.map_or(lv, |cur| cur.min(lv)));
         }
-        if let Some(name) = span.name {
-            if !last.names.contains(&name) {
+        if let Some(name) = span.name
+            && !last.names.contains(&name) {
                 last.names.push(name);
             }
-        }
         if let Some(v) = span.voice.filter(|v| v.is_finite()) {
             last.voice = Some(last.voice.map_or(v, |cur| cur.min(v)));
         }
@@ -2540,11 +2519,10 @@ fn duck_once(document: &mut Document, op: &DuckAudioOp) -> Result<DuckAudioRecei
     }
     let fade = op.fade.unwrap_or(DUCK_FADE_DOWN);
     let fade_up = op.fade_up.or(op.fade).unwrap_or(DUCK_FADE_UP);
-    if let Some(to) = op.to {
-        if !(to.is_finite() && (0.0..=1.0).contains(&to)) {
+    if let Some(to) = op.to
+        && !(to.is_finite() && (0.0..=1.0).contains(&to)) {
             return Err(duck_fail("to is the volume during a dip, a number from 0 to 1."));
         }
-    }
     for (label, val) in [("fade", fade), ("fadeUp", fade_up)] {
         if !(val.is_finite() && (0.0..=MAX_FADE_SECONDS).contains(&val)) {
             return Err(duck_fail(format!(
@@ -2617,7 +2595,8 @@ fn duck_once(document: &mut Document, op: &DuckAudioOp) -> Result<DuckAudioRecei
         }
         let heard = sound_spans_for(&scene.layers, other, scene.duration);
         let transcript = op.speech.get(&other.id);
-        let spoken: Option<Vec<(TimeSpan, Option<(String, f64, f64)>)>> = transcript.and_then(|tr| {
+        type SpokenSpan = (TimeSpan, Option<(String, f64, f64)>);
+        let spoken: Option<Vec<SpokenSpan>> = transcript.and_then(|tr| {
             if tr.words.is_empty() {
                 return None;
             }
@@ -2633,13 +2612,12 @@ fn duck_once(document: &mut Document, op: &DuckAudioOp) -> Result<DuckAudioRecei
                 .collect();
             let mut runs: Vec<(f64, f64, (String, f64, f64))> = Vec::new();
             for w in said {
-                if let Some(last) = runs.last_mut() {
-                    if w.start - last.1 < SPEECH_GAP {
+                if let Some(last) = runs.last_mut()
+                    && w.start - last.1 < SPEECH_GAP {
                         last.1 = last.1.max(w.end);
                         last.2 = (w.text.trim().to_string(), w.start, w.end);
                         continue;
                     }
-                }
                 runs.push((w.start, w.end, (w.text.trim().to_string(), w.start, w.end)));
             }
             let mut out = Vec::new();
@@ -2670,12 +2648,11 @@ fn duck_once(document: &mut Document, op: &DuckAudioOp) -> Result<DuckAudioRecei
                 .and_then(|(c, r)| loud_spans(c, other, r, &heard))
         };
         let total_len = |list: &[TimeSpan]| list.iter().map(|s| s.end - s.start).sum::<f64>();
-        if let Some(ref l) = loud {
-            if total_len(l) < total_len(&heard) - 0.05 {
+        if let Some(ref l) = loud
+            && total_len(l) < total_len(&heard) - 0.05 {
                 by_loudness.push(other.name.clone());
             }
-        }
-        let mine: Vec<(TimeSpan, Option<(String, f64, f64)>)> = if let Some(sp) = spoken.clone() {
+        let mine: Vec<SpokenSpan> = if let Some(sp) = spoken.clone() {
             sp
         } else if let Some(ld) = loud {
             ld.into_iter().map(|s| (s, None)).collect()
@@ -2793,23 +2770,19 @@ fn duck_once(document: &mut Document, op: &DuckAudioOp) -> Result<DuckAudioRecei
     let mut clear: Vec<(AudibleSpan, f64)> = Vec::new();
     let mut audible: Vec<AudibleSpan> = Vec::new();
     for span in spans {
-        if op.to.is_none() && !op.own_line {
-            if let (Some(c), Some(r), Some(ll)) = (song_curve, own, span.line_level) {
-                if let Some(under) = heard_loudness(c, &first, r, span.start, span.end, 0.0) {
-                    if let Some(way) = line_ways(LineOverMusicInput {
+        if op.to.is_none() && !op.own_line
+            && let (Some(c), Some(r), Some(ll)) = (song_curve, own, span.line_level)
+                && let Some(under) = heard_loudness(c, &first, r, span.start, span.end, 0.0)
+                    && let Some(way) = line_ways(LineOverMusicInput {
                         line: ll,
                         around: None,
                         under,
                         ceiling,
-                    }) {
-                        if way.lift.short == 0.0 && way.lift.db <= 0.0 {
+                    })
+                        && way.lift.short == 0.0 && way.lift.db <= 0.0 {
                             clear.push((span, round1(ll - under)));
                             continue;
                         }
-                    }
-                }
-            }
-        }
         audible.push(span);
     }
 
@@ -2818,8 +2791,8 @@ fn duck_once(document: &mut Document, op: &DuckAudioOp) -> Result<DuckAudioRecei
     let mut held_past: Vec<(AudibleSpan, f64)> = Vec::new();
     for span in audible {
         if let Some(&cue) = drops.iter().find(|&&t| t > span.start && t < span.end) {
-            if let Some(ref lw) = span.last_word {
-                if lw.1 < cue && lw.2 > cue && (lw.2 - span.end).abs() < 1e-6 {
+            if let Some(ref lw) = span.last_word
+                && lw.1 < cue && lw.2 > cue && (lw.2 - span.end).abs() < 1e-6 {
                     held_past.push((
                         AudibleSpan {
                             start: span.start,
@@ -2837,7 +2810,6 @@ fn duck_once(document: &mut Document, op: &DuckAudioOp) -> Result<DuckAudioRecei
                     ducked.push(span);
                     continue;
                 }
-            }
             if cue - span.start >= RAMP_MIN + 0.1 {
                 ducked.push(AudibleSpan {
                     start: span.start,
@@ -3213,13 +3185,12 @@ fn duck_once(document: &mut Document, op: &DuckAudioOp) -> Result<DuckAudioRecei
                         let target = round3(volume_at(&level_layer, t.start + t.duration));
                         t.to.insert("volume".to_string(), serde_json::json!(target));
                     }
-                } else if anim.name() == FIT_NAME_OUT {
-                    if let Animation::Custom(ref mut t) = anim {
+                } else if anim.name() == FIT_NAME_OUT
+                    && let Animation::Custom(ref mut t) = anim {
                         let target = round3(volume_at(&level_layer, t.start));
                         t.from
                             .insert("volume".to_string(), serde_json::json!(target));
                     }
-                }
                 anim
             })
             .collect();
@@ -3346,9 +3317,9 @@ fn duck_once(document: &mut Document, op: &DuckAudioOp) -> Result<DuckAudioRecei
             {
                 continue;
             }
-            if let (Some(sc), Some(r), Some(ll)) = (song_curve, own, sp.line_level) {
-                if let Some(under) = heard_loudness(sc, &first, r, sp.start, sp.end, 0.0) {
-                    if let Some(w) = line_ways(LineOverMusicInput {
+            if let (Some(sc), Some(r), Some(ll)) = (song_curve, own, sp.line_level)
+                && let Some(under) = heard_loudness(sc, &first, r, sp.start, sp.end, 0.0)
+                    && let Some(w) = line_ways(LineOverMusicInput {
                         line: ll,
                         around: None,
                         under,
@@ -3363,8 +3334,6 @@ fn duck_once(document: &mut Document, op: &DuckAudioOp) -> Result<DuckAudioRecei
                             ways_text(&w, round3(volume_at(&first, sp.start)))
                         ));
                     }
-                }
-            }
         }
     }
 

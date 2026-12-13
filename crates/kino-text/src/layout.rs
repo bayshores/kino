@@ -66,6 +66,7 @@ fn cluster_for_utf16(graphemes: &[GraphemeSpan], utf16_start: usize) -> usize {
     low.min(graphemes.len() - 1)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn missing_run(
     text: &str,
     style: &EffectiveSpanStyle,
@@ -298,14 +299,13 @@ fn shape_face_run(run: &ItemizedRun) -> Result<ShapedRunInternal, TextError> {
                         let mut right = f64::NEG_INFINITY;
                         let mut bottom = f64::NEG_INFINITY;
                         for l in layers {
-                            if let Ok(lo) = extract_glyph_outline_unscaled(&skrifa_font, l.glyph_id, loc) {
-                                if let Some(b) = lo.ink_box {
+                            if let Ok(lo) = extract_glyph_outline_unscaled(&skrifa_font, l.glyph_id, loc)
+                                && let Some(b) = lo.ink_box {
                                     left = left.min(b.x);
                                     right = right.max(b.x + b.width);
                                     top = top.min(-(b.y + b.height));
                                     bottom = bottom.max(-b.y);
                                 }
-                            }
                         }
                         if left.is_finite() {
                             bounds = TextBox {
@@ -551,6 +551,7 @@ fn is_break_opportunity(grapheme: &str) -> bool {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn wrap_paragraph(
     paragraph: &str,
     limit: f64,
@@ -1044,7 +1045,8 @@ pub fn text_units(layout: &ShapedText, mode: TextUnitMode) -> Vec<TextUnitBox> {
             }
         };
 
-        let mut line_units: Vec<(String, usize, usize, Vec<usize>, Vec<ShapedGlyph>)> = ranges
+        type LineUnitEntry = (String, usize, usize, Vec<usize>, Vec<ShapedGlyph>);
+        let mut line_units: Vec<LineUnitEntry> = ranges
             .iter()
             .map(|(txt, s, e)| {
                 (
@@ -1077,15 +1079,14 @@ pub fn text_units(layout: &ShapedText, mode: TextUnitMode) -> Vec<TextUnitBox> {
                 TextUnitMode::Lines | TextUnitMode::Layer => Some(0),
             };
 
-            if let Some(idx) = unit_idx {
-                if let Some(u) = line_units.get_mut(idx) {
+            if let Some(idx) = unit_idx
+                && let Some(u) = line_units.get_mut(idx) {
                     let mut placed = g.clone();
                     placed.x += line.x;
                     placed.y += line.y;
                     u.3.push(global_glyph_offset + local_g_idx);
                     u.4.push(placed);
                 }
-            }
         }
 
         for (text, src_start, src_end, glyph_indices, glyphs) in line_units {

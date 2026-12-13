@@ -11,7 +11,6 @@ kino-geom = { workspace = true }
 kino-text = { workspace = true }
 kino-anim = { workspace = true }
 kino-audio-plan = { workspace = true }
-kino-blocks = { workspace = true }
 rayon = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
