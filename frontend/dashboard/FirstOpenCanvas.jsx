@@ -2,6 +2,7 @@
 // or calm plain architectural surface), bespoke hero SVG lettering in the open upper 65%,
 // rotating editions + easter-egg unlocks, and the 5-layout Tahoe glass PromptBox dock.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api } from "../client.js";
 import { boxChat } from "./agentView.js";
 import { PromptBox } from "./promptBox.jsx";
 import { StageBackdrop, clampScrimOpacity, computeParallaxTransform } from "./StageBackdrop.jsx";
@@ -433,8 +434,7 @@ export function FirstOpenCanvas({
     if (Array.isArray(stageThemesProp) && stageThemesProp.length > 0) return undefined;
     if (typeof fetch !== "function") return undefined;
     const controller = new AbortController();
-    fetch("/api/stage-themes", { signal: controller.signal })
-      .then((res) => (res.ok ? res.json() : null))
+    api("/stage-themes", { signal: controller.signal })
       .then((payload) => {
         const list = Array.isArray(payload?.themes) ? payload.themes.map(normalizeStageTheme).filter(Boolean) : [];
         if (list.length > 0) setFetchedThemes(list);
