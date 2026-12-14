@@ -19,6 +19,7 @@ use gpui::{
     App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px, size,
 };
 use kino_platform::sync_gpui_reduce_motion;
+use kino_ui::live_bridge::build_clean_empty_state;
 use kino_ui::{
     AppScreen, AppState, DockLayout, DrawerTab, Geometry, KinoWorkspaceView, OverlayState,
     SettingsSection, StageMode, StudioTab, ThemeMode, capture_workspace_png,
@@ -257,6 +258,7 @@ fn run_desktop(opts: DesktopOptions) {
     let data_dir = opts
         .data_dir
         .unwrap_or_else(kino_cli::client::default_data_dir);
+    let data_dir_label = data_dir.display().to_string();
 
     let desktop_runtime = match DesktopRuntime::start(data_dir) {
         Ok(rt) => Some(Arc::new(rt)),
@@ -275,20 +277,14 @@ fn run_desktop(opts: DesktopOptions) {
 
         let (initial_state, active_doc) = match &desktop_runtime {
             Some(rt) => rt.build_initial_state(a11y, opts.theme),
-            None => {
-                let mut state = AppState::demo_new_video(DockLayout::TahoeGlass);
-                state.settings.theme_mode = opts.theme.unwrap_or(if a11y.is_dark_appearance {
-                    ThemeMode::Dark
-                } else {
-                    ThemeMode::Light
-                });
-                state.settings.reduce_motion = a11y.reduce_motion;
-                state.settings.reduce_transparency = a11y.reduce_transparency;
-                (state, None)
-            }
+            None => (
+                build_clean_empty_state(&a11y, opts.theme, data_dir_label.clone()),
+                None,
+            ),
         };
 
         let agent_service = desktop_runtime.as_ref().map(|rt| Arc::clone(&rt.service));
+        let live_bridge = desktop_runtime.as_ref().map(|rt| rt.live_bridge.clone());
         let runtime_keepalive = desktop_runtime.clone();
 
         let bounds = Bounds {
@@ -319,6 +315,9 @@ fn run_desktop(opts: DesktopOptions) {
                     );
                     if let Some(doc) = active_doc.clone() {
                         view.set_active_document(doc);
+                    }
+                    if let Some(bridge) = live_bridge.clone() {
+                        view.attach_live_bridge(bridge, cx);
                     }
                     view
                 })

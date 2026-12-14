@@ -6,12 +6,13 @@
 //! - Strictly omits every empty section inside `Project` (never draws a heading over empty text).
 //! - No duplicate Render button inside `Project`.
 
-use gpui::{AnyElement, Div, FontWeight, SharedString, div, hsla, prelude::*, px};
+use gpui::{AnyElement, App, Div, FontWeight, SharedString, Window, div, hsla, prelude::*, px};
 
 use crate::components::{
     ChipTone, badge_chip, compact_button, hairline_divider, segment_item, segmented_control,
     solid_button,
 };
+use crate::input::{input_border_color, render_editable_line};
 use crate::state::{
     ActivityTurn, AppState, ChatMessage, CheckSeverity, CrewMember, DrawerTab, InspectedFrame,
     MediaItem, QualityCheck, RenderRecord, StopCheckpoint, ToggleDrawer, ToolCallItem, UndoTurn,
@@ -19,21 +20,78 @@ use crate::state::{
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme};
 
-/// Renders the 3-view drawer or its slim `36px` idle-folded edge rail.
+/// Live interactive composer state passed into `render_drawer_with`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DrawerInputState<'a> {
+    pub composer_text: &'a str,
+    pub composer_focused: bool,
+    pub comment_on_frame: bool,
+}
+
+/// Interactive events emitted by controls inside the 3-View Drawer.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DrawerEvent {
+    ExpandRail,
+    SelectTab(DrawerTab),
+    SetChatNotesOnly(bool),
+    FocusComposer,
+    SendChat,
+    ToggleCommentOnFrame,
+    OpenStudio,
+    StopAgent,
+    ToggleRawCalls,
+    UndoTurn,
+    SeeCall(String),
+    CrewWatch(String),
+    CrewHold(String),
+    CrewStop(String),
+    AddFiles,
+    MessageAgent,
+    SeekToTime(f64),
+    RevealRender(String),
+}
+
+/// Renders the 3-view drawer or its slim `36px` idle-folded edge rail with default action dispatch.
 pub fn render_drawer(
     state: &AppState,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     width: f32,
 ) -> AnyElement {
+    render_drawer_with(
+        state,
+        theme,
+        fonts,
+        width,
+        DrawerInputState::default(),
+        |event, window, cx| match event {
+            DrawerEvent::ExpandRail => window.dispatch_action(Box::new(ToggleDrawer), cx),
+            DrawerEvent::UndoTurn => window.dispatch_action(Box::new(UndoTurn), cx),
+            _ => {}
+        },
+    )
+}
+
+/// Renders the 3-view drawer or its slim `36px` idle-folded edge rail, routing every click through `on_event`.
+pub fn render_drawer_with<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    width: f32,
+    input: DrawerInputState<'_>,
+    on_event: F,
+) -> AnyElement
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
     if (state.drawer_idle_rail && !state.drawer_pinned) || width <= Geometry::DRAWER_RAIL_W + 4.0 {
-        return render_drawer_rail(state, theme, fonts);
+        return render_drawer_rail_with(state, theme, fonts, on_event);
     }
 
     let body = match state.drawer_tab {
-        DrawerTab::Chat => render_chat_view(state, theme, fonts),
-        DrawerTab::Activity => render_activity_view(state, theme, fonts),
-        DrawerTab::Project => render_project_view(state, theme, fonts),
+        DrawerTab::Chat => render_chat_view(state, theme, fonts, input, on_event.clone()),
+        DrawerTab::Activity => render_activity_view(state, theme, fonts, on_event.clone()),
+        DrawerTab::Project => render_project_view(state, theme, fonts, on_event.clone()),
     };
 
     div()
@@ -46,13 +104,27 @@ pub fn render_drawer(
         .flex()
         .flex_col()
         .overflow_hidden()
-        .child(render_tab_bar(state, theme, fonts))
+        .child(render_tab_bar(state, theme, fonts, on_event))
         .child(body)
         .into_any_element()
 }
 
 /// Renders the quiet `DRAWER_RAIL_W` (`36px`) idle edge rail when the drawer is auto-folded.
 pub fn render_drawer_rail(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts) -> AnyElement {
+    render_drawer_rail_with(state, theme, fonts, |_, window, cx| {
+        window.dispatch_action(Box::new(ToggleDrawer), cx);
+    })
+}
+
+fn render_drawer_rail_with<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> AnyElement
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let open_checks = state.open_check_count();
     let dot_color = if state.held || state.voice.working {
         theme.yellow
@@ -75,7 +147,7 @@ pub fn render_drawer_rail(state: &AppState, theme: &KinoTheme, fonts: &BundledFo
         .justify_between()
         .cursor_pointer()
         .hover(|s| s.bg(theme.bg1))
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleDrawer), cx))
+        .on_click(move |_, window, cx| on_event(DrawerEvent::ExpandRail, window, cx))
         .child(
             div()
                 .flex()
@@ -104,7 +176,15 @@ pub fn render_drawer_rail(state: &AppState, theme: &KinoTheme, fonts: &BundledFo
     rail.into_any_element()
 }
 
-fn render_tab_bar(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
+fn render_tab_bar<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let open_checks = state.open_check_count();
     let has_error = state
         .checks
@@ -133,6 +213,7 @@ fn render_tab_bar(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts) -> 
         };
         let fg = if active { theme.on_solid } else { theme.fg_mid };
         let hover_bg = if active { theme.solid } else { theme.bg1 };
+        let on_tab = on_event.clone();
 
         let mut chip = div()
             .id(SharedString::from(format!("drawer-tab-{}", tab.label())))
@@ -153,6 +234,7 @@ fn render_tab_bar(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts) -> 
             .whitespace_nowrap()
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
+            .on_click(move |_, window, cx| on_tab(DrawerEvent::SelectTab(tab), window, cx))
             .child(tab.label());
 
         if tab == DrawerTab::Project && open_checks > 0 {
@@ -181,7 +263,16 @@ fn render_tab_bar(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts) -> 
 // View 1: Chat (messages + inline frame-pinned notes + composer)
 // ============================================================================
 
-fn render_chat_view(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
+fn render_chat_view<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    input: DrawerInputState<'_>,
+    on_event: F,
+) -> Div
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let any_working = state.voice.working || state.crew.iter().any(|c| c.working);
     let agent_label = format_agent_label(0, state.crew.len().max(1));
 
@@ -193,15 +284,22 @@ fn render_chat_view(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts) -
         badge_chip("Ready", ChipTone::Ok, theme, fonts)
     };
 
+    let on_all = on_event.clone();
+    let on_notes = on_event.clone();
     let filter = segmented_control(
         vec![
-            segment_item("chat-filter-all", "All", !state.chat_notes_only, theme),
+            segment_item("chat-filter-all", "All", !state.chat_notes_only, theme).on_click(
+                move |_, window, cx| on_all(DrawerEvent::SetChatNotesOnly(false), window, cx),
+            ),
             segment_item(
                 "chat-filter-notes",
                 "Frame notes",
                 state.chat_notes_only,
                 theme,
-            ),
+            )
+            .on_click(move |_, window, cx| {
+                on_notes(DrawerEvent::SetChatNotesOnly(true), window, cx);
+            }),
         ],
         theme,
     );
@@ -213,7 +311,11 @@ fn render_chat_view(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts) -
         .gap(px(Geometry::GAP))
         .child(filter);
     if any_working {
-        header_right = header_right.child(compact_button("chat-stop-agent", "Stop", false, theme));
+        let on_stop = on_event.clone();
+        header_right = header_right.child(
+            compact_button("chat-stop-agent", "Stop", false, theme)
+                .on_click(move |_, window, cx| on_stop(DrawerEvent::StopAgent, window, cx)),
+        );
     }
 
     let header = div()
@@ -279,7 +381,13 @@ fn render_chat_view(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts) -
         );
     } else {
         for msg in visible {
-            list = list.child(render_chat_message(msg, state.crew.len(), theme, fonts));
+            list = list.child(render_chat_message(
+                msg,
+                state.crew.len(),
+                theme,
+                fonts,
+                on_event.clone(),
+            ));
         }
     }
 
@@ -291,15 +399,19 @@ fn render_chat_view(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts) -
         .flex_col()
         .child(header)
         .child(list)
-        .child(render_chat_composer(state, theme, fonts))
+        .child(render_chat_composer(state, theme, fonts, input, on_event))
 }
 
-fn render_chat_message(
+fn render_chat_message<F>(
     msg: &ChatMessage,
     crew_total: usize,
     theme: &KinoTheme,
     fonts: &BundledFonts,
-) -> Div {
+    on_event: F,
+) -> Div
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let sender = if msg.is_user {
         "You".to_string()
     } else {
@@ -325,10 +437,12 @@ fn render_chat_message(
         } else {
             ChipTone::Neutral
         };
+        let on_seek = on_event;
         left_meta = left_meta.child(
             div()
                 .id(SharedString::from(format!("chat-time-{}", msg.id)))
                 .cursor_pointer()
+                .on_click(move |_, window, cx| on_seek(DrawerEvent::SeekToTime(secs), window, cx))
                 .child(badge_chip(format_short_time(secs), tone, theme, fonts)),
         );
     }
@@ -418,8 +532,21 @@ fn render_chat_message(
     card
 }
 
-fn render_chat_composer(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
+fn render_chat_composer<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    input: DrawerInputState<'_>,
+    on_event: F,
+) -> Div
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let frame_label = format_short_time(state.playhead_secs);
+    let on_focus = on_event.clone();
+    let on_studio = on_event.clone();
+    let on_comment = on_event.clone();
+    let on_send = on_event;
 
     div()
         .w_full()
@@ -433,16 +560,26 @@ fn render_chat_composer(state: &AppState, theme: &KinoTheme, fonts: &BundledFont
         .gap(px(8.0))
         .child(
             div()
+                .id("chat-composer-input")
                 .w_full()
                 .min_h(px(42.0))
                 .px(px(10.0))
                 .py(px(8.0))
                 .bg(theme.bg0)
                 .border_1()
-                .border_color(theme.line)
-                .text_size(px(Geometry::TEXT_BODY))
-                .text_color(theme.fg2)
-                .child("Tell the agent what to change..."),
+                .border_color(input_border_color(input.composer_focused, theme))
+                .flex()
+                .flex_row()
+                .items_center()
+                .cursor_text()
+                .on_click(move |_, window, cx| on_focus(DrawerEvent::FocusComposer, window, cx))
+                .child(render_editable_line(
+                    input.composer_text,
+                    "Tell the agent what to change...",
+                    input.composer_focused,
+                    theme.fg2,
+                    theme,
+                )),
         )
         .child(
             div()
@@ -458,19 +595,40 @@ fn render_chat_composer(state: &AppState, theme: &KinoTheme, fonts: &BundledFont
                         .flex_row()
                         .items_center()
                         .gap(px(Geometry::GAP))
-                        .child(compact_button(
-                            "chat-studio-picker",
-                            "+ Studio",
-                            false,
-                            theme,
-                        ))
                         .child(
-                            compact_button("chat-comment-frame", "Comment on frame", false, theme)
-                                .child(badge_chip(frame_label, ChipTone::Neutral, theme, fonts)),
+                            compact_button("chat-studio-picker", "+ Studio", false, theme)
+                                .on_click(move |_, window, cx| {
+                                    on_studio(DrawerEvent::OpenStudio, window, cx);
+                                }),
+                        )
+                        .child(
+                            compact_button(
+                                "chat-comment-frame",
+                                "Comment on frame",
+                                input.comment_on_frame,
+                                theme,
+                            )
+                            .on_click(move |_, window, cx| {
+                                on_comment(DrawerEvent::ToggleCommentOnFrame, window, cx);
+                            })
+                            .child(badge_chip(
+                                frame_label,
+                                if input.comment_on_frame {
+                                    ChipTone::Yellow
+                                } else {
+                                    ChipTone::Neutral
+                                },
+                                theme,
+                                fonts,
+                            )),
                         ),
                 )
                 .child(
-                    solid_button("chat-send", "Send", false, theme).h(px(Geometry::BTN_COMPACT_H)),
+                    solid_button("chat-send", "Send", false, theme)
+                        .h(px(Geometry::BTN_COMPACT_H))
+                        .on_click(move |_, window, cx| {
+                            on_send(DrawerEvent::SendChat, window, cx);
+                        }),
                 ),
         )
 }
@@ -479,13 +637,22 @@ fn render_chat_composer(state: &AppState, theme: &KinoTheme, fonts: &BundledFont
 // View 2: Activity (automatic multi-agent Crew strip + turns + inline diff)
 // ============================================================================
 
-fn render_activity_view(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
+fn render_activity_view<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let count_text = match state.activity_turns.len() {
         0 => "No edits yet".to_string(),
         1 => "1 edit".to_string(),
         n => format!("{n} edits"),
     };
 
+    let on_raw = on_event.clone();
     let controls_header = div()
         .w_full()
         .flex_shrink_0()
@@ -505,17 +672,25 @@ fn render_activity_view(state: &AppState, theme: &KinoTheme, fonts: &BundledFont
                 .text_color(theme.fg1)
                 .child(count_text),
         )
-        .child(compact_button(
-            "activity-raw-toggle",
-            "Raw calls",
-            state.activity_raw_calls,
-            theme,
-        ));
+        .child(
+            compact_button(
+                "activity-raw-toggle",
+                "Raw calls",
+                state.activity_raw_calls,
+                theme,
+            )
+            .on_click(move |_, window, cx| on_raw(DrawerEvent::ToggleRawCalls, window, cx)),
+        );
 
     let mut container = div().flex_1().min_h(px(0.0)).w_full().flex().flex_col();
 
     if state.show_crew_bar() {
-        container = container.child(render_crew_strip(&state.crew, theme, fonts));
+        container = container.child(render_crew_strip(
+            &state.crew,
+            theme,
+            fonts,
+            on_event.clone(),
+        ));
     }
 
     container = container.child(controls_header);
@@ -545,6 +720,7 @@ fn render_activity_view(state: &AppState, theme: &KinoTheme, fonts: &BundledFont
                 state.show_crew_bar(),
                 theme,
                 fonts,
+                on_event.clone(),
             ));
         }
     }
@@ -552,7 +728,15 @@ fn render_activity_view(state: &AppState, theme: &KinoTheme, fonts: &BundledFont
     container.child(list)
 }
 
-fn render_crew_strip(crew: &[CrewMember], theme: &KinoTheme, fonts: &BundledFonts) -> Div {
+fn render_crew_strip<F>(
+    crew: &[CrewMember],
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let total = crew.len();
     let mut strip = div()
         .w_full()
@@ -566,6 +750,8 @@ fn render_crew_strip(crew: &[CrewMember], theme: &KinoTheme, fonts: &BundledFont
     for (idx, member) in crew.iter().enumerate() {
         let label = format_agent_label(member.index, total);
         let hold_id = SharedString::from(format!("crew-hold-{}", member.id));
+        let member_id_hold = member.id.clone();
+        let on_hold = on_event.clone();
         let hold_btn = if member.held {
             div()
                 .id(hold_id)
@@ -584,29 +770,46 @@ fn render_crew_strip(crew: &[CrewMember], theme: &KinoTheme, fonts: &BundledFont
                 .child("Hold")
         } else {
             compact_button(hold_id, "Hold", false, theme)
-        };
+        }
+        .on_click(move |_, window, cx| {
+            on_hold(DrawerEvent::CrewHold(member_id_hold.clone()), window, cx);
+        });
 
+        let member_id_watch = member.id.clone();
+        let on_watch = on_event.clone();
         let mut actions = div()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(Geometry::GAP))
             .flex_shrink_0()
-            .child(compact_button(
-                SharedString::from(format!("crew-watch-{}", member.id)),
-                "Watch",
-                member.watched,
-                theme,
-            ))
+            .child(
+                compact_button(
+                    SharedString::from(format!("crew-watch-{}", member.id)),
+                    "Watch",
+                    member.watched,
+                    theme,
+                )
+                .on_click(move |_, window, cx| {
+                    on_watch(DrawerEvent::CrewWatch(member_id_watch.clone()), window, cx);
+                }),
+            )
             .child(hold_btn);
 
         if member.working {
-            actions = actions.child(compact_button(
-                SharedString::from(format!("crew-stop-{}", member.id)),
-                "Stop",
-                false,
-                theme,
-            ));
+            let member_id_stop = member.id.clone();
+            let on_stop = on_event.clone();
+            actions = actions.child(
+                compact_button(
+                    SharedString::from(format!("crew-stop-{}", member.id)),
+                    "Stop",
+                    false,
+                    theme,
+                )
+                .on_click(move |_, window, cx| {
+                    on_stop(DrawerEvent::CrewStop(member_id_stop.clone()), window, cx);
+                }),
+            );
         }
 
         let mut row = div()
@@ -657,13 +860,17 @@ fn render_crew_strip(crew: &[CrewMember], theme: &KinoTheme, fonts: &BundledFont
     strip
 }
 
-fn render_activity_turn(
+fn render_activity_turn<F>(
     turn: &ActivityTurn,
     raw_calls: bool,
     multi_agent: bool,
     theme: &KinoTheme,
     fonts: &BundledFonts,
-) -> Div {
+    on_event: F,
+) -> Div
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let mut header_right = div()
         .flex()
         .flex_row()
@@ -679,6 +886,7 @@ fn render_activity_turn(
         );
 
     if turn.can_undo {
+        let on_undo = on_event.clone();
         header_right = header_right.child(
             compact_button(
                 SharedString::from(format!("turn-undo-{}", turn.id)),
@@ -686,7 +894,7 @@ fn render_activity_turn(
                 false,
                 theme,
             )
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(UndoTurn), cx)),
+            .on_click(move |_, window, cx| on_undo(DrawerEvent::UndoTurn, window, cx)),
         );
     }
 
@@ -725,6 +933,7 @@ fn render_activity_turn(
                 !turn.can_undo,
                 theme,
                 fonts,
+                on_event.clone(),
             ));
         }
     }
@@ -732,14 +941,19 @@ fn render_activity_turn(
     section
 }
 
-fn render_tool_call(
+#[allow(clippy::too_many_arguments)]
+fn render_tool_call<F>(
     call: &ToolCallItem,
     raw_calls: bool,
     multi_agent: bool,
     show_call_undo: bool,
     theme: &KinoTheme,
     fonts: &BundledFonts,
-) -> Div {
+    on_event: F,
+) -> Div
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let dot_color = if multi_agent {
         theme.agent_color(call.agent_index)
     } else {
@@ -799,15 +1013,23 @@ fn render_tool_call(
         );
 
     if call.can_see {
-        trailing = trailing.child(compact_button(
-            SharedString::from(format!("call-see-{}", call.id)),
-            "See",
-            false,
-            theme,
-        ));
+        let on_see = on_event.clone();
+        let call_id = call.id.clone();
+        trailing = trailing.child(
+            compact_button(
+                SharedString::from(format!("call-see-{}", call.id)),
+                "See",
+                false,
+                theme,
+            )
+            .on_click(move |_, window, cx| {
+                on_see(DrawerEvent::SeeCall(call_id.clone()), window, cx);
+            }),
+        );
     }
 
     if show_call_undo && call.can_undo {
+        let on_undo = on_event.clone();
         trailing = trailing.child(
             compact_button(
                 SharedString::from(format!("call-undo-{}", call.id)),
@@ -815,7 +1037,7 @@ fn render_tool_call(
                 false,
                 theme,
             )
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(UndoTurn), cx)),
+            .on_click(move |_, window, cx| on_undo(DrawerEvent::UndoTurn, window, cx)),
         );
     }
 
@@ -845,17 +1067,22 @@ fn render_tool_call(
             &call.inspected_frames,
             theme,
             fonts,
+            on_event,
         ));
     }
 
     wrapper
 }
 
-fn render_inspected_frames(
+fn render_inspected_frames<F>(
     frames: &[InspectedFrame],
     theme: &KinoTheme,
     fonts: &BundledFonts,
-) -> Div {
+    on_event: F,
+) -> Div
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let mut strip = div()
         .w_full()
         .px(px(Geometry::INSET))
@@ -864,9 +1091,12 @@ fn render_inspected_frames(
         .flex_row()
         .gap(px(8.0));
 
-    for frame in frames {
+    for (idx, frame) in frames.iter().enumerate() {
+        let secs = frame.time_secs;
+        let on_seek = on_event.clone();
         strip = strip.child(
             div()
+                .id(SharedString::from(format!("inspected-frame-{idx}")))
                 .flex_1()
                 .min_w(px(0.0))
                 .p(px(8.0))
@@ -876,6 +1106,9 @@ fn render_inspected_frames(
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.bg2))
+                .on_click(move |_, window, cx| on_seek(DrawerEvent::SeekToTime(secs), window, cx))
                 .child(
                     div()
                         .w_full()
@@ -914,13 +1147,24 @@ fn render_inspected_frames(
 // View 3: Project (Brief, Plan, Checks, Stops, Media, Renders - omits empty!)
 // ============================================================================
 
-fn render_project_view(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
+fn render_project_view<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let facts_line = format!(
         "{}, {} fps, {}",
         state.project.aspect_label,
         state.project.fps,
         format_short_time(state.project.duration_secs)
     );
+
+    let on_add_files = on_event.clone();
+    let on_msg_agent = on_event.clone();
 
     let facts_header = div()
         .w_full()
@@ -957,18 +1201,18 @@ fn render_project_view(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts
                         .flex_row()
                         .items_center()
                         .gap(px(Geometry::GAP))
-                        .child(compact_button(
-                            "project-add-files",
-                            "Add files",
-                            false,
-                            theme,
-                        ))
-                        .child(compact_button(
-                            "project-message-agent",
-                            "Message agent",
-                            false,
-                            theme,
-                        )),
+                        .child(
+                            compact_button("project-add-files", "Add files", false, theme)
+                                .on_click(move |_, window, cx| {
+                                    on_add_files(DrawerEvent::AddFiles, window, cx);
+                                }),
+                        )
+                        .child(
+                            compact_button("project-message-agent", "Message agent", false, theme)
+                                .on_click(move |_, window, cx| {
+                                    on_msg_agent(DrawerEvent::MessageAgent, window, cx);
+                                }),
+                        ),
                 ),
         );
 
@@ -1036,7 +1280,7 @@ fn render_project_view(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts
             .checks
             .iter()
             .fold(div().w_full().flex().flex_col().gap(px(8.0)), |acc, chk| {
-                acc.child(render_check_row(chk, theme, fonts))
+                acc.child(render_check_row(chk, theme, fonts, on_event.clone()))
             });
         scroll = scroll
             .child(hairline_divider(false, true, theme))
@@ -1068,7 +1312,7 @@ fn render_project_view(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts
             .renders
             .iter()
             .fold(div().w_full().flex().flex_col().gap(px(8.0)), |acc, rec| {
-                acc.child(render_record_row(rec, theme, fonts))
+                acc.child(render_record_row(rec, theme, fonts, on_event.clone()))
             });
         scroll = scroll
             .child(hairline_divider(false, true, theme))
@@ -1105,12 +1349,21 @@ fn project_section(title: &'static str, trailing: Option<Div>, theme: &KinoTheme
     div().w_full().flex().flex_col().gap(px(8.0)).child(heading)
 }
 
-fn render_check_row(chk: &QualityCheck, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
+fn render_check_row<F>(
+    chk: &QualityCheck,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let (tone, label) = match chk.severity {
         CheckSeverity::Ok => (ChipTone::Ok, "Pass"),
         CheckSeverity::Warning => (ChipTone::Yellow, "Warning"),
         CheckSeverity::Error => (ChipTone::Error, "Issue"),
     };
+    let secs = chk.frame_time_secs;
 
     div()
         .w_full()
@@ -1148,12 +1401,20 @@ fn render_check_row(chk: &QualityCheck, theme: &KinoTheme, fonts: &BundledFonts)
                                 .child(chk.title.clone()),
                         ),
                 )
-                .child(badge_chip(
-                    format_short_time(chk.frame_time_secs),
-                    ChipTone::Neutral,
-                    theme,
-                    fonts,
-                )),
+                .child(
+                    div()
+                        .id(SharedString::from(format!("check-time-{}", chk.id)))
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            on_event(DrawerEvent::SeekToTime(secs), window, cx);
+                        })
+                        .child(badge_chip(
+                            format_short_time(chk.frame_time_secs),
+                            ChipTone::Neutral,
+                            theme,
+                            fonts,
+                        )),
+                ),
         )
         .child(
             div()
@@ -1227,7 +1488,15 @@ fn render_media_row(item: &MediaItem, theme: &KinoTheme, fonts: &BundledFonts) -
         )
 }
 
-fn render_record_row(rec: &RenderRecord, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
+fn render_record_row<F>(
+    rec: &RenderRecord,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let (tone, status) = if rec.succeeded {
         (ChipTone::Ok, "Saved")
     } else {
@@ -1278,12 +1547,18 @@ fn render_record_row(rec: &RenderRecord, theme: &KinoTheme, fonts: &BundledFonts
         );
 
     if rec.succeeded {
-        row = row.child(compact_button(
-            SharedString::from(format!("render-reveal-{}", rec.id)),
-            "Show in Finder",
-            false,
-            theme,
-        ));
+        let out_path = rec.output_path.clone();
+        row = row.child(
+            compact_button(
+                SharedString::from(format!("render-reveal-{}", rec.id)),
+                "Show in Finder",
+                false,
+                theme,
+            )
+            .on_click(move |_, window, cx| {
+                on_event(DrawerEvent::RevealRender(out_path.clone()), window, cx);
+            }),
+        );
     }
 
     row

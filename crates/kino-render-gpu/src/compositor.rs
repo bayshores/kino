@@ -305,7 +305,7 @@ impl GpuCompositor {
                 design: opts.design,
                 include_finish: opts.include_finish,
                 fonts: Some(&self.fonts),
-                shape_text: false,
+                shape_text: true,
             };
             build_render_tree(doc, scene_id, time, &tree_opts)
                 .map_err(|e| RenderError::Render(e.to_string()))?
@@ -1036,8 +1036,33 @@ fn apply_post_stack(
         all_fx.push(ev);
     }
 
+    let node_uv = node_bounds_uv(node, p.scene_w, p.scene_h);
+    let node_px_w = ((node.transform.width.max(1.0) as f32) * p.raster_scale)
+        .round()
+        .clamp(1.0, p.out_w as f32) as u32;
+    let node_px_h = ((node.transform.height.max(1.0) as f32) * p.raster_scale)
+        .round()
+        .clamp(1.0, p.out_h as f32) as u32;
+
     for fx in &all_fx {
-        let mut compiled = compile_effect(fx, p.out_w, p.out_h);
+        let is_particle = matches!(
+            fx.effect.as_str(),
+            "embers"
+                | "sparks"
+                | "snow"
+                | "dust"
+                | "rain"
+                | "streaks"
+                | "bokeh"
+                | "fog"
+                | "light-leaks"
+        );
+        let mut compiled = if is_particle {
+            compile_effect(fx, node_px_w, node_px_h)
+        } else {
+            compile_effect(fx, p.out_w, p.out_h)
+        };
+        remap_effect_center_to_canvas(&mut compiled.uniforms, node_uv);
         match compiled.aux {
             EffectAuxPlan::ParticlesOverlay {
                 rgba,
@@ -1048,13 +1073,14 @@ fn apply_post_stack(
                 let ptex = upload_rgba_tex(&p.ctx.device, &p.ctx.queue, width, height, &rgba, "fx-part");
                 let pview = ptex.create_view(&wgpu::TextureViewDescriptor::default());
                 let mode = if additive { "add" } else { "normal" };
+                let box_mvp = build_node_box_mvp(node, p.scene_w, p.scene_h);
                 composite_quad(
                     p.ctx,
                     enc,
                     &pview,
                     &cur,
                     &p.pool.alt,
-                    fullscreen_quad_mvp(),
+                    box_mvp,
                     compiled.uniforms.header[1],
                     mode,
                     None,
@@ -1592,7 +1618,7 @@ fn paint_to_bg_uniforms(paint: Option<&Paint>, width: u32, height: u32) -> BgUni
                 GradientType::Linear => 1.0,
                 GradientType::Radial | GradientType::Conic => 2.0,
             };
-            let angle_rad = ((g.angle - 90.0) as f32).to_radians();
+            let angle_rad = (g.angle as f32).to_radians();
             if g.stops.len() >= 3 {
                 let mid_idx = g.stops.len() / 2;
                 let c1 = parse_css_color(&g.stops[mid_idx].color);
@@ -1778,6 +1804,75 @@ fn build_layer_mvp(
         [0.0, 0.0, 0.0, 1.0],
     ]);
     mat4_to_f32_cols(ortho.multiply(model))
+}
+
+fn build_node_box_mvp(node: &RenderNode, scene_w: f32, scene_h: f32) -> [[f32; 4]; 4] {
+    let local_w = node.transform.width.max(1.0);
+    let local_h = node.transform.height.max(1.0);
+    let uv_to_local = Mat4::from_rows([
+        [local_w, 0.0, 0.0, 0.0],
+        [0.0, local_h, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]);
+    let [a, b, c, d, e, f] = node.transform.world_matrix.0;
+    let world = Mat4::from_rows([
+        [a, c, 0.0, e],
+        [b, d, 0.0, f],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]);
+    let mut model = world.multiply(uv_to_local);
+    if node.transform.has_tilt
+        && let Some(ref tilt_state) = node.transform.tilt_state
+    {
+        let center = node
+            .transform
+            .world_matrix
+            .transform_point(local_w * 0.5, local_h * 0.5);
+        let tilt_m = tilt_matrix4_around_pivot(tilt_state, center);
+        model = tilt_m.multiply(model);
+    }
+    let ortho = Mat4::from_rows([
+        [2.0 / f64::from(scene_w.max(1.0)), 0.0, 0.0, -1.0],
+        [0.0, -2.0 / f64::from(scene_h.max(1.0)), 0.0, 1.0],
+        [0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]);
+    mat4_to_f32_cols(ortho.multiply(model))
+}
+
+fn remap_effect_center_to_canvas(
+    u: &mut crate::effects_gpu::EffectUniforms,
+    node_uv: [f32; 4],
+) {
+    let du = (node_uv[2] - node_uv[0]).max(1e-4);
+    let dv = (node_uv[3] - node_uv[1]).max(1e-4);
+    let map_x = |lx: f32| node_uv[0] + lx * du;
+    let map_y = |ly: f32| node_uv[1] + ly * dv;
+    match u.header[0].round() as i32 {
+        // mirror (8), zoom-blur (41), spin-blur (42): center in p0.yz
+        8 | 41 | 42 => {
+            u.p0[1] = map_x(u.p0[1]);
+            u.p0[2] = map_y(u.p0[2]);
+        }
+        // kaleidoscope (9): center in p0.zw
+        9 => {
+            u.p0[2] = map_x(u.p0[2]);
+            u.p0[3] = map_y(u.p0[3]);
+        }
+        // focus-band (43), lens-flare (52): center in p0.xy
+        43 | 52 => {
+            u.p0[0] = map_x(u.p0[0]);
+            u.p0[1] = map_y(u.p0[1]);
+        }
+        // light-rays (51): center in p1.xy
+        51 => {
+            u.p1[0] = map_x(u.p1[0]);
+            u.p1[1] = map_y(u.p1[1]);
+        }
+        _ => {}
+    }
 }
 
 fn fullscreen_quad_mvp() -> [[f32; 4]; 4] {

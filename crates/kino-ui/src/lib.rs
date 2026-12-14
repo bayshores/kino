@@ -6,6 +6,8 @@
 pub mod components;
 pub mod decision;
 pub mod drawer;
+pub mod input;
+pub mod live_bridge;
 pub mod new_video;
 pub mod overlays;
 pub mod projects;
@@ -35,8 +37,16 @@ pub use components::{
     top_button, voice_banner, yellow_button,
 };
 pub use decision::render_decision;
-pub use drawer::{render_drawer, render_drawer_rail};
-pub use new_video::{NEW_VIDEO_STARTERS, render_new_video, render_new_video_with_surface};
+pub use drawer::{DrawerEvent, DrawerInputState, render_drawer, render_drawer_rail, render_drawer_with};
+pub use input::{ActiveTextField, TextKeyOutcome, apply_key_down, input_border_color, render_editable_line, text_caret};
+pub use live_bridge::{
+    LiveDesktopBridge, LiveEvent, UiCommand, WorkspaceSyncPayload, build_clean_empty_state,
+    build_workspace_snapshot,
+};
+pub use new_video::{
+    NEW_VIDEO_STARTERS, PromptFocusHandler, locate_stage_theme_loop_path, render_new_video,
+    render_new_video_interactive, render_new_video_with_surface,
+};
 pub use overlays::{
     OverlayEvent, PaletteCommand, filter_palette_commands, palette_commands, render_overlay,
     render_overlay_with,
@@ -71,8 +81,8 @@ pub use theme::{
     Breakpoint, BundledFonts, FONT_CODE_MONO, FONT_DISPLAY, FONT_MONO, FONT_UI_SANS, Geometry,
     KinoTheme, SpringAnim, ThemeMode, hex, hexa, register_bundled_fonts,
 };
-pub use timeline::render_timeline;
-pub use topbar::{render_topbar, render_topbar_with_fullscreen};
+pub use timeline::{TimelineEvent, render_timeline, render_timeline_with, visible_time_window};
+pub use topbar::{TopbarEvent, render_topbar, render_topbar_with, render_topbar_with_fullscreen};
 
 /// Errors returned by `kino-ui` rendering and offscreen snapshot helpers.
 #[derive(Debug, Error)]

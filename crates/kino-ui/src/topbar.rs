@@ -4,7 +4,10 @@
 //! and `components.rs` sizes, fixed-contrast inks (`on_yellow`, `on_who`), and responsive
 //! width thresholds so no button ever clips or wraps at any breakpoint.
 
-use gpui::{AnyElement, Div, FontWeight, Hsla, Stateful, div, prelude::*, px, relative};
+use gpui::{
+    AnyElement, App, Div, FontWeight, Hsla, SharedString, Stateful, Window, div, prelude::*, px,
+    relative,
+};
 
 use crate::components::{ChipTone, badge_chip, solid_button, top_button};
 use crate::state::{
@@ -13,6 +16,23 @@ use crate::state::{
     format_agent_label,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode};
+
+/// Interactive events emitted by clickable controls inside the Topbar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TopbarEvent {
+    GoYourVideo,
+    ToggleProjectSwitcher,
+    ToggleTimeline,
+    ToggleDrawer,
+    ToggleFollowAgent,
+    ToggleHold,
+    ToggleShare,
+    OpenSettings,
+    OpenUpdates,
+    OpenCrewActivity,
+    ToggleTheme,
+    ToggleRenderMenu,
+}
 
 /// Renders the fixed-height (`52px`) topbar with macOS traffic-light clearance.
 pub fn render_topbar(
@@ -24,7 +44,8 @@ pub fn render_topbar(
     render_topbar_with_fullscreen(state, theme, fonts, window_w, false)
 }
 
-/// Renders the fixed-height (`52px`) topbar with explicit fullscreen clearance control.
+/// Renders the fixed-height (`52px`) topbar with explicit fullscreen clearance control
+/// and default GPUI action dispatch.
 pub fn render_topbar_with_fullscreen(
     state: &AppState,
     theme: &KinoTheme,
@@ -32,6 +53,44 @@ pub fn render_topbar_with_fullscreen(
     window_w: f32,
     fullscreen: bool,
 ) -> AnyElement {
+    render_topbar_with(
+        state,
+        theme,
+        fonts,
+        window_w,
+        fullscreen,
+        |event, window, cx| match event {
+            TopbarEvent::GoYourVideo => window.dispatch_action(Box::new(GoYourVideo), cx),
+            TopbarEvent::ToggleProjectSwitcher => window.dispatch_action(Box::new(GoProjects), cx),
+            TopbarEvent::ToggleTimeline => window.dispatch_action(Box::new(ToggleTimeline), cx),
+            TopbarEvent::ToggleDrawer | TopbarEvent::OpenCrewActivity => {
+                window.dispatch_action(Box::new(ToggleDrawer), cx);
+            }
+            TopbarEvent::ToggleFollowAgent => {
+                window.dispatch_action(Box::new(ToggleFollowAgent), cx);
+            }
+            TopbarEvent::OpenSettings | TopbarEvent::OpenUpdates => {
+                window.dispatch_action(Box::new(GoSettings), cx);
+            }
+            TopbarEvent::ToggleTheme => window.dispatch_action(Box::new(ToggleTheme), cx),
+            TopbarEvent::ToggleRenderMenu => window.dispatch_action(Box::new(StartRender), cx),
+            TopbarEvent::ToggleHold | TopbarEvent::ToggleShare => {}
+        },
+    )
+}
+
+/// Renders the fixed-height (`52px`) topbar and routes every control click through `on_event`.
+pub fn render_topbar_with<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    window_w: f32,
+    fullscreen: bool,
+    on_event: F,
+) -> AnyElement
+where
+    F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let left_pad = Geometry::mac_left_pad_for_width(window_w, fullscreen);
     let right_pad = Geometry::gutter_for_width(window_w);
     let tight = window_w < 1100.0;
@@ -52,17 +111,20 @@ pub fn render_topbar_with_fullscreen(
         is_new_video,
         is_secondary,
         gap,
+        on_event.clone(),
     );
 
     let center = (!is_new_video && !is_secondary && !tight && state.show_crew_bar())
-        .then(|| render_crew_chips(state, theme, fonts));
+        .then(|| render_crew_chips(state, theme, fonts, on_event.clone()));
 
     let right = if is_new_video {
-        render_new_video_right(state, theme, window_w, gap)
+        render_new_video_right(state, theme, window_w, gap, on_event)
     } else if is_secondary {
-        render_secondary_right(state, theme, fonts, window_w, tight, gap)
+        render_secondary_right(state, theme, fonts, window_w, tight, gap, on_event)
     } else {
-        render_editing_right(state, theme, fonts, window_w, tight, compact, narrow, gap)
+        render_editing_right(
+            state, theme, fonts, window_w, tight, compact, narrow, gap, on_event,
+        )
     };
 
     let mut bar = div()
@@ -90,7 +152,7 @@ pub fn render_topbar_with_fullscreen(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_left_cluster(
+fn render_left_cluster<F>(
     state: &AppState,
     theme: &KinoTheme,
     fonts: &BundledFonts,
@@ -99,7 +161,12 @@ fn render_left_cluster(
     is_new_video: bool,
     is_secondary: bool,
     gap: f32,
-) -> Div {
+    on_event: F,
+) -> Div
+where
+    F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let on_brand = on_event.clone();
     let mut left = div()
         .flex()
         .flex_row()
@@ -116,7 +183,7 @@ fn render_left_cluster(
                 .text_color(theme.fg0)
                 .whitespace_nowrap()
                 .cursor_pointer()
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(GoYourVideo), cx))
+                .on_click(move |_, window, cx| on_brand(TopbarEvent::GoYourVideo, window, cx))
                 .child("kino"),
         );
 
@@ -130,8 +197,9 @@ fn render_left_cluster(
     }
 
     if is_secondary {
+        let on_back = on_event;
         let back = top_button("topbar-your-video", "Your video", false, theme)
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(GoYourVideo), cx));
+            .on_click(move |_, window, cx| on_back(TopbarEvent::GoYourVideo, window, cx));
         left = left.child(back);
     } else if !is_new_video || !state.projects.is_empty() {
         let max_w = if narrow {
@@ -147,18 +215,24 @@ fn render_left_cluster(
             state.project.title.clone()
         };
         let active = matches!(state.overlay, OverlayState::ProjectSwitcher);
-        left = left.child(render_project_switcher(label, max_w, active, theme));
+        left = left.child(render_project_switcher(
+            label, max_w, active, theme, on_event,
+        ));
     }
 
     left
 }
 
-fn render_project_switcher(
+fn render_project_switcher<F>(
     title: String,
     max_w: f32,
     active: bool,
     theme: &KinoTheme,
-) -> Stateful<Div> {
+    on_event: F,
+) -> Stateful<Div>
+where
+    F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let border = if active { theme.accent } else { theme.line };
     let bg = if active { theme.bg2 } else { theme.bg0 };
     let hover_bg = if active { theme.bg2 } else { theme.bg1 };
@@ -180,7 +254,7 @@ fn render_project_switcher(
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(GoProjects), cx))
+        .on_click(move |_, window, cx| on_event(TopbarEvent::ToggleProjectSwitcher, window, cx))
         .child(
             div()
                 .flex_1()
@@ -199,7 +273,15 @@ fn render_project_switcher(
         )
 }
 
-fn render_crew_chips(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
+fn render_crew_chips<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let total = state.crew.len();
     let mut row = div()
         .flex()
@@ -210,18 +292,34 @@ fn render_crew_chips(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts) 
 
     for member in state.crew.iter().take(4) {
         let label = format_agent_label(member.index, total);
-        row = row.child(badge_chip(
-            label,
-            ChipTone::Agent(member.index),
-            theme,
-            fonts,
-        ));
+        let on_chip = on_event.clone();
+        row = row.child(
+            div()
+                .id(SharedString::from(format!("topbar-crew-{}", member.id)))
+                .cursor_pointer()
+                .on_click(move |_, window, cx| on_chip(TopbarEvent::OpenCrewActivity, window, cx))
+                .child(badge_chip(
+                    label,
+                    ChipTone::Agent(member.index),
+                    theme,
+                    fonts,
+                )),
+        );
     }
 
     row
 }
 
-fn render_new_video_right(state: &AppState, theme: &KinoTheme, window_w: f32, gap: f32) -> Div {
+fn render_new_video_right<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    window_w: f32,
+    gap: f32,
+    on_event: F,
+) -> Div
+where
+    F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let settings_active = matches!(state.screen, AppScreen::Settings(_));
     div()
         .flex()
@@ -229,18 +327,27 @@ fn render_new_video_right(state: &AppState, theme: &KinoTheme, window_w: f32, ga
         .items_center()
         .gap(px(gap))
         .flex_shrink_0()
-        .child(render_settings_icon(settings_active, window_w, theme))
-        .child(render_theme_icon(theme, window_w))
+        .child(render_settings_icon(
+            settings_active,
+            window_w,
+            theme,
+            on_event.clone(),
+        ))
+        .child(render_theme_icon(theme, window_w, on_event))
 }
 
-fn render_secondary_right(
+fn render_secondary_right<F>(
     state: &AppState,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     window_w: f32,
     tight: bool,
     gap: f32,
-) -> Div {
+    on_event: F,
+) -> Div
+where
+    F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let settings_active = matches!(state.screen, AppScreen::Settings(_));
     let mut right = div()
         .flex()
@@ -250,16 +357,27 @@ fn render_secondary_right(
         .flex_shrink_0();
 
     if let Some(render) = &state.voice.active_render {
-        right = right.child(render_export_button(Some(render), tight, theme, fonts));
+        right = right.child(render_export_button(
+            Some(render),
+            tight,
+            theme,
+            fonts,
+            on_event.clone(),
+        ));
     }
 
     right
-        .child(render_settings_icon(settings_active, window_w, theme))
-        .child(render_theme_icon(theme, window_w))
+        .child(render_settings_icon(
+            settings_active,
+            window_w,
+            theme,
+            on_event.clone(),
+        ))
+        .child(render_theme_icon(theme, window_w, on_event))
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_editing_right(
+fn render_editing_right<F>(
     state: &AppState,
     theme: &KinoTheme,
     fonts: &BundledFonts,
@@ -268,7 +386,11 @@ fn render_editing_right(
     compact: bool,
     narrow: bool,
     gap: f32,
-) -> Div {
+    on_event: F,
+) -> Div
+where
+    F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let mut right = div()
         .flex()
         .flex_row()
@@ -277,12 +399,19 @@ fn render_editing_right(
         .flex_shrink_0();
 
     if !tight && let Some(ver) = &state.settings.update_ready_version {
-        right = right.child(badge_chip(
-            format!("Update {ver}"),
-            ChipTone::Yellow,
-            theme,
-            fonts,
-        ));
+        let on_upd = on_event.clone();
+        right = right.child(
+            div()
+                .id("topbar-update-ready")
+                .cursor_pointer()
+                .on_click(move |_, window, cx| on_upd(TopbarEvent::OpenUpdates, window, cx))
+                .child(badge_chip(
+                    format!("Update {ver}"),
+                    ChipTone::Yellow,
+                    theme,
+                    fonts,
+                )),
+        );
     }
 
     if !tight && let Some(ext) = &state.settings.external_agent_label {
@@ -294,6 +423,7 @@ fn render_editing_right(
         ));
     }
 
+    let on_timeline = on_event.clone();
     let timeline_btn = if compact {
         icon_slot(
             "topbar-timeline",
@@ -305,8 +435,9 @@ fn render_editing_right(
     } else {
         top_button("topbar-timeline", "Timeline", state.timeline_open, theme)
     }
-    .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleTimeline), cx));
+    .on_click(move |_, window, cx| on_timeline(TopbarEvent::ToggleTimeline, window, cx));
 
+    let on_chat = on_event.clone();
     let chat_active = state.drawer_open && !state.drawer_idle_rail;
     let chat_btn = if compact {
         icon_slot(
@@ -319,12 +450,17 @@ fn render_editing_right(
     } else {
         top_button("topbar-chat", "Chat", chat_active, theme)
     }
-    .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleDrawer), cx));
+    .on_click(move |_, window, cx| on_chat(TopbarEvent::ToggleDrawer, window, cx));
 
     right = right
         .child(timeline_btn)
         .child(chat_btn)
-        .child(render_follow_button(state.follow_agent, narrow, theme));
+        .child(render_follow_button(
+            state.follow_agent,
+            narrow,
+            theme,
+            on_event.clone(),
+        ));
 
     if state.recording {
         right = right.child(badge_chip("REC", ChipTone::Rec, theme, fonts));
@@ -332,27 +468,51 @@ fn render_editing_right(
 
     let share_active = matches!(state.overlay, OverlayState::Share);
     let settings_active = matches!(state.screen, AppScreen::Settings(_));
+    let on_share = on_event.clone();
 
     right
-        .child(render_hold_button(state.held, compact, window_w, theme))
-        .child(icon_slot(
-            "topbar-share",
-            share_active,
+        .child(render_hold_button(
+            state.held,
+            compact,
             window_w,
             theme,
-            share_glyph(theme.fg0),
+            on_event.clone(),
         ))
-        .child(render_settings_icon(settings_active, window_w, theme))
-        .child(render_theme_icon(theme, window_w))
+        .child(
+            icon_slot(
+                "topbar-share",
+                share_active,
+                window_w,
+                theme,
+                share_glyph(theme.fg0),
+            )
+            .on_click(move |_, window, cx| on_share(TopbarEvent::ToggleShare, window, cx)),
+        )
+        .child(render_settings_icon(
+            settings_active,
+            window_w,
+            theme,
+            on_event.clone(),
+        ))
+        .child(render_theme_icon(theme, window_w, on_event.clone()))
         .child(render_export_button(
             state.voice.active_render.as_ref(),
             tight,
             theme,
             fonts,
+            on_event,
         ))
 }
 
-fn render_follow_button(checked: bool, narrow: bool, theme: &KinoTheme) -> Stateful<Div> {
+fn render_follow_button<F>(
+    checked: bool,
+    narrow: bool,
+    theme: &KinoTheme,
+    on_event: F,
+) -> Stateful<Div>
+where
+    F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let border = if checked { theme.accent } else { theme.line };
     let bg = if checked { theme.bg2 } else { theme.bg0 };
     let hover_bg = if checked { theme.bg2 } else { theme.bg1 };
@@ -405,18 +565,22 @@ fn render_follow_button(checked: bool, narrow: bool, theme: &KinoTheme) -> State
         .whitespace_nowrap()
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleFollowAgent), cx))
+        .on_click(move |_, window, cx| on_event(TopbarEvent::ToggleFollowAgent, window, cx))
         .child(label)
         .child(checkbox)
 }
 
-fn render_hold_button(
+fn render_hold_button<F>(
     held: bool,
     compact: bool,
     window_w: f32,
     theme: &KinoTheme,
-) -> Stateful<Div> {
-    if held {
+    on_event: F,
+) -> Stateful<Div>
+where
+    F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let btn = if held {
         let btn = div()
             .id("topbar-hold")
             .h(px(Geometry::BTN_H))
@@ -444,15 +608,21 @@ fn render_hold_button(
         icon_slot("topbar-hold", false, window_w, theme, hold_glyph(theme.fg0))
     } else {
         top_button("topbar-hold", "Hold", false, theme)
-    }
+    };
+
+    btn.on_click(move |_, window, cx| on_event(TopbarEvent::ToggleHold, window, cx))
 }
 
-fn render_export_button(
+fn render_export_button<F>(
     active_render: Option<&ActiveRender>,
     tight: bool,
     theme: &KinoTheme,
     fonts: &BundledFonts,
-) -> Stateful<Div> {
+    on_event: F,
+) -> Stateful<Div>
+where
+    F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
+{
     if let Some(render) = active_render {
         let pct = render.progress_pct.min(100);
         let label = if tight {
@@ -483,7 +653,7 @@ fn render_export_button(
             .overflow_hidden()
             .cursor_pointer()
             .hover(|s| s.opacity(0.9))
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(StartRender), cx))
+            .on_click(move |_, window, cx| on_event(TopbarEvent::ToggleRenderMenu, window, cx))
             .child(label)
             .child(
                 div()
@@ -496,11 +666,19 @@ fn render_export_button(
             )
     } else {
         solid_button("topbar-render", "Render", false, theme)
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(StartRender), cx))
+            .on_click(move |_, window, cx| on_event(TopbarEvent::ToggleRenderMenu, window, cx))
     }
 }
 
-fn render_settings_icon(active: bool, window_w: f32, theme: &KinoTheme) -> Stateful<Div> {
+fn render_settings_icon<F>(
+    active: bool,
+    window_w: f32,
+    theme: &KinoTheme,
+    on_event: F,
+) -> Stateful<Div>
+where
+    F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
+{
     icon_slot(
         "topbar-settings",
         active,
@@ -508,10 +686,13 @@ fn render_settings_icon(active: bool, window_w: f32, theme: &KinoTheme) -> State
         theme,
         settings_glyph(theme.fg0),
     )
-    .on_click(|_, window, cx| window.dispatch_action(Box::new(GoSettings), cx))
+    .on_click(move |_, window, cx| on_event(TopbarEvent::OpenSettings, window, cx))
 }
 
-fn render_theme_icon(theme: &KinoTheme, window_w: f32) -> Stateful<Div> {
+fn render_theme_icon<F>(theme: &KinoTheme, window_w: f32, on_event: F) -> Stateful<Div>
+where
+    F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
+{
     icon_slot(
         "topbar-theme",
         false,
@@ -519,7 +700,7 @@ fn render_theme_icon(theme: &KinoTheme, window_w: f32) -> Stateful<Div> {
         theme,
         theme_glyph(theme.mode, theme.fg0),
     )
-    .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleTheme), cx))
+    .on_click(move |_, window, cx| on_event(TopbarEvent::ToggleTheme, window, cx))
 }
 
 fn icon_slot(

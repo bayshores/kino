@@ -21,6 +21,11 @@ kino-agent = { workspace = true }
 kino-render-gpu = { workspace = true }
 kino-schema = { workspace = true }
 kino-platform = { workspace = true }
+kino-store = { workspace = true }
+tokio = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { workspace = true }
 
 [[test]]
 name = "headless_render"

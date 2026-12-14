@@ -84,6 +84,25 @@ answer approvals and stops, leave notes on the frame, hold agent writes, or undo
 Projects are saved in `~/Library/Application Support/kino/data` (Mac app) or `.local/data`
 (browser path). Settings, data folders and rendering: [docs/running.md](docs/running.md).
 
+## Native Rust + GPUI Build
+
+kino also ships as a native macOS app built with Rust and GPUI (`crates/kino-app`). You need a
+current Rust toolchain (`cargo`, Rust 2024 edition), macOS 14+, Xcode command-line tools
+(`swiftc` for native helpers), and `ffmpeg` / `ffprobe` on `PATH`:
+
+```sh
+cargo run --release -p kino-app        # launch the native GPUI Mac app
+./scripts/package-macos-app.sh         # build and sign target/bundle/kino.app
+cargo test --workspace                 # run the full Rust workspace test suite
+```
+
+| Command | What it does |
+|---|---|
+| `cargo run --release -p kino-app` | Builds and opens the native macOS GPUI app with the local server in-process |
+| `cargo run --release -p kino-app -- mcp` | Runs the native stdio MCP server (CLI verbs like `status`, `edit`, `check`, `look` and `render` work the same way) |
+| `./scripts/package-macos-app.sh` | Assembles and signs `target/bundle/kino.app` (pass `--bundle-ffmpeg` to include `ffmpeg` and `ffprobe`, or `--sign "<identity>"` for Developer ID signing) |
+| `cargo test --workspace` | Runs unit, integration, parity and UI tests across every Rust crate |
+
 ## Connect an agent
 
 **In the app, with nothing to set up.** Open kino, pick Claude Code, Codex or Antigravity under

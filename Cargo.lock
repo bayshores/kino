@@ -3980,6 +3980,8 @@ dependencies = [
  "kino-platform",
  "kino-render-gpu",
  "kino-schema",
+ "kino-store",
+ "objc2 0.6.5",
  "png",
  "resvg",
  "serde",
@@ -3987,6 +3989,7 @@ dependencies = [
  "smallvec",
  "thiserror 2.0.21",
  "tiny-skia",
+ "tokio",
  "usvg",
 ]
 

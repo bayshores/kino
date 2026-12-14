@@ -927,8 +927,13 @@ fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
 
         // ---- LIGHT (50..55) ----
         case 50: {
-            // glow: fx_aux holds blurred bright pass; p0=(strength, color_mix, mode:0=add,1=behind,2=spill, 0), c0=color
-            let bloom = textureSampleLevel(fx_aux, fx_sampler, in.uv, 0.0);
+            // glow: fx_aux holds blurred pass; p0=(strength, color_mix, mode:0=add,1=behind,2=spill, threshold), p1=(softness, ...), c0=color
+            var bloom = textureSampleLevel(fx_aux, fx_sampler, in.uv, 0.0);
+            if (fx_u.p0.w > 0.0) {
+                let bl = lum_rec709(bloom.rgb);
+                let bmask = smoothstep(fx_u.p0.w, fx_u.p0.w + max(fx_u.p1.x, 0.05), bl);
+                bloom = bloom * bmask;
+            }
             let tinted = mix(bloom.rgb, fx_u.c0.rgb * max(bloom.a, lum_rec709(bloom.rgb)), fx_u.p0.y);
             let g_rgb = tinted * fx_u.p0.x;
             let mode = i32(round(fx_u.p0.z));

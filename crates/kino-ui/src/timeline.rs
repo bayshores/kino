@@ -6,14 +6,30 @@
 //! - Exact `TIMELINE_ROW_H` (`18px`) rows filled cleanly to the bottom border.
 //! - Yellow span highlight whenever a Decision or Try targets a time range.
 
-use gpui::{AnyElement, Div, FontWeight, SharedString, Stateful, div, prelude::*, px};
+use std::sync::{Arc, Mutex};
+
+use gpui::{
+    AnyElement, App, Bounds, Div, FontWeight, MouseButton, MouseDownEvent, Pixels, SharedString,
+    Stateful, Window, canvas, div, prelude::*, px,
+};
 
 use crate::components::{timeline_bar, timeline_row_shell};
 use crate::state::{AppState, LayerKind, TimelineLayer, format_short_time, format_timecode};
 use crate::theme::{BundledFonts, Geometry, KinoTheme};
 
+/// Interactive events emitted by the TimelineDock and folded ShotStrip.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TimelineEvent {
+    SeekTo(f64),
+    ZoomIn,
+    ZoomOut,
+    ZoomFit,
+    SelectLayer(String),
+    SelectShot(usize),
+}
+
 /// Renders the expanded `18px` timeline when `state.timeline_open` is true,
-/// or the compact folded shot strip otherwise.
+/// or the compact folded shot strip otherwise (default `1.0x` zoom, no callbacks).
 pub fn render_timeline(
     state: &AppState,
     theme: &KinoTheme,
@@ -22,40 +38,129 @@ pub fn render_timeline(
     window_w: f32,
     window_h: f32,
 ) -> AnyElement {
-    if state.timeline_open {
-        render_open_timeline(state, theme, fonts, available_w, window_w, window_h)
-    } else {
-        render_shot_strip(state, theme, fonts, available_w)
-    }
+    render_timeline_with(
+        state,
+        theme,
+        fonts,
+        available_w,
+        window_w,
+        window_h,
+        1.0,
+        |_, _, _| {},
+    )
 }
 
-fn render_open_timeline(
+/// Renders the expanded timeline or folded shot strip with interactive scrubbing and zoom controls.
+#[allow(clippy::too_many_arguments)]
+pub fn render_timeline_with<F>(
     state: &AppState,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     available_w: f32,
     window_w: f32,
     window_h: f32,
-) -> AnyElement {
+    zoom: f32,
+    on_event: F,
+) -> AnyElement
+where
+    F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    if state.timeline_open {
+        render_open_timeline(
+            state,
+            theme,
+            fonts,
+            available_w,
+            window_w,
+            window_h,
+            zoom.clamp(1.0, 8.0),
+            on_event,
+        )
+    } else {
+        render_shot_strip(state, theme, fonts, available_w, on_event)
+    }
+}
+
+/// Visible `(window_start_secs, window_duration_secs)` for the given zoom factor centered on playhead.
+pub fn visible_time_window(duration: f64, playhead_secs: f64, zoom: f32) -> (f64, f64) {
+    let safe_dur = duration.max(0.1);
+    let z = (zoom.clamp(1.0, 8.0)) as f64;
+    if z <= 1.001 {
+        return (0.0, safe_dur);
+    }
+    let visible = (safe_dur / z).max(0.1);
+    let half = visible * 0.5;
+    let start = (playhead_secs - half).clamp(0.0, (safe_dur - visible).max(0.0));
+    (start, visible)
+}
+
+fn scrub_time_from_click(
+    ev: &MouseDownEvent,
+    bounds_slot: &Arc<Mutex<Option<Bounds<Pixels>>>>,
+    view_start: f64,
+    view_dur: f64,
+    fallback_w: f32,
+) -> f64 {
+    let (origin_x, width) = bounds_slot
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .map(|b| (f32::from(b.origin.x), f32::from(b.size.width).max(1.0)))
+        .unwrap_or((0.0, fallback_w.max(1.0)));
+    let local_x = f32::from(ev.position.x) - origin_x;
+    let ratio = (local_x / width).clamp(0.0, 1.0) as f64;
+    (view_start + ratio * view_dur).max(0.0)
+}
+
+fn bounds_tracker(slot: Arc<Mutex<Option<Bounds<Pixels>>>>) -> impl IntoElement {
+    canvas(
+        move |bounds, _window, _cx| {
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(bounds);
+            }
+        },
+        |_bounds, _state, _window, _cx| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_open_timeline<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    available_w: f32,
+    window_w: f32,
+    window_h: f32,
+    zoom: f32,
+    on_event: F,
+) -> AnyElement
+where
+    F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let total_h = Geometry::timeline_height_for_window(window_h);
     let duration = state.project.duration_secs.max(0.1);
+    let (view_start, view_dur) = visible_time_window(duration, state.playhead_secs, zoom);
     let label_w =
         Geometry::timeline_label_w_for_width(window_w).min((available_w * 0.34).max(108.0));
     let track_w = (available_w - label_w - 3.0).max(120.0);
-    let playhead_ratio = (state.playhead_secs / duration).clamp(0.0, 1.0) as f32;
+    let playhead_ratio = ((state.playhead_secs - view_start) / view_dur).clamp(0.0, 1.0) as f32;
     let playhead_x = (playhead_ratio * track_w).clamp(0.0, (track_w - 2.0).max(0.0));
-    let decision_span = active_decision_span(state, duration, track_w);
+    let decision_span = active_decision_span(state, view_start, view_dur, track_w);
 
-    let header = render_timeline_header(state, label_w, theme, fonts);
+    let header = render_timeline_header(state, label_w, theme, fonts, on_event.clone());
     let ruler = render_timeline_ruler(
         state,
         label_w,
         track_w,
-        duration,
+        view_start,
+        view_dur,
         playhead_x,
         decision_span,
         theme,
         fonts,
+        on_event.clone(),
     );
 
     let rows_area_h =
@@ -73,17 +178,38 @@ fn render_open_timeline(
         .flex()
         .flex_col();
 
-    for layer in &state.layers {
+    for (idx, layer) in state.layers.iter().enumerate() {
         rows_scroll = rows_scroll.child(render_layer_row(
-            layer, label_w, track_w, duration, playhead_x, theme, fonts,
+            idx,
+            layer,
+            label_w,
+            track_w,
+            view_start,
+            view_dur,
+            playhead_x,
+            theme,
+            fonts,
+            on_event.clone(),
         ));
     }
 
     // Fill remaining room with 18px empty lanes so the vertical column hairline reaches the bottom.
-    for _ in 0..filler_rows {
-        rows_scroll = rows_scroll.child(render_empty_filler_row(label_w, playhead_x, theme));
+    for idx in 0..filler_rows {
+        rows_scroll = rows_scroll.child(render_empty_filler_row(
+            idx,
+            label_w,
+            track_w,
+            view_start,
+            view_dur,
+            playhead_x,
+            theme,
+            on_event.clone(),
+        ));
     }
 
+    let tail_bounds: Arc<Mutex<Option<Bounds<Pixels>>>> = Arc::new(Mutex::new(None));
+    let tail_bounds_click = Arc::clone(&tail_bounds);
+    let on_tail_scrub = on_event;
     rows_scroll = rows_scroll.child(
         div()
             .flex_1()
@@ -101,11 +227,24 @@ fn render_open_timeline(
             )
             .child(
                 div()
+                    .id("timeline-tail-lane")
                     .flex_1()
                     .h_full()
                     .relative()
                     .bg(theme.well)
                     .overflow_hidden()
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                        let t = scrub_time_from_click(
+                            ev,
+                            &tail_bounds_click,
+                            view_start,
+                            view_dur,
+                            track_w,
+                        );
+                        on_tail_scrub(TimelineEvent::SeekTo(t), window, cx);
+                    })
+                    .child(bounds_tracker(tail_bounds))
                     .child(playhead_line(playhead_x, theme)),
             ),
     );
@@ -126,17 +265,25 @@ fn render_open_timeline(
         .into_any_element()
 }
 
-fn render_timeline_header(
+fn render_timeline_header<F>(
     state: &AppState,
     label_w: f32,
     theme: &KinoTheme,
     fonts: &BundledFonts,
-) -> Div {
+    on_event: F,
+) -> Div
+where
+    F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let layer_summary = match state.layers.len() {
         0 => "Layers".to_string(),
         1 => "1 layer".to_string(),
         n => format!("{n} layers"),
     };
+
+    let on_out = on_event.clone();
+    let on_in = on_event.clone();
+    let on_fit = on_event;
 
     div()
         .w_full()
@@ -185,9 +332,27 @@ fn render_timeline_header(
                         .flex_row()
                         .items_center()
                         .gap(px(4.0))
-                        .child(zoom_chip("timeline-zoom-out", "-", theme, fonts))
-                        .child(zoom_chip("timeline-zoom-in", "+", theme, fonts))
-                        .child(zoom_chip("timeline-zoom-fit", "Fit", theme, fonts)),
+                        .child(
+                            zoom_chip("timeline-zoom-out", "-", theme, fonts).on_click(
+                                move |_, window, cx| {
+                                    on_out(TimelineEvent::ZoomOut, window, cx);
+                                },
+                            ),
+                        )
+                        .child(
+                            zoom_chip("timeline-zoom-in", "+", theme, fonts).on_click(
+                                move |_, window, cx| {
+                                    on_in(TimelineEvent::ZoomIn, window, cx);
+                                },
+                            ),
+                        )
+                        .child(
+                            zoom_chip("timeline-zoom-fit", "Fit", theme, fonts).on_click(
+                                move |_, window, cx| {
+                                    on_fit(TimelineEvent::ZoomFit, window, cx);
+                                },
+                            ),
+                        ),
                 ),
         )
 }
@@ -218,28 +383,45 @@ fn zoom_chip(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_timeline_ruler(
+fn render_timeline_ruler<F>(
     state: &AppState,
     label_w: f32,
     track_w: f32,
-    duration: f64,
+    view_start: f64,
+    view_dur: f64,
     playhead_x: f32,
     decision_span: Option<(f32, f32)>,
     theme: &KinoTheme,
     fonts: &BundledFonts,
-) -> Div {
-    let step = choose_tick_step(duration, track_w);
+    on_event: F,
+) -> Div
+where
+    F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let step = choose_tick_step(view_dur, track_w);
+    let ruler_bounds: Arc<Mutex<Option<Bounds<Pixels>>>> = Arc::new(Mutex::new(None));
+    let ruler_bounds_click = Arc::clone(&ruler_bounds);
+
     let mut lane = div()
+        .id("timeline-ruler-lane")
         .flex_1()
         .h_full()
         .relative()
         .bg(theme.bg0)
-        .overflow_hidden();
+        .overflow_hidden()
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+            let t = scrub_time_from_click(ev, &ruler_bounds_click, view_start, view_dur, track_w);
+            on_event(TimelineEvent::SeekTo(t), window, cx);
+        })
+        .child(bounds_tracker(ruler_bounds));
 
-    let mut t = 0.0;
-    while t <= duration + 1e-6 {
-        let x = ((t / duration) as f32 * track_w).clamp(0.0, track_w);
-        let label = if duration < 3.0 {
+    let first_tick = (view_start / step).ceil() * step;
+    let view_end = view_start + view_dur;
+    let mut t = first_tick;
+    while t <= view_end + 1e-6 {
+        let x = (((t - view_start) / view_dur) as f32 * track_w).clamp(0.0, track_w);
+        let label = if view_dur < 3.0 {
             format!("{t:.1}s")
         } else {
             format_short_time(t)
@@ -326,17 +508,24 @@ fn render_timeline_ruler(
         .child(lane)
 }
 
-fn render_layer_row(
+#[allow(clippy::too_many_arguments)]
+fn render_layer_row<F>(
+    idx: usize,
     layer: &TimelineLayer,
     label_w: f32,
     track_w: f32,
-    duration: f64,
+    view_start: f64,
+    view_dur: f64,
     playhead_x: f32,
     theme: &KinoTheme,
     fonts: &BundledFonts,
-) -> Div {
-    let start_ratio = (layer.start_secs / duration).clamp(0.0, 1.0) as f32;
-    let end_ratio = (layer.end_secs / duration).clamp(start_ratio as f64, 1.0) as f32;
+    on_event: F,
+) -> Div
+where
+    F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let start_ratio = ((layer.start_secs - view_start) / view_dur).clamp(0.0, 1.0) as f32;
+    let end_ratio = ((layer.end_secs - view_start) / view_dur).clamp(start_ratio as f64, 1.0) as f32;
     let left_px = start_ratio * track_w;
     let width_px = ((end_ratio - start_ratio) * track_w).max(6.0);
 
@@ -351,9 +540,21 @@ fn render_layer_row(
         bar = bar.opacity(0.45);
     }
 
+    let lane_bounds: Arc<Mutex<Option<Bounds<Pixels>>>> = Arc::new(Mutex::new(None));
+    let lane_bounds_click = Arc::clone(&lane_bounds);
+    let layer_id = layer.id.clone();
+
     let lane_overlay = div()
+        .id(SharedString::from(format!("timeline-lane-{idx}")))
         .size_full()
         .relative()
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+            let t = scrub_time_from_click(ev, &lane_bounds_click, view_start, view_dur, track_w);
+            on_event(TimelineEvent::SelectLayer(layer_id.clone()), window, cx);
+            on_event(TimelineEvent::SeekTo(t), window, cx);
+        })
+        .child(bounds_tracker(lane_bounds))
         .child(bar)
         .child(playhead_line(playhead_x, theme));
 
@@ -367,7 +568,23 @@ fn render_layer_row(
     )
 }
 
-fn render_empty_filler_row(label_w: f32, playhead_x: f32, theme: &KinoTheme) -> Div {
+#[allow(clippy::too_many_arguments)]
+fn render_empty_filler_row<F>(
+    idx: usize,
+    label_w: f32,
+    track_w: f32,
+    view_start: f64,
+    view_dur: f64,
+    playhead_x: f32,
+    theme: &KinoTheme,
+    on_event: F,
+) -> Div
+where
+    F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let bounds_slot: Arc<Mutex<Option<Bounds<Pixels>>>> = Arc::new(Mutex::new(None));
+    let bounds_click = Arc::clone(&bounds_slot);
+
     div()
         .w_full()
         .h(px(Geometry::TIMELINE_ROW_H))
@@ -387,11 +604,18 @@ fn render_empty_filler_row(label_w: f32, playhead_x: f32, theme: &KinoTheme) -> 
         )
         .child(
             div()
+                .id(SharedString::from(format!("timeline-filler-{idx}")))
                 .flex_1()
                 .h_full()
                 .relative()
                 .bg(theme.well)
                 .overflow_hidden()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                    let t = scrub_time_from_click(ev, &bounds_click, view_start, view_dur, track_w);
+                    on_event(TimelineEvent::SeekTo(t), window, cx);
+                })
+                .child(bounds_tracker(bounds_slot))
                 .child(playhead_line(playhead_x, theme)),
         )
 }
@@ -400,17 +624,21 @@ fn render_empty_filler_row(label_w: f32, playhead_x: f32, theme: &KinoTheme) -> 
 // Folded compact shot strip mode (when full timeline is collapsed)
 // ============================================================================
 
-fn render_shot_strip(
+fn render_shot_strip<F>(
     state: &AppState,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     available_w: f32,
-) -> AnyElement {
+    on_event: F,
+) -> AnyElement
+where
+    F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let duration = state.project.duration_secs.max(0.1);
     let inner_w = (available_w - 2.0).max(120.0);
     let playhead_ratio = (state.playhead_secs / duration).clamp(0.0, 1.0) as f32;
     let playhead_x = (playhead_ratio * inner_w).clamp(0.0, (inner_w - 2.0).max(0.0));
-    let decision_span = active_decision_span(state, duration, inner_w);
+    let decision_span = active_decision_span(state, 0.0, duration, inner_w);
     let has_audio = state.layers.iter().any(|l| l.kind == LayerKind::Audio);
 
     let mut shots_row = div()
@@ -445,6 +673,7 @@ fn render_shot_strip(
             .sum::<f64>()
             .max(0.1);
 
+        let mut cursor = 0.0_f64;
         for (idx, shot) in state.storyboard.iter().enumerate() {
             let seg_w = ((shot.duration_secs.max(0.1) / total_secs) as f32 * inner_w).max(32.0);
             let bg = if shot.selected { theme.bg2 } else { theme.bg1 };
@@ -453,6 +682,9 @@ fn render_shot_strip(
             } else {
                 theme.fg_mid
             };
+            let shot_start = cursor;
+            cursor += shot.duration_secs.max(0.1);
+            let on_shot = on_event.clone();
 
             let mut seg = div()
                 .id(SharedString::from(format!("shot-strip-{}", shot.id)))
@@ -463,6 +695,11 @@ fn render_shot_strip(
                 .flex()
                 .items_center()
                 .overflow_hidden()
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    on_shot(TimelineEvent::SelectShot(idx), window, cx);
+                    on_shot(TimelineEvent::SeekTo(shot_start.min(duration)), window, cx);
+                })
                 .child(
                     div()
                         .w_full()
@@ -511,7 +748,11 @@ fn render_shot_strip(
         }));
     }
 
+    let strip_bounds: Arc<Mutex<Option<Bounds<Pixels>>>> = Arc::new(Mutex::new(None));
+    let strip_bounds_click = Arc::clone(&strip_bounds);
+
     let mut strip = div()
+        .id("shot-strip-scrub")
         .w_full()
         .relative()
         .bg(theme.well)
@@ -520,6 +761,12 @@ fn render_shot_strip(
         .flex()
         .flex_col()
         .overflow_hidden()
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+            let t = scrub_time_from_click(ev, &strip_bounds_click, 0.0, duration, inner_w);
+            on_event(TimelineEvent::SeekTo(t), window, cx);
+        })
+        .child(bounds_tracker(strip_bounds))
         .child(shots_row)
         .child(audio_lane);
 
@@ -550,15 +797,20 @@ fn playhead_line(playhead_x: f32, theme: &KinoTheme) -> Div {
         .bg(theme.accent)
 }
 
-fn active_decision_span(state: &AppState, duration: f64, track_w: f32) -> Option<(f32, f32)> {
+fn active_decision_span(
+    state: &AppState,
+    view_start: f64,
+    view_dur: f64,
+    track_w: f32,
+) -> Option<(f32, f32)> {
     let decision = state.decision.as_ref()?;
     let start = decision.span_start_secs?;
     let end = decision.span_end_secs?;
     if end <= start {
         return None;
     }
-    let left = ((start / duration).clamp(0.0, 1.0) as f32) * track_w;
-    let right = ((end / duration).clamp(0.0, 1.0) as f32) * track_w;
+    let left = (((start - view_start) / view_dur).clamp(0.0, 1.0) as f32) * track_w;
+    let right = (((end - view_start) / view_dur).clamp(0.0, 1.0) as f32) * track_w;
     Some((left, (right - left).max(6.0)))
 }
 
@@ -584,8 +836,12 @@ mod tests {
         assert_eq!(choose_tick_step(120.0, 600.0), 30.0);
 
         let state = AppState::demo_decision_try();
-        let (left, width) = active_decision_span(&state, 18.0, 720.0).expect("span present");
+        let (left, width) = active_decision_span(&state, 0.0, 18.0, 720.0).expect("span present");
         assert!((left - 0.0).abs() < 1e-3);
         assert!((width - 180.0).abs() < 1e-3);
+
+        let (start, dur) = visible_time_window(20.0, 10.0, 2.0);
+        assert!((start - 5.0).abs() < 1e-6);
+        assert!((dur - 10.0).abs() < 1e-6);
     }
 }

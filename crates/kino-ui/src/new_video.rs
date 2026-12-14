@@ -13,11 +13,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui::{
     AnyElement, Div, ElementId, FontWeight, Image, ImageFormat, ObjectFit, RenderImage,
-    SharedString, Stateful, SvgRenderer, div, img, prelude::*, px,
+    SharedString, Stateful, SvgRenderer, div, hsla, img, prelude::*, px,
 };
 use serde::Deserialize;
 
 use crate::components::{ChipTone, badge_chip, hairline_divider, solid_button, yellow_button};
+use crate::input::render_editable_line;
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{AppState, DockLayout};
 use crate::theme::{BundledFonts, Geometry, KinoTheme, hex};
@@ -33,12 +34,17 @@ pub const NEW_VIDEO_STARTERS: [&str; 5] = [
 
 const MAX_CACHED_STAGE_THEMES: usize = 16;
 
+/// Callback invoked when the user clicks the `New Video` prompt input box to focus it.
+pub type PromptFocusHandler = Arc<dyn Fn() + Send + Sync>;
+
 #[derive(Clone, Debug, Default, Deserialize)]
 struct StageThemeManifest {
     #[serde(default)]
     tagline: Option<String>,
     #[serde(default)]
     placeholder: Option<String>,
+    #[serde(default)]
+    video: Option<String>,
     #[serde(default)]
     poster: Option<String>,
     #[serde(default)]
@@ -86,6 +92,18 @@ fn locate_stage_theme_dir(theme_id: &str) -> Option<PathBuf> {
     }
 
     candidates.into_iter().find(|path| path.is_dir())
+}
+
+/// Locates the ambient `loop.mp4` video path for a bundled Stage Theme ID, if present on disk.
+pub fn locate_stage_theme_loop_path(theme_id: &str) -> Option<PathBuf> {
+    let dir = locate_stage_theme_dir(theme_id)?;
+    let manifest: StageThemeManifest = fs::read_to_string(dir.join("manifest.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    let video_name = manifest.video.as_deref().unwrap_or("loop.mp4");
+    let path = dir.join(video_name);
+    path.is_file().then_some(path)
 }
 
 fn decode_poster_image(path: &Path) -> Option<Arc<RenderImage>> {
@@ -192,9 +210,36 @@ pub fn render_new_video_with_surface(
     ambient_surface: Option<AnyElement>,
     on_event: Option<&StageEventHandler>,
 ) -> AnyElement {
+    render_new_video_interactive(
+        state,
+        theme,
+        fonts,
+        width,
+        height,
+        ambient_surface,
+        false,
+        None,
+        on_event,
+    )
+}
+
+/// Full interactive `New Video` renderer with prompt focus state, accent focus ring + caret,
+/// live ambient GPU `surface()`, and clickable starter/format/submit controls.
+#[allow(clippy::too_many_arguments)]
+pub fn render_new_video_interactive(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    width: f32,
+    height: f32,
+    ambient_surface: Option<AnyElement>,
+    prompt_focused: bool,
+    on_focus_prompt: Option<&PromptFocusHandler>,
+    on_event: Option<&StageEventHandler>,
+) -> AnyElement {
     let assets = load_stage_theme_assets(state);
-    let has_backdrop = (!state.settings.reduce_motion && ambient_surface.is_some())
-        || assets.poster.is_some();
+    let has_backdrop =
+        (!state.settings.reduce_motion && ambient_surface.is_some()) || assets.poster.is_some();
 
     let pad_x = if width < 680.0 { 16.0 } else { 28.0 };
     let pad_y = if height < 460.0 { 16.0 } else { 28.0 };
@@ -238,15 +283,24 @@ pub fn render_new_video_with_surface(
 
     let dock_layout = state.settings.dock_layout;
     let dock_el = match dock_layout {
-        DockLayout::TahoeGlass => {
-            render_dock_tahoe_glass(state, &assets.placeholder, dock_area_w, theme, fonts, on_event)
-        }
+        DockLayout::TahoeGlass => render_dock_tahoe_glass(
+            state,
+            &assets.placeholder,
+            dock_area_w,
+            theme,
+            fonts,
+            prompt_focused,
+            on_focus_prompt,
+            on_event,
+        ),
         DockLayout::SplitIslands => render_dock_split_islands(
             state,
             &assets.placeholder,
             dock_area_w,
             theme,
             fonts,
+            prompt_focused,
+            on_focus_prompt,
             on_event,
         ),
         DockLayout::TwoTierConsole => render_dock_two_tier_console(
@@ -255,6 +309,8 @@ pub fn render_new_video_with_surface(
             dock_area_w,
             theme,
             fonts,
+            prompt_focused,
+            on_focus_prompt,
             on_event,
         ),
         DockLayout::SculptedCradle => render_dock_sculpted_cradle(
@@ -263,11 +319,20 @@ pub fn render_new_video_with_surface(
             dock_area_w,
             theme,
             fonts,
+            prompt_focused,
+            on_focus_prompt,
             on_event,
         ),
-        DockLayout::WhisperRail => {
-            render_dock_whisper_rail(state, &assets.placeholder, dock_area_w, theme, fonts, on_event)
-        }
+        DockLayout::WhisperRail => render_dock_whisper_rail(
+            state,
+            &assets.placeholder,
+            dock_area_w,
+            theme,
+            fonts,
+            prompt_focused,
+            on_focus_prompt,
+            on_event,
+        ),
     };
 
     let foreground = div()
@@ -395,7 +460,9 @@ fn starter_pill(
     let label_owned = label.to_string();
 
     let mut pill = div()
-        .id(ElementId::Name(SharedString::from(format!("nv-starter-{idx}"))))
+        .id(ElementId::Name(SharedString::from(format!(
+            "nv-starter-{idx}"
+        ))))
         .h(px(Geometry::BTN_COMPACT_H))
         .px(px(12.0))
         .flex()
@@ -445,24 +512,54 @@ fn starter_strip(theme: &KinoTheme, on_event: Option<&StageEventHandler>) -> Div
         )
 }
 
-fn prompt_display(state: &AppState, placeholder: &str, theme: &KinoTheme) -> Div {
-    let is_empty = state.new_video_prompt.trim().is_empty();
-    let text = if is_empty {
-        placeholder.to_string()
+fn prompt_display(
+    state: &AppState,
+    placeholder: &str,
+    theme: &KinoTheme,
+    focused: bool,
+    on_focus_prompt: Option<&PromptFocusHandler>,
+) -> Stateful<Div> {
+    let focus_cb = on_focus_prompt.cloned();
+    let border = if focused {
+        theme.accent
     } else {
-        state.new_video_prompt.clone()
+        hsla(0.0, 0.0, 0.0, 0.0)
     };
-    let color = if is_empty { theme.fg1 } else { theme.fg0 };
+    let radius = if theme.reduce_transparency {
+        Geometry::RADIUS_CHROME
+    } else {
+        8.0
+    };
 
-    div()
+    let mut box_el = div()
+        .id("nv-prompt-input")
         .flex_1()
         .min_w(px(0.0))
+        .min_h(px(Geometry::BTN_COMPACT_H))
+        .px(px(if focused { 8.0 } else { 2.0 }))
+        .rounded(px(radius))
+        .border_1()
+        .border_color(border)
+        .flex()
+        .flex_row()
+        .items_center()
         .overflow_hidden()
-        .text_ellipsis()
-        .whitespace_nowrap()
-        .text_size(px(Geometry::TEXT_BODY))
-        .text_color(color)
-        .child(text)
+        .cursor_text()
+        .on_click(move |_ev, _window, _cx| {
+            if let Some(cb) = &focus_cb {
+                cb();
+            }
+        });
+
+    box_el = box_el.child(render_editable_line(
+        &state.new_video_prompt,
+        placeholder,
+        focused,
+        theme.fg1,
+        theme,
+    ));
+
+    box_el
 }
 
 fn format_button(
@@ -591,12 +688,15 @@ fn attachments_row(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts) ->
 }
 
 /// Style 1 (`tahoe-glass`): Floating mode pills above one centered frosted glass dock.
+#[allow(clippy::too_many_arguments)]
 fn render_dock_tahoe_glass(
     state: &AppState,
     placeholder: &str,
     avail_w: f32,
     theme: &KinoTheme,
     fonts: &BundledFonts,
+    prompt_focused: bool,
+    on_focus_prompt: Option<&PromptFocusHandler>,
     on_event: Option<&StageEventHandler>,
 ) -> Div {
     let dock_w = avail_w.min(720.0);
@@ -620,9 +720,20 @@ fn render_dock_tahoe_glass(
             .items_center()
             .gap(px(10.0))
             .child(attach_button(theme, on_event))
-            .child(prompt_display(state, placeholder, theme))
+            .child(prompt_display(
+                state,
+                placeholder,
+                theme,
+                prompt_focused,
+                on_focus_prompt,
+            ))
             .child(format_button(state, theme, fonts, on_event))
-            .child(dock_cta_button(DockLayout::TahoeGlass, theme, false, on_event)),
+            .child(dock_cta_button(
+                DockLayout::TahoeGlass,
+                theme,
+                false,
+                on_event,
+            )),
     );
 
     div()
@@ -636,12 +747,15 @@ fn render_dock_tahoe_glass(
 }
 
 /// Style 2 (`split-islands`): Two balanced floating glass islands (prompt left, format + CTA right).
+#[allow(clippy::too_many_arguments)]
 fn render_dock_split_islands(
     state: &AppState,
     placeholder: &str,
     avail_w: f32,
     theme: &KinoTheme,
     fonts: &BundledFonts,
+    prompt_focused: bool,
+    on_focus_prompt: Option<&PromptFocusHandler>,
     on_event: Option<&StageEventHandler>,
 ) -> Div {
     let total_w = avail_w.min(780.0);
@@ -669,7 +783,13 @@ fn render_dock_split_islands(
             .items_center()
             .gap(px(10.0))
             .child(attach_button(theme, on_event))
-            .child(prompt_display(state, placeholder, theme)),
+            .child(prompt_display(
+                state,
+                placeholder,
+                theme,
+                prompt_focused,
+                on_focus_prompt,
+            )),
     );
 
     let right_island = glass_shell(theme, true, Geometry::RADIUS_GLASS)
@@ -724,12 +844,15 @@ fn render_dock_split_islands(
 }
 
 /// Style 3 (`two-tier-console`): Prompt + Start bar stacked over a lower utility/mode glass shelf.
+#[allow(clippy::too_many_arguments)]
 fn render_dock_two_tier_console(
     state: &AppState,
     placeholder: &str,
     avail_w: f32,
     theme: &KinoTheme,
     fonts: &BundledFonts,
+    prompt_focused: bool,
+    on_focus_prompt: Option<&PromptFocusHandler>,
     on_event: Option<&StageEventHandler>,
 ) -> Div {
     let console_w = avail_w.min(740.0);
@@ -753,7 +876,13 @@ fn render_dock_two_tier_console(
             .flex_row()
             .items_center()
             .gap(px(10.0))
-            .child(prompt_display(state, placeholder, theme))
+            .child(prompt_display(
+                state,
+                placeholder,
+                theme,
+                prompt_focused,
+                on_focus_prompt,
+            ))
             .child(dock_cta_button(
                 DockLayout::TwoTierConsole,
                 theme,
@@ -806,12 +935,15 @@ fn render_dock_two_tier_console(
 }
 
 /// Style 4 (`sculpted-cradle`): Taller two-row glass cradle for multi-line direction + obsidian Go keycap.
+#[allow(clippy::too_many_arguments)]
 fn render_dock_sculpted_cradle(
     state: &AppState,
     placeholder: &str,
     avail_w: f32,
     theme: &KinoTheme,
     fonts: &BundledFonts,
+    prompt_focused: bool,
+    on_focus_prompt: Option<&PromptFocusHandler>,
     on_event: Option<&StageEventHandler>,
 ) -> Div {
     let cradle_w = avail_w.min(720.0);
@@ -825,7 +957,13 @@ fn render_dock_sculpted_cradle(
         .flex_col()
         .justify_center()
         .gap(px(8.0))
-        .child(prompt_display(state, placeholder, theme));
+        .child(prompt_display(
+            state,
+            placeholder,
+            theme,
+            prompt_focused,
+            on_focus_prompt,
+        ));
 
     if let Some(files) = attachments_row(state, theme, fonts) {
         upper = upper.child(files);
@@ -875,12 +1013,15 @@ fn render_dock_sculpted_cradle(
 }
 
 /// Style 5 (`whisper-rail`): Slim bottom dock paired with a floating right-edge vertical mode rail.
+#[allow(clippy::too_many_arguments)]
 fn render_dock_whisper_rail(
     state: &AppState,
     placeholder: &str,
     avail_w: f32,
     theme: &KinoTheme,
     fonts: &BundledFonts,
+    prompt_focused: bool,
+    on_focus_prompt: Option<&PromptFocusHandler>,
     on_event: Option<&StageEventHandler>,
 ) -> Div {
     let dock_w = avail_w.min(640.0);
@@ -905,7 +1046,13 @@ fn render_dock_whisper_rail(
             .items_center()
             .gap(px(10.0))
             .child(attach_button(theme, on_event))
-            .child(prompt_display(state, placeholder, theme))
+            .child(prompt_display(
+                state,
+                placeholder,
+                theme,
+                prompt_focused,
+                on_focus_prompt,
+            ))
             .child(format_button(state, theme, fonts, on_event))
             .child(dock_cta_button(
                 DockLayout::WhisperRail,

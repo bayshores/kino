@@ -615,8 +615,9 @@ pub fn compile_effect(
                 num(p, "strength", 1.0),
                 num(p, "colorMix", 0.0),
                 mode,
-                0.0,
+                num(p, "threshold", 0.0),
             ];
+            u.p1 = [num(p, "softness", 0.15), 0.0, 0.0, 0.0];
             u.c0 = color4(p, "color", "#FFFFFF");
             aux = EffectAuxPlan::BlurSource {
                 sigma_px: (num(p, "radius", 24.0) * 0.5).clamp(1.0, 48.0),

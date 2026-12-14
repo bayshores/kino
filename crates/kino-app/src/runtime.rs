@@ -1,8 +1,9 @@
 //! Background runtime host for the native macOS GPUI desktop app.
 //!
 //! Opens `AgentService`, hosts the local loopback `kino-server` (writing `runtime.json`
-//! so `kino` CLI / MCP agents automatically discover the running desktop session), and
-//! projects stored workspace projects into `kino_ui::AppState`.
+//! so `kino` CLI / MCP agents automatically discover the running desktop session), starts
+//! the live `LiveDesktopBridge`, and projects real persisted workspace state into
+//! `kino_ui::AppState` with zero fake seeded projects.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -12,23 +13,31 @@ use kino_agent::{AgentService, ServiceConfig};
 use kino_platform::DisplayAccessibilityState;
 use kino_schema::Document;
 use kino_server::{RunningServer, ServerConfig, ServerOptions};
-use kino_ui::{
-    AppScreen, AppState, LayerKind, ProjectMeta, StageMode, ThemeMode, TimelineLayer, VoiceState,
+use kino_ui::live_bridge::{
+    LiveDesktopBridge, build_clean_empty_state, build_workspace_snapshot,
 };
+use kino_ui::{AppState, ThemeMode};
 
 /// Live desktop session holding the in-process `AgentService`, background HTTP/SSE server,
-/// and dedicated Tokio runtime thread.
+/// live UI bridge, and dedicated Tokio runtime thread.
 pub struct DesktopRuntime {
     pub service: Arc<AgentService>,
+    pub live_bridge: LiveDesktopBridge,
     _server: Option<RunningServer>,
     _tokio_rt: tokio::runtime::Runtime,
 }
 
 impl DesktopRuntime {
-    /// Opens `AgentService` for `data_dir` and binds the local loopback HTTP/SSE server.
+    /// Opens `AgentService` for `data_dir`, binds the local loopback HTTP/SSE server,
+    /// and starts the live GPUI-to-`AgentService` bridge.
     pub fn start(data_dir: PathBuf) -> Result<Self, String> {
+        Self::start_with_config(ServiceConfig::new(data_dir))
+    }
+
+    /// Opens `AgentService` using an explicit `ServiceConfig` (useful for offline tests).
+    pub fn start_with_config(config: ServiceConfig) -> Result<Self, String> {
         let service = Arc::new(
-            AgentService::open(ServiceConfig::new(data_dir))
+            AgentService::open(config)
                 .map_err(|err| format!("open kino workspace failed: {err}"))?,
         );
 
@@ -60,170 +69,149 @@ impl DesktopRuntime {
             }
         };
 
+        let live_bridge = LiveDesktopBridge::start(Arc::clone(&service), tokio_rt.handle().clone());
+
         Ok(Self {
             service,
+            live_bridge,
             _server: server,
             _tokio_rt: tokio_rt,
         })
     }
 
-    /// Loads the current workspace state and optional active `Document` into `AppState`.
+    /// Loads the real persisted workspace state, saved appearance preferences, and optional
+    /// active `Document` into a clean `AppState` (never seeding fake demo projects).
     pub fn build_initial_state(
         &self,
         a11y: DisplayAccessibilityState,
         theme_override: Option<ThemeMode>,
     ) -> (AppState, Option<Document>) {
-        let mode = theme_override.unwrap_or(if a11y.is_dark_appearance {
-            ThemeMode::Dark
-        } else {
-            ThemeMode::Light
-        });
+        let storage_path = self.service.config().data_dir.display().to_string();
+        let mut state = build_clean_empty_state(&a11y, theme_override, storage_path);
 
-        let mut state = AppState::demo_empty_1s();
-        state.settings.theme_mode = mode;
-        state.settings.reduce_motion = a11y.reduce_motion;
-        state.settings.reduce_transparency = a11y.reduce_transparency;
-        state.settings.storage_path = self.service.config().data_dir.display().to_string();
-
-        let projects = self
+        let (snapshot, active_doc) = self
             ._tokio_rt
-            .block_on(self.service.store().list_projects())
-            .unwrap_or_default();
+            .block_on(build_workspace_snapshot(&self.service));
+        snapshot.apply_to(&mut state);
 
-        let current_id = self
-            .service
-            .current_project()
-            .read()
-            .or_else(|| projects.first().map(|p| p.id.clone()));
-
-        let mut active_doc: Option<Document> = None;
-        if let Some(pid) = current_id
-            && let Ok(Some(stored)) = self._tokio_rt.block_on(self.service.store().get_project(&pid))
-        {
-            let doc = stored.document;
-            let meta = project_meta_from_document(&doc, stored.revision);
-            state.layers = timeline_layers_from_document(&doc);
-            state.project = meta;
-            state.screen = AppScreen::YourVideo;
-            state.stage_mode = StageMode::Live;
-            state.drawer_open = true;
-            state.voice = VoiceState {
-                working: false,
-                headline: "Ready when you are.".to_string(),
-                can_undo: stored.revision > 1,
-                inline_confirm_prompt: None,
-                active_render: None,
-            };
-            active_doc = Some(doc);
-        } else {
-            state.screen = AppScreen::YourVideo;
-            state.stage_mode = StageMode::NewVideo;
-            state.drawer_open = false;
-            state.timeline_open = false;
-        }
-
-        if !projects.is_empty() {
-            state.projects = projects
-                .into_iter()
-                .map(|summary| ProjectMeta {
-                    id: summary.id,
-                    title: summary.name,
-                    width: 1920,
-                    height: 1080,
-                    fps: 30,
-                    duration_secs: 1.0,
-                    rev: summary.revision,
-                    updated_label: summary.updated_at,
-                    aspect_label: "16:9 1080p".to_string(),
-                    trashed: summary.trashed_at.is_some(),
-                })
-                .collect();
-        } else {
-            state.projects.clear();
+        // Explicit CLI `--theme` override takes precedence over persisted preference.
+        if let Some(explicit_theme) = theme_override {
+            state.settings.theme_mode = explicit_theme;
         }
 
         (state, active_doc)
     }
 }
 
-fn project_meta_from_document(doc: &Document, rev: u64) -> ProjectMeta {
-    let scene = doc.scenes.first();
-    let width = scene.map(|s| s.width.round().max(1.0) as u32).unwrap_or(1920);
-    let height = scene
-        .map(|s| s.height.round().max(1.0) as u32)
-        .unwrap_or(1080);
-    let duration_secs = scene.map(|s| s.duration.max(0.5)).unwrap_or(1.0);
-    let fps = doc.fps.map(|f| f.as_f64().round().max(1.0) as u32).unwrap_or(30);
-    let aspect_label = if height > width {
-        format!("9:16 {}p", width)
-    } else if width == height {
-        format!("1:1 {}p", height)
-    } else {
-        format!("16:9 {}p", height)
-    };
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kino_ui::{DockLayout, StageMode};
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
-    ProjectMeta {
-        id: doc.id.clone(),
-        title: if doc.name.trim().is_empty() {
-            "Untitled video".to_string()
-        } else {
-            doc.name.clone()
-        },
-        width,
-        height,
-        fps,
-        duration_secs,
-        rev,
-        updated_label: "Just now".to_string(),
-        aspect_label,
-        trashed: false,
+    fn temp_workspace_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "kino-runtime-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("create temp workspace dir");
+        dir
     }
-}
 
-fn timeline_layers_from_document(doc: &Document) -> Vec<TimelineLayer> {
-    let Some(scene) = doc.scenes.first() else {
-        return Vec::new();
-    };
-    let scene_dur = scene.duration.max(0.5);
-    scene
-        .layers
-        .iter()
-        .enumerate()
-        .map(|(idx, layer)| {
-            let kind = match layer.layer_type {
-                kino_schema::LayerType::Text => LayerKind::Text,
-                kino_schema::LayerType::Video => LayerKind::Video,
-                kino_schema::LayerType::Audio => LayerKind::Audio,
-                kino_schema::LayerType::Script => {
-                    if layer.src.ends_with(".riv") {
-                        LayerKind::VectorRig
-                    } else {
-                        LayerKind::Scene3D
+    fn start_test_runtime(dir: &PathBuf) -> DesktopRuntime {
+        let mut cfg = ServiceConfig::new(dir);
+        cfg.no_outside = true;
+        DesktopRuntime::start_with_config(cfg).expect("start test runtime")
+    }
+
+    #[test]
+    fn empty_workspace_starts_clean_in_new_video_mode_with_zero_fake_projects() {
+        let dir = temp_workspace_dir("empty");
+        let rt = start_test_runtime(&dir);
+        let a11y = DisplayAccessibilityState {
+            reduce_motion: true,
+            reduce_transparency: false,
+            is_dark_appearance: true,
+            ..DisplayAccessibilityState::default()
+        };
+
+        let (state, active_doc) = rt.build_initial_state(a11y, None);
+        assert!(active_doc.is_none());
+        assert_eq!(state.stage_mode, StageMode::NewVideo);
+        assert!(state.projects.is_empty());
+        assert!(state.chat_messages.is_empty());
+        assert!(state.layers.is_empty());
+        assert!(state.renders.is_empty());
+        assert!(state.settings.reduce_motion);
+        assert_eq!(state.settings.stage_theme_id, "rain-glass");
+        assert_eq!(state.settings.dock_layout, DockLayout::TahoeGlass);
+
+        drop(rt);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_loads_persisted_appearance_and_real_project_document() {
+        let dir = temp_workspace_dir("persisted");
+        {
+            let rt = start_test_runtime(&dir);
+            let mut wake = rt.live_bridge.subscribe_wake();
+            rt.live_bridge.send(kino_ui::UiCommand::CreateProject {
+                prompt: "Studio intro reel".to_string(),
+                aspect_label: "16:9 1080p".to_string(),
+                starter: None,
+            });
+            rt.live_bridge.send(kino_ui::UiCommand::SaveAppearance {
+                theme_mode: ThemeMode::Light,
+                stage_theme_id: "still-water".to_string(),
+                dock_layout: DockLayout::WhisperRail,
+                scrim_pct: 40,
+            });
+            // Wait until both project and appearance settings are persisted.
+            rt._tokio_rt.block_on(async {
+                for _ in 0..30 {
+                    for ev in rt.live_bridge.drain_events() {
+                        if let kino_ui::LiveEvent::WorkspaceSynced { state_patch, .. } = ev
+                            && state_patch.stage_theme_id == "still-water"
+                            && !state_patch.projects.is_empty()
+                        {
+                            return;
+                        }
                     }
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_millis(150),
+                        wake.recv(),
+                    )
+                    .await;
                 }
-                _ => LayerKind::Shape,
-            };
-            let start_secs = layer.media_start.max(0.0);
-            let dur = if layer.media_duration > 0.0 {
-                layer.media_duration
-            } else {
-                scene_dur
-            };
-            let end_secs = (start_secs + dur).clamp(start_secs + 0.1, scene_dur);
-            TimelineLayer {
-                id: layer.id.clone(),
-                name: if layer.name.trim().is_empty() {
-                    format!("Layer {}", idx + 1)
-                } else {
-                    layer.name.clone()
-                },
-                kind,
-                start_secs,
-                end_secs,
-                selected: idx == 0,
-                muted: !layer.visible,
-                active_agent_index: None,
-            }
-        })
-        .collect()
+            });
+        }
+
+        // Reopen from disk as a fresh desktop launch and verify real persistence.
+        let rt2 = start_test_runtime(&dir);
+        let a11y = DisplayAccessibilityState {
+            reduce_motion: false,
+            reduce_transparency: false,
+            is_dark_appearance: true,
+            ..DisplayAccessibilityState::default()
+        };
+        let (state, active_doc) = rt2.build_initial_state(a11y, None);
+        assert!(active_doc.is_some());
+        assert_eq!(state.stage_mode, StageMode::Live);
+        assert_eq!(state.projects.len(), 1);
+        assert_eq!(state.project.title, "Studio intro reel");
+        assert_eq!(state.brief_summary, "Studio intro reel");
+        assert_eq!(state.settings.stage_theme_id, "still-water");
+        assert_eq!(state.settings.dock_layout, DockLayout::WhisperRail);
+        assert_eq!(state.settings.scrim_pct, 40);
+        assert_eq!(state.settings.theme_mode, ThemeMode::Light);
+
+        drop(rt2);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -840,13 +840,15 @@ fn gradient_to_shader<'a>(grad: &Gradient, w: f32, h: f32, alpha: f32) -> Option
     match grad.kind {
         GradientType::Linear | GradientType::Conic => {
             let rad = (grad.angle as f32).to_radians();
-            let dx = rad.cos();
-            let dy = rad.sin();
+            let cos = if rad.cos().abs() < 1e-6 { 0.0 } else { rad.cos() };
+            let sin = if rad.sin().abs() < 1e-6 { 0.0 } else { rad.sin() };
+            let dist_x = if cos == 0.0 { f32::INFINITY } else { (w / (2.0 * cos)).abs() };
+            let dist_y = if sin == 0.0 { f32::INFINITY } else { (h / (2.0 * sin)).abs() };
+            let distance = dist_x.min(dist_y).max(0.5);
             let cx = w * 0.5;
             let cy = h * 0.5;
-            let half = 0.5 * (w * dx.abs() + h * dy.abs()).max(1.0);
-            let start = SkPoint::from_xy(cx - dx * half, cy - dy * half);
-            let end = SkPoint::from_xy(cx + dx * half, cy + dy * half);
+            let start = SkPoint::from_xy(cx - cos * distance, cy - sin * distance);
+            let end = SkPoint::from_xy(cx + cos * distance, cy + sin * distance);
             LinearGradient::new(start, end, stops, SpreadMode::Pad, Transform::identity())
         }
         GradientType::Radial => {
