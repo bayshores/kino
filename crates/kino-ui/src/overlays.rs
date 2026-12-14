@@ -394,8 +394,12 @@ where
         for (idx, cmd) in matches.into_iter().enumerate() {
             let cmd_id = cmd.id.to_string();
             let on_run = on_event.clone();
-            let bg = if idx == active_idx { theme.bg2 } else { theme.bg1 };
-            let hover_bg = theme.bg2;
+            let bg = if idx == active_idx {
+                theme.dock_pill_active
+            } else {
+                gpui::hsla(0.0, 0.0, 0.0, 0.0)
+            };
+            let hover_bg = theme.dock_pill_bg;
 
             let mut row = div()
                 .id(SharedString::from(format!("palette-cmd-{}", cmd.id)))
@@ -469,9 +473,11 @@ where
         .child(
             div()
                 .w(px(panel_w))
-                .bg(theme.bg1)
+                .rounded(px(Geometry::RADIUS_GLASS))
+                .bg(theme.glass_surface_strong)
                 .border_1()
-                .border_color(theme.line)
+                .border_color(theme.glass_border)
+                .overflow_hidden()
                 .flex()
                 .flex_col()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -663,9 +669,11 @@ where
         .child(
             div()
                 .w(px(panel_w))
-                .bg(theme.bg1)
+                .rounded(px(Geometry::RADIUS_GLASS))
+                .bg(theme.glass_surface_strong)
                 .border_1()
-                .border_color(theme.line)
+                .border_color(theme.glass_border)
+                .overflow_hidden()
                 .flex()
                 .flex_col()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -768,7 +776,8 @@ where
     F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let pop_w = (window_w - 16.0).clamp(280.0, 360.0);
-    let right_edge = Geometry::gutter_for_width(window_w).max(Geometry::POPOVER_EDGE);
+    let right_edge = (Geometry::gutter_for_width(window_w).max(Geometry::POPOVER_EDGE) + 72.0)
+        .min((window_w - pop_w - Geometry::POPOVER_EDGE).max(Geometry::POPOVER_EDGE));
     let active_role = if state.share_role.eq_ignore_ascii_case("comment") {
         "Comment"
     } else {
@@ -803,9 +812,10 @@ where
 
     let mut panel = div()
         .w(px(pop_w))
-        .bg(theme.bg1)
+        .rounded(px(Geometry::RADIUS_GLASS))
+        .bg(theme.glass_surface_strong)
         .border_1()
-        .border_color(theme.line)
+        .border_color(theme.glass_border)
         .p(px(Geometry::INSET))
         .flex()
         .flex_col()
@@ -856,6 +866,7 @@ where
                 .w_full()
                 .h(px(Geometry::BTN_H))
                 .px(px(10.0))
+                .rounded(px(10.0))
                 .bg(theme.well)
                 .border_1()
                 .border_color(input_border_color(share_label_focused, theme))
@@ -894,9 +905,10 @@ where
             div()
                 .w_full()
                 .p(px(10.0))
+                .rounded(px(10.0))
                 .bg(theme.well)
                 .border_1()
-                .border_color(theme.yellow)
+                .border_color(theme.cta_sapphire_border)
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
@@ -1071,8 +1083,12 @@ where
     let mut list = div().w_full().flex().flex_col();
     for project in recent {
         let is_current = project.id == state.project.id;
-        let bg = if is_current { theme.bg2 } else { theme.bg1 };
-        let hover_bg = theme.bg2;
+        let bg = if is_current {
+            theme.dock_pill_active
+        } else {
+            gpui::hsla(0.0, 0.0, 0.0, 0.0)
+        };
+        let hover_bg = theme.dock_pill_bg;
         let proj_id = project.id.clone();
         let on_pick = on_event.clone();
         let bar_color = if is_current { theme.accent } else { bg };
@@ -1188,9 +1204,11 @@ where
                 .top(px(Geometry::TOPBAR_H + Geometry::POPOVER_GAP))
                 .left(px(left_edge))
                 .w(px(pop_w))
-                .bg(theme.bg1)
+                .rounded(px(Geometry::RADIUS_GLASS))
+                .bg(theme.glass_surface_strong)
                 .border_1()
-                .border_color(theme.line)
+                .border_color(theme.glass_border)
+                .overflow_hidden()
                 .flex()
                 .flex_col()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1211,12 +1229,13 @@ fn switcher_action_row<F>(
 where
     F: Fn(&mut Window, &mut App) + 'static,
 {
-    let hover_bg = theme.bg2;
+    let hover_bg = theme.dock_pill_bg;
     let mut row = div()
         .id(id)
         .w_full()
         .h(px(Geometry::BTN_H))
         .px(px(10.0))
+        .rounded(px(8.0))
         .flex()
         .flex_row()
         .items_center()
@@ -1246,7 +1265,8 @@ where
     F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let pop_w = (window_w - 16.0).clamp(240.0, 290.0);
-    let right_edge = Geometry::gutter_for_width(window_w).max(Geometry::POPOVER_EDGE);
+    let right_edge = (Geometry::gutter_for_width(window_w).max(Geometry::POPOVER_EDGE) + 72.0)
+        .min((window_w - pop_w - Geometry::POPOVER_EDGE).max(Geometry::POPOVER_EDGE));
 
     let options: [(&str, &str, &str); 6] = [
         ("final-mp4", "Final MP4", "Full quality video"),
@@ -1264,7 +1284,7 @@ where
     let mut list = div().w_full().flex().flex_col();
     for (id, label, detail) in options {
         let on_pick = on_event.clone();
-        let hover_bg = theme.bg2;
+        let hover_bg = theme.dock_pill_bg;
         list = list.child(
             div()
                 .id(SharedString::from(format!("render-opt-{id}")))
@@ -1313,9 +1333,11 @@ where
                 .top(px(Geometry::TOPBAR_H + Geometry::POPOVER_GAP))
                 .right(px(right_edge))
                 .w(px(pop_w))
-                .bg(theme.bg1)
+                .rounded(px(Geometry::RADIUS_GLASS))
+                .bg(theme.glass_surface_strong)
                 .border_1()
-                .border_color(theme.line)
+                .border_color(theme.glass_border)
+                .overflow_hidden()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(list),
         )
@@ -1355,9 +1377,10 @@ where
         .child(
             div()
                 .w(px(dialog_w))
-                .bg(theme.bg1)
+                .rounded(px(Geometry::RADIUS_GLASS))
+                .bg(theme.glass_surface_strong)
                 .border_1()
-                .border_color(theme.line)
+                .border_color(theme.glass_border)
                 .p(px(20.0))
                 .flex()
                 .flex_col()
@@ -1430,9 +1453,10 @@ where
         .child(
             div()
                 .size_full()
+                .rounded(px(Geometry::RADIUS_GLASS))
                 .bg(theme.glass_surface_strong)
                 .border_2()
-                .border_color(theme.yellow)
+                .border_color(theme.cta_sapphire_border)
                 .flex()
                 .flex_col()
                 .items_center()

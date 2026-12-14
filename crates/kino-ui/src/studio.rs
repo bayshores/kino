@@ -272,7 +272,8 @@ where
     let mut well = div()
         .id("studio-search-well")
         .h(px(Geometry::BTN_H))
-        .px(px(10.0))
+        .px(px(12.0))
+        .rounded(px(Geometry::RADIUS_CHROME))
         .bg(theme.well)
         .border_1()
         .border_color(input_border_color(has_query, theme))
@@ -495,7 +496,8 @@ where
 fn render_capability_preview(id: &str, theme: &KinoTheme) -> Div {
     let strip = div()
         .w_full()
-        .h(px(44.0))
+        .h(px(46.0))
+        .rounded(px(9.0))
         .bg(theme.well)
         .border_1()
         .border_color(theme.line_soft)
@@ -506,11 +508,12 @@ fn render_capability_preview(id: &str, theme: &KinoTheme) -> Div {
         .gap(px(6.0));
 
     if id.contains("color") {
-        let swatches = [theme.bg0, theme.bar, theme.bar_active, theme.ok, theme.yellow];
+        let swatches = [theme.bg0, theme.bar, theme.bar_active, theme.ok, theme.cta_sapphire_bg];
         strip.children(swatches.into_iter().map(|c| {
             div()
                 .flex_1()
                 .h(px(14.0))
+                .rounded(px(4.0))
                 .bg(c)
                 .border_1()
                 .border_color(theme.line_soft)
@@ -521,7 +524,8 @@ fn render_capability_preview(id: &str, theme: &KinoTheme) -> Div {
             div()
                 .w(px(w))
                 .h(px(7.0))
-                .bg(if i == 3 { theme.yellow } else { theme.bar })
+                .rounded(px(999.0))
+                .bg(if i == 3 { theme.cta_sapphire_bg } else { theme.bar })
         }))
     } else if id.contains("3d") {
         strip
@@ -529,24 +533,34 @@ fn render_capability_preview(id: &str, theme: &KinoTheme) -> Div {
                 div()
                     .w(px(26.0))
                     .h(px(26.0))
+                    .rounded(px(6.0))
                     .border_1()
-                    .border_color(theme.accent)
-                    .bg(theme.bg1),
+                    .border_color(theme.cta_sapphire_border)
+                    .bg(theme.dock_pill_active),
             )
             .child(
                 div()
                     .w(px(26.0))
                     .h(px(26.0))
+                    .rounded(px(6.0))
                     .border_1()
                     .border_color(theme.line)
                     .bg(theme.bg2),
             )
-            .child(div().flex_1().h(px(1.0)).bg(theme.line))
+            .child(div().flex_1().h(px(2.0)).rounded(px(999.0)).bg(theme.line))
     } else {
         strip
-            .child(div().w(px(48.0)).h(px(18.0)).bg(theme.bg2).border_1().border_color(theme.line))
-            .child(div().w(px(24.0)).h(px(24.0)).bg(theme.yellow))
-            .child(div().flex_1().h(px(7.0)).bg(theme.bar))
+            .child(
+                div()
+                    .w(px(48.0))
+                    .h(px(18.0))
+                    .rounded(px(5.0))
+                    .bg(theme.bg2)
+                    .border_1()
+                    .border_color(theme.line),
+            )
+            .child(div().w(px(22.0)).h(px(22.0)).rounded(px(6.0)).bg(theme.cta_sapphire_bg))
+            .child(div().flex_1().h(px(7.0)).rounded(px(999.0)).bg(theme.bar))
     }
 }
 
@@ -777,6 +791,7 @@ fn render_inline_waveform(seed_id: &str, theme: &KinoTheme) -> Div {
     div()
         .w_full()
         .h(px(36.0))
+        .rounded(px(9.0))
         .bg(theme.well)
         .border_1()
         .border_color(theme.line_soft)
@@ -789,8 +804,8 @@ fn render_inline_waveform(seed_id: &str, theme: &KinoTheme) -> Div {
             let phase = ((idx as u32).wrapping_mul(13).wrapping_add(seed)) % 10;
             let envelope = if idx > 10 && idx < 20 { 1.0 } else { 0.68 };
             let h = ((8.0 + (phase as f32) * 2.0) * envelope).clamp(6.0, 26.0);
-            let color = if idx == 14 { theme.yellow } else { theme.bar_active };
-            div().flex_1().h(px(h)).bg(color)
+            let color = if idx == 14 { theme.cta_sapphire_bg } else { theme.bar_active };
+            div().flex_1().h(px(h)).rounded(px(2.0)).bg(color)
         }))
 }
 

@@ -30,6 +30,13 @@ use kino_ui::{
 
 actions!(kino_app, [QuitApp]);
 
+struct DesktopSessionGuard {
+    _instance_lock: Option<InstanceLock>,
+    _runtime: Option<Arc<DesktopRuntime>>,
+}
+
+impl gpui::Global for DesktopSessionGuard {}
+
 use crate::dispatch::{DesktopOptions, LaunchMode, SnapshotOptions, parse_launch_mode};
 use crate::runtime::DesktopRuntime;
 
@@ -362,7 +369,6 @@ fn run_desktop(opts: DesktopOptions) {
     });
 
     app.run(move |cx: &mut App| {
-        let _keep_lock = &_instance_lock;
         let fonts = register_bundled_fonts(cx);
         register_workspace_keybindings(cx);
         cx.bind_keys([gpui::KeyBinding::new("cmd-q", QuitApp, None)]);
@@ -385,7 +391,20 @@ fn run_desktop(opts: DesktopOptions) {
 
         let agent_service = desktop_runtime.as_ref().map(|rt| Arc::clone(&rt.service));
         let live_bridge = desktop_runtime.as_ref().map(|rt| rt.live_bridge.clone());
-        let runtime_keepalive = desktop_runtime.clone();
+
+        // Keep the single-instance lock, loopback HTTP server (runtime.json), and Tokio
+        // runtime powering LiveDesktopBridge alive for the full lifetime of the app.
+        cx.set_global(DesktopSessionGuard {
+            _instance_lock,
+            _runtime: desktop_runtime,
+        });
+        cx.on_app_quit(|cx| {
+            if cx.has_global::<DesktopSessionGuard>() {
+                let _ = cx.remove_global::<DesktopSessionGuard>();
+            }
+            async {}
+        })
+        .detach();
 
         let bounds = Bounds {
             origin: point(px(60.0), px(60.0)),
@@ -409,7 +428,6 @@ fn run_desktop(opts: DesktopOptions) {
                 ..Default::default()
             },
             move |_window, cx| {
-                let _keep_server_alive = runtime_keepalive.clone();
                 let entity = cx.new(|cx| {
                     let mut view = KinoWorkspaceView::new(
                         initial_state.clone(),

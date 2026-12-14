@@ -104,6 +104,7 @@ where
         .w_full()
         .h_full()
         .min_h(px(0.0))
+        .rounded(px(Geometry::RADIUS_CARD))
         .bg(theme.bg0)
         .border_1()
         .border_color(theme.line)
@@ -170,9 +171,9 @@ where
                         .gap(px(6.0))
                         .child(
                             div()
-                                .px(px(6.0))
+                                .px(px(8.0))
                                 .py(px(2.0))
-                                .rounded(px(4.0))
+                                .rounded(px(Geometry::RADIUS_PILL))
                                 .bg(theme.needs_orange)
                                 .text_color(theme.on_needs_orange)
                                 .font_family(fonts.mono.clone())
@@ -240,6 +241,7 @@ where
         .w(px(Geometry::DRAWER_RAIL_W))
         .h_full()
         .flex_shrink_0()
+        .rounded(px(Geometry::RADIUS_CARD))
         .bg(theme.well)
         .border_1()
         .border_color(theme.line)
@@ -257,7 +259,17 @@ where
                 .flex_col()
                 .items_center()
                 .gap(px(10.0))
-                .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(dot_color))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_end()
+                        .gap(px(2.0))
+                        .h(px(10.0))
+                        .child(div().w(px(2.0)).h(px(5.0)).rounded(px(1.0)).bg(dot_color))
+                        .child(div().w(px(2.0)).h(px(10.0)).rounded(px(1.0)).bg(dot_color))
+                        .child(div().w(px(2.0)).h(px(7.0)).rounded(px(1.0)).bg(dot_color)),
+                )
                 .child(
                     div()
                         .font_family(fonts.mono.clone())
@@ -298,30 +310,42 @@ where
         .w_full()
         .h(px(Geometry::DRAWER_TAB_BAR_H))
         .flex_shrink_0()
-        .px(px(4.0))
+        .px(px(6.0))
         .bg(theme.well)
         .border_b_1()
         .border_color(theme.line)
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(2.0));
+        .gap(px(4.0));
 
     for tab in DrawerTab::ALL {
         let active = state.drawer_tab == tab;
         let bg = if active {
-            theme.solid
+            theme.dock_pill_active
         } else {
             hsla(0.0, 0.0, 0.0, 0.0)
         };
-        let fg = if active { theme.on_solid } else { theme.fg_mid };
-        let hover_bg = if active { theme.solid } else { theme.bg1 };
+        let border = if active {
+            theme.cta_sapphire_border
+        } else {
+            hsla(0.0, 0.0, 0.0, 0.0)
+        };
+        let fg = if active { theme.fg0 } else { theme.fg_mid };
+        let hover_bg = if active {
+            theme.dock_pill_active
+        } else {
+            theme.dock_pill_bg
+        };
         let on_tab = on_event.clone();
 
         let mut chip = div()
             .id(SharedString::from(format!("drawer-tab-{}", tab.label())))
             .h(px(Geometry::DRAWER_TAB_CHIP_H))
             .px(px(10.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(border)
             .flex()
             .flex_row()
             .items_center()
@@ -617,7 +641,7 @@ where
                     .flex_row()
                     .items_center()
                     .gap(px(Geometry::GAP))
-                    .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(dot))
+                    .child(div().w(px(8.0)).h(px(3.0)).rounded(px(999.0)).bg(dot))
                     .child(
                         div()
                             .flex_1()
@@ -677,6 +701,7 @@ where
         let mut grid = div()
             .w_full()
             .p(px(8.0))
+            .rounded(px(10.0))
             .bg(theme.bg0)
             .border_1()
             .border_color(theme.line)
@@ -737,6 +762,7 @@ where
                 .max_h(px(140.0))
                 .px(px(10.0))
                 .py(px(8.0))
+                .rounded(px(10.0))
                 .bg(theme.bg0)
                 .border_1()
                 .border_color(input_border_color(input.composer_focused, theme))
@@ -935,6 +961,7 @@ where
                 .id(hold_id)
                 .h(px(Geometry::BTN_COMPACT_H))
                 .px(px(10.0))
+                .rounded(px(9.0))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1228,7 +1255,7 @@ where
         .flex_row()
         .items_center()
         .gap(px(10.0))
-        .child(div().w(px(6.0)).h(px(6.0)).flex_shrink_0().bg(dot_color))
+        .child(div().w(px(8.0)).h(px(3.0)).rounded(px(999.0)).flex_shrink_0().bg(dot_color))
         .child(content)
         .child(trailing);
 
@@ -1278,6 +1305,7 @@ where
                 .flex_1()
                 .min_w(px(0.0))
                 .p(px(8.0))
+                .rounded(px(10.0))
                 .bg(theme.bg1)
                 .border_1()
                 .border_color(theme.line_soft)
@@ -1565,7 +1593,8 @@ where
 
     let mut card = div()
         .w_full()
-        .p(px(8.0))
+        .p(px(10.0))
+        .rounded(px(10.0))
         .bg(theme.well)
         .border_1()
         .border_color(theme.line_soft)
@@ -1687,8 +1716,9 @@ where
     div()
         .w_full()
         .min_h(px(Geometry::BTN_COMPACT_H))
-        .px(px(8.0))
-        .py(px(4.0))
+        .px(px(10.0))
+        .py(px(6.0))
+        .rounded(px(10.0))
         .bg(theme.well)
         .border_1()
         .border_color(theme.line_soft)
@@ -1749,7 +1779,8 @@ where
 
     div()
         .w_full()
-        .p(px(8.0))
+        .p(px(10.0))
+        .rounded(px(10.0))
         .bg(theme.well)
         .border_1()
         .border_color(theme.line_soft)
@@ -1789,7 +1820,8 @@ fn render_media_row(item: &MediaItem, theme: &KinoTheme, fonts: &BundledFonts) -
     );
     div()
         .w_full()
-        .p(px(8.0))
+        .p(px(10.0))
+        .rounded(px(10.0))
         .bg(theme.well)
         .border_1()
         .border_color(theme.line_soft)
@@ -1834,7 +1866,8 @@ where
 
     let mut row = div()
         .w_full()
-        .p(px(8.0))
+        .p(px(10.0))
+        .rounded(px(10.0))
         .bg(theme.well)
         .border_1()
         .border_color(theme.line_soft)

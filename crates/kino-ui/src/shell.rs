@@ -31,6 +31,9 @@ use tokio::sync::mpsc;
 use crate::drawer::{DrawerEvent, DrawerInputState, render_drawer_with};
 use crate::input::{ActiveTextField, TextKeyOutcome, apply_key_down};
 use crate::live_bridge::{LiveDesktopBridge, LiveEvent, UiCommand};
+use crate::motion::{
+    AnimatedFloat, MotionSpec, SurfaceReveal, sample_overlay_motion,
+};
 use crate::new_video::{
     PromptFocusHandler, locate_stage_theme_loop_path, render_new_video_interactive,
 };
@@ -131,6 +134,17 @@ pub struct KinoWorkspaceView {
     last_play_action_at: Option<Instant>,
     last_step_action_at: Option<Instant>,
     last_undo_action_at: Option<Instant>,
+    last_page_key: (AppScreen, StageMode),
+    last_subview_key: (DrawerTab, crate::state::ProjectsFilter, bool, String),
+    last_drawer_state: (bool, bool),
+    last_timeline_open: bool,
+    last_overlay: OverlayState,
+    page_reveal: SurfaceReveal,
+    drawer_reveal: SurfaceReveal,
+    drawer_width_anim: AnimatedFloat,
+    timeline_height_anim: AnimatedFloat,
+    overlay_enter_at: Option<Instant>,
+    closing_overlay: Option<(OverlayState, Instant)>,
 }
 
 impl KinoWorkspaceView {
@@ -166,6 +180,17 @@ impl KinoWorkspaceView {
                 }
             }
         });
+
+        let initial_page_key = (state.screen, state.stage_mode);
+        let initial_subview_key = (
+            state.drawer_tab,
+            state.projects_filter,
+            state.projects_trash_tab,
+            state.settings.stage_theme_id.clone(),
+        );
+        let initial_drawer_state = (state.drawer_open, state.drawer_idle_rail && !state.drawer_pinned);
+        let initial_timeline_open = state.timeline_open;
+        let initial_overlay = state.overlay.clone();
 
         Self {
             state,
@@ -206,6 +231,20 @@ impl KinoWorkspaceView {
             last_play_action_at: None,
             last_step_action_at: None,
             last_undo_action_at: None,
+            last_page_key: initial_page_key,
+            last_subview_key: initial_subview_key,
+            last_drawer_state: initial_drawer_state,
+            last_timeline_open: initial_timeline_open,
+            last_overlay: initial_overlay,
+            page_reveal: SurfaceReveal::settled(MotionSpec::PAGE_ENTER, MotionSpec::PAGE_RISE_PX),
+            drawer_reveal: SurfaceReveal::settled(MotionSpec::TAB_ENTER, MotionSpec::TAB_RISE_PX),
+            drawer_width_anim: AnimatedFloat::settled(0.0, MotionSpec::PANEL_GLIDE),
+            timeline_height_anim: AnimatedFloat::settled(
+                SHOT_STRIP_TOTAL_H,
+                MotionSpec::PANEL_GLIDE,
+            ),
+            overlay_enter_at: None,
+            closing_overlay: None,
         }
     }
 
@@ -1194,7 +1233,16 @@ impl KinoWorkspaceView {
                     self.focus_text_field(ActiveTextField::ShareLabel, window, cx);
                 }
             }
-            TopbarEvent::OpenSettings | TopbarEvent::OpenAppearanceSettings => {
+            TopbarEvent::OpenSettings => {
+                self.state.overlay = OverlayState::None;
+                if matches!(self.state.screen, AppScreen::Settings(_)) {
+                    self.state.screen = AppScreen::YourVideo;
+                } else {
+                    self.state.screen = AppScreen::Settings(SettingsSection::Appearance);
+                }
+                self.sync_ambient_player(cx);
+            }
+            TopbarEvent::OpenAppearanceSettings => {
                 self.state.overlay = OverlayState::None;
                 self.state.screen = AppScreen::Settings(SettingsSection::Appearance);
                 self.sync_ambient_player(cx);
@@ -2889,11 +2937,12 @@ impl KinoWorkspaceView {
     }
 
     fn render_body(
-        &self,
+        &mut self,
         theme: &KinoTheme,
         viewport_w: f32,
         viewport_h: f32,
         body_h: f32,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match self.state.screen {
@@ -2965,7 +3014,7 @@ impl KinoWorkspaceView {
 
                 match Geometry::breakpoint_for_width(viewport_w) {
                     Breakpoint::Wide => {
-                        self.render_wide_stage(theme, viewport_w, viewport_h, body_h, cx)
+                        self.render_wide_stage(theme, viewport_w, viewport_h, body_h, window, cx)
                     }
                     Breakpoint::Medium => {
                         self.render_medium_stage(theme, viewport_w, viewport_h, body_h, cx)
@@ -2982,38 +3031,84 @@ impl KinoWorkspaceView {
     /// paired with right-docked 3-View Drawer (`400..520px`, `32px` gap, or `36px` idle rail),
     /// sharing the exact top edge of the video frame and bottom edge of the timeline.
     fn render_wide_stage(
-        &self,
+        &mut self,
         theme: &KinoTheme,
         viewport_w: f32,
         viewport_h: f32,
         body_h: f32,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let reduce_motion = self.state.settings.reduce_motion;
         let gutter = Geometry::gutter_for_width(viewport_w);
         let pad_y = Geometry::INSET;
         let inner_w = (viewport_w - 2.0 * gutter).max(400.0);
         let inner_h = (body_h - 2.0 * pad_y).max(260.0);
         let stack_gap = 10.0_f32;
-        let timeline_h = if self.state.timeline_open {
+        let target_timeline_h = if self.state.timeline_open {
             Geometry::timeline_height_for_window(viewport_h)
         } else {
             SHOT_STRIP_TOTAL_H
         };
+        if self.state.timeline_open != self.last_timeline_open {
+            self.last_timeline_open = self.state.timeline_open;
+            self.timeline_height_anim
+                .animate_to(target_timeline_h, Instant::now(), reduce_motion);
+        } else if !self.timeline_height_anim.value_at(Instant::now(), reduce_motion).1 {
+            self.timeline_height_anim.snap(target_timeline_h);
+        }
+        let timeline_h = self
+            .timeline_height_anim
+            .sample(window, reduce_motion)
+            .clamp(SHOT_STRIP_TOTAL_H, Geometry::timeline_height_for_window(viewport_h).max(SHOT_STRIP_TOTAL_H));
 
         let show_drawer = self.state.drawer_open;
         let idle_rail = self.state.drawer_idle_rail && !self.state.drawer_pinned;
 
         let max_stage_h = (inner_h - timeline_h - stack_gap).max(200.0);
 
-        let (left_col_w, stage_h, drawer_w) = if self.state.stage_mode == StageMode::Live {
-            let min_drawer_reserve = if !show_drawer {
-                0.0
-            } else if idle_rail {
-                Geometry::SIDE_GAP + Geometry::DRAWER_RAIL_W
+        let target_drawer_w = if !show_drawer {
+            0.0
+        } else if idle_rail {
+            Geometry::DRAWER_RAIL_W
+        } else {
+            let approx_left = if self.state.stage_mode == StageMode::Live {
+                let max_left_w = (inner_w - Geometry::SIDE_GAP - 400.0).max(320.0);
+                let max_frame_h =
+                    (max_stage_h - Geometry::VOICE_MIN_H - Geometry::TRANSPORT_H - 4.0).max(120.0);
+                let (frame_w, _) = compute_video_frame_size(
+                    max_left_w,
+                    max_frame_h,
+                    self.state.project.width,
+                    self.state.project.height,
+                );
+                frame_w.max(max_left_w.min(440.0)).min(max_left_w)
             } else {
-                Geometry::SIDE_GAP + 400.0
+                inner_w * 0.6
             };
-            let max_left_w = (inner_w - min_drawer_reserve).max(320.0);
+            let target = Geometry::drawer_width_for_window(viewport_w, approx_left);
+            let remaining = (inner_w - Geometry::SIDE_GAP - approx_left).max(360.0);
+            target.min(remaining)
+        };
+
+        let drawer_state = (show_drawer, idle_rail);
+        if drawer_state != self.last_drawer_state {
+            self.last_drawer_state = drawer_state;
+            self.drawer_width_anim
+                .animate_to(target_drawer_w, Instant::now(), reduce_motion);
+        } else if !self.drawer_width_anim.value_at(Instant::now(), reduce_motion).1 {
+            self.drawer_width_anim.snap(target_drawer_w);
+        }
+        let animated_drawer_w = self.drawer_width_anim.sample(window, reduce_motion).max(0.0);
+
+        let (left_col_w, stage_h, drawer_w) = if self.state.stage_mode == StageMode::Live {
+            let drawer_reserve = if animated_drawer_w > 1.0 {
+                Geometry::SIDE_GAP * (animated_drawer_w / Geometry::DRAWER_RAIL_W).clamp(0.0, 1.0)
+                    + animated_drawer_w
+            } else {
+                0.0
+            };
+            let max_left_w = (inner_w - drawer_reserve).max(320.0);
             let max_frame_h =
                 (max_stage_h - Geometry::VOICE_MIN_H - Geometry::TRANSPORT_H - 4.0).max(120.0);
             let (frame_w, frame_h) = compute_video_frame_size(
@@ -3023,33 +3118,18 @@ impl KinoWorkspaceView {
                 self.state.project.height,
             );
             let col_w = frame_w.max(max_left_w.min(440.0)).min(max_left_w);
-            let resolved_drawer_w = if !show_drawer {
-                0.0
-            } else if idle_rail {
-                Geometry::DRAWER_RAIL_W
-            } else {
-                let target = Geometry::drawer_width_for_window(viewport_w, col_w);
-                let remaining = (inner_w - Geometry::SIDE_GAP - col_w).max(360.0);
-                target.min(remaining)
-            };
             let exact_stage_h =
                 (frame_h + Geometry::VOICE_MIN_H + Geometry::TRANSPORT_H + 4.0).min(max_stage_h);
-            (col_w, exact_stage_h, resolved_drawer_w)
+            (col_w, exact_stage_h, animated_drawer_w)
         } else {
-            let resolved_drawer_w = if !show_drawer {
-                0.0
-            } else if idle_rail {
-                Geometry::DRAWER_RAIL_W
-            } else {
-                let target = Geometry::drawer_width_for_window(viewport_w, inner_w * 0.6);
-                target.min((inner_w - Geometry::SIDE_GAP - 480.0).max(360.0))
-            };
-            let col_w = if resolved_drawer_w > 0.0 {
-                (inner_w - Geometry::SIDE_GAP - resolved_drawer_w).max(480.0)
+            let col_w = if animated_drawer_w > 1.0 {
+                let gap_share =
+                    Geometry::SIDE_GAP * (animated_drawer_w / Geometry::DRAWER_RAIL_W).clamp(0.0, 1.0);
+                (inner_w - gap_share - animated_drawer_w).max(480.0)
             } else {
                 inner_w
             };
-            (col_w, max_stage_h, resolved_drawer_w)
+            (col_w, max_stage_h, animated_drawer_w)
         };
 
         let aligned_row_h = (stage_h + stack_gap + timeline_h).min(inner_h);
@@ -3089,21 +3169,28 @@ impl KinoWorkspaceView {
             .child(
                 div()
                     .w(px(left_col_w))
+                    .h(px(timeline_h))
                     .flex_shrink_0()
                     .overflow_hidden()
                     .child(timeline_el),
             );
 
+        let side_gap = if drawer_w > 1.0 {
+            Geometry::SIDE_GAP * (drawer_w / Geometry::DRAWER_RAIL_W).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let mut row = div()
             .h(px(aligned_row_h))
             .flex()
             .flex_row()
             .items_start()
             .justify_center()
-            .gap(px(Geometry::SIDE_GAP))
+            .gap(px(side_gap))
             .child(left_column);
 
-        if show_drawer && drawer_w > 0.0 {
+        if drawer_w > 1.0 {
+            let (drawer_alpha, drawer_y) = self.drawer_reveal.sample(window, reduce_motion);
             let drawer_el = self.render_drawer_interactive(theme, drawer_w, cx);
             row = row.child(
                 div()
@@ -3111,6 +3198,8 @@ impl KinoWorkspaceView {
                     .h(px(aligned_row_h))
                     .flex_shrink_0()
                     .overflow_hidden()
+                    .opacity(drawer_alpha)
+                    .mt(px(drawer_y))
                     .child(drawer_el),
             );
         }
@@ -3180,12 +3269,13 @@ impl KinoWorkspaceView {
                 self.state.project.height,
             );
             let exact_stage_h = frame_h + voice_h + transport_h + 4.0;
+            let resolved_col_w = frame_w.max(inner_w.min(580.0)).min(inner_w);
             let resolved_drawer_h = if show_drawer {
                 (inner_h - exact_stage_h - timeline_h - gaps_total).max(220.0)
             } else {
                 0.0
             };
-            (frame_w, exact_stage_h, resolved_drawer_h)
+            (resolved_col_w, exact_stage_h, resolved_drawer_h)
         } else {
             let resolved_drawer_h = if show_drawer {
                 (inner_h * 0.38).clamp(220.0, 270.0)
@@ -3381,16 +3471,67 @@ impl Render for KinoWorkspaceView {
             self.auto_timeline_applied = true;
             if !self.preserve_explicit_layout {
                 self.state.timeline_open = Geometry::timeline_starts_open(viewport_w, viewport_h);
+                self.last_timeline_open = self.state.timeline_open;
             }
         }
+
+        let reduce_motion = self.state.settings.reduce_motion;
+
+        // Trigger smooth page & sub-view transitions automatically whenever screen, stage mode,
+        // section, filter, drawer tab, or stage edition changes.
+        let page_key = (self.state.screen, self.state.stage_mode);
+        if page_key != self.last_page_key {
+            self.last_page_key = page_key;
+            self.page_reveal.trigger();
+        }
+        let subview_key = (
+            self.state.drawer_tab,
+            self.state.projects_filter,
+            self.state.projects_trash_tab,
+            self.state.settings.stage_theme_id.clone(),
+        );
+        if subview_key != self.last_subview_key {
+            let drawer_changed = subview_key.0 != self.last_subview_key.0;
+            let page_sub_changed = subview_key.1 != self.last_subview_key.1
+                || subview_key.2 != self.last_subview_key.2
+                || subview_key.3 != self.last_subview_key.3;
+            self.last_subview_key = subview_key;
+            if drawer_changed {
+                self.drawer_reveal.trigger();
+            }
+            if page_sub_changed {
+                self.page_reveal.trigger();
+            }
+        }
+
+        // Track overlay open and smooth exit transitions.
+        let overlay_changed =
+            std::mem::discriminant(&self.state.overlay) != std::mem::discriminant(&self.last_overlay);
+        if overlay_changed {
+            let prev = std::mem::replace(&mut self.last_overlay, self.state.overlay.clone());
+            if matches!(self.state.overlay, OverlayState::None) {
+                if !matches!(prev, OverlayState::None) {
+                    self.closing_overlay = Some((prev, Instant::now()));
+                }
+                self.overlay_enter_at = None;
+            } else {
+                self.closing_overlay = None;
+                self.overlay_enter_at = Some(Instant::now());
+            }
+        } else {
+            self.last_overlay = self.state.overlay.clone();
+        }
+
+        let (page_alpha, page_offset_y) = self.page_reveal.sample(window, reduce_motion);
 
         let theme = self.theme();
         let is_new_video = self.state.screen == AppScreen::YourVideo
             && self.state.stage_mode == StageMode::NewVideo;
-        let statusbar_h = if is_new_video {
-            0.0
-        } else {
+        let show_statusbar = self.state.screen == AppScreen::YourVideo && !is_new_video;
+        let statusbar_h = if show_statusbar {
             Geometry::STATUSBAR_H
+        } else {
+            0.0
         };
         let body_h = (viewport_h - Geometry::TOPBAR_H - statusbar_h).max(200.0);
 
@@ -3408,30 +3549,113 @@ impl Render for KinoWorkspaceView {
                 });
             },
         );
-        let body = self.render_body(&theme, viewport_w, viewport_h, body_h, cx);
-        let statusbar = if is_new_video {
-            None
-        } else {
+        let raw_body = self.render_body(&theme, viewport_w, viewport_h, body_h, window, cx);
+        let body_offset_y = if is_new_video { 0.0 } else { page_offset_y };
+        let body = div()
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .opacity(page_alpha)
+            .mt(px(body_offset_y))
+            .child(raw_body);
+        let statusbar = if show_statusbar {
             Some(render_statusbar(&self.state, &theme, &self.fonts, viewport_w))
+        } else {
+            None
         };
 
         let overlay_entity = cx.entity().clone();
-        let overlay = render_overlay_interactive(
-            &self.state,
-            &theme,
-            &self.fonts,
-            viewport_w,
-            viewport_h,
-            &self.share_label_draft,
-            self.active_field == ActiveTextField::ShareLabel,
-            self.palette_selected_index,
-            move |event, _window, cx| {
-                overlay_entity.update(cx, |view, cx| {
-                    view.handle_overlay_event(event, cx);
-                    cx.notify();
+        let (overlay_el, clear_closing) = if !matches!(self.state.overlay, OverlayState::None) {
+            let is_dialog = matches!(
+                self.state.overlay,
+                OverlayState::Palette { .. }
+                    | OverlayState::Shortcuts
+                    | OverlayState::Confirm { .. }
+                    | OverlayState::DropTarget
+            );
+            let (motion, _) = sample_overlay_motion(
+                self.overlay_enter_at,
+                false,
+                is_dialog,
+                window,
+                reduce_motion,
+            );
+            let rendered = render_overlay_interactive(
+                &self.state,
+                &theme,
+                &self.fonts,
+                viewport_w,
+                viewport_h,
+                &self.share_label_draft,
+                self.active_field == ActiveTextField::ShareLabel,
+                self.palette_selected_index,
+                move |event, _window, cx| {
+                    overlay_entity.update(cx, |view, cx| {
+                        view.handle_overlay_event(event, cx);
+                        cx.notify();
+                    });
+                },
+            )
+            .map(|el| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(motion.surface_alpha)
+                    .mt(px(motion.offset_y))
+                    .child(el)
+            });
+            (rendered, false)
+        } else if let Some((closing_state, started)) = self.closing_overlay.clone() {
+            let is_dialog = matches!(
+                closing_state,
+                OverlayState::Palette { .. }
+                    | OverlayState::Shortcuts
+                    | OverlayState::Confirm { .. }
+                    | OverlayState::DropTarget
+            );
+            let (motion, done) = sample_overlay_motion(
+                Some(started),
+                true,
+                is_dialog,
+                window,
+                reduce_motion,
+            );
+            if done {
+                (None, true)
+            } else {
+                let mut temp_state = self.state.clone();
+                temp_state.overlay = closing_state;
+                let rendered = render_overlay_interactive(
+                    &temp_state,
+                    &theme,
+                    &self.fonts,
+                    viewport_w,
+                    viewport_h,
+                    &self.share_label_draft,
+                    false,
+                    self.palette_selected_index,
+                    move |_, _, _| {},
+                )
+                .map(|el| {
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .opacity(motion.surface_alpha)
+                        .mt(px(motion.offset_y))
+                        .child(el)
                 });
-            },
-        );
+                (rendered, false)
+            }
+        } else {
+            (None, false)
+        };
+        if clear_closing {
+            self.closing_overlay = None;
+        }
+        let overlay = overlay_el;
 
         let key_ctx = if self.active_field.is_active() {
             "KinoTextInput"

@@ -6,7 +6,7 @@
 
 use gpui::{AnyElement, Div, FontWeight, div, prelude::*, px};
 
-use crate::components::{ChipTone, badge_chip};
+use crate::components::{ChipTone, agent_signal_mark, badge_chip};
 use crate::state::{AppState, CheckSeverity, format_timecode};
 use crate::theme::{BundledFonts, Geometry, KinoTheme};
 
@@ -156,7 +156,7 @@ fn render_right_status(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts
             .flex_row()
             .items_center()
             .gap(px(Geometry::GAP))
-            .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(dot_color))
+            .child(agent_signal_mark(dot_color))
             .child(
                 div()
                     .font_family(fonts.mono.clone())

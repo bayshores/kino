@@ -365,11 +365,12 @@ fn render_video_canvas(
     video_image: Option<Arc<RenderImage>>,
     options: &StageOptions,
 ) -> Div {
-    let canvas_bg = hex(0x0d0d0c);
+    let canvas_bg = hex(0x0b0e14);
     let mut frame = div()
         .w(px(frame_w))
         .h(px(frame_h))
         .relative()
+        .rounded(px(Geometry::RADIUS_CARD))
         .bg(canvas_bg)
         .border_1()
         .border_color(theme.line)
@@ -477,7 +478,7 @@ fn render_synthetic_preview(
         .size_full()
         .relative()
         .p(px(pad))
-        .bg(hex(0x121210))
+        .bg(hex(0x0d1017))
         .flex()
         .flex_col()
         .justify_between()
@@ -494,9 +495,10 @@ fn render_synthetic_preview(
                 .top(px((frame_h - block_h) * 0.5))
                 .w(px(block_w))
                 .h(px(block_h))
-                .bg(hexa(0x22221fcc))
+                .rounded(px(12.0))
+                .bg(hexa(0x161d2bcc))
                 .border_1()
-                .border_color(hexa(0xf7d41744))
+                .border_color(theme.cta_sapphire_border)
                 .flex()
                 .items_end()
                 .p(px(12.0))
@@ -504,7 +506,7 @@ fn render_synthetic_preview(
                     div()
                         .font_family(fonts.mono.clone())
                         .text_size(px(Geometry::TEXT_MONO_CHIP))
-                        .text_color(hex(0xc9c6be))
+                        .text_color(hex(0xc2c8d4))
                         .child(if has_3d {
                             "3D scene active"
                         } else {
@@ -519,7 +521,8 @@ fn render_synthetic_preview(
             div()
                 .w(px(accent_bar_w))
                 .h(px(4.0))
-                .bg(theme.yellow),
+                .rounded(px(999.0))
+                .bg(theme.accent),
         )
         .child(
             div()
@@ -684,6 +687,7 @@ fn render_bounds_overlay(
                         .top(px(-16.0))
                         .px(px(5.0))
                         .py(px(1.0))
+                        .rounded(px(4.0))
                         .bg(theme.yellow)
                         .text_color(theme.on_yellow)
                         .font_family(fonts.mono.clone())
@@ -746,12 +750,12 @@ fn render_stage_render_dock(
         .absolute()
         .right(px(12.0))
         .bottom(px(12.0))
-        .px(px(10.0))
-        .py(px(7.0))
-        .rounded(px(8.0))
-        .bg(hexa(0x111110e6))
+        .px(px(12.0))
+        .py(px(8.0))
+        .rounded(px(12.0))
+        .bg(theme.glass_surface_strong)
         .border_1()
-        .border_color(theme.line)
+        .border_color(theme.glass_border)
         .flex()
         .flex_row()
         .items_center()
@@ -772,22 +776,23 @@ fn render_stage_render_dock(
                     div()
                         .font_family(fonts.mono.clone())
                         .text_size(px(11.0))
-                        .text_color(hex(0xf2f0ea))
+                        .text_color(theme.fg0)
                         .whitespace_nowrap()
                         .child(format!("{} · {}%", label, pct_clamped)),
                 )
                 .child(
                     div()
                         .w(px(120.0))
-                        .h(px(3.0))
-                        .rounded(px(2.0))
-                        .bg(hexa(0xffffff22))
+                        .h(px(4.0))
+                        .rounded(px(999.0))
+                        .bg(theme.bg2)
                         .overflow_hidden()
                         .child(
                             div()
                                 .h_full()
+                                .rounded(px(999.0))
                                 .w(px(120.0 * (pct_clamped as f32 / 100.0)))
-                                .bg(theme.yellow),
+                                .bg(theme.accent),
                         ),
                 ),
         )
@@ -828,10 +833,10 @@ fn render_stage_scrub_bar(
                 .right_0()
                 .top(px(3.0))
                 .h(px(4.0))
-                .rounded(px(2.0))
+                .rounded(px(999.0))
                 .bg(theme.bg2)
                 .overflow_hidden()
-                .child(div().h_full().w(px(fill_w)).bg(theme.yellow)),
+                .child(div().h_full().rounded(px(999.0)).w(px(fill_w)).bg(theme.accent)),
         );
 
     for (idx, mark) in state.reactions.iter().take(24).enumerate() {

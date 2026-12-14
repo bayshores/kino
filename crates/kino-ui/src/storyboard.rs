@@ -73,6 +73,7 @@ pub fn render_storyboard_with_draft(
                 div()
                     .flex_1()
                     .w_full()
+                    .rounded(px(Geometry::RADIUS_CARD))
                     .bg(theme.well)
                     .border_1()
                     .border_color(theme.line)
@@ -153,6 +154,7 @@ pub fn render_storyboard_with_draft(
         .flex_1()
         .min_h(px(0.0))
         .w_full()
+        .rounded(px(Geometry::RADIUS_CARD))
         .bg(theme.well)
         .border_1()
         .border_color(theme.line)
@@ -231,9 +233,9 @@ fn render_shot_card(
     };
 
     let preview_bg = match idx % 3 {
-        0 => hex(0x141412),
-        1 => hex(0x181714),
-        _ => hex(0x111315),
+        0 => hex(0x0e1118),
+        1 => hex(0x121620),
+        _ => hex(0x0d121a),
     };
 
     let mut meta_row = div()
@@ -264,6 +266,7 @@ fn render_shot_card(
             div()
                 .id(card_id)
                 .size_full()
+                .rounded(px(10.0))
                 .bg(if shot.selected { theme.bg2 } else { theme.bg1 })
                 .border_1()
                 .border_color(border_color)
@@ -306,6 +309,7 @@ fn render_shot_card(
                                 .left(px(8.0))
                                 .w(px(26.0))
                                 .h(px(26.0))
+                                .rounded(px(7.0))
                                 .bg(if shot.selected { theme.yellow } else { theme.bg2 })
                                 .border_1()
                                 .border_color(if shot.selected {
@@ -330,6 +334,7 @@ fn render_shot_card(
                             div()
                                 .w(px((width * 0.35).clamp(24.0, 80.0)))
                                 .h(px(3.0))
+                                .rounded(px(999.0))
                                 .bg(if shot.selected {
                                     theme.yellow
                                 } else {
@@ -423,6 +428,7 @@ fn render_inline_shot_note(
                         .min_w(px(0.0))
                         .h(px(Geometry::BTN_H))
                         .px(px(10.0))
+                        .rounded(px(10.0))
                         .bg(theme.well)
                         .border_1()
                         .border_color(input_border_color(note_focused, theme))

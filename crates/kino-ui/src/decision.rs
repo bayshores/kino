@@ -176,7 +176,7 @@ fn render_decision_question(
         .bg(theme.voice_bg);
 
     if theme.mode == ThemeMode::Light {
-        question_line = question_line.px(px(10.0)).py(px(3.0));
+        question_line = question_line.px(px(10.0)).py(px(3.0)).rounded(px(8.0));
     }
 
     let mut block = div()
@@ -226,6 +226,7 @@ fn render_span_indicator(
                 div()
                     .w_full()
                     .h(px(4.0))
+                    .rounded(px(999.0))
                     .bg(theme.well)
                     .relative()
                     .overflow_hidden()
@@ -236,6 +237,7 @@ fn render_span_indicator(
                             .bottom(px(0.0))
                             .left(gpui::relative(left_frac))
                             .w(gpui::relative(span_frac))
+                            .rounded(px(999.0))
                             .bg(theme.yellow),
                     ),
             )
@@ -276,6 +278,7 @@ fn letter_badge(
         .w(px(size_px))
         .h(px(size_px))
         .flex_shrink_0()
+        .rounded(px(8.0))
         .bg(bg)
         .border_1()
         .border_color(border)
@@ -327,9 +330,9 @@ fn sketch_preview_surface(
     fonts: &BundledFonts,
 ) -> Div {
     let tone_bg = match idx % 3 {
-        0 => hex(0x131311),
-        1 => hex(0x181714),
-        _ => hex(0x111316),
+        0 => hex(0x0e1118),
+        1 => hex(0x121620),
+        _ => hex(0x0d121a),
     };
 
     let mut surface = div()
@@ -449,6 +452,7 @@ fn render_sketch_round(
             div()
                 .w_full()
                 .h(px(main_preview_h))
+                .rounded(px(12.0))
                 .border_1()
                 .border_color(theme.yellow)
                 .overflow_hidden()
@@ -529,6 +533,7 @@ fn render_sketch_round(
                         .id(preview_id)
                         .w_full()
                         .h(px(other_preview_h))
+                        .rounded(px(12.0))
                         .border_1()
                         .border_color(theme.line)
                         .overflow_hidden()
@@ -656,6 +661,7 @@ fn render_question_round(
                 .min_h(px(Geometry::DECISION_CHOICE_MIN_H))
                 .px(px(Geometry::INSET))
                 .py(px(12.0))
+                .rounded(px(12.0))
                 .bg(theme.bg1)
                 .border_1()
                 .border_color(if opt.recommended {
@@ -817,6 +823,7 @@ fn render_stop_or_approval(
                         .flex_1()
                         .min_w(px(0.0))
                         .p(px(10.0))
+                        .rounded(px(10.0))
                         .bg(theme.well)
                         .border_1()
                         .border_color(if shot.selected {
@@ -871,6 +878,7 @@ fn render_stop_or_approval(
             .min_h(px(44.0))
             .px(px(12.0))
             .py(px(10.0))
+            .rounded(px(10.0))
             .bg(theme.well)
             .border_1()
             .border_color(input_border_color(note_focused, theme))
@@ -1005,7 +1013,8 @@ fn render_blind_compare(
             .min_w(px(0.0))
             .h(px(frame_h))
             .relative()
-            .bg(hex(0x111110))
+            .rounded(px(12.0))
+            .bg(hex(0x0d1017))
             .border_1()
             .border_color(if active { theme.yellow } else { theme.line })
             .overflow_hidden()

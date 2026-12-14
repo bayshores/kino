@@ -308,57 +308,66 @@ impl KinoTheme {
 
         match mode {
             ThemeMode::Dark => {
-                let well = hex(0x111110);
-                let bg1 = hex(0x181817);
-                let line = hex(0x3a3936);
+                let well = hex(0x0f1219);
+                let bg1 = hex(0x141822);
+                let line = if reduce_transparency {
+                    hex(0x2a3140)
+                } else {
+                    hexa(0xffffff1f)
+                };
+                let line_soft = if reduce_transparency {
+                    hex(0x1e2430)
+                } else {
+                    hexa(0xffffff10)
+                };
                 let (glass_surface, glass_surface_strong, glass_border, glass_highlight) =
                     if reduce_transparency {
                         (well, bg1, line, hsla(0.0, 0.0, 0.0, 0.0))
                     } else {
                         (
-                            hexa(0x0f131ab8),
-                            hexa(0x131822d8),
-                            hexa(0xffffff24),
+                            hexa(0x10141dc4),
+                            hexa(0x11151ef7),
                             hexa(0xffffff22),
+                            hexa(0xffffff24),
                         )
                     };
                 let (tahoe_glass_bg, tahoe_glass_hover, tahoe_glass_border) =
                     if reduce_transparency {
-                        (bg1, hex(0x22221f), line)
+                        (bg1, hex(0x1d2332), line)
                     } else {
-                        (hexa(0x10141cb8), hexa(0x1b2230cf), hexa(0xffffff26))
+                        (hexa(0x121620c4), hexa(0x1c2333db), hexa(0xffffff24))
                     };
                 let (dock_pill_bg, dock_pill_hover, dock_pill_active) = if reduce_transparency {
-                    (hex(0x202227), hex(0x2b2f38), hex(0x2a3b55))
+                    (hex(0x1c212c), hex(0x262d3d), hex(0x263a57))
                 } else {
-                    (hexa(0xffffff12), hexa(0xffffff1f), hexa(0x7aa4d638))
+                    (hexa(0xffffff10), hexa(0xffffff1c), hexa(0x5d8ec736))
                 };
 
                 Self {
                     mode,
                     reduce_transparency,
-                    bg0: hex(0x0a0a0a),
+                    bg0: hex(0x090b0f),
                     well,
                     bg1,
-                    bg2: hex(0x22221f),
+                    bg2: hex(0x1c2230),
                     line,
-                    line_soft: hex(0x252523),
-                    fg0: hex(0xf2f0ea),
-                    fg_mid: hex(0xc9c6be),
-                    fg1: hex(0xa09d96),
-                    fg2: hex(0x85827b),
+                    line_soft,
+                    fg0: hex(0xf2f4f8),
+                    fg_mid: hex(0xc2c8d4),
+                    fg1: hex(0x8b93a3),
+                    fg2: hex(0x636b7a),
                     yellow,
-                    accent: yellow,
-                    on_accent: hex(0x121212),
+                    accent: hex(0x7aa4d6),
+                    on_accent: hex(0xf6f9fe),
                     voice: yellow,
                     voice_bg: hsla(0.0, 0.0, 0.0, 0.0),
-                    solid: hex(0xf2f0ea),
-                    on_solid: hex(0x0a0a0a),
+                    solid: hex(0x274d7a),
+                    on_solid: hex(0xf6f9fe),
                     ok: hex(0x6fd3a0),
                     err: hex(0xff5b4f),
                     rec,
                     on_rec,
-                    bar: hex(0x55524d),
+                    bar: hex(0x475063),
                     bar_active,
                     on_yellow,
                     on_who,
@@ -397,57 +406,66 @@ impl KinoTheme {
                 }
             }
             ThemeMode::Light => {
-                let well = hex(0xeceae2);
-                let bg1 = hex(0xe6e3da);
-                let line = hex(0xc4c0b5);
+                let well = hex(0xebeae4);
+                let bg1 = hex(0xfbfaf7);
+                let line = if reduce_transparency {
+                    hex(0xc4c0b5)
+                } else {
+                    hexa(0x12161f21)
+                };
+                let line_soft = if reduce_transparency {
+                    hex(0xdedbd2)
+                } else {
+                    hexa(0x12161f12)
+                };
                 let (glass_surface, glass_surface_strong, glass_border, glass_highlight) =
                     if reduce_transparency {
                         (well, bg1, line, hsla(0.0, 0.0, 0.0, 0.0))
                     } else {
                         (
-                            hexa(0xf8f8f6d6),
-                            hexa(0xfafaf8eb),
+                            hexa(0xf8f8f6db),
+                            hexa(0xfbfaf8fa),
                             hexa(0x12161f24),
                             hexa(0xffffff99),
                         )
                     };
                 let (tahoe_glass_bg, tahoe_glass_hover, tahoe_glass_border) =
                     if reduce_transparency {
-                        (bg1, hex(0xdcd8ce), line)
+                        (bg1, hex(0xe3e1d9), line)
                     } else {
-                        (hexa(0xf6f5f1d4), hexa(0xefede7eb), hexa(0x14181f24))
+                        (hexa(0xf6f5f1d9), hexa(0xefede7f0), hexa(0x14181f24))
                     };
                 let (dock_pill_bg, dock_pill_hover, dock_pill_active) = if reduce_transparency {
                     (hex(0xe2dfd7), hex(0xd5d1c7), hex(0xc8d9ee))
                 } else {
-                    (hexa(0x14181f10), hexa(0x14181f1c), hexa(0x1f4b8028))
+                    (hexa(0x14181f0e), hexa(0x14181f1a), hexa(0x1f4b8024))
                 };
 
                 Self {
                     mode,
                     reduce_transparency,
-                    bg0: hex(0xf4f2ec),
+                    bg0: hex(0xf3f2ed),
                     well,
                     bg1,
-                    bg2: hex(0xdcd8ce),
+                    bg2: hex(0xe4e2da),
                     line,
-                    line_soft: hex(0xdedbd2),
-                    fg0: hex(0x121212),
-                    fg_mid: hex(0x3a3834),
-                    fg1: hex(0x55524b),
-                    fg2: hex(0x66635c),
+                    line_soft,
+                    fg0: hex(0x12151c),
+                    fg_mid: hex(0x3a3f4a),
+                    fg1: hex(0x585f6d),
+                    fg2: hex(0x747b88),
                     yellow,
-                    accent: hex(0x121212),
-                    on_accent: hex(0xf4f2ec),
+                    accent: hex(0x1e4a7c),
+                    on_accent: hex(0xf7fafe),
                     voice: hex(0x121212),
                     voice_bg: yellow,
-                    solid: hex(0x121212),
-                    on_solid: hex(0xf4f2ec),
+                    solid: hex(0x1e4a7c),
+                    on_solid: hex(0xf7fafe),
                     ok: hex(0x1a6e43),
                     err: hex(0xb8140a),
                     rec,
                     on_rec,
-                    bar: hex(0xa3a099),
+                    bar: hex(0xa3a6b0),
                     bar_active,
                     on_yellow,
                     on_who,
@@ -521,9 +539,9 @@ pub struct Geometry;
 impl Geometry {
     // Topbar and macOS titlebar
     pub const TOPBAR_H: f32 = 52.0;
-    pub const MAC_TRAFFIC_LIGHT_POS: (f32, f32) = (18.0, 19.0);
-    pub const MAC_LEFT_PAD: f32 = 90.0;
-    pub const MAC_LEFT_PAD_COMPACT: f32 = 84.0;
+    pub const MAC_TRAFFIC_LIGHT_POS: (f32, f32) = (22.0, 20.0);
+    pub const MAC_LEFT_PAD: f32 = 94.0;
+    pub const MAC_LEFT_PAD_COMPACT: f32 = 88.0;
 
     // Controls and buttons (worded buttons strictly 32..36px)
     pub const BTN_H: f32 = 34.0;
@@ -580,7 +598,9 @@ impl Geometry {
     pub const INSET: f32 = 14.0;
     pub const POPOVER_GAP: f32 = 4.0;
     pub const POPOVER_EDGE: f32 = 8.0;
-    pub const RADIUS_CHROME: f32 = 0.0;
+    pub const RADIUS_CHROME: f32 = 10.0;
+    pub const RADIUS_CARD: f32 = 14.0;
+    pub const RADIUS_PILL: f32 = 999.0;
     pub const RADIUS_GLASS: f32 = 18.0;
     pub const RADIUS_CAPSULE: f32 = 22.0;
 

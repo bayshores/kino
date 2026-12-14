@@ -8,6 +8,7 @@ pub mod decision;
 pub mod drawer;
 pub mod input;
 pub mod live_bridge;
+pub mod motion;
 pub mod new_video;
 pub mod overlays;
 pub mod projects;

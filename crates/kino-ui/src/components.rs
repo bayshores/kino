@@ -25,53 +25,34 @@ pub enum ChipTone {
     Agent(usize),
 }
 
-/// Standard topbar / toolbar worded button (`BTN_H = 34px`).
+/// Standard topbar / toolbar worded pill button (`BTN_H = 34px`, Tahoe glass language).
 pub fn top_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     active: bool,
     theme: &KinoTheme,
 ) -> Stateful<Div> {
-    let border = if active { theme.accent } else { theme.line };
-    let bg = if active { theme.bg2 } else { theme.bg0 };
-    let hover_bg = if active { theme.bg2 } else { theme.bg1 };
+    let border = if active {
+        theme.cta_sapphire_border
+    } else {
+        theme.tahoe_glass_border
+    };
+    let bg = if active {
+        theme.dock_pill_active
+    } else {
+        theme.tahoe_glass_bg
+    };
+    let hover_bg = if active {
+        theme.dock_pill_active
+    } else {
+        theme.tahoe_glass_hover
+    };
 
     div()
         .id(id)
         .h(px(Geometry::BTN_H))
-        .px(px(10.0))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .gap(px(Geometry::GAP))
-        .bg(bg)
-        .border_1()
-        .border_color(border)
-        .text_color(theme.fg0)
-        .text_size(px(Geometry::TEXT_BODY))
-        .font_weight(FontWeight::MEDIUM)
-        .whitespace_nowrap()
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
-        .child(label.into())
-}
-
-/// Compact worded button for settings rows and inline actions (`BTN_COMPACT_H = 32px`).
-pub fn compact_button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    active: bool,
-    theme: &KinoTheme,
-) -> Stateful<Div> {
-    let border = if active { theme.accent } else { theme.line };
-    let bg = if active { theme.bg2 } else { theme.bg1 };
-    let hover_bg = theme.bg2;
-
-    div()
-        .id(id)
-        .h(px(Geometry::BTN_COMPACT_H))
-        .px(px(10.0))
+        .px(px(12.0))
+        .rounded(px(Geometry::RADIUS_PILL))
         .flex()
         .flex_row()
         .items_center()
@@ -86,10 +67,62 @@ pub fn compact_button(
         .whitespace_nowrap()
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
+        .active(|s| s.opacity(0.82))
         .child(label.into())
 }
 
-/// High-emphasis solid button (`Render`, primary action). Height is `36px` when `primary` else `34px`.
+/// Compact worded button for inline actions (`BTN_COMPACT_H = 32px`, rounded glass surface).
+pub fn compact_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+    theme: &KinoTheme,
+) -> Stateful<Div> {
+    let border = if active {
+        theme.cta_sapphire_border
+    } else {
+        theme.line
+    };
+    let bg = if active {
+        theme.dock_pill_active
+    } else {
+        theme.dock_pill_bg
+    };
+    let hover_bg = if active {
+        theme.dock_pill_active
+    } else {
+        theme.dock_pill_hover
+    };
+
+    div()
+        .id(id)
+        .h(px(Geometry::BTN_COMPACT_H))
+        .px(px(11.0))
+        .rounded(px(9.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(Geometry::GAP))
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .text_color(theme.fg0)
+        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+        .font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
+        .active(|s| s.opacity(0.82))
+        .child(label.into())
+}
+
+/// Optical sapphire primary action button (`Render`, `New video`, `Send`, `Create link`).
+/// Never uses flat stark white fills.
 pub fn solid_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -101,25 +134,32 @@ pub fn solid_button(
     } else {
         Geometry::BTN_H
     };
+    let radius = if primary {
+        Geometry::RADIUS_PILL
+    } else {
+        Geometry::RADIUS_CHROME
+    };
 
     div()
         .id(id)
         .h(px(height))
-        .px(px(14.0))
+        .px(px(15.0))
+        .rounded(px(radius))
         .flex()
         .flex_row()
         .items_center()
         .justify_center()
         .gap(px(Geometry::GAP))
-        .bg(theme.solid)
+        .bg(theme.cta_sapphire_bg)
         .border_1()
-        .border_color(theme.solid)
-        .text_color(theme.on_solid)
-        .text_size(px(Geometry::TEXT_BODY))
+        .border_color(theme.cta_sapphire_border)
+        .text_color(theme.cta_sapphire_fg)
+        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
         .font_weight(FontWeight::SEMIBOLD)
         .whitespace_nowrap()
         .cursor_pointer()
-        .hover(|s| s.opacity(0.9))
+        .hover(|s| s.opacity(0.92))
+        .active(|s| s.opacity(0.80))
         .child(label.into())
 }
 
@@ -139,7 +179,8 @@ pub fn yellow_button(
     div()
         .id(id)
         .h(px(height))
-        .px(px(14.0))
+        .px(px(15.0))
+        .rounded(px(Geometry::RADIUS_CHROME))
         .flex()
         .flex_row()
         .items_center()
@@ -154,10 +195,11 @@ pub fn yellow_button(
         .whitespace_nowrap()
         .cursor_pointer()
         .hover(|s| s.opacity(0.92))
+        .active(|s| s.opacity(0.82))
         .child(label.into())
 }
 
-/// Topbar icon-only button (`ICON_BTN_W` responsive width x `BTN_H = 34px`).
+/// Topbar icon-only glass button (`ICON_BTN_W` responsive width x `BTN_H = 34px`).
 pub fn icon_button(
     id: impl Into<ElementId>,
     glyph: impl Into<SharedString>,
@@ -165,14 +207,27 @@ pub fn icon_button(
     window_w: f32,
     theme: &KinoTheme,
 ) -> Stateful<Div> {
-    let border = if active { theme.accent } else { theme.line };
-    let bg = if active { theme.bg2 } else { theme.bg0 };
-    let hover_bg = if active { theme.bg2 } else { theme.bg1 };
+    let border = if active {
+        theme.cta_sapphire_border
+    } else {
+        theme.tahoe_glass_border
+    };
+    let bg = if active {
+        theme.dock_pill_active
+    } else {
+        theme.tahoe_glass_bg
+    };
+    let hover_bg = if active {
+        theme.dock_pill_active
+    } else {
+        theme.tahoe_glass_hover
+    };
 
     div()
         .id(id)
         .w(px(Geometry::icon_btn_w_for_width(window_w)))
         .h(px(Geometry::BTN_H))
+        .rounded(px(Geometry::RADIUS_PILL))
         .flex()
         .items_center()
         .justify_center()
@@ -183,10 +238,11 @@ pub fn icon_button(
         .text_size(px(Geometry::TEXT_BODY))
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
+        .active(|s| s.opacity(0.82))
         .child(glyph.into())
 }
 
-/// Single option inside `segmented_control`. Attach `.on_click(...)` before passing into `segmented_control`.
+/// Single option inside `segmented_control`. Uses frosted sapphire-tinted glass pill (never flat white).
 pub fn segment_item(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -194,21 +250,33 @@ pub fn segment_item(
     theme: &KinoTheme,
 ) -> Stateful<Div> {
     let bg = if active {
-        theme.solid
+        theme.dock_pill_active
     } else {
         hsla(0.0, 0.0, 0.0, 0.0)
     };
-    let fg = if active { theme.on_solid } else { theme.fg_mid };
-    let hover_bg = if active { theme.solid } else { theme.bg1 };
+    let border = if active {
+        theme.cta_sapphire_border
+    } else {
+        hsla(0.0, 0.0, 0.0, 0.0)
+    };
+    let fg = if active { theme.fg0 } else { theme.fg1 };
+    let hover_bg = if active {
+        theme.dock_pill_active
+    } else {
+        theme.dock_pill_bg
+    };
 
     div()
         .id(id)
         .h_full()
         .px(px(12.0))
+        .rounded(px(7.0))
         .flex()
         .items_center()
         .justify_center()
         .bg(bg)
+        .border_1()
+        .border_color(border)
         .text_color(fg)
         .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
         .font_weight(if active {
@@ -222,10 +290,14 @@ pub fn segment_item(
         .child(label.into())
 }
 
-/// Hairline-bordered segmented switcher (`Active | Trash`, `Library | References`, `Dark | Light`).
+/// Frosted rounded segmented switcher (`Mine | Tests | Trash`, `Library | References`, `Watch | Comment`).
+/// Zero 1px internal dividers.
 pub fn segmented_control(items: Vec<Stateful<Div>>, theme: &KinoTheme) -> Div {
     let mut container = div()
-        .h(px(Geometry::BTN_COMPACT_H))
+        .h(px(Geometry::BTN_H))
+        .p(px(3.0))
+        .gap(px(2.0))
+        .rounded(px(Geometry::RADIUS_CHROME))
         .flex()
         .flex_row()
         .items_center()
@@ -233,10 +305,7 @@ pub fn segmented_control(items: Vec<Stateful<Div>>, theme: &KinoTheme) -> Div {
         .border_1()
         .border_color(theme.line);
 
-    for (idx, item) in items.into_iter().enumerate() {
-        if idx > 0 {
-            container = container.child(hairline_divider(true, true, theme));
-        }
+    for item in items {
         container = container.child(item);
     }
 
@@ -311,8 +380,9 @@ pub fn badge_chip(
     };
 
     div()
-        .px(px(7.0))
+        .px(px(8.0))
         .py(px(2.0))
+        .rounded(px(Geometry::RADIUS_PILL))
         .flex()
         .items_center()
         .justify_center()
@@ -337,7 +407,7 @@ pub fn hairline_divider(vertical: bool, soft: bool, theme: &KinoTheme) -> Div {
     }
 }
 
-/// Architectural Screening card or Tahoe frosted glass panel (with Reduce Transparency fallback).
+/// Unified Tahoe glass / obsidian card panel (with Reduce Transparency fallback).
 pub fn card_panel(theme: &KinoTheme, glass: bool) -> Div {
     if glass {
         div()
@@ -351,6 +421,7 @@ pub fn card_panel(theme: &KinoTheme, glass: bool) -> Div {
             .bg(theme.bg1)
             .border_1()
             .border_color(theme.line)
+            .rounded(px(Geometry::RADIUS_CARD))
             .p(px(Geometry::INSET))
     }
 }
@@ -386,6 +457,10 @@ pub fn voice_banner(
 
     let message_el = if is_highlighted {
         let mut line = div()
+            .max_w_full()
+            .overflow_hidden()
+            .text_ellipsis()
+            .whitespace_nowrap()
             .font_family(fonts.display.clone())
             .text_size(px(Geometry::voice_working_size_for_width(window_w)))
             .font_weight(FontWeight::MEDIUM)
@@ -393,12 +468,16 @@ pub fn voice_banner(
             .bg(theme.voice_bg);
 
         if theme.mode == ThemeMode::Light {
-            line = line.px(px(8.0)).py(px(2.0));
+            line = line.px(px(9.0)).py(px(2.0)).rounded(px(8.0));
         }
 
         line.child(active_text)
     } else {
         div()
+            .max_w_full()
+            .overflow_hidden()
+            .text_ellipsis()
+            .whitespace_nowrap()
             .font_family(fonts.display.clone())
             .text_size(px(Geometry::TEXT_VOICE_IDLE))
             .font_weight(FontWeight::NORMAL)
@@ -511,6 +590,7 @@ pub fn timeline_bar(
         .left(px(left_px.max(0.0)))
         .w(px(width_px.max(4.0)))
         .h(px(Geometry::TIMELINE_BAR_H))
+        .rounded(px(3.0))
         .bg(color)
 }
 
