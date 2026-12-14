@@ -12,19 +12,23 @@ mod dispatch;
 mod runtime;
 
 use std::fs;
-use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use gpui::{
-    App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px, size,
+    App, Bounds, Entity, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, actions,
+    point, prelude::*, px, size,
 };
-use kino_platform::sync_gpui_reduce_motion;
+use kino_platform::{InstanceLock, parse_desktop_link, set_dock_badge, sync_gpui_reduce_motion};
 use kino_ui::live_bridge::build_clean_empty_state;
 use kino_ui::{
-    AppScreen, AppState, DockLayout, DrawerTab, Geometry, KinoWorkspaceView, OverlayState,
-    SettingsSection, StageMode, StudioTab, ThemeMode, capture_workspace_png,
-    register_bundled_fonts, register_workspace_keybindings,
+    AppScreen, AppState, DockLayout, DrawerTab, Geometry, GoProjects, GoSettings, GoStudioLibrary,
+    GoStudioReferences, GoYourVideo, KinoWorkspaceView, OpenPalette, OverlayState, SettingsSection,
+    StageMode, StartRender, StepBack, StepForward, StudioTab, ThemeMode, ToggleDrawer,
+    ToggleFollowAgent, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline, UndoTurn,
+    capture_workspace_png, register_bundled_fonts, register_workspace_keybindings,
 };
+
+actions!(kino_app, [QuitApp]);
 
 use crate::dispatch::{DesktopOptions, LaunchMode, SnapshotOptions, parse_launch_mode};
 use crate::runtime::DesktopRuntime;
@@ -254,11 +258,78 @@ fn build_snapshot_jobs(
     jobs
 }
 
+fn build_app_menus() -> Vec<Menu> {
+    vec![
+        Menu {
+            name: "kino".into(),
+            items: vec![
+                MenuItem::action("Settings...", GoSettings),
+                MenuItem::separator(),
+                MenuItem::action("Quit kino", QuitApp),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "File".into(),
+            items: vec![
+                MenuItem::action("All Projects", GoProjects),
+                MenuItem::separator(),
+                MenuItem::action("Render / Export", StartRender),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "Edit".into(),
+            items: vec![
+                MenuItem::action("Undo Last Edit", UndoTurn),
+                MenuItem::separator(),
+                MenuItem::action("Command Palette...", OpenPalette),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "View".into(),
+            items: vec![
+                MenuItem::action("Your Video", GoYourVideo),
+                MenuItem::action("Studio Library", GoStudioLibrary),
+                MenuItem::action("Studio References", GoStudioReferences),
+                MenuItem::separator(),
+                MenuItem::action("Toggle Timeline", ToggleTimeline),
+                MenuItem::action("Toggle Drawer", ToggleDrawer),
+                MenuItem::action("Toggle Dark / Light Theme", ToggleTheme),
+                MenuItem::separator(),
+                MenuItem::action("Keyboard Shortcuts", ToggleShortcuts),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "Playback".into(),
+            items: vec![
+                MenuItem::action("Play / Pause", TogglePlay),
+                MenuItem::action("Step Back", StepBack),
+                MenuItem::action("Step Forward", StepForward),
+                MenuItem::separator(),
+                MenuItem::action("Follow Agent", ToggleFollowAgent),
+            ],
+            disabled: false,
+        },
+    ]
+}
+
 fn run_desktop(opts: DesktopOptions) {
     let data_dir = opts
         .data_dir
         .unwrap_or_else(kino_cli::client::default_data_dir);
     let data_dir_label = data_dir.display().to_string();
+
+    // Acquire single-instance advisory lock (keeps .kino.lock held for app lifetime).
+    let _instance_lock = match InstanceLock::acquire(&data_dir) {
+        Ok(lock) => Some(lock),
+        Err(err) => {
+            eprintln!("kino-app: instance lock notice: {err}");
+            None
+        }
+    };
 
     let desktop_runtime = match DesktopRuntime::start(data_dir) {
         Ok(rt) => Some(Arc::new(rt)),
@@ -268,9 +339,35 @@ fn run_desktop(opts: DesktopOptions) {
         }
     };
 
-    gpui_platform::application().run(move |cx: &mut App| {
+    let app = gpui_platform::application();
+    let workspace_handle: Arc<Mutex<Option<Entity<KinoWorkspaceView>>>> =
+        Arc::new(Mutex::new(None));
+    let url_workspace_handle = Arc::clone(&workspace_handle);
+
+    let pending_links: Arc<Mutex<Vec<kino_platform::DesktopLink>>> = Arc::new(Mutex::new(Vec::new()));
+    let pending_links_for_urls = Arc::clone(&pending_links);
+
+    app.on_open_urls(move |urls| {
+        let mut parsed = Vec::new();
+        for raw in urls {
+            if let Some(link) = parse_desktop_link(&raw) {
+                parsed.push(link);
+            }
+        }
+        if !parsed.is_empty()
+            && let Ok(mut queue) = pending_links_for_urls.lock()
+        {
+            queue.extend(parsed);
+        }
+    });
+
+    app.run(move |cx: &mut App| {
+        let _keep_lock = &_instance_lock;
         let fonts = register_bundled_fonts(cx);
         register_workspace_keybindings(cx);
+        cx.bind_keys([gpui::KeyBinding::new("cmd-q", QuitApp, None)]);
+        cx.on_action(|_: &QuitApp, cx| cx.quit());
+        cx.set_menus(build_app_menus());
 
         let a11y = sync_gpui_reduce_motion(cx);
         let window_background = a11y.window_background_appearance(true);
@@ -283,6 +380,9 @@ fn run_desktop(opts: DesktopOptions) {
             ),
         };
 
+        let needs_count = u32::try_from(initial_state.needs_items.len()).unwrap_or(999);
+        set_dock_badge((needs_count > 0).then_some(needs_count));
+
         let agent_service = desktop_runtime.as_ref().map(|rt| Arc::clone(&rt.service));
         let live_bridge = desktop_runtime.as_ref().map(|rt| rt.live_bridge.clone());
         let runtime_keepalive = desktop_runtime.clone();
@@ -292,6 +392,10 @@ fn run_desktop(opts: DesktopOptions) {
             size: size(px(opts.width), px(opts.height)),
         };
         let (tl_x, tl_y) = Geometry::MAC_TRAFFIC_LIGHT_POS;
+
+        let handle_slot = Arc::clone(&workspace_handle);
+        let initial_links = Arc::clone(&pending_links);
+        let _ = &url_workspace_handle;
 
         cx.open_window(
             WindowOptions {
@@ -306,7 +410,7 @@ fn run_desktop(opts: DesktopOptions) {
             },
             move |_window, cx| {
                 let _keep_server_alive = runtime_keepalive.clone();
-                cx.new(|cx| {
+                let entity = cx.new(|cx| {
                     let mut view = KinoWorkspaceView::new(
                         initial_state.clone(),
                         fonts.clone(),
@@ -319,12 +423,19 @@ fn run_desktop(opts: DesktopOptions) {
                     if let Some(bridge) = live_bridge.clone() {
                         view.attach_live_bridge(bridge, cx);
                     }
+                    if let Ok(mut queue) = initial_links.lock() {
+                        for link in queue.drain(..) {
+                            view.handle_desktop_link(link, cx);
+                        }
+                    }
                     view
-                })
+                });
+                if let Ok(mut guard) = handle_slot.lock() {
+                    *guard = Some(entity.clone());
+                }
+                entity
             },
         )
         .detach_and_log_err(cx);
-
-        let _ = Path::new("");
     });
 }

@@ -164,7 +164,9 @@ mod tests {
             rt.live_bridge.send(kino_ui::UiCommand::CreateProject {
                 prompt: "Studio intro reel".to_string(),
                 aspect_label: "16:9 1080p".to_string(),
+                fps: 30,
                 starter: None,
+                attachments: Vec::new(),
             });
             rt.live_bridge.send(kino_ui::UiCommand::SaveAppearance {
                 theme_mode: ThemeMode::Light,

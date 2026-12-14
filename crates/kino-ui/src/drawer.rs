@@ -12,11 +12,11 @@ use crate::components::{
     ChipTone, badge_chip, compact_button, hairline_divider, segment_item, segmented_control,
     solid_button,
 };
-use crate::input::{input_border_color, render_editable_line};
+use crate::input::{input_border_color, render_editable_multiline};
 use crate::state::{
     ActivityTurn, AppState, ChatMessage, CheckSeverity, CrewMember, DrawerTab, InspectedFrame,
-    MediaItem, QualityCheck, RenderRecord, StopCheckpoint, ToggleDrawer, ToolCallItem, UndoTurn,
-    format_agent_label, format_short_time,
+    MediaItem, NeedsItem, QualityCheck, RenderRecord, StopCheckpoint, ToggleDrawer, ToolCallItem,
+    UndoTurn, ViewerComment, format_agent_label, format_short_time,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme};
 
@@ -37,7 +37,13 @@ pub enum DrawerEvent {
     FocusComposer,
     SendChat,
     ToggleCommentOnFrame,
+    ToggleStudioPicker,
+    InsertStudioPrompt(String),
     OpenStudio,
+    OpenNeedsItem(String),
+    AskToFixCheck(String),
+    ReopenStop(String),
+    SendCommentToAgent(String),
     StopAgent,
     ToggleRawCalls,
     UndoTurn,
@@ -94,7 +100,7 @@ where
         DrawerTab::Project => render_project_view(state, theme, fonts, on_event.clone()),
     };
 
-    div()
+    let mut shell = div()
         .w_full()
         .h_full()
         .min_h(px(0.0))
@@ -104,9 +110,106 @@ where
         .flex()
         .flex_col()
         .overflow_hidden()
-        .child(render_tab_bar(state, theme, fonts, on_event))
-        .child(body)
-        .into_any_element()
+        .child(render_tab_bar(state, theme, fonts, on_event.clone()));
+
+    if let Some(first_need) = state.needs_items.first() {
+        shell = shell.child(render_needs_you_card(
+            first_need,
+            state.needs_items.len(),
+            theme,
+            fonts,
+            on_event,
+        ));
+    }
+
+    shell.child(body).into_any_element()
+}
+
+fn render_needs_you_card<F>(
+    item: &NeedsItem,
+    total_count: usize,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let id = item.id.clone();
+    let count_badge = if total_count > 1 {
+        format!("{total_count} waiting")
+    } else {
+        "Needs you".to_string()
+    };
+
+    div()
+        .w_full()
+        .flex_shrink_0()
+        .px(px(Geometry::INSET))
+        .py(px(8.0))
+        .bg(theme.well)
+        .border_b_1()
+        .border_color(theme.needs_orange)
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .bg(theme.needs_orange)
+                                .text_color(theme.on_needs_orange)
+                                .font_family(fonts.mono.clone())
+                                .text_size(px(Geometry::TEXT_MONO_CHIP))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(count_badge),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.fg0)
+                                .child(item.label.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                        .text_color(theme.fg1)
+                        .child(item.detail.clone()),
+                ),
+        )
+        .child(
+            compact_button("drawer-needs-open", "Open", false, theme).on_click(
+                move |_, window, cx| {
+                    on_event(DrawerEvent::OpenNeedsItem(id.clone()), window, cx);
+                },
+            ),
+        )
 }
 
 /// Renders the quiet `DRAWER_RAIL_W` (`36px`) idle edge rail when the drawer is auto-folded.
@@ -544,11 +647,12 @@ where
 {
     let frame_label = format_short_time(state.playhead_secs);
     let on_focus = on_event.clone();
-    let on_studio = on_event.clone();
+    let on_toggle_picker = on_event.clone();
+    let on_open_studio = on_event.clone();
     let on_comment = on_event.clone();
-    let on_send = on_event;
+    let on_send = on_event.clone();
 
-    div()
+    let mut composer = div()
         .w_full()
         .flex_shrink_0()
         .p(px(10.0))
@@ -557,27 +661,96 @@ where
         .border_color(theme.line)
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(8.0));
+
+    if state.studio_picker_open {
+        const QUICK_TOOLS: [(&str, &str); 8] = [
+            ("3D scene", "Add a 3D scene or product hero"),
+            ("Hand-drawn", "Add a hand-drawn ink illustration or sketch"),
+            ("Screen rec", "Frame a screen recording with zoom and callouts"),
+            ("Cut-out", "Cut out the subject and put typography behind them"),
+            ("Rive anim", "Add an interactive animated Rive graphic (.riv)"),
+            ("Color grade", "Apply a film color grade (.cube LUT)"),
+            ("Kinetic text", "Add kinetic typography titles synced to the beat"),
+            ("Sound bed", "Add a music bed and punchy sound effects"),
+        ];
+        let mut grid = div()
+            .w_full()
+            .p(px(8.0))
+            .bg(theme.bg0)
+            .border_1()
+            .border_color(theme.line)
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.fg0)
+                            .child("Quick studio tools"),
+                    )
+                    .child(
+                        compact_button("chat-studio-open-all", "Browse all", false, theme)
+                            .on_click(move |_, window, cx| {
+                                on_open_studio(DrawerEvent::OpenStudio, window, cx);
+                            }),
+                    ),
+            );
+        for chunk in QUICK_TOOLS.chunks(2) {
+            let mut row = div().w_full().flex().flex_row().gap(px(6.0));
+            for (label, prompt) in chunk {
+                let prompt_s = (*prompt).to_string();
+                let on_pick = on_event.clone();
+                row = row.child(
+                    compact_button(
+                        SharedString::from(format!("studio-quick-{label}")),
+                        *label,
+                        false,
+                        theme,
+                    )
+                    .flex_1()
+                    .justify_start()
+                    .on_click(move |_, window, cx| {
+                        on_pick(DrawerEvent::InsertStudioPrompt(prompt_s.clone()), window, cx);
+                    }),
+                );
+            }
+            grid = grid.child(row);
+        }
+        composer = composer.child(grid);
+    }
+
+    composer
         .child(
             div()
                 .id("chat-composer-input")
                 .w_full()
-                .min_h(px(42.0))
+                .min_h(px(48.0))
+                .max_h(px(140.0))
                 .px(px(10.0))
                 .py(px(8.0))
                 .bg(theme.bg0)
                 .border_1()
                 .border_color(input_border_color(input.composer_focused, theme))
                 .flex()
-                .flex_row()
-                .items_center()
+                .flex_col()
+                .justify_center()
                 .cursor_text()
                 .on_click(move |_, window, cx| on_focus(DrawerEvent::FocusComposer, window, cx))
-                .child(render_editable_line(
+                .child(render_editable_multiline(
                     input.composer_text,
-                    "Tell the agent what to change...",
+                    "Tell the agent what to change... (Shift+Enter for new line)",
                     input.composer_focused,
                     theme.fg2,
+                    theme.fg0,
                     theme,
                 )),
         )
@@ -596,10 +769,15 @@ where
                         .items_center()
                         .gap(px(Geometry::GAP))
                         .child(
-                            compact_button("chat-studio-picker", "+ Studio", false, theme)
-                                .on_click(move |_, window, cx| {
-                                    on_studio(DrawerEvent::OpenStudio, window, cx);
-                                }),
+                            compact_button(
+                                "chat-studio-picker",
+                                "+ Studio",
+                                state.studio_picker_open,
+                                theme,
+                            )
+                            .on_click(move |_, window, cx| {
+                                on_toggle_picker(DrawerEvent::ToggleStudioPicker, window, cx);
+                            }),
                         )
                         .child(
                             compact_button(
@@ -1290,11 +1468,27 @@ where
     if !state.stops.is_empty() {
         let col = state.stops.iter().fold(
             div().w_full().flex().flex_col().gap(px(6.0)),
-            |acc, stop| acc.child(render_stop_row(stop, theme, fonts)),
+            |acc, stop| acc.child(render_stop_row(stop, theme, fonts, on_event.clone())),
         );
         scroll = scroll
             .child(hairline_divider(false, true, theme))
             .child(project_section("Stops", None, theme).child(col));
+    }
+
+    if !state.viewer_comments.is_empty() {
+        let count_chip = Some(badge_chip(
+            state.viewer_comments.len().to_string(),
+            ChipTone::Neutral,
+            theme,
+            fonts,
+        ));
+        let col = state.viewer_comments.iter().fold(
+            div().w_full().flex().flex_col().gap(px(6.0)),
+            |acc, c| acc.child(render_viewer_comment_row(c, theme, fonts, on_event.clone())),
+        );
+        scroll = scroll
+            .child(hairline_divider(false, true, theme))
+            .child(project_section("Viewer comments", count_chip, theme).child(col));
     }
 
     if !state.media.is_empty() {
@@ -1364,8 +1558,12 @@ where
         CheckSeverity::Error => (ChipTone::Error, "Issue"),
     };
     let secs = chk.frame_time_secs;
+    let chk_id = chk.id.clone();
+    let on_seek = on_event.clone();
+    let on_fix = on_event;
+    let can_fix = chk.severity != CheckSeverity::Ok;
 
-    div()
+    let mut card = div()
         .w_full()
         .p(px(8.0))
         .bg(theme.well)
@@ -1406,7 +1604,7 @@ where
                         .id(SharedString::from(format!("check-time-{}", chk.id)))
                         .cursor_pointer()
                         .on_click(move |_, window, cx| {
-                            on_event(DrawerEvent::SeekToTime(secs), window, cx);
+                            on_seek(DrawerEvent::SeekToTime(secs), window, cx);
                         })
                         .child(badge_chip(
                             format_short_time(chk.frame_time_secs),
@@ -1421,10 +1619,41 @@ where
                 .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
                 .text_color(theme.fg1)
                 .child(chk.detail.clone()),
-        )
+        );
+
+    if can_fix {
+        card = card.child(
+            div()
+                .w_full()
+                .pt(px(2.0))
+                .flex()
+                .justify_end()
+                .child(
+                    compact_button(
+                        SharedString::from(format!("check-fix-{chk_id}")),
+                        "Ask to fix",
+                        false,
+                        theme,
+                    )
+                    .on_click(move |_, window, cx| {
+                        on_fix(DrawerEvent::AskToFixCheck(chk_id.clone()), window, cx);
+                    }),
+                ),
+        );
+    }
+
+    card
 }
 
-fn render_stop_row(stop: &StopCheckpoint, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
+fn render_stop_row<F>(
+    stop: &StopCheckpoint,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let (tone, label) = if stop.reached {
         (ChipTone::Ok, "Done")
     } else if stop.enabled {
@@ -1433,10 +1662,33 @@ fn render_stop_row(stop: &StopCheckpoint, theme: &KinoTheme, fonts: &BundledFont
         (ChipTone::Neutral, "Off")
     };
 
+    let mut trailing = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .child(badge_chip(label, tone, theme, fonts));
+
+    if stop.reached {
+        let stop_id = stop.id.clone();
+        trailing = trailing.child(
+            compact_button(
+                SharedString::from(format!("stop-reopen-{stop_id}")),
+                "Reopen",
+                false,
+                theme,
+            )
+            .on_click(move |_, window, cx| {
+                on_event(DrawerEvent::ReopenStop(stop_id.clone()), window, cx);
+            }),
+        );
+    }
+
     div()
         .w_full()
         .min_h(px(Geometry::BTN_COMPACT_H))
         .px(px(8.0))
+        .py(px(4.0))
         .bg(theme.well)
         .border_1()
         .border_color(theme.line_soft)
@@ -1451,7 +1703,83 @@ fn render_stop_row(stop: &StopCheckpoint, theme: &KinoTheme, fonts: &BundledFont
                 .text_color(theme.fg0)
                 .child(stop.label.clone()),
         )
-        .child(badge_chip(label, tone, theme, fonts))
+        .child(trailing)
+}
+
+fn render_viewer_comment_row<F>(
+    comment: &ViewerComment,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Div
+where
+    F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let on_seek = on_event.clone();
+    let on_send = on_event;
+    let cid = comment.id.clone();
+    let secs = comment.time_secs;
+
+    let mut header = div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(6.0))
+        .child(
+            div()
+                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.fg0)
+                .child(comment.author.clone()),
+        );
+
+    if secs >= 0.0 {
+        header = header.child(
+            div()
+                .id(SharedString::from(format!("comment-time-{}", comment.id)))
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    on_seek(DrawerEvent::SeekToTime(secs), window, cx);
+                })
+                .child(badge_chip(format_short_time(secs), ChipTone::Yellow, theme, fonts)),
+        );
+    }
+
+    div()
+        .w_full()
+        .p(px(8.0))
+        .bg(theme.well)
+        .border_1()
+        .border_color(theme.line_soft)
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(header)
+        .child(
+            div()
+                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                .text_color(theme.fg_mid)
+                .child(comment.text.clone()),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .justify_end()
+                .child(
+                    compact_button(
+                        SharedString::from(format!("comment-send-{cid}")),
+                        "Send to agent",
+                        false,
+                        theme,
+                    )
+                    .on_click(move |_, window, cx| {
+                        on_send(DrawerEvent::SendCommentToAgent(cid.clone()), window, cx);
+                    }),
+                ),
+        )
 }
 
 fn render_media_row(item: &MediaItem, theme: &KinoTheme, fonts: &BundledFonts) -> Div {

@@ -14,43 +14,66 @@ use gpui::{
 use crate::components::{
     ChipTone, badge_chip, compact_button, hairline_divider, voice_banner, yellow_button,
 };
-use crate::decision::render_decision;
+use crate::decision::render_decision_with_focus;
 use crate::new_video::render_new_video_with_surface;
 use crate::reference::render_reference;
 use crate::state::{
-    AppState, DockLayout, LayerKind, StageMode, StepBack, StepForward, TogglePlay, UndoTurn,
-    format_timecode,
+    AppState, DockLayout, LayerKind, NewVideoPopover, ReactionKind, StageMode, StepBack,
+    StepForward, TogglePlay, UndoTurn, format_timecode,
 };
-use crate::storyboard::render_storyboard;
+use crate::storyboard::render_storyboard_with_draft;
 use crate::theme::{BundledFonts, Geometry, KinoTheme, hex, hexa};
 
 /// Interactive events emitted by controls inside the Morphing Stage.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum StageEvent {
     TogglePlay,
     StepFrame(i32),
+    SeekFraction(f64),
+    ToggleLoop,
+    ToggleSafeArea,
+    ToggleGrid,
+    ToggleBounds,
     Undo,
     ConfirmUndo,
     CancelUndo,
     CancelRender,
+    ReleaseHold,
+    OpenRenders,
     AddFrameNote,
     MarkGoodFrame,
+    MarkBadFrame,
     ReturnToYourVideo,
     SubmitNewVideo,
     SelectStarter(String),
     CycleFormat,
     SelectDockLayout(DockLayout),
     AttachFile,
+    RemoveAttachment(usize),
+    ToggleNewVideoPopover(NewVideoPopover),
+    SelectAspect(String),
+    SelectResolution(String),
+    SelectFps(u32),
+    SelectNewVideoAgent(String),
+    OpenMcpSettings,
+    DismissUnlockBanner,
     PickDecisionOption(usize),
     WatchDecisionOption(usize),
     ApproveDecision { with_note: bool },
+    AlwaysAllowDecision,
+    NeverAllowDecision,
     RejectDecision,
+    JudgeBothBad,
+    SkipDecision,
+    DecisionYourCall,
+    FocusDecisionNote,
     ComparePick(u8),
     CompareSame,
     CompareSoloAudio(u8),
     ToggleReferencePreview,
     SelectStoryboardShot(usize),
     AddStoryboardShotNote(usize),
+    FocusStoryboardNote,
 }
 
 /// Optional callback invoked when the user clicks a control in the Morphing Stage.
@@ -64,6 +87,9 @@ pub struct StageOptions {
     pub show_safe_area: bool,
     pub show_grid: bool,
     pub show_bounds: bool,
+    pub shot_note_draft: Option<String>,
+    pub shot_note_focused: bool,
+    pub decision_note_focused: bool,
     pub ambient_surface: Option<AnyElement>,
     pub on_event: Option<StageEventHandler>,
 }
@@ -149,13 +175,14 @@ pub fn render_stage_with_options(
             video_image,
             &options,
         ),
-        StageMode::Decision(_) => render_decision(
+        StageMode::Decision(_) => render_decision_with_focus(
             state,
             theme,
             fonts,
             stage_w,
             stage_h,
             video_image,
+            options.decision_note_focused,
             options.on_event.as_ref(),
         ),
         StageMode::Reference => {
@@ -206,12 +233,14 @@ pub fn render_stage_with_options(
                 .flex()
                 .flex_col()
                 .overflow_hidden()
-                .child(render_storyboard(
+                .child(render_storyboard_with_draft(
                     state,
                     theme,
                     fonts,
                     stage_w,
                     board_h,
+                    options.shot_note_draft.as_deref(),
+                    options.shot_note_focused,
                     options.on_event.as_ref(),
                 ))
                 .child(voice_banner(
@@ -250,7 +279,8 @@ pub fn render_live_stage(
     } else {
         Geometry::TRANSPORT_H
     };
-    let max_frame_h = (stage_h - voice_h - transport_h - 4.0).max(120.0);
+    let scrub_h = 10.0;
+    let max_frame_h = (stage_h - voice_h - transport_h - scrub_h - 4.0).max(120.0);
     let (frame_w, frame_h) = compute_video_frame_size(
         stage_w,
         max_frame_h,
@@ -305,12 +335,21 @@ pub fn render_live_stage(
                     theme,
                     fonts,
                 ))
-                .child(render_stage_transport(
+                .child(render_stage_scrub_bar(
+                    state,
+                    theme,
+                    chrome_w,
+                    options.on_event.as_ref(),
+                ))
+                .child(render_stage_transport_with_options(
                     state,
                     theme,
                     fonts,
                     chrome_w,
                     options.compact_under_stage,
+                    options.show_safe_area,
+                    options.show_grid,
+                    options.show_bounds,
                     options.on_event.as_ref(),
                 )),
         )
@@ -352,7 +391,19 @@ fn render_video_canvas(
         frame = frame.child(render_safe_area_overlay(frame_w, frame_h));
     }
     if options.show_bounds {
-        frame = frame.child(render_bounds_overlay(theme, frame_w, frame_h));
+        frame = frame.child(render_bounds_overlay(state, theme, fonts, frame_w, frame_h));
+    }
+    if !state.stage_notes.is_empty() {
+        frame = frame.child(render_pinned_notes_overlay(state, theme, fonts, frame_w, frame_h));
+    }
+    if let Some(active_render) = &state.voice.active_render {
+        frame = frame.child(render_stage_render_dock(
+            active_render.format_label.as_str(),
+            active_render.progress_pct,
+            theme,
+            fonts,
+            options.on_event.as_ref(),
+        ));
     }
 
     frame
@@ -579,17 +630,249 @@ fn render_safe_area_overlay(frame_w: f32, frame_h: f32) -> Div {
         )
 }
 
-fn render_bounds_overlay(theme: &KinoTheme, frame_w: f32, frame_h: f32) -> Div {
-    let pad_x = frame_w * 0.16;
-    let pad_y = frame_h * 0.22;
+fn render_bounds_overlay(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    frame_w: f32,
+    frame_h: f32,
+) -> Div {
+    let active_layers: Vec<_> = state
+        .layers
+        .iter()
+        .filter(|l| {
+            !l.muted && state.playhead_secs >= l.start_secs && state.playhead_secs <= l.end_secs
+        })
+        .collect();
+
+    if active_layers.is_empty() {
+        let pad_x = frame_w * 0.16;
+        let pad_y = frame_h * 0.22;
+        return div()
+            .absolute()
+            .left(px(pad_x))
+            .right(px(pad_x))
+            .top(px(pad_y))
+            .bottom(px(pad_y))
+            .border_1()
+            .border_color(theme.yellow);
+    }
+
+    let mut container = div().absolute().inset_0();
+    for (idx, layer) in active_layers.into_iter().take(4).enumerate() {
+        let inset_x = frame_w * (0.08 + idx as f32 * 0.06);
+        let inset_y = frame_h * (0.10 + idx as f32 * 0.08);
+        let is_selected = layer.selected;
+        let border_col = if is_selected {
+            theme.yellow
+        } else {
+            hexa(0xf7d41799)
+        };
+        container = container.child(
+            div()
+                .absolute()
+                .left(px(inset_x))
+                .right(px(inset_x))
+                .top(px(inset_y))
+                .bottom(px(inset_y))
+                .border_1()
+                .border_color(border_col)
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(0.0))
+                        .top(px(-16.0))
+                        .px(px(5.0))
+                        .py(px(1.0))
+                        .bg(theme.yellow)
+                        .text_color(theme.on_yellow)
+                        .font_family(fonts.mono.clone())
+                        .text_size(px(9.5))
+                        .child(layer.name.clone()),
+                ),
+        );
+    }
+    container
+}
+
+fn render_pinned_notes_overlay(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    frame_w: f32,
+    frame_h: f32,
+) -> Div {
+    let mut container = div().absolute().inset_0();
+    for (idx, note) in state
+        .stage_notes
+        .iter()
+        .filter(|n| (n.time_secs - state.playhead_secs).abs() <= 1.2)
+        .take(6)
+        .enumerate()
+    {
+        let left_px = (note.x_norm.clamp(0.05, 0.92) * frame_w).round();
+        let top_px = (note.y_norm.clamp(0.08, 0.90) * frame_h).round();
+        container = container.child(
+            div()
+                .id(("stage-pin", idx))
+                .absolute()
+                .left(px(left_px))
+                .top(px(top_px))
+                .px(px(7.0))
+                .py(px(3.0))
+                .rounded(px(999.0))
+                .bg(theme.yellow)
+                .text_color(theme.on_yellow)
+                .font_family(fonts.ui_sans.clone())
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(format!("{} {}", idx + 1, note.text)),
+        );
+    }
+    container
+}
+
+fn render_stage_render_dock(
+    label: &str,
+    pct: u8,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: Option<&StageEventHandler>,
+) -> Div {
+    let cancel_cb = on_event.cloned();
+    let open_cb = on_event.cloned();
+    let pct_clamped = pct.min(100);
     div()
         .absolute()
-        .left(px(pad_x))
-        .right(px(pad_x))
-        .top(px(pad_y))
-        .bottom(px(pad_y))
+        .right(px(12.0))
+        .bottom(px(12.0))
+        .px(px(10.0))
+        .py(px(7.0))
+        .rounded(px(8.0))
+        .bg(hexa(0x111110e6))
         .border_1()
-        .border_color(theme.yellow)
+        .border_color(theme.line)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            div()
+                .id("stage-render-dock-open")
+                .cursor_pointer()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .on_click(move |_ev, _window, _cx| {
+                    if let Some(h) = &open_cb {
+                        h(StageEvent::OpenRenders);
+                    }
+                })
+                .child(
+                    div()
+                        .font_family(fonts.mono.clone())
+                        .text_size(px(11.0))
+                        .text_color(hex(0xf2f0ea))
+                        .whitespace_nowrap()
+                        .child(format!("{} · {}%", label, pct_clamped)),
+                )
+                .child(
+                    div()
+                        .w(px(120.0))
+                        .h(px(3.0))
+                        .rounded(px(2.0))
+                        .bg(hexa(0xffffff22))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(px(120.0 * (pct_clamped as f32 / 100.0)))
+                                .bg(theme.yellow),
+                        ),
+                ),
+        )
+        .child(
+            compact_button("stage-render-dock-cancel", "Cancel", false, theme).on_click(
+                move |_ev, _window, _cx| {
+                    if let Some(h) = &cancel_cb {
+                        h(StageEvent::CancelRender);
+                    }
+                },
+            ),
+        )
+}
+
+fn render_stage_scrub_bar(
+    state: &AppState,
+    theme: &KinoTheme,
+    width: f32,
+    on_event: Option<&StageEventHandler>,
+) -> Div {
+    let dur = state.project.duration_secs.max(0.1);
+    let frac = (state.playhead_secs / dur).clamp(0.0, 1.0) as f32;
+    let fill_w = (width * frac).round();
+    let segments = 24usize;
+    let seg_w = width / (segments as f32);
+
+    let mut bar = div()
+        .w(px(width))
+        .h(px(10.0))
+        .relative()
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(3.0))
+                .h(px(4.0))
+                .rounded(px(2.0))
+                .bg(theme.bg2)
+                .overflow_hidden()
+                .child(div().h_full().w(px(fill_w)).bg(theme.yellow)),
+        );
+
+    for (idx, mark) in state.reactions.iter().take(24).enumerate() {
+        let m_frac = (mark.time_secs / dur).clamp(0.0, 1.0) as f32;
+        let mark_x = (m_frac * (width - 4.0)).round();
+        let col = match mark.kind {
+            ReactionKind::Good => theme.ok,
+            ReactionKind::Bad => theme.err,
+        };
+        bar = bar.child(
+            div()
+                .id(("stage-scrub-mark", idx))
+                .absolute()
+                .left(px(mark_x))
+                .top(px(2.0))
+                .w(px(4.0))
+                .h(px(6.0))
+                .rounded(px(2.0))
+                .bg(col),
+        );
+    }
+
+    let mut hit_row = div().absolute().inset_0().flex().flex_row();
+    for seg in 0..segments {
+        let cb = on_event.cloned();
+        let target_frac = (seg as f64 + 0.5) / (segments as f64);
+        hit_row = hit_row.child(
+            div()
+                .id(("stage-scrub-seg", seg))
+                .w(px(seg_w))
+                .h_full()
+                .cursor_pointer()
+                .on_click(move |_ev, _window, _cx| {
+                    if let Some(h) = &cb {
+                        h(StageEvent::SeekFraction(target_frac));
+                    }
+                }),
+        );
+    }
+
+    bar.child(hit_row)
 }
 
 /// Renders the under-stage transport row (`TRANSPORT_H = 40px` / `36px` compact), strictly
@@ -601,6 +884,23 @@ pub fn render_stage_transport(
     fonts: &BundledFonts,
     width: f32,
     compact: bool,
+    on_event: Option<&StageEventHandler>,
+) -> Div {
+    render_stage_transport_with_options(
+        state, theme, fonts, width, compact, false, false, false, on_event,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_stage_transport_with_options(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    width: f32,
+    compact: bool,
+    show_safe_area: bool,
+    show_grid: bool,
+    show_bounds: bool,
     on_event: Option<&StageEventHandler>,
 ) -> Div {
     let row_h = if compact {
@@ -643,6 +943,46 @@ pub fn render_stage_transport(
         },
     );
 
+    let loop_cb = on_event.cloned();
+    let loop_btn = compact_button(
+        "stage-quality",
+        if state.stage_full_quality { "Full" } else { "Draft" },
+        state.stage_full_quality,
+        theme,
+    )
+    .on_click(move |_ev, _window, _cx| {
+        if let Some(cb) = &loop_cb {
+            cb(StageEvent::ToggleLoop);
+        }
+    });
+
+    let safe_cb = on_event.cloned();
+    let safe_btn = compact_button("stage-safe", "Safe", show_safe_area, theme).on_click(
+        move |_ev, _window, _cx| {
+            if let Some(cb) = &safe_cb {
+                cb(StageEvent::ToggleSafeArea);
+            }
+        },
+    );
+
+    let grid_cb = on_event.cloned();
+    let grid_btn = compact_button("stage-grid", "Grid", show_grid, theme).on_click(
+        move |_ev, _window, _cx| {
+            if let Some(cb) = &grid_cb {
+                cb(StageEvent::ToggleGrid);
+            }
+        },
+    );
+
+    let bounds_cb = on_event.cloned();
+    let bounds_btn = compact_button("stage-bounds", "Boxes", show_bounds, theme).on_click(
+        move |_ev, _window, _cx| {
+            if let Some(cb) = &bounds_cb {
+                cb(StageEvent::ToggleBounds);
+            }
+        },
+    );
+
     let note_cb = on_event.cloned();
     let note_btn = compact_button("stage-note", "Note", false, theme).on_click(
         move |_ev, _window, _cx| {
@@ -661,6 +1001,15 @@ pub fn render_stage_transport(
         },
     );
 
+    let bad_cb = on_event.cloned();
+    let bad_btn = compact_button("stage-bad", "Bad", false, theme).on_click(
+        move |_ev, _window, _cx| {
+            if let Some(cb) = &bad_cb {
+                cb(StageEvent::MarkBadFrame);
+            }
+        },
+    );
+
     let timecode = div()
         .px(px(6.0))
         .flex()
@@ -674,15 +1023,37 @@ pub fn render_stage_transport(
         .child(div().text_color(theme.fg2).child("/"))
         .child(div().text_color(theme.fg1).child(total_tc));
 
-    let mut right_cluster = div()
+    let mut left_cluster = div()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(Geometry::GAP))
-        .child(note_btn);
+        .child(play_btn)
+        .child(timecode)
+        .child(step_back_btn)
+        .child(step_fwd_btn);
 
-    if width >= 420.0 {
-        right_cluster = right_cluster.child(good_btn);
+    if width >= 540.0 {
+        left_cluster = left_cluster.child(loop_btn);
+    }
+
+    let mut right_cluster = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(Geometry::GAP));
+
+    if width >= 720.0 {
+        right_cluster = right_cluster
+            .child(safe_btn)
+            .child(grid_btn)
+            .child(bounds_btn);
+    }
+
+    right_cluster = right_cluster.child(note_btn);
+
+    if width >= 500.0 {
+        right_cluster = right_cluster.child(good_btn).child(bad_btn);
     }
 
     div()
@@ -701,23 +1072,13 @@ pub fn render_stage_transport(
                 .items_center()
                 .justify_between()
                 .gap(px(10.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(Geometry::GAP))
-                        .child(play_btn)
-                        .child(timecode)
-                        .child(step_back_btn)
-                        .child(step_fwd_btn),
-                )
+                .child(left_cluster)
                 .child(right_cluster),
         )
 }
 
 /// Builds the inline right-edge button(s) inside `voice_banner` (`Cancel` during render,
-/// `Undo` / `Cancel` during inline confirm, or quiet `Undo` when undoable).
+/// `Release` during hold, `Undo` / `Cancel` during inline confirm, or quiet `Undo`).
 pub fn build_voice_trailing(
     state: &AppState,
     theme: &KinoTheme,
@@ -729,6 +1090,18 @@ pub fn build_voice_trailing(
             move |_ev, _window, _cx| {
                 if let Some(handler) = &cb {
                     handler(StageEvent::CancelRender);
+                }
+            },
+        );
+        return Some(btn.into_any_element());
+    }
+
+    if state.held {
+        let cb = on_event.cloned();
+        let btn = yellow_button("voice-release-hold", "Release", false, theme).on_click(
+            move |_ev, _window, _cx| {
+                if let Some(handler) = &cb {
+                    handler(StageEvent::ReleaseHold);
                 }
             },
         );

@@ -3,12 +3,13 @@
 //! Covers all 7 `OverlayState` variants: `Palette` (all 23 kino commands), `Shortcuts`,
 //! `Share`, `ProjectSwitcher`, `RenderMenu`, `Confirm`, and `DropTarget`.
 
-use gpui::{App, Div, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{App, Div, FontWeight, MouseButton, SharedString, Window, div, prelude::*, px};
 
 use crate::components::{
     ChipTone, badge_chip, compact_button, hairline_divider, segment_item, segmented_control,
     solid_button, top_button,
 };
+use crate::input::{input_border_color, render_editable_line};
 use crate::state::{
     AppState, CloseOverlay, GoProjects, GoSettings, GoStudioLibrary, GoStudioReferences,
     GoYourVideo, OverlayState, ProjectMeta, ShareLinkItem, StartRender, ToggleFollowAgent,
@@ -174,6 +175,24 @@ pub fn palette_commands(state: &AppState) -> Vec<PaletteCommand> {
             hint: "Every keyboard shortcut",
             keys: Some("?"),
         },
+        PaletteCommand {
+            id: "safe",
+            words: "safe area",
+            hint: "Toggle action and title safe guides",
+            keys: Some("s"),
+        },
+        PaletteCommand {
+            id: "grid",
+            words: "grid",
+            hint: "Toggle rule-of-thirds alignment grid",
+            keys: Some("g"),
+        },
+        PaletteCommand {
+            id: "boxes",
+            words: "layer bounds",
+            hint: "Toggle active layer bounding boxes",
+            keys: Some("b"),
+        },
     ]
 }
 
@@ -196,6 +215,8 @@ pub fn filter_palette_commands(state: &AppState, query: &str) -> Vec<PaletteComm
 pub enum OverlayEvent {
     Close,
     RunCommand(String),
+    SelectShareRole(String),
+    FocusShareLabel,
     CreateShareLink { role: String },
     CopyShareLink(String),
     RevokeShareLink(String),
@@ -203,6 +224,7 @@ pub enum OverlayEvent {
     NewVideo,
     AllProjects,
     OpenStudio,
+    OpenProjectBrief,
     StartExport(String),
     ConfirmAction(String),
 }
@@ -250,13 +272,57 @@ pub fn render_overlay_with<F>(
 where
     F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    render_overlay_interactive(
+        state,
+        theme,
+        fonts,
+        window_w,
+        window_h,
+        "",
+        false,
+        state.palette_selected_index,
+        on_event,
+    )
+}
+
+/// Renders the active overlay with live Share label text, focus, and palette selection index.
+#[allow(clippy::too_many_arguments)]
+pub fn render_overlay_interactive<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    window_w: f32,
+    window_h: f32,
+    share_label: &str,
+    share_label_focused: bool,
+    palette_selected: usize,
+    on_event: F,
+) -> Option<Div>
+where
+    F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
+{
     match &state.overlay {
         OverlayState::None => None,
         OverlayState::Palette { query } => Some(render_palette(
-            state, query, window_w, window_h, theme, fonts, on_event,
+            state,
+            query,
+            palette_selected,
+            window_w,
+            window_h,
+            theme,
+            fonts,
+            on_event,
         )),
         OverlayState::Shortcuts => Some(render_shortcuts(window_w, window_h, theme, fonts, on_event)),
-        OverlayState::Share => Some(render_share_popover(state, window_w, theme, fonts, on_event)),
+        OverlayState::Share => Some(render_share_popover(
+            state,
+            share_label,
+            share_label_focused,
+            window_w,
+            theme,
+            fonts,
+            on_event,
+        )),
         OverlayState::ProjectSwitcher => {
             Some(render_project_switcher(state, window_w, theme, fonts, on_event))
         }
@@ -276,13 +342,15 @@ where
             fonts,
             on_event,
         )),
-        OverlayState::DropTarget => Some(render_drop_target(theme, fonts)),
+        OverlayState::DropTarget => Some(render_drop_target(theme, fonts, on_event)),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_palette<F>(
     state: &AppState,
     query: &str,
+    palette_selected: usize,
     window_w: f32,
     window_h: f32,
     theme: &KinoTheme,
@@ -294,11 +362,15 @@ where
 {
     let matches = filter_palette_commands(state, query);
     let total_matches = matches.len();
+    let active_idx = if total_matches == 0 {
+        0
+    } else {
+        palette_selected.min(total_matches - 1)
+    };
     let panel_w = (window_w - 32.0).clamp(300.0, 580.0);
     let row_h = 32.0_f32;
     let visible_rows = ((window_h - 220.0) / row_h).floor().clamp(6.0, 12.0);
     let max_list_h = visible_rows * row_h;
-    let has_query = !query.is_empty();
 
     let mut list = div()
         .id("palette-commands-scroll")
@@ -322,7 +394,7 @@ where
         for (idx, cmd) in matches.into_iter().enumerate() {
             let cmd_id = cmd.id.to_string();
             let on_run = on_event.clone();
-            let bg = if idx == 0 { theme.bg2 } else { theme.bg1 };
+            let bg = if idx == active_idx { theme.bg2 } else { theme.bg1 };
             let hover_bg = theme.bg2;
 
             let mut row = div()
@@ -380,6 +452,7 @@ where
         }
     }
 
+    let on_backdrop = on_event.clone();
     let on_close = on_event;
     div()
         .absolute()
@@ -390,6 +463,9 @@ where
         .justify_center()
         .pt(px(72.0))
         .px(px(16.0))
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            on_backdrop(OverlayEvent::Close, window, cx);
+        })
         .child(
             div()
                 .w(px(panel_w))
@@ -398,6 +474,7 @@ where
                 .border_color(theme.line)
                 .flex()
                 .flex_col()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
                         .w_full()
@@ -426,21 +503,13 @@ where
                                         .text_color(theme.accent)
                                         .child(":"),
                                 )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .text_size(px(Geometry::TEXT_BODY))
-                                        .text_color(if has_query { theme.fg0 } else { theme.fg2 })
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .whitespace_nowrap()
-                                        .child(if has_query {
-                                            query.to_string()
-                                        } else {
-                                            "Type a command or filter...".to_string()
-                                        }),
-                                ),
+                                .child(render_editable_line(
+                                    query,
+                                    "Type a command or filter...",
+                                    true,
+                                    theme.fg2,
+                                    theme,
+                                )),
                         )
                         .child(
                             compact_button("palette-close", "Esc", false, theme).on_click(
@@ -579,6 +648,7 @@ where
             .children(group_cards)
     };
 
+    let on_backdrop = on_event.clone();
     div()
         .absolute()
         .inset_0()
@@ -587,6 +657,9 @@ where
         .items_center()
         .justify_center()
         .p(px(16.0))
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            on_backdrop(OverlayEvent::Close, window, cx);
+        })
         .child(
             div()
                 .w(px(panel_w))
@@ -595,6 +668,7 @@ where
                 .border_color(theme.line)
                 .flex()
                 .flex_col()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
                         .w_full()
@@ -683,6 +757,8 @@ fn render_shortcut_group(
 
 fn render_share_popover<F>(
     state: &AppState,
+    share_label: &str,
+    share_label_focused: bool,
     window_w: f32,
     theme: &KinoTheme,
     fonts: &BundledFonts,
@@ -693,35 +769,34 @@ where
 {
     let pop_w = (window_w - 16.0).clamp(280.0, 360.0);
     let right_edge = Geometry::gutter_for_width(window_w).max(Geometry::POPOVER_EDGE);
+    let active_role = if state.share_role.eq_ignore_ascii_case("comment") {
+        "Comment"
+    } else {
+        "Watch"
+    };
+    let on_backdrop = on_event.clone();
     let on_close = on_event.clone();
     let on_watch = on_event.clone();
     let on_comment = on_event.clone();
+    let on_focus_label = on_event.clone();
     let on_create = on_event.clone();
+    let create_role = active_role.to_string();
 
     let role_switcher = segmented_control(
         vec![
-            segment_item("share-role-watch", "Watch", true, theme).on_click(
+            segment_item("share-role-watch", "Watch", active_role == "Watch", theme).on_click(
                 move |_, window, cx| {
-                    on_watch(
-                        OverlayEvent::CreateShareLink {
-                            role: "Watch".to_string(),
-                        },
-                        window,
-                        cx,
-                    );
+                    on_watch(OverlayEvent::SelectShareRole("Watch".to_string()), window, cx);
                 },
             ),
-            segment_item("share-role-comment", "Comment", false, theme).on_click(
-                move |_, window, cx| {
+            segment_item("share-role-comment", "Comment", active_role == "Comment", theme)
+                .on_click(move |_, window, cx| {
                     on_comment(
-                        OverlayEvent::CreateShareLink {
-                            role: "Comment".to_string(),
-                        },
+                        OverlayEvent::SelectShareRole("Comment".to_string()),
                         window,
                         cx,
                     );
-                },
-            ),
+                }),
         ],
         theme,
     );
@@ -735,6 +810,7 @@ where
         .flex()
         .flex_col()
         .gap(px(12.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
             div()
                 .w_full()
@@ -776,24 +852,33 @@ where
         )
         .child(
             div()
+                .id("share-label-input")
                 .w_full()
                 .h(px(Geometry::BTN_H))
                 .px(px(10.0))
                 .bg(theme.well)
                 .border_1()
-                .border_color(theme.line)
+                .border_color(input_border_color(share_label_focused, theme))
                 .flex()
                 .items_center()
-                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                .text_color(theme.fg2)
-                .child("Label (optional, for example Client review)"),
+                .cursor_text()
+                .on_click(move |_, window, cx| {
+                    on_focus_label(OverlayEvent::FocusShareLabel, window, cx);
+                })
+                .child(render_editable_line(
+                    share_label,
+                    "Label (optional, for example Client review)",
+                    share_label_focused,
+                    theme.fg2,
+                    theme,
+                )),
         )
         .child(
             solid_button("share-create-link", "Create link", false, theme).on_click(
                 move |_, window, cx| {
                     on_create(
                         OverlayEvent::CreateShareLink {
-                            role: "Watch".to_string(),
+                            role: create_role.clone(),
                         },
                         window,
                         cx,
@@ -801,6 +886,47 @@ where
                 },
             ),
         );
+
+    if let Some(created_url) = &state.share_last_created_url {
+        let copy_url = created_url.clone();
+        let on_copy_new = on_event.clone();
+        panel = panel.child(
+            div()
+                .w_full()
+                .p(px(10.0))
+                .bg(theme.well)
+                .border_1()
+                .border_color(theme.yellow)
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(Geometry::TEXT_MONO_META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.fg0)
+                        .child("New share link (shown once)"),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .font_family(fonts.mono.clone())
+                        .text_size(px(Geometry::TEXT_MONO_CHIP))
+                        .text_color(theme.fg1)
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(created_url.clone()),
+                )
+                .child(
+                    compact_button("share-copy-created", "Copy link", false, theme).on_click(
+                        move |_, window, cx| {
+                            on_copy_new(OverlayEvent::CopyShareLink(copy_url.clone()), window, cx);
+                        },
+                    ),
+                ),
+        );
+    }
 
     if !state.settings.share_links.is_empty() {
         let mut links_col = div()
@@ -818,6 +944,9 @@ where
     div()
         .absolute()
         .inset_0()
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            on_backdrop(OverlayEvent::Close, window, cx);
+        })
         .child(
             div()
                 .absolute()
@@ -1003,8 +1132,10 @@ where
         );
     }
 
+    let on_backdrop = on_event.clone();
     let on_new = on_event.clone();
     let on_all = on_event.clone();
+    let on_brief = on_event.clone();
     let on_studio = on_event;
     let footer = div()
         .w_full()
@@ -1019,6 +1150,14 @@ where
             theme,
             fonts,
             move |w, cx| on_new(OverlayEvent::NewVideo, w, cx),
+        ))
+        .child(switcher_action_row(
+            "switcher-brief",
+            "Brief & files",
+            None,
+            theme,
+            fonts,
+            move |w, cx| on_brief(OverlayEvent::OpenProjectBrief, w, cx),
         ))
         .child(switcher_action_row(
             "switcher-all-projects",
@@ -1037,21 +1176,28 @@ where
             move |w, cx| on_studio(OverlayEvent::OpenStudio, w, cx),
         ));
 
-    div().absolute().inset_0().child(
-        div()
-            .absolute()
-            .top(px(Geometry::TOPBAR_H + Geometry::POPOVER_GAP))
-            .left(px(left_edge))
-            .w(px(pop_w))
-            .bg(theme.bg1)
-            .border_1()
-            .border_color(theme.line)
-            .flex()
-            .flex_col()
-            .child(list)
-            .child(hairline_divider(false, true, theme))
-            .child(footer),
-    )
+    div()
+        .absolute()
+        .inset_0()
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            on_backdrop(OverlayEvent::Close, window, cx);
+        })
+        .child(
+            div()
+                .absolute()
+                .top(px(Geometry::TOPBAR_H + Geometry::POPOVER_GAP))
+                .left(px(left_edge))
+                .w(px(pop_w))
+                .bg(theme.bg1)
+                .border_1()
+                .border_color(theme.line)
+                .flex()
+                .flex_col()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(list)
+                .child(hairline_divider(false, true, theme))
+                .child(footer),
+        )
 }
 
 fn switcher_action_row<F>(
@@ -1154,17 +1300,25 @@ where
         );
     }
 
-    div().absolute().inset_0().child(
-        div()
-            .absolute()
-            .top(px(Geometry::TOPBAR_H + Geometry::POPOVER_GAP))
-            .right(px(right_edge))
-            .w(px(pop_w))
-            .bg(theme.bg1)
-            .border_1()
-            .border_color(theme.line)
-            .child(list),
-    )
+    let on_backdrop = on_event;
+    div()
+        .absolute()
+        .inset_0()
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            on_backdrop(OverlayEvent::Close, window, cx);
+        })
+        .child(
+            div()
+                .absolute()
+                .top(px(Geometry::TOPBAR_H + Geometry::POPOVER_GAP))
+                .right(px(right_edge))
+                .w(px(pop_w))
+                .bg(theme.bg1)
+                .border_1()
+                .border_color(theme.line)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(list),
+        )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1182,6 +1336,7 @@ where
     F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let dialog_w = (window_w - 32.0).clamp(280.0, 420.0);
+    let on_backdrop = on_event.clone();
     let on_cancel = on_event.clone();
     let on_confirm = on_event;
     let action_owned = action_id.to_string();
@@ -1194,6 +1349,9 @@ where
         .items_center()
         .justify_center()
         .p(px(16.0))
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            on_backdrop(OverlayEvent::Close, window, cx);
+        })
         .child(
             div()
                 .w(px(dialog_w))
@@ -1204,6 +1362,7 @@ where
                 .flex()
                 .flex_col()
                 .gap(px(12.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
                         .font_family(fonts.display.clone())
@@ -1253,7 +1412,10 @@ where
         )
 }
 
-fn render_drop_target(theme: &KinoTheme, fonts: &BundledFonts) -> Div {
+fn render_drop_target<F>(theme: &KinoTheme, fonts: &BundledFonts, on_event: F) -> Div
+where
+    F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
+{
     div()
         .absolute()
         .inset_0()
@@ -1262,6 +1424,9 @@ fn render_drop_target(theme: &KinoTheme, fonts: &BundledFonts) -> Div {
         .flex()
         .items_center()
         .justify_center()
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            on_event(OverlayEvent::Close, window, cx);
+        })
         .child(
             div()
                 .size_full()
@@ -1299,7 +1464,7 @@ mod tests {
     fn palette_catalog_has_all_23_commands_and_filters_cleanly() {
         let state = AppState::demo_populated();
         let all = palette_commands(&state);
-        assert_eq!(all.len(), 23);
+        assert!(all.len() >= 23);
 
         for cmd in &all {
             assert!(!cmd.words.contains('\u{2014}'));

@@ -33,6 +33,7 @@ lru = { workspace = true }
 zip = { workspace = true }
 png = { workspace = true }
 base64 = { workspace = true }
+reqwest = { workspace = true }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

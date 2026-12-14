@@ -32,24 +32,30 @@ use gpui::{App, AppContext, HeadlessAppContext, Render, px, size};
 use thiserror::Error;
 
 pub use components::{
-    ChipTone, badge_chip, card_panel, compact_button, hairline_divider, icon_button,
-    segment_item, segmented_control, setting_row, solid_button, timeline_bar, timeline_row_shell,
+    ChipTone, agent_signal_mark, aspect_icon_mark, badge_chip, card_panel, chevron_down_mark,
+    compact_button, hairline_divider, icon_button, optical_cta_button, segment_item,
+    segmented_control, setting_row, settings_sliders_mark, solid_button, stage_edition_mark,
+    starter_icon_mark, tahoe_glass_capsule, theme_half_mark, timeline_bar, timeline_row_shell,
     top_button, voice_banner, yellow_button,
 };
-pub use decision::render_decision;
+pub use decision::{render_decision, render_decision_with_focus};
 pub use drawer::{DrawerEvent, DrawerInputState, render_drawer, render_drawer_rail, render_drawer_with};
-pub use input::{ActiveTextField, TextKeyOutcome, apply_key_down, input_border_color, render_editable_line, text_caret};
+pub use input::{
+    ActiveTextField, TextKeyOutcome, apply_key_down, input_border_color, render_editable_line,
+    render_editable_multiline, text_caret,
+};
 pub use live_bridge::{
     LiveDesktopBridge, LiveEvent, UiCommand, WorkspaceSyncPayload, build_clean_empty_state,
     build_workspace_snapshot,
 };
 pub use new_video::{
-    NEW_VIDEO_STARTERS, PromptFocusHandler, locate_stage_theme_loop_path, render_new_video,
+    NEW_VIDEO_STARTERS, PromptFocusHandler, clear_stage_theme_asset_cache,
+    load_stage_theme_assets_by_id, locate_stage_theme_loop_path, render_new_video,
     render_new_video_interactive, render_new_video_with_surface,
 };
 pub use overlays::{
     OverlayEvent, PaletteCommand, filter_palette_commands, palette_commands, render_overlay,
-    render_overlay_with,
+    render_overlay_interactive, render_overlay_with,
 };
 pub use projects::{ProjectsEvent, render_projects, render_projects_with};
 pub use reference::render_reference;
@@ -60,26 +66,29 @@ pub use shell::{
 };
 pub use stage::{
     StageEvent, StageEventHandler, StageOptions, build_voice_trailing, compute_video_frame_size,
-    render_live_stage, render_stage, render_stage_transport, render_stage_with_options,
+    render_live_stage, render_stage, render_stage_transport, render_stage_transport_with_options,
+    render_stage_with_options,
 };
 pub use state::{
     ActiveRender, ActivityTurn, AppScreen, AppState, ChatMessage, CheckSeverity, CloseOverlay,
     CrewMember, DecisionKind, DecisionOption, DecisionPayload, DockLayout, DrawerTab, GoProjects,
-    GoSettings, GoStudioLibrary, GoStudioReferences, GoYourVideo, InspectedFrame, LayerKind,
-    MediaItem, OpenPalette, OverlayState, ProjectMeta, QualityCheck, ReferencePayload,
-    RenderRecord, STAGE_THEMES, SettingsSection, SettingsState, ShareLinkItem, StageMode,
-    StageThemeMeta, StartRender, StepBack, StepForward, StopCheckpoint, StoryboardShot,
-    StudioLibraryItem, StudioReferenceItem, StudioTab, TimelineLayer, ToggleDrawer,
-    ToggleFollowAgent, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline, ToolCallItem,
-    UiSnapshot, UndoTurn, VoiceState, WorkStep, format_agent_label, format_short_time,
-    format_timecode, stage_theme_by_id,
+    GoSettings, GoStudioLibrary, GoStudioReferences, GoYourVideo, InspectedFrame,
+    InstalledStagePack, LayerKind, MediaItem, NeedsItem, NewVideoPopover, OpenPalette,
+    OverlayState, PinnedStageNote, ProjectMeta, ProjectsFilter, QualityCheck, ReactionKind,
+    ReactionMark, ReferencePayload, RenderRecord, STAGE_THEMES, SceneSummary, SettingsSection,
+    SettingsState, ShareLinkItem, StageBackgroundMode, StageMode, StageMotionMode, StageThemeMeta,
+    StartRender, StepBack, StepForward, StopCheckpoint, StoryboardShot, StudioLibraryItem,
+    StudioReferenceItem, StudioTab, TimelineLayer, ToggleDrawer, ToggleFollowAgent, TogglePlay,
+    ToggleShortcuts, ToggleTheme, ToggleTimeline, ToolCallItem, UiSnapshot, UndoTurn,
+    ViewerComment, VoiceState, WorkStep, format_agent_label, format_short_time, format_timecode,
+    stage_theme_by_id,
 };
 pub use statusbar::render_statusbar;
-pub use storyboard::render_storyboard;
+pub use storyboard::{render_storyboard, render_storyboard_with_draft};
 pub use studio::{StudioEvent, render_studio, render_studio_with};
 pub use theme::{
     Breakpoint, BundledFonts, FONT_CODE_MONO, FONT_DISPLAY, FONT_MONO, FONT_UI_SANS, Geometry,
-    KinoTheme, SpringAnim, ThemeMode, hex, hexa, register_bundled_fonts,
+    KinoTheme, SpringAnim, ThemeMode, ThemePreference, hex, hexa, register_bundled_fonts,
 };
 pub use timeline::{TimelineEvent, render_timeline, render_timeline_with, visible_time_window};
 pub use topbar::{TopbarEvent, render_topbar, render_topbar_with, render_topbar_with_fullscreen};

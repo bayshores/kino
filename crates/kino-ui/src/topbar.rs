@@ -5,15 +5,19 @@
 //! width thresholds so no button ever clips or wraps at any breakpoint.
 
 use gpui::{
-    AnyElement, App, Div, FontWeight, Hsla, SharedString, Stateful, Window, div, prelude::*, px,
-    relative,
+    AnyElement, App, Div, FontWeight, Hsla, MouseButton, SharedString, Stateful, Window, div,
+    hsla, prelude::*, px, relative,
 };
 
-use crate::components::{ChipTone, badge_chip, solid_button, top_button};
+use crate::components::{
+    ChipTone, badge_chip, chevron_down_mark, settings_sliders_mark, solid_button,
+    stage_edition_mark, tahoe_glass_capsule, theme_half_mark, top_button,
+};
+use crate::new_video::load_stage_theme_assets_by_id;
 use crate::state::{
     ActiveRender, AppScreen, AppState, GoProjects, GoSettings, GoYourVideo, OverlayState,
-    StageMode, StartRender, ToggleDrawer, ToggleFollowAgent, ToggleTheme, ToggleTimeline,
-    format_agent_label,
+    StageBackgroundMode, StageMode, StartRender, ToggleDrawer, ToggleFollowAgent, ToggleTheme,
+    ToggleTimeline, format_agent_label,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode};
 
@@ -21,6 +25,7 @@ use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TopbarEvent {
     GoYourVideo,
+    GoProjects,
     ToggleProjectSwitcher,
     ToggleTimeline,
     ToggleDrawer,
@@ -28,10 +33,15 @@ pub enum TopbarEvent {
     ToggleHold,
     ToggleShare,
     OpenSettings,
+    OpenAppearanceSettings,
+    CycleStageEdition,
     OpenUpdates,
     OpenCrewActivity,
     ToggleTheme,
     ToggleRenderMenu,
+    OpenRenders,
+    StopRecording,
+    OpenNeeds,
 }
 
 /// Renders the fixed-height (`52px`) topbar with macOS traffic-light clearance.
@@ -61,20 +71,30 @@ pub fn render_topbar_with_fullscreen(
         fullscreen,
         |event, window, cx| match event {
             TopbarEvent::GoYourVideo => window.dispatch_action(Box::new(GoYourVideo), cx),
-            TopbarEvent::ToggleProjectSwitcher => window.dispatch_action(Box::new(GoProjects), cx),
+            TopbarEvent::GoProjects | TopbarEvent::ToggleProjectSwitcher => {
+                window.dispatch_action(Box::new(GoProjects), cx);
+            }
             TopbarEvent::ToggleTimeline => window.dispatch_action(Box::new(ToggleTimeline), cx),
-            TopbarEvent::ToggleDrawer | TopbarEvent::OpenCrewActivity => {
+            TopbarEvent::ToggleDrawer
+            | TopbarEvent::OpenCrewActivity
+            | TopbarEvent::OpenNeeds
+            | TopbarEvent::OpenRenders => {
                 window.dispatch_action(Box::new(ToggleDrawer), cx);
             }
             TopbarEvent::ToggleFollowAgent => {
                 window.dispatch_action(Box::new(ToggleFollowAgent), cx);
             }
-            TopbarEvent::OpenSettings | TopbarEvent::OpenUpdates => {
+            TopbarEvent::OpenSettings
+            | TopbarEvent::OpenAppearanceSettings
+            | TopbarEvent::OpenUpdates => {
                 window.dispatch_action(Box::new(GoSettings), cx);
             }
             TopbarEvent::ToggleTheme => window.dispatch_action(Box::new(ToggleTheme), cx),
             TopbarEvent::ToggleRenderMenu => window.dispatch_action(Box::new(StartRender), cx),
-            TopbarEvent::ToggleHold | TopbarEvent::ToggleShare => {}
+            TopbarEvent::ToggleHold
+            | TopbarEvent::ToggleShare
+            | TopbarEvent::CycleStageEdition
+            | TopbarEvent::StopRecording => {}
         },
     )
 }
@@ -128,21 +148,41 @@ where
     };
 
     let mut bar = div()
+        .relative()
         .w_full()
         .h(px(Geometry::TOPBAR_H))
         .flex_shrink_0()
         .pl(px(left_pad))
         .pr(px(right_pad))
-        .bg(theme.bg0)
-        .border_b_1()
-        .border_color(theme.line_soft)
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
         .gap(px(if tight { 6.0 } else { 10.0 }))
-        .overflow_hidden()
-        .child(left);
+        .overflow_hidden();
+
+    if !is_new_video {
+        bar = bar.bg(theme.bg0);
+    }
+
+    // macOS Tahoe frosted glass traffic-light capsule behind native macOS window buttons.
+    // Hidden in fullscreen and never draws fake colored dots.
+    if !fullscreen {
+        bar = bar.child(
+            div()
+                .absolute()
+                .left(px(10.0))
+                .top(px(9.0))
+                .w(px(70.0))
+                .h(px(Geometry::BTN_H))
+                .rounded(px(999.0))
+                .bg(theme.tahoe_glass_bg)
+                .border_1()
+                .border_color(theme.tahoe_glass_border),
+        );
+    }
+
+    bar = bar.child(left);
 
     if let Some(center_el) = center {
         bar = bar.child(center_el);
@@ -167,41 +207,38 @@ where
     F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let on_brand = on_event.clone();
-    let mut left = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(if narrow { 6.0 } else { gap + 2.0 }))
-        .min_w(px(0.0))
-        .flex_shrink_0()
+    let mut brand_capsule = tahoe_glass_capsule(theme)
+        .px(px(10.0))
+        .gap(px(8.0))
         .child(
             div()
                 .id("topbar-brand")
                 .font_family(fonts.display.clone())
-                .text_size(px(Geometry::TEXT_BRAND))
+                .text_size(px(15.0))
                 .font_weight(FontWeight::EXTRA_BOLD)
-                .text_color(theme.fg0)
+                .text_color(theme.dock_ink)
                 .whitespace_nowrap()
                 .cursor_pointer()
-                .on_click(move |_, window, cx| on_brand(TopbarEvent::GoYourVideo, window, cx))
+                .on_click(move |_, window, cx| on_brand(TopbarEvent::GoProjects, window, cx))
                 .child("kino"),
         );
 
     if !narrow && !state.app_version.is_empty() {
-        left = left.child(badge_chip(
-            state.app_version.clone(),
-            ChipTone::Neutral,
-            theme,
-            fonts,
-        ));
+        brand_capsule = brand_capsule.child(
+            div()
+                .px(px(7.0))
+                .py(px(2.0))
+                .rounded(px(999.0))
+                .bg(theme.dock_pill_bg)
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.dock_ink_mid)
+                .whitespace_nowrap()
+                .child(format!("alpha v{}", state.app_version)),
+        );
     }
 
-    if is_secondary {
-        let on_back = on_event;
-        let back = top_button("topbar-your-video", "Your video", false, theme)
-            .on_click(move |_, window, cx| on_back(TopbarEvent::GoYourVideo, window, cx));
-        left = left.child(back);
-    } else if !is_new_video || !state.projects.is_empty() {
+    if !is_secondary && (!is_new_video || !state.projects.is_empty()) {
         let max_w = if narrow {
             104.0
         } else if compact {
@@ -210,14 +247,39 @@ where
             176.0
         };
         let label = if is_new_video {
-            "Projects".to_string()
+            "New video".to_string()
         } else {
             state.project.title.clone()
         };
         let active = matches!(state.overlay, OverlayState::ProjectSwitcher);
-        left = left.child(render_project_switcher(
-            label, max_w, active, theme, on_event,
+        brand_capsule = brand_capsule.child(render_project_switcher(
+            label, max_w, active, theme, on_event.clone(),
         ));
+    }
+
+    let mut left = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(if narrow { 6.0 } else { gap + 2.0 }))
+        .min_w(px(0.0))
+        .flex_shrink_0()
+        .child(brand_capsule);
+
+    if is_secondary {
+        let on_back = on_event;
+        let hover_bg = theme.tahoe_glass_hover;
+        let back = tahoe_glass_capsule(theme)
+            .id("topbar-your-video")
+            .px(px(12.0))
+            .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.dock_ink)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            .on_click(move |_, window, cx| on_back(TopbarEvent::GoYourVideo, window, cx))
+            .child("← Your video");
+        left = left.child(back);
     }
 
     left
@@ -233,24 +295,26 @@ fn render_project_switcher<F>(
 where
     F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let border = if active { theme.accent } else { theme.line };
-    let bg = if active { theme.bg2 } else { theme.bg0 };
-    let hover_bg = if active { theme.bg2 } else { theme.bg1 };
+    let bg = if active {
+        theme.dock_pill_active
+    } else {
+        hsla(0.0, 0.0, 0.0, 0.0)
+    };
+    let hover_bg = theme.dock_pill_hover;
 
     div()
         .id("topbar-project-switcher")
-        .h(px(Geometry::BTN_H))
+        .h(px(26.0))
         .max_w(px(max_w))
-        .px(px(10.0))
+        .px(px(8.0))
+        .rounded(px(999.0))
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(Geometry::GAP))
+        .gap(px(5.0))
         .bg(bg)
-        .border_1()
-        .border_color(border)
-        .text_color(theme.fg0)
-        .text_size(px(Geometry::TEXT_BODY))
+        .text_color(theme.dock_ink_mid)
+        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
@@ -264,13 +328,7 @@ where
                 .whitespace_nowrap()
                 .child(title),
         )
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(Geometry::TEXT_MONO_CHIP))
-                .text_color(theme.fg1)
-                .child("v"),
-        )
+        .child(chevron_down_mark(theme.dock_ink_muted))
 }
 
 fn render_crew_chips<F>(
@@ -313,34 +371,99 @@ where
 fn render_new_video_right<F>(
     state: &AppState,
     theme: &KinoTheme,
-    window_w: f32,
-    gap: f32,
+    _window_w: f32,
+    _gap: f32,
     on_event: F,
 ) -> Div
 where
     F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let settings_active = matches!(state.screen, AppScreen::Settings(_));
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(gap))
-        .flex_shrink_0()
-        .child(render_settings_icon(
-            settings_active,
-            window_w,
-            theme,
-            on_event.clone(),
-        ))
-        .child(render_theme_icon(theme, window_w, on_event))
+    let mut capsule = tahoe_glass_capsule(theme).px(px(5.0)).gap(px(3.0));
+
+    if state.settings.stage_mode != StageBackgroundMode::Plain {
+        let assets = load_stage_theme_assets_by_id(&state.settings.stage_theme_id);
+        let on_cycle = on_event.clone();
+        let on_right_click = on_event.clone();
+        let hover_bg = theme.dock_pill_hover;
+        capsule = capsule.child(
+            div()
+                .id("topbar-stage-edition")
+                .h(px(26.0))
+                .px(px(9.0))
+                .rounded(px(999.0))
+                .bg(theme.dock_pill_bg)
+                .text_color(theme.dock_ink)
+                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                .font_weight(FontWeight::MEDIUM)
+                .whitespace_nowrap()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                    on_right_click(TopbarEvent::OpenAppearanceSettings, window, cx);
+                })
+                .on_click(move |ev, window, cx| {
+                    if ev.modifiers().alt {
+                        on_cycle(TopbarEvent::OpenAppearanceSettings, window, cx);
+                    } else {
+                        on_cycle(TopbarEvent::CycleStageEdition, window, cx);
+                    }
+                })
+                .child(stage_edition_mark(theme.dock_ink_mid))
+                .child(assets.name),
+        );
+    }
+
+    let on_theme = on_event.clone();
+    let on_settings = on_event;
+    let hover_bg = theme.dock_pill_hover;
+    let settings_bg = if settings_active {
+        theme.dock_pill_active
+    } else {
+        hsla(0.0, 0.0, 0.0, 0.0)
+    };
+
+    capsule
+        .child(
+            div()
+                .id("topbar-theme")
+                .w(px(26.0))
+                .h(px(26.0))
+                .rounded(px(999.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .on_click(move |_, window, cx| on_theme(TopbarEvent::ToggleTheme, window, cx))
+                .child(theme_half_mark(theme.dock_ink)),
+        )
+        .child(
+            div()
+                .id("topbar-settings")
+                .w(px(26.0))
+                .h(px(26.0))
+                .rounded(px(999.0))
+                .bg(settings_bg)
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .on_click(move |_, window, cx| on_settings(TopbarEvent::OpenSettings, window, cx))
+                .child(settings_sliders_mark(theme.dock_ink)),
+        )
 }
 
 fn render_secondary_right<F>(
     state: &AppState,
     theme: &KinoTheme,
     fonts: &BundledFonts,
-    window_w: f32,
+    _window_w: f32,
     tight: bool,
     gap: f32,
     on_event: F,
@@ -366,14 +489,51 @@ where
         ));
     }
 
-    right
-        .child(render_settings_icon(
-            settings_active,
-            window_w,
-            theme,
-            on_event.clone(),
-        ))
-        .child(render_theme_icon(theme, window_w, on_event))
+    let on_theme = on_event.clone();
+    let on_settings = on_event;
+    let hover_bg = theme.dock_pill_hover;
+    let settings_bg = if settings_active {
+        theme.dock_pill_active
+    } else {
+        hsla(0.0, 0.0, 0.0, 0.0)
+    };
+
+    right.child(
+        tahoe_glass_capsule(theme)
+            .px(px(5.0))
+            .gap(px(3.0))
+            .child(
+                div()
+                    .id("topbar-theme")
+                    .w(px(26.0))
+                    .h(px(26.0))
+                    .rounded(px(999.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_click(move |_, window, cx| on_theme(TopbarEvent::ToggleTheme, window, cx))
+                    .child(theme_half_mark(theme.dock_ink)),
+            )
+            .child(
+                div()
+                    .id("topbar-settings")
+                    .w(px(26.0))
+                    .h(px(26.0))
+                    .rounded(px(999.0))
+                    .bg(settings_bg)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_click(move |_, window, cx| {
+                        on_settings(TopbarEvent::OpenSettings, window, cx);
+                    })
+                    .child(settings_sliders_mark(theme.dock_ink)),
+            ),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -462,8 +622,68 @@ where
             on_event.clone(),
         ));
 
+    let needs_count = if !state.needs_items.is_empty() {
+        state.needs_items.len()
+    } else if state.decision.is_some() {
+        1
+    } else {
+        0
+    };
+    if needs_count > 0 {
+        let on_needs = on_event.clone();
+        let label = if needs_count == 1 {
+            "Needs you".to_string()
+        } else {
+            format!("Needs you ({needs_count})")
+        };
+        right = right.child(
+            div()
+                .id("topbar-needs-bar")
+                .h(px(Geometry::BTN_H))
+                .px(px(11.0))
+                .rounded(px(999.0))
+                .bg(theme.needs_orange)
+                .text_color(theme.on_needs_orange)
+                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                .font_weight(FontWeight::SEMIBOLD)
+                .whitespace_nowrap()
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.9))
+                .on_click(move |_, window, cx| on_needs(TopbarEvent::OpenNeeds, window, cx))
+                .child(label),
+        );
+    }
+
     if state.recording {
-        right = right.child(badge_chip("REC", ChipTone::Rec, theme, fonts));
+        let on_stop_rec = on_event.clone();
+        let mins = state.recording_elapsed_secs / 60;
+        let secs = state.recording_elapsed_secs % 60;
+        right = right.child(
+            div()
+                .id("topbar-recording-stop")
+                .h(px(Geometry::BTN_H))
+                .px(px(11.0))
+                .rounded(px(999.0))
+                .bg(theme.rec)
+                .text_color(theme.on_rec)
+                .font_family(fonts.mono.clone())
+                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                .font_weight(FontWeight::SEMIBOLD)
+                .whitespace_nowrap()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.9))
+                .on_click(move |_, window, cx| {
+                    on_stop_rec(TopbarEvent::StopRecording, window, cx);
+                })
+                .child(format!("REC {mins:02}:{secs:02}"))
+                .child("Stop"),
+        );
     }
 
     let share_active = matches!(state.overlay, OverlayState::Share);
@@ -602,7 +822,7 @@ where
             btn.w(px(Geometry::icon_btn_w_for_width(window_w)))
                 .child(hold_glyph(theme.on_yellow))
         } else {
-            btn.px(px(10.0)).child("Hold")
+            btn.px(px(10.0)).child("Release")
         }
     } else if compact {
         icon_slot("topbar-hold", false, window_w, theme, hold_glyph(theme.fg0))
@@ -653,7 +873,7 @@ where
             .overflow_hidden()
             .cursor_pointer()
             .hover(|s| s.opacity(0.9))
-            .on_click(move |_, window, cx| on_event(TopbarEvent::ToggleRenderMenu, window, cx))
+            .on_click(move |_, window, cx| on_event(TopbarEvent::OpenRenders, window, cx))
             .child(label)
             .child(
                 div()
@@ -666,7 +886,7 @@ where
             )
     } else {
         solid_button("topbar-render", "Render", false, theme)
-            .on_click(move |_, window, cx| on_event(TopbarEvent::ToggleRenderMenu, window, cx))
+            .on_click(move |_, window, cx| on_event(TopbarEvent::OpenRenders, window, cx))
     }
 }
 

@@ -7,6 +7,7 @@
 use gpui::{AnyElement, Div, ElementId, FontWeight, SharedString, div, prelude::*, px};
 
 use crate::components::{ChipTone, badge_chip, compact_button, hairline_divider};
+use crate::input::{input_border_color, render_editable_line};
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{AppState, GoYourVideo, StoryboardShot, format_short_time};
 use crate::theme::{BundledFonts, Geometry, KinoTheme, hex, hexa};
@@ -18,6 +19,21 @@ pub fn render_storyboard(
     fonts: &BundledFonts,
     stage_w: f32,
     stage_h: f32,
+    on_event: Option<&StageEventHandler>,
+) -> AnyElement {
+    render_storyboard_with_draft(state, theme, fonts, stage_w, stage_h, None, false, on_event)
+}
+
+/// Renders the in-stage Storyboard with an optional active note draft and focus indicator.
+#[allow(clippy::too_many_arguments)]
+pub fn render_storyboard_with_draft(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    stage_w: f32,
+    stage_h: f32,
+    shot_note_draft: Option<&str>,
+    note_focused: bool,
     on_event: Option<&StageEventHandler>,
 ) -> AnyElement {
     let return_cb = on_event.cloned();
@@ -127,11 +143,13 @@ pub fn render_storyboard(
 
     let strip_gap = 8.0;
     let total_gaps = strip_gap * (shot_count.saturating_sub(1) as f32);
-    let inner_w = (stage_w - 24.0 - total_gaps).max(200.0);
+    let min_strip_w = (shot_count as f32) * 144.0 + total_gaps;
+    let inner_w = (stage_w - 24.0 - total_gaps).max(min_strip_w - total_gaps).max(200.0);
     let widths = compute_proportional_widths(&state.storyboard, total_secs, inner_w);
     let preview_h = (stage_h - 210.0).clamp(92.0, 210.0);
 
     let filmstrip = div()
+        .id("storyboard-filmstrip")
         .flex_1()
         .min_h(px(0.0))
         .w_full()
@@ -143,7 +161,7 @@ pub fn render_storyboard(
         .flex_row()
         .items_stretch()
         .gap(px(strip_gap))
-        .overflow_hidden()
+        .overflow_x_scroll()
         .children(
             state
                 .storyboard
@@ -162,7 +180,15 @@ pub fn render_storyboard(
                 }),
         );
 
-    let note_bar = render_inline_shot_note(selected_pos, selected_shot, theme, fonts, on_event);
+    let note_bar = render_inline_shot_note(
+        selected_pos,
+        selected_shot,
+        shot_note_draft,
+        note_focused,
+        theme,
+        fonts,
+        on_event,
+    );
 
     div()
         .w(px(stage_w))
@@ -339,33 +365,34 @@ fn render_shot_card(
 fn render_inline_shot_note(
     selected_idx: usize,
     shot: &StoryboardShot,
+    draft: Option<&str>,
+    note_focused: bool,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     on_event: Option<&StageEventHandler>,
 ) -> Div {
     let note_cb = on_event.cloned();
-    let note_btn_label = if shot.note.is_some() {
-        "Edit note"
+    let focus_cb = on_event.cloned();
+    let active_value = if note_focused {
+        draft.unwrap_or("")
+    } else if let Some(d) = draft.filter(|s| !s.is_empty()) {
+        d
+    } else {
+        shot.note.as_deref().unwrap_or("")
+    };
+    let placeholder = format!("Write a note for Shot {} ({})...", shot.index, shot.title);
+    let note_btn_label = if !active_value.trim().is_empty() {
+        "Save note"
     } else {
         "Add note"
     };
-    let note_btn = compact_button("board-shot-note", note_btn_label, false, theme).on_click(
+    let note_btn = compact_button("board-shot-note", note_btn_label, note_focused, theme).on_click(
         move |_ev, _window, _cx| {
             if let Some(handler) = &note_cb {
                 handler(StageEvent::AddStoryboardShotNote(selected_idx));
             }
         },
     );
-
-    let note_text = shot
-        .note
-        .clone()
-        .unwrap_or_else(|| format!("Add a note on Shot {} ({})", shot.index, shot.title));
-    let note_color = if shot.note.is_some() {
-        theme.fg0
-    } else {
-        theme.fg1
-    };
 
     div()
         .w_full()
@@ -383,29 +410,38 @@ fn render_inline_shot_note(
                 .items_center()
                 .justify_between()
                 .gap(px(12.0))
+                .child(badge_chip(
+                    format!("Shot {}", shot.index),
+                    ChipTone::Neutral,
+                    theme,
+                    fonts,
+                ))
                 .child(
                     div()
+                        .id("board-shot-note-input")
                         .flex_1()
                         .min_w(px(0.0))
+                        .h(px(Geometry::BTN_H))
+                        .px(px(10.0))
+                        .bg(theme.well)
+                        .border_1()
+                        .border_color(input_border_color(note_focused, theme))
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(10.0))
-                        .child(badge_chip(
-                            format!("Shot {}", shot.index),
-                            ChipTone::Neutral,
+                        .cursor_text()
+                        .on_click(move |_ev, _window, _cx| {
+                            if let Some(handler) = &focus_cb {
+                                handler(StageEvent::FocusStoryboardNote);
+                            }
+                        })
+                        .child(render_editable_line(
+                            active_value,
+                            &placeholder,
+                            note_focused,
+                            theme.fg1,
                             theme,
-                            fonts,
-                        ))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .text_size(px(Geometry::TEXT_BODY))
-                                .text_color(note_color)
-                                .truncate()
-                                .child(note_text),
-                        ),
+                        )),
                 )
                 .child(note_btn),
         )

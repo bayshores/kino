@@ -4,10 +4,11 @@
 //! border weights, or theme-dependent ink colors.
 
 use gpui::{
-    AnyElement, Div, ElementId, FontWeight, SharedString, Stateful, div, hsla, prelude::*, px,
+    AnyElement, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, div, hsla, prelude::*,
+    px,
 };
 
-use crate::state::VoiceState;
+use crate::state::{DockLayout, VoiceState};
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode};
 
 /// Semantic chip tone for `badge_chip`.
@@ -511,4 +512,337 @@ pub fn timeline_bar(
         .w(px(width_px.max(4.0)))
         .h(px(Geometry::TIMELINE_BAR_H))
         .bg(color)
+}
+
+/// Frosted Tahoe glass pill capsule used in Topbar (`34px` tall, `999px` radius, zero 1px dividers).
+pub fn tahoe_glass_capsule(theme: &KinoTheme) -> Div {
+    let mut pill = div()
+        .h(px(Geometry::BTN_H))
+        .rounded(px(999.0))
+        .bg(theme.tahoe_glass_bg)
+        .border_1()
+        .border_color(theme.tahoe_glass_border)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .px(px(6.0));
+    if !theme.reduce_transparency {
+        pill = pill.relative();
+    }
+    pill
+}
+
+/// Custom 3-bar kinetic signal mark (replaces circular green status dots everywhere).
+pub fn agent_signal_mark(color: Hsla) -> Div {
+    div()
+        .w(px(12.0))
+        .h(px(12.0))
+        .flex()
+        .flex_row()
+        .items_end()
+        .justify_center()
+        .gap(px(2.0))
+        .pb(px(1.0))
+        .child(div().w(px(2.0)).h(px(4.0)).rounded(px(1.0)).bg(color))
+        .child(div().w(px(2.0)).h(px(7.0)).rounded(px(1.0)).bg(color))
+        .child(div().w(px(2.0)).h(px(10.0)).rounded(px(1.0)).bg(color))
+}
+
+/// Custom minimal stage-frame geometric mark for the Topbar Stage Edition pill.
+pub fn stage_edition_mark(color: Hsla) -> Div {
+    div()
+        .w(px(12.0))
+        .h(px(10.0))
+        .rounded(px(2.5))
+        .border_1()
+        .border_color(color)
+        .flex()
+        .items_end()
+        .justify_end()
+        .p(px(1.5))
+        .child(div().w(px(4.0)).h(px(2.0)).rounded(px(1.0)).bg(color))
+}
+
+/// Custom minimal aspect-ratio frame mark for the New Video format picker.
+pub fn aspect_icon_mark(aspect: &str, color: Hsla) -> Div {
+    let (w, h) = match aspect {
+        "9:16" => (8.0, 12.0),
+        "1:1" => (10.0, 10.0),
+        "4:5" => (9.0, 11.0),
+        _ => (13.0, 9.0),
+    };
+    div()
+        .w(px(14.0))
+        .h(px(14.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .w(px(w))
+                .h(px(h))
+                .rounded(px(2.0))
+                .border_1()
+                .border_color(color),
+        )
+}
+
+/// Custom crisp geometric starter glyph (no Lucide/Phosphor stock icons).
+pub fn starter_icon_mark(index: usize, color: Hsla) -> Div {
+    let shell = div()
+        .w(px(12.0))
+        .h(px(12.0))
+        .flex()
+        .items_center()
+        .justify_center();
+    match index {
+        // 3D scene: nested architectural cube
+        0 => shell.child(
+            div()
+                .w(px(9.0))
+                .h(px(9.0))
+                .rounded(px(2.0))
+                .border_1()
+                .border_color(color)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().w(px(3.5)).h(px(3.5)).bg(color)),
+        ),
+        // Hand-drawn: twin diagonal ink strokes
+        1 => shell.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(div().w(px(9.0)).h(px(1.5)).rounded(px(1.0)).bg(color))
+                .child(div().w(px(6.0)).h(px(1.5)).rounded(px(1.0)).bg(color)),
+        ),
+        // Screen recording: nested display frame
+        2 => shell.child(
+            div()
+                .w(px(10.0))
+                .h(px(7.5))
+                .rounded(px(1.5))
+                .border_1()
+                .border_color(color)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().w(px(3.0)).h(px(3.0)).rounded(px(1.5)).bg(color)),
+        ),
+        // Subject cut-out: silhouetted foreground slab
+        3 => shell.child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(1.5))
+                .child(div().w(px(4.0)).h(px(4.0)).rounded(px(2.0)).bg(color))
+                .child(div().w(px(8.0)).h(px(3.5)).rounded(px(1.5)).bg(color)),
+        ),
+        // Rive animation: three keyframe nodes on a motion rail
+        _ => shell.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(1.5))
+                .child(div().w(px(2.5)).h(px(2.5)).rounded(px(1.0)).bg(color))
+                .child(div().w(px(3.5)).h(px(1.5)).bg(color))
+                .child(div().w(px(3.0)).h(px(3.0)).rounded(px(1.0)).bg(color)),
+        ),
+    }
+}
+
+/// Custom minimal downward chevron built from clean geometry (never ASCII "v").
+pub fn chevron_down_mark(color: Hsla) -> Div {
+    div()
+        .w(px(10.0))
+        .h(px(10.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(1.0))
+        .child(
+            div()
+                .w(px(6.0))
+                .h(px(1.5))
+                .rounded(px(1.0))
+                .bg(color)
+                .opacity(0.85),
+        )
+        .child(div().w(px(3.0)).h(px(1.5)).rounded(px(1.0)).bg(color))
+}
+
+/// Custom optical half-moon theme mark (no nested square blocks).
+pub fn theme_half_mark(color: Hsla) -> Div {
+    div()
+        .w(px(13.0))
+        .h(px(13.0))
+        .rounded(px(999.0))
+        .border_1()
+        .border_color(color)
+        .overflow_hidden()
+        .flex()
+        .flex_row()
+        .child(div().w(px(6.0)).h_full().bg(color))
+}
+
+/// Custom two-track settings sliders mark.
+pub fn settings_sliders_mark(color: Hsla) -> Div {
+    div()
+        .w(px(13.0))
+        .h(px(12.0))
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap(px(3.0))
+        .child(
+            div()
+                .w_full()
+                .h(px(2.0))
+                .relative()
+                .flex()
+                .items_center()
+                .child(div().w_full().h(px(1.2)).bg(color).opacity(0.6))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(2.5))
+                        .w(px(3.5))
+                        .h(px(3.5))
+                        .rounded(px(999.0))
+                        .bg(color),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .h(px(2.0))
+                .relative()
+                .flex()
+                .items_center()
+                .child(div().w_full().h(px(1.2)).bg(color).opacity(0.6))
+                .child(
+                    div()
+                        .absolute()
+                        .right(px(2.5))
+                        .w(px(3.5))
+                        .h(px(3.5))
+                        .rounded(px(999.0))
+                        .bg(color),
+                ),
+        )
+}
+
+/// Five distinct dimensional optical launch CTA buttons for New Video docks.
+/// Zero yellow (`#f7d417`), zero flat white, zero arrows/triangles/sparkles.
+pub fn optical_cta_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    layout: DockLayout,
+    enabled: bool,
+    theme: &KinoTheme,
+) -> Stateful<Div> {
+    let (bg, border, fg, radius, show_slit, show_keycap) = match layout {
+        DockLayout::TahoeGlass => (
+            theme.cta_sapphire_bg,
+            theme.cta_sapphire_border,
+            theme.cta_sapphire_fg,
+            999.0,
+            false,
+            false,
+        ),
+        DockLayout::SplitIslands => (
+            theme.cta_mercury_bg,
+            theme.cta_mercury_border,
+            theme.cta_mercury_fg,
+            999.0,
+            true,
+            false,
+        ),
+        DockLayout::TwoTierConsole => (
+            theme.cta_cobalt_bg,
+            theme.cta_cobalt_border,
+            theme.cta_cobalt_fg,
+            12.0,
+            false,
+            false,
+        ),
+        DockLayout::SculptedCradle => (
+            theme.cta_obsidian_bg,
+            theme.cta_obsidian_border,
+            theme.cta_obsidian_fg,
+            12.0,
+            false,
+            true,
+        ),
+        DockLayout::WhisperRail => (
+            theme.cta_slate_bg,
+            theme.cta_slate_border,
+            theme.cta_slate_fg,
+            999.0,
+            false,
+            true,
+        ),
+    };
+
+    let mut btn = div()
+        .id(id)
+        .h(px(Geometry::BTN_PRIMARY_H))
+        .px(px(16.0))
+        .rounded(px(radius))
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .text_color(fg)
+        .text_size(px(Geometry::TEXT_BODY))
+        .font_weight(FontWeight::SEMIBOLD)
+        .whitespace_nowrap()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(7.0))
+        .cursor_pointer();
+
+    if !enabled {
+        btn = btn.opacity(0.72);
+    } else {
+        btn = btn.hover(|s| s.opacity(0.92));
+    }
+
+    if show_slit {
+        btn = btn.child(
+            div()
+                .w(px(2.0))
+                .h(px(12.0))
+                .rounded(px(1.0))
+                .bg(fg)
+                .opacity(0.75),
+        );
+    }
+
+    btn = btn.child(label.into());
+
+    if show_keycap {
+        btn = btn.child(
+            div()
+                .px(px(5.0))
+                .py(px(1.5))
+                .rounded(px(5.0))
+                .bg(hsla(0.0, 0.0, 1.0, 0.12))
+                .border_1()
+                .border_color(hsla(0.0, 0.0, 1.0, 0.16))
+                .text_size(px(10.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(fg)
+                .child("⌘↩"),
+        );
+    }
+
+    btn
 }

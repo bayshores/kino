@@ -10,13 +10,17 @@ use crate::components::{
     ChipTone, badge_chip, compact_button, hairline_divider, segment_item, segmented_control,
     solid_button,
 };
-use crate::state::{AppState, GoYourVideo, ProjectMeta, format_short_time};
+use crate::input::{input_border_color, render_editable_line};
+use crate::state::{AppState, GoYourVideo, ProjectMeta, ProjectsFilter, format_short_time};
 use crate::theme::{BundledFonts, Geometry, KinoTheme};
 
 /// Interactive events emitted by the `Projects` screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectsEvent {
     SetTrashTab(bool),
+    SetFilter(ProjectsFilter),
+    FocusSearch,
+    ClearSearch,
     NewVideo,
     OpenProject(String),
     DuplicateProject(String),
@@ -55,14 +59,40 @@ where
 {
     let gutter = Geometry::gutter_for_width(window_w);
     let narrow = window_w < Geometry::BREAKPOINT_MEDIUM;
-    let showing_trash = state.projects_trash_tab;
+    let filter = if state.projects_trash_tab {
+        ProjectsFilter::Trash
+    } else {
+        state.projects_filter
+    };
+    let showing_trash = filter == ProjectsFilter::Trash;
+    let query = state.projects_query.trim().to_ascii_lowercase();
 
-    let active_count = state.projects.iter().filter(|p| !p.trashed).count();
+    let is_test_project = |p: &ProjectMeta| {
+        let low = p.title.to_ascii_lowercase();
+        low.starts_with("test") || low.contains("smoke") || low.contains("fixture")
+    };
+
+    let mine_count = state
+        .projects
+        .iter()
+        .filter(|p| !p.trashed && !is_test_project(p))
+        .count();
+    let test_count = state
+        .projects
+        .iter()
+        .filter(|p| !p.trashed && is_test_project(p))
+        .count();
     let trash_count = state.projects.iter().filter(|p| p.trashed).count();
+
     let visible: Vec<&ProjectMeta> = state
         .projects
         .iter()
-        .filter(|p| p.trashed == showing_trash)
+        .filter(|p| match filter {
+            ProjectsFilter::Mine => !p.trashed && !is_test_project(p),
+            ProjectsFilter::Tests => !p.trashed && is_test_project(p),
+            ProjectsFilter::Trash => p.trashed,
+        })
+        .filter(|p| query.is_empty() || p.title.to_ascii_lowercase().contains(&query))
         .collect();
 
     let trash_label = if trash_count > 0 {
@@ -71,25 +101,75 @@ where
         "Trash".to_string()
     };
 
-    let on_active = on_event.clone();
+    let on_mine = on_event.clone();
+    let on_tests = on_event.clone();
     let on_trash = on_event.clone();
+    let on_search = on_event.clone();
+    let on_clear_search = on_event.clone();
     let on_new = on_event.clone();
 
-    let switcher = segmented_control(
-        vec![
-            segment_item("projects-tab-active", "Active", !showing_trash, theme).on_click(
-                move |_, window, cx| {
-                    on_active(ProjectsEvent::SetTrashTab(false), window, cx);
-                },
-            ),
-            segment_item("projects-tab-trash", trash_label, showing_trash, theme).on_click(
-                move |_, window, cx| {
-                    on_trash(ProjectsEvent::SetTrashTab(true), window, cx);
-                },
-            ),
-        ],
-        theme,
+    let mut seg_items = vec![
+        segment_item("projects-tab-mine", "Mine", filter == ProjectsFilter::Mine, theme)
+            .on_click(move |_, window, cx| {
+                on_mine(ProjectsEvent::SetFilter(ProjectsFilter::Mine), window, cx);
+            }),
+    ];
+    if test_count > 0 || filter == ProjectsFilter::Tests {
+        seg_items.push(
+            segment_item(
+                "projects-tab-tests",
+                format!("Tests ({test_count})"),
+                filter == ProjectsFilter::Tests,
+                theme,
+            )
+            .on_click(move |_, window, cx| {
+                on_tests(ProjectsEvent::SetFilter(ProjectsFilter::Tests), window, cx);
+            }),
+        );
+    }
+    seg_items.push(
+        segment_item("projects-tab-trash", trash_label, showing_trash, theme).on_click(
+            move |_, window, cx| {
+                on_trash(ProjectsEvent::SetFilter(ProjectsFilter::Trash), window, cx);
+            },
+        ),
     );
+    let switcher = segmented_control(seg_items, theme);
+
+    let has_query = !state.projects_query.trim().is_empty();
+    let mut search_box = div()
+        .id("projects-search-box")
+        .w(px(if narrow { 180.0 } else { 220.0 }))
+        .h(px(Geometry::BTN_H))
+        .px(px(10.0))
+        .bg(theme.well)
+        .border_1()
+        .border_color(input_border_color(has_query, theme))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(6.0))
+        .cursor_text()
+        .on_click(move |_, window, cx| {
+            on_search(ProjectsEvent::FocusSearch, window, cx);
+        })
+        .child(render_editable_line(
+            &state.projects_query,
+            "Search videos...",
+            false,
+            theme.fg2,
+            theme,
+        ));
+    if has_query {
+        search_box = search_box.child(
+            compact_button("projects-search-clear", "Clear", false, theme).on_click(
+                move |_, window, cx| {
+                    on_clear_search(ProjectsEvent::ClearSearch, window, cx);
+                },
+            ),
+        );
+    }
 
     let new_video_btn =
         solid_button("projects-new-video", "New video", false, theme).on_click(move |_, w, cx| {
@@ -110,10 +190,10 @@ where
                 .child("Projects"),
         );
 
-    let visible_count = if showing_trash {
-        trash_count
-    } else {
-        active_count
+    let visible_count = match filter {
+        ProjectsFilter::Mine => mine_count,
+        ProjectsFilter::Tests => test_count,
+        ProjectsFilter::Trash => trash_count,
     };
     if visible_count > 0 {
         heading_group = heading_group.child(badge_chip(
@@ -129,6 +209,7 @@ where
         .flex_row()
         .items_center()
         .gap(px(10.0))
+        .child(search_box)
         .child(switcher)
         .child(new_video_btn);
 

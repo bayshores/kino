@@ -106,6 +106,40 @@ pub enum ThemeMode {
     Light,
 }
 
+/// User theme choice persisted in Appearance settings (`Dark`, `Light`, or `System`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemePreference {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+impl ThemePreference {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+            Self::System => "System",
+        }
+    }
+
+    pub fn resolve(self, system_dark: bool) -> ThemeMode {
+        match self {
+            Self::Dark => ThemeMode::Dark,
+            Self::Light => ThemeMode::Light,
+            Self::System => {
+                if system_dark {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::Light
+                }
+            }
+        }
+    }
+}
+
 impl ThemeMode {
     pub fn toggle(self) -> Self {
         match self {
@@ -204,6 +238,39 @@ pub struct KinoTheme {
     pub glass_surface_strong: Hsla,
     pub glass_border: Hsla,
     pub glass_highlight: Hsla,
+
+    // Tahoe topbar & New Video dock tokens (matching dashboard.css & promptBox.css)
+    pub tahoe_glass_bg: Hsla,
+    pub tahoe_glass_hover: Hsla,
+    pub tahoe_glass_border: Hsla,
+    pub dock_pill_bg: Hsla,
+    pub dock_pill_hover: Hsla,
+    pub dock_pill_active: Hsla,
+    pub dock_ink: Hsla,
+    pub dock_ink_mid: Hsla,
+    pub dock_ink_muted: Hsla,
+
+    // Five dimensional optical CTA button palettes (zero yellow, zero flat white on New Video)
+    pub cta_sapphire_bg: Hsla,
+    pub cta_sapphire_border: Hsla,
+    pub cta_sapphire_fg: Hsla,
+    pub cta_mercury_bg: Hsla,
+    pub cta_mercury_border: Hsla,
+    pub cta_mercury_fg: Hsla,
+    pub cta_cobalt_bg: Hsla,
+    pub cta_cobalt_border: Hsla,
+    pub cta_cobalt_fg: Hsla,
+    pub cta_obsidian_bg: Hsla,
+    pub cta_obsidian_border: Hsla,
+    pub cta_obsidian_fg: Hsla,
+    pub cta_slate_bg: Hsla,
+    pub cta_slate_border: Hsla,
+    pub cta_slate_fg: Hsla,
+
+    // Plain-mode architectural stage surface & NeedsBar orange
+    pub stage_plain_bg: Hsla,
+    pub needs_orange: Hsla,
+    pub on_needs_orange: Hsla,
 }
 
 impl KinoTheme {
@@ -249,12 +316,23 @@ impl KinoTheme {
                         (well, bg1, line, hsla(0.0, 0.0, 0.0, 0.0))
                     } else {
                         (
-                            hexa(0x141413b8),
-                            hexa(0x1a1a18d6),
-                            hexa(0xffffff26),
-                            hexa(0xffffff1c),
+                            hexa(0x0f131ab8),
+                            hexa(0x131822d8),
+                            hexa(0xffffff24),
+                            hexa(0xffffff22),
                         )
                     };
+                let (tahoe_glass_bg, tahoe_glass_hover, tahoe_glass_border) =
+                    if reduce_transparency {
+                        (bg1, hex(0x22221f), line)
+                    } else {
+                        (hexa(0x10141cb8), hexa(0x1b2230cf), hexa(0xffffff26))
+                    };
+                let (dock_pill_bg, dock_pill_hover, dock_pill_active) = if reduce_transparency {
+                    (hex(0x202227), hex(0x2b2f38), hex(0x2a3b55))
+                } else {
+                    (hexa(0xffffff12), hexa(0xffffff1f), hexa(0x7aa4d638))
+                };
 
                 Self {
                     mode,
@@ -289,6 +367,33 @@ impl KinoTheme {
                     glass_surface_strong,
                     glass_border,
                     glass_highlight,
+                    tahoe_glass_bg,
+                    tahoe_glass_hover,
+                    tahoe_glass_border,
+                    dock_pill_bg,
+                    dock_pill_hover,
+                    dock_pill_active,
+                    dock_ink: hex(0xf2f4f8),
+                    dock_ink_mid: hexa(0xeef2f8cc),
+                    dock_ink_muted: hexa(0xd6deeb8c),
+                    cta_sapphire_bg: hex(0x274d7a),
+                    cta_sapphire_border: hexa(0x9bc4f266),
+                    cta_sapphire_fg: hex(0xf6f9fe),
+                    cta_mercury_bg: hex(0x2a303a),
+                    cta_mercury_border: hexa(0xd2dce84d),
+                    cta_mercury_fg: hex(0xf4f6fa),
+                    cta_cobalt_bg: hex(0x20406a),
+                    cta_cobalt_border: hexa(0x8bb6ea5c),
+                    cta_cobalt_fg: hex(0xf5f8fd),
+                    cta_obsidian_bg: hex(0x1f232b),
+                    cta_obsidian_border: hexa(0xffffff2e),
+                    cta_obsidian_fg: hex(0xf2f4f8),
+                    cta_slate_bg: hex(0x2b3648),
+                    cta_slate_border: hexa(0xa8bdd84d),
+                    cta_slate_fg: hex(0xf4f7fb),
+                    stage_plain_bg: hex(0x0b0d11),
+                    needs_orange: hex(0xd96b27),
+                    on_needs_orange: hex(0xffffff),
                 }
             }
             ThemeMode::Light => {
@@ -300,12 +405,23 @@ impl KinoTheme {
                         (well, bg1, line, hsla(0.0, 0.0, 0.0, 0.0))
                     } else {
                         (
-                            hexa(0xf4f2ecc2),
-                            hexa(0xf4f2ecde),
-                            hexa(0x12121224),
-                            hexa(0xffffff70),
+                            hexa(0xf8f8f6d6),
+                            hexa(0xfafaf8eb),
+                            hexa(0x12161f24),
+                            hexa(0xffffff99),
                         )
                     };
+                let (tahoe_glass_bg, tahoe_glass_hover, tahoe_glass_border) =
+                    if reduce_transparency {
+                        (bg1, hex(0xdcd8ce), line)
+                    } else {
+                        (hexa(0xf6f5f1d4), hexa(0xefede7eb), hexa(0x14181f24))
+                    };
+                let (dock_pill_bg, dock_pill_hover, dock_pill_active) = if reduce_transparency {
+                    (hex(0xe2dfd7), hex(0xd5d1c7), hex(0xc8d9ee))
+                } else {
+                    (hexa(0x14181f10), hexa(0x14181f1c), hexa(0x1f4b8028))
+                };
 
                 Self {
                     mode,
@@ -340,6 +456,33 @@ impl KinoTheme {
                     glass_surface_strong,
                     glass_border,
                     glass_highlight,
+                    tahoe_glass_bg,
+                    tahoe_glass_hover,
+                    tahoe_glass_border,
+                    dock_pill_bg,
+                    dock_pill_hover,
+                    dock_pill_active,
+                    dock_ink: hex(0x14171d),
+                    dock_ink_mid: hexa(0x14171dcc),
+                    dock_ink_muted: hexa(0x14171d8a),
+                    cta_sapphire_bg: hex(0x1e4a7c),
+                    cta_sapphire_border: hexa(0x14335780),
+                    cta_sapphire_fg: hex(0xf7fafe),
+                    cta_mercury_bg: hex(0x28303b),
+                    cta_mercury_border: hexa(0x14181f4d),
+                    cta_mercury_fg: hex(0xf6f8fb),
+                    cta_cobalt_bg: hex(0x1a3e6b),
+                    cta_cobalt_border: hexa(0x112a4a7a),
+                    cta_cobalt_fg: hex(0xf6f9fe),
+                    cta_obsidian_bg: hex(0x1c2028),
+                    cta_obsidian_border: hexa(0x0c0e127a),
+                    cta_obsidian_fg: hex(0xf6f7fa),
+                    cta_slate_bg: hex(0x29384d),
+                    cta_slate_border: hexa(0x1722307a),
+                    cta_slate_fg: hex(0xf6f8fc),
+                    stage_plain_bg: hex(0xf2f0ea),
+                    needs_orange: hex(0xc75b16),
+                    on_needs_orange: hex(0xffffff),
                 }
             }
         }

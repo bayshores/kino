@@ -63,10 +63,16 @@ pub use settings::{
     SettingsBounds, SoundsSettings, VideoEncoder, VideoQuality, MAX_STAGE_LIST,
 };
 pub use stage_themes::{
-    builtin_stage_themes, validate_stage_theme_manifest, DockLayoutId, DockLayoutSpec,
-    StageAlignment, StageBackdrop, StageMode, StageMotion, StageThemeManifest, StageThemeMode,
-    CORE_STAGE_THEME_IDS, DOCK_LAYOUTS, SECRET_STAGE_THEME_IDS, STAGE_PACK_ALLOWED_ASSET_FILES,
-    STAGE_PACK_MAX_BYTES, STAGE_PACK_MAX_CATALOG_BYTES, STAGE_PACK_MAX_FILES, STAGE_PACK_MAX_SCRIM,
+    builtin_stage_themes, eligible_stage_editions, match_easter_egg_phrase,
+    matches_konami_sequence, next_stage_edition, pick_stage_edition, strip_banned_cta_glyphs,
+    validate_stage_theme_manifest, CuratedPackPalette, CuratedPackRegistryMeta, CuratedStagePack,
+    DockLayoutId, DockLayoutSpec, StageAlignment, StageBackdrop, StageMode, StageMotion,
+    StageThemeManifest, StageThemeMode, CORE_STAGE_THEME_IDS, CURATED_PACK_REGISTRY,
+    CURATED_STAGE_PACKS, DOCK_LAYOUTS, EASTER_EGG_PHRASES, EASTER_EGG_PILL_CLICKS,
+    KONAMI_SEQUENCE, LATE_NIGHT_HOUR_END, LATE_NIGHT_HOUR_START, LATE_NIGHT_SURPRISE_CHANCE,
+    PROMPT_WHISPERS_ANGEL_HOUR, PROMPT_WHISPERS_DEFAULT, PROMPT_WHISPERS_LATE_NIGHT,
+    SECRET_STAGE_THEME_IDS, STAGE_PACK_ALLOWED_ASSET_FILES, STAGE_PACK_MAX_BYTES,
+    STAGE_PACK_MAX_CATALOG_BYTES, STAGE_PACK_MAX_FILES, STAGE_PACK_MAX_SCRIM,
     STAGE_PACK_MAX_SCRIM_PERCENT, STAGE_PACK_MIN_SCRIM, STAGE_PACK_MIN_SCRIM_PERCENT,
     STAGE_THEME_SCHEMA_VERSION,
 };

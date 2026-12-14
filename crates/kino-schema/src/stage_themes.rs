@@ -822,3 +822,506 @@ pub fn validate_stage_theme_manifest(raw: &Value) -> Result<StageThemeManifest, 
         extra: BTreeMap::new(),
     })
 }
+
+/// Curated community Stage Theme registry metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CuratedPackRegistryMeta {
+    pub schema_version: u32,
+    pub repo: &'static str,
+    pub default_tag: &'static str,
+    pub index_path: &'static str,
+}
+
+pub const CURATED_PACK_REGISTRY: CuratedPackRegistryMeta = CuratedPackRegistryMeta {
+    schema_version: 1,
+    repo: "bayshores/kino-stage-packs",
+    default_tag: "v1",
+    index_path: "catalog.json",
+};
+
+/// Palette preview tokens for a curated downloadable Stage Theme pack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CuratedPackPalette {
+    pub bg: &'static str,
+    pub surface: &'static str,
+    pub accent: &'static str,
+    pub ink: &'static str,
+}
+
+/// Curated remote Stage Theme pack entry matching `engine/stageThemesCatalog.js`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CuratedStagePack {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub tagline: &'static str,
+    pub author: &'static str,
+    pub repo: &'static str,
+    pub tag: &'static str,
+    pub path: &'static str,
+    pub dock: DockLayoutId,
+    pub alignment: StageAlignment,
+    pub size_bytes: u64,
+    pub tags: &'static [&'static str],
+    pub palette: CuratedPackPalette,
+    pub angle: u16,
+    pub scrim: f64,
+    pub has_video: bool,
+}
+
+pub const CURATED_STAGE_PACKS: [CuratedStagePack; 12] = [
+    CuratedStagePack {
+        id: "tokyo-overpass",
+        name: "Tokyo Overpass",
+        tagline: "cut through the noise.",
+        author: "kino-community",
+        repo: "bayshores/kino-stage-packs",
+        tag: "v1",
+        path: "packs/tokyo-overpass",
+        dock: DockLayoutId::SplitIslands,
+        alignment: StageAlignment::Center,
+        size_bytes: 1_240_000,
+        tags: &["night", "motion", "urban", "wet"],
+        palette: CuratedPackPalette {
+            bg: "#0a0e14",
+            surface: "#141d29",
+            accent: "#88aac8",
+            ink: "#eef3f8",
+        },
+        angle: 142,
+        scrim: 0.24,
+        has_video: true,
+    },
+    CuratedStagePack {
+        id: "brutalist-atrium",
+        name: "Brutalist Atrium",
+        tagline: "shape the silence.",
+        author: "kino-community",
+        repo: "bayshores/kino-stage-packs",
+        tag: "v1",
+        path: "packs/brutalist-atrium",
+        dock: DockLayoutId::TahoeGlass,
+        alignment: StageAlignment::Left,
+        size_bytes: 980_000,
+        tags: &["concrete", "architecture", "editorial", "minimal"],
+        palette: CuratedPackPalette {
+            bg: "#0d0f12",
+            surface: "#1c2026",
+            accent: "#b6bec8",
+            ink: "#f2f4f7",
+        },
+        angle: 128,
+        scrim: 0.22,
+        has_video: true,
+    },
+    CuratedStagePack {
+        id: "cobalt-darkroom",
+        name: "Cobalt Darkroom",
+        tagline: "pull the print.",
+        author: "kino-community",
+        repo: "bayshores/kino-stage-packs",
+        tag: "v1",
+        path: "packs/cobalt-darkroom",
+        dock: DockLayoutId::TwoTierConsole,
+        alignment: StageAlignment::Center,
+        size_bytes: 1_120_000,
+        tags: &["analog", "darkroom", "film", "studio"],
+        palette: CuratedPackPalette {
+            bg: "#070b14",
+            surface: "#111b2e",
+            accent: "#6d98d0",
+            ink: "#ebf1f8",
+        },
+        angle: 155,
+        scrim: 0.26,
+        has_video: true,
+    },
+    CuratedStagePack {
+        id: "glacier-drift",
+        name: "Glacier Drift",
+        tagline: "hold the frame.",
+        author: "kino-community",
+        repo: "bayshores/kino-stage-packs",
+        tag: "v1",
+        path: "packs/glacier-drift",
+        dock: DockLayoutId::WhisperRail,
+        alignment: StageAlignment::Center,
+        size_bytes: 1_360_000,
+        tags: &["ice", "calm", "ambient", "wide"],
+        palette: CuratedPackPalette {
+            bg: "#091016",
+            surface: "#152532",
+            accent: "#9cc2d9",
+            ink: "#f0f6fa",
+        },
+        angle: 165,
+        scrim: 0.20,
+        has_video: true,
+    },
+    CuratedStagePack {
+        id: "wet-asphalt",
+        name: "Wet Asphalt",
+        tagline: "drop the track.",
+        author: "kino-community",
+        repo: "bayshores/kino-stage-packs",
+        tag: "v1",
+        path: "packs/wet-asphalt",
+        dock: DockLayoutId::SplitIslands,
+        alignment: StageAlignment::Center,
+        size_bytes: 1_410_000,
+        tags: &["rain", "street", "kinetic", "night"],
+        palette: CuratedPackPalette {
+            bg: "#0a0c10",
+            surface: "#181d26",
+            accent: "#8ea0b5",
+            ink: "#edf2f7",
+        },
+        angle: 135,
+        scrim: 0.25,
+        has_video: true,
+    },
+    CuratedStagePack {
+        id: "aluminum-grid",
+        name: "Aluminum Grid",
+        tagline: "snap to the beat.",
+        author: "kino-community",
+        repo: "bayshores/kino-stage-packs",
+        tag: "v1",
+        path: "packs/aluminum-grid",
+        dock: DockLayoutId::SculptedCradle,
+        alignment: StageAlignment::Left,
+        size_bytes: 860_000,
+        tags: &["metal", "studio", "geometric", "minimal"],
+        palette: CuratedPackPalette {
+            bg: "#0c0e11",
+            surface: "#1c2026",
+            accent: "#a8b2bd",
+            ink: "#f1f4f8",
+        },
+        angle: 120,
+        scrim: 0.22,
+        has_video: true,
+    },
+    CuratedStagePack {
+        id: "night-ferry",
+        name: "Night Ferry",
+        tagline: "let it breathe.",
+        author: "kino-community",
+        repo: "bayshores/kino-stage-packs",
+        tag: "v1",
+        path: "packs/night-ferry",
+        dock: DockLayoutId::TahoeGlass,
+        alignment: StageAlignment::Center,
+        size_bytes: 1_290_000,
+        tags: &["ocean", "mist", "night", "calm"],
+        palette: CuratedPackPalette {
+            bg: "#070c10",
+            surface: "#122029",
+            accent: "#7ea8b8",
+            ink: "#ebf3f7",
+        },
+        angle: 160,
+        scrim: 0.24,
+        has_video: true,
+    },
+    CuratedStagePack {
+        id: "substation-fog",
+        name: "Substation Fog",
+        tagline: "build the tension.",
+        author: "kino-community",
+        repo: "bayshores/kino-stage-packs",
+        tag: "v1",
+        path: "packs/substation-fog",
+        dock: DockLayoutId::TwoTierConsole,
+        alignment: StageAlignment::Center,
+        size_bytes: 1_180_000,
+        tags: &["fog", "industrial", "brutalist", "mood"],
+        palette: CuratedPackPalette {
+            bg: "#090c0e",
+            surface: "#171f23",
+            accent: "#88a4a0",
+            ink: "#edf3f2",
+        },
+        angle: 150,
+        scrim: 0.26,
+        has_video: true,
+    },
+    CuratedStagePack {
+        id: "cel-ink-studio",
+        name: "Cel Ink Studio",
+        tagline: "draw the keyframe.",
+        author: "kino-community",
+        repo: "bayshores/kino-stage-packs",
+        tag: "v1",
+        path: "packs/cel-ink-studio",
+        dock: DockLayoutId::SculptedCradle,
+        alignment: StageAlignment::Left,
+        size_bytes: 740_000,
+        tags: &["editorial", "ink", "2d", "anime"],
+        palette: CuratedPackPalette {
+            bg: "#0b0d10",
+            surface: "#191d24",
+            accent: "#96aec4",
+            ink: "#f2f5f8",
+        },
+        angle: 132,
+        scrim: 0.22,
+        has_video: false,
+    },
+    CuratedStagePack {
+        id: "salt-flat-dusk",
+        name: "Salt Flat Dusk",
+        tagline: "wide open frame.",
+        author: "kino-community",
+        repo: "bayshores/kino-stage-packs",
+        tag: "v1",
+        path: "packs/salt-flat-dusk",
+        dock: DockLayoutId::WhisperRail,
+        alignment: StageAlignment::Center,
+        size_bytes: 1_310_000,
+        tags: &["horizon", "65mm", "twilight", "calm"],
+        palette: CuratedPackPalette {
+            bg: "#090c14",
+            surface: "#182032",
+            accent: "#91a6c9",
+            ink: "#eef2f8",
+        },
+        angle: 170,
+        scrim: 0.20,
+        has_video: true,
+    },
+    CuratedStagePack {
+        id: "monsoon-window",
+        name: "Monsoon Window",
+        tagline: "stay with the shot.",
+        author: "kino-community",
+        repo: "bayshores/kino-stage-packs",
+        tag: "v1",
+        path: "packs/monsoon-window",
+        dock: DockLayoutId::TahoeGlass,
+        alignment: StageAlignment::Center,
+        size_bytes: 1_450_000,
+        tags: &["rain", "glass", "ambient", "jade"],
+        palette: CuratedPackPalette {
+            bg: "#080d0d",
+            surface: "#132221",
+            accent: "#7ea69d",
+            ink: "#edf5f3",
+        },
+        angle: 145,
+        scrim: 0.24,
+        has_video: true,
+    },
+    CuratedStagePack {
+        id: "obsidian-prism",
+        name: "Obsidian Prism",
+        tagline: "bend the light.",
+        author: "kino-community",
+        repo: "bayshores/kino-stage-packs",
+        tag: "v1",
+        path: "packs/obsidian-prism",
+        dock: DockLayoutId::SplitIslands,
+        alignment: StageAlignment::Center,
+        size_bytes: 1_050_000,
+        tags: &["glass", "optical", "studio", "minimal"],
+        palette: CuratedPackPalette {
+            bg: "#080a0f",
+            surface: "#161b26",
+            accent: "#9cb0c9",
+            ink: "#f0f4f9",
+        },
+        angle: 138,
+        scrim: 0.24,
+        has_video: true,
+    },
+];
+
+pub const PROMPT_WHISPERS_DEFAULT: [&str; 10] = [
+    "describe a cut, drop a clip, or start rough",
+    "give me the pace and the opening shot",
+    "one clip, one track, or a blank timeline",
+    "sketch the arc in plain words",
+    "open with the strongest two seconds",
+    "pitch the hook, skip the filler",
+    "tell me the rhythm, I will block the cut",
+    "rough note, reference link, or raw footage",
+    "start with the feeling, tighten the frames later",
+    "what hits on frame one?",
+];
+
+pub const PROMPT_WHISPERS_LATE_NIGHT: [&str; 5] = [
+    "3am timeline, no filler, just the cut",
+    "quiet room, sharp edit",
+    "finish the rough cut before sunrise",
+    "locked in, what opens the sequence?",
+    "night shift edit, drop the first beat",
+];
+
+pub const PROMPT_WHISPERS_ANGEL_HOUR: [&str; 3] = [
+    "sync ratio 100%, drop the opening cut",
+    "zero hesitation, put frame one on screen",
+    "clean slate, angular pacing, start the sequence",
+];
+
+pub const KONAMI_SEQUENCE: [&str; 10] = [
+    "up", "up", "down", "down", "left", "right", "left", "right", "b", "a",
+];
+
+pub const EASTER_EGG_PILL_CLICKS: usize = 7;
+pub const LATE_NIGHT_HOUR_START: u32 = 2;
+pub const LATE_NIGHT_HOUR_END: u32 = 4;
+pub const LATE_NIGHT_SURPRISE_CHANCE: f64 = 0.18;
+
+pub const EASTER_EGG_PHRASES: [(&str, &str); 8] = [
+    ("get in the timeline", "angel-hour"),
+    ("angel hour", "angel-hour"),
+    ("sync ratio", "angel-hour"),
+    ("third impact", "angel-hour"),
+    ("locked in", "late-night-cut"),
+    ("3am", "late-night-cut"),
+    ("3 am", "late-night-cut"),
+    ("late night cut", "late-night-cut"),
+];
+
+/// Strips banned arrows, play triangles, and sparkle glyphs from CTA button text.
+pub fn strip_banned_cta_glyphs(raw: &str, fallback: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|&ch| !matches!(
+            ch,
+            '\u{2190}'..='\u{21FF}'
+                | '\u{25B2}'..='\u{25C5}'
+                | '\u{2726}'..='\u{2728}'
+                | '\u{2794}'..='\u{27BE}'
+                | '\u{2014}'
+        ))
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Returns the eligible Stage Theme manifests given user unlock, disable, and easter-egg settings.
+pub fn eligible_stage_editions(
+    all_themes: &[StageThemeManifest],
+    unlocked_stages: &[String],
+    disabled_stages: &[String],
+    easter_eggs: bool,
+) -> Vec<StageThemeManifest> {
+    let mut out: Vec<StageThemeManifest> = all_themes
+        .iter()
+        .filter(|t| !disabled_stages.iter().any(|d| d == &t.id))
+        .filter(|t| {
+            !t.easter_egg || (easter_eggs && unlocked_stages.iter().any(|u| u == &t.id))
+        })
+        .cloned()
+        .collect();
+    if out.is_empty() {
+        if let Some(first_core) = all_themes.iter().find(|t| !t.easter_egg) {
+            out.push(first_core.clone());
+        } else if let Some(first) = all_themes.first() {
+            out.push(first.clone());
+        }
+    }
+    out
+}
+
+/// Cycles to the next eligible Stage Theme edition in order, wrapping around cleanly.
+pub fn next_stage_edition(
+    all_themes: &[StageThemeManifest],
+    current_id: &str,
+    unlocked_stages: &[String],
+    disabled_stages: &[String],
+    easter_eggs: bool,
+) -> Option<StageThemeManifest> {
+    let pool = eligible_stage_editions(all_themes, unlocked_stages, disabled_stages, easter_eggs);
+    if pool.is_empty() {
+        return None;
+    }
+    let idx = pool.iter().position(|t| t.id == current_id);
+    let next_idx = match idx {
+        Some(i) => (i + 1) % pool.len(),
+        None => 0,
+    };
+    pool.get(next_idx).cloned()
+}
+
+/// Picks the active Stage Theme edition for a return to New Video, honoring `stage_mode`
+/// (`rotate`, `pinned`, `plain`), avoiding immediate repeat of `last_id`, and supporting the
+/// optional rare 2am-4am `late-night-cut` surprise roll when `easter_eggs` is enabled.
+#[allow(clippy::too_many_arguments)]
+pub fn pick_stage_edition(
+    all_themes: &[StageThemeManifest],
+    stage_mode: StageMode,
+    pinned_stage_id: &str,
+    last_id: Option<&str>,
+    unlocked_stages: &[String],
+    disabled_stages: &[String],
+    easter_eggs: bool,
+    hour_24: u32,
+    roll_unit: f64,
+) -> Option<StageThemeManifest> {
+    if stage_mode == StageMode::Plain {
+        return None;
+    }
+    if stage_mode == StageMode::Pinned
+        && let Some(found) = all_themes.iter().find(|t| t.id == pinned_stage_id)
+    {
+        return Some(found.clone());
+    }
+    if easter_eggs
+        && (LATE_NIGHT_HOUR_START..=LATE_NIGHT_HOUR_END).contains(&hour_24)
+        && roll_unit < LATE_NIGHT_SURPRISE_CHANCE
+        && let Some(late) = all_themes.iter().find(|t| t.id == "late-night-cut")
+    {
+        return Some(late.clone());
+    }
+    let pool = eligible_stage_editions(all_themes, unlocked_stages, disabled_stages, easter_eggs);
+    if pool.is_empty() {
+        return None;
+    }
+    if pool.len() == 1 {
+        return pool.into_iter().next();
+    }
+    let candidates: Vec<&StageThemeManifest> = match last_id {
+        Some(prev) => {
+            let filtered: Vec<&StageThemeManifest> =
+                pool.iter().filter(|t| t.id != prev).collect();
+            if filtered.is_empty() {
+                pool.iter().collect()
+            } else {
+                filtered
+            }
+        }
+        None => pool.iter().collect(),
+    };
+    let clamped = roll_unit.clamp(0.0, 0.999_999);
+    let idx = ((clamped * candidates.len() as f64) as usize).min(candidates.len() - 1);
+    Some(candidates[idx].clone())
+}
+
+/// Checks whether a secret prompt phrase unlocks one of the hidden Stage Theme editions.
+pub fn match_easter_egg_phrase(text: &str) -> Option<&'static str> {
+    let lower = text.to_ascii_lowercase();
+    for (phrase, edition_id) in EASTER_EGG_PHRASES {
+        if lower.contains(phrase) {
+            return Some(edition_id);
+        }
+    }
+    None
+}
+
+/// Checks whether the trailing keys in `recent_keys` match the Konami sequence.
+pub fn matches_konami_sequence(recent_keys: &[String]) -> bool {
+    if recent_keys.len() < KONAMI_SEQUENCE.len() {
+        return false;
+    }
+    let start = recent_keys.len() - KONAMI_SEQUENCE.len();
+    recent_keys[start..]
+        .iter()
+        .zip(KONAMI_SEQUENCE.iter())
+        .all(|(got, expected)| got.eq_ignore_ascii_case(expected))
+}

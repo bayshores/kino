@@ -26,6 +26,7 @@ pub enum TimelineEvent {
     ZoomFit,
     SelectLayer(String),
     SelectShot(usize),
+    MarkSeen,
 }
 
 /// Renders the expanded `18px` timeline when `state.timeline_open` is true,
@@ -73,7 +74,7 @@ where
             available_w,
             window_w,
             window_h,
-            zoom.clamp(1.0, 8.0),
+            zoom.clamp(1.0, 32.0),
             on_event,
         )
     } else {
@@ -84,7 +85,7 @@ where
 /// Visible `(window_start_secs, window_duration_secs)` for the given zoom factor centered on playhead.
 pub fn visible_time_window(duration: f64, playhead_secs: f64, zoom: f32) -> (f64, f64) {
     let safe_dur = duration.max(0.1);
-    let z = (zoom.clamp(1.0, 8.0)) as f64;
+    let z = (zoom.clamp(1.0, 32.0)) as f64;
     if z <= 1.001 {
         return (0.0, safe_dur);
     }
@@ -283,7 +284,62 @@ where
 
     let on_out = on_event.clone();
     let on_in = on_event.clone();
-    let on_fit = on_event;
+    let on_fit = on_event.clone();
+    let on_seen = on_event;
+
+    let mut right_tools = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0));
+
+    if state.unread_changes_count > 0 {
+        let label = format!("{} new since you looked", state.unread_changes_count);
+        right_tools = right_tools.child(
+            div()
+                .id("timeline-mark-seen")
+                .h(px(18.0))
+                .px(px(7.0))
+                .rounded(px(4.0))
+                .bg(theme.yellow)
+                .text_color(theme.on_yellow)
+                .font_family(fonts.mono.clone())
+                .text_size(px(Geometry::TEXT_MONO_CHIP))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    on_seen(TimelineEvent::MarkSeen, window, cx);
+                })
+                .child(label),
+        );
+    }
+
+    right_tools = right_tools
+        .child(
+            zoom_chip("timeline-zoom-out", "-", theme, fonts).on_click(move |_, window, cx| {
+                on_out(TimelineEvent::ZoomOut, window, cx);
+            }),
+        )
+        .child(
+            zoom_chip("timeline-zoom-in", "+", theme, fonts).on_click(move |_, window, cx| {
+                on_in(TimelineEvent::ZoomIn, window, cx);
+            }),
+        )
+        .child(
+            zoom_chip("timeline-zoom-fit", "Fit", theme, fonts).on_click(move |_, window, cx| {
+                on_fit(TimelineEvent::ZoomFit, window, cx);
+            }),
+        );
+
+    let selected_info = state.layers.iter().find(|l| l.selected).map(|l| {
+        format!(
+            "{} ({} - {})",
+            l.name,
+            format_short_time(l.start_secs),
+            format_short_time(l.end_secs)
+        )
+    });
 
     div()
         .w_full()
@@ -321,39 +377,26 @@ where
                 .justify_between()
                 .child(
                     div()
-                        .font_family(fonts.mono.clone())
-                        .text_size(px(Geometry::TEXT_MONO_CHIP))
-                        .text_color(theme.fg2)
-                        .child(format_short_time(state.project.duration_secs)),
-                )
-                .child(
-                    div()
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(4.0))
+                        .gap(px(10.0))
                         .child(
-                            zoom_chip("timeline-zoom-out", "-", theme, fonts).on_click(
-                                move |_, window, cx| {
-                                    on_out(TimelineEvent::ZoomOut, window, cx);
-                                },
-                            ),
+                            div()
+                                .font_family(fonts.mono.clone())
+                                .text_size(px(Geometry::TEXT_MONO_CHIP))
+                                .text_color(theme.fg2)
+                                .child(format_short_time(state.project.duration_secs)),
                         )
-                        .child(
-                            zoom_chip("timeline-zoom-in", "+", theme, fonts).on_click(
-                                move |_, window, cx| {
-                                    on_in(TimelineEvent::ZoomIn, window, cx);
-                                },
-                            ),
-                        )
-                        .child(
-                            zoom_chip("timeline-zoom-fit", "Fit", theme, fonts).on_click(
-                                move |_, window, cx| {
-                                    on_fit(TimelineEvent::ZoomFit, window, cx);
-                                },
-                            ),
-                        ),
-                ),
+                        .children(selected_info.map(|info| {
+                            div()
+                                .font_family(fonts.mono.clone())
+                                .text_size(px(Geometry::TEXT_MONO_CHIP))
+                                .text_color(theme.fg1)
+                                .child(info)
+                        })),
+                )
+                .child(right_tools),
         )
 }
 
@@ -639,7 +682,6 @@ where
     let playhead_ratio = (state.playhead_secs / duration).clamp(0.0, 1.0) as f32;
     let playhead_x = (playhead_ratio * inner_w).clamp(0.0, (inner_w - 2.0).max(0.0));
     let decision_span = active_decision_span(state, 0.0, duration, inner_w);
-    let has_audio = state.layers.iter().any(|l| l.kind == LayerKind::Audio);
 
     let mut shots_row = div()
         .w_full()
@@ -719,33 +761,49 @@ where
         }
     }
 
+    let audio_layers: Vec<&TimelineLayer> = state
+        .layers
+        .iter()
+        .filter(|l| l.kind == LayerKind::Audio && !l.muted)
+        .collect();
+
     let mut audio_lane = div()
         .w_full()
         .mt(px(Geometry::SHOT_STRIP_AUDIO_TOP))
         .h(px(Geometry::SHOT_STRIP_AUDIO_H))
+        .relative()
         .bg(theme.bg0)
         .border_t_1()
         .border_color(theme.line_soft)
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .px(px(6.0))
         .overflow_hidden();
 
-    let bar_count = ((inner_w / 14.0).floor() as usize).clamp(12, 64);
-    for i in 0..bar_count {
-        let level = if has_audio {
-            let wave = ((i as f32 * 0.65).sin().abs() * 0.7 + 0.25).clamp(0.2, 0.95);
-            (wave * (Geometry::SHOT_STRIP_AUDIO_H - 2.0)).max(2.0)
-        } else {
-            2.0
-        };
-        audio_lane = audio_lane.child(div().w(px(2.0)).h(px(level)).bg(if has_audio {
-            theme.bar_active
-        } else {
-            theme.line
-        }));
+    if audio_layers.is_empty() {
+        audio_lane = audio_lane.child(
+            div()
+                .absolute()
+                .left(px(6.0))
+                .right(px(6.0))
+                .top(px((Geometry::SHOT_STRIP_AUDIO_H * 0.5).floor()))
+                .h(px(1.0))
+                .bg(theme.line_soft),
+        );
+    } else {
+        for layer in audio_layers {
+            let start_frac = (layer.start_secs / duration).clamp(0.0, 1.0) as f32;
+            let end_frac = (layer.end_secs / duration).clamp(start_frac as f64, 1.0) as f32;
+            let left_px = (start_frac * inner_w).round();
+            let bar_w = ((end_frac - start_frac) * inner_w).max(6.0).round();
+            audio_lane = audio_lane.child(
+                div()
+                    .absolute()
+                    .left(px(left_px))
+                    .top(px(3.0))
+                    .w(px(bar_w))
+                    .h(px((Geometry::SHOT_STRIP_AUDIO_H - 6.0).max(4.0)))
+                    .rounded(px(2.0))
+                    .bg(theme.bar_active),
+            );
+        }
     }
 
     let strip_bounds: Arc<Mutex<Option<Bounds<Pixels>>>> = Arc::new(Mutex::new(None));

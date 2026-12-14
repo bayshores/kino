@@ -41,7 +41,8 @@ use crate::auth::{
 use crate::sse::StreamQuery;
 use crate::stage_themes::{
     delete_stage_theme_handler, get_stage_theme_asset_handler, install_stage_theme_handler,
-    list_stage_themes_handler, serve_regular_file, ServeFileOptions,
+    install_stage_theme_pack_handler, list_stage_theme_registry_handler, list_stage_themes_handler,
+    serve_regular_file, ServeFileOptions,
 };
 use crate::viewer::{share_viewer_asset, share_viewer_page};
 use crate::ws::is_safe_id;
@@ -187,12 +188,20 @@ pub fn build_api_router(state: ServerState) -> Router {
         // Stage Themes
         .route("/api/stage-themes", get(list_stage_themes_handler))
         .route(
+            "/api/stage-themes/registry",
+            get(list_stage_theme_registry_handler),
+        )
+        .route(
             "/api/stage-themes/install",
             post(install_stage_theme_handler),
         )
         .route(
             "/api/stage-themes/install-folder",
             post(install_stage_theme_handler),
+        )
+        .route(
+            "/api/stage-themes/install-pack",
+            post(install_stage_theme_pack_handler),
         )
         .route("/api/stage-themes/{id}", delete(delete_stage_theme_handler))
         .route(

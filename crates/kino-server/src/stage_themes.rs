@@ -9,7 +9,7 @@ use std::num::NonZeroUsize;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, State};
@@ -19,7 +19,8 @@ use axum::Json;
 use base64::Engine as _;
 use kino_schema::{
     builtin_stage_themes, is_valid_stage_id, validate_stage_theme_manifest, StageThemeManifest,
-    STAGE_PACK_MAX_BYTES, STAGE_PACK_MAX_FILES,
+    CURATED_PACK_REGISTRY, CURATED_STAGE_PACKS, STAGE_PACK_MAX_BYTES, STAGE_PACK_MAX_CATALOG_BYTES,
+    STAGE_PACK_MAX_FILES,
 };
 use kino_store::ensure_private_dir;
 use lru::LruCache;
@@ -513,13 +514,42 @@ impl StageThemeManager {
         expected_id: Option<&str>,
         source_record: Option<Value>,
     ) -> Result<StageThemeView, ApiError> {
+        self.install_from_zip_bytes_with_options(
+            data_dir,
+            repo_root,
+            zip_bytes,
+            expected_id,
+            source_record,
+            true,
+            None,
+        )
+        .await
+    }
+
+    /// Install a Stage Theme pack from raw zip bytes with optional top-dir stripping and subpath.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn install_from_zip_bytes_with_options(
+        &self,
+        data_dir: &Path,
+        repo_root: Option<&Path>,
+        zip_bytes: &[u8],
+        expected_id: Option<&str>,
+        source_record: Option<Value>,
+        strip_top_dir: bool,
+        subpath: Option<&str>,
+    ) -> Result<StageThemeView, ApiError> {
         let _guard = self.install_lock.lock().await;
 
-        if zip_bytes.len() > STAGE_THEME_MAX_BYTES * 2 {
+        if zip_bytes.len() > STAGE_THEME_MAX_BYTES {
             return Err(ApiError::payload_too_large(
-                "Stage theme archive exceeds maximum size.",
+                "Stage theme archive exceeds the 25 MB limit.",
             ));
         }
+
+        let subpath_segments: Vec<String> = match subpath {
+            Some(sp) if !sp.trim().is_empty() => validate_subpath(sp.trim())?,
+            _ => Vec::new(),
+        };
 
         let mut archive = ZipArchive::new(Cursor::new(zip_bytes))
             .map_err(|_| ApiError::bad_request("Stage theme archive is not a valid zip file."))?;
@@ -529,7 +559,7 @@ impl StageThemeManager {
             ));
         }
 
-        let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut raw_entries: Vec<(Vec<String>, Vec<u8>)> = Vec::new();
         let mut total_bytes: usize = 0;
 
         for idx in 0..archive.len() {
@@ -548,15 +578,10 @@ impl StageThemeManager {
             }
             let raw_name = entry.name().to_string();
             let segments = validate_relative_path(&raw_name)?;
-            if segments.len() > MAX_FOLDER_DEPTH + 1 {
+            if segments.len() > MAX_FOLDER_DEPTH + 4 {
                 return Err(ApiError::bad_request(
                     "Stage theme archive nesting is too deep.",
                 ));
-            }
-            if files.len() >= STAGE_THEME_MAX_FILES {
-                return Err(ApiError::bad_request(format!(
-                    "Stage theme pack cannot contain more than {STAGE_THEME_MAX_FILES} files."
-                )));
             }
             let mut data = Vec::new();
             let limit = (STAGE_THEME_MAX_BYTES - total_bytes + 1) as u64;
@@ -571,7 +596,43 @@ impl StageThemeManager {
                     "Stage theme pack exceeds the 25 MB size limit.",
                 ));
             }
-            files.push((segments.join("/"), data));
+            raw_entries.push((segments, data));
+        }
+
+        // Unwrap a single shared top-level wrapper folder (for example GitHub codeload zip root)
+        // when requested and all files share that single root segment.
+        let can_strip_root = strip_top_dir
+            && !raw_entries.is_empty()
+            && raw_entries.iter().all(|(segs, _)| segs.len() >= 2)
+            && {
+                let first_root = &raw_entries[0].0[0];
+                raw_entries.iter().all(|(segs, _)| &segs[0] == first_root)
+            };
+
+        let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+        for (mut segs, data) in raw_entries {
+            if can_strip_root {
+                segs.remove(0);
+            }
+            if !subpath_segments.is_empty() {
+                if segs.len() <= subpath_segments.len()
+                    || segs[..subpath_segments.len()] != subpath_segments[..]
+                {
+                    continue;
+                }
+                segs = segs[subpath_segments.len()..].to_vec();
+            }
+            if segs.len() > MAX_FOLDER_DEPTH + 1 {
+                return Err(ApiError::bad_request(
+                    "Stage theme archive nesting is too deep.",
+                ));
+            }
+            if files.len() >= STAGE_THEME_MAX_FILES {
+                return Err(ApiError::bad_request(format!(
+                    "Stage theme pack cannot contain more than {STAGE_THEME_MAX_FILES} files."
+                )));
+            }
+            files.push((segs.join("/"), data));
         }
 
         self.commit_staged_files(data_dir, repo_root, files, expected_id, source_record)
@@ -617,6 +678,23 @@ impl StageThemeManager {
                 "Stage theme \"{}\" is built-in and cannot be replaced.",
                 manifest.id
             )));
+        }
+
+        // Verify manifest-declared asset files exist in the staged pack.
+        for declared in [
+            manifest.video.as_deref(),
+            manifest.poster.as_deref(),
+            manifest.hero.as_deref(),
+            manifest.stylesheet.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !files.iter().any(|(p, _)| p == declared) {
+                return Err(ApiError::bad_request(format!(
+                    "Stage theme pack is missing declared asset \"{declared}\"."
+                )));
+            }
         }
 
         // Validate hero.svg if present.
@@ -1263,4 +1341,224 @@ pub async fn delete_stage_theme_handler(
         .uninstall(&cfg.data_dir, cfg.repo_root.as_deref(), &id)
         .await?;
     Ok(Json(result))
+}
+
+fn validate_subpath(raw: &str) -> Result<Vec<String>, ApiError> {
+    if raw.starts_with('/') || raw.ends_with('/') || raw.contains('\\') || raw.contains(':') {
+        return Err(ApiError::bad_request(
+            "Stage theme pack subpath must be a safe relative path.",
+        ));
+    }
+    let segs: Vec<String> = raw.split('/').map(|s| s.to_string()).collect();
+    if segs.is_empty() || segs.len() > 4 {
+        return Err(ApiError::bad_request(
+            "Stage theme pack subpath must have 1 to 4 lowercase segments.",
+        ));
+    }
+    for seg in &segs {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || seg.starts_with('.')
+            || !is_valid_stage_id(seg)
+            || windows_reserved_re().is_match(seg)
+        {
+            return Err(ApiError::bad_request(format!(
+                "Invalid stage theme pack subpath segment \"{seg}\"."
+            )));
+        }
+    }
+    Ok(segs)
+}
+
+fn validate_github_repo(repo: &str) -> Result<String, ApiError> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,38}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$").unwrap()
+    });
+    let trimmed = repo.trim();
+    if !re.is_match(trimmed) || trimmed.contains("..") {
+        return Err(ApiError::bad_request(
+            "Stage theme pack repo must be a valid owner/repo slug.",
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_github_tag(tag: &str) -> Result<String, ApiError> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$").unwrap());
+    let trimmed = tag.trim();
+    if !re.is_match(trimmed) || trimmed.contains("..") {
+        return Err(ApiError::bad_request(
+            "Stage theme pack tag must contain only letters, digits, dots, underscores, or hyphens.",
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn no_redirect_http_client() -> Result<reqwest::Client, ApiError> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("kino-desktop")
+        .build()
+        .map_err(|e| ApiError::internal(format!("Could not create HTTP client: {e}")))
+}
+
+/// `GET /api/stage-themes/registry`
+pub async fn list_stage_theme_registry_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let access = authorize_request(&headers, None, &state).await?;
+    require_owner(&access)?;
+
+    let fallback_packs: Vec<Value> = CURATED_STAGE_PACKS
+        .iter()
+        .map(|p| serde_json::to_value(p).unwrap_or(Value::Null))
+        .collect();
+
+    let url = format!(
+        "https://raw.githubusercontent.com/{}/{}/{}",
+        CURATED_PACK_REGISTRY.repo,
+        CURATED_PACK_REGISTRY.default_tag,
+        CURATED_PACK_REGISTRY.index_path
+    );
+    let client = match no_redirect_http_client() {
+        Ok(c) => c,
+        Err(e) => {
+            return Ok(Json(json!({
+                "packs": fallback_packs,
+                "stale": true,
+                "error": e.message
+            })));
+        }
+    };
+
+    match client.get(&url).send().await {
+        Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+            Ok(body) if body.len() <= STAGE_PACK_MAX_CATALOG_BYTES => {
+                if let Ok(parsed) = serde_json::from_slice::<Value>(&body)
+                    && let Some(packs) = parsed.get("packs").and_then(Value::as_array)
+                {
+                    return Ok(Json(json!({
+                        "packs": packs,
+                        "stale": false
+                    })));
+                }
+                Ok(Json(json!({
+                    "packs": fallback_packs,
+                    "stale": true,
+                    "error": "Registry response was not a valid catalog."
+                })))
+            }
+            _ => Ok(Json(json!({
+                "packs": fallback_packs,
+                "stale": true,
+                "error": "Registry catalog exceeded size limit or could not be read."
+            }))),
+        },
+        Ok(resp) => Ok(Json(json!({
+            "packs": fallback_packs,
+            "stale": true,
+            "error": format!("Registry returned HTTP {}.", resp.status().as_u16())
+        }))),
+        Err(err) => Ok(Json(json!({
+            "packs": fallback_packs,
+            "stale": true,
+            "error": format!("Could not reach pack registry: {err}")
+        }))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallStageThemePackRequest {
+    pub id: String,
+    pub repo: Option<String>,
+    pub tag: Option<String>,
+    pub path: Option<String>,
+}
+
+/// `POST /api/stage-themes/install-pack`
+pub async fn install_stage_theme_pack_handler(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    Json(payload): Json<InstallStageThemePackRequest>,
+) -> Result<Response, ApiError> {
+    let access = authorize_request(&headers, None, &state).await?;
+    require_owner(&access)?;
+
+    let pack_id = payload.id.trim().to_string();
+    validate_theme_id(&pack_id)?;
+    let curated = CURATED_STAGE_PACKS.iter().find(|p| p.id == pack_id);
+    let repo_raw = payload
+        .repo
+        .as_deref()
+        .or_else(|| curated.map(|c| c.repo))
+        .unwrap_or(CURATED_PACK_REGISTRY.repo);
+    let tag_raw = payload
+        .tag
+        .as_deref()
+        .or_else(|| curated.map(|c| c.tag))
+        .unwrap_or(CURATED_PACK_REGISTRY.default_tag);
+    let subpath_raw = payload
+        .path
+        .as_deref()
+        .or_else(|| curated.map(|c| c.path));
+
+    let repo = validate_github_repo(repo_raw)?;
+    let tag = validate_github_tag(tag_raw)?;
+    if let Some(sp) = subpath_raw
+        && !sp.trim().is_empty()
+    {
+        validate_subpath(sp.trim())?;
+    }
+
+    let url = format!("https://codeload.github.com/{repo}/zip/refs/tags/{tag}");
+    let client = no_redirect_http_client()?;
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| ApiError::bad_request(format!("Could not download stage theme pack: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(ApiError::bad_request(format!(
+            "Stage theme pack download failed with HTTP {}.",
+            resp.status().as_u16()
+        )));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| ApiError::bad_request(format!("Could not read pack archive: {e}")))?;
+    if bytes.len() > STAGE_THEME_MAX_BYTES {
+        return Err(ApiError::payload_too_large(
+            "Stage theme pack archive exceeds the 25 MB size limit.",
+        ));
+    }
+
+    let cfg = state.service.config();
+    let source = json!({
+        "kind": "github",
+        "repo": repo,
+        "tag": tag,
+        "path": subpath_raw,
+        "installedAt": chrono::Utc::now().to_rfc3339()
+    });
+    let view = state
+        .stage_themes
+        .install_from_zip_bytes_with_options(
+            &cfg.data_dir,
+            cfg.repo_root.as_deref(),
+            &bytes,
+            Some(&pack_id),
+            Some(source),
+            true,
+            subpath_raw,
+        )
+        .await?;
+
+    Ok((StatusCode::CREATED, Json(json!({ "theme": view }))).into_response())
 }

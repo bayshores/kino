@@ -20,6 +20,12 @@ pub enum ActiveTextField {
     StudioSearch,
     ShareLabel,
     ShotNote,
+    DecisionNote,
+    ProjectsSearch,
+    StageNote,
+    SettingsPackPath,
+    SettingsExportFolder,
+    SettingsFreesoundKey,
 }
 
 impl ActiveTextField {
@@ -32,7 +38,14 @@ impl ActiveTextField {
     pub fn is_single_line(self) -> bool {
         matches!(
             self,
-            Self::PaletteQuery | Self::StudioSearch | Self::ShareLabel | Self::ShotNote
+            Self::PaletteQuery
+                | Self::StudioSearch
+                | Self::ShareLabel
+                | Self::ShotNote
+                | Self::ProjectsSearch
+                | Self::SettingsPackPath
+                | Self::SettingsExportFolder
+                | Self::SettingsFreesoundKey
         )
     }
 }
@@ -46,6 +59,10 @@ pub enum TextKeyOutcome {
     Changed,
     /// User pressed Enter to submit the active text field.
     Submit(ActiveTextField),
+    /// User pressed Cmd/Ctrl+Enter to submit urgently (for example urgent frame note or chat).
+    SubmitUrgent(ActiveTextField),
+    /// User pressed Up/Down arrow inside a list-backed query field (for example Command Palette).
+    MoveList(i32),
     /// User pressed Escape to blur the active text field.
     Blur,
 }
@@ -77,6 +94,9 @@ pub fn apply_key_down(
     }
 
     if key.eq_ignore_ascii_case("enter") || key.eq_ignore_ascii_case("return") {
+        if cmd && !field.is_single_line() {
+            return TextKeyOutcome::SubmitUrgent(field);
+        }
         if ks.modifiers.shift && !field.is_single_line() {
             buffer.push('\n');
             return TextKeyOutcome::Changed;
@@ -84,11 +104,33 @@ pub fn apply_key_down(
         return TextKeyOutcome::Submit(field);
     }
 
+    if field == ActiveTextField::PaletteQuery {
+        if key.eq_ignore_ascii_case("up") {
+            return TextKeyOutcome::MoveList(-1);
+        }
+        if key.eq_ignore_ascii_case("down") {
+            return TextKeyOutcome::MoveList(1);
+        }
+    }
+
     if key.eq_ignore_ascii_case("backspace") {
         if cmd {
             if !buffer.is_empty() {
                 buffer.clear();
                 return TextKeyOutcome::Changed;
+            }
+            return TextKeyOutcome::Changed;
+        }
+        if ks.modifiers.alt {
+            // Option+Backspace deletes the last word cleanly.
+            while buffer.ends_with(char::is_whitespace) {
+                buffer.pop();
+            }
+            while let Some(ch) = buffer.chars().last() {
+                if ch.is_whitespace() {
+                    break;
+                }
+                buffer.pop();
             }
             return TextKeyOutcome::Changed;
         }
@@ -211,6 +253,67 @@ pub fn render_editable_line(
     }
 
     row
+}
+
+/// Renders editable multi-line text (wrapping lines and displaying explicit newlines) with a caret.
+pub fn render_editable_multiline(
+    value: &str,
+    placeholder: &str,
+    focused: bool,
+    placeholder_color: Hsla,
+    text_color: Hsla,
+    theme: &KinoTheme,
+) -> Div {
+    let mut col = div()
+        .w_full()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        .gap(px(2.0));
+
+    if value.is_empty() {
+        let mut row = div().flex().flex_row().items_center().gap(px(1.0));
+        if focused {
+            row = row.child(text_caret(theme));
+        }
+        row = row.child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .text_size(px(Geometry::TEXT_BODY))
+                .text_color(placeholder_color)
+                .child(placeholder.to_string()),
+        );
+        return col.child(row);
+    }
+
+    let lines: Vec<&str> = value.split('\n').collect();
+    let last_idx = lines.len().saturating_sub(1);
+    for (idx, line) in lines.into_iter().enumerate() {
+        let mut row = div()
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(1.0));
+        if !line.is_empty() {
+            row = row.child(
+                div()
+                    .min_w(px(0.0))
+                    .text_size(px(Geometry::TEXT_BODY))
+                    .text_color(text_color)
+                    .child(line.to_string()),
+            );
+        }
+        if focused && idx == last_idx {
+            row = row.child(text_caret(theme));
+        }
+        col = col.child(row);
+    }
+
+    col
 }
 
 #[cfg(test)]

@@ -18,6 +18,7 @@ use gpui::{
 use crate::components::{
     ChipTone, badge_chip, card_panel, compact_button, hairline_divider, top_button, yellow_button,
 };
+use crate::input::{input_border_color, render_editable_line};
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{
     AppState, DecisionKind, DecisionOption, DecisionPayload, format_short_time,
@@ -32,6 +33,30 @@ pub fn render_decision(
     stage_w: f32,
     stage_h: f32,
     video_image: Option<Arc<RenderImage>>,
+    on_event: Option<&StageEventHandler>,
+) -> AnyElement {
+    render_decision_with_focus(
+        state,
+        theme,
+        fonts,
+        stage_w,
+        stage_h,
+        video_image,
+        false,
+        on_event,
+    )
+}
+
+/// Renders the Unified Decision Overlay with live focus state for the optional decision note field.
+#[allow(clippy::too_many_arguments)]
+pub fn render_decision_with_focus(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    stage_w: f32,
+    stage_h: f32,
+    video_image: Option<Arc<RenderImage>>,
+    note_focused: bool,
     on_event: Option<&StageEventHandler>,
 ) -> AnyElement {
     let Some(decision) = &state.decision else {
@@ -61,7 +86,7 @@ pub fn render_decision(
         ),
         DecisionKind::TryQuestion => render_question_round(decision, theme, fonts, on_event),
         DecisionKind::Stop | DecisionKind::Approval => {
-            render_stop_or_approval(state, decision, theme, fonts, on_event)
+            render_stop_or_approval(state, decision, note_focused, theme, fonts, on_event)
         }
         DecisionKind::Judge | DecisionKind::Pick => {
             render_blind_compare(decision, content_w, video_image, theme, fonts, on_event)
@@ -691,27 +716,41 @@ fn render_question_round(
                 ))
         }));
 
+    let your_call_cb = on_event.cloned();
+    let mut footer = div()
+        .w_full()
+        .pt(px(4.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_end()
+        .gap(px(8.0))
+        .child(
+            top_button("decision-q-your-call", "Your call", false, theme).on_click(
+                move |_ev, _window, _cx| {
+                    if let Some(handler) = &your_call_cb {
+                        handler(StageEvent::DecisionYourCall);
+                    }
+                },
+            ),
+        );
+
     if let Some(reject_label) = &decision.reject_label
         && !reject_label.trim().is_empty()
     {
         let cb = on_event.cloned();
-        list = list.child(
-            div()
-                .w_full()
-                .pt(px(4.0))
-                .flex()
-                .justify_end()
-                .child(
-                    top_button("decision-q-reject", reject_label.clone(), false, theme).on_click(
-                        move |_ev, _window, _cx| {
-                            if let Some(handler) = &cb {
-                                handler(StageEvent::RejectDecision);
-                            }
-                        },
-                    ),
-                ),
+        footer = footer.child(
+            top_button("decision-q-reject", reject_label.clone(), false, theme).on_click(
+                move |_ev, _window, _cx| {
+                    if let Some(handler) = &cb {
+                        handler(StageEvent::RejectDecision);
+                    }
+                },
+            ),
         );
     }
+
+    list = list.child(footer);
 
     list
 }
@@ -721,6 +760,7 @@ fn render_question_round(
 fn render_stop_or_approval(
     state: &AppState,
     decision: &DecisionPayload,
+    note_focused: bool,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     on_event: Option<&StageEventHandler>,
@@ -823,29 +863,33 @@ fn render_stop_or_approval(
         );
     }
 
-    let note_placeholder = if decision.note_text.trim().is_empty() {
-        "Optional note for Agent before continuing..."
-    } else {
-        decision.note_text.as_str()
-    };
-    let note_color = if decision.note_text.trim().is_empty() {
-        theme.fg1
-    } else {
-        theme.fg0
-    };
-
+    let note_cb = on_event.cloned();
     context = context.child(
         div()
+            .id("decision-note-input")
             .w_full()
             .min_h(px(44.0))
             .px(px(12.0))
             .py(px(10.0))
             .bg(theme.well)
             .border_1()
-            .border_color(theme.line)
-            .text_size(px(Geometry::TEXT_BODY))
-            .text_color(note_color)
-            .child(note_placeholder.to_string()),
+            .border_color(input_border_color(note_focused, theme))
+            .flex()
+            .flex_row()
+            .items_center()
+            .cursor_text()
+            .on_click(move |_ev, _window, _cx| {
+                if let Some(handler) = &note_cb {
+                    handler(StageEvent::FocusDecisionNote);
+                }
+            })
+            .child(render_editable_line(
+                &decision.note_text,
+                "Optional note for Agent before continuing...",
+                note_focused,
+                theme.fg1,
+                theme,
+            )),
     );
 
     let approve_cb = on_event.cloned();
@@ -863,7 +907,11 @@ fn render_stop_or_approval(
         top_button("decision-secondary", secondary_label, false, theme).on_click(
             move |_ev, _window, _cx| {
                 if let Some(handler) = &secondary_cb {
-                    handler(StageEvent::ApproveDecision { with_note: true });
+                    if is_approval {
+                        handler(StageEvent::AlwaysAllowDecision);
+                    } else {
+                        handler(StageEvent::ApproveDecision { with_note: true });
+                    }
                 }
             },
         );
@@ -877,6 +925,26 @@ fn render_stop_or_approval(
                 }
             },
         );
+
+    let mut right_actions = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(reject_btn);
+
+    if is_approval {
+        let never_cb = on_event.cloned();
+        right_actions = right_actions.child(
+            top_button("decision-never", "Never", false, theme).on_click(
+                move |_ev, _window, _cx| {
+                    if let Some(handler) = &never_cb {
+                        handler(StageEvent::NeverAllowDecision);
+                    }
+                },
+            ),
+        );
+    }
 
     div()
         .w_full()
@@ -901,7 +969,7 @@ fn render_stop_or_approval(
                         .child(approve_btn)
                         .child(secondary_btn),
                 )
-                .child(reject_btn),
+                .child(right_actions),
         )
 }
 
@@ -950,11 +1018,21 @@ fn render_blind_compare(
         } else {
             frame = frame.child(
                 div()
-                    .font_family(fonts.display.clone())
-                    .text_size(px(Geometry::TEXT_CHOICE_TITLE))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(hex(0xf2f0ea))
-                    .child(title),
+                    .w(gpui::relative(0.68))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(div().w(gpui::relative(0.74)).h(px(12.0)).bg(theme.yellow))
+                    .child(div().w(gpui::relative(0.48)).h(px(8.0)).bg(hexa(0xf2f0ea66)))
+                    .child(
+                        div()
+                            .font_family(fonts.display.clone())
+                            .text_size(px(Geometry::TEXT_CHOICE_TITLE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(hex(0xf2f0ea))
+                            .child(title),
+                    ),
             );
         }
 
@@ -1000,6 +1078,24 @@ fn render_blind_compare(
         },
     );
 
+    let both_bad_cb = on_event.cloned();
+    let both_bad_btn = top_button("compare-both-bad", "Both bad", false, theme).on_click(
+        move |_ev, _window, _cx| {
+            if let Some(handler) = &both_bad_cb {
+                handler(StageEvent::JudgeBothBad);
+            }
+        },
+    );
+
+    let skip_cb = on_event.cloned();
+    let skip_btn = compact_button("compare-skip", "Skip", false, theme).on_click(
+        move |_ev, _window, _cx| {
+            if let Some(handler) = &skip_cb {
+                handler(StageEvent::SkipDecision);
+            }
+        },
+    );
+
     let mut action_row = div()
         .w_full()
         .flex()
@@ -1015,7 +1111,9 @@ fn render_blind_compare(
                 .gap(px(8.0))
                 .child(pick1_btn)
                 .child(pick2_btn)
-                .child(same_btn),
+                .child(same_btn)
+                .child(both_bad_btn)
+                .child(skip_btn),
         );
 
     if is_video_pick {

@@ -8,8 +8,9 @@ use gpui::{App, Div, FontWeight, SharedString, Window, div, prelude::*, px};
 
 use crate::components::{
     ChipTone, badge_chip, card_panel, compact_button, hairline_divider, segment_item,
-    segmented_control,
+    segmented_control, solid_button,
 };
+use crate::input::{input_border_color, render_editable_line};
 use crate::state::{
     AppScreen, AppState, GoStudioLibrary, GoStudioReferences, GoYourVideo, StudioLibraryItem,
     StudioReferenceItem, StudioTab,
@@ -20,7 +21,11 @@ use crate::theme::{BundledFonts, Geometry, KinoTheme};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StudioEvent {
     SelectTab(StudioTab),
+    FocusSearch,
     ClearQuery,
+    ToggleInVideoOnly,
+    TogglePick(String),
+    AskPicked,
     AskForLibraryItem { id: String, starter_prompt: String },
     PreviewReference(String),
     UseReference(String),
@@ -43,7 +48,12 @@ pub fn render_studio(
         StudioEvent::AskForLibraryItem { .. } | StudioEvent::UseReference(_) => {
             window.dispatch_action(Box::new(GoYourVideo), cx);
         }
-        StudioEvent::ClearQuery | StudioEvent::PreviewReference(_) => {}
+        StudioEvent::ClearQuery
+        | StudioEvent::PreviewReference(_)
+        | StudioEvent::FocusSearch
+        | StudioEvent::ToggleInVideoOnly
+        | StudioEvent::TogglePick(_)
+        | StudioEvent::AskPicked => {}
     })
 }
 
@@ -92,7 +102,30 @@ where
         theme,
     );
 
-    let search_bar = render_search_bar(&state.studio_query, active_tab, narrow, theme, on_event.clone());
+    let on_in_video = on_event.clone();
+    let in_video_btn = compact_button(
+        "studio-in-video",
+        "In this video",
+        state.studio_in_video_only,
+        theme,
+    )
+    .on_click(move |_, window, cx| {
+        on_in_video(StudioEvent::ToggleInVideoOnly, window, cx);
+    });
+
+    let search_bar = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(in_video_btn)
+        .child(render_search_bar(
+            &state.studio_query,
+            active_tab,
+            narrow,
+            theme,
+            on_event.clone(),
+        ));
 
     let left_group = div()
         .flex()
@@ -136,21 +169,33 @@ where
     };
 
     let content = match active_tab {
-        StudioTab::Library => {
-            render_library_tab(&state.studio_library, &query, window_w, theme, fonts, on_event)
-        }
+        StudioTab::Library => render_library_tab(
+            &state.studio_library,
+            &query,
+            state.studio_in_video_only,
+            &state.studio_picks,
+            &state.layers,
+            window_w,
+            theme,
+            fonts,
+            on_event.clone(),
+        ),
         StudioTab::References => render_references_tab(
             &state.studio_references,
             &query,
             window_w,
             theme,
             fonts,
-            on_event,
+            on_event.clone(),
         ),
     };
 
-    div()
+    let on_ask_picked = on_event.clone();
+    let picked_count = state.studio_picks.len();
+
+    let mut root = div()
         .size_full()
+        .relative()
         .bg(theme.bg0)
         .text_color(theme.fg0)
         .font_family(fonts.ui_sans.clone())
@@ -174,7 +219,37 @@ where
                 .px(px(gutter))
                 .py(px(18.0))
                 .child(content),
-        )
+        );
+
+    if picked_count > 0 {
+        root = root.child(
+            div()
+                .w_full()
+                .px(px(gutter))
+                .py(px(10.0))
+                .bg(theme.bg1)
+                .border_t_1()
+                .border_color(theme.line)
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(Geometry::TEXT_BODY))
+                        .text_color(theme.fg0)
+                        .child(format!("{picked_count} item(s) picked for your video")),
+                )
+                .child(
+                    solid_button("studio-ask-picked", "Ask Agent with picks", false, theme)
+                        .on_click(move |_, window, cx| {
+                            on_ask_picked(StudioEvent::AskPicked, window, cx);
+                        }),
+                ),
+        );
+    }
+
+    root
 }
 
 fn render_search_bar<F>(
@@ -193,32 +268,30 @@ where
     };
     let has_query = !raw_query.trim().is_empty();
 
+    let on_focus = on_event.clone();
     let mut well = div()
+        .id("studio-search-well")
         .h(px(Geometry::BTN_H))
         .px(px(10.0))
         .bg(theme.well)
         .border_1()
-        .border_color(theme.line)
+        .border_color(input_border_color(has_query, theme))
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
         .gap(px(8.0))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                .text_color(if has_query { theme.fg0 } else { theme.fg2 })
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .child(if has_query {
-                    raw_query.to_string()
-                } else {
-                    placeholder.to_string()
-                }),
-        );
+        .cursor_text()
+        .on_click(move |_, window, cx| {
+            on_focus(StudioEvent::FocusSearch, window, cx);
+        })
+        .child(render_editable_line(
+            raw_query,
+            placeholder,
+            false,
+            theme.fg2,
+            theme,
+        ));
 
     if narrow {
         well = well.w_full();
@@ -236,12 +309,16 @@ where
         );
     }
 
-    well
+    div().child(well)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_library_tab<F>(
     items: &[StudioLibraryItem],
     query: &str,
+    in_video_only: bool,
+    picks: &[String],
+    layers: &[crate::state::TimelineLayer],
     window_w: f32,
     theme: &KinoTheme,
     fonts: &BundledFonts,
@@ -253,15 +330,42 @@ where
     let filtered: Vec<&StudioLibraryItem> = items
         .iter()
         .filter(|item| {
-            query.is_empty()
+            let matches_query = query.is_empty()
                 || item.title.to_ascii_lowercase().contains(query)
                 || item.category.to_ascii_lowercase().contains(query)
-                || item.summary.to_ascii_lowercase().contains(query)
+                || item.summary.to_ascii_lowercase().contains(query);
+            if !matches_query {
+                return false;
+            }
+            if !in_video_only {
+                return true;
+            }
+            let id_low = item.id.to_ascii_lowercase();
+            let title_low = item.title.to_ascii_lowercase();
+            layers.iter().any(|l| {
+                let kind = format!("{:?}", l.kind).to_ascii_lowercase();
+                let label = l.name.to_ascii_lowercase();
+                id_low.contains(&kind)
+                    || title_low.contains(&kind)
+                    || label.contains(&id_low)
+                    || (id_low.contains("title") && l.kind == crate::state::LayerKind::Text)
+                    || (id_low.contains("sound") && l.kind == crate::state::LayerKind::Audio)
+                    || (id_low.contains("color") && l.kind == crate::state::LayerKind::Video)
+            })
         })
         .collect();
 
     if filtered.is_empty() {
-        return render_no_matches(query, "No studio tools available.", theme, fonts);
+        return render_no_matches(
+            query,
+            if in_video_only {
+                "No studio tools match the layers in this video yet."
+            } else {
+                "No studio tools available."
+            },
+            theme,
+            fonts,
+        );
     }
 
     let cols = if window_w >= 860.0 { 2 } else { 1 };
@@ -270,7 +374,8 @@ where
     for chunk in filtered.chunks(cols) {
         let mut row = div().w_full().flex().flex_row().gap(px(16.0));
         for item in chunk {
-            row = row.child(render_library_card(item, theme, fonts, on_event.clone()));
+            let picked = picks.iter().any(|p| p == &item.id);
+            row = row.child(render_library_card(item, picked, theme, fonts, on_event.clone()));
         }
         for _ in chunk.len()..cols {
             row = row.child(div().flex_1().min_w(px(0.0)));
@@ -283,6 +388,7 @@ where
 
 fn render_library_card<F>(
     item: &StudioLibraryItem,
+    picked: bool,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     on_event: F,
@@ -291,7 +397,9 @@ where
     F: Fn(StudioEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let id = item.id.clone();
+    let pick_id = item.id.clone();
     let starter = item.starter_prompt.clone();
+    let on_pick = on_event.clone();
 
     card_panel(theme, false)
         .flex_1()
@@ -350,6 +458,7 @@ where
                 .flex_row()
                 .items_center()
                 .justify_between()
+                .gap(px(8.0))
                 .child(
                     compact_button(
                         SharedString::from(format!("studio-ask-{id}")),
@@ -366,6 +475,17 @@ where
                             window,
                             cx,
                         );
+                    }),
+                )
+                .child(
+                    compact_button(
+                        SharedString::from(format!("studio-pick-{pick_id}")),
+                        if picked { "Picked" } else { "Pick" },
+                        picked,
+                        theme,
+                    )
+                    .on_click(move |_, window, cx| {
+                        on_pick(StudioEvent::TogglePick(pick_id.clone()), window, cx);
                     }),
                 ),
         )

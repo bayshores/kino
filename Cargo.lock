@@ -3914,6 +3914,7 @@ dependencies = [
  "mime_guess",
  "png",
  "regex-lite",
+ "reqwest",
  "rust-embed",
  "serde",
  "serde_json",

@@ -8,7 +8,7 @@
 use gpui::actions;
 use serde::{Deserialize, Serialize};
 
-use crate::theme::ThemeMode;
+use crate::theme::{ThemeMode, ThemePreference};
 
 actions!(
     kino,
@@ -64,25 +64,33 @@ impl StudioTab {
     }
 }
 
-/// Six consolidated left-nav sections inside `Settings`.
+/// Ten left-nav sections inside `Settings` matching Electron's full Settings screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SettingsSection {
     #[default]
     Appearance,
     Agents,
     Stops,
+    Approvals,
     Export,
+    Render,
+    Notify,
     Storage,
+    Screens,
     Updates,
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 10] = [
         Self::Appearance,
         Self::Agents,
         Self::Stops,
+        Self::Approvals,
         Self::Export,
+        Self::Render,
+        Self::Notify,
         Self::Storage,
+        Self::Screens,
         Self::Updates,
     ];
 
@@ -90,12 +98,130 @@ impl SettingsSection {
         match self {
             Self::Appearance => "Appearance",
             Self::Agents => "Agents",
-            Self::Stops => "Stops and approvals",
-            Self::Export => "Export and render",
+            Self::Stops => "Stops",
+            Self::Approvals => "Approvals",
+            Self::Export => "Export",
+            Self::Render => "Render",
+            Self::Notify => "Notify",
             Self::Storage => "Storage",
+            Self::Screens => "Screens",
             Self::Updates => "Updates",
         }
     }
+}
+
+/// First-open stage background mode (`Rotate on return`, `Pinned`, or `Plain`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StageBackgroundMode {
+    #[default]
+    Rotate,
+    Pinned,
+    Plain,
+}
+
+/// Stage backdrop motion mode (`Ambient loop` or `Still frame`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StageMotionMode {
+    #[default]
+    Ambient,
+    Still,
+}
+
+/// Active inline popover inside the New Video dock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum NewVideoPopover {
+    #[default]
+    None,
+    Format,
+    Fps,
+    Agent,
+}
+
+/// Filter tab on the Projects screen (`Mine`, `Tests`, `Trash`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ProjectsFilter {
+    #[default]
+    Mine,
+    Tests,
+    Trash,
+}
+
+/// Good or Bad reaction mark placed on the stage scrub bar (`m` / `Shift+M`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ReactionKind {
+    Good,
+    Bad,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReactionMark {
+    pub id: String,
+    pub time_secs: f64,
+    pub end_secs: Option<f64>,
+    pub kind: ReactionKind,
+}
+
+/// Spatially-pinned note marker on the main stage canvas.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PinnedStageNote {
+    pub id: String,
+    pub time_secs: f64,
+    pub x_norm: f32,
+    pub y_norm: f32,
+    pub w_norm: Option<f32>,
+    pub h_norm: Option<f32>,
+    pub layer_name: Option<String>,
+    pub text: String,
+    pub status: String,
+    pub urgent: bool,
+}
+
+/// Waiting item surfaced in the Topbar NeedsBar and Drawer NeedsYouCard.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NeedsItem {
+    pub id: String,
+    pub label: String,
+    pub detail: String,
+    pub kind: String,
+    pub project_id: String,
+    pub elsewhere: bool,
+}
+
+/// Multi-scene summary entry for the Stage scene switcher (`{` / `}`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SceneSummary {
+    pub id: String,
+    pub name: String,
+    pub duration_secs: f64,
+}
+
+/// Guest comment received on a share link.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ViewerComment {
+    pub id: String,
+    pub author: String,
+    pub text: String,
+    pub time_secs: f64,
+    pub resolved: bool,
+}
+
+/// Runtime descriptor for a built-in or user-installed Stage Theme pack.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstalledStagePack {
+    pub id: String,
+    pub name: String,
+    pub tagline: String,
+    pub placeholder: String,
+    pub cta: String,
+    pub dock: DockLayout,
+    pub left_aligned: bool,
+    pub accent_hex: u32,
+    pub scrim_pct: u8,
+    pub builtin: bool,
+    pub easter_egg: bool,
+    pub size_bytes: u64,
 }
 
 /// Five automatic states of the Morphing Stage ("Your video").
@@ -223,13 +349,18 @@ impl DockLayout {
     }
 }
 
-/// Static descriptor for one of the 12 bundled Blender Stage Theme packs.
+/// Static descriptor for one of the 12 bundled Blender Stage Theme packs (1:1 with `kino_schema::builtin_stage_themes`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StageThemeMeta {
     pub id: &'static str,
     pub name: &'static str,
     pub tagline: &'static str,
+    pub placeholder: &'static str,
+    pub cta: &'static str,
     pub default_dock: DockLayout,
+    pub left_aligned: bool,
+    pub accent_hex: u32,
+    pub default_scrim_pct: u8,
     pub easter_egg: bool,
 }
 
@@ -239,84 +370,144 @@ pub const STAGE_THEMES: [StageThemeMeta; 12] = [
         id: "rain-glass",
         name: "Rain Glass",
         tagline: "what's the edit?",
+        placeholder: "drop clips, a song, or the vibe you want...",
+        cta: "Roll",
         default_dock: DockLayout::TahoeGlass,
-        easter_egg: false,
-    },
-    StageThemeMeta {
-        id: "still-water",
-        name: "Still Water",
-        tagline: "put it on screen.",
-        default_dock: DockLayout::TahoeGlass,
-        easter_egg: false,
-    },
-    StageThemeMeta {
-        id: "mist-pine",
-        name: "Mist Pine",
-        tagline: "cut starts here.",
-        default_dock: DockLayout::SplitIslands,
-        easter_egg: false,
-    },
-    StageThemeMeta {
-        id: "silk-shadow",
-        name: "Silk Shadow",
-        tagline: "roll something good.",
-        default_dock: DockLayout::SculptedCradle,
-        easter_egg: false,
-    },
-    StageThemeMeta {
-        id: "studio-glass",
-        name: "Studio Glass",
-        tagline: "say the vision.",
-        default_dock: DockLayout::TahoeGlass,
-        easter_egg: false,
-    },
-    StageThemeMeta {
-        id: "concrete",
-        name: "Concrete",
-        tagline: "start from scratch.",
-        default_dock: DockLayout::TwoTierConsole,
-        easter_egg: false,
-    },
-    StageThemeMeta {
-        id: "seascape",
-        name: "Seascape",
-        tagline: "what's in your head?",
-        default_dock: DockLayout::WhisperRail,
+        left_aligned: false,
+        accent_hex: 0x8ab4f8,
+        default_scrim_pct: 22,
         easter_egg: false,
     },
     StageThemeMeta {
         id: "long-shutter",
         name: "Long Shutter",
         tagline: "make it move.",
+        placeholder: "name the motion, pace, or drop a track to cut to...",
+        cta: "Make it",
         default_dock: DockLayout::SplitIslands,
+        left_aligned: false,
+        accent_hex: 0xbec9dc,
+        default_scrim_pct: 24,
+        easter_egg: false,
+    },
+    StageThemeMeta {
+        id: "seascape",
+        name: "Seascape",
+        tagline: "what's in your head?",
+        placeholder: "pitch a mood, a cut, or drop footage here...",
+        cta: "Roll",
+        default_dock: DockLayout::TwoTierConsole,
+        left_aligned: false,
+        accent_hex: 0x94b8d4,
+        default_scrim_pct: 20,
+        easter_egg: false,
+    },
+    StageThemeMeta {
+        id: "concrete",
+        name: "Concrete",
+        tagline: "start from scratch.",
+        placeholder: "describe the sequence, pacing, or opening frame...",
+        cta: "Build",
+        default_dock: DockLayout::TahoeGlass,
+        left_aligned: false,
+        accent_hex: 0xb8c0ca,
+        default_scrim_pct: 22,
+        easter_egg: false,
+    },
+    StageThemeMeta {
+        id: "still-water",
+        name: "Still Water",
+        tagline: "put it on screen.",
+        placeholder: "describe the story, tempo, or drop your footage...",
+        cta: "Roll",
+        default_dock: DockLayout::TahoeGlass,
+        left_aligned: false,
+        accent_hex: 0x8fb5c9,
+        default_scrim_pct: 22,
+        easter_egg: false,
+    },
+    StageThemeMeta {
+        id: "studio-glass",
+        name: "Studio Glass",
+        tagline: "say the vision.",
+        placeholder: "describe the shots, rhythm, or drop reference clips...",
+        cta: "Make it",
+        default_dock: DockLayout::TahoeGlass,
+        left_aligned: false,
+        accent_hex: 0xa7bed6,
+        default_scrim_pct: 22,
+        easter_egg: false,
+    },
+    StageThemeMeta {
+        id: "mist-pine",
+        name: "Mist Pine",
+        tagline: "cut starts here.",
+        placeholder: "set the pace, drop footage, or pitch a scene...",
+        cta: "Start",
+        default_dock: DockLayout::TahoeGlass,
+        left_aligned: true,
+        accent_hex: 0x8fb8a6,
+        default_scrim_pct: 24,
+        easter_egg: false,
+    },
+    StageThemeMeta {
+        id: "silk-shadow",
+        name: "Silk Shadow",
+        tagline: "roll something good.",
+        placeholder: "bring a track, a mood, or a rough idea...",
+        cta: "Make",
+        default_dock: DockLayout::SculptedCradle,
+        left_aligned: false,
+        accent_hex: 0xb6beca,
+        default_scrim_pct: 20,
         easter_egg: false,
     },
     StageThemeMeta {
         id: "monolith",
         name: "Monolith",
         tagline: "frame one.",
-        default_dock: DockLayout::TwoTierConsole,
+        placeholder: "describe the cut, typography, or drop raw footage...",
+        cta: "Cut",
+        default_dock: DockLayout::SculptedCradle,
+        left_aligned: false,
+        accent_hex: 0xaab4c2,
+        default_scrim_pct: 24,
         easter_egg: false,
     },
     StageThemeMeta {
         id: "horizon",
         name: "Horizon",
         tagline: "show me the scene.",
+        placeholder: "sketch the world, shot scale, or drop a reference...",
+        cta: "Go",
         default_dock: DockLayout::WhisperRail,
+        left_aligned: false,
+        accent_hex: 0x99b4d4,
+        default_scrim_pct: 20,
         easter_egg: false,
     },
     StageThemeMeta {
         id: "angel-hour",
         name: "Angel Hour",
-        tagline: "golden cut.",
-        default_dock: DockLayout::TahoeGlass,
+        tagline: "get in the timeline.",
+        placeholder: "sync ratio 100%, drop the opening cut...",
+        cta: "Launch",
+        default_dock: DockLayout::TwoTierConsole,
+        left_aligned: false,
+        accent_hex: 0x8ea8c7,
+        default_scrim_pct: 24,
         easter_egg: true,
     },
     StageThemeMeta {
         id: "late-night-cut",
         name: "Late Night Cut",
-        tagline: "one more pass.",
-        default_dock: DockLayout::SculptedCradle,
+        tagline: "locked in.",
+        placeholder: "3am timeline, no filler, just the cut...",
+        cta: "Cut",
+        default_dock: DockLayout::WhisperRail,
+        left_aligned: false,
+        accent_hex: 0x9ab0c8,
+        default_scrim_pct: 22,
         easter_egg: true,
     },
 ];
@@ -633,24 +824,83 @@ pub struct ShareLinkItem {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettingsState {
     pub stage_theme_id: String,
+    pub pinned_stage_id: String,
+    pub stage_mode: StageBackgroundMode,
+    pub stage_motion: StageMotionMode,
     pub dock_layout: DockLayout,
     pub scrim_pct: u8,
+    pub easter_eggs: bool,
+    pub unlocked_stages: Vec<String>,
+    pub disabled_stages: Vec<String>,
+    pub installed_stage_packs: Vec<InstalledStagePack>,
     pub theme_mode: ThemeMode,
+    pub theme_preference: ThemePreference,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
+    // Agents
     pub selected_agent_app: String,
+    pub agent_tools_read: bool,
+    pub channels_enabled: bool,
+    pub web_media_search: bool,
+    pub freesound_key: String,
     pub external_agent_label: Option<String>,
+    pub max_helper_agents: u8,
+    // Stops
     pub stop_on_storyboard: bool,
     pub stop_on_rough_cut: bool,
     pub stop_on_color: bool,
     pub stop_on_sound: bool,
-    pub max_helper_agents: u8,
+    pub skip_board_under: u32,
+    pub skip_rough_under: u32,
+    pub skip_color_under: u32,
+    pub skip_sound_under: u32,
+    // Approvals
+    pub approval_final_render: String,
+    pub approval_large_import: String,
+    pub approval_delete_scene: String,
+    pub approval_delete_project: String,
+    pub approval_overwrite_export: String,
+    pub approval_share_link: String,
+    pub approval_crew_budget: String,
+    pub limit_final_render_frames: u32,
+    pub limit_import_mb: u32,
+    // Export
     pub export_encoder: String,
     pub export_preset: String,
+    pub export_format: String,
+    pub export_aspect: String,
+    pub export_resolution: String,
+    pub export_fps: u32,
+    pub export_quality: String,
+    pub export_folder: String,
+    // Render & readiness
+    pub render_gpu: String,
+    pub render_frames_at_once: u8,
+    pub render_free_mem_pct: u8,
+    pub render_draft_size: u16,
+    pub ffmpeg_ok: bool,
+    pub ffprobe_ok: bool,
+    pub gifski_ok: bool,
+    pub screen_rec_ok: bool,
+    pub engine_ready: bool,
+    // Notify
+    pub notify_quiet: bool,
+    pub notify_allowed: bool,
+    // Storage & caches
     pub storage_path: String,
     pub storage_used_label: String,
-    pub engine_ready: bool,
+    pub render_cache_mb: u32,
+    pub render_cache_used_bytes: u64,
+    pub preview_cache_enabled: bool,
+    pub preview_cache_mb: u32,
+    pub preview_cache_used_bytes: u64,
+    pub frame_cache_mb: u32,
+    pub frame_cache_used_bytes: u64,
+    // Updates & sharing
     pub auto_check_updates: bool,
+    pub update_status: String,
+    pub update_progress_pct: u8,
+    pub update_error: Option<String>,
     pub update_ready_version: Option<String>,
     pub share_links: Vec<ShareLinkItem>,
 }
@@ -659,24 +909,75 @@ impl Default for SettingsState {
     fn default() -> Self {
         Self {
             stage_theme_id: "rain-glass".to_string(),
+            pinned_stage_id: "rain-glass".to_string(),
+            stage_mode: StageBackgroundMode::Rotate,
+            stage_motion: StageMotionMode::Ambient,
             dock_layout: DockLayout::TahoeGlass,
             scrim_pct: 22,
+            easter_eggs: true,
+            unlocked_stages: Vec::new(),
+            disabled_stages: Vec::new(),
+            installed_stage_packs: Vec::new(),
             theme_mode: ThemeMode::Dark,
+            theme_preference: ThemePreference::Dark,
             reduce_motion: false,
             reduce_transparency: false,
-            selected_agent_app: "Claude Code".to_string(),
+            selected_agent_app: "Auto".to_string(),
+            agent_tools_read: false,
+            channels_enabled: false,
+            web_media_search: true,
+            freesound_key: String::new(),
             external_agent_label: None,
+            max_helper_agents: 2,
             stop_on_storyboard: true,
             stop_on_rough_cut: true,
             stop_on_color: false,
             stop_on_sound: false,
-            max_helper_agents: 2,
-            export_encoder: "Apple hardware".to_string(),
+            skip_board_under: 8,
+            skip_rough_under: 15,
+            skip_color_under: 15,
+            skip_sound_under: 15,
+            approval_final_render: "ask".to_string(),
+            approval_large_import: "ask".to_string(),
+            approval_delete_scene: "ask".to_string(),
+            approval_delete_project: "ask".to_string(),
+            approval_overwrite_export: "ask".to_string(),
+            approval_share_link: "ask".to_string(),
+            approval_crew_budget: "ask".to_string(),
+            limit_final_render_frames: 600,
+            limit_import_mb: 200,
+            export_encoder: "auto".to_string(),
             export_preset: "Final MP4 (1080p)".to_string(),
+            export_format: "mp4".to_string(),
+            export_aspect: "16:9".to_string(),
+            export_resolution: "1080p".to_string(),
+            export_fps: 30,
+            export_quality: "standard".to_string(),
+            export_folder: String::new(),
+            render_gpu: "auto".to_string(),
+            render_frames_at_once: 0,
+            render_free_mem_pct: 20,
+            render_draft_size: 640,
+            ffmpeg_ok: true,
+            ffprobe_ok: true,
+            gifski_ok: true,
+            screen_rec_ok: true,
+            engine_ready: true,
+            notify_quiet: true,
+            notify_allowed: true,
             storage_path: "~/Library/Application Support/kino".to_string(),
             storage_used_label: "420 MB".to_string(),
-            engine_ready: true,
+            render_cache_mb: 2048,
+            render_cache_used_bytes: 0,
+            preview_cache_enabled: true,
+            preview_cache_mb: 1024,
+            preview_cache_used_bytes: 0,
+            frame_cache_mb: 512,
+            frame_cache_used_bytes: 0,
             auto_check_updates: true,
+            update_status: "idle".to_string(),
+            update_progress_pct: 0,
+            update_error: None,
             update_ready_version: None,
             share_links: Vec::new(),
         }
@@ -726,13 +1027,42 @@ pub struct AppState {
     // New Video composer state
     pub new_video_prompt: String,
     pub new_video_format: String,
+    pub new_video_aspect: String,
+    pub new_video_resolution: String,
+    pub new_video_fps: u32,
+    pub new_video_selected_starter: Option<usize>,
+    pub new_video_popover: NewVideoPopover,
     pub new_video_attachments: Vec<String>,
+    pub stage_unlock_banner: Option<String>,
+    pub last_stage_edition_id: Option<String>,
 
-    // Secondary screens data
+    // Main stage parity state
+    pub scenes: Vec<SceneSummary>,
+    pub active_scene_index: usize,
+    pub stage_zoom_pct: u16,
+    pub stage_full_quality: bool,
+    pub stage_maximized: bool,
+    pub recording_elapsed_secs: u64,
+    pub stage_notes: Vec<PinnedStageNote>,
+    pub reactions: Vec<ReactionMark>,
+    pub needs_items: Vec<NeedsItem>,
+    pub viewer_comments: Vec<ViewerComment>,
+    pub unread_changes_count: usize,
+
+    // Secondary screens & overlays parity state
     pub projects: Vec<ProjectMeta>,
+    pub projects_filter: ProjectsFilter,
+    pub projects_query: String,
+    pub selected_project_index: usize,
     pub studio_query: String,
+    pub studio_in_video_only: bool,
+    pub studio_picks: Vec<String>,
+    pub studio_picker_open: bool,
     pub studio_library: Vec<StudioLibraryItem>,
     pub studio_references: Vec<StudioReferenceItem>,
+    pub palette_selected_index: usize,
+    pub share_role: String,
+    pub share_last_created_url: Option<String>,
     pub settings: SettingsState,
     pub status_flash: Option<String>,
 }
@@ -821,11 +1151,42 @@ impl AppState {
             storyboard: Vec::new(),
             new_video_prompt: String::new(),
             new_video_format: "16:9 1080p".to_string(),
+            new_video_aspect: "16:9".to_string(),
+            new_video_resolution: "1080p".to_string(),
+            new_video_fps: 30,
+            new_video_selected_starter: None,
+            new_video_popover: NewVideoPopover::None,
             new_video_attachments: Vec::new(),
+            stage_unlock_banner: None,
+            last_stage_edition_id: None,
+            scenes: vec![SceneSummary {
+                id: "scene-1".to_string(),
+                name: "Main scene".to_string(),
+                duration_secs: 1.0,
+            }],
+            active_scene_index: 0,
+            stage_zoom_pct: 0,
+            stage_full_quality: false,
+            stage_maximized: false,
+            recording_elapsed_secs: 0,
+            stage_notes: Vec::new(),
+            reactions: Vec::new(),
+            needs_items: Vec::new(),
+            viewer_comments: Vec::new(),
+            unread_changes_count: 0,
             projects: vec![project],
+            projects_filter: ProjectsFilter::Mine,
+            projects_query: String::new(),
+            selected_project_index: 0,
             studio_query: String::new(),
+            studio_in_video_only: false,
+            studio_picks: Vec::new(),
+            studio_picker_open: false,
             studio_library: default_studio_library(),
             studio_references: Vec::new(),
+            palette_selected_index: 0,
+            share_role: "Watch".to_string(),
+            share_last_created_url: None,
             settings: SettingsState::default(),
             status_flash: None,
         }

@@ -16,8 +16,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, FocusHandle, Focusable, KeyBinding, KeyDownEvent,
-    ObjectFit, Render, RenderImage, Task, Window, actions, div, prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, ExternalPaths, FocusHandle, Focusable, KeyBinding,
+    KeyDownEvent, ObjectFit, PathPromptOptions, Render, RenderImage, Task, Window, actions, div,
+    prelude::*, px,
 };
 use image::{Frame, RgbaImage};
 use kino_agent::AgentService;
@@ -33,7 +34,7 @@ use crate::live_bridge::{LiveDesktopBridge, LiveEvent, UiCommand};
 use crate::new_video::{
     PromptFocusHandler, locate_stage_theme_loop_path, render_new_video_interactive,
 };
-use crate::overlays::{OverlayEvent, filter_palette_commands, render_overlay_with};
+use crate::overlays::{OverlayEvent, filter_palette_commands, render_overlay_interactive};
 use crate::projects::{ProjectsEvent, render_projects_with};
 use crate::settings::{SettingsEvent, render_settings_with};
 use crate::stage::{
@@ -42,14 +43,15 @@ use crate::stage::{
 };
 use crate::state::{
     ActiveRender, AppScreen, AppState, ChatMessage, CloseOverlay, DecisionKind, DrawerTab,
-    GoProjects, GoSettings, GoStudioLibrary, GoStudioReferences, GoYourVideo, OpenPalette,
-    OverlayState, ProjectMeta, SettingsSection, ShareLinkItem, StageMode, StartRender, StepBack,
+    GoProjects, GoSettings, GoStudioLibrary, GoStudioReferences, GoYourVideo, NewVideoPopover,
+    OpenPalette, OverlayState, ProjectMeta, ReactionKind, ReactionMark, SettingsSection,
+    ShareLinkItem, StageBackgroundMode, StageMode, StageMotionMode, StartRender, StepBack,
     StepForward, StudioTab, ToggleDrawer, ToggleFollowAgent, TogglePlay, ToggleShortcuts,
     ToggleTheme, ToggleTimeline, UndoTurn, VoiceState, format_short_time,
 };
 use crate::statusbar::render_statusbar;
 use crate::studio::{StudioEvent, render_studio_with};
-use crate::theme::{Breakpoint, BundledFonts, Geometry, KinoTheme, ThemeMode};
+use crate::theme::{Breakpoint, BundledFonts, Geometry, KinoTheme, ThemeMode, ThemePreference};
 use crate::timeline::{TimelineEvent, render_timeline_with};
 use crate::topbar::{TopbarEvent, render_topbar_with};
 
@@ -104,9 +106,15 @@ pub struct KinoWorkspaceView {
     pub chat_draft: String,
     pub comment_on_frame: bool,
     pub share_label_draft: String,
+    pub share_role_draft: String,
     pub shot_note_draft: String,
+    pub pack_path_draft: String,
+    pub browse_packs_open: bool,
+    pub palette_selected_index: usize,
     pub timeline_zoom: f32,
     selected_starter: Option<String>,
+    edition_click_streak: Vec<Instant>,
+    konami_keys: Vec<String>,
     active_document: Option<Document>,
     compositor: Option<Arc<Mutex<GpuCompositor>>>,
     live_bridge: Option<LiveDesktopBridge>,
@@ -173,9 +181,15 @@ impl KinoWorkspaceView {
             chat_draft: String::new(),
             comment_on_frame: false,
             share_label_draft: String::new(),
+            share_role_draft: "Watch".to_string(),
             shot_note_draft: String::new(),
+            pack_path_draft: String::new(),
+            browse_packs_open: false,
+            palette_selected_index: 0,
             timeline_zoom: 1.0,
             selected_starter: None,
+            edition_click_streak: Vec::new(),
+            konami_keys: Vec::new(),
             active_document: None,
             compositor: None,
             live_bridge: None,
@@ -248,12 +262,95 @@ impl KinoWorkspaceView {
     }
 
     fn send_appearance_sync(&self) {
-        self.send_bridge_cmd(UiCommand::SaveAppearance {
-            theme_mode: self.state.settings.theme_mode,
-            stage_theme_id: self.state.settings.stage_theme_id.clone(),
-            dock_layout: self.state.settings.dock_layout,
-            scrim_pct: self.state.settings.scrim_pct,
+        self.send_settings_sync();
+    }
+
+    fn send_settings_sync(&self) {
+        self.send_bridge_cmd(UiCommand::SaveSettings {
+            settings: Box::new(self.state.settings.clone()),
         });
+    }
+
+    fn enter_new_video(&mut self, cx: &mut Context<Self>) {
+        if self.state.settings.stage_mode == StageBackgroundMode::Rotate {
+            let themes = kino_schema::builtin_stage_themes();
+            if let Some(next_theme) = kino_schema::next_stage_edition(
+                &themes,
+                &self.state.settings.stage_theme_id,
+                &self.state.settings.disabled_stages,
+                &self.state.settings.unlocked_stages,
+                self.state.settings.easter_eggs,
+            ) {
+                self.state.settings.stage_theme_id = next_theme.id;
+            }
+        }
+        self.state.screen = AppScreen::YourVideo;
+        self.state.stage_mode = StageMode::NewVideo;
+        self.state.new_video_popover = NewVideoPopover::None;
+        self.state.drawer_open = false;
+        self.state.timeline_open = false;
+        self.state.playing = false;
+        self.sync_playback_loop(cx);
+        self.sync_ambient_player(cx);
+    }
+
+    fn unlock_stage_edition(&mut self, id: &str, banner_msg: &str, cx: &mut Context<Self>) {
+        if !self.state.settings.easter_eggs {
+            return;
+        }
+        if !self.state.settings.unlocked_stages.iter().any(|u| u == id) {
+            self.state.settings.unlocked_stages.push(id.to_string());
+        }
+        self.state.settings.stage_theme_id = id.to_string();
+        self.state.stage_unlock_banner = Some(banner_msg.to_string());
+        self.send_settings_sync();
+        self.sync_ambient_player(cx);
+    }
+
+    fn open_native_attach_dialog(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach footage or files to your video".into()),
+        });
+        cx.spawn(async move |weak, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = weak.update(cx, |this, cx| {
+                    for p in paths {
+                        let s = p.display().to_string();
+                        if !this.state.new_video_attachments.contains(&s) {
+                            this.state.new_video_attachments.push(s);
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn open_native_pack_folder_dialog(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose a stage theme folder containing manifest.json".into()),
+        });
+        cx.spawn(async move |weak, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(folder) = paths.into_iter().next()
+            {
+                let _ = weak.update(cx, |this, cx| {
+                    let path_str = folder.display().to_string();
+                    this.pack_path_draft = path_str.clone();
+                    this.send_bridge_cmd(UiCommand::InstallStageThemeFolder { path: path_str });
+                    this.state.status_flash = Some("Installing stage theme pack...".to_string());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn drain_live_events(&mut self, cx: &mut Context<Self>) {
@@ -269,6 +366,8 @@ impl KinoWorkspaceView {
                     active_document,
                 } => {
                     state_patch.apply_to(&mut self.state);
+                    let needs_count = u32::try_from(self.state.needs_items.len()).unwrap_or(999);
+                    kino_platform::set_dock_badge((needs_count > 0).then_some(needs_count));
                     if let Some(doc) = active_document {
                         self.set_active_document(doc);
                     } else {
@@ -389,7 +488,9 @@ impl KinoWorkspaceView {
         let should_play = self.live_ambient_enabled
             && self.state.screen == AppScreen::YourVideo
             && self.state.stage_mode == StageMode::NewVideo
-            && !self.state.settings.reduce_motion;
+            && !self.state.settings.reduce_motion
+            && self.state.settings.stage_motion == StageMotionMode::Ambient
+            && self.state.settings.stage_mode != StageBackgroundMode::Plain;
 
         if !should_play {
             self.ambient_player = None;
@@ -426,7 +527,10 @@ impl KinoWorkspaceView {
                                 let active = this.live_ambient_enabled
                                     && this.state.screen == AppScreen::YourVideo
                                     && this.state.stage_mode == StageMode::NewVideo
-                                    && !this.state.settings.reduce_motion;
+                                    && !this.state.settings.reduce_motion
+                                    && this.state.settings.stage_motion == StageMotionMode::Ambient
+                                    && this.state.settings.stage_mode
+                                        != StageBackgroundMode::Plain;
                                 if !active {
                                     this.ambient_player = None;
                                     this.ambient_theme_id = None;
@@ -462,7 +566,10 @@ impl KinoWorkspaceView {
     fn current_ambient_surface(&self) -> Option<AnyElement> {
         #[cfg(target_os = "macos")]
         {
-            if self.state.settings.reduce_motion {
+            if self.state.settings.reduce_motion
+                || self.state.settings.stage_motion == StageMotionMode::Still
+                || self.state.settings.stage_mode == StageBackgroundMode::Plain
+            {
                 return None;
             }
             self.ambient_player
@@ -497,6 +604,193 @@ impl KinoWorkspaceView {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if !self.active_field.is_active() {
+            // Track Konami sequence on New Video for secret edition unlock.
+            if self.state.screen == AppScreen::YourVideo
+                && self.state.stage_mode == StageMode::NewVideo
+                && self.state.settings.easter_eggs
+            {
+                let norm = match event.keystroke.key.as_str() {
+                    "up" => "ArrowUp",
+                    "down" => "ArrowDown",
+                    "left" => "ArrowLeft",
+                    "right" => "ArrowRight",
+                    other => other,
+                };
+                self.konami_keys.push(norm.to_string());
+                if self.konami_keys.len() > 16 {
+                    self.konami_keys.remove(0);
+                }
+                if kino_schema::matches_konami_sequence(&self.konami_keys) {
+                    self.konami_keys.clear();
+                    self.unlock_stage_edition(
+                        "film-darkroom",
+                        "Unlocked secret edition: Film Darkroom.",
+                        cx,
+                    );
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+            }
+
+            // Global single-key workspace shortcuts (when no text field is focused and no
+            // command/platform modifier is held).
+            let mods = &event.keystroke.modifiers;
+            if !mods.platform && !mods.control && !mods.alt {
+                let k = event.keystroke.key.as_str();
+                let handled = match (k, mods.shift) {
+                    ("0", false) => {
+                        self.state.playing = false;
+                        self.sync_playback_loop(cx);
+                        self.seek_to(0.0);
+                        true
+                    }
+                    ("x", false) => {
+                        self.state.voice.working = false;
+                        self.state.voice.headline = "Stopped.".to_string();
+                        self.send_bridge_cmd(UiCommand::StopAgent);
+                        true
+                    }
+                    ("h", false) => {
+                        self.state.held = !self.state.held;
+                        self.send_bridge_cmd(UiCommand::ToggleHold {
+                            held: self.state.held,
+                        });
+                        true
+                    }
+                    ("s", false) => {
+                        self.show_safe_area = !self.show_safe_area;
+                        true
+                    }
+                    ("g", false) => {
+                        self.show_grid = !self.show_grid;
+                        true
+                    }
+                    ("b", false) => {
+                        self.show_bounds = !self.show_bounds;
+                        true
+                    }
+                    ("1", false) => {
+                        self.state.overlay = OverlayState::None;
+                        self.state.screen = AppScreen::YourVideo;
+                        self.sync_ambient_player(cx);
+                        true
+                    }
+                    ("t", false) => {
+                        self.state.settings.theme_mode = self.state.settings.theme_mode.toggle();
+                        self.state.settings.theme_preference = match self.state.settings.theme_mode {
+                            ThemeMode::Dark => ThemePreference::Dark,
+                            ThemeMode::Light => ThemePreference::Light,
+                        };
+                        self.state.settings.theme_preference = match self.state.settings.theme_mode {
+                            ThemeMode::Dark => ThemePreference::Dark,
+                            ThemeMode::Light => ThemePreference::Light,
+                        };
+                        self.send_settings_sync();
+                        true
+                    }
+                    ("l", false) => {
+                        self.state.unread_changes_count = 0;
+                        self.state.status_flash = Some("Marked all edits as seen.".to_string());
+                        true
+                    }
+                    ("o", false) => {
+                        self.state.stage_full_quality = !self.state.stage_full_quality;
+                        true
+                    }
+                    ("a", false) => {
+                        self.handle_stage_event(StageEvent::MarkGoodFrame, cx);
+                        true
+                    }
+                    ("d", false) => {
+                        self.handle_stage_event(StageEvent::MarkBadFrame, cx);
+                        true
+                    }
+                    ("a", true) | ("y", false) if self.state.decision.is_some() => {
+                        self.handle_stage_event(
+                            StageEvent::ApproveDecision { with_note: false },
+                            cx,
+                        );
+                        true
+                    }
+                    ("d", true) if self.state.decision.is_some() => {
+                        self.handle_stage_event(StageEvent::RejectDecision, cx);
+                        true
+                    }
+                    ("n", false) | ("c", false)
+                        if self.state.stage_mode == StageMode::Live =>
+                    {
+                        self.handle_stage_event(StageEvent::AddFrameNote, cx);
+                        true
+                    }
+                    ("e", false) if self.state.stage_mode != StageMode::NewVideo => {
+                        self.state.overlay = OverlayState::RenderMenu;
+                        true
+                    }
+                    ("[", false) if !self.state.storyboard.is_empty() => {
+                        let cur = self
+                            .state
+                            .storyboard
+                            .iter()
+                            .position(|s| s.selected)
+                            .unwrap_or(0);
+                        let prev = cur.saturating_sub(1);
+                        self.handle_stage_event(StageEvent::SelectStoryboardShot(prev), cx);
+                        true
+                    }
+                    ("]", false) if !self.state.storyboard.is_empty() => {
+                        let cur = self
+                            .state
+                            .storyboard
+                            .iter()
+                            .position(|s| s.selected)
+                            .unwrap_or(0);
+                        let next = (cur + 1).min(self.state.storyboard.len() - 1);
+                        self.handle_stage_event(StageEvent::SelectStoryboardShot(next), cx);
+                        true
+                    }
+                    ("{", _) => {
+                        self.timeline_zoom = (self.timeline_zoom / 1.5).clamp(1.0, 32.0);
+                        true
+                    }
+                    ("}", _) => {
+                        self.timeline_zoom = (self.timeline_zoom * 1.5).clamp(1.0, 32.0);
+                        true
+                    }
+                    ("m", false) if !self.state.reactions.is_empty() => {
+                        let cur = self.state.playhead_secs;
+                        if let Some(next) = self
+                            .state
+                            .reactions
+                            .iter()
+                            .find(|m| m.time_secs > cur + 0.05)
+                            .or_else(|| self.state.reactions.first())
+                        {
+                            self.seek_to(next.time_secs);
+                        }
+                        true
+                    }
+                    ("m", true) if !self.state.reactions.is_empty() => {
+                        let cur = self.state.playhead_secs;
+                        if let Some(prev) = self
+                            .state
+                            .reactions
+                            .iter()
+                            .rev()
+                            .find(|m| m.time_secs < cur - 0.05)
+                            .or_else(|| self.state.reactions.last())
+                        {
+                            self.seek_to(prev.time_secs);
+                        }
+                        true
+                    }
+                    _ => false,
+                };
+                if handled {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }
             return;
         }
 
@@ -522,7 +816,11 @@ impl KinoWorkspaceView {
             }
             ActiveTextField::PaletteQuery => {
                 if let OverlayState::Palette { query } = &mut self.state.overlay {
-                    apply_key_down(field, query, event, clipboard.as_deref())
+                    let res = apply_key_down(field, query, event, clipboard.as_deref());
+                    if matches!(res, TextKeyOutcome::Changed) {
+                        self.palette_selected_index = 0;
+                    }
+                    res
                 } else {
                     TextKeyOutcome::Blur
                 }
@@ -545,12 +843,76 @@ impl KinoWorkspaceView {
                 event,
                 clipboard.as_deref(),
             ),
+            ActiveTextField::DecisionNote => {
+                if let Some(dec) = &mut self.state.decision {
+                    apply_key_down(field, &mut dec.note_text, event, clipboard.as_deref())
+                } else {
+                    TextKeyOutcome::Blur
+                }
+            }
+            ActiveTextField::ProjectsSearch => apply_key_down(
+                field,
+                &mut self.state.projects_query,
+                event,
+                clipboard.as_deref(),
+            ),
+            ActiveTextField::StageNote => {
+                apply_key_down(field, &mut self.chat_draft, event, clipboard.as_deref())
+            }
+            ActiveTextField::SettingsPackPath => apply_key_down(
+                field,
+                &mut self.pack_path_draft,
+                event,
+                clipboard.as_deref(),
+            ),
+            ActiveTextField::SettingsExportFolder => apply_key_down(
+                field,
+                &mut self.state.settings.export_folder,
+                event,
+                clipboard.as_deref(),
+            ),
+            ActiveTextField::SettingsFreesoundKey => apply_key_down(
+                field,
+                &mut self.state.settings.freesound_key,
+                event,
+                clipboard.as_deref(),
+            ),
         };
 
         match outcome {
             TextKeyOutcome::Ignored => {}
             TextKeyOutcome::Changed => {
                 cx.stop_propagation();
+                if field == ActiveTextField::NewVideoPrompt
+                    && self.state.settings.easter_eggs
+                    && let Some(secret_id) =
+                        kino_schema::match_easter_egg_phrase(&self.state.new_video_prompt)
+                {
+                    let already = self
+                        .state
+                        .settings
+                        .unlocked_stages
+                        .iter()
+                        .any(|u| u == secret_id);
+                    if !already {
+                        self.unlock_stage_edition(
+                            secret_id,
+                            &format!("Unlocked secret edition: {secret_id}."),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            }
+            TextKeyOutcome::MoveList(delta) => {
+                cx.stop_propagation();
+                if let OverlayState::Palette { query } = &self.state.overlay {
+                    let count = filter_palette_commands(&self.state, query).len();
+                    if count > 0 {
+                        let cur = self.palette_selected_index as i32;
+                        self.palette_selected_index = (cur + delta).rem_euclid(count as i32) as usize;
+                    }
+                }
                 cx.notify();
             }
             TextKeyOutcome::Blur => {
@@ -561,7 +923,7 @@ impl KinoWorkspaceView {
                 self.active_field = ActiveTextField::None;
                 cx.notify();
             }
-            TextKeyOutcome::Submit(submitted) => {
+            TextKeyOutcome::Submit(submitted) | TextKeyOutcome::SubmitUrgent(submitted) => {
                 cx.stop_propagation();
                 self.submit_active_field(submitted, cx);
                 cx.notify();
@@ -576,7 +938,7 @@ impl KinoWorkspaceView {
                 self.active_field = ActiveTextField::None;
                 self.submit_new_video(cx);
             }
-            ActiveTextField::ChatComposer => {
+            ActiveTextField::ChatComposer | ActiveTextField::StageNote => {
                 self.submit_chat(cx);
             }
             ActiveTextField::PaletteQuery => {
@@ -585,23 +947,28 @@ impl KinoWorkspaceView {
                 } else {
                     String::new()
                 };
-                let first_cmd = filter_palette_commands(&self.state, &query)
-                    .into_iter()
-                    .next()
+                let cmds = filter_palette_commands(&self.state, &query);
+                let chosen_cmd = cmds
+                    .get(self.palette_selected_index)
+                    .or_else(|| cmds.first())
                     .map(|c| c.id.to_string());
                 self.state.overlay = OverlayState::None;
                 self.active_field = ActiveTextField::None;
-                if let Some(cmd_id) = first_cmd {
+                self.palette_selected_index = 0;
+                if let Some(cmd_id) = chosen_cmd {
                     self.run_palette_command(&cmd_id, cx);
+                } else if !query.trim().is_empty() {
+                    self.run_palette_command(query.trim(), cx);
                 }
             }
-            ActiveTextField::StudioSearch => {
+            ActiveTextField::StudioSearch | ActiveTextField::ProjectsSearch => {
                 self.active_field = ActiveTextField::None;
             }
             ActiveTextField::ShareLabel => {
                 let label = std::mem::take(&mut self.share_label_draft);
+                let role = self.share_role_draft.clone();
                 self.active_field = ActiveTextField::None;
-                self.create_share_link("Watch".to_string(), label, cx);
+                self.create_share_link(role, label, cx);
             }
             ActiveTextField::ShotNote => {
                 let note = std::mem::take(&mut self.shot_note_draft);
@@ -619,13 +986,35 @@ impl KinoWorkspaceView {
                     });
                 }
             }
+            ActiveTextField::DecisionNote => {
+                self.active_field = ActiveTextField::None;
+                self.handle_stage_event(StageEvent::ApproveDecision { with_note: true }, cx);
+            }
+            ActiveTextField::SettingsPackPath => {
+                let path = self.pack_path_draft.trim().to_string();
+                self.active_field = ActiveTextField::None;
+                if !path.is_empty() {
+                    self.send_bridge_cmd(UiCommand::InstallStageThemeFolder { path });
+                }
+            }
+            ActiveTextField::SettingsExportFolder | ActiveTextField::SettingsFreesoundKey => {
+                self.active_field = ActiveTextField::None;
+                self.send_settings_sync();
+            }
         }
     }
 
     fn submit_new_video(&mut self, cx: &mut Context<Self>) {
         let prompt = self.state.new_video_prompt.trim().to_string();
-        let aspect_label = self.state.new_video_format.clone();
+        let aspect_label = format!(
+            "{} {}",
+            self.state.new_video_aspect, self.state.new_video_resolution
+        );
+        self.state.new_video_format = aspect_label.clone();
+        let fps = self.state.new_video_fps;
         let starter = self.selected_starter.take();
+        let attachments = std::mem::take(&mut self.state.new_video_attachments);
+        self.state.new_video_popover = NewVideoPopover::None;
 
         self.state.screen = AppScreen::YourVideo;
         self.state.stage_mode = StageMode::Live;
@@ -658,7 +1047,9 @@ impl KinoWorkspaceView {
         self.send_bridge_cmd(UiCommand::CreateProject {
             prompt,
             aspect_label,
+            fps,
             starter,
+            attachments,
         });
     }
 
@@ -703,6 +1094,7 @@ impl KinoWorkspaceView {
         } else {
             let url = format!("http://127.0.0.1:4317/s/review-{next_idx}");
             cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+            self.state.share_last_created_url = Some(url.clone());
             self.state.settings.share_links.push(ShareLinkItem {
                 id: format!("share-{next_idx}"),
                 label: final_label,
@@ -711,6 +1103,30 @@ impl KinoWorkspaceView {
             });
             self.state.status_flash = Some("Created and copied share link.".to_string());
         }
+    }
+
+    /// Handles a parsed `kino://open` desktop deep link (bringing kino forward or opening a project).
+    pub fn handle_desktop_link(
+        &mut self,
+        link: kino_platform::DesktopLink,
+        cx: &mut Context<Self>,
+    ) {
+        match link {
+            kino_platform::DesktopLink::BringToFront => {
+                self.state.status_flash = Some("kino is ready.".to_string());
+            }
+            kino_platform::DesktopLink::OpenProject(project_link) => {
+                self.handle_projects_event(
+                    ProjectsEvent::OpenProject(project_link.project_id.clone()),
+                    cx,
+                );
+                if let Some(layer_id) = project_link.layer_id {
+                    self.handle_timeline_event(TimelineEvent::SelectLayer(layer_id));
+                }
+                self.state.status_flash = Some(format!("Opened project {}.", project_link.project_id));
+            }
+        }
+        cx.notify();
     }
 
     fn seek_to(&mut self, secs: f64) {
@@ -729,6 +1145,11 @@ impl KinoWorkspaceView {
             TopbarEvent::GoYourVideo => {
                 self.state.overlay = OverlayState::None;
                 self.state.screen = AppScreen::YourVideo;
+                self.sync_ambient_player(cx);
+            }
+            TopbarEvent::GoProjects => {
+                self.state.overlay = OverlayState::None;
+                self.state.screen = AppScreen::Projects;
                 self.sync_ambient_player(cx);
             }
             TopbarEvent::ToggleProjectSwitcher => {
@@ -773,10 +1194,41 @@ impl KinoWorkspaceView {
                     self.focus_text_field(ActiveTextField::ShareLabel, window, cx);
                 }
             }
-            TopbarEvent::OpenSettings => {
+            TopbarEvent::OpenSettings | TopbarEvent::OpenAppearanceSettings => {
                 self.state.overlay = OverlayState::None;
                 self.state.screen = AppScreen::Settings(SettingsSection::Appearance);
                 self.sync_ambient_player(cx);
+            }
+            TopbarEvent::CycleStageEdition => {
+                // 7 clicks within 3 seconds unlocks a secret stage edition when Easter eggs are on.
+                let now = Instant::now();
+                self.edition_click_streak
+                    .retain(|t| now.duration_since(*t) < Duration::from_secs(3));
+                self.edition_click_streak.push(now);
+                if self.edition_click_streak.len() >= 7 && self.state.settings.easter_eggs {
+                    self.edition_click_streak.clear();
+                    self.unlock_stage_edition(
+                        "glass-refraction",
+                        "Unlocked secret edition: Glass Refraction.",
+                        cx,
+                    );
+                } else {
+                    let themes = kino_schema::builtin_stage_themes();
+                    if let Some(next_theme) = kino_schema::next_stage_edition(
+                        &themes,
+                        &self.state.settings.stage_theme_id,
+                        &self.state.settings.disabled_stages,
+                        &self.state.settings.unlocked_stages,
+                        self.state.settings.easter_eggs,
+                    ) {
+                        self.state.settings.stage_theme_id = next_theme.id;
+                    }
+                    if self.state.settings.stage_mode == StageBackgroundMode::Plain {
+                        self.state.settings.stage_mode = StageBackgroundMode::Rotate;
+                    }
+                    self.sync_ambient_player(cx);
+                    self.send_settings_sync();
+                }
             }
             TopbarEvent::OpenUpdates => {
                 self.state.overlay = OverlayState::None;
@@ -793,18 +1245,43 @@ impl KinoWorkspaceView {
             }
             TopbarEvent::ToggleTheme => {
                 self.state.settings.theme_mode = self.state.settings.theme_mode.toggle();
-                self.send_appearance_sync();
+                self.state.settings.theme_preference = match self.state.settings.theme_mode {
+                    ThemeMode::Dark => ThemePreference::Dark,
+                    ThemeMode::Light => ThemePreference::Light,
+                };
+                self.send_settings_sync();
             }
             TopbarEvent::ToggleRenderMenu => {
-                if self.state.voice.active_render.is_some() {
-                    self.state.voice.active_render = None;
-                    self.state.status_flash = Some("Render canceled.".to_string());
-                    self.send_bridge_cmd(UiCommand::CancelRender);
-                } else if matches!(self.state.overlay, OverlayState::RenderMenu) {
+                if matches!(self.state.overlay, OverlayState::RenderMenu) {
                     self.state.overlay = OverlayState::None;
                 } else {
                     self.state.overlay = OverlayState::RenderMenu;
                 }
+            }
+            TopbarEvent::OpenRenders => {
+                self.state.overlay = OverlayState::None;
+                self.state.screen = AppScreen::YourVideo;
+                self.state.drawer_open = true;
+                self.state.drawer_idle_rail = false;
+                self.state.drawer_tab = DrawerTab::Project;
+                self.sync_ambient_player(cx);
+            }
+            TopbarEvent::StopRecording => {
+                self.state.recording = false;
+                self.state.recording_elapsed_secs = 0;
+                self.state.status_flash = Some("Stopped screen recording.".to_string());
+            }
+            TopbarEvent::OpenNeeds => {
+                self.state.overlay = OverlayState::None;
+                self.state.screen = AppScreen::YourVideo;
+                self.state.drawer_open = true;
+                self.state.drawer_idle_rail = false;
+                if let Some(dec) = &self.state.decision {
+                    self.state.stage_mode = StageMode::Decision(dec.kind);
+                } else {
+                    self.state.drawer_tab = DrawerTab::Chat;
+                }
+                self.sync_ambient_player(cx);
             }
         }
     }
@@ -840,9 +1317,84 @@ impl KinoWorkspaceView {
                 self.comment_on_frame = !self.comment_on_frame;
                 self.focus_text_field(ActiveTextField::ChatComposer, window, cx);
             }
+            DrawerEvent::ToggleStudioPicker => {
+                self.state.studio_picker_open = !self.state.studio_picker_open;
+            }
+            DrawerEvent::InsertStudioPrompt(prompt) => {
+                self.state.studio_picker_open = false;
+                if self.chat_draft.trim().is_empty() {
+                    self.chat_draft = prompt;
+                } else {
+                    self.chat_draft.push('\n');
+                    self.chat_draft.push_str(&prompt);
+                }
+                self.focus_text_field(ActiveTextField::ChatComposer, window, cx);
+            }
             DrawerEvent::OpenStudio => {
+                self.state.studio_picker_open = false;
                 self.state.screen = AppScreen::Studio(StudioTab::Library);
                 self.sync_ambient_player(cx);
+            }
+            DrawerEvent::OpenNeedsItem(item_id) => {
+                if let Some(item) = self.state.needs_items.iter().find(|n| n.id == item_id).cloned()
+                {
+                    if self.state.decision.is_some() {
+                        self.state.screen = AppScreen::YourVideo;
+                        let kind = self
+                            .state
+                            .decision
+                            .as_ref()
+                            .map(|d| d.kind)
+                            .unwrap_or(DecisionKind::Stop);
+                        self.state.stage_mode = StageMode::Decision(kind);
+                    } else {
+                        self.state.drawer_tab = DrawerTab::Chat;
+                        self.state.status_flash = Some(item.label);
+                    }
+                }
+            }
+            DrawerEvent::AskToFixCheck(check_id) => {
+                if let Some(chk) = self.state.checks.iter().find(|c| c.id == check_id).cloned() {
+                    self.seek_to(chk.frame_time_secs);
+                    let prompt = format!(
+                        "Fix quality check \"{}\" at {}: {}",
+                        chk.title,
+                        format_short_time(chk.frame_time_secs),
+                        chk.detail
+                    );
+                    self.chat_draft = prompt;
+                    self.state.drawer_tab = DrawerTab::Chat;
+                    self.focus_text_field(ActiveTextField::ChatComposer, window, cx);
+                }
+            }
+            DrawerEvent::ReopenStop(stop_id) => {
+                if let Some(stop) = self.state.stops.iter_mut().find(|s| s.id == stop_id) {
+                    stop.reached = false;
+                    stop.enabled = true;
+                    let label = stop.label.clone();
+                    self.state.status_flash = Some(format!("Reopened stop \"{label}\"."));
+                }
+            }
+            DrawerEvent::SendCommentToAgent(comment_id) => {
+                if let Some(comment) = self
+                    .state
+                    .viewer_comments
+                    .iter()
+                    .find(|c| c.id == comment_id)
+                    .cloned()
+                {
+                    let time_part = format!(" at {}", format_short_time(comment.time_secs));
+                    let text = format!(
+                        "Viewer {} commented{time_part}: {}",
+                        comment.author, comment.text
+                    );
+                    self.send_bridge_cmd(UiCommand::SendChat {
+                        text,
+                        frame_time: Some(comment.time_secs),
+                    });
+                    self.state.drawer_tab = DrawerTab::Chat;
+                    self.state.status_flash = Some("Sent viewer comment to Agent.".to_string());
+                }
             }
             DrawerEvent::StopAgent => {
                 self.state.voice.working = false;
@@ -926,10 +1478,10 @@ impl KinoWorkspaceView {
                 self.seek_to(secs);
             }
             TimelineEvent::ZoomIn => {
-                self.timeline_zoom = (self.timeline_zoom * 1.5).clamp(1.0, 8.0);
+                self.timeline_zoom = (self.timeline_zoom * 1.5).clamp(1.0, 32.0);
             }
             TimelineEvent::ZoomOut => {
-                self.timeline_zoom = (self.timeline_zoom / 1.5).clamp(1.0, 8.0);
+                self.timeline_zoom = (self.timeline_zoom / 1.5).clamp(1.0, 32.0);
             }
             TimelineEvent::ZoomFit => {
                 self.timeline_zoom = 1.0;
@@ -943,6 +1495,9 @@ impl KinoWorkspaceView {
                 for (i, shot) in self.state.storyboard.iter_mut().enumerate() {
                     shot.selected = i == idx;
                 }
+            }
+            TimelineEvent::MarkSeen => {
+                self.state.unread_changes_count = 0;
             }
         }
     }
@@ -971,6 +1526,22 @@ impl KinoWorkspaceView {
                 let step = (delta as f64) / (self.state.project.fps.max(1) as f64);
                 self.seek_to(self.state.playhead_secs + step);
             }
+            StageEvent::SeekFraction(frac) => {
+                let dur = self.state.project.duration_secs.max(0.1);
+                self.seek_to((frac.clamp(0.0, 1.0)) * dur);
+            }
+            StageEvent::ToggleLoop => {
+                self.state.stage_full_quality = !self.state.stage_full_quality;
+            }
+            StageEvent::ToggleSafeArea => {
+                self.show_safe_area = !self.show_safe_area;
+            }
+            StageEvent::ToggleGrid => {
+                self.show_grid = !self.show_grid;
+            }
+            StageEvent::ToggleBounds => {
+                self.show_bounds = !self.show_bounds;
+            }
             StageEvent::Undo => {
                 if self
                     .last_undo_action_at
@@ -995,6 +1566,15 @@ impl KinoWorkspaceView {
                 self.state.status_flash = Some("Render canceled.".to_string());
                 self.send_bridge_cmd(UiCommand::CancelRender);
             }
+            StageEvent::ReleaseHold => {
+                self.state.held = false;
+                self.send_bridge_cmd(UiCommand::ToggleHold { held: false });
+            }
+            StageEvent::OpenRenders => {
+                self.state.drawer_open = true;
+                self.state.drawer_idle_rail = false;
+                self.state.drawer_tab = DrawerTab::Project;
+            }
             StageEvent::AddFrameNote => {
                 self.state.drawer_open = true;
                 self.state.drawer_idle_rail = false;
@@ -1004,11 +1584,35 @@ impl KinoWorkspaceView {
                 self.active_field = ActiveTextField::ChatComposer;
             }
             StageEvent::MarkGoodFrame => {
-                let ts = format_short_time(self.state.playhead_secs);
+                let t = self.state.playhead_secs;
+                let ts = format_short_time(t);
+                let next_id = format!("rx-{}", self.state.reactions.len() + 1);
+                self.state.reactions.push(ReactionMark {
+                    id: next_id,
+                    time_secs: t,
+                    end_secs: None,
+                    kind: ReactionKind::Good,
+                });
                 self.state.status_flash = Some(format!("Marked frame at {ts} as good."));
-                self.send_bridge_cmd(UiCommand::SendChat {
-                    text: format!("Frame at {ts} looks good."),
-                    frame_time: Some(self.state.playhead_secs),
+                self.send_bridge_cmd(UiCommand::MarkReaction {
+                    time_secs: t,
+                    kind: ReactionKind::Good,
+                });
+            }
+            StageEvent::MarkBadFrame => {
+                let t = self.state.playhead_secs;
+                let ts = format_short_time(t);
+                let next_id = format!("rx-{}", self.state.reactions.len() + 1);
+                self.state.reactions.push(ReactionMark {
+                    id: next_id,
+                    time_secs: t,
+                    end_secs: None,
+                    kind: ReactionKind::Bad,
+                });
+                self.state.status_flash = Some(format!("Marked frame at {ts} to fix."));
+                self.send_bridge_cmd(UiCommand::MarkReaction {
+                    time_secs: t,
+                    kind: ReactionKind::Bad,
                 });
             }
             StageEvent::ReturnToYourVideo => {
@@ -1023,22 +1627,147 @@ impl KinoWorkspaceView {
             }
             StageEvent::SelectStarter(starter) => {
                 self.selected_starter = Some(starter.clone());
-                self.state.new_video_prompt = format!("Build a {starter} video: ");
+                self.state.new_video_prompt = starter;
+                self.state.new_video_popover = NewVideoPopover::None;
                 self.active_field = ActiveTextField::NewVideoPrompt;
             }
             StageEvent::CycleFormat => {
-                self.state.new_video_format = match self.state.new_video_format.as_str() {
-                    "16:9 1080p" => "9:16 1080p".to_string(),
-                    "9:16 1080p" | "9:16 Vertical" => "1:1 1080p".to_string(),
-                    _ => "16:9 1080p".to_string(),
+                self.state.new_video_aspect = match self.state.new_video_aspect.as_str() {
+                    "16:9" => "9:16".to_string(),
+                    "9:16" => "1:1".to_string(),
+                    "1:1" => "4:5".to_string(),
+                    _ => "16:9".to_string(),
                 };
+                self.state.new_video_format = format!(
+                    "{} {}",
+                    self.state.new_video_aspect, self.state.new_video_resolution
+                );
             }
             StageEvent::SelectDockLayout(dock) => {
                 self.state.settings.dock_layout = dock;
-                self.send_appearance_sync();
+                self.send_settings_sync();
             }
             StageEvent::AttachFile => {
-                self.state.overlay = OverlayState::DropTarget;
+                self.state.new_video_popover = NewVideoPopover::None;
+                self.open_native_attach_dialog(cx);
+            }
+            StageEvent::RemoveAttachment(idx) => {
+                if idx < self.state.new_video_attachments.len() {
+                    self.state.new_video_attachments.remove(idx);
+                }
+            }
+            StageEvent::ToggleNewVideoPopover(pop) => {
+                self.state.new_video_popover = if self.state.new_video_popover == pop {
+                    NewVideoPopover::None
+                } else {
+                    pop
+                };
+            }
+            StageEvent::SelectAspect(aspect) => {
+                self.state.new_video_aspect = aspect;
+                self.state.new_video_format = format!(
+                    "{} {}",
+                    self.state.new_video_aspect, self.state.new_video_resolution
+                );
+            }
+            StageEvent::SelectResolution(res) => {
+                self.state.new_video_resolution = res;
+                self.state.new_video_format = format!(
+                    "{} {}",
+                    self.state.new_video_aspect, self.state.new_video_resolution
+                );
+                self.state.new_video_popover = NewVideoPopover::None;
+            }
+            StageEvent::SelectFps(fps) => {
+                self.state.new_video_fps = fps;
+                self.state.new_video_popover = NewVideoPopover::None;
+            }
+            StageEvent::SelectNewVideoAgent(agent) => {
+                self.state.settings.selected_agent_app = agent;
+                self.state.new_video_popover = NewVideoPopover::None;
+                self.send_settings_sync();
+            }
+            StageEvent::OpenMcpSettings => {
+                self.state.new_video_popover = NewVideoPopover::None;
+                self.state.screen = AppScreen::Settings(SettingsSection::Agents);
+                self.sync_ambient_player(cx);
+            }
+            StageEvent::DismissUnlockBanner => {
+                self.state.stage_unlock_banner = None;
+            }
+            StageEvent::AlwaysAllowDecision => {
+                if let Some(dec) = self.state.decision.clone() {
+                    if let Some(detail) = &dec.context_detail
+                        && let Some(kind_key) = detail.strip_prefix("Action: ")
+                    {
+                        self.send_bridge_cmd(UiCommand::SetApprovalPolicy {
+                            kind: kind_key.trim().to_string(),
+                            policy: "allow".to_string(),
+                        });
+                    }
+                    self.handle_stage_event(StageEvent::ApproveDecision { with_note: false }, cx);
+                }
+            }
+            StageEvent::NeverAllowDecision => {
+                if let Some(dec) = self.state.decision.clone() {
+                    if let Some(detail) = &dec.context_detail
+                        && let Some(kind_key) = detail.strip_prefix("Action: ")
+                    {
+                        self.send_bridge_cmd(UiCommand::SetApprovalPolicy {
+                            kind: kind_key.trim().to_string(),
+                            policy: "deny".to_string(),
+                        });
+                    }
+                    self.handle_stage_event(StageEvent::RejectDecision, cx);
+                }
+            }
+            StageEvent::JudgeBothBad => {
+                let kind = self
+                    .state
+                    .decision
+                    .as_ref()
+                    .map(|d| d.kind)
+                    .unwrap_or(DecisionKind::Judge);
+                self.state.decision = None;
+                self.state.stage_mode = StageMode::Live;
+                self.state.status_flash = Some("Marked both takes bad.".to_string());
+                self.refresh_preview_frame();
+                self.send_bridge_cmd(UiCommand::AnswerDecision {
+                    kind,
+                    choice_index: None,
+                    approved: Some(false),
+                    note: Some("both-bad".to_string()),
+                });
+            }
+            StageEvent::SkipDecision => {
+                self.state.decision = None;
+                self.state.stage_mode = StageMode::Live;
+                self.state.status_flash = Some("Skipped comparison for now.".to_string());
+                self.refresh_preview_frame();
+            }
+            StageEvent::DecisionYourCall => {
+                let kind = self
+                    .state
+                    .decision
+                    .as_ref()
+                    .map(|d| d.kind)
+                    .unwrap_or(DecisionKind::TryQuestion);
+                self.state.decision = None;
+                self.state.stage_mode = StageMode::Live;
+                self.state.status_flash = Some("Left this choice to the agent.".to_string());
+                self.refresh_preview_frame();
+                self.send_bridge_cmd(UiCommand::AnswerDecision {
+                    kind,
+                    choice_index: Some(0),
+                    approved: Some(true),
+                    note: Some("Your call".to_string()),
+                });
+            }
+            StageEvent::FocusDecisionNote => {
+                self.active_field = ActiveTextField::DecisionNote;
+            }
+            StageEvent::FocusStoryboardNote => {
+                self.active_field = ActiveTextField::ShotNote;
             }
             StageEvent::WatchDecisionOption(idx) => {
                 if let Some(decision) = &mut self.state.decision
@@ -1161,9 +1890,14 @@ impl KinoWorkspaceView {
                 }
             }
             StageEvent::SelectStoryboardShot(idx) => {
+                let mut accum = 0.0_f64;
                 for (i, shot) in self.state.storyboard.iter_mut().enumerate() {
                     shot.selected = i == idx;
+                    if i < idx {
+                        accum += shot.duration_secs;
+                    }
                 }
+                self.seek_to(accum);
             }
             StageEvent::AddStoryboardShotNote(idx) => {
                 for (i, shot) in self.state.storyboard.iter_mut().enumerate() {
@@ -1185,15 +1919,24 @@ impl KinoWorkspaceView {
         match event {
             ProjectsEvent::SetTrashTab(trashed) => {
                 self.state.projects_trash_tab = trashed;
+                self.state.projects_filter = if trashed {
+                    crate::state::ProjectsFilter::Trash
+                } else {
+                    crate::state::ProjectsFilter::Mine
+                };
+            }
+            ProjectsEvent::SetFilter(filter) => {
+                self.state.projects_filter = filter;
+                self.state.projects_trash_tab = filter == crate::state::ProjectsFilter::Trash;
+            }
+            ProjectsEvent::FocusSearch => {
+                self.active_field = ActiveTextField::ProjectsSearch;
+            }
+            ProjectsEvent::ClearSearch => {
+                self.state.projects_query.clear();
             }
             ProjectsEvent::NewVideo => {
-                self.state.screen = AppScreen::YourVideo;
-                self.state.stage_mode = StageMode::NewVideo;
-                self.state.drawer_open = false;
-                self.state.timeline_open = false;
-                self.state.playing = false;
-                self.sync_playback_loop(cx);
-                self.sync_ambient_player(cx);
+                self.enter_new_video(cx);
             }
             ProjectsEvent::OpenProject(id) => {
                 if let Some(found) = self.state.projects.iter().find(|p| p.id == id).cloned() {
@@ -1240,8 +1983,8 @@ impl KinoWorkspaceView {
             }
             ProjectsEvent::DeleteProjectForever(id) => {
                 self.state.projects.retain(|p| p.id != id);
-                self.state.status_flash = Some("Deleted project.".to_string());
-                self.send_bridge_cmd(UiCommand::TrashProject { project_id: id });
+                self.state.status_flash = Some("Deleted project permanently.".to_string());
+                self.send_bridge_cmd(UiCommand::DeleteProjectForever { project_id: id });
             }
         }
     }
@@ -1252,8 +1995,47 @@ impl KinoWorkspaceView {
                 self.state.screen = AppScreen::Studio(tab);
                 self.active_field = ActiveTextField::StudioSearch;
             }
+            StudioEvent::FocusSearch => {
+                self.active_field = ActiveTextField::StudioSearch;
+            }
             StudioEvent::ClearQuery => {
                 self.state.studio_query.clear();
+            }
+            StudioEvent::ToggleInVideoOnly => {
+                self.state.studio_in_video_only = !self.state.studio_in_video_only;
+            }
+            StudioEvent::TogglePick(id) => {
+                if let Some(pos) = self.state.studio_picks.iter().position(|p| p == &id) {
+                    self.state.studio_picks.remove(pos);
+                } else {
+                    self.state.studio_picks.push(id);
+                }
+            }
+            StudioEvent::AskPicked => {
+                let titles: Vec<String> = self
+                    .state
+                    .studio_picks
+                    .iter()
+                    .filter_map(|id| {
+                        self.state
+                            .studio_library
+                            .iter()
+                            .find(|item| &item.id == id)
+                            .map(|item| item.title.clone())
+                    })
+                    .collect();
+                if !titles.is_empty() {
+                    let prompt = format!("Combine these in the video: {}.", titles.join(", "));
+                    self.chat_draft = prompt.clone();
+                    self.state.new_video_prompt = prompt;
+                    self.state.studio_picks.clear();
+                    self.state.screen = AppScreen::YourVideo;
+                    self.state.drawer_open = true;
+                    self.state.drawer_idle_rail = false;
+                    self.state.drawer_tab = DrawerTab::Chat;
+                    self.active_field = ActiveTextField::ChatComposer;
+                    self.sync_ambient_player(cx);
+                }
             }
             StudioEvent::AskForLibraryItem { starter_prompt, .. } => {
                 self.chat_draft = starter_prompt.clone();
@@ -1290,22 +2072,55 @@ impl KinoWorkspaceView {
             SettingsEvent::SelectSection(sec) => {
                 self.state.screen = AppScreen::Settings(sec);
             }
-            SettingsEvent::SetThemeMode(mode) => {
-                self.state.settings.theme_mode = mode;
-                self.send_appearance_sync();
+            SettingsEvent::SetThemePreference(pref) => {
+                self.state.settings.theme_preference = pref;
+                self.state.settings.theme_mode = match pref {
+                    ThemePreference::Dark => ThemeMode::Dark,
+                    ThemePreference::Light => ThemeMode::Light,
+                    ThemePreference::System => {
+                        let a11y = kino_platform::read_display_accessibility();
+                        if a11y.is_dark_appearance {
+                            ThemeMode::Dark
+                        } else {
+                            ThemeMode::Light
+                        }
+                    }
+                };
+                self.send_settings_sync();
+            }
+            SettingsEvent::SetStageMode(mode) => {
+                self.state.settings.stage_mode = mode;
+                self.sync_ambient_player(cx);
+                self.send_settings_sync();
+            }
+            SettingsEvent::SetStageMotion(motion) => {
+                self.state.settings.stage_motion = motion;
+                self.sync_ambient_player(cx);
+                self.send_settings_sync();
             }
             SettingsEvent::SelectStageTheme(id) => {
                 self.state.settings.stage_theme_id = id;
                 self.sync_ambient_player(cx);
-                self.send_appearance_sync();
+                self.send_settings_sync();
+            }
+            SettingsEvent::PinStageTheme(id) => {
+                self.state.settings.stage_theme_id = id.clone();
+                self.state.settings.pinned_stage_id = id;
+                self.state.settings.stage_mode = StageBackgroundMode::Pinned;
+                self.sync_ambient_player(cx);
+                self.send_settings_sync();
+            }
+            SettingsEvent::ToggleEasterEggs => {
+                self.state.settings.easter_eggs = !self.state.settings.easter_eggs;
+                self.send_settings_sync();
             }
             SettingsEvent::SelectDockLayout(dock) => {
                 self.state.settings.dock_layout = dock;
-                self.send_appearance_sync();
+                self.send_settings_sync();
             }
             SettingsEvent::SetScrimPct(pct) => {
                 self.state.settings.scrim_pct = pct.min(70);
-                self.send_appearance_sync();
+                self.send_settings_sync();
             }
             SettingsEvent::ToggleReduceMotion => {
                 self.state.settings.reduce_motion = !self.state.settings.reduce_motion;
@@ -1314,36 +2129,208 @@ impl KinoWorkspaceView {
             SettingsEvent::ToggleReduceTransparency => {
                 self.state.settings.reduce_transparency = !self.state.settings.reduce_transparency;
             }
+            SettingsEvent::InstallPackFromFolder => {
+                self.open_native_pack_folder_dialog(cx);
+            }
+            SettingsEvent::ToggleBrowsePacks => {
+                self.browse_packs_open = !self.browse_packs_open;
+            }
+            SettingsEvent::InstallCuratedPack(pack_id) => {
+                if let Some(pack) = kino_schema::CURATED_STAGE_PACKS
+                    .iter()
+                    .find(|p| p.id == pack_id)
+                {
+                    self.state.status_flash = Some(format!("Installing {}...", pack.name));
+                    self.send_bridge_cmd(UiCommand::InstallCuratedStageTheme {
+                        id: pack.id.to_string(),
+                        repo: pack.repo.to_string(),
+                        path: pack.path.to_string(),
+                    });
+                }
+            }
+            SettingsEvent::UninstallPack(pack_id) => {
+                self.state
+                    .settings
+                    .installed_stage_packs
+                    .retain(|p| p.id != pack_id);
+                if self.state.settings.stage_theme_id == pack_id {
+                    self.state.settings.stage_theme_id = "rain-glass".to_string();
+                }
+                self.send_bridge_cmd(UiCommand::UninstallStageTheme { id: pack_id });
+            }
             SettingsEvent::SelectAgentApp(app) => {
                 self.state.settings.selected_agent_app = app;
+                self.send_settings_sync();
             }
-            SettingsEvent::CopyExternalAgentConfig => {
+            SettingsEvent::ToggleAgentToolsRead => {
+                self.state.settings.agent_tools_read = !self.state.settings.agent_tools_read;
+                self.send_settings_sync();
+            }
+            SettingsEvent::ToggleChannels => {
+                self.state.settings.channels_enabled = !self.state.settings.channels_enabled;
+                self.send_settings_sync();
+            }
+            SettingsEvent::ToggleWebMediaSearch => {
+                self.state.settings.web_media_search = !self.state.settings.web_media_search;
+                self.send_settings_sync();
+            }
+            SettingsEvent::CopyMcpConfig => {
                 let snippet = "{\n  \"mcpServers\": {\n    \"kino\": {\n      \"command\": \"kino\",\n      \"args\": [\"mcp\"]\n    }\n  }\n}";
                 cx.write_to_clipboard(ClipboardItem::new_string(snippet.to_string()));
-                self.state.status_flash = Some("Copied local tool server config.".to_string());
+                self.state.status_flash = Some("Copied local MCP server config.".to_string());
+            }
+            SettingsEvent::OpenTerminalSignIn(agent) => {
+                let kind = match agent.to_ascii_lowercase().as_str() {
+                    s if s.contains("codex") => kino_platform::AgentAppKind::Codex,
+                    s if s.contains("antigravity") || s.contains("agy") => {
+                        kino_platform::AgentAppKind::Agy
+                    }
+                    _ => kino_platform::AgentAppKind::ClaudeCode,
+                };
+                match kino_platform::launch_agent_sign_in(
+                    std::path::Path::new(&self.state.settings.storage_path),
+                    kind,
+                ) {
+                    Ok(_) => {
+                        self.state.status_flash =
+                            Some(format!("Opened Terminal to sign in to {agent}."));
+                    }
+                    Err(err) => {
+                        self.state.status_flash = Some(format!("Could not open Terminal: {err}"));
+                    }
+                }
+            }
+            SettingsEvent::OpenExternalInstall(url) => {
+                if let Err(err) = kino_platform::open_external_url(&url) {
+                    self.state.status_flash = Some(format!("Could not open link: {err}"));
+                }
+            }
+            SettingsEvent::RecheckReadiness => {
+                self.state.status_flash = Some("Rechecking connected agents...".to_string());
+                self.send_bridge_cmd(UiCommand::RefreshAll);
             }
             SettingsEvent::SetMaxHelperAgents(max_helpers) => {
                 self.state.settings.max_helper_agents = max_helpers.clamp(1, 6);
+                self.send_settings_sync();
             }
             SettingsEvent::ToggleStopStoryboard => {
                 self.state.settings.stop_on_storyboard = !self.state.settings.stop_on_storyboard;
+                self.send_settings_sync();
             }
             SettingsEvent::ToggleStopRoughCut => {
                 self.state.settings.stop_on_rough_cut = !self.state.settings.stop_on_rough_cut;
+                self.send_settings_sync();
             }
             SettingsEvent::ToggleStopColor => {
                 self.state.settings.stop_on_color = !self.state.settings.stop_on_color;
+                self.send_settings_sync();
             }
             SettingsEvent::ToggleStopSound => {
                 self.state.settings.stop_on_sound = !self.state.settings.stop_on_sound;
+                self.send_settings_sync();
+            }
+            SettingsEvent::StepSkipUnder { stop, delta } => {
+                let target = match stop.as_str() {
+                    "board" => &mut self.state.settings.skip_board_under,
+                    "rough" => &mut self.state.settings.skip_rough_under,
+                    "color" => &mut self.state.settings.skip_color_under,
+                    _ => &mut self.state.settings.skip_sound_under,
+                };
+                *target = (*target as i32 + delta).clamp(0, 3600) as u32;
+                self.send_settings_sync();
+            }
+            SettingsEvent::SetApprovalPolicy { key, policy } => {
+                match key.as_str() {
+                    "final-render" => self.state.settings.approval_final_render = policy,
+                    "large-import" => self.state.settings.approval_large_import = policy,
+                    "delete-scene" => self.state.settings.approval_delete_scene = policy,
+                    "delete-project" => self.state.settings.approval_delete_project = policy,
+                    "overwrite-export" => self.state.settings.approval_overwrite_export = policy,
+                    "share-link" => self.state.settings.approval_share_link = policy,
+                    "crew-budget" => self.state.settings.approval_crew_budget = policy,
+                    _ => {}
+                }
+                self.send_settings_sync();
+            }
+            SettingsEvent::StepFinalRenderFrames(delta) => {
+                let next = (self.state.settings.limit_final_render_frames as i32 + delta)
+                    .clamp(100, 100_000) as u32;
+                self.state.settings.limit_final_render_frames = next;
+                self.send_settings_sync();
+            }
+            SettingsEvent::StepImportMegabytes(delta) => {
+                let next = (self.state.settings.limit_import_mb as i32 + delta)
+                    .clamp(25, 100_000) as u32;
+                self.state.settings.limit_import_mb = next;
+                self.send_settings_sync();
+            }
+            SettingsEvent::SetExportFormat(fmt) => {
+                self.state.settings.export_format = fmt;
+                self.send_settings_sync();
+            }
+            SettingsEvent::SetExportAspect(aspect) => {
+                self.state.settings.export_aspect = aspect;
+                self.send_settings_sync();
+            }
+            SettingsEvent::SetExportResolution(res) => {
+                self.state.settings.export_resolution = res;
+                self.send_settings_sync();
+            }
+            SettingsEvent::SetExportFps(fps) => {
+                self.state.settings.export_fps = fps;
+                self.send_settings_sync();
+            }
+            SettingsEvent::SetExportQuality(q) => {
+                self.state.settings.export_quality = q;
+                self.send_settings_sync();
             }
             SettingsEvent::SetExportEncoder(enc) => {
                 self.state.settings.export_encoder = enc;
+                self.send_settings_sync();
             }
             SettingsEvent::SetExportPreset(preset) => {
                 self.state.settings.export_preset = preset;
+                self.send_settings_sync();
             }
-            SettingsEvent::RevealStorageInFinder => {
+            SettingsEvent::SetRenderGpu(gpu) => {
+                self.state.settings.render_gpu = gpu;
+                self.send_settings_sync();
+            }
+            SettingsEvent::SetRenderFramesAtOnce(n) => {
+                self.state.settings.render_frames_at_once = n.min(8);
+                self.send_settings_sync();
+            }
+            SettingsEvent::StepRenderFreeMemPct(delta) => {
+                let next = (self.state.settings.render_free_mem_pct as i32 + delta)
+                    .clamp(5, 60) as u8;
+                self.state.settings.render_free_mem_pct = next;
+                self.send_settings_sync();
+            }
+            SettingsEvent::SetRenderDraftSize(w) => {
+                self.state.settings.render_draft_size = w;
+                self.send_settings_sync();
+            }
+            SettingsEvent::OpenSystemScreenRecording => {
+                let _ = kino_platform::open_external_url(
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+                );
+            }
+            SettingsEvent::CopyBrewInstallCommand => {
+                cx.write_to_clipboard(ClipboardItem::new_string(
+                    "brew install ffmpeg gifski".to_string(),
+                ));
+                self.state.status_flash =
+                    Some("Copied `brew install ffmpeg gifski`.".to_string());
+            }
+            SettingsEvent::ToggleNotifyQuiet => {
+                self.state.settings.notify_quiet = !self.state.settings.notify_quiet;
+                self.send_settings_sync();
+            }
+            SettingsEvent::RequestNotifyPermission => {
+                self.state.status_flash =
+                    Some("macOS desktop alerts are enabled in System Settings.".to_string());
+            }
+            SettingsEvent::OpenStorageFolder => {
                 let path = self.state.settings.storage_path.clone();
                 if self.live_bridge.is_some() {
                     self.send_bridge_cmd(UiCommand::RevealInFinder { path });
@@ -1352,12 +2339,55 @@ impl KinoWorkspaceView {
                 }
                 self.state.status_flash = Some("Opened storage folder in Finder.".to_string());
             }
-            SettingsEvent::ClearCaches => {
-                self.state.status_flash = Some("Cleared preview caches.".to_string());
-                self.send_bridge_cmd(UiCommand::ClearCaches);
+            SettingsEvent::CopyStoragePath => {
+                cx.write_to_clipboard(ClipboardItem::new_string(
+                    self.state.settings.storage_path.clone(),
+                ));
+                self.state.status_flash = Some("Copied storage path.".to_string());
+            }
+            SettingsEvent::ClearCache(target) => {
+                self.state.status_flash = Some(format!("Clearing {target} cache..."));
+                self.send_bridge_cmd(UiCommand::ClearCacheTarget { target });
+            }
+            SettingsEvent::TogglePreviewCache => {
+                self.state.settings.preview_cache_enabled =
+                    !self.state.settings.preview_cache_enabled;
+                self.send_settings_sync();
+            }
+            SettingsEvent::StepCacheLimitMb { kind, delta } => {
+                let field = match kind.as_str() {
+                    "preview" => &mut self.state.settings.preview_cache_mb,
+                    "frames" => &mut self.state.settings.frame_cache_mb,
+                    _ => &mut self.state.settings.render_cache_mb,
+                };
+                *field = (*field as i32 + delta).clamp(64, 65536) as u32;
+                self.send_settings_sync();
+            }
+            SettingsEvent::OpenStudio => {
+                self.state.screen = AppScreen::Studio(StudioTab::Library);
+                self.sync_ambient_player(cx);
+            }
+            SettingsEvent::OpenReferences => {
+                self.state.screen = AppScreen::Studio(StudioTab::References);
+                self.sync_ambient_player(cx);
+            }
+            SettingsEvent::OpenProjects => {
+                self.state.screen = AppScreen::Projects;
+                self.sync_ambient_player(cx);
+            }
+            SettingsEvent::OpenAgentsActivity => {
+                self.state.screen = AppScreen::YourVideo;
+                self.state.drawer_open = true;
+                self.state.drawer_idle_rail = false;
+                self.state.drawer_tab = DrawerTab::Activity;
+                self.sync_ambient_player(cx);
+            }
+            SettingsEvent::OpenShortcuts => {
+                self.state.overlay = OverlayState::Shortcuts;
             }
             SettingsEvent::ToggleAutoCheckUpdates => {
                 self.state.settings.auto_check_updates = !self.state.settings.auto_check_updates;
+                self.send_settings_sync();
             }
             SettingsEvent::CheckForUpdates => {
                 self.state.status_flash = Some("Checking for updates...".to_string());
@@ -1368,13 +2398,6 @@ impl KinoWorkspaceView {
             }
             SettingsEvent::RestartToUpdate => {
                 self.state.status_flash = Some("Ready to restart and install update.".to_string());
-            }
-            SettingsEvent::OpenStudio => {
-                self.state.screen = AppScreen::Studio(StudioTab::Library);
-                self.sync_ambient_player(cx);
-            }
-            SettingsEvent::OpenShortcuts => {
-                self.state.overlay = OverlayState::Shortcuts;
             }
         }
     }
@@ -1394,6 +2417,13 @@ impl KinoWorkspaceView {
                 self.state.overlay = OverlayState::None;
                 self.active_field = ActiveTextField::None;
                 self.run_palette_command(&cmd_id, cx);
+            }
+            OverlayEvent::SelectShareRole(role) => {
+                self.state.share_role = role.clone();
+                self.share_role_draft = role;
+            }
+            OverlayEvent::FocusShareLabel => {
+                self.active_field = ActiveTextField::ShareLabel;
             }
             OverlayEvent::CreateShareLink { role } => {
                 let label = std::mem::take(&mut self.share_label_draft);
@@ -1426,6 +2456,14 @@ impl KinoWorkspaceView {
                 self.state.screen = AppScreen::Studio(StudioTab::Library);
                 self.sync_ambient_player(cx);
             }
+            OverlayEvent::OpenProjectBrief => {
+                self.state.overlay = OverlayState::None;
+                self.state.screen = AppScreen::YourVideo;
+                self.state.drawer_open = true;
+                self.state.drawer_idle_rail = false;
+                self.state.drawer_tab = DrawerTab::Project;
+                self.sync_ambient_player(cx);
+            }
             OverlayEvent::StartExport(format_label) => {
                 self.state.overlay = OverlayState::None;
                 let (format, quality) = parse_export_choice(&format_label);
@@ -1438,7 +2476,19 @@ impl KinoWorkspaceView {
             }
             OverlayEvent::ConfirmAction(action_id) => {
                 self.state.overlay = OverlayState::None;
-                self.state.status_flash = Some(format!("Confirmed {action_id}."));
+                if let Some(pid) = action_id.strip_prefix("trash:") {
+                    self.handle_projects_event(ProjectsEvent::TrashProject(pid.to_string()), cx);
+                } else if let Some(pid) = action_id.strip_prefix("delete:") {
+                    self.handle_projects_event(
+                        ProjectsEvent::DeleteProjectForever(pid.to_string()),
+                        cx,
+                    );
+                } else if action_id == "clear_caches" {
+                    self.send_bridge_cmd(UiCommand::ClearCaches);
+                    self.state.status_flash = Some("Cleared caches.".to_string());
+                } else {
+                    self.state.status_flash = Some(format!("Confirmed {action_id}."));
+                }
             }
         }
     }
@@ -1447,6 +2497,10 @@ impl KinoWorkspaceView {
         match cmd_id {
             "theme" => {
                 self.state.settings.theme_mode = self.state.settings.theme_mode.toggle();
+                self.state.settings.theme_preference = match self.state.settings.theme_mode {
+                    ThemeMode::Dark => ThemePreference::Dark,
+                    ThemeMode::Light => ThemePreference::Light,
+                };
                 self.send_appearance_sync();
             }
             "dark" => {
@@ -1592,6 +2646,10 @@ impl KinoWorkspaceView {
 
     fn on_toggle_theme(&mut self, _: &ToggleTheme, _: &mut Window, cx: &mut Context<Self>) {
         self.state.settings.theme_mode = self.state.settings.theme_mode.toggle();
+        self.state.settings.theme_preference = match self.state.settings.theme_mode {
+            ThemeMode::Dark => ThemePreference::Dark,
+            ThemeMode::Light => ThemePreference::Light,
+        };
         self.send_appearance_sync();
         cx.notify();
     }
@@ -1878,6 +2936,7 @@ impl KinoWorkspaceView {
                     theme,
                     &self.fonts,
                     viewport_w,
+                    self.browse_packs_open,
                     move |event, _window, cx| {
                         entity.update(cx, |view, cx| {
                             view.handle_settings_event(event, cx);
@@ -1896,7 +2955,7 @@ impl KinoWorkspaceView {
                         theme,
                         &self.fonts,
                         viewport_w,
-                        body_h,
+                        viewport_h,
                         self.current_ambient_surface(),
                         self.active_field == ActiveTextField::NewVideoPrompt,
                         Some(&focus_handler),
@@ -2007,6 +3066,9 @@ impl KinoWorkspaceView {
                 show_safe_area: self.show_safe_area,
                 show_grid: self.show_grid,
                 show_bounds: self.show_bounds,
+                shot_note_draft: Some(self.shot_note_draft.clone()),
+                shot_note_focused: self.active_field == ActiveTextField::ShotNote,
+                decision_note_focused: self.active_field == ActiveTextField::DecisionNote,
                 ambient_surface: None,
                 on_event: Some(self.stage_event_handler()),
             },
@@ -2147,6 +3209,9 @@ impl KinoWorkspaceView {
                 show_safe_area: self.show_safe_area,
                 show_grid: self.show_grid,
                 show_bounds: self.show_bounds,
+                shot_note_draft: Some(self.shot_note_draft.clone()),
+                shot_note_focused: self.active_field == ActiveTextField::ShotNote,
+                decision_note_focused: self.active_field == ActiveTextField::DecisionNote,
                 ambient_surface: None,
                 on_event: Some(self.stage_event_handler()),
             },
@@ -2229,6 +3294,9 @@ impl KinoWorkspaceView {
                 show_safe_area: self.show_safe_area,
                 show_grid: self.show_grid,
                 show_bounds: self.show_bounds,
+                shot_note_draft: Some(self.shot_note_draft.clone()),
+                shot_note_focused: self.active_field == ActiveTextField::ShotNote,
+                decision_note_focused: self.active_field == ActiveTextField::DecisionNote,
                 ambient_surface: None,
                 on_event: Some(self.stage_event_handler()),
             },
@@ -2276,7 +3344,11 @@ const SHOT_STRIP_TOTAL_H: f32 = 50.0;
 
 fn parse_export_choice(label: &str) -> (String, String) {
     let lower = label.to_ascii_lowercase();
-    let format = if lower.contains("gif") {
+    let format = if lower.contains("webm") {
+        "webm"
+    } else if lower.contains("mov") || lower.contains("prores") {
+        "mov"
+    } else if lower.contains("gif") {
         "gif"
     } else if lower.contains("png") {
         "png"
@@ -2344,12 +3416,15 @@ impl Render for KinoWorkspaceView {
         };
 
         let overlay_entity = cx.entity().clone();
-        let overlay = render_overlay_with(
+        let overlay = render_overlay_interactive(
             &self.state,
             &theme,
             &self.fonts,
             viewport_w,
             viewport_h,
+            &self.share_label_draft,
+            self.active_field == ActiveTextField::ShareLabel,
+            self.palette_selected_index,
             move |event, _window, cx| {
                 overlay_entity.update(cx, |view, cx| {
                     view.handle_overlay_event(event, cx);
@@ -2364,10 +3439,38 @@ impl Render for KinoWorkspaceView {
             "KinoWorkspace"
         };
 
+        let drop_entity = cx.entity().clone();
         let mut root = div()
             .id("kino-workspace-root")
             .key_context(key_ctx)
             .track_focus(&self.focus_handle)
+            .on_drop::<ExternalPaths>(move |paths, _window, cx| {
+                drop_entity.update(cx, |view, cx| {
+                    let dropped: Vec<String> = paths
+                        .paths()
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect();
+                    if !dropped.is_empty() {
+                        if view.state.stage_mode == StageMode::NewVideo {
+                            for p in dropped {
+                                if !view.state.new_video_attachments.contains(&p) {
+                                    view.state.new_video_attachments.push(p);
+                                }
+                            }
+                        } else {
+                            let list = dropped.join(", ");
+                            view.send_bridge_cmd(UiCommand::SendChat {
+                                text: format!("Use dropped files in this video: {list}"),
+                                frame_time: None,
+                            });
+                            view.state.status_flash =
+                                Some(format!("Attached {} file(s).", dropped.len()));
+                        }
+                        cx.notify();
+                    }
+                });
+            })
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(Self::on_toggle_theme))
             .on_action(cx.listener(Self::on_toggle_timeline))
@@ -2395,9 +3498,15 @@ impl Render for KinoWorkspaceView {
             .relative()
             .bg(theme.bg0)
             .text_color(theme.fg0)
-            .font_family(self.fonts.ui_sans.clone())
-            .child(topbar)
-            .child(body);
+            .font_family(self.fonts.ui_sans.clone());
+
+        if is_new_video {
+            root = root
+                .child(body)
+                .child(div().absolute().top_0().left_0().right_0().child(topbar));
+        } else {
+            root = root.child(topbar).child(body);
+        }
 
         if let Some(sb) = statusbar {
             root = root.child(sb);

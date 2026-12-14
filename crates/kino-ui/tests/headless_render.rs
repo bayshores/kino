@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use kino_ui::{
     AppScreen, AppState, BundledFonts, DockLayout, DrawerTab, FONT_CODE_MONO, FONT_DISPLAY,
     FONT_MONO, KinoWorkspaceView, OverlayState, SettingsSection, StageMode, StudioTab, ThemeMode,
-    capture_headless_png, capture_workspace_png, register_workspace_keybindings,
+    ThemePreference, capture_headless_png, capture_workspace_png, register_workspace_keybindings,
 };
 
 fn verify_png(path: &PathBuf, min_w: u32, min_h: u32) -> (u32, u32, u64) {
@@ -76,6 +76,22 @@ fn main() {
             1280,
             800,
         ),
+        (
+            "new-video-whisper",
+            AppState::demo_new_video(DockLayout::WhisperRail),
+            1280,
+            800,
+        ),
+        (
+            "new-video-cradle",
+            {
+                let mut s = AppState::demo_new_video(DockLayout::SculptedCradle);
+                s.settings.stage_theme_id = "mist-pine".to_string();
+                s
+            },
+            1280,
+            800,
+        ),
         ("decision-try", AppState::demo_decision_try(), 1280, 800),
         ("reference-sound", AppState::demo_reference_sound(), 1280, 800),
         (
@@ -139,12 +155,44 @@ fn main() {
             800,
         ),
         (
+            "settings-approvals",
+            {
+                let mut s = AppState::demo_populated();
+                s.screen = AppScreen::Settings(SettingsSection::Approvals);
+                s
+            },
+            1280,
+            800,
+        ),
+        (
+            "settings-render",
+            {
+                let mut s = AppState::demo_populated();
+                s.screen = AppScreen::Settings(SettingsSection::Render);
+                s
+            },
+            1280,
+            800,
+        ),
+        (
             "overlay-palette",
             {
                 let mut s = AppState::demo_populated();
                 s.overlay = OverlayState::Palette {
                     query: String::new(),
                 };
+                s
+            },
+            1280,
+            800,
+        ),
+        (
+            "overlay-share",
+            {
+                let mut s = AppState::demo_populated();
+                s.overlay = OverlayState::Share;
+                s.share_last_created_url =
+                    Some("http://127.0.0.1:4317/s/review-demo".to_string());
                 s
             },
             1280,
@@ -157,6 +205,10 @@ fn main() {
         for (name, base_state, w, h) in &scenarios {
             let mut state = base_state.clone();
             state.settings.theme_mode = mode;
+            state.settings.theme_preference = match mode {
+                ThemeMode::Dark => ThemePreference::Dark,
+                ThemeMode::Light => ThemePreference::Light,
+            };
 
             let filename = format!("kino-p7-{name}-{mode_tag}.png");
             let out_path = match &keep_dir {
