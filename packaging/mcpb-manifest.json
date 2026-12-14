@@ -1,0 +1,48 @@
+{
+  "manifest_version": "0.3",
+  "name": "kino",
+  "display_name": "kino",
+  "version": "0.1.0",
+  "description": "Connect Claude Desktop to the kino Mac app to make and edit motion videos.",
+  "author": {
+    "name": "kino contributors"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bayshores/kino"
+  },
+  "license": "AGPL-3.0-only",
+  "keywords": [
+    "motion design",
+    "video",
+    "animation"
+  ],
+  "icon": "icon.png",
+  "server": {
+    "type": "binary",
+    "entry_point": "server/README.txt",
+    "mcp_config": {
+      "command": "${user_config.app_path}/Contents/MacOS/kino",
+      "args": [
+        "mcp"
+      ],
+      "env": {
+        "KINO_RUNTIME_FILE": "${HOME}/Library/Application Support/kino/runtime.json"
+      }
+    }
+  },
+  "user_config": {
+    "app_path": {
+      "type": "directory",
+      "title": "kino app",
+      "description": "Where the kino Mac app is installed. Open kino first to drive the live window, or let kino mcp run standalone.",
+      "default": "/Applications/kino.app",
+      "required": true
+    }
+  },
+  "compatibility": {
+    "platforms": [
+      "darwin"
+    ]
+  }
+}

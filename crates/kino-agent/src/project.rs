@@ -1,0 +1,621 @@
+//! `project` verb handler covering all 9 project actions:
+//! `list`, `new` (alias `create`), `open`, `rename`, `duplicate`, `delete` (alias `archive`),
+//! `export`, `import`, and `settings` (including `appearance` and `stageThemeId`).
+
+use std::fs;
+use std::path::PathBuf;
+
+use kino_blocks::dimensions_for_format;
+use kino_schema::{
+    builtin_stage_themes, create_document, is_valid_stage_id, load_settings, parse_document_value,
+    FrameRate, Paint,
+};
+use serde_json::{json, Value};
+
+use crate::types::{AgentError, CallerContext, ToolResponse};
+use crate::AgentService;
+
+const PROJECT_ACTIONS: [&str; 9] = [
+    "list",
+    "new",
+    "open",
+    "rename",
+    "duplicate",
+    "delete",
+    "export",
+    "import",
+    "settings",
+];
+
+fn resolve_project_id(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<String, AgentError> {
+    let candidate = input
+        .get("id")
+        .or_else(|| input.get("project"))
+        .or_else(|| input.get("projectId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| caller.project_id.clone())
+        .or_else(|| svc.current_project().read());
+    candidate.ok_or_else(|| {
+        AgentError::InvalidInput(
+            "No project specified and no current project is open. Pass id or run project { action: \"list\" }."
+                .to_string(),
+        )
+    })
+}
+
+/// Dispatch all 9 `project` verb actions against `kino_store`.
+pub async fn handle_project(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    let raw_action = input
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("list")
+        .trim()
+        .to_ascii_lowercase();
+
+    match raw_action.as_str() {
+        "list" => action_list(svc, input).await,
+        "new" | "create" => action_new(svc, input).await,
+        "open" => action_open(svc, input, caller).await,
+        "rename" => action_rename(svc, input, caller).await,
+        "duplicate" => action_duplicate(svc, input, caller).await,
+        "delete" | "archive" | "trash" => action_delete(svc, input, caller).await,
+        "export" => action_export(svc, input, caller).await,
+        "import" => action_import(svc, input).await,
+        "settings" => action_settings(svc, input).await,
+        other => {
+            let suggestion = closest_action(other)
+                .map(|a| format!(" Did you mean \"{a}\"?"))
+                .unwrap_or_default();
+            Err(AgentError::InvalidInput(format!(
+                "Unknown project action \"{other}\".{suggestion} Valid actions: {}.",
+                PROJECT_ACTIONS.join(", ")
+            )))
+        }
+    }
+}
+
+fn closest_action(name: &str) -> Option<&'static str> {
+    let mut best: Option<(&'static str, usize)> = None;
+    for action in PROJECT_ACTIONS {
+        let d = strsim::levenshtein(name, action);
+        if d <= 3 && best.is_none_or(|(_, bd)| d < bd) {
+            best = Some((action, d));
+        }
+    }
+    best.map(|(a, _)| a)
+}
+
+async fn action_list(svc: &AgentService, input: &Value) -> Result<ToolResponse, AgentError> {
+    let include_trashed = input
+        .get("includeTrashed")
+        .or_else(|| input.get("trashed"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let projects = svc.store().list_projects().await?;
+    let trashed = if include_trashed {
+        svc.store().list_trashed_projects().await?
+    } else {
+        Vec::new()
+    };
+    let current = svc.current_project().read();
+
+    let mut lines = vec![format!(
+        "{} project(s){}",
+        projects.len(),
+        current
+            .as_deref()
+            .map(|c| format!(" (open: {c})"))
+            .unwrap_or_default()
+    )];
+    for p in projects.iter().take(40) {
+        let mark = if current.as_deref() == Some(p.id.as_str()) {
+            "*"
+        } else {
+            "-"
+        };
+        lines.push(format!(
+            "{mark} {} ({}) rev {} [{} scene(s)]",
+            p.id, p.name, p.revision, p.scene_count
+        ));
+    }
+
+    Ok(ToolResponse::ok(
+        json!({
+            "current": current,
+            "projects": projects,
+            "trashed": trashed,
+        }),
+        lines.join("\n"),
+    ))
+}
+
+async fn action_new(svc: &AgentService, input: &Value) -> Result<ToolResponse, AgentError> {
+    let settings = svc.dashboard_state().settings();
+    let default_dims = dimensions_for_format(
+        &settings.exports.aspect,
+        &settings.exports.resolution,
+    )
+    .unwrap_or((1920, 1080));
+
+    let width = input
+        .get("width")
+        .and_then(Value::as_f64)
+        .unwrap_or(f64::from(default_dims.0))
+        .clamp(64.0, 8192.0);
+    let height = input
+        .get("height")
+        .and_then(Value::as_f64)
+        .unwrap_or(f64::from(default_dims.1))
+        .clamp(64.0, 8192.0);
+    let duration = input
+        .get("duration")
+        .and_then(Value::as_f64)
+        .unwrap_or(5.0)
+        .clamp(0.1, 3600.0);
+
+    let mut doc = create_document();
+    if let Some(id) = input.get("id").and_then(Value::as_str).map(str::trim)
+        && !id.is_empty()
+    {
+        doc.id = id.to_string();
+    }
+    let name = input
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| {
+            if input.get("id").is_some() {
+                doc.id.clone()
+            } else {
+                "New video".to_string()
+            }
+        });
+    doc.name = name.chars().take(120).collect();
+
+    if let Some(fps_val) = input.get("fps").or_else(|| input.get("frameRate")) {
+        let rate = FrameRate::from_value(fps_val).ok_or_else(|| {
+            AgentError::InvalidInput(format!("Invalid fps value: {fps_val}. {}", kino_schema::FPS_HELP))
+        })?;
+        doc.fps = Some(rate);
+    }
+
+    if let Some(scene) = doc.scenes.first_mut() {
+        scene.width = width;
+        scene.height = height;
+        scene.duration = duration;
+        if let Some(scene_name) = input.get("scene").and_then(Value::as_str)
+            && !scene_name.trim().is_empty()
+        {
+            scene.name = scene_name.trim().chars().take(120).collect();
+        }
+        if let Some(bg) = input.get("background").and_then(Value::as_str)
+            && !bg.trim().is_empty()
+        {
+            scene.background = Paint::Solid(bg.trim().to_string());
+        }
+    }
+
+    let folder_id = input.get("folderId").and_then(Value::as_str);
+    let created = svc.store().create_project(doc, folder_id).await?;
+    svc.current_project().set(Some(created.document.id.clone()))?;
+
+    let event = json!({
+        "type": "project_created",
+        "projectId": created.document.id,
+        "name": created.document.name,
+        "revision": created.revision,
+    });
+    svc.emit_event(event.clone());
+
+    let scene = &created.document.scenes[0];
+    let text = format!(
+        "Created {} (\"{}\") rev {} and opened it: {}x{}, {:.2}s.",
+        created.document.id,
+        created.document.name,
+        created.revision,
+        scene.width.round() as u32,
+        scene.height.round() as u32,
+        scene.duration
+    );
+
+    Ok(ToolResponse::ok(
+        json!({
+            "project": created.document.id,
+            "name": created.document.name,
+            "revision": created.revision,
+            "sceneId": scene.id,
+            "width": scene.width,
+            "height": scene.height,
+            "duration": scene.duration,
+            "fps": created.document.fps.map(|r| r.as_f64()).unwrap_or(30.0),
+        }),
+        text,
+    )
+    .with_events(vec![event]))
+}
+
+async fn action_open(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    let project_id = resolve_project_id(svc, input, caller)?;
+    let entry = svc
+        .store()
+        .get_project_readonly(&project_id)
+        .await?
+        .ok_or_else(|| AgentError::NotFound(format!("Project \"{project_id}\" not found.")))?;
+    svc.current_project().set(Some(entry.document.id.clone()))?;
+
+    let event = json!({
+        "type": "project_opened",
+        "projectId": entry.document.id,
+        "revision": entry.revision,
+    });
+    svc.emit_event(event.clone());
+
+    let text = format!(
+        "Opened {} (\"{}\") rev {} with {} scene(s).",
+        entry.document.id,
+        entry.document.name,
+        entry.revision,
+        entry.document.scenes.len()
+    );
+    Ok(ToolResponse::ok(
+        json!({
+            "project": entry.document.id,
+            "name": entry.document.name,
+            "revision": entry.revision,
+            "sceneCount": entry.document.scenes.len(),
+        }),
+        text,
+    )
+    .with_events(vec![event]))
+}
+
+async fn action_rename(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    let project_id = resolve_project_id(svc, input, caller)?;
+    let new_name = input
+        .get("name")
+        .or_else(|| input.get("newName"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            AgentError::InvalidInput("rename requires a non-empty name.".to_string())
+        })?;
+
+    let updated = svc.store().rename_project(&project_id, new_name).await?;
+    let event = json!({
+        "type": "project_renamed",
+        "projectId": updated.document.id,
+        "name": updated.document.name,
+        "revision": updated.revision,
+    });
+    svc.emit_event(event.clone());
+
+    Ok(ToolResponse::ok(
+        json!({
+            "project": updated.document.id,
+            "name": updated.document.name,
+            "revision": updated.revision,
+        }),
+        format!("Renamed {} to \"{}\".", updated.document.id, updated.document.name),
+    )
+    .with_events(vec![event]))
+}
+
+async fn action_duplicate(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    let project_id = resolve_project_id(svc, input, caller)?;
+    let custom_name = input
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let copy = svc.store().duplicate_project(&project_id, custom_name).await?;
+    if input.get("open").and_then(Value::as_bool).unwrap_or(true) {
+        svc.current_project().set(Some(copy.document.id.clone()))?;
+    }
+
+    let event = json!({
+        "type": "project_duplicated",
+        "sourceProjectId": project_id,
+        "projectId": copy.document.id,
+        "name": copy.document.name,
+    });
+    svc.emit_event(event.clone());
+
+    Ok(ToolResponse::ok(
+        json!({
+            "sourceProjectId": project_id,
+            "project": copy.document.id,
+            "name": copy.document.name,
+            "revision": copy.revision,
+        }),
+        format!(
+            "Duplicated {} -> {} (\"{}\").",
+            project_id, copy.document.id, copy.document.name
+        ),
+    )
+    .with_events(vec![event]))
+}
+
+async fn action_delete(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    let project_id = resolve_project_id(svc, input, caller)?;
+    let permanent = input
+        .get("permanent")
+        .or_else(|| input.get("forever"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    if permanent {
+        let deleted_id = svc.store().delete_project_permanent(&project_id).await?;
+        let _ = svc.agent_state().remove(&deleted_id).await;
+        svc.current_project().clear_if(&deleted_id)?;
+        let event = json!({
+            "type": "project_deleted",
+            "projectId": deleted_id,
+            "permanent": true,
+        });
+        svc.emit_event(event.clone());
+        Ok(ToolResponse::ok(
+            json!({ "project": deleted_id, "permanent": true, "deleted": true }),
+            format!("Permanently deleted project {deleted_id}."),
+        )
+        .with_events(vec![event]))
+    } else {
+        let trashed = svc.store().trash_project(&project_id).await?;
+        svc.current_project().clear_if(&trashed.document.id)?;
+        let event = json!({
+            "type": "project_trashed",
+            "projectId": trashed.document.id,
+            "trashedAt": trashed.trashed_at,
+        });
+        svc.emit_event(event.clone());
+        Ok(ToolResponse::ok(
+            json!({
+                "project": trashed.document.id,
+                "permanent": false,
+                "trashedAt": trashed.trashed_at,
+            }),
+            format!("Moved project {} to Trash.", trashed.document.id),
+        )
+        .with_events(vec![event]))
+    }
+}
+
+async fn action_export(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    let project_id = resolve_project_id(svc, input, caller)?;
+    let entry = svc
+        .store()
+        .get_project_readonly(&project_id)
+        .await?
+        .ok_or_else(|| AgentError::NotFound(format!("Project \"{project_id}\" not found.")))?;
+
+    let payload = json!({
+        "format": "kino-project",
+        "version": entry.document.version,
+        "revision": entry.revision,
+        "document": entry.document.as_ref(),
+    });
+
+    if let Some(path_str) = input
+        .get("path")
+        .or_else(|| input.get("out"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let out_path = PathBuf::from(path_str);
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+        let bytes = serde_json::to_vec_pretty(&payload)
+            .map_err(|e| AgentError::Internal(format!("serialize project failed: {e}")))?;
+        fs::write(&out_path, &bytes)?;
+        return Ok(ToolResponse::ok(
+            json!({
+                "project": entry.document.id,
+                "revision": entry.revision,
+                "path": out_path,
+                "bytes": bytes.len(),
+            }),
+            format!(
+                "Exported {} rev {} to {} ({} bytes).",
+                entry.document.id,
+                entry.revision,
+                out_path.display(),
+                bytes.len()
+            ),
+        ));
+    }
+
+    Ok(ToolResponse::ok(
+        payload,
+        format!("Exported {} rev {} JSON.", entry.document.id, entry.revision),
+    ))
+}
+
+async fn action_import(svc: &AgentService, input: &Value) -> Result<ToolResponse, AgentError> {
+    let raw_doc: Value = if let Some(doc_val) = input.get("document") {
+        doc_val.clone()
+    } else if let Some(path_str) = input
+        .get("path")
+        .or_else(|| input.get("file"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let text = fs::read_to_string(path_str)?;
+        let parsed: Value = serde_json::from_str(&text)
+            .map_err(|e| AgentError::InvalidInput(format!("Invalid JSON in {path_str}: {e}")))?;
+        parsed.get("document").cloned().unwrap_or(parsed)
+    } else {
+        return Err(AgentError::InvalidInput(
+            "import requires either a file/path or an inline document JSON object.".to_string(),
+        ));
+    };
+
+    let mut doc = parse_document_value(raw_doc)?;
+    if let Some(id_override) = input.get("id").and_then(Value::as_str).map(str::trim)
+        && !id_override.is_empty()
+    {
+        doc.id = id_override.to_string();
+    }
+    if let Some(name_override) = input.get("name").and_then(Value::as_str).map(str::trim)
+        && !name_override.is_empty()
+    {
+        doc.name = name_override.chars().take(120).collect();
+    }
+
+    let folder_id = input.get("folderId").and_then(Value::as_str);
+    let created = svc.store().create_project(doc, folder_id).await?;
+    svc.current_project().set(Some(created.document.id.clone()))?;
+
+    let event = json!({
+        "type": "project_imported",
+        "projectId": created.document.id,
+        "name": created.document.name,
+        "revision": created.revision,
+    });
+    svc.emit_event(event.clone());
+
+    Ok(ToolResponse::ok(
+        json!({
+            "project": created.document.id,
+            "name": created.document.name,
+            "revision": created.revision,
+            "sceneCount": created.document.scenes.len(),
+        }),
+        format!(
+            "Imported {} (\"{}\") rev {} and opened it.",
+            created.document.id, created.document.name, created.revision
+        ),
+    )
+    .with_events(vec![event]))
+}
+
+async fn action_settings(svc: &AgentService, input: &Value) -> Result<ToolResponse, AgentError> {
+    let current = svc.dashboard_state().settings();
+    let patch_obj = input.get("settings").or_else(|| input.get("patch"));
+    let appearance_patch = input.get("appearance");
+    let stage_theme_id = input
+        .get("stageThemeId")
+        .or_else(|| input.get("pinnedStageId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    // Read-only settings query when no mutation fields are passed.
+    if patch_obj.is_none() && appearance_patch.is_none() && stage_theme_id.is_none() {
+        return Ok(ToolResponse::ok(
+            json!({
+                "settings": current,
+                "stageThemeId": current.appearance.pinned_stage_id,
+            }),
+            format!(
+                "Settings: stageThemeId={}, dockLayout={:?}, stageMode={:?}, scrimOpacity={}%.",
+                current.appearance.pinned_stage_id,
+                current.appearance.dock_layout,
+                current.appearance.stage_mode,
+                current.appearance.scrim_opacity
+            ),
+        ));
+    }
+
+    let mut merged = serde_json::to_value(&current)
+        .map_err(|e| AgentError::Internal(format!("settings encode error: {e}")))?;
+
+    if let Some(patch) = patch_obj {
+        merge_json(&mut merged, patch);
+    }
+    if let Some(app_patch) = appearance_patch
+        && let Some(map) = merged.as_object_mut()
+    {
+        let entry = map
+            .entry("appearance".to_string())
+            .or_insert_with(|| json!({}));
+        merge_json(entry, app_patch);
+    }
+    if let Some(theme_id) = stage_theme_id {
+        let builtins = builtin_stage_themes();
+        let valid_builtin = builtins.iter().any(|t| t.id == theme_id);
+        if !valid_builtin && !is_valid_stage_id(theme_id) {
+            return Err(AgentError::InvalidInput(format!(
+                "Invalid stageThemeId \"{theme_id}\"."
+            )));
+        }
+        if let Some(app) = merged.get_mut("appearance").and_then(Value::as_object_mut) {
+            app.insert("pinnedStageId".to_string(), json!(theme_id));
+        }
+    }
+
+    let (next_settings, warnings) = load_settings(&merged);
+    let saved = svc.dashboard_state().replace_settings(next_settings).await?;
+
+    let event = json!({
+        "type": "settings_updated",
+        "stageThemeId": saved.appearance.pinned_stage_id,
+    });
+    svc.emit_event(event.clone());
+
+    Ok(ToolResponse::ok(
+        json!({
+            "settings": saved,
+            "stageThemeId": saved.appearance.pinned_stage_id,
+            "warnings": warnings,
+        }),
+        format!(
+            "Updated settings (stageThemeId={}, dockLayout={:?}, scrimOpacity={}%).",
+            saved.appearance.pinned_stage_id,
+            saved.appearance.dock_layout,
+            saved.appearance.scrim_opacity
+        ),
+    )
+    .with_events(vec![event]))
+}
+
+fn merge_json(target: &mut Value, patch: &Value) {
+    match (target, patch) {
+        (Value::Object(tmap), Value::Object(pmap)) => {
+            for (k, v) in pmap {
+                let entry = tmap.entry(k.clone()).or_insert(Value::Null);
+                merge_json(entry, v);
+            }
+        }
+        (t, p) => {
+            *t = p.clone();
+        }
+    }
+}

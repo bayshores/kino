@@ -1,0 +1,1276 @@
+//! `library` verb handler covering all 20 catalog topics:
+//! `summary`, `looks`, `moves`, `recipes`, `transitions`, `effects`, `presets`, `fonts`,
+//! `media`, `pieces`, `templates`, `formats`, `stage_themes`, `music`, `sfx`, `stickers`,
+//! `luts`, `techniques`, `rules`, and `inspire` (plus `footage` search delegation).
+
+use kino_anim::{effect_presets, effects, preset_definitions, EASINGS, EFFECT_GROUPS, PRESETS};
+use kino_ops::ENGINE_OPERATION_TYPES;
+use kino_blocks::{
+    list_moves, list_recipes, look_of, move_info, recipe_info, DOODLE_KINDS, FORMATS, LOOK_NAMES,
+    NAMED_SLOTS, TECHNIQUES as DECK_TECHNIQUES, TRANSITION_NAMES, VIDEO_ASPECTS, VIDEO_FORMATS,
+    VIDEO_RESOLUTIONS,
+};
+use kino_ml::{AssetCatalogs, MUSIC_LANES};
+use kino_quality::{RULES, TECHNIQUES};
+use kino_schema::{builtin_stage_themes, DOCK_LAYOUTS};
+use serde_json::{json, Value};
+
+use crate::blocks_bridge::BLOCK_OP_TYPES;
+use crate::inspire::{handle_footage_search, handle_inspire};
+use crate::types::{AgentError, CallerContext, ToolResponse};
+use crate::AgentService;
+
+/// All 20 canonical `library` topics.
+pub const LIBRARY_TOPICS: [&str; 20] = [
+    "summary",
+    "looks",
+    "moves",
+    "recipes",
+    "transitions",
+    "effects",
+    "presets",
+    "fonts",
+    "media",
+    "pieces",
+    "templates",
+    "formats",
+    "stage_themes",
+    "music",
+    "sfx",
+    "stickers",
+    "luts",
+    "techniques",
+    "rules",
+    "inspire",
+];
+
+const BUILTIN_LUTS: [(&str, &str); 10] = [
+    ("apple-log-to-rec709", "Apple Log to Rec.709 / sRGB display conversion"),
+    ("identity", "Neutral 1:1 identity 3D LUT"),
+    ("matte", "Lifted blacks and gentle matte film rolloff"),
+    ("ember", "Warm amber highlights and rich shadow contrast"),
+    ("frost", "Cool crisp highlights with clean neutral shadows"),
+    ("ink", "High-contrast deep ink shadows and punchy midtones"),
+    ("dusk", "Soft golden-violet twilight grade"),
+    ("meadow", "Fresh natural greens with balanced skin tones"),
+    ("harbor", "Coastal teal-slate shadows and crisp whites"),
+    ("punch", "Vibrant commercial contrast and clean saturation"),
+];
+
+const FALLBACK_FONTS: [(&str, &str); 8] = [
+    ("Inter", "sans-serif"),
+    ("Space Grotesk", "sans-serif"),
+    ("Plus Jakarta Sans", "sans-serif"),
+    ("DM Sans", "sans-serif"),
+    ("Newsreader", "serif"),
+    ("Instrument Serif", "serif"),
+    ("JetBrains Mono", "monospace"),
+    ("IBM Plex Mono", "monospace"),
+];
+
+/// Describe a media file extension without third-party trademarks.
+pub fn describe_media_kind(name_or_mime: &str) -> &'static str {
+    let lower = name_or_mime.to_ascii_lowercase();
+    if lower.ends_with(".riv") || lower.contains("x-riv") {
+        "Animated vector (.riv)"
+    } else if lower.contains("video")
+        || lower.ends_with(".mp4")
+        || lower.ends_with(".mov")
+        || lower.ends_with(".webm")
+    {
+        "Video"
+    } else if lower.contains("audio")
+        || lower.ends_with(".mp3")
+        || lower.ends_with(".wav")
+        || lower.ends_with(".m4a")
+        || lower.ends_with(".flac")
+        || lower.ends_with(".ogg")
+    {
+        "Audio"
+    } else if lower.ends_with(".svg") || lower.contains("svg") {
+        "Vector graphic"
+    } else if lower.contains("image")
+        || lower.ends_with(".png")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".webp")
+        || lower.ends_with(".gif")
+    {
+        "Image"
+    } else {
+        "Asset"
+    }
+}
+
+fn load_catalogs(svc: &AgentService) -> Option<AssetCatalogs> {
+    if let Some(root) = svc.config().repo_root.as_deref()
+        && let Ok(cat) = AssetCatalogs::load_from_repo_root(root)
+    {
+        return Some(cat);
+    }
+    None
+}
+
+fn normalize_topic(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase().replace('-', "_");
+    match lower.as_str() {
+        "" | "topics" | "index" => "summary".to_string(),
+        "look" => "looks".to_string(),
+        "move" => "moves".to_string(),
+        "recipe" => "recipes".to_string(),
+        "transition" => "transitions".to_string(),
+        "effect" => "effects".to_string(),
+        "preset" => "presets".to_string(),
+        "font" => "fonts".to_string(),
+        "piece" => "pieces".to_string(),
+        "template" => "templates".to_string(),
+        "format" => "formats".to_string(),
+        "stage_theme" | "stages" | "themes" => "stage_themes".to_string(),
+        "sound" | "sounds" | "sound_effects" => "sfx".to_string(),
+        "soundtrack" => "music".to_string(),
+        "sticker" | "doodles" => "stickers".to_string(),
+        "lut" => "luts".to_string(),
+        "technique" | "deck" => "techniques".to_string(),
+        "rule" | "quality" => "rules".to_string(),
+        "ops" | "operation" | "operations" => "op".to_string(),
+        "easing" => "easings".to_string(),
+        "block" => "blocks".to_string(),
+        "text_effect" | "text_effects" => "text_effects".to_string(),
+        "guides" | "help" => "guide".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn closest_topic(raw: &str) -> Option<&'static str> {
+    let mut best: Option<(&'static str, usize)> = None;
+    for topic in LIBRARY_TOPICS {
+        let d = strsim::levenshtein(raw, topic);
+        if d <= 3 && best.is_none_or(|(_, bd)| d < bd) {
+            best = Some((topic, d));
+        }
+    }
+    best.map(|(t, _)| t)
+}
+
+/// Dispatch all 20 `library` topics (plus `footage`) over the engine and store catalogs.
+pub async fn handle_library(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    let raw_topic = input
+        .get("topic")
+        .and_then(Value::as_str)
+        .unwrap_or("summary");
+    let topic = normalize_topic(raw_topic);
+    let search = input
+        .get("search")
+        .or_else(|| input.get("query"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let name = input
+        .get("name")
+        .and_then(|v| match v {
+            Value::String(s) => Some(s.trim()),
+            Value::Array(arr) => arr.first().and_then(Value::as_str).map(str::trim),
+            _ => None,
+        })
+        .filter(|s| !s.is_empty());
+
+    match topic.as_str() {
+        "summary" => topic_summary(svc),
+        "op" => topic_op(name, search),
+        "blocks" => topic_blocks(search),
+        "easings" => topic_easings(name, search),
+        "text_effects" => topic_text_effects(search),
+        "search" => topic_search(search),
+        "guide" => topic_guide(name),
+        "looks" => topic_looks(name, search),
+        "moves" => topic_moves(svc, name, search),
+        "recipes" => topic_recipes(name, search),
+        "transitions" => topic_transitions(search),
+        "effects" => topic_effects(name, search),
+        "presets" => topic_presets(name, search),
+        "fonts" => topic_fonts(svc, search),
+        "media" => topic_media(svc, search),
+        "pieces" => topic_pieces(svc, search),
+        "templates" => topic_templates(svc, caller, search).await,
+        "formats" => topic_formats(search),
+        "stage_themes" => topic_stage_themes(name, search),
+        "music" => topic_music(svc, search),
+        "sfx" => topic_sfx(svc, search),
+        "stickers" => topic_stickers(svc, search),
+        "luts" => topic_luts(search),
+        "techniques" => topic_techniques(name, search),
+        "rules" => topic_rules(input, name, search),
+        "inspire" => handle_inspire(svc, input, search).await,
+        "footage" => handle_footage_search(svc, input, search).await,
+        other => {
+            let hint = closest_topic(other)
+                .map(|t| format!(" Did you mean \"{t}\"?"))
+                .unwrap_or_default();
+            Err(AgentError::InvalidInput(format!(
+                "Unknown library topic \"{other}\".{hint} Valid topics: {}.",
+                LIBRARY_TOPICS.join(", ")
+            )))
+        }
+    }
+}
+
+fn topic_summary(svc: &AgentService) -> Result<ToolResponse, AgentError> {
+    let catalogs = load_catalogs(svc);
+    let media_count = svc.media().read_all_records().map(|v| v.len()).unwrap_or(0);
+    let pieces_count = svc.pieces().list().map(|v| v.len()).unwrap_or(0);
+    let themes_count = builtin_stage_themes().len();
+    let fonts_count = catalogs
+        .as_ref()
+        .map(|c| c.foundry_fonts.families.len())
+        .unwrap_or(FALLBACK_FONTS.len());
+    let music_count = catalogs
+        .as_ref()
+        .map(|c| c.sound_library.music.len())
+        .unwrap_or(0);
+    let sfx_count = catalogs
+        .as_ref()
+        .map(|c| c.sound_library.sounds.len())
+        .unwrap_or(0);
+
+    let counts = json!({
+        "looks": LOOK_NAMES.len(),
+        "moves": list_moves().len(),
+        "recipes": list_recipes().len(),
+        "transitions": TRANSITION_NAMES.len(),
+        "effects": effects().len(),
+        "presets": PRESETS.len(),
+        "fonts": fonts_count,
+        "media": media_count,
+        "pieces": pieces_count,
+        "templates": VIDEO_FORMATS.len(),
+        "formats": FORMATS.len(),
+        "stage_themes": themes_count,
+        "music": music_count,
+        "sfx": sfx_count,
+        "stickers": DOODLE_KINDS.len(),
+        "luts": BUILTIN_LUTS.len(),
+        "techniques": TECHNIQUES.len(),
+        "rules": RULES.len(),
+    });
+    let text = format!(
+        "Library topics ({}): looks ({}), moves ({}), recipes ({}), transitions ({}), effects ({}), presets ({}), stage_themes ({}), techniques ({}), rules ({}), media ({}), pieces ({}).",
+        LIBRARY_TOPICS.len(),
+        LOOK_NAMES.len(),
+        list_moves().len(),
+        list_recipes().len(),
+        TRANSITION_NAMES.len(),
+        effects().len(),
+        PRESETS.len(),
+        themes_count,
+        TECHNIQUES.len(),
+        RULES.len(),
+        media_count,
+        pieces_count,
+    );
+    Ok(ToolResponse::ok(
+        json!({ "topic": "summary", "topics": LIBRARY_TOPICS, "counts": counts }),
+        text,
+    ))
+}
+
+fn topic_looks(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError> {
+    if let Some(wanted) = name {
+        let spec = look_of(Some(wanted)).map_err(|e| AgentError::NotFound(e.to_string()))?;
+        return Ok(ToolResponse::ok(
+            json!({ "topic": "looks", "look": spec }),
+            format!("Look \"{}\": {}", spec.name, spec.description),
+        ));
+    }
+    let q = search.to_ascii_lowercase();
+    let items: Vec<Value> = LOOK_NAMES
+        .iter()
+        .filter_map(|n| look_of(Some(n)).ok())
+        .filter(|l| {
+            q.is_empty()
+                || l.name.to_ascii_lowercase().contains(&q)
+                || l.description.to_ascii_lowercase().contains(&q)
+        })
+        .map(|l| json!({ "name": l.name, "description": l.description, "backdropKind": l.backdrop_kind, "palette": l.palette }))
+        .collect();
+    let names: Vec<&str> = items
+        .iter()
+        .filter_map(|v| v.get("name").and_then(Value::as_str))
+        .collect();
+    Ok(ToolResponse::ok(
+        json!({ "topic": "looks", "looks": items }),
+        format!("{} look(s): {}", items.len(), names.join(", ")),
+    ))
+}
+
+fn topic_moves(
+    svc: &AgentService,
+    name: Option<&str>,
+    search: &str,
+) -> Result<ToolResponse, AgentError> {
+    if let Some(wanted) = name {
+        if let Some(info) = move_info(wanted) {
+            return Ok(ToolResponse::ok(
+                json!({
+                    "topic": "moves",
+                    "move": {
+                        "name": info.name,
+                        "category": info.category,
+                        "description": info.description,
+                        "tags": info.tags,
+                        "defaultLength": info.default_length,
+                    }
+                }),
+                format!("Move {} [{}]: {}", info.name, info.category, info.description),
+            ));
+        }
+        return Err(AgentError::NotFound(format!("Unknown move \"{wanted}\".")));
+    }
+
+    let q = search.to_ascii_lowercase();
+    let builtin: Vec<Value> = list_moves()
+        .iter()
+        .filter(|m| {
+            q.is_empty()
+                || m.name.to_ascii_lowercase().contains(&q)
+                || m.category.to_ascii_lowercase().contains(&q)
+                || m.description.to_ascii_lowercase().contains(&q)
+                || m.tags.iter().any(|t| t.to_ascii_lowercase().contains(&q))
+        })
+        .map(|m| {
+            json!({
+                "name": m.name,
+                "category": m.category,
+                "description": m.description,
+                "tags": m.tags,
+                "defaultLength": m.default_length,
+            })
+        })
+        .collect();
+
+    let bank_hits: Vec<Value> = if !q.is_empty() {
+        load_catalogs(svc)
+            .map(|cat| {
+                cat.move_bank
+                    .moves
+                    .iter()
+                    .filter(|m| {
+                        m.what.to_ascii_lowercase().contains(&q)
+                            || m.section.to_ascii_lowercase().contains(&q)
+                            || m.beat.to_ascii_lowercase().contains(&q)
+                            || m.event.to_ascii_lowercase().contains(&q)
+                            || m.sound.to_ascii_lowercase().contains(&q)
+                    })
+                    .take(10)
+                    .map(|m| {
+                        json!({
+                            "id": m.id,
+                            "ref": m.ref_id,
+                            "at": m.at,
+                            "section": m.section,
+                            "beat": m.beat,
+                            "what": m.what,
+                            "kino": m.kino,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    Ok(ToolResponse::ok(
+        json!({ "topic": "moves", "moves": builtin, "bankMatches": bank_hits }),
+        format!(
+            "{} built-in move(s){}.",
+            builtin.len(),
+            if bank_hits.is_empty() {
+                String::new()
+            } else {
+                format!(", {} move-bank match(es)", bank_hits.len())
+            }
+        ),
+    ))
+}
+
+fn topic_recipes(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError> {
+    if let Some(wanted) = name {
+        if let Some(info) = recipe_info(wanted) {
+            return Ok(ToolResponse::ok(
+                json!({
+                    "topic": "recipes",
+                    "recipe": {
+                        "name": info.name,
+                        "category": info.category,
+                        "kind": info.kind,
+                        "description": info.description,
+                        "defaultSlot": info.default_slot,
+                        "defaultDuration": info.default_duration,
+                    }
+                }),
+                format!(
+                    "Recipe {} [{}]: {} (slot {}, {}s)",
+                    info.name, info.category, info.description, info.default_slot, info.default_duration
+                ),
+            ));
+        }
+        return Err(AgentError::NotFound(format!("Unknown recipe \"{wanted}\".")));
+    }
+
+    let q = search.to_ascii_lowercase();
+    let items: Vec<Value> = list_recipes()
+        .iter()
+        .filter(|r| {
+            q.is_empty()
+                || r.name.to_ascii_lowercase().contains(&q)
+                || r.category.to_ascii_lowercase().contains(&q)
+                || r.description.to_ascii_lowercase().contains(&q)
+        })
+        .map(|r| {
+            json!({
+                "name": r.name,
+                "category": r.category,
+                "kind": r.kind,
+                "description": r.description,
+                "defaultSlot": r.default_slot,
+                "defaultDuration": r.default_duration,
+            })
+        })
+        .collect();
+    Ok(ToolResponse::ok(
+        json!({ "topic": "recipes", "recipes": items }),
+        format!("{} recipe(s).", items.len()),
+    ))
+}
+
+fn topic_transitions(search: &str) -> Result<ToolResponse, AgentError> {
+    let q = search.to_ascii_lowercase();
+    let items: Vec<Value> = TRANSITION_NAMES
+        .iter()
+        .filter(|t| q.is_empty() || t.to_ascii_lowercase().contains(&q))
+        .map(|t| {
+            let desc = TECHNIQUES
+                .iter()
+                .find(|tech| tech.tag == *t)
+                .map(|tech| tech.line)
+                .unwrap_or("Scene transition");
+            json!({ "name": t, "description": desc })
+        })
+        .collect();
+    Ok(ToolResponse::ok(
+        json!({ "topic": "transitions", "transitions": items }),
+        format!(
+            "{} transition(s): {}",
+            items.len(),
+            TRANSITION_NAMES.join(", ")
+        ),
+    ))
+}
+
+fn topic_effects(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError> {
+    let all = effects();
+    if let Some(wanted) = name {
+        if let Some(def) = all
+            .iter()
+            .find(|e| e.key.eq_ignore_ascii_case(wanted) || e.label.eq_ignore_ascii_case(wanted))
+        {
+            return Ok(ToolResponse::ok(
+                json!({ "topic": "effects", "effect": def }),
+                format!("Effect {} ({}) [{}]", def.key, def.label, def.group),
+            ));
+        }
+        return Err(AgentError::NotFound(format!("Unknown effect \"{wanted}\".")));
+    }
+
+    let q = search.to_ascii_lowercase();
+    let items: Vec<Value> = all
+        .iter()
+        .filter(|e| {
+            q.is_empty()
+                || e.key.to_ascii_lowercase().contains(&q)
+                || e.label.to_ascii_lowercase().contains(&q)
+                || e.group.to_ascii_lowercase().contains(&q)
+        })
+        .map(|e| json!({ "key": e.key, "label": e.label, "group": e.group, "kind": e.kind }))
+        .collect();
+    Ok(ToolResponse::ok(
+        json!({
+            "topic": "effects",
+            "groups": EFFECT_GROUPS,
+            "effects": items,
+            "effectPresets": effect_presets().len(),
+        }),
+        format!(
+            "{} effect(s) across {} groups.",
+            items.len(),
+            EFFECT_GROUPS.len()
+        ),
+    ))
+}
+
+fn topic_presets(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError> {
+    let defs = preset_definitions();
+    if let Some(wanted) = name
+        && let Some(def) = defs
+            .iter()
+            .find(|p| p.id.eq_ignore_ascii_case(wanted) || p.name.eq_ignore_ascii_case(wanted))
+    {
+        return Ok(ToolResponse::ok(
+            json!({ "topic": "presets", "preset": def }),
+            format!("Preset {} ({}) [{}]", def.id, def.name, def.group),
+        ));
+    }
+
+    let q = search.to_ascii_lowercase();
+    let items: Vec<Value> = PRESETS
+        .iter()
+        .filter(|(id, label, kind)| {
+            q.is_empty()
+                || id.to_ascii_lowercase().contains(&q)
+                || label.to_ascii_lowercase().contains(&q)
+                || kind.to_ascii_lowercase().contains(&q)
+        })
+        .map(|(id, label, kind)| json!({ "id": id, "name": label, "kind": kind }))
+        .collect();
+    Ok(ToolResponse::ok(
+        json!({ "topic": "presets", "presets": items, "catalogCount": defs.len() }),
+        format!("{} animation preset(s).", items.len()),
+    ))
+}
+
+fn topic_fonts(svc: &AgentService, search: &str) -> Result<ToolResponse, AgentError> {
+    let q = search.to_ascii_lowercase();
+    if let Some(cat) = load_catalogs(svc) {
+        let items: Vec<Value> = cat
+            .foundry_fonts
+            .families
+            .iter()
+            .filter(|f| {
+                q.is_empty()
+                    || f.family.to_ascii_lowercase().contains(&q)
+                    || f.category.to_ascii_lowercase().contains(&q)
+                    || f.foundry.to_ascii_lowercase().contains(&q)
+            })
+            .take(50)
+            .map(|f| {
+                json!({
+                    "id": f.id,
+                    "family": f.family,
+                    "foundry": f.foundry,
+                    "category": f.category,
+                    "faces": f.faces.len(),
+                    "license": f.license.license_type,
+                })
+            })
+            .collect();
+        return Ok(ToolResponse::ok(
+            json!({ "topic": "fonts", "fonts": items, "total": cat.foundry_fonts.families.len() }),
+            format!(
+                "{} font family match(es) (of {} in foundry catalog).",
+                items.len(),
+                cat.foundry_fonts.families.len()
+            ),
+        ));
+    }
+
+    let items: Vec<Value> = FALLBACK_FONTS
+        .iter()
+        .filter(|(family, cat)| {
+            q.is_empty()
+                || family.to_ascii_lowercase().contains(&q)
+                || cat.to_ascii_lowercase().contains(&q)
+        })
+        .map(|(family, cat)| json!({ "family": family, "category": cat }))
+        .collect();
+    Ok(ToolResponse::ok(
+        json!({ "topic": "fonts", "fonts": items }),
+        format!("{} built-in font family match(es).", items.len()),
+    ))
+}
+
+fn topic_media(svc: &AgentService, search: &str) -> Result<ToolResponse, AgentError> {
+    let q = search.to_ascii_lowercase();
+    let records = svc.media().read_all_records()?;
+    let items: Vec<Value> = records
+        .iter()
+        .filter(|r| {
+            q.is_empty()
+                || r.id.to_ascii_lowercase().contains(&q)
+                || r.name
+                    .as_deref()
+                    .is_some_and(|n| n.to_ascii_lowercase().contains(&q))
+                || r.mime
+                    .as_deref()
+                    .is_some_and(|m| m.to_ascii_lowercase().contains(&q))
+        })
+        .take(60)
+        .map(|r| {
+            let probe = r
+                .name
+                .as_deref()
+                .or(r.mime.as_deref())
+                .unwrap_or(&r.id);
+            json!({
+                "id": r.id,
+                "name": r.name,
+                "kind": describe_media_kind(probe),
+                "mime": r.mime,
+                "size": r.size,
+                "src": r.src,
+            })
+        })
+        .collect();
+    Ok(ToolResponse::ok(
+        json!({ "topic": "media", "media": items, "total": records.len() }),
+        format!("{} media item(s) in workspace library.", items.len()),
+    ))
+}
+
+fn topic_pieces(svc: &AgentService, search: &str) -> Result<ToolResponse, AgentError> {
+    let q = search.to_ascii_lowercase();
+    let pieces = svc.pieces().list()?;
+    let items: Vec<Value> = pieces
+        .iter()
+        .filter(|p| {
+            q.is_empty()
+                || p.piece.name.to_ascii_lowercase().contains(&q)
+                || p.piece.description.to_ascii_lowercase().contains(&q)
+        })
+        .take(50)
+        .map(|p| {
+            json!({
+                "id": p.id,
+                "name": p.piece.name,
+                "description": p.piece.description,
+                "kind": p.piece.kind,
+                "savedAt": p.saved_at,
+                "line": kino_store::piece_line(&p.piece),
+            })
+        })
+        .collect();
+    Ok(ToolResponse::ok(
+        json!({ "topic": "pieces", "pieces": items, "total": pieces.len() }),
+        format!("{} saved piece(s).", items.len()),
+    ))
+}
+
+async fn topic_templates(
+    svc: &AgentService,
+    caller: &CallerContext,
+    search: &str,
+) -> Result<ToolResponse, AgentError> {
+    let q = search.to_ascii_lowercase();
+    let blueprints: Vec<Value> = VIDEO_FORMATS
+        .iter()
+        .filter(|f| {
+            q.is_empty()
+                || f.name.to_ascii_lowercase().contains(&q)
+                || f.default_look.to_ascii_lowercase().contains(&q)
+        })
+        .map(|f| {
+            json!({
+                "name": f.name,
+                "defaultFrame": f.default_frame,
+                "defaultLook": f.default_look,
+                "defaultTransition": f.default_transition,
+                "recipes": f.recipes,
+            })
+        })
+        .collect();
+
+    let mut scene_templates = Vec::new();
+    let pid = caller
+        .project_id
+        .clone()
+        .or_else(|| svc.current_project().read());
+    if let Some(id) = pid
+        && let Ok(Some(entry)) = svc.store().get_project_readonly(&id).await
+    {
+        for scene in &entry.document.scenes {
+            if let Some(tpl) = &scene.template {
+                scene_templates.push(json!({
+                    "sceneId": scene.id,
+                    "sceneName": scene.name,
+                    "template": tpl,
+                }));
+            }
+        }
+    }
+
+    Ok(ToolResponse::ok(
+        json!({
+            "topic": "templates",
+            "blueprints": blueprints,
+            "sceneTemplates": scene_templates,
+        }),
+        format!(
+            "{} video blueprint(s), {} project scene template(s).",
+            blueprints.len(),
+            scene_templates.len()
+        ),
+    ))
+}
+
+fn topic_formats(search: &str) -> Result<ToolResponse, AgentError> {
+    let q = search.to_ascii_lowercase();
+    let presets: Vec<Value> = FORMATS
+        .iter()
+        .filter(|f| {
+            q.is_empty()
+                || f.id.to_ascii_lowercase().contains(&q)
+                || f.label.to_ascii_lowercase().contains(&q)
+                || f.aspect.to_ascii_lowercase().contains(&q)
+        })
+        .map(|f| {
+            json!({
+                "id": f.id,
+                "label": f.label,
+                "width": f.width,
+                "height": f.height,
+                "aspect": f.aspect,
+                "orientation": f.orientation,
+            })
+        })
+        .collect();
+    let aspects: Vec<Value> = VIDEO_ASPECTS
+        .iter()
+        .map(|a| json!({ "id": a.id, "w": a.w, "h": a.h }))
+        .collect();
+    let resolutions: Vec<Value> = VIDEO_RESOLUTIONS
+        .iter()
+        .map(|r| json!({ "id": r.id, "shortSide": r.short_side }))
+        .collect();
+    let slots: Vec<Value> = NAMED_SLOTS
+        .iter()
+        .map(|(name, range)| json!({ "name": name, "range": range }))
+        .collect();
+
+    Ok(ToolResponse::ok(
+        json!({
+            "topic": "formats",
+            "formats": presets,
+            "aspects": aspects,
+            "resolutions": resolutions,
+            "slots": slots,
+        }),
+        format!(
+            "{} format preset(s), {} aspect ratio(s), {} slot(s).",
+            presets.len(),
+            aspects.len(),
+            slots.len()
+        ),
+    ))
+}
+
+fn topic_stage_themes(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError> {
+    let themes = builtin_stage_themes();
+    if let Some(wanted) = name {
+        if let Some(found) = themes
+            .iter()
+            .find(|t| t.id.eq_ignore_ascii_case(wanted) || t.name.eq_ignore_ascii_case(wanted))
+        {
+            return Ok(ToolResponse::ok(
+                json!({ "topic": "stage_themes", "theme": found }),
+                format!("Stage theme {} ({})", found.id, found.name),
+            ));
+        }
+        return Err(AgentError::NotFound(format!(
+            "Unknown stage theme \"{wanted}\"."
+        )));
+    }
+    let q = search.to_ascii_lowercase();
+    let items: Vec<Value> = themes
+        .iter()
+        .filter(|t| {
+            q.is_empty()
+                || t.id.to_ascii_lowercase().contains(&q)
+                || t.name.to_ascii_lowercase().contains(&q)
+        })
+        .map(|t| {
+            json!({
+                "id": t.id,
+                "name": t.name,
+                "mode": t.mode,
+                "easterEgg": t.easter_egg,
+            })
+        })
+        .collect();
+    let docks: Vec<Value> = DOCK_LAYOUTS
+        .iter()
+        .map(|d| json!({ "id": d.id.as_str(), "name": d.label }))
+        .collect();
+
+    Ok(ToolResponse::ok(
+        json!({ "topic": "stage_themes", "stageThemes": items, "dockLayouts": docks }),
+        format!(
+            "{} stage theme(s), {} dock layout(s).",
+            items.len(),
+            docks.len()
+        ),
+    ))
+}
+
+fn topic_music(svc: &AgentService, search: &str) -> Result<ToolResponse, AgentError> {
+    let q = search.to_ascii_lowercase();
+    let lanes: Vec<Value> = MUSIC_LANES
+        .iter()
+        .map(|(id, desc)| json!({ "id": id, "description": desc }))
+        .collect();
+    let tracks: Vec<Value> = load_catalogs(svc)
+        .map(|cat| {
+            cat.sound_library
+                .music
+                .iter()
+                .filter(|m| {
+                    q.is_empty()
+                        || m.title.to_ascii_lowercase().contains(&q)
+                        || m.genre.to_ascii_lowercase().contains(&q)
+                        || m.energy.to_ascii_lowercase().contains(&q)
+                        || m.moods.iter().any(|md| md.to_ascii_lowercase().contains(&q))
+                })
+                .take(40)
+                .map(|m| {
+                    json!({
+                        "id": m.id,
+                        "title": m.title,
+                        "genre": m.genre,
+                        "bpm": m.bpm,
+                        "energy": m.energy,
+                        "seconds": m.seconds,
+                        "moods": m.moods,
+                        "license": m.license,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Ok(ToolResponse::ok(
+        json!({ "topic": "music", "tracks": tracks, "lanes": lanes }),
+        format!(
+            "{} music track(s), {} mood lane(s).",
+            tracks.len(),
+            lanes.len()
+        ),
+    ))
+}
+
+fn topic_sfx(svc: &AgentService, search: &str) -> Result<ToolResponse, AgentError> {
+    let q = search.to_ascii_lowercase();
+    let items: Vec<Value> = load_catalogs(svc)
+        .map(|cat| {
+            cat.sound_library
+                .sounds
+                .iter()
+                .filter(|s| {
+                    q.is_empty()
+                        || s.id.to_ascii_lowercase().contains(&q)
+                        || s.words.to_ascii_lowercase().contains(&q)
+                })
+                .take(50)
+                .map(|s| {
+                    json!({
+                        "id": s.id,
+                        "words": s.words,
+                        "seconds": s.seconds,
+                        "lufs": s.lufs,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Ok(ToolResponse::ok(
+        json!({ "topic": "sfx", "sounds": items }),
+        format!("{} sound effect(s).", items.len()),
+    ))
+}
+
+fn topic_stickers(svc: &AgentService, search: &str) -> Result<ToolResponse, AgentError> {
+    let q = search.to_ascii_lowercase();
+    let doodles: Vec<Value> = DOODLE_KINDS
+        .iter()
+        .filter(|d| q.is_empty() || d.to_ascii_lowercase().contains(&q))
+        .map(|d| json!({ "kind": d, "type": "procedural-doodle" }))
+        .collect();
+
+    let media_stickers: Vec<Value> = svc
+        .media()
+        .read_all_records()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| {
+            let probe = r
+                .name
+                .as_deref()
+                .or(r.mime.as_deref())
+                .unwrap_or(&r.id)
+                .to_ascii_lowercase();
+            let is_graphic = probe.ends_with(".svg")
+                || probe.ends_with(".riv")
+                || probe.ends_with(".png")
+                || probe.ends_with(".webp")
+                || probe.contains("svg");
+            is_graphic && (q.is_empty() || probe.contains(&q))
+        })
+        .take(30)
+        .map(|r| {
+            let probe = r
+                .name
+                .as_deref()
+                .or(r.mime.as_deref())
+                .unwrap_or(&r.id);
+            json!({
+                "id": r.id,
+                "name": r.name,
+                "kind": describe_media_kind(probe),
+            })
+        })
+        .collect();
+
+    Ok(ToolResponse::ok(
+        json!({
+            "topic": "stickers",
+            "doodles": doodles,
+            "mediaStickers": media_stickers,
+        }),
+        format!(
+            "{} procedural doodle sticker(s), {} graphic/animated-vector media item(s).",
+            doodles.len(),
+            media_stickers.len()
+        ),
+    ))
+}
+
+fn topic_luts(search: &str) -> Result<ToolResponse, AgentError> {
+    let q = search.to_ascii_lowercase();
+    let items: Vec<Value> = BUILTIN_LUTS
+        .iter()
+        .filter(|(id, desc)| {
+            q.is_empty()
+                || id.to_ascii_lowercase().contains(&q)
+                || desc.to_ascii_lowercase().contains(&q)
+        })
+        .map(|(id, desc)| json!({ "id": id, "description": desc }))
+        .collect();
+    Ok(ToolResponse::ok(
+        json!({ "topic": "luts", "luts": items }),
+        format!("{} built-in 3D LUT(s).", items.len()),
+    ))
+}
+
+fn topic_techniques(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError> {
+    if let Some(wanted) = name {
+        if let Some(t) = TECHNIQUES.iter().find(|t| t.tag.eq_ignore_ascii_case(wanted)) {
+            return Ok(ToolResponse::ok(
+                json!({
+                    "topic": "techniques",
+                    "technique": {
+                        "tag": t.tag,
+                        "group": t.group,
+                        "line": t.line,
+                        "fits": t.fits,
+                        "detect": t.detect,
+                        "deal": t.deal,
+                    }
+                }),
+                format!("Technique {} [{}]: {} (fits: {})", t.tag, t.group, t.line, t.fits),
+            ));
+        }
+        return Err(AgentError::NotFound(format!(
+            "Unknown technique \"{wanted}\"."
+        )));
+    }
+
+    let q = search.to_ascii_lowercase();
+    let items: Vec<Value> = TECHNIQUES
+        .iter()
+        .filter(|t| {
+            q.is_empty()
+                || t.tag.to_ascii_lowercase().contains(&q)
+                || t.group.to_ascii_lowercase().contains(&q)
+                || t.line.to_ascii_lowercase().contains(&q)
+        })
+        .map(|t| {
+            json!({
+                "tag": t.tag,
+                "group": t.group,
+                "line": t.line,
+                "fits": t.fits,
+            })
+        })
+        .collect();
+    Ok(ToolResponse::ok(
+        json!({
+            "topic": "techniques",
+            "techniques": items,
+            "deckCards": DECK_TECHNIQUES,
+        }),
+        format!(
+            "{} technique(s), {} creative deck card(s).",
+            items.len(),
+            DECK_TECHNIQUES.len()
+        ),
+    ))
+}
+
+fn topic_rules(
+    input: &Value,
+    name: Option<&str>,
+    search: &str,
+) -> Result<ToolResponse, AgentError> {
+    if let Some(wanted) = name {
+        if let Some(rule) = RULES.iter().find(|r| r.code.eq_ignore_ascii_case(wanted)) {
+            return Ok(ToolResponse::ok(
+                json!({
+                    "topic": "rules",
+                    "rule": {
+                        "code": rule.code,
+                        "severity": format!("{:?}", rule.severity).to_ascii_lowercase(),
+                        "needsPixels": rule.needs_pixels,
+                        "finalOnly": rule.final_only,
+                        "taste": rule.taste,
+                        "summary": rule.summary,
+                    }
+                }),
+                format!(
+                    "Rule {} [{:?}]: {}",
+                    rule.code, rule.severity, rule.summary
+                ),
+            ));
+        }
+        return Err(AgentError::NotFound(format!("Unknown quality rule \"{wanted}\".")));
+    }
+
+    let q = search.to_ascii_lowercase();
+    let sev_filter = input
+        .get("severity")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase());
+    let pixels_only = input.get("pixels").and_then(Value::as_bool);
+    let taste_only = input.get("taste").and_then(Value::as_bool);
+
+    let items: Vec<Value> = RULES
+        .iter()
+        .filter(|r| !r.unlisted)
+        .filter(|r| {
+            q.is_empty()
+                || r.code.to_ascii_lowercase().contains(&q)
+                || r.summary.to_ascii_lowercase().contains(&q)
+        })
+        .filter(|r| {
+            sev_filter
+                .as_deref()
+                .is_none_or(|s| format!("{:?}", r.severity).eq_ignore_ascii_case(s))
+        })
+        .filter(|r| pixels_only.is_none_or(|p| r.needs_pixels == p))
+        .filter(|r| taste_only.is_none_or(|t| r.taste == t))
+        .map(|r| {
+            json!({
+                "code": r.code,
+                "severity": format!("{:?}", r.severity).to_ascii_lowercase(),
+                "needsPixels": r.needs_pixels,
+                "finalOnly": r.final_only,
+                "taste": r.taste,
+                "summary": r.summary,
+            })
+        })
+        .collect();
+
+    Ok(ToolResponse::ok(
+        json!({ "topic": "rules", "rules": items, "total": RULES.len() }),
+        format!("{} quality rule(s) matched (of {} total).", items.len(), RULES.len()),
+    ))
+}
+
+fn topic_op(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError> {
+    let mut all_ops: Vec<&'static str> = ENGINE_OPERATION_TYPES
+        .iter()
+        .chain(BLOCK_OP_TYPES.iter())
+        .copied()
+        .collect();
+    all_ops.sort_unstable();
+    all_ops.dedup();
+
+    if let Some(wanted) = name {
+        let lower = wanted.to_ascii_lowercase().replace('-', "_");
+        if let Some(&matched) = all_ops.iter().find(|op| op.eq_ignore_ascii_case(&lower)) {
+            let is_block = BLOCK_OP_TYPES.contains(&matched);
+            let kind = if is_block { "block" } else { "engine" };
+            let text = format!(
+                "op {matched} ({kind}): send inside edit {{ops:[{{op:\"{matched}\", ...}}]}}."
+            );
+            return Ok(ToolResponse::ok(
+                json!({
+                    "topic": "op",
+                    "name": matched,
+                    "kind": kind,
+                }),
+                text,
+            ));
+        }
+        return Err(AgentError::NotFound(format!("Unknown operation \"{wanted}\".")));
+    }
+
+    let q = search.to_ascii_lowercase();
+    let matched: Vec<&str> = all_ops
+        .into_iter()
+        .filter(|op| q.is_empty() || op.to_ascii_lowercase().contains(&q))
+        .collect();
+    Ok(ToolResponse::ok(
+        json!({ "topic": "op", "ops": matched }),
+        format!("{} operation(s): {}", matched.len(), matched.join(", ")),
+    ))
+}
+
+fn topic_blocks(search: &str) -> Result<ToolResponse, AgentError> {
+    let q = search.to_ascii_lowercase();
+    let looks: Vec<&str> = LOOK_NAMES
+        .iter()
+        .copied()
+        .filter(|n| q.is_empty() || n.to_ascii_lowercase().contains(&q))
+        .collect();
+    let recipes: Vec<String> = list_recipes()
+        .iter()
+        .map(|r| r.name.to_string())
+        .filter(|n| q.is_empty() || n.to_ascii_lowercase().contains(&q))
+        .collect();
+    let moves: Vec<String> = list_moves()
+        .iter()
+        .map(|m| m.name.to_string())
+        .filter(|n| q.is_empty() || n.to_ascii_lowercase().contains(&q))
+        .collect();
+    Ok(ToolResponse::ok(
+        json!({
+            "topic": "blocks",
+            "looks": looks,
+            "recipes": recipes,
+            "moves": moves,
+            "transitions": TRANSITION_NAMES,
+        }),
+        format!(
+            "Blocks: {} look(s), {} recipe(s), {} move(s), {} transition(s).",
+            looks.len(),
+            recipes.len(),
+            moves.len(),
+            TRANSITION_NAMES.len()
+        ),
+    ))
+}
+
+fn topic_easings(name: Option<&str>, search: &str) -> Result<ToolResponse, AgentError> {
+    if let Some(wanted) = name {
+        let lower = wanted.to_ascii_lowercase();
+        if let Some((n, desc)) = EASINGS.iter().find(|(n, _)| n.eq_ignore_ascii_case(&lower)) {
+            return Ok(ToolResponse::ok(
+                json!({ "topic": "easings", "name": n, "description": desc }),
+                format!("Easing {n}: {desc}"),
+            ));
+        }
+        return Err(AgentError::NotFound(format!("Unknown easing \"{wanted}\".")));
+    }
+    let q = search.to_ascii_lowercase();
+    let items: Vec<Value> = EASINGS
+        .iter()
+        .filter(|(n, d)| {
+            q.is_empty()
+                || n.to_ascii_lowercase().contains(&q)
+                || d.to_ascii_lowercase().contains(&q)
+        })
+        .map(|(n, d)| json!({ "name": n, "description": d }))
+        .collect();
+    Ok(ToolResponse::ok(
+        json!({ "topic": "easings", "easings": items }),
+        format!("{} easing(s) available.", items.len()),
+    ))
+}
+
+fn topic_text_effects(search: &str) -> Result<ToolResponse, AgentError> {
+    let q = search.to_ascii_lowercase();
+    let presets: Vec<&str> = PRESETS
+        .iter()
+        .map(|(id, _, _)| *id)
+        .filter(|p| {
+            let l = p.to_ascii_lowercase();
+            (l.contains("text")
+                || l.contains("type")
+                || l.contains("word")
+                || l.contains("char")
+                || l.contains("fade"))
+                && (q.is_empty() || l.contains(&q))
+        })
+        .collect();
+    Ok(ToolResponse::ok(
+        json!({ "topic": "text-effects", "presets": presets }),
+        format!("{} text effect preset(s).", presets.len()),
+    ))
+}
+
+fn topic_search(search: &str) -> Result<ToolResponse, AgentError> {
+    let q = search.to_ascii_lowercase();
+    let ops: Vec<&str> = ENGINE_OPERATION_TYPES
+        .iter()
+        .chain(BLOCK_OP_TYPES.iter())
+        .copied()
+        .filter(|s| q.is_empty() || s.to_ascii_lowercase().contains(&q))
+        .take(15)
+        .collect();
+    let looks: Vec<&str> = LOOK_NAMES
+        .iter()
+        .copied()
+        .filter(|s| q.is_empty() || s.to_ascii_lowercase().contains(&q))
+        .take(10)
+        .collect();
+    let presets: Vec<&str> = PRESETS
+        .iter()
+        .map(|(id, _, _)| *id)
+        .filter(|s| q.is_empty() || s.to_ascii_lowercase().contains(&q))
+        .take(10)
+        .collect();
+    let rules: Vec<&str> = RULES
+        .iter()
+        .filter(|r| !r.unlisted)
+        .filter(|r| {
+            q.is_empty()
+                || r.code.to_ascii_lowercase().contains(&q)
+                || r.summary.to_ascii_lowercase().contains(&q)
+        })
+        .map(|r| r.code)
+        .take(10)
+        .collect();
+    Ok(ToolResponse::ok(
+        json!({
+            "topic": "search",
+            "query": search,
+            "ops": ops,
+            "looks": looks,
+            "presets": presets,
+            "rules": rules,
+        }),
+        format!(
+            "Search \"{search}\": {} op(s), {} look(s), {} preset(s), {} rule(s).",
+            ops.len(),
+            looks.len(),
+            presets.len(),
+            rules.len()
+        ),
+    ))
+}
+
+fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
+    let guide_name = name.unwrap_or("workflow");
+    let text = match guide_name.to_ascii_lowercase().as_str() {
+        "direction" => "Direction guide: call notes brief with goal, audience, and look, then notes set_plan with 3 to 5 steps before editing.",
+        "framing" => "Framing guide: call look mode:\"source\" on a clip layer before cropping, then position focal points inside the safe area.",
+        "recording" => "Recording guide: use project record start/mark/stop to capture screen clips directly into the media library.",
+        _ => "Workflow guide: status -> edit (batch ops) -> check (quality gates) -> look (inspect frames) -> render (draft then final).",
+    };
+    Ok(ToolResponse::ok(
+        json!({ "topic": "guide", "name": guide_name, "text": text }),
+        text.to_string(),
+    ))
+}

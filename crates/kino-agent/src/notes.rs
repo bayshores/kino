@@ -1,0 +1,1160 @@
+//! `notes` verb handler covering all 23 actions:
+//! `list`, `add`, `reply`, `resolve`, `reopen`, `dismiss`, `delete`, `pin`, `unpin`,
+//! `hold`, `unhold`, `approve`, `reject`, `stop`, `clear_stop`, `board`, `brief`,
+//! `tries`, `pick`, `judge`, `inbox`, `ack`, and `summary` (plus `reactions` batch intake).
+
+use chrono::Utc;
+use kino_store::{
+    ApprovalAnswer, ApprovedRunReply, CommentActor, NewCommentInput, MAX_BOARDS, MAX_NOTES,
+    MAX_STOPS,
+};
+use serde_json::{json, Value};
+
+use crate::reactions::{mark_reactions_read, record_reactions, summarize_reactions};
+use crate::tries::{create_try_round, list_tries, pick_try_option, record_judge_pair, summary_lines};
+use crate::types::{AgentError, CallerContext, ToolResponse};
+use crate::AgentService;
+
+/// All 23 canonical `notes` actions.
+pub const NOTES_ACTIONS: [&str; 23] = [
+    "list",
+    "add",
+    "reply",
+    "resolve",
+    "reopen",
+    "dismiss",
+    "delete",
+    "pin",
+    "unpin",
+    "hold",
+    "unhold",
+    "approve",
+    "reject",
+    "stop",
+    "clear_stop",
+    "board",
+    "brief",
+    "tries",
+    "pick",
+    "judge",
+    "inbox",
+    "ack",
+    "summary",
+];
+
+fn resolve_project_id(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<String, AgentError> {
+    input
+        .get("project")
+        .or_else(|| input.get("projectId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| caller.project_id.clone())
+        .or_else(|| svc.current_project().read())
+        .ok_or_else(|| {
+            AgentError::InvalidInput(
+                "No project specified and no current project is open.".to_string(),
+            )
+        })
+}
+
+fn closest_action(raw: &str) -> Option<&'static str> {
+    let mut best: Option<(&'static str, usize)> = None;
+    for action in NOTES_ACTIONS {
+        let d = strsim::levenshtein(raw, action);
+        if d <= 3 && best.is_none_or(|(_, bd)| d < bd) {
+            best = Some((action, d));
+        }
+    }
+    best.map(|(a, _)| a)
+}
+
+fn require_id<'a>(input: &'a Value, action: &str) -> Result<&'a str, AgentError> {
+    input
+        .get("id")
+        .or_else(|| input.get("noteId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AgentError::InvalidInput(format!("{action} requires an id.")))
+}
+
+fn author_name(input: &Value, caller: &CallerContext) -> String {
+    input
+        .get("author")
+        .or_else(|| input.get("by"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| caller.agent_name.clone())
+        .or_else(|| caller.agent_id.clone())
+        .unwrap_or_else(|| caller.channel.clone())
+}
+
+async fn emit_project_event(svc: &AgentService, project_id: &str, event: Value) -> Value {
+    svc.emit_event(event.clone());
+    let _ = svc.agent_state().record_event(project_id, event.clone()).await;
+    event
+}
+
+/// Dispatch all 23 `notes` actions persisted via `kino_store` agent/dashboard state.
+pub async fn handle_notes(
+    svc: &AgentService,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    let raw_action = input
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("list")
+        .trim()
+        .to_ascii_lowercase();
+
+    // Global dashboard hold actions do not strictly require a project ID.
+    if raw_action == "hold" {
+        return action_hold(svc, input, true).await;
+    }
+    if raw_action == "unhold" {
+        return action_hold(svc, input, false).await;
+    }
+
+    let project_id = resolve_project_id(svc, input, caller)?;
+
+    match raw_action.as_str() {
+        "list" | "get" => action_list(svc, &project_id, input).await,
+        "set_plan" | "set-plan" | "plan" => action_set_plan(svc, &project_id, input).await,
+        "add" => action_add(svc, &project_id, input, caller).await,
+        "reply" => action_reply(svc, &project_id, input, caller).await,
+        "resolve" => action_resolve(svc, &project_id, input).await,
+        "reopen" => action_status_change(svc, &project_id, input, "open", "note_reopened").await,
+        "dismiss" => {
+            action_status_change(svc, &project_id, input, "dismissed", "note_dismissed").await
+        }
+        "delete" => action_delete(svc, &project_id, input).await,
+        "pin" => action_pin(svc, &project_id, input, true).await,
+        "unpin" => action_pin(svc, &project_id, input, false).await,
+        "approve" => action_approval_decision(svc, &project_id, input, true).await,
+        "reject" => action_approval_decision(svc, &project_id, input, false).await,
+        "stop" | "checkpoint" => action_stop(svc, &project_id, input, caller).await,
+        "clear_stop" | "clear-stop" => action_clear_stop(svc, &project_id, input).await,
+        "board" => action_board(svc, &project_id, input).await,
+        "brief" => action_brief(svc, &project_id, input).await,
+        "tries" | "try" | "ask" => action_tries(svc, &project_id, input).await,
+        "pick" => action_pick(svc, &project_id, input).await,
+        "judge" => action_judge(svc, &project_id, input).await,
+        "inbox" => action_inbox(svc, &project_id).await,
+        "ack" => action_ack(svc, &project_id, input).await,
+        "summary" => action_summary(svc, &project_id).await,
+        "reactions" => action_reactions(svc, &project_id, input).await,
+        other => {
+            let hint = closest_action(other)
+                .map(|a| format!(" Did you mean \"{a}\"?"))
+                .unwrap_or_default();
+            Err(AgentError::InvalidInput(format!(
+                "Unknown notes action \"{other}\".{hint} Valid actions: {}.",
+                NOTES_ACTIONS.join(", ")
+            )))
+        }
+    }
+}
+
+async fn action_list(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+) -> Result<ToolResponse, AgentError> {
+    let state = svc.agent_state().read(project_id).await?;
+    let status_filter = input
+        .get("status")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase());
+    let include_all = input.get("all").and_then(Value::as_bool).unwrap_or(false);
+
+    let filtered: Vec<Value> = state
+        .notes
+        .iter()
+        .filter(|n| {
+            let st = n.get("status").and_then(Value::as_str).unwrap_or("open");
+            if let Some(ref wanted) = status_filter {
+                st.eq_ignore_ascii_case(wanted)
+            } else if include_all {
+                true
+            } else {
+                st == "open"
+            }
+        })
+        .cloned()
+        .collect();
+
+    let mut lines = vec![format!(
+        "{} note(s) shown (of {} total).",
+        filtered.len(),
+        state.notes.len()
+    )];
+    for n in filtered.iter().rev().take(20) {
+        let id = n.get("id").and_then(Value::as_str).unwrap_or("?");
+        let st = n.get("status").and_then(Value::as_str).unwrap_or("open");
+        let pin = if n.get("pinned").and_then(Value::as_bool).unwrap_or(false) {
+            " [pinned]"
+        } else {
+            ""
+        };
+        let text = n.get("text").and_then(Value::as_str).unwrap_or("");
+        lines.push(format!("- {id} ({st}){pin}: {text}"));
+    }
+
+    Ok(ToolResponse::ok(
+        json!({
+            "projectId": project_id,
+            "notes": filtered,
+            "total": state.notes.len(),
+        }),
+        lines.join("\n"),
+    ))
+}
+
+async fn action_add(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    let text = input
+        .get("text")
+        .or_else(|| input.get("message"))
+        .or_else(|| input.get("body"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AgentError::InvalidInput("add requires non-empty text.".to_string()))?;
+
+    let author = author_name(input, caller);
+    let pinned = input
+        .get("pin")
+        .or_else(|| input.get("pinned"))
+        .or_else(|| input.get("always"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let time = input
+        .get("time")
+        .or_else(|| input.get("at"))
+        .or_else(|| input.get("t"))
+        .and_then(Value::as_f64);
+    let scene_id = input
+        .get("scene")
+        .or_else(|| input.get("sceneId"))
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+    let layer_id = input
+        .get("layer")
+        .or_else(|| input.get("layerId"))
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+    let tags = input.get("tags").cloned().unwrap_or_else(|| json!([]));
+
+    let note = svc
+        .agent_state()
+        .update(project_id, |state| {
+            let id = format!("N{}", state.next_note);
+            state.next_note += 1;
+            let now = Utc::now().to_rfc3339();
+            let item = json!({
+                "id": id,
+                "status": "open",
+                "pinned": pinned,
+                "always": pinned,
+                "author": author,
+                "text": text,
+                "sceneId": scene_id,
+                "layerId": layer_id,
+                "time": time,
+                "tags": tags,
+                "replies": [],
+                "createdAt": now,
+                "updatedAt": now,
+            });
+            state.notes.push(item.clone());
+            if state.notes.len() > MAX_NOTES {
+                let drop_n = state.notes.len() - MAX_NOTES;
+                state.notes.drain(0..drop_n);
+            }
+            item
+        })
+        .await?;
+
+    // Optionally mirror into persisted store comments when requested.
+    if input.get("comment").and_then(Value::as_bool) == Some(true) {
+        let comment_in = NewCommentInput {
+            text: text.to_string(),
+            author: Some(author),
+            scene_id: scene_id.clone(),
+            time,
+            layer_id: layer_id.clone(),
+            ..Default::default()
+        };
+        let _ = svc
+            .store()
+            .add_comment(project_id, &comment_in, &CommentActor::local_owner())
+            .await;
+    }
+
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({ "type": "note_added", "projectId": project_id, "note": note }),
+    )
+    .await;
+    let id = note.get("id").and_then(Value::as_str).unwrap_or("?");
+    Ok(ToolResponse::ok(
+        json!({ "projectId": project_id, "note": note }),
+        format!("Added note {id}: \"{text}\""),
+    )
+    .with_events(vec![event]))
+}
+
+async fn action_reply(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    let id = require_id(input, "reply")?;
+    let text = input
+        .get("text")
+        .or_else(|| input.get("message"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AgentError::InvalidInput("reply requires non-empty text.".to_string()))?;
+    let author = author_name(input, caller);
+
+    let updated = svc
+        .agent_state()
+        .update(project_id, |state| {
+            let note = state.notes.iter_mut().find(|n| {
+                n.get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|nid| nid.eq_ignore_ascii_case(id))
+            })?;
+            let now = Utc::now().to_rfc3339();
+            let reply = json!({ "author": author, "text": text, "at": now });
+            if let Some(map) = note.as_object_mut() {
+                if let Some(arr) = map
+                    .entry("replies".to_string())
+                    .or_insert_with(|| json!([]))
+                    .as_array_mut()
+                {
+                    arr.push(reply);
+                }
+                map.insert("updatedAt".to_string(), json!(now));
+            }
+            Some(note.clone())
+        })
+        .await?
+        .ok_or_else(|| AgentError::NotFound(format!("No note \"{id}\".")))?;
+
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({ "type": "note_replied", "projectId": project_id, "note": updated }),
+    )
+    .await;
+    Ok(ToolResponse::ok(
+        json!({ "projectId": project_id, "note": updated }),
+        format!("Replied to {id}: \"{text}\""),
+    )
+    .with_events(vec![event]))
+}
+
+async fn action_resolve(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+) -> Result<ToolResponse, AgentError> {
+    let id = require_id(input, "resolve")?;
+    if id.eq_ignore_ascii_case("reactions") {
+        let cleared = svc
+            .agent_state()
+            .update(project_id, mark_reactions_read)
+            .await?;
+        let event = emit_project_event(
+            svc,
+            project_id,
+            json!({ "type": "reactions_read", "projectId": project_id, "count": cleared }),
+        )
+        .await;
+        return Ok(ToolResponse::ok(
+            json!({ "projectId": project_id, "reactionsMarkedRead": cleared }),
+            format!("Marked {cleared} reaction(s) as read."),
+        )
+        .with_events(vec![event]));
+    }
+    action_status_change(svc, project_id, input, "resolved", "note_resolved").await
+}
+
+async fn action_status_change(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+    new_status: &str,
+    event_type: &str,
+) -> Result<ToolResponse, AgentError> {
+    let id = require_id(input, new_status)?;
+    let reason = input
+        .get("reason")
+        .or_else(|| input.get("text"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let updated = svc
+        .agent_state()
+        .update(project_id, |state| {
+            let note = state.notes.iter_mut().find(|n| {
+                n.get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|nid| nid.eq_ignore_ascii_case(id))
+            })?;
+            let now = Utc::now().to_rfc3339();
+            if let Some(map) = note.as_object_mut() {
+                map.insert("status".to_string(), json!(new_status));
+                map.insert("updatedAt".to_string(), json!(now));
+                if let Some(ref r) = reason {
+                    map.insert("resolution".to_string(), json!(r));
+                }
+            }
+            Some(note.clone())
+        })
+        .await?
+        .ok_or_else(|| AgentError::NotFound(format!("No note \"{id}\".")))?;
+
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({ "type": event_type, "projectId": project_id, "note": updated }),
+    )
+    .await;
+    Ok(ToolResponse::ok(
+        json!({ "projectId": project_id, "note": updated }),
+        format!("Note {id} marked {new_status}."),
+    )
+    .with_events(vec![event]))
+}
+
+async fn action_delete(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+) -> Result<ToolResponse, AgentError> {
+    let id = require_id(input, "delete")?;
+    let removed = svc
+        .agent_state()
+        .update(project_id, |state| {
+            let pos = state.notes.iter().position(|n| {
+                n.get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|nid| nid.eq_ignore_ascii_case(id))
+            })?;
+            Some(state.notes.remove(pos))
+        })
+        .await?
+        .ok_or_else(|| AgentError::NotFound(format!("No note \"{id}\".")))?;
+
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({ "type": "note_deleted", "projectId": project_id, "noteId": id }),
+    )
+    .await;
+    Ok(ToolResponse::ok(
+        json!({ "projectId": project_id, "deleted": removed }),
+        format!("Deleted note {id}."),
+    )
+    .with_events(vec![event]))
+}
+
+async fn action_pin(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+    pinned: bool,
+) -> Result<ToolResponse, AgentError> {
+    let id = require_id(input, if pinned { "pin" } else { "unpin" })?;
+    let updated = svc
+        .agent_state()
+        .update(project_id, |state| {
+            let note = state.notes.iter_mut().find(|n| {
+                n.get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|nid| nid.eq_ignore_ascii_case(id))
+            })?;
+            let now = Utc::now().to_rfc3339();
+            if let Some(map) = note.as_object_mut() {
+                map.insert("pinned".to_string(), json!(pinned));
+                map.insert("always".to_string(), json!(pinned));
+                map.insert("updatedAt".to_string(), json!(now));
+            }
+            Some(note.clone())
+        })
+        .await?
+        .ok_or_else(|| AgentError::NotFound(format!("No note \"{id}\".")))?;
+
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({
+            "type": if pinned { "note_pinned" } else { "note_unpinned" },
+            "projectId": project_id,
+            "note": updated,
+        }),
+    )
+    .await;
+    Ok(ToolResponse::ok(
+        json!({ "projectId": project_id, "note": updated }),
+        format!("{} note {id}.", if pinned { "Pinned" } else { "Unpinned" }),
+    )
+    .with_events(vec![event]))
+}
+
+async fn action_hold(
+    svc: &AgentService,
+    input: &Value,
+    on: bool,
+) -> Result<ToolResponse, AgentError> {
+    let note = input
+        .get("note")
+        .or_else(|| input.get("reason"))
+        .or_else(|| input.get("text"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let (hold, released) = svc.dashboard_state().set_hold(on, note).await?;
+    let event = json!({
+        "type": if on { "hold_enabled" } else { "hold_released" },
+        "hold": hold,
+        "releasedProjects": released,
+    });
+    svc.emit_event(event.clone());
+    Ok(ToolResponse::ok(
+        json!({ "hold": hold, "releasedProjects": released }),
+        if on {
+            format!("Agent writes held ({}).", if note.is_empty() { "no note" } else { note })
+        } else {
+            "Agent write hold released.".to_string()
+        },
+    )
+    .with_events(vec![event]))
+}
+
+async fn action_approval_decision(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+    allow: bool,
+) -> Result<ToolResponse, AgentError> {
+    let id = require_id(input, if allow { "approve" } else { "reject" })?;
+    let note_str = input
+        .get("note")
+        .or_else(|| input.get("reason"))
+        .or_else(|| input.get("text"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let always = input.get("always").and_then(Value::as_bool).unwrap_or(false);
+
+    // First check dashboard approval queue (Q1, Q2, ...).
+    if svc.dashboard_state().get_approval(id).is_some() {
+        let answer = ApprovalAnswer {
+            decision: if allow { "allow" } else { "deny" }.to_string(),
+            always,
+            note: note_str.to_string(),
+            via: "dashboard".to_string(),
+            words: note_str.to_string(),
+        };
+        let record = svc
+            .dashboard_state()
+            .answer_approval(id, answer, |_| async {
+                ApprovedRunReply {
+                    text: "Approved via notes verb.".to_string(),
+                    is_error: false,
+                    job: None,
+                    share_link: None,
+                }
+            })
+            .await?;
+        let event = emit_project_event(
+            svc,
+            project_id,
+            json!({
+                "type": if allow { "approval_allowed" } else { "approval_denied" },
+                "projectId": project_id,
+                "approval": record,
+            }),
+        )
+        .await;
+        return Ok(ToolResponse::ok(
+            json!({ "approval": record }),
+            format!(
+                "{} approval {id}.",
+                if allow { "Approved" } else { "Rejected" }
+            ),
+        )
+        .with_events(vec![event]));
+    }
+
+    // Fallback: resolve a project checkpoint stop (S1, S2, ...).
+    let status_val = if allow { "approved" } else { "rejected" };
+    let updated_stop = svc
+        .agent_state()
+        .update(project_id, |state| {
+            let stop = state.stops.iter_mut().find(|s| {
+                s.get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|sid| sid.eq_ignore_ascii_case(id))
+            })?;
+            let now = Utc::now().to_rfc3339();
+            if let Some(map) = stop.as_object_mut() {
+                map.insert("status".to_string(), json!(status_val));
+                map.insert("answeredAt".to_string(), json!(now));
+                if !note_str.is_empty() {
+                    map.insert("note".to_string(), json!(note_str));
+                }
+            }
+            Some(stop.clone())
+        })
+        .await?
+        .ok_or_else(|| AgentError::NotFound(format!("No approval or stop \"{id}\".")))?;
+
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({
+            "type": if allow { "stop_approved" } else { "stop_rejected" },
+            "projectId": project_id,
+            "stop": updated_stop,
+        }),
+    )
+    .await;
+    Ok(ToolResponse::ok(
+        json!({ "projectId": project_id, "stop": updated_stop }),
+        format!("Stop {id} {status_val}."),
+    )
+    .with_events(vec![event]))
+}
+
+async fn action_stop(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+    caller: &CallerContext,
+) -> Result<ToolResponse, AgentError> {
+    let reason = input
+        .get("reason")
+        .or_else(|| input.get("text"))
+        .or_else(|| input.get("summary"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Checkpoint review requested");
+    let kind = input
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("checkpoint");
+    let author = author_name(input, caller);
+
+    let stop = svc
+        .agent_state()
+        .update(project_id, |state| {
+            let id = format!("S{}", state.next_stop);
+            state.next_stop += 1;
+            let now = Utc::now().to_rfc3339();
+            let item = json!({
+                "id": id,
+                "kind": kind,
+                "status": "open",
+                "reason": reason,
+                "by": author,
+                "createdAt": now,
+            });
+            state.stops.push(item.clone());
+            if state.stops.len() > MAX_STOPS {
+                let drop_n = state.stops.len() - MAX_STOPS;
+                state.stops.drain(0..drop_n);
+            }
+            item
+        })
+        .await?;
+
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({ "type": "stop_created", "projectId": project_id, "stop": stop }),
+    )
+    .await;
+    let id = stop.get("id").and_then(Value::as_str).unwrap_or("?");
+    Ok(ToolResponse::ok(
+        json!({ "projectId": project_id, "stop": stop }),
+        format!("Created checkpoint stop {id} ({kind}): {reason}"),
+    )
+    .with_events(vec![event]))
+}
+
+async fn action_clear_stop(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+) -> Result<ToolResponse, AgentError> {
+    let target = input
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let cleared = svc
+        .agent_state()
+        .update(project_id, |state| {
+            let now = Utc::now().to_rfc3339();
+            let mut count = 0usize;
+            for stop in &mut state.stops {
+                let is_open = stop.get("status").and_then(Value::as_str) == Some("open");
+                let matches_id = target.as_deref().is_none_or(|t| {
+                    stop.get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|sid| sid.eq_ignore_ascii_case(t))
+                });
+                if is_open && matches_id {
+                    if let Some(map) = stop.as_object_mut() {
+                        map.insert("status".to_string(), json!("cleared"));
+                        map.insert("clearedAt".to_string(), json!(now));
+                    }
+                    count += 1;
+                }
+            }
+            count
+        })
+        .await?;
+
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({ "type": "stop_cleared", "projectId": project_id, "id": target, "cleared": cleared }),
+    )
+    .await;
+    Ok(ToolResponse::ok(
+        json!({ "projectId": project_id, "cleared": cleared }),
+        format!("Cleared {cleared} open stop(s)."),
+    )
+    .with_events(vec![event]))
+}
+
+async fn action_board(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+) -> Result<ToolResponse, AgentError> {
+    if let Some(board_val) = input.get("board").or_else(|| input.get("shots")) {
+        let entry = svc
+            .agent_state()
+            .update(project_id, |state| {
+                let item = json!({
+                    "id": format!("B{}", state.boards.len() + 1),
+                    "savedAt": Utc::now().to_rfc3339(),
+                    "board": board_val,
+                });
+                state.boards.push(item.clone());
+                if state.boards.len() > MAX_BOARDS {
+                    let drop_n = state.boards.len() - MAX_BOARDS;
+                    state.boards.drain(0..drop_n);
+                }
+                item
+            })
+            .await?;
+        let event = emit_project_event(
+            svc,
+            project_id,
+            json!({ "type": "board_updated", "projectId": project_id, "board": entry }),
+        )
+        .await;
+        return Ok(ToolResponse::ok(
+            json!({ "projectId": project_id, "board": entry }),
+            "Saved storyboard snapshot.".to_string(),
+        )
+        .with_events(vec![event]));
+    }
+
+    let state = svc.agent_state().read(project_id).await?;
+    let latest = state.boards.last().cloned();
+    Ok(ToolResponse::ok(
+        json!({
+            "projectId": project_id,
+            "count": state.boards.len(),
+            "latest": latest,
+            "boards": state.boards,
+        }),
+        format!("{} saved storyboard snapshot(s).", state.boards.len()),
+    ))
+}
+
+async fn action_brief(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+) -> Result<ToolResponse, AgentError> {
+    let incoming = input.get("brief").or_else(|| input.get("fields"));
+    if let Some(patch) = incoming {
+        let brief = svc
+            .agent_state()
+            .update(project_id, |state| {
+                let mut current = state.brief.clone().unwrap_or_else(|| json!({}));
+                if let (Some(dst), Some(src)) = (current.as_object_mut(), patch.as_object()) {
+                    for (k, v) in src {
+                        if v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()) {
+                            dst.remove(k);
+                        } else {
+                            dst.insert(k.clone(), v.clone());
+                        }
+                    }
+                    dst.insert("updatedAt".to_string(), json!(Utc::now().to_rfc3339()));
+                } else {
+                    current = patch.clone();
+                }
+                state.brief = Some(current.clone());
+                current
+            })
+            .await?;
+        let event = emit_project_event(
+            svc,
+            project_id,
+            json!({ "type": "brief_updated", "projectId": project_id, "brief": brief }),
+        )
+        .await;
+        return Ok(ToolResponse::ok(
+            json!({ "projectId": project_id, "brief": brief }),
+            "Updated project brief.".to_string(),
+        )
+        .with_events(vec![event]));
+    }
+
+    let state = svc.agent_state().read(project_id).await?;
+    Ok(ToolResponse::ok(
+        json!({ "projectId": project_id, "brief": state.brief }),
+        if state.brief.is_some() {
+            "Loaded project brief.".to_string()
+        } else {
+            "No brief recorded yet.".to_string()
+        },
+    ))
+}
+
+async fn action_tries(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+) -> Result<ToolResponse, AgentError> {
+    if input.get("options").is_some() || input.get("variants").is_some() {
+        let mut round_res: Result<Value, AgentError> = Ok(Value::Null);
+        svc.agent_state()
+            .update(project_id, |state| {
+                round_res = create_try_round(state, input);
+            })
+            .await?;
+        let round = round_res?;
+        let event = emit_project_event(
+            svc,
+            project_id,
+            json!({ "type": "try_created", "projectId": project_id, "round": round }),
+        )
+        .await;
+        let id = round.get("id").and_then(Value::as_str).unwrap_or("?");
+        let q = round.get("question").and_then(Value::as_str).unwrap_or("");
+        return Ok(ToolResponse::ok(
+            json!({ "projectId": project_id, "round": round }),
+            format!("Created try round {id}: {q}"),
+        )
+        .with_events(vec![event]));
+    }
+
+    let state = svc.agent_state().read(project_id).await?;
+    let rounds = list_tries(&state);
+    let lines = summary_lines(&state);
+    let text = if lines.is_empty() {
+        "No try rounds yet.".to_string()
+    } else {
+        lines.join("\n")
+    };
+    Ok(ToolResponse::ok(
+        json!({ "projectId": project_id, "tries": rounds }),
+        text,
+    ))
+}
+
+async fn action_pick(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+) -> Result<ToolResponse, AgentError> {
+    let mut state = svc.agent_state().read(project_id).await?;
+    let outcome = pick_try_option(svc, project_id, &mut state, input).await?;
+    let tries_val = state.extra.get("tries").cloned();
+    let inbox_val = state.inbox.clone();
+    svc.agent_state()
+        .update(project_id, |st| {
+            if let Some(t) = tries_val {
+                st.extra.insert("tries".to_string(), t);
+            }
+            st.inbox = inbox_val;
+        })
+        .await?;
+
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({ "type": "try_picked", "projectId": project_id, "outcome": outcome }),
+    )
+    .await;
+    let pick = outcome.get("pick").and_then(Value::as_str).unwrap_or("?");
+    Ok(ToolResponse::ok(
+        json!({ "projectId": project_id, "outcome": outcome }),
+        format!("Picked option {pick}."),
+    )
+    .with_events(vec![event]))
+}
+
+async fn action_judge(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+) -> Result<ToolResponse, AgentError> {
+    let mut state = svc.agent_state().read(project_id).await?;
+    let outcome = record_judge_pair(svc, project_id, &mut state, input).await?;
+    let judgments = state.extra.get("judgments").cloned();
+    svc.agent_state()
+        .update(project_id, |st| {
+            if let Some(j) = judgments {
+                st.extra.insert("judgments".to_string(), j);
+            }
+        })
+        .await?;
+
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({ "type": "judge_recorded", "projectId": project_id, "outcome": outcome }),
+    )
+    .await;
+    Ok(ToolResponse::ok(
+        json!({ "projectId": project_id, "outcome": outcome }),
+        "Recorded pairwise judgment.".to_string(),
+    )
+    .with_events(vec![event]))
+}
+
+async fn action_inbox(svc: &AgentService, project_id: &str) -> Result<ToolResponse, AgentError> {
+    let state = svc.agent_state().read(project_id).await?;
+    Ok(ToolResponse::ok(
+        json!({
+            "projectId": project_id,
+            "count": state.inbox.len(),
+            "inbox": state.inbox,
+        }),
+        format!("{} pending inbox item(s).", state.inbox.len()),
+    ))
+}
+
+async fn action_ack(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+) -> Result<ToolResponse, AgentError> {
+    let target_id = input
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let cleared = svc
+        .agent_state()
+        .update(project_id, |state| {
+            let before = state.inbox.len();
+            if let Some(ref wanted) = target_id {
+                state.inbox.retain(|item| {
+                    item.get("id")
+                        .and_then(Value::as_str)
+                        .is_none_or(|id| !id.eq_ignore_ascii_case(wanted))
+                });
+            } else {
+                state.inbox.clear();
+            }
+            before.saturating_sub(state.inbox.len())
+        })
+        .await?;
+
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({ "type": "inbox_acked", "projectId": project_id, "cleared": cleared }),
+    )
+    .await;
+    Ok(ToolResponse::ok(
+        json!({ "projectId": project_id, "cleared": cleared }),
+        format!("Acknowledged {cleared} inbox item(s)."),
+    )
+    .with_events(vec![event]))
+}
+
+async fn action_summary(svc: &AgentService, project_id: &str) -> Result<ToolResponse, AgentError> {
+    let state = svc.agent_state().read(project_id).await?;
+    let hold = svc.dashboard_state().hold();
+    let approvals = svc.dashboard_state().approvals(Some(project_id));
+    let pending_approvals = approvals.iter().filter(|a| a.status == "pending").count();
+    let open_notes = state
+        .notes
+        .iter()
+        .filter(|n| n.get("status").and_then(Value::as_str) == Some("open"))
+        .count();
+    let pinned_notes = state
+        .notes
+        .iter()
+        .filter(|n| n.get("pinned").and_then(Value::as_bool) == Some(true))
+        .count();
+    let open_stops = state
+        .stops
+        .iter()
+        .filter(|s| s.get("status").and_then(Value::as_str) == Some("open"))
+        .count();
+    let open_tries = list_tries(&state)
+        .iter()
+        .filter(|t| t.get("status").and_then(Value::as_str) == Some("waiting"))
+        .count();
+    let reactions = summarize_reactions(&state, true);
+
+    let text = format!(
+        "Notes summary ({project_id}): {open_notes} open ({pinned_notes} pinned), {open_stops} stop(s), hold={}, {pending_approvals} pending approval(s), {open_tries} waiting try round(s), {} inbox item(s), {} unread reaction(s).",
+        hold.on,
+        state.inbox.len(),
+        reactions.unread
+    );
+    Ok(ToolResponse::ok(
+        json!({
+            "projectId": project_id,
+            "openNotes": open_notes,
+            "pinnedNotes": pinned_notes,
+            "openStops": open_stops,
+            "hold": hold,
+            "pendingApprovals": pending_approvals,
+            "openTries": open_tries,
+            "inboxCount": state.inbox.len(),
+            "reactions": reactions,
+        }),
+        text,
+    ))
+}
+
+async fn action_reactions(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+) -> Result<ToolResponse, AgentError> {
+    let entry = svc
+        .store()
+        .get_project_readonly(project_id)
+        .await?
+        .ok_or_else(|| AgentError::NotFound(format!("Project \"{project_id}\" not found.")))?;
+
+    let stats = svc
+        .agent_state()
+        .update(project_id, |state| {
+            record_reactions(state, input, &entry.document, entry.revision)
+        })
+        .await?;
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({ "type": "reactions_recorded", "projectId": project_id, "stats": stats }),
+    )
+    .await;
+    Ok(ToolResponse::ok(
+        json!({ "projectId": project_id, "stats": stats }),
+        format!("Recorded reactions: {stats}"),
+    )
+    .with_events(vec![event]))
+}
+
+async fn action_set_plan(
+    svc: &AgentService,
+    project_id: &str,
+    input: &Value,
+) -> Result<ToolResponse, AgentError> {
+    let plan = svc
+        .agent_state()
+        .update(project_id, |state| {
+            let mut steps: Vec<Value> = if let Some(arr) = input.get("steps").and_then(Value::as_array) {
+                arr.iter()
+                    .take(12)
+                    .filter_map(|item| match item {
+                        Value::String(s) if !s.trim().is_empty() => {
+                            Some(json!({ "text": s.trim(), "done": false }))
+                        }
+                        Value::Object(map) => {
+                            let text = map.get("text").and_then(Value::as_str)?.trim();
+                            if text.is_empty() {
+                                return None;
+                            }
+                            let done = map.get("done").and_then(Value::as_bool).unwrap_or(false);
+                            Some(json!({ "text": text, "done": done }))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            } else {
+                state.plan.steps.clone()
+            };
+
+            if let Some(done_val) = input.get("done") {
+                let indices: Vec<usize> = match done_val {
+                    Value::Number(n) => n.as_u64().map(|v| vec![v as usize]).unwrap_or_default(),
+                    Value::Array(arr) => arr
+                        .iter()
+                        .filter_map(Value::as_u64)
+                        .map(|v| v as usize)
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                for one_based in indices {
+                    if let Some(idx) = one_based.checked_sub(1)
+                        && let Some(step) = steps.get_mut(idx).and_then(Value::as_object_mut)
+                    {
+                        step.insert("done".to_string(), json!(true));
+                    }
+                }
+            }
+
+            state.plan.steps = steps.clone();
+            state.plan.updated_at = Some(Utc::now().to_rfc3339());
+            steps
+        })
+        .await?;
+
+    let done_count = plan
+        .iter()
+        .filter(|s| s.get("done").and_then(Value::as_bool).unwrap_or(false))
+        .count();
+    let event = emit_project_event(
+        svc,
+        project_id,
+        json!({ "type": "plan_updated", "projectId": project_id, "plan": plan }),
+    )
+    .await;
+    Ok(ToolResponse::ok(
+        json!({ "projectId": project_id, "plan": plan }),
+        format!("Plan updated: {done_count}/{} step(s) done.", plan.len()),
+    )
+    .with_events(vec![event]))
+}

@@ -1,0 +1,1087 @@
+//! Per-project chat thread persistence, streaming chunks, tool-call summaries,
+//! mention/routing state, permission approval records, active run cancellation handles,
+//! and SSE/WS-ready event emission via `AgentService::emit_event()`.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+
+use chrono::Utc;
+use kino_store::{ensure_private_dir, write_atomic};
+use regex_lite::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio::sync::watch;
+use uuid::Uuid;
+
+use crate::crew::fallback_agent_name;
+use crate::providers::{ChatStreamEvent, ProviderKind};
+use crate::types::AgentError;
+use crate::AgentService;
+
+/// Maximum messages persisted per chat thread.
+pub const MAX_MESSAGES_KEPT: usize = 200;
+
+/// Maximum cumulative message bytes kept per chat thread (256 KB).
+pub const MAX_CHAT_TEXT_BYTES: usize = 256 * 1024;
+
+/// Maximum single message byte length (8 KB).
+pub const MAX_MESSAGE_BYTES: usize = 8_000;
+
+/// Maximum number of chat folders retained on disk.
+pub const MAX_CHAT_FOLDERS: usize = 100;
+
+/// Maximum number of idle chat threads cached in memory.
+const MAX_IDLE_CHATS_IN_MEMORY: usize = 20;
+
+/// Maximum messages included in a dashboard snapshot.
+const SNAPSHOT_MESSAGES_SHOWN: usize = 50;
+
+/// Author role of a persisted chat message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatRole {
+    User,
+    Agent,
+    System,
+}
+
+/// Compact summary of one tool call executed during an agent message/turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCallSummary {
+    pub name: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    pub started_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+}
+
+/// Resolution status of a chat permission request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionStatus {
+    Pending,
+    Approved,
+    Denied,
+    Cancelled,
+}
+
+/// Persisted permission request/approval record attached to a chat thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionRecord {
+    pub id: String,
+    pub tool_name: String,
+    pub kind: String,
+    pub summary: String,
+    pub status: PermissionStatus,
+    pub always: bool,
+    pub requested_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Routing target parsed from `@mentions` and short-code references in a user message.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MentionRoute {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_provider: Option<ProviderKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<String>,
+}
+
+/// Lifecycle state of a chat's active provider turn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatRunState {
+    #[default]
+    Idle,
+    Starting,
+    Running,
+    Ended,
+    Failed,
+    Cancelled,
+}
+
+impl ChatRunState {
+    pub const fn is_alive(self) -> bool {
+        matches!(self, Self::Starting | Self::Running)
+    }
+}
+
+/// Single persisted message in a chat thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMessage {
+    pub id: String,
+    pub role: ChatRole,
+    pub text: String,
+    pub at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCallSummary>,
+}
+
+/// Full persisted chat thread stored at `<data_dir>/agent/chat/<id>/chat.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatThread {
+    pub version: u32,
+    pub id: String,
+    pub app: ProviderKind,
+    #[serde(default)]
+    pub session: Option<String>,
+    pub agent_session: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub messages: Vec<ChatMessage>,
+    #[serde(default)]
+    pub permissions: Vec<PermissionRecord>,
+    #[serde(default)]
+    pub routing: MentionRoute,
+    #[serde(default)]
+    pub state: ChatRunState,
+    #[serde(default)]
+    pub active_tool: Option<String>,
+    #[serde(default)]
+    pub streaming_words: String,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub last_reply: Option<String>,
+    #[serde(default)]
+    pub waiting: usize,
+    #[serde(default = "default_one")]
+    pub next_message: u64,
+    #[serde(default = "default_one")]
+    pub next_permission: u64,
+}
+
+fn default_one() -> u64 {
+    1
+}
+
+/// Compact snapshot emitted on SSE/WS events and returned by dashboard state endpoints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSnapshot {
+    pub id: String,
+    pub app: ProviderKind,
+    pub label: String,
+    pub project_id: Option<String>,
+    pub state: ChatRunState,
+    pub active_tool: Option<String>,
+    pub streaming_words: String,
+    pub error: Option<String>,
+    pub waiting: usize,
+    pub routing: MentionRoute,
+    pub pending_permissions: Vec<PermissionRecord>,
+    pub messages: Vec<ChatMessage>,
+    pub updated_at: String,
+}
+
+impl ChatThread {
+    /// Build a compact dashboard-ready snapshot of this thread.
+    pub fn snapshot(&self) -> ChatSnapshot {
+        let start = self.messages.len().saturating_sub(SNAPSHOT_MESSAGES_SHOWN);
+        let pending_permissions = self
+            .permissions
+            .iter()
+            .filter(|p| p.status == PermissionStatus::Pending)
+            .cloned()
+            .collect();
+        ChatSnapshot {
+            id: self.id.clone(),
+            app: self.app,
+            label: self.app.label().to_string(),
+            project_id: self.project_id.clone(),
+            state: self.state,
+            active_tool: if self.state.is_alive() {
+                self.active_tool.clone()
+            } else {
+                None
+            },
+            streaming_words: if self.state.is_alive() {
+                self.streaming_words.clone()
+            } else {
+                String::new()
+            },
+            error: self.error.clone(),
+            waiting: self.waiting,
+            routing: self.routing.clone(),
+            pending_permissions,
+            messages: self.messages[start..].to_vec(),
+            updated_at: self.updated_at.clone(),
+        }
+    }
+
+    fn enforce_bounds(&mut self) {
+        if self.messages.len() > MAX_MESSAGES_KEPT {
+            let drop_n = self.messages.len() - MAX_MESSAGES_KEPT;
+            self.messages.drain(..drop_n);
+        }
+        let mut total_bytes: usize = self.messages.iter().map(|m| m.text.len()).sum();
+        while total_bytes > MAX_CHAT_TEXT_BYTES && self.messages.len() > 1 {
+            let removed = self.messages.remove(0);
+            total_bytes = total_bytes.saturating_sub(removed.text.len());
+        }
+    }
+}
+
+/// Extract `@mentions` (such as `@claude`, `@codex`, `@agy`, `@agent`) from message text.
+pub fn parse_mentions(text: &str) -> Vec<String> {
+    let re = Regex::new(r"(?:^|\s)@([A-Za-z0-9_-]{1,32})").expect("valid mention regex");
+    let mut out = Vec::new();
+    for caps in re.captures_iter(text) {
+        if let Some(m) = caps.get(1) {
+            let token = m.as_str().to_string();
+            if !out.contains(&token) {
+                out.push(token);
+            }
+        }
+    }
+    out
+}
+
+/// Parse routing hints (`@provider`, `@agent`, `s1`, `L1`) from a user message.
+pub fn resolve_routing(text: &str, default_provider: ProviderKind) -> MentionRoute {
+    let mentions = parse_mentions(text);
+    let mut target_provider = Some(default_provider);
+    let mut target_agent = None;
+
+    for mention in &mentions {
+        if let Some(kind) = ProviderKind::parse(mention) {
+            target_provider = Some(kind);
+        } else if mention.to_ascii_lowercase().starts_with("agent") {
+            target_agent = Some(mention.clone());
+        }
+    }
+
+    let scene_ref = Regex::new(r"\b(s\d+)\b")
+        .ok()
+        .and_then(|re| re.captures(text))
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().to_string());
+    let layer_ref = Regex::new(r"\b(L\d+)\b")
+        .ok()
+        .and_then(|re| re.captures(text))
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().to_string());
+
+    MentionRoute {
+        target_agent,
+        target_provider,
+        scene_ref,
+        layer_ref,
+        mentions,
+    }
+}
+
+/// Active Tokio cancellation handle pair for a running chat turn.
+#[derive(Debug, Clone)]
+pub struct RunCancelHandle {
+    tx: watch::Sender<bool>,
+}
+
+impl RunCancelHandle {
+    pub fn new() -> (Self, watch::Receiver<bool>) {
+        let (tx, rx) = watch::channel(false);
+        (Self { tx }, rx)
+    }
+
+    /// Signal cancellation to any active provider turn listening on the receiver.
+    pub fn cancel(&self) {
+        let _ = self.tx.send(true);
+    }
+
+    /// Return true once cancellation has been signaled.
+    pub fn is_cancelled(&self) -> bool {
+        *self.tx.borrow()
+    }
+}
+
+fn validate_chat_id(chat_id: &str) -> Result<(), AgentError> {
+    let valid = !chat_id.is_empty()
+        && chat_id.len() <= 32
+        && chat_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !valid {
+        return Err(AgentError::InvalidInput(format!(
+            "Invalid chat id \"{chat_id}\"."
+        )));
+    }
+    Ok(())
+}
+
+fn truncate_utf8(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let cut = text.floor_char_boundary(max_bytes);
+    text[..cut].to_string()
+}
+
+/// Persistent manager for per-project chat threads, streaming chunks, permissions,
+/// and active Tokio run cancellation handles.
+#[derive(Clone)]
+pub struct ChatManager {
+    chat_dir: PathBuf,
+    threads: Arc<RwLock<HashMap<String, ChatThread>>>,
+    active_cancels: Arc<RwLock<HashMap<String, RunCancelHandle>>>,
+}
+
+impl ChatManager {
+    /// Create a chat manager rooted at `<data_dir>/agent/chat`.
+    pub fn new(data_dir: impl AsRef<Path>) -> Self {
+        Self {
+            chat_dir: data_dir.as_ref().join("agent").join("chat"),
+            threads: Arc::new(RwLock::new(HashMap::new())),
+            active_cancels: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    fn thread_folder(&self, chat_id: &str) -> PathBuf {
+        self.chat_dir.join(chat_id)
+    }
+
+    fn thread_file(&self, chat_id: &str) -> PathBuf {
+        self.thread_folder(chat_id).join("chat.json")
+    }
+
+    /// Create a new persisted chat thread, optionally attached to `project_id`.
+    pub async fn create_thread(
+        &self,
+        svc: &AgentService,
+        app: ProviderKind,
+        project_id: Option<&str>,
+    ) -> Result<ChatThread, AgentError> {
+        let raw = Uuid::new_v4().simple().to_string();
+        let id = raw[..12].to_string();
+        let now = Utc::now().to_rfc3339();
+        let folder = self.thread_folder(&id);
+        ensure_private_dir(&folder.join("work"))?;
+
+        let thread = ChatThread {
+            version: 1,
+            id: id.clone(),
+            app,
+            session: None,
+            agent_session: Uuid::new_v4().simple().to_string(),
+            project_id: project_id.map(ToOwned::to_owned),
+            created_at: now.clone(),
+            updated_at: now,
+            messages: Vec::new(),
+            permissions: Vec::new(),
+            routing: MentionRoute {
+                target_provider: Some(app),
+                ..MentionRoute::default()
+            },
+            state: ChatRunState::Idle,
+            active_tool: None,
+            streaming_words: String::new(),
+            error: None,
+            last_reply: None,
+            waiting: 0,
+            next_message: 1,
+            next_permission: 1,
+        };
+
+        self.save_thread(&thread)?;
+        self.cache_thread(thread.clone());
+        self.trim_disk_folders();
+
+        if let Some(pid) = project_id {
+            self.link_project_state(svc, pid, &thread.id).await?;
+        }
+        self.emit_chat_event(svc, &thread, None);
+        Ok(thread)
+    }
+
+    /// Load a chat thread from memory or disk.
+    pub fn load_thread(&self, chat_id: &str) -> Result<Option<ChatThread>, AgentError> {
+        validate_chat_id(chat_id)?;
+        {
+            let guard = self.threads.read().expect("chat threads lock poisoned");
+            if let Some(existing) = guard.get(chat_id) {
+                return Ok(Some(existing.clone()));
+            }
+        }
+        let path = self.thread_file(chat_id);
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(AgentError::Io(err)),
+        };
+        let mut parsed: ChatThread = serde_json::from_slice(&bytes)
+            .map_err(|e| AgentError::Internal(format!("corrupt chat thread {chat_id}: {e}")))?;
+        parsed.enforce_bounds();
+        self.cache_thread(parsed.clone());
+        Ok(Some(parsed))
+    }
+
+    /// Look up the chat thread linked to `project_id` in its persisted `AgentState`.
+    pub async fn thread_for_project(
+        &self,
+        svc: &AgentService,
+        project_id: &str,
+    ) -> Result<Option<ChatThread>, AgentError> {
+        let state = svc.agent_state().read(project_id).await?;
+        let chat_id = state
+            .extra
+            .get("chat")
+            .and_then(|c| c.get("id"))
+            .and_then(Value::as_str);
+        match chat_id {
+            Some(id) => self.load_thread(id),
+            None => Ok(None),
+        }
+    }
+
+    /// Attach an existing chat thread to `project_id` and persist the link.
+    pub async fn attach_project(
+        &self,
+        svc: &AgentService,
+        chat_id: &str,
+        project_id: &str,
+    ) -> Result<ChatThread, AgentError> {
+        let mut thread = self.require_thread(chat_id)?;
+        thread.project_id = Some(project_id.to_string());
+        thread.updated_at = Utc::now().to_rfc3339();
+        self.save_thread(&thread)?;
+        self.cache_thread(thread.clone());
+        self.link_project_state(svc, project_id, &thread.id).await?;
+        self.emit_chat_event(svc, &thread, None);
+        Ok(thread)
+    }
+
+    /// Append a user message, update mention routing, persist, and emit a live event.
+    pub fn append_user_message(
+        &self,
+        svc: &AgentService,
+        chat_id: &str,
+        text: &str,
+    ) -> Result<ChatMessage, AgentError> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err(AgentError::InvalidInput(
+                "Chat message text cannot be empty.".to_string(),
+            ));
+        }
+        let mut thread = self.require_thread(chat_id)?;
+        let routing = resolve_routing(trimmed, thread.app);
+        let msg = ChatMessage {
+            id: format!("m{}", thread.next_message),
+            role: ChatRole::User,
+            text: truncate_utf8(trimmed, MAX_MESSAGE_BYTES),
+            at: Utc::now().to_rfc3339(),
+            agent_id: None,
+            agent_name: None,
+            mentions: routing.mentions.clone(),
+            tool_calls: Vec::new(),
+        };
+        thread.next_message += 1;
+        thread.routing = routing;
+        thread.messages.push(msg.clone());
+        thread.updated_at = msg.at.clone();
+        thread.enforce_bounds();
+        self.save_thread(&thread)?;
+        self.cache_thread(thread.clone());
+        self.emit_chat_event(svc, &thread, Some(&msg));
+        Ok(msg)
+    }
+
+    /// Append a completed agent message with optional tool-call summaries.
+    pub fn append_agent_message(
+        &self,
+        svc: &AgentService,
+        chat_id: &str,
+        text: &str,
+        agent_id: Option<&str>,
+        agent_name: Option<&str>,
+        tool_calls: Vec<ToolCallSummary>,
+    ) -> Result<ChatMessage, AgentError> {
+        let mut thread = self.require_thread(chat_id)?;
+        let resolved_name = agent_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| fallback_agent_name(0));
+        let msg = ChatMessage {
+            id: format!("m{}", thread.next_message),
+            role: ChatRole::Agent,
+            text: truncate_utf8(text, MAX_MESSAGE_BYTES),
+            at: Utc::now().to_rfc3339(),
+            agent_id: agent_id.map(ToOwned::to_owned),
+            agent_name: Some(resolved_name),
+            mentions: Vec::new(),
+            tool_calls,
+        };
+        thread.next_message += 1;
+        thread.streaming_words.clear();
+        thread.messages.push(msg.clone());
+        thread.updated_at = msg.at.clone();
+        thread.enforce_bounds();
+        self.save_thread(&thread)?;
+        self.cache_thread(thread.clone());
+        self.emit_chat_event(svc, &thread, Some(&msg));
+        Ok(msg)
+    }
+
+    /// Register a new active provider run and return a Tokio cancellation receiver.
+    pub fn start_run(
+        &self,
+        svc: &AgentService,
+        chat_id: &str,
+    ) -> Result<watch::Receiver<bool>, AgentError> {
+        let mut thread = self.require_thread(chat_id)?;
+        let (handle, rx) = RunCancelHandle::new();
+        {
+            let mut cancels = self
+                .active_cancels
+                .write()
+                .expect("active cancels lock poisoned");
+            if let Some(prev) = cancels.insert(chat_id.to_string(), handle) {
+                prev.cancel();
+            }
+        }
+        thread.state = ChatRunState::Starting;
+        thread.error = None;
+        thread.active_tool = None;
+        thread.streaming_words.clear();
+        thread.updated_at = Utc::now().to_rfc3339();
+        self.save_thread(&thread)?;
+        self.cache_thread(thread.clone());
+        self.emit_chat_event(svc, &thread, None);
+        Ok(rx)
+    }
+
+    /// Cancel an active run on `chat_id` via its Tokio cancellation handle.
+    pub fn cancel_run(&self, svc: &AgentService, chat_id: &str) -> Result<bool, AgentError> {
+        validate_chat_id(chat_id)?;
+        let cancelled_handle = {
+            let mut cancels = self
+                .active_cancels
+                .write()
+                .expect("active cancels lock poisoned");
+            cancels.remove(chat_id)
+        };
+        if let Some(handle) = cancelled_handle {
+            handle.cancel();
+            if let Some(mut thread) = self.load_thread(chat_id)? {
+                thread.state = ChatRunState::Cancelled;
+                thread.active_tool = None;
+                thread.streaming_words.clear();
+                thread.updated_at = Utc::now().to_rfc3339();
+                self.save_thread(&thread)?;
+                self.cache_thread(thread.clone());
+                self.emit_chat_event(svc, &thread, None);
+            }
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// Return whether `chat_id` currently has a live cancellable run.
+    pub fn is_running(&self, chat_id: &str) -> bool {
+        let cancels = self
+            .active_cancels
+            .read()
+            .expect("active cancels lock poisoned");
+        cancels.contains_key(chat_id)
+    }
+
+    /// Push a streaming text chunk and emit a `chat-words` SSE/WS event.
+    pub fn push_stream_chunk(
+        &self,
+        svc: &AgentService,
+        chat_id: &str,
+        delta: &str,
+    ) -> Result<(), AgentError> {
+        if delta.is_empty() {
+            return Ok(());
+        }
+        let mut thread = self.require_thread(chat_id)?;
+        thread.state = ChatRunState::Running;
+        thread.streaming_words.push_str(delta);
+        if thread.streaming_words.len() > MAX_MESSAGE_BYTES {
+            let drop_to = thread
+                .streaming_words
+                .ceil_char_boundary(thread.streaming_words.len() - MAX_MESSAGE_BYTES);
+            thread.streaming_words.drain(..drop_to);
+        }
+        let project_id = thread.project_id.clone();
+        let words = thread.streaming_words.clone();
+        self.cache_thread(thread);
+        svc.emit_event(json!({
+            "type": "chat-words",
+            "projectId": project_id,
+            "id": chat_id,
+            "words": words,
+        }));
+        Ok(())
+    }
+
+    /// Record a tool-call summary and emit a `chat-tool` event.
+    pub fn record_tool_call(
+        &self,
+        svc: &AgentService,
+        chat_id: &str,
+        summary: ToolCallSummary,
+    ) -> Result<(), AgentError> {
+        let mut thread = self.require_thread(chat_id)?;
+        thread.state = ChatRunState::Running;
+        thread.active_tool = Some(summary.name.clone());
+        let project_id = thread.project_id.clone();
+        self.cache_thread(thread);
+        svc.emit_event(json!({
+            "type": "chat-tool",
+            "projectId": project_id,
+            "id": chat_id,
+            "tool": summary,
+        }));
+        Ok(())
+    }
+
+    /// Record a permission request on the thread and broadcast `chat-permission`.
+    pub fn request_permission(
+        &self,
+        svc: &AgentService,
+        chat_id: &str,
+        tool_name: &str,
+        kind: &str,
+        summary: &str,
+    ) -> Result<PermissionRecord, AgentError> {
+        let mut thread = self.require_thread(chat_id)?;
+        let record = PermissionRecord {
+            id: format!("perm-{}", thread.next_permission),
+            tool_name: tool_name.to_string(),
+            kind: kind.to_string(),
+            summary: summary.to_string(),
+            status: PermissionStatus::Pending,
+            always: false,
+            requested_at: Utc::now().to_rfc3339(),
+            resolved_at: None,
+            note: None,
+        };
+        thread.next_permission += 1;
+        thread.permissions.push(record.clone());
+        thread.updated_at = record.requested_at.clone();
+        self.save_thread(&thread)?;
+        self.cache_thread(thread.clone());
+        svc.emit_event(json!({
+            "type": "chat-permission",
+            "projectId": thread.project_id,
+            "id": chat_id,
+            "permission": record,
+        }));
+        Ok(record)
+    }
+
+    /// Approve or deny a pending permission record on the thread.
+    pub fn resolve_permission(
+        &self,
+        svc: &AgentService,
+        chat_id: &str,
+        permission_id: &str,
+        approved: bool,
+        always: bool,
+        note: Option<&str>,
+    ) -> Result<PermissionRecord, AgentError> {
+        let mut thread = self.require_thread(chat_id)?;
+        let now = Utc::now().to_rfc3339();
+        let record = thread
+            .permissions
+            .iter_mut()
+            .find(|p| p.id == permission_id)
+            .ok_or_else(|| {
+                AgentError::NotFound(format!("Permission \"{permission_id}\" was not found."))
+            })?;
+        record.status = if approved {
+            PermissionStatus::Approved
+        } else {
+            PermissionStatus::Denied
+        };
+        record.always = always;
+        record.resolved_at = Some(now.clone());
+        record.note = note.map(ToOwned::to_owned);
+        let updated = record.clone();
+        thread.updated_at = now;
+        self.save_thread(&thread)?;
+        self.cache_thread(thread.clone());
+        svc.emit_event(json!({
+            "type": "chat-permission",
+            "projectId": thread.project_id,
+            "id": chat_id,
+            "permission": updated,
+        }));
+        Ok(updated)
+    }
+
+    /// Apply one normalized `ChatStreamEvent` from `providers.rs` to the thread.
+    pub fn apply_provider_event(
+        &self,
+        svc: &AgentService,
+        chat_id: &str,
+        event: &ChatStreamEvent,
+    ) -> Result<(), AgentError> {
+        match event {
+            ChatStreamEvent::Session { id } => {
+                let mut thread = self.require_thread(chat_id)?;
+                if thread.session.as_deref() != Some(id.as_str()) {
+                    thread.session = Some(id.clone());
+                    thread.updated_at = Utc::now().to_rfc3339();
+                    self.save_thread(&thread)?;
+                    self.cache_thread(thread);
+                }
+            }
+            ChatStreamEvent::Words { text } => {
+                self.push_stream_chunk(svc, chat_id, text)?;
+            }
+            ChatStreamEvent::Said { text } => {
+                self.append_agent_message(svc, chat_id, text, None, None, Vec::new())?;
+            }
+            ChatStreamEvent::Tool { name } => {
+                let summary = ToolCallSummary {
+                    name: name.clone(),
+                    status: "running".to_string(),
+                    summary: None,
+                    started_at: Utc::now().to_rfc3339(),
+                    finished_at: None,
+                };
+                self.record_tool_call(svc, chat_id, summary)?;
+            }
+            ChatStreamEvent::PermissionRequest {
+                tool_name,
+                kind,
+                allowed,
+                ..
+            } => {
+                let rec = self.request_permission(
+                    svc,
+                    chat_id,
+                    tool_name,
+                    kind,
+                    &format!("Agent requested {tool_name} ({kind})"),
+                )?;
+                self.resolve_permission(svc, chat_id, &rec.id, *allowed, false, Some("auto-policy"))?;
+            }
+            ChatStreamEvent::Problem { text } => {
+                let mut thread = self.require_thread(chat_id)?;
+                thread.error = Some(text.clone());
+                self.cache_thread(thread);
+            }
+            ChatStreamEvent::End {
+                ok, text, error, ..
+            } => {
+                self.finish_run(
+                    svc,
+                    chat_id,
+                    *ok,
+                    (!text.is_empty()).then_some(text.as_str()),
+                    error.as_deref(),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Finalize an active run, clearing its cancel handle and persisting final reply/error.
+    pub fn finish_run(
+        &self,
+        svc: &AgentService,
+        chat_id: &str,
+        ok: bool,
+        reply: Option<&str>,
+        error: Option<&str>,
+    ) -> Result<ChatThread, AgentError> {
+        {
+            let mut cancels = self
+                .active_cancels
+                .write()
+                .expect("active cancels lock poisoned");
+            cancels.remove(chat_id);
+        }
+        let mut thread = self.require_thread(chat_id)?;
+        let was_cancelled = thread.state == ChatRunState::Cancelled;
+        thread.state = if was_cancelled {
+            ChatRunState::Cancelled
+        } else if ok {
+            ChatRunState::Ended
+        } else {
+            ChatRunState::Failed
+        };
+        thread.active_tool = None;
+        thread.streaming_words.clear();
+        thread.error = if ok || was_cancelled {
+            None
+        } else {
+            error.map(ToOwned::to_owned)
+        };
+        let mut appended: Option<ChatMessage> = None;
+        if ok
+            && let Some(text) = reply
+            && !text.trim().is_empty()
+        {
+            thread.last_reply = Some(truncate_utf8(text, MAX_MESSAGE_BYTES));
+            let same_as_last = thread
+                .messages
+                .last()
+                .is_some_and(|m| m.role == ChatRole::Agent && m.text == truncate_utf8(text, MAX_MESSAGE_BYTES));
+            if !same_as_last {
+                let msg = ChatMessage {
+                    id: format!("m{}", thread.next_message),
+                    role: ChatRole::Agent,
+                    text: truncate_utf8(text, MAX_MESSAGE_BYTES),
+                    at: Utc::now().to_rfc3339(),
+                    agent_id: None,
+                    agent_name: Some(fallback_agent_name(0)),
+                    mentions: Vec::new(),
+                    tool_calls: Vec::new(),
+                };
+                thread.next_message += 1;
+                thread.messages.push(msg.clone());
+                appended = Some(msg);
+            }
+        }
+        if !ok && error.is_some_and(|e| e.contains("could not find this chat")) {
+            thread.session = None;
+        }
+        thread.updated_at = Utc::now().to_rfc3339();
+        thread.enforce_bounds();
+        self.save_thread(&thread)?;
+        self.cache_thread(thread.clone());
+        self.emit_chat_event(svc, &thread, appended.as_ref());
+        Ok(thread)
+    }
+
+    /// Return a dashboard snapshot for `chat_id`.
+    pub fn snapshot(&self, chat_id: &str) -> Result<Option<ChatSnapshot>, AgentError> {
+        Ok(self.load_thread(chat_id)?.map(|t| t.snapshot()))
+    }
+
+    /// List snapshots of persisted chat threads on disk (newest updated first).
+    pub fn list_threads(&self) -> Result<Vec<ChatSnapshot>, AgentError> {
+        let entries = match std::fs::read_dir(&self.chat_dir) {
+            Ok(rd) => rd,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(AgentError::Io(err)),
+        };
+        let mut out = Vec::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(id) = name.to_str() else {
+                continue;
+            };
+            if let Ok(Some(thread)) = self.load_thread(id) {
+                out.push(thread.snapshot());
+            }
+        }
+        out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        Ok(out)
+    }
+
+    fn require_thread(&self, chat_id: &str) -> Result<ChatThread, AgentError> {
+        self.load_thread(chat_id)?
+            .ok_or_else(|| AgentError::NotFound(format!("Chat thread \"{chat_id}\" was not found.")))
+    }
+
+    fn save_thread(&self, thread: &ChatThread) -> Result<(), AgentError> {
+        let folder = self.thread_folder(&thread.id);
+        ensure_private_dir(&folder)?;
+        let bytes = serde_json::to_vec_pretty(thread)
+            .map_err(|e| AgentError::Internal(format!("failed to serialize chat.json: {e}")))?;
+        write_atomic(&self.thread_file(&thread.id), &bytes)?;
+        Ok(())
+    }
+
+    fn cache_thread(&self, thread: ChatThread) {
+        let mut guard = self.threads.write().expect("chat threads lock poisoned");
+        guard.insert(thread.id.clone(), thread);
+        if guard.len() > MAX_IDLE_CHATS_IN_MEMORY {
+            let victim = guard
+                .values()
+                .filter(|t| !t.state.is_alive())
+                .min_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                .map(|t| t.id.clone());
+            if let Some(id) = victim {
+                guard.remove(&id);
+            }
+        }
+    }
+
+    fn trim_disk_folders(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.chat_dir) else {
+            return;
+        };
+        let mut folders: Vec<(String, std::time::SystemTime)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let id = e.file_name().to_str()?.to_string();
+                let mtime = std::fs::metadata(self.thread_file(&id))
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                Some((id, mtime))
+            })
+            .collect();
+        if folders.len() <= MAX_CHAT_FOLDERS {
+            return;
+        }
+        folders.sort_by_key(|(_, mtime)| *mtime);
+        let remove_count = folders.len() - MAX_CHAT_FOLDERS;
+        for (id, _) in folders.into_iter().take(remove_count) {
+            if !self.is_running(&id) {
+                let _ = std::fs::remove_dir_all(self.thread_folder(&id));
+            }
+        }
+    }
+
+    async fn link_project_state(
+        &self,
+        svc: &AgentService,
+        project_id: &str,
+        chat_id: &str,
+    ) -> Result<(), AgentError> {
+        let now = Utc::now().to_rfc3339();
+        let cid = chat_id.to_string();
+        svc.agent_state()
+            .update(project_id, |state| {
+                state
+                    .extra
+                    .insert("chat".to_string(), json!({ "id": cid, "at": now }));
+                state.extra.remove("appSession");
+            })
+            .await?;
+        Ok(())
+    }
+
+    fn emit_chat_event(
+        &self,
+        svc: &AgentService,
+        thread: &ChatThread,
+        message: Option<&ChatMessage>,
+    ) {
+        let mut payload = json!({
+            "type": "chat",
+            "projectId": thread.project_id,
+            "chat": thread.snapshot(),
+        });
+        if let Some(msg) = message
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert("message".to_string(), json!(msg));
+        }
+        svc.emit_event(payload);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::ServiceConfig;
+
+    #[test]
+    fn mention_and_routing_parser() {
+        let route = resolve_routing(
+            "@codex tighten timing on s2 L4 with @agent",
+            ProviderKind::ClaudeCode,
+        );
+        assert_eq!(route.target_provider, Some(ProviderKind::Codex));
+        assert_eq!(route.target_agent.as_deref(), Some("agent"));
+        assert_eq!(route.scene_ref.as_deref(), Some("s2"));
+        assert_eq!(route.layer_ref.as_deref(), Some("L4"));
+        assert_eq!(route.mentions, vec!["codex", "agent"]);
+    }
+
+    #[tokio::test]
+    async fn chat_thread_persistence_streaming_permissions_and_cancel() {
+        let dir = std::env::temp_dir().join(format!("kino-chat-test-{}", Uuid::new_v4()));
+        let svc = AgentService::open(ServiceConfig::new(&dir)).expect("open service");
+        let mgr = ChatManager::new(&dir);
+        let mut events = svc.subscribe_events();
+
+        let thread = mgr
+            .create_thread(&svc, ProviderKind::ClaudeCode, Some("proj-1"))
+            .await
+            .expect("create thread");
+        let first_ev = events.try_recv().expect("chat created event");
+        assert_eq!(first_ev["type"], "chat");
+        assert_eq!(first_ev["projectId"], "proj-1");
+
+        // User message + routing
+        let umsg = mgr
+            .append_user_message(&svc, &thread.id, "@agy animate s1 L1")
+            .expect("append user msg");
+        assert_eq!(umsg.role, ChatRole::User);
+        let _ = events.try_recv().unwrap();
+
+        // Start active run + stream chunks + tool summary + permission flow
+        let cancel_rx = mgr.start_run(&svc, &thread.id).expect("start run");
+        assert!(mgr.is_running(&thread.id));
+        let _ = events.try_recv().unwrap();
+
+        mgr.apply_provider_event(
+            &svc,
+            &thread.id,
+            &ChatStreamEvent::Words {
+                text: "Building intro".to_string(),
+            },
+        )
+        .expect("stream chunk");
+        let words_ev = events.try_recv().expect("words event");
+        assert_eq!(words_ev["type"], "chat-words");
+        assert_eq!(words_ev["words"], "Building intro");
+
+        let perm = mgr
+            .request_permission(&svc, &thread.id, "mcp__kino__render", "render", "Export MP4")
+            .expect("request perm");
+        assert_eq!(perm.status, PermissionStatus::Pending);
+        let _ = events.try_recv().unwrap();
+
+        let resolved = mgr
+            .resolve_permission(&svc, &thread.id, &perm.id, true, false, Some("approved"))
+            .expect("resolve perm");
+        assert_eq!(resolved.status, PermissionStatus::Approved);
+        let _ = events.try_recv().unwrap();
+
+        // Cancel active run via Tokio watch handle
+        assert!(mgr.cancel_run(&svc, &thread.id).expect("cancel run"));
+        assert!(*cancel_rx.borrow());
+        assert!(!mgr.is_running(&thread.id));
+
+        // Verify disk reload + project lookup
+        let mgr2 = ChatManager::new(&dir);
+        let reloaded = mgr2
+            .thread_for_project(&svc, "proj-1")
+            .await
+            .expect("lookup by project")
+            .expect("thread exists");
+        assert_eq!(reloaded.id, thread.id);
+        assert_eq!(reloaded.messages.len(), 1);
+        assert_eq!(reloaded.permissions.len(), 1);
+        assert_eq!(reloaded.permissions[0].status, PermissionStatus::Approved);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

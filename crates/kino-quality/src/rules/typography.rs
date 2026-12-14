@@ -1,0 +1,1483 @@
+//! Typography, readability, look, and text-load rules:
+//! `reading_time`, `type_min`, `hold`, `font_fallback`, `text_wrap`, `text_collision`,
+//! `text_ghost`, `off_brand_font`, `default_font`, `unchosen_font`, `gradient_text`,
+//! `neon_on_dark`, `pure_frame`, `gradient_banding`, `text_load`, `word_load`, `placeholder_text`.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use kino_audio_plan::captions::placeholders_in;
+use kino_schema::{Paint, VideoType};
+use serde_json::json;
+
+use crate::check_view::{
+    area, at_full_opacity, box_at, characters_of, hex_rgba, intersection, is_gradient, longest_run,
+    luminance, max_opacity, overlap_area, paint_colors, recommended_hold, round_box, runs, sec,
+    words_of, CheckView, ViewItem,
+};
+use crate::rules::layout::safe_rect;
+use crate::techniques::covered_at;
+use crate::types::{quote_text, CheckContext, Finding, FixSpec, Rect, SampleRun, Severity};
+
+const CHARS_PER_SEC: f64 = 20.0;
+const MIN_READ_SEC: f64 = 20.0 / 30.0;
+
+pub const DEFAULT_FONTS: &[&str] = &[
+    "inter",
+    "roboto",
+    "arial",
+    "helvetica",
+    "helvetica neue",
+    "open sans",
+    "montserrat",
+    "poppins",
+    "lato",
+    "system-ui",
+    "sf pro",
+    "sf pro display",
+    "sf pro text",
+    "segoe ui",
+    "noto sans",
+];
+
+pub fn family_key(family: &str) -> String {
+    family
+        .split(',')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .to_ascii_lowercase()
+}
+
+fn strings_of(item: &ViewItem) -> Vec<(String, Option<i16>)> {
+    if item.counter {
+        return vec![(item.text.clone().unwrap_or_default(), None)];
+    }
+    if let Some(texts) = &item.texts
+        && !texts.is_empty() {
+            return texts
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (s.clone(), Some(i as i16)))
+                .collect();
+        }
+    vec![(item.text.clone().unwrap_or_default(), None)]
+}
+
+fn typed_before(view: &CheckView, item: &ViewItem, run: SampleRun) -> f64 {
+    let from = view.times[run.from];
+    if (run.length as f64 / view.fps) + 0.5 / view.fps < MIN_READ_SEC {
+        return 0.0;
+    }
+    if let Some(tw) = view.tweens_of(&item.id).into_iter().find(|tw| {
+        tw.kind == "in"
+            && tw.unit != "layer"
+            && tw.spread > 0.0
+            && tw.keys.iter().any(|k| k == "opacity")
+            && (tw.end - from).abs() <= 3.0 / view.fps
+    }) {
+        (from - tw.start).max(0.0)
+    } else {
+        0.0
+    }
+}
+
+/// `reading_time`: each text readable for `max(characters / 20, 20 frames)` (`rules/text.js`).
+pub fn reading_time(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for item in view.reading_texts() {
+        if item.role.as_deref() == Some("ui") {
+            continue;
+        }
+        for (text, text_idx) in strings_of(item) {
+            if text.trim().is_empty() {
+                continue;
+            }
+            let chars = characters_of(&text);
+            let required = (chars as f64 / CHARS_PER_SEC).max(MIN_READ_SEC);
+            let readable = view.readable_runs(item, text_idx);
+            let best = longest_run(&readable);
+            let summed: usize = readable
+                .iter()
+                .filter(|r| (r.length as f64) >= 0.5 * view.fps)
+                .map(|r| r.length)
+                .sum();
+            let measured = match best {
+                Some(b) => (b.length as f64 / view.fps + typed_before(view, item, b))
+                    .max(summed as f64 / view.fps),
+                None => 0.0,
+            };
+            if measured + 0.5 / view.fps >= required {
+                continue;
+            }
+            let short = sec(required - measured);
+            let at = best.map(|b| view.times[b.from]).unwrap_or_else(|| {
+                item.samples
+                    .opacity
+                    .iter()
+                    .position(|&v| v >= 0.3)
+                    .map(|i| view.times[i])
+                    .unwrap_or(0.0)
+            });
+            let read_end = best.map_or(at, |b| view.times[b.to]);
+            let read_start = best.map_or(at, |b| view.times[b.from]);
+            let tweens = view.tweens_of(&item.id);
+            let exit = tweens
+                .iter()
+                .copied()
+                .filter(|tw| {
+                    tw.kind != "in"
+                        && (tw.kind == "out"
+                            || tw.keys.iter().any(|k| k == "visible" || k == "opacity"))
+                        && tw.start >= read_start
+                        && tw.end >= read_end - 2.0 / view.fps
+                })
+                .min_by(|a, b| a.start.total_cmp(&b.start));
+            let entrance = best.and_then(|b| {
+                let t0 = view.times[b.from];
+                tweens
+                    .iter()
+                    .copied().rfind(|tw| tw.end <= t0 + 2.0 / view.fps && tw.kind == "in")
+            });
+
+            let fix = if let Some(ex) = exit.filter(|ex| ex.end + short <= view.duration + 1e-6) {
+                let mut props = BTreeMap::new();
+                props.insert("start".to_string(), json!(sec(ex.start + short)));
+                FixSpec::Tween {
+                    tween_id: ex.id.clone(),
+                    item_id: item.id.clone(),
+                    properties: props,
+                    auto: false,
+                    why: Some(format!("starts the exit {short}s later")),
+                }
+            } else if let Some(en) = entrance.filter(|en| en.start - short >= 0.0) {
+                let mut props = BTreeMap::new();
+                props.insert("start".to_string(), json!(sec(en.start - short)));
+                FixSpec::Tween {
+                    tween_id: en.id.clone(),
+                    item_id: item.id.clone(),
+                    properties: props,
+                    auto: false,
+                    why: Some(format!("starts the entrance {short}s earlier")),
+                }
+            } else {
+                FixSpec::hint(format!(
+                    "Show it {short}s longer: start its entrance earlier, its exit later, or make the scene longer."
+                ))
+            };
+
+            let mut f = Finding::new(
+                "reading_time",
+                Severity::Error,
+                format!(
+                    "{} \"{}\" is readable for {}s; {chars} characters need {}s (20 a second).",
+                    ctx.format_item_name(Some(&item.name)),
+                    quote_text(&text),
+                    sec(measured),
+                    sec(required)
+                ),
+            )
+            .with_item(&item.id)
+            .with_time(sec(at))
+            .with_measured(format!("{}s", sec(measured)), format!("{}s", sec(required)))
+            .with_fix(fix);
+            if let Some(b) = best {
+                f = f.with_bbox(round_box(box_at(item, b.from)));
+            }
+            findings.push(f);
+        }
+    }
+    findings
+}
+
+/// `type_min`: readable size >=3% of short side (body) and >=4% (role headline) (`rules/text.js`).
+pub fn type_min(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let (body_floor, headline_floor) = view.readable_floor();
+    for item in view.reading_texts() {
+        if item.role.as_deref() == Some("ui") {
+            continue;
+        }
+        let is_headline = item.role.as_deref() == Some("headline");
+        let required = if is_headline { headline_floor } else { body_floor };
+        let measured = view.drawn_size(item);
+        if measured + 0.5 >= required {
+            continue;
+        }
+        let factor = required / measured.max(1.0);
+        let new_font_size = (item.font_size.unwrap_or(0.0) * factor).ceil();
+        let mut props = BTreeMap::new();
+        props.insert("fontSize".to_string(), json!(new_font_size));
+        if item.text_resize.as_deref() != Some("width-height") && item.rest_width > 0.0 {
+            let grow = new_font_size / item.font_size.unwrap_or(new_font_size).max(1.0);
+            let mut width = (item.rest_width * grow).ceil();
+            if item.parent_id.is_none() {
+                width = width.min((0.9 * view.width).floor());
+            }
+            if (width - item.rest_width).abs() > 0.5 {
+                let anchor = match item.text_align.as_deref() {
+                    Some("center") => 0.5,
+                    Some("right") => 1.0,
+                    _ => 0.0,
+                };
+                let mut x = (item.rest_x - (width - item.rest_width) * anchor).round();
+                if item.parent_id.is_none() {
+                    x = x.clamp((0.05 * view.width).round(), (0.95 * view.width).round() - width);
+                }
+                props.insert("width".to_string(), json!(width));
+                props.insert("x".to_string(), json!(x));
+            }
+            if item.text_resize.as_deref() == Some("fixed") && item.rest_height > 0.0 {
+                props.insert("height".to_string(), json!((item.rest_height * grow).ceil()));
+            }
+        }
+        findings.push(
+            Finding::new(
+                "type_min",
+                Severity::Error,
+                format!(
+                    "{} is drawn at {}px; {} needs at least {}px ({}% of the frame short side).",
+                    ctx.format_item_name(Some(&item.name)),
+                    measured.round() as i32,
+                    if is_headline { "the headline" } else { "text" },
+                    required.round() as i32,
+                    if is_headline { 4 } else { 3 }
+                ),
+            )
+            .with_item(&item.id)
+            .with_measured(format!("{}px", measured.round() as i32), format!("{}px", required.round() as i32))
+            .with_fix(FixSpec::Item {
+                item_id: item.id.clone(),
+                properties: props,
+                auto: true,
+                why: Some(format!("size {}", new_font_size as i32)),
+            }),
+        );
+    }
+    findings
+}
+
+/// `hold`: text held for its Clearcast recommended time (`rules/text.js`).
+pub fn hold(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for item in view.reading_texts() {
+        if matches!(item.role.as_deref(), Some("logo" | "caption" | "ui")) {
+            continue;
+        }
+        for (text, text_idx) in strings_of(item) {
+            let wc = words_of(&text).len();
+            if wc == 0 {
+                continue;
+            }
+            let shown = longest_run(&runs(view.times.len(), |idx| {
+                let ti_ok = match (text_idx, &item.samples.text_index) {
+                    (Some(w), Some(arr)) => arr[idx] == w,
+                    _ => true,
+                };
+                item.samples.opacity[idx] >= 0.5 && ti_ok
+            }));
+            let Some(shown) = shown else { continue };
+            let measured = shown.length as f64 / view.fps + typed_before(view, item, shown);
+            let required = recommended_hold(&text).min(view.duration);
+            if measured + 0.5 / view.fps >= required {
+                continue;
+            }
+            findings.push(
+                Finding::new(
+                    "hold",
+                    Severity::Warn,
+                    format!(
+                        "{} \"{}\" is on screen {}s; the recommended hold for {wc} words is {}s.",
+                        ctx.format_item_name(Some(&item.name)),
+                        quote_text(&text),
+                        sec(measured),
+                        sec(required)
+                    ),
+                )
+                .with_item(&item.id)
+                .with_time(sec(view.times[shown.from]))
+                .with_measured(format!("{}s", sec(measured)), format!("{}s", sec(required)))
+                .with_fix(FixSpec::hint("Keep it on longer, or say less.")),
+            );
+        }
+    }
+    findings
+}
+
+/// `font_fallback`: text drawn in another family, weight, style, or missing variable axes (`rules/polish.js`).
+pub fn font_fallback(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let mut by_face: BTreeMap<String, (crate::types::FontFacts, Vec<&ViewItem>, bool)> =
+        BTreeMap::new();
+    for item in view.reading_texts() {
+        let Some(font) = &item.font else { continue };
+        let fam_off = !font.same_family;
+        let wt_off = (font.drawn_weight - font.weight).abs() >= 100.0;
+        let st_off = font.drawn_style != font.style;
+        if !fam_off && !wt_off && !st_off && !font.missing_axes.is_empty() {
+            findings.push(
+                Finding::new(
+                    "font_fallback",
+                    Severity::Error,
+                    format!(
+                        "{} asks for the {} axis, but the {} face loaded is not variable on it.",
+                        ctx.format_item_name(Some(&item.name)),
+                        font.missing_axes.join(", "),
+                        font.drawn_family
+                    ),
+                )
+                .with_item(&item.id)
+                .with_items(vec![item.id.clone()])
+                .with_measured(
+                    format!("{} has no {} axis", font.drawn_family, font.missing_axes.join(", ")),
+                    format!("variable {}", font.family),
+                ),
+            );
+            continue;
+        }
+        if !fam_off && !wt_off && !st_off {
+            continue;
+        }
+        let key = format!("{}|{}|{}", family_key(&font.family), font.weight as i32, font.style);
+        by_face
+            .entry(key)
+            .or_insert_with(|| (font.clone(), Vec::new(), fam_off))
+            .1
+            .push(item);
+    }
+    for (_, (font, items, fam_off)) in by_face {
+        let item_ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
+        let names = items
+            .iter()
+            .take(4)
+            .map(|i| ctx.format_item_name(Some(&i.name)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let target_fam = if !fam_off {
+            font.family.clone()
+        } else if let Some(bf) = ctx.brand_fonts.first() {
+            bf.clone()
+        } else {
+            font.drawn_family.clone()
+        };
+        findings.push(
+            Finding::new(
+                "font_fallback",
+                Severity::Error,
+                format!(
+                    "{names} asks for {} {}, which is not loaded, so it draws in {} {}.",
+                    font.family, font.weight as i32, font.drawn_family, font.drawn_weight as i32
+                ),
+            )
+            .with_item(&items[0].id)
+            .with_items(item_ids.clone())
+            .with_measured(
+                format!("drawn in {} {}", font.drawn_family, font.drawn_weight as i32),
+                format!("{} {}", font.family, font.weight as i32),
+            )
+            .with_fix(FixSpec::Font {
+                item_ids,
+                family: target_fam,
+                weight: Some(font.drawn_weight),
+                style: Some(font.drawn_style.clone()),
+                nearest: fam_off && !ctx.brand_fonts.is_empty(),
+                auto: true,
+                why: Some("use a loaded font face".to_string()),
+            }),
+        );
+    }
+    findings
+}
+
+/// `text_wrap`: 1-word title wrap / lone punctuation (error), 2-3 word wrap / orphan word (warn).
+pub fn text_wrap(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let (safe, _) = safe_rect(view);
+    for item in view.reading_texts() {
+        let Some(line_sets) = &item.line_sets else {
+            continue;
+        };
+        let Some(lines) = line_sets.first() else {
+            continue;
+        };
+        if !lines.iter().any(|l| l.soft) {
+            continue;
+        }
+        let words = words_of(item.text.as_deref().unwrap_or("")).len();
+        let problem: Option<(Severity, String)> = if let Some(lone) = lines.windows(2).find_map(|w| {
+            if w[0].soft && !w[1].text.is_empty() && w[1].text.chars().all(|c| !c.is_alphanumeric()) {
+                Some(&w[1].text)
+            } else {
+                None
+            }
+        }) {
+            Some((Severity::Error, format!("\"{lone}\" alone on a line")))
+        } else if words <= 3 {
+            Some((
+                if words == 1 { Severity::Error } else { Severity::Warn },
+                format!("a {words}-word title broken over {} lines", lines.len()),
+            ))
+        } else {
+            lines.windows(2).find_map(|w| {
+                if w[0].soft && !w[1].soft && words_of(&w[1].text).len() == 1 && w[1].width <= 0.4 * w[0].width {
+                    Some((
+                        Severity::Warn,
+                        format!("\"{}\" alone under \"{}\"", w[1].text, w[0].text),
+                    ))
+                } else {
+                    None
+                }
+            })
+        };
+        let Some((severity, desc)) = problem else {
+            continue;
+        };
+        let run = longest_run(&runs(view.times.len(), |i| at_full_opacity(item, i)));
+        let Some(run) = run else { continue };
+        if (run.length as f64 / view.fps) < 0.2 {
+            continue;
+        }
+        let fix = if let Some(ww) = &item.wrap_widths {
+            if item.text_resize.as_deref() != Some("width-height") && ww.one_line <= safe.width() {
+                let mut props = BTreeMap::new();
+                props.insert("width".to_string(), json!(ww.one_line));
+                FixSpec::Item {
+                    item_id: item.id.clone(),
+                    properties: props,
+                    auto: item.parent_id.is_none(),
+                    why: Some("width fits one line".to_string()),
+                }
+            } else {
+                FixSpec::hint("Make the text box wider or insert a balanced line break.")
+            }
+        } else {
+            FixSpec::hint("Make the text box wider or insert a balanced line break.")
+        };
+        findings.push(
+            Finding::new(
+                "text_wrap",
+                severity,
+                format!(
+                    "{} wraps unexpectedly: {desc}.",
+                    ctx.format_item_name(Some(&item.name))
+                ),
+            )
+            .with_item(&item.id)
+            .with_span(sec(view.times[run.from]), sec(view.times[run.to]))
+            .with_bbox(round_box(box_at(item, run.from)))
+            .with_measured(desc, "clean line breaks")
+            .with_fix(fix),
+        );
+    }
+    findings
+}
+
+fn shares_box(a: Rect, b: Rect) -> bool {
+    a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1
+}
+
+/// `text_collision`: readable texts (or text and another text's plate) touching on screen (`rules/polish.js`).
+pub fn text_collision(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let texts: Vec<&ViewItem> = view
+        .reading_texts()
+        .into_iter()
+        .filter(|i| !i.allow_overlap)
+        .collect();
+    if texts.len() < 2 {
+        return Vec::new();
+    }
+    let shapes: Vec<&ViewItem> = view
+        .items
+        .iter()
+        .filter(|i| {
+            i.painted
+                && !i.is_mask
+                && !matches!(i.kind.as_str(), "text" | "image" | "video")
+                && !view.covers_frame(i)
+        })
+        .collect();
+    let plates_of = |text: &ViewItem, idx: usize| -> Vec<&ViewItem> {
+        let tb = box_at(text, idx);
+        let sz = tb.area();
+        if sz <= 0.0 {
+            return Vec::new();
+        }
+        let chain = view.chain_of(text);
+        shapes
+            .iter()
+            .copied()
+            .filter(|sh| {
+                sh.z < text.z
+                    && sh.samples.opacity[idx] >= 0.3
+                    && !chain.iter().any(|c| c.id == sh.id)
+                    && overlap_area(box_at(sh, idx), tb) >= 0.9 * sz
+                    && area(box_at(sh, idx)) <= 6.0 * sz
+                    && view.frame_share(box_at(sh, idx)) <= 0.15
+            })
+            .collect()
+    };
+
+    let mut findings = Vec::new();
+    for a in 0..texts.len() {
+        for b in (a + 1)..texts.len() {
+            let (one, two) = (texts[a], texts[b]);
+            let run = longest_run(&runs(view.times.len(), |idx| {
+                if one.samples.opacity[idx] < 0.5 || two.samples.opacity[idx] < 0.5 {
+                    return false;
+                }
+                let b1 = box_at(one, idx);
+                let b2 = box_at(two, idx);
+                let shared = overlap_area(b1, b2);
+                // Substantial overlap (>2%) is overlap rule's job; grazing or touching plate is text_collision
+                if shared >= 0.02 * b1.area().min(b2.area()) {
+                    return false;
+                }
+                if shared > 0.0 && shares_box(b1, b2) {
+                    return true;
+                }
+                let p1 = plates_of(one, idx);
+                let p2 = plates_of(two, idx);
+                p2.iter()
+                    .any(|p| !p1.iter().any(|x| x.id == p.id) && shares_box(b1, box_at(p, idx)))
+                    || p1
+                        .iter()
+                        .any(|p| !p2.iter().any(|x| x.id == p.id) && shares_box(b2, box_at(p, idx)))
+            }));
+            let Some(run) = run else { continue };
+            let secs = run.length as f64 / view.fps;
+            let severity = if secs >= 0.2 {
+                Severity::Error
+            } else {
+                Severity::Info
+            };
+            findings.push(
+                Finding::new(
+                    "text_collision",
+                    severity,
+                    format!(
+                        "{} touches {} from {}s to {}s, so they read as one jumbled block.",
+                        ctx.format_item_name(Some(&two.name)),
+                        ctx.format_item_name(Some(&one.name)),
+                        sec(view.times[run.from]),
+                        sec(view.times[run.to])
+                    ),
+                )
+                .with_item(&two.id)
+                .with_other(&one.id)
+                .with_span(sec(view.times[run.from]), sec(view.times[run.to]))
+                .with_measured(format!("{}s touching", sec(secs)), "a clear gap between texts")
+                .with_fix(FixSpec::hint("Separate the two text boxes or stagger their timing.")),
+            );
+        }
+    }
+    findings
+}
+
+/// `text_ghost`: two different texts crossfading in one place for >2 frames (`rules/polish.js`).
+pub fn text_ghost(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let texts: Vec<&ViewItem> = view
+        .reading_texts()
+        .into_iter()
+        .filter(|i| !i.allow_overlap)
+        .collect();
+    if texts.len() < 2 {
+        return Vec::new();
+    }
+    let least = 2.0 / ctx.output_fps.max(1.0);
+    let mut findings = Vec::new();
+
+    for a in 0..texts.len() {
+        for b in (a + 1)..texts.len() {
+            let (one, two) = (texts[a], texts[b]);
+            let max_both = max_opacity(one).min(max_opacity(two));
+            let run = longest_run(&runs(view.times.len(), |idx| {
+                let p = one.samples.opacity[idx] as f64;
+                let q = two.samples.opacity[idx] as f64;
+                if p <= 0.25 || q <= 0.25 || p.min(q) >= 0.95 * max_both {
+                    return false;
+                }
+                let t1 = one.text.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+                let t2 = two.text.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+                if t1 == t2 {
+                    return false;
+                }
+                let s1 = one.font_size.unwrap_or(0.0) * one.samples.scale[idx] as f64;
+                let s2 = two.font_size.unwrap_or(0.0) * two.samples.scale[idx] as f64;
+                if (one.samples.blur[idx] as f64 > 0.1 * s1
+                    && two.samples.blur[idx] as f64 > 0.1 * s2)
+                    || s1.max(s2) > 1.4 * s1.min(s2).max(1e-6)
+                {
+                    return false;
+                }
+                let b1 = view.visible_box_at(one, idx);
+                let b2 = view.visible_box_at(two, idx);
+                let smaller = b1.area().min(b2.area());
+                smaller > 0.0 && overlap_area(b1, b2) > 0.3 * smaller
+            }));
+            let Some(run) = run else { continue };
+            if (run.length as f64 / view.fps) <= least + 1e-6 {
+                continue;
+            }
+            let first_one = one.samples.opacity.iter().position(|&v| v > 0.25).unwrap_or(0);
+            let first_two = two.samples.opacity.iter().position(|&v| v > 0.25).unwrap_or(0);
+            let (outgoing, incoming) = if first_one < first_two || (first_one == first_two && one.z <= two.z) {
+                (one, two)
+            } else {
+                (two, one)
+            };
+            let mut gone = run.to + 1;
+            while gone < view.times.len() && outgoing.samples.opacity[gone] > 0.05 {
+                gone += 1;
+            }
+            let has_in = view.tweens_of(&incoming.id).iter().any(|tw| tw.kind == "in");
+            let fix = if gone < view.times.len() && has_in {
+                FixSpec::Retime {
+                    item_id: incoming.id.clone(),
+                    start: Some(sec(view.times[gone])),
+                    end: None,
+                    auto: true,
+                    why: Some(format!("start entrance at {}s after old text is gone", sec(view.times[gone]))),
+                }
+            } else {
+                FixSpec::hint("Stagger them so the old text is gone before the new one fades in.")
+            };
+            let inter = intersection(
+                view.visible_box_at(outgoing, run.from),
+                view.visible_box_at(incoming, run.from),
+            );
+            findings.push(
+                Finding::new(
+                    "text_ghost",
+                    Severity::Error,
+                    format!(
+                        "{} fades out while {} fades in on top of it from {}s to {}s, so their letters mix into a ghost word.",
+                        ctx.format_item_name(Some(&outgoing.name)),
+                        ctx.format_item_name(Some(&incoming.name)),
+                        sec(view.times[run.from]),
+                        sec(view.times[run.to])
+                    ),
+                )
+                .with_item(&incoming.id)
+                .with_other(&outgoing.id)
+                .with_span(sec(view.times[run.from]), sec(view.times[run.to]))
+                .with_bbox(round_box(inter))
+                .with_measured(
+                    format!("{}s both seen in one place", sec(run.length as f64 / view.fps)),
+                    "one text gone before the next shows there",
+                )
+                .with_fix(fix),
+            );
+        }
+    }
+    findings
+}
+
+/// `off_brand_font`: text uses brand fonts, or with no brand at most 2 type families (`rules/polish.js`).
+pub fn off_brand_font(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let texts = view.reading_texts();
+    if texts.is_empty() {
+        return Vec::new();
+    }
+    let mut families: BTreeMap<String, (String, Vec<&ViewItem>)> = BTreeMap::new();
+    for item in texts {
+        let fam = item.font_family.as_deref().unwrap_or("Inter");
+        families
+            .entry(family_key(fam))
+            .or_insert_with(|| (fam.to_string(), Vec::new()))
+            .1
+            .push(item);
+    }
+    let mut findings = Vec::new();
+    if !ctx.brand_fonts.is_empty() {
+        let allowed: HashSet<String> = ctx.brand_fonts.iter().map(|f| family_key(f)).collect();
+        let heads: HashSet<&str> = view.headlines().into_iter().map(|i| i.id.as_str()).collect();
+        for (k, (fam, items)) in families {
+            if allowed.contains(&k) {
+                continue;
+            }
+            let target = if items.iter().any(|i| heads.contains(i.id.as_str())) {
+                ctx.brand_fonts[0].clone()
+            } else {
+                ctx.brand_fonts
+                    .get(1)
+                    .cloned()
+                    .unwrap_or_else(|| ctx.brand_fonts[0].clone())
+            };
+            let ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
+            findings.push(
+                Finding::new(
+                    "off_brand_font",
+                    Severity::Warn,
+                    format!(
+                        "{} text layer(s) use {fam}; the brand's fonts are {}.",
+                        items.len(),
+                        ctx.brand_fonts.join(" and ")
+                    ),
+                )
+                .with_item(&items[0].id)
+                .with_items(ids.clone())
+                .with_measured(fam, ctx.brand_fonts.join(" or "))
+                .with_fix(FixSpec::Font {
+                    item_ids: ids,
+                    family: target.clone(),
+                    weight: None,
+                    style: None,
+                    nearest: true,
+                    auto: true,
+                    why: Some(format!("brand font {target}")),
+                }),
+            );
+        }
+        return findings;
+    }
+
+    if families.len() < 3 {
+        return Vec::new();
+    }
+    let mut ranked: Vec<(String, Vec<&ViewItem>)> = families.into_values().collect();
+    ranked.sort_by_key(|e| std::cmp::Reverse(e.1.len()));
+    let main_fam = ranked[0].0.clone();
+    let second_fam = ranked[1].0.clone();
+    for (fam, items) in ranked.into_iter().skip(2) {
+        let ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
+        findings.push(
+            Finding::new(
+                "off_brand_font",
+                Severity::Warn,
+                format!(
+                    "{} uses {fam}, a third typeface next to {main_fam} and {second_fam}.",
+                    ctx.format_item_name(Some(&items[0].name))
+                ),
+            )
+            .with_item(&items[0].id)
+            .with_items(ids.clone())
+            .with_measured(fam, "1 or 2 families")
+            .with_fix(FixSpec::Font {
+                item_ids: ids,
+                family: main_fam.clone(),
+                weight: None,
+                style: None,
+                nearest: false,
+                auto: false,
+                why: Some("main typeface".to_string()),
+            }),
+        );
+    }
+    findings
+}
+
+fn chosen_families(ctx: &CheckContext<'_>) -> HashSet<String> {
+    let mut chosen: HashSet<String> = ctx.brand_fonts.iter().map(|f| family_key(f)).collect();
+    if let Some(style) = &ctx.style {
+        for v in style.fonts.values() {
+            if let Some(s) = v.as_str() {
+                chosen.insert(family_key(s));
+            } else if let Some(s) = v.get("family").and_then(|x| x.as_str()) {
+                chosen.insert(family_key(s));
+            }
+        }
+        for line in &style.reference_lines {
+            let low = line.text.to_ascii_lowercase();
+            for &df in DEFAULT_FONTS {
+                if low.contains(df) {
+                    chosen.insert(df.to_string());
+                }
+            }
+        }
+        if let Some(t) = &style.r#type {
+            let low = t.to_ascii_lowercase();
+            for &df in DEFAULT_FONTS {
+                if low.contains(df) {
+                    chosen.insert(df.to_string());
+                }
+            }
+        }
+    }
+    for ask in &ctx.asks {
+        if ask.field == "never" {
+            continue;
+        }
+        let low = ask.text.to_ascii_lowercase();
+        for &df in DEFAULT_FONTS {
+            if low.contains(df) {
+                chosen.insert(df.to_string());
+            }
+        }
+    }
+    chosen
+}
+
+/// `default_font`: common default font that no reference, style spec, or brand chose (`rules/look.js`).
+pub fn default_font(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let chosen = chosen_families(ctx);
+    let mut by_fam: BTreeMap<String, Vec<&ViewItem>> = BTreeMap::new();
+    for item in view.reading_texts() {
+        let fam = family_key(item.font_family.as_deref().unwrap_or("Inter"));
+        if DEFAULT_FONTS.contains(&fam.as_str()) && !chosen.contains(&fam) {
+            by_fam.entry(fam).or_default().push(item);
+        }
+    }
+    by_fam.into_values().map(|items| {
+            let name = items[0].font_family.as_deref().unwrap_or("Inter");
+            let list = items
+                .iter()
+                .take(3)
+                .map(|i| ctx.format_item_name(Some(&i.name)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            Finding::new(
+                "default_font",
+                Severity::Warn,
+                format!(
+                    "{} text layer(s) ({list}) use {name}, a common default font that no reference, style spec or brand chose.",
+                    items.len()
+                ),
+            )
+            .with_item(&items[0].id)
+            .with_items(items.iter().map(|i| i.id.clone()).collect())
+            .with_measured(name, "a chosen font")
+            .with_fix(FixSpec::hint(
+                "Pick a typeface from your references or set it in the brand kit or style spec.",
+            ))
+        })
+        .collect()
+}
+
+/// `unchosen_font`: advice for display text set in a default sans nothing chose (`rules/look.js`).
+pub fn unchosen_font(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let chosen = chosen_families(ctx);
+    let shorter = view.width.min(view.height);
+    let mut by_fam: BTreeMap<String, Vec<&ViewItem>> = BTreeMap::new();
+    for item in view.reading_texts() {
+        let fam = family_key(item.font_family.as_deref().unwrap_or("Inter"));
+        if DEFAULT_FONTS.contains(&fam.as_str())
+            && !chosen.contains(&fam)
+            && view.drawn_size(item) >= 0.06 * shorter
+        {
+            by_fam.entry(fam).or_default().push(item);
+        }
+    }
+    by_fam.into_values().map(|items| {
+            let name = items[0].font_family.as_deref().unwrap_or("Inter");
+            Finding::new(
+                "unchosen_font",
+                Severity::Info,
+                format!(
+                    "{} is set in {name}, a default sans nothing in the brief chose.",
+                    ctx.format_item_name(Some(&items[0].name))
+                ),
+            )
+            .with_item(&items[0].id)
+            .with_items(items.iter().map(|i| i.id.clone()).collect())
+            .with_measured(name, "a chosen face")
+            .with_fix(FixSpec::hint(
+                "Try an intentional display typeface (e.g. Syne, Instrument Serif, or Space Grotesk), or keep it if intentional.",
+            ))
+        })
+        .collect()
+}
+
+fn hsl_of(color: &str) -> Option<(f64, f64, f64)> {
+    let rgba = hex_rgba(color)?;
+    let (r, g, b) = (
+        rgba[0] as f64 / 255.0,
+        rgba[1] as f64 / 255.0,
+        rgba[2] as f64 / 255.0,
+    );
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) * 0.5;
+    let d = max - min;
+    if d == 0.0 {
+        return Some((0.0, 0.0, l));
+    }
+    let s = d / (1.0 - (2.0 * l - 1.0).abs());
+    let mut h = if max == r {
+        ((g - b) / d) % 6.0
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    h = (h * 60.0 + 360.0) % 360.0;
+    Some((h, s, l))
+}
+
+fn is_neon(color: &str) -> bool {
+    let Some((h, s, l)) = hsl_of(color) else {
+        return false;
+    };
+    if s < 0.7 || !(0.4..=0.7).contains(&l) {
+        return false;
+    }
+    (170.0..=200.0).contains(&h) || (225.0..=290.0).contains(&h)
+}
+
+fn backdrops(view: &CheckView) -> Vec<(&Paint, Option<&ViewItem>)> {
+    let mut list: Vec<(&Paint, Option<&ViewItem>)> = Vec::new();
+    if let Some(bg) = &view.background {
+        let already = view
+            .items
+            .iter()
+            .any(|i| i.fill.as_ref() == Some(bg) && view.covers_frame(i));
+        if !already {
+            list.push((bg, None));
+        }
+    }
+    for item in &view.items {
+        if !item.is_mask
+            && !matches!(item.kind.as_str(), "image" | "video")
+            && view.covers_frame(item)
+            && let Some(fill) = &item.fill {
+                list.push((fill, Some(item)));
+            }
+    }
+    list
+}
+
+/// `gradient_text`: no gradient text (`rules/look.js`).
+pub fn gradient_text(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    view.reading_texts()
+        .into_iter()
+        .filter(|i| i.fill.as_ref().is_some_and(is_gradient) && i.move_id.is_none())
+        .map(|item| {
+            let first_color = paint_colors(item.fill.as_ref())
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| "#ffffff".to_string());
+            let mut props = BTreeMap::new();
+            props.insert("fill".to_string(), json!(first_color));
+            Finding::new(
+                "gradient_text",
+                Severity::Warn,
+                format!(
+                    "{} has gradient-filled text, a common generic look that also lowers contrast.",
+                    ctx.format_item_name(Some(&item.name))
+                ),
+            )
+            .with_item(&item.id)
+            .with_measured("gradient fill", "solid text color")
+            .with_fix(FixSpec::Item {
+                item_id: item.id.clone(),
+                properties: props,
+                auto: false,
+                why: Some("replace gradient fill with solid color".to_string()),
+            })
+        })
+        .collect()
+}
+
+/// `neon_on_dark`: no neon cyan or purple-blue on near-black (`rules/look.js`).
+pub fn neon_on_dark(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let dark = backdrops(view).into_iter().any(|(paint, _)| {
+        let cols: Vec<[u8; 4]> = paint_colors(Some(paint))
+            .iter()
+            .filter_map(|c| hex_rgba(c))
+            .collect();
+        if cols.is_empty() {
+            return false;
+        }
+        let mean = cols
+            .iter()
+            .map(|c| luminance([c[0], c[1], c[2]]))
+            .sum::<f64>()
+            / cols.len() as f64;
+        mean < 0.05
+    });
+    if !dark {
+        return Vec::new();
+    }
+    let mut neon_colors: Vec<String> = Vec::new();
+    let mut first_item: Option<&ViewItem> = None;
+    for item in &view.items {
+        if item.is_mask {
+            continue;
+        }
+        let mut cols = paint_colors(item.fill.as_ref());
+        if let Some(sh) = &item.shadow
+            && let Some(sc) = &sh.color {
+                cols.push(sc.clone());
+            }
+        for c in cols {
+            if is_neon(&c) {
+                let norm: String = c.to_ascii_lowercase().chars().take(7).collect();
+                if !neon_colors.contains(&norm) {
+                    neon_colors.push(norm);
+                }
+                if first_item.is_none() {
+                    first_item = Some(item);
+                }
+            }
+        }
+    }
+    let Some(first) = first_item else {
+        return Vec::new();
+    };
+    vec![Finding::new(
+        "neon_on_dark",
+        Severity::Warn,
+        format!(
+            "\"{}\" uses neon {} on a near-black background, the common \"hacker\" dark look.",
+            view.scene_name,
+            neon_colors.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+        ),
+    )
+    .with_item(&first.id)
+    .with_measured(neon_colors.join(", "), "not neon on near-black")
+    .with_fix(FixSpec::hint(
+        "Use a warmer or less saturated accent, or a lighter background.",
+    ))]
+}
+
+/// `pure_frame`: no full frames of pure `#000000` or `#ffffff` (`rules/look.js`).
+pub fn pure_frame(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for (paint, item) in backdrops(view) {
+        let Paint::Solid(hex) = paint else { continue };
+        if let Some(it) = item
+            && let Some(mid) = &it.move_id
+                && view
+                    .moves
+                    .iter()
+                    .any(|m| m.id == *mid && m.name == "flash" && m.settings.contains_key("frames"))
+                {
+                    continue;
+                }
+        let Some(rgba) = hex_rgba(hex) else { continue };
+        if rgba[3] < 255 {
+            continue;
+        }
+        let black = rgba[0] == 0 && rgba[1] == 0 && rgba[2] == 0;
+        let white = rgba[0] == 255 && rgba[1] == 255 && rgba[2] == 255;
+        if !black && !white {
+            continue;
+        }
+        if item.is_none()
+            && view.items.iter().any(|other| {
+                other.opaque
+                    && view.covers_frame(other)
+                    && other.samples.opacity.iter().all(|&v| v >= 0.99)
+            })
+        {
+            continue;
+        }
+        let better = if black { "#0b0b0c" } else { "#fafaf7" };
+        let fix = if let Some(it) = item {
+            if it.source.scene_background {
+                let mut props = BTreeMap::new();
+                props.insert("background".to_string(), json!(better));
+                FixSpec::Scene {
+                    properties: props,
+                    auto: true,
+                }
+            } else {
+                let mut props = BTreeMap::new();
+                props.insert("fill".to_string(), json!(better));
+                FixSpec::Item {
+                    item_id: it.id.clone(),
+                    properties: props,
+                    auto: true,
+                    why: Some(format!("use off-{} ({better})", if black { "black" } else { "white" })),
+                }
+            }
+        } else {
+            let mut props = BTreeMap::new();
+            props.insert("background".to_string(), json!(better));
+            FixSpec::Scene {
+                properties: props,
+                auto: true,
+            }
+        };
+        let mut f = Finding::new(
+            "pure_frame",
+            Severity::Warn,
+            format!(
+                "{} fills the frame with pure {}, which looks flat and {} on most screens.",
+                item.map_or_else(
+                    || format!("\"{}\"'s background", view.scene_name),
+                    |i| ctx.format_item_name(Some(&i.name))
+                ),
+                if black { "black" } else { "white" },
+                if black { "crushes" } else { "glares" }
+            ),
+        )
+        .with_measured(
+            if black { "#000000" } else { "#ffffff" },
+            "off-black or off-white",
+        )
+        .with_fix(fix);
+        if let Some(it) = item {
+            f = f.with_item(&it.id);
+        }
+        findings.push(f);
+    }
+    findings
+}
+
+/// `gradient_banding`: dark full-frame gradient warning (info advice) (`rules/look.js`).
+pub fn gradient_banding(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for (paint, item) in backdrops(view) {
+        if !is_gradient(paint) {
+            continue;
+        }
+        let cols: Vec<[u8; 4]> = paint_colors(Some(paint))
+            .iter()
+            .filter_map(|c| hex_rgba(c))
+            .collect();
+        if cols.len() < 2 {
+            continue;
+        }
+        let max_lum = cols
+            .iter()
+            .map(|c| luminance([c[0], c[1], c[2]]))
+            .fold(0.0_f64, f64::max);
+        let distinct: HashSet<[u8; 3]> = cols.iter().map(|c| [c[0], c[1], c[2]]).collect();
+        if max_lum >= 0.2 || distinct.len() < 2 {
+            continue;
+        }
+        let mut f = Finding::new(
+            "gradient_banding",
+            Severity::Info,
+            format!(
+                "{} is a dark gradient across the whole frame, so it shows bands in 8-bit color wherever it is not dithered.",
+                item.map_or_else(
+                    || format!("\"{}\"'s background", view.scene_name),
+                    |i| ctx.format_item_name(Some(&i.name))
+                )
+            ),
+        )
+        .with_measured("dark full-frame gradient", "dithered or solid")
+        .with_fix(FixSpec::hint(
+            "Use a solid color, a lighter gradient, or a gradient across a smaller area.",
+        ));
+        if let Some(it) = item {
+            f = f.with_item(&it.id);
+        }
+        findings.push(f);
+    }
+    findings
+}
+
+/// `text_load`: concurrent reading demand >24 chars/s for >=1s, or >2 separate text blocks over footage >=1.5s (`rules/load.js`).
+pub fn text_load(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let texts: Vec<&ViewItem> = view
+        .reading_texts()
+        .into_iter()
+        .filter(|i| {
+            i.role.as_deref() != Some("logo")
+                && !words_of(i.text.as_deref().unwrap_or("")).is_empty()
+        })
+        .collect();
+    if texts.len() < 2 {
+        return Vec::new();
+    }
+    let sections = view.sections();
+    let end_card = sections
+        .last()
+        .filter(|s| sections.len() > 1 && s.start >= view.duration * 0.5)
+        .map_or(f64::INFINITY, |s| s.start);
+
+    let mut demand: Vec<Vec<(&ViewItem, f64)>> = vec![Vec::new(); view.times.len()];
+    for &item in &texts {
+        for (text, ti) in strings_of(item) {
+            let chars = characters_of(&text);
+            if chars == 0 {
+                continue;
+            }
+            for run in view.readable_runs(item, ti) {
+                if run.length < 2 {
+                    continue;
+                }
+                let rate = chars as f64 / (run.length as f64 / view.fps);
+                for slot in demand.iter_mut().take(run.to + 1).skip(run.from) {
+                    slot.push((item, rate));
+                }
+            }
+        }
+    }
+
+    let mut findings = Vec::new();
+    let over_runs = runs(view.times.len(), |idx| {
+        view.times[idx] < end_card
+            && demand[idx].len() >= 2
+            && demand[idx].iter().map(|e| e.1).sum::<f64>() > 24.0
+    });
+    for run in over_runs {
+        if (run.length as f64) < view.fps {
+            continue;
+        }
+        let peak = (run.from..=run.to)
+            .max_by(|&a, &b| {
+                let sa: f64 = demand[a].iter().map(|e| e.1).sum();
+                let sb: f64 = demand[b].iter().map(|e| e.1).sum();
+                sa.total_cmp(&sb)
+            })
+            .unwrap_or(run.from);
+        let peak_rate: f64 = demand[peak].iter().map(|e| e.1).sum();
+        let top_item = demand[peak]
+            .iter()
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|e| e.0);
+        let mut f = Finding::new(
+            "text_load",
+            Severity::Warn,
+            format!(
+                "Too much to read from {} s: {} texts ask for {} characters a second together.",
+                sec(view.times[run.from]),
+                demand[peak].len(),
+                peak_rate.round() as i32
+            ),
+        )
+        .with_time(sec(view.times[run.from]))
+        .with_measured(
+            format!("{} chars/s for {} s", peak_rate.round() as i32, sec(run.length as f64 / view.fps)),
+            "at most 24 characters a second",
+        )
+        .with_fix(FixSpec::hint(
+            "Drop a line the voice or picture already says, merge two lines, or stagger their timing.",
+        ));
+        if let Some(it) = top_item {
+            f = f.with_item(&it.id);
+        }
+        findings.push(f);
+    }
+
+    // Separate texts over footage (>2 simultaneous texts for >=1.5s)
+    let non_persistent: Vec<&ViewItem> = texts
+        .iter()
+        .copied()
+        .filter(|it| {
+            let shown: usize = view.readable_runs(it, None).iter().map(|r| r.length).sum();
+            (shown as f64) < 0.5 * view.times.len() as f64
+        })
+        .collect();
+    let frame_a = view.frame_area();
+    let crowded_runs = runs(view.times.len(), |idx| {
+        if view.times[idx] >= end_card {
+            return false;
+        }
+        let has_footage = view.items.iter().any(|it| {
+            it.kind == "video"
+                && !it.is_mask
+                && it.samples.opacity[idx] >= 0.5
+                && area(box_at(it, idx)) >= 0.25 * frame_a
+        });
+        if !has_footage {
+            return false;
+        }
+        let shown = non_persistent
+            .iter()
+            .filter(|&&it| view.readable_at(it, idx))
+            .count();
+        shown > 2
+    });
+    for run in crowded_runs {
+        if (run.length as f64) < 1.5 * view.fps {
+            continue;
+        }
+        findings.push(
+            Finding::new(
+                "text_load",
+                Severity::Warn,
+                format!(
+                    "More than 2 texts compete over playing footage from {} s.",
+                    sec(view.times[run.from])
+                ),
+            )
+            .with_span(sec(view.times[run.from]), sec(view.times[run.to]))
+            .with_measured("3+ texts over footage", "at most 2 separate texts over footage")
+            .with_fix(FixSpec::hint(
+                "Keep at most 2 text blocks over footage at once.",
+            )),
+        );
+    }
+    findings
+}
+
+/// `word_load`: new words/sec over 5s and simultaneous words in one frame (`rules/wordLoad.js`).
+pub fn word_load(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let (floor, _) = view.readable_floor();
+    let texts: Vec<&ViewItem> = view
+        .reading_texts()
+        .into_iter()
+        .filter(|i| i.role.as_deref() != Some("logo") && view.drawn_size(i) + 0.5 >= floor)
+        .collect();
+    if texts.is_empty() || view.times.is_empty() {
+        return Vec::new();
+    }
+    let step = (view.fps / 10.0).round().max(1.0) as usize;
+    let mut captioned_samples = 0usize;
+    let mut total_samples = 0usize;
+    let mut seen: HashMap<String, f64> = HashMap::new();
+    let mut fresh: Vec<(f64, usize, Option<String>)> = Vec::new();
+    let mut busiest = (0usize, 0.0_f64, None::<String>);
+
+    let mut idx = 0;
+    while idx < view.times.len() {
+        total_samples += 1;
+        let t = view.times[idx];
+        let mut frame_words = 0usize;
+        let mut new_words = 0usize;
+        let mut has_caption = false;
+        let mut main_id: Option<String> = None;
+
+        for &item in &texts {
+            if !view.readable_at(item, idx) || covered_at(view, item, idx) {
+                continue;
+            }
+            let txt = item.text.as_deref().unwrap_or("");
+            let wc = words_of(txt).len();
+            if wc == 0 {
+                continue;
+            }
+            frame_words += wc;
+            if item.role.as_deref() == Some("caption") {
+                has_caption = true;
+            }
+            let key = format!("{}:{}", item.id, txt.trim().to_ascii_lowercase());
+            let known = seen.get(&key).is_some_and(|&prev| prev >= t - 0.5 - 1e-6);
+            seen.insert(key, t);
+            if !known {
+                new_words += wc;
+                if main_id.is_none() {
+                    main_id = Some(item.id.clone());
+                }
+            }
+        }
+        if has_caption {
+            captioned_samples += 1;
+        }
+        if frame_words > busiest.0 {
+            busiest = (frame_words, t, main_id.clone());
+        }
+        fresh.push((t, new_words, main_id));
+        idx += step;
+    }
+
+    let captions_led = total_samples > 0 && (captioned_samples as f64) >= 0.3 * total_samples as f64;
+    let relaxed = view.video_type == Some(VideoType::Explainer) || captions_led;
+    let (rate_budget, frame_budget) = if relaxed { (3.5, 24usize) } else { (2.0, 12usize) };
+    let is_promo = match view.video_type {
+        Some(VideoType::Promo | VideoType::Ad) => true,
+        Some(_) => false,
+        None => view.items.iter().any(|i| i.role.as_deref() == Some("logo")),
+    };
+    let severity = if is_promo { Severity::Warn } else { Severity::Info };
+    let mut findings = Vec::new();
+
+    // Sliding 5s window
+    let mut best_sum = 0usize;
+    let mut best_from = 0usize;
+    let mut cur_sum = 0usize;
+    let mut left = 0usize;
+    for right in 0..fresh.len() {
+        cur_sum += fresh[right].1;
+        while fresh[right].0 - fresh[left].0 >= 5.0 - 1e-6 {
+            cur_sum -= fresh[left].1;
+            left += 1;
+        }
+        if cur_sum > best_sum {
+            best_sum = cur_sum;
+            best_from = left;
+        }
+    }
+    let rate = best_sum as f64 / 5.0;
+    if rate > rate_budget {
+        let start = fresh[best_from].0;
+        let mut f = Finding::new(
+            "word_load",
+            severity,
+            format!(
+                "Too much to read from {} s: {best_sum} new words in 5 s ({} a second, budget {rate_budget}).",
+                sec(start),
+                sec(rate)
+            ),
+        )
+        .with_span(sec(start), sec((start + 5.0).min(view.duration)))
+        .with_measured(format!("{} new words/s", sec(rate)), format!("at most {rate_budget} new words/s"))
+        .with_fix(FixSpec::hint("Hold fewer words longer and cut lines the voice or picture already says."));
+        if let Some(id) = &fresh[best_from].2 {
+            f = f.with_item(id);
+        }
+        findings.push(f);
+    }
+
+    if busiest.0 > frame_budget {
+        let mut f = Finding::new(
+            "word_load",
+            severity,
+            format!(
+                "{} words to read at once at {} s (budget {frame_budget}).",
+                busiest.0,
+                sec(busiest.1)
+            ),
+        )
+        .with_time(sec(busiest.1))
+        .with_measured(format!("{} words at once", busiest.0), format!("at most {frame_budget} words at once"))
+        .with_fix(FixSpec::hint("Show one line at a time and trim redundant on-screen text."));
+        if let Some(id) = busiest.2 {
+            f = f.with_item(id);
+        }
+        findings.push(f);
+    }
+    findings
+}
+
+/// `placeholder_text`: visible text that is a stand-in ("lorem ipsum", "lyric line 1", "TBD", etc.).
+pub fn placeholder_text(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let mut stands: Vec<(String, String, f64)> = Vec::new();
+    for item in view.reading_texts() {
+        let Some(first) = item.samples.opacity.iter().position(|&v| v > 0.05) else {
+            continue;
+        };
+        for (text, _) in strings_of(item) {
+            if !text.trim().is_empty() {
+                stands.push((item.id.clone(), text, sec(view.times[first])));
+            }
+        }
+    }
+    let pairs: Vec<(String, String)> = stands
+        .iter()
+        .map(|(id, txt, _)| (id.clone(), txt.clone()))
+        .collect();
+    let found = placeholders_in(&pairs);
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let first_id = &found[0].id;
+    let first_at = stands
+        .iter()
+        .find(|(id, txt, _)| id == first_id && *txt == found[0].text)
+        .map_or(0.0, |e| e.2);
+    let names = found
+        .iter()
+        .take(6)
+        .map(|m| {
+            let n = view
+                .item_by_id(&m.id)
+                .map(|i| ctx.format_item_name(Some(&i.name)))
+                .unwrap_or_else(|| format!("\"{}\"", m.id));
+            format!("{n} \"{}\"", quote_text(&m.text))
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    vec![Finding::new(
+        "placeholder_text",
+        Severity::Error,
+        format!(
+            "{} text{} a stand-in, not real words: {names}.",
+            found.len(),
+            if found.len() == 1 { " is" } else { "s are" }
+        ),
+    )
+    .with_item(first_id)
+    .with_span(first_at, sec(view.duration))
+    .with_measured(
+        format!("\"{}\" is {}", quote_text(&found[0].text), found[0].why),
+        "real words from the brief, sources, or song",
+    )
+    .with_fix(FixSpec::hint(
+        "Replace placeholder copy with real words using update_layer or add_captions {song, replace:\"placeholders\"}.",
+    ))]
+}

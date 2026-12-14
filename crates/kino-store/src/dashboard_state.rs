@@ -1,0 +1,932 @@
+//! Dashboard persisted state (`agent/dashboard.json`) and desktop runtime connection file
+//! (`runtime.json`), ported 1:1 from `backend/agent/dashboard.mjs` and `backend/agent/client.mjs`.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex};
+
+use chrono::Utc;
+use kino_schema::{load_settings, ApprovalPolicy, DashboardSettings};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::atomic::{current_uid, write_atomic, write_atomic_fast, FILE_MODE};
+use crate::error::{StoreError, StoreResult};
+use crate::lock::KeyedSerialQueue;
+use crate::shares::{
+    hide_share_secrets, random_token_secret_43, same_secret, ShareLinkPayload, SingleUseShareLinks,
+    SHARE_LINK_RESULT,
+};
+
+pub const EVENTS_KEPT: usize = 1_000;
+pub const APPROVALS_KEPT: usize = 200;
+pub const REVIEW_KEYS_KEPT: usize = 16;
+pub const RUNTIME_FILE_MAX_BYTES: u64 = 4_096;
+pub const RUNTIME_VERSION: u32 = 1;
+
+/// Outcome recorded on an approval once executed or closed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalResult {
+    pub text: String,
+    pub is_error: bool,
+    pub job: Option<String>,
+}
+
+/// Persisted approval queue entry in `agent/dashboard.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalRecord {
+    pub id: String,
+    pub kind: String,
+    #[serde(default)]
+    pub kinds: Vec<String>,
+    pub project_id: Option<String>,
+    pub verb: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Value>,
+    pub r#match: String,
+    pub client: Option<String>,
+    pub agent: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub targets: Option<BTreeMap<String, Vec<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u64>,
+    pub summary: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec: Option<Value>,
+    #[serde(default)]
+    pub resend: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<bool>,
+    pub created_at: String,
+    pub answered_at: Option<String>,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub always: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
+    pub result: Option<ApprovalResult>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl ApprovalRecord {
+    /// Public copy omitting stored `input` and delete `targets` (`publicApproval`).
+    pub fn public_copy(&self) -> Self {
+        let mut copy = self.clone();
+        copy.input = None;
+        copy.targets = None;
+        copy
+    }
+}
+
+/// Agent write-hold state persisted in `agent/dashboard.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HoldState {
+    pub on: bool,
+    pub since: Option<String>,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DashboardFile {
+    settings: DashboardSettings,
+    #[serde(default)]
+    approvals: Vec<ApprovalRecord>,
+    #[serde(default = "default_one")]
+    next_approval: u64,
+    #[serde(default)]
+    hold: HoldState,
+}
+
+fn default_one() -> u64 {
+    1
+}
+
+impl Default for DashboardFile {
+    fn default() -> Self {
+        Self {
+            settings: DashboardSettings::default(),
+            approvals: Vec::new(),
+            next_approval: 1,
+            hold: HoldState::default(),
+        }
+    }
+}
+
+/// One kind descriptor passed to [`DashboardStateStore::request_approval`].
+#[derive(Debug, Clone)]
+pub struct ApprovalKindSpec {
+    pub kind: String,
+    pub summary: String,
+    pub targets: Option<Vec<String>>,
+    pub spec: Option<Value>,
+}
+
+/// Request payload for [`DashboardStateStore::request_approval`].
+#[derive(Debug, Clone)]
+pub struct ApprovalRequest {
+    pub kinds: Vec<ApprovalKindSpec>,
+    pub project_id: Option<String>,
+    pub verb: String,
+    pub input: Value,
+    pub client: Option<String>,
+    pub agent: Option<Value>,
+    pub rev: Option<u64>,
+}
+
+/// Immediate outcome of [`DashboardStateStore::request_approval`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovalDecision {
+    Allowed {
+        id: Option<String>,
+    },
+    Denied {
+        kind: String,
+        summary: String,
+    },
+    Pending {
+        id: String,
+        summary: String,
+        rev: Option<u64>,
+        replaced: Option<String>,
+    },
+}
+
+/// Answer submitted for a pending approval.
+#[derive(Debug, Clone)]
+pub struct ApprovalAnswer {
+    pub decision: String, // "allow" | "deny"
+    pub always: bool,
+    pub note: String,
+    pub via: String, // "dashboard" | "chat"
+    pub words: String,
+}
+
+/// Reply returned by executing an approved action callback.
+#[derive(Debug, Clone, Default)]
+pub struct ApprovedRunReply {
+    pub text: String,
+    pub is_error: bool,
+    pub job: Option<String>,
+    pub share_link: Option<ShareLinkPayload>,
+}
+
+/// Numbered dashboard event kept in the replay ring buffer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DashboardEvent {
+    pub seq: u64,
+    pub at: String,
+    pub payload: Value,
+}
+
+struct DashboardInner {
+    saved: DashboardFile,
+    dropped_warnings: Vec<String>,
+    recovered_approvals: usize,
+    boot: String,
+    seq: u64,
+    dropped_through: u64,
+    events: VecDeque<DashboardEvent>,
+    review_keys: VecDeque<String>,
+    held_projects: Vec<String>,
+}
+
+/// Persisted dashboard settings, approval queue, hold state, review keys, and single-use share
+/// link handoff (`<dataRoot>/agent/dashboard.json`).
+#[derive(Clone)]
+pub struct DashboardStateStore {
+    file: PathBuf,
+    inner: Arc<StdMutex<DashboardInner>>,
+    write_queue: Arc<KeyedSerialQueue>,
+    share_links: Arc<SingleUseShareLinks>,
+}
+
+fn parse_q_number(id: &str) -> u64 {
+    id.strip_prefix('Q')
+        .and_then(|rest| rest.parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+fn now_iso() -> String {
+    Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+impl DashboardStateStore {
+    /// Open `agent/dashboard.json` with forgiving settings load (`kino_schema::load_settings`)
+    /// and automatic crash recovery of mid-flight `allowed` approvals.
+    pub fn open(agent_directory: impl AsRef<Path>) -> StoreResult<Self> {
+        let dir = agent_directory.as_ref().to_path_buf();
+        let file = dir.join("dashboard.json");
+
+        let mut saved = DashboardFile::default();
+        let mut dropped_warnings = Vec::new();
+        let mut recovered_approvals = 0usize;
+
+        if let Ok(text) = fs::read_to_string(&file)
+            && let Ok(stored) = serde_json::from_str::<Value>(&text) {
+                let (settings, dropped) = match stored.get("settings") {
+                    Some(v) => load_settings(v),
+                    None => (DashboardSettings::default(), Vec::new()),
+                };
+                dropped_warnings = dropped;
+
+                let mut approvals: Vec<ApprovalRecord> = stored
+                    .get("approvals")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|item| serde_json::from_value::<ApprovalRecord>(item.clone()).ok())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                // Crash recovery: mid-flight allowed entries without a result are marked failed.
+                for entry in &mut approvals {
+                    if entry.status == "allowed" && !entry.resend && entry.result.is_none() {
+                        entry.result = Some(ApprovalResult {
+                            text: "The app stopped before the approved action finished.".to_string(),
+                            is_error: true,
+                            job: None,
+                        });
+                        recovered_approvals += 1;
+                    }
+                }
+
+                let highest = approvals
+                    .iter()
+                    .map(|e| parse_q_number(&e.id))
+                    .max()
+                    .unwrap_or(0);
+                let stored_next = stored
+                    .get("nextApproval")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1);
+                let hold = HoldState {
+                    on: stored
+                        .get("hold")
+                        .and_then(|h| h.get("on"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    since: stored
+                        .get("hold")
+                        .and_then(|h| h.get("since"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    note: stored
+                        .get("hold")
+                        .and_then(|h| h.get("note"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                };
+
+                saved = DashboardFile {
+                    settings,
+                    approvals,
+                    next_approval: stored_next.max(highest + 1),
+                    hold,
+                };
+            }
+
+        let boot = Uuid::new_v4().to_string()[..8].to_string();
+        let store = Self {
+            file,
+            inner: Arc::new(StdMutex::new(DashboardInner {
+                saved,
+                dropped_warnings,
+                recovered_approvals,
+                boot,
+                seq: 0,
+                dropped_through: 0,
+                events: VecDeque::new(),
+                review_keys: VecDeque::new(),
+                held_projects: Vec::new(),
+            })),
+            write_queue: Arc::new(KeyedSerialQueue::new()),
+            share_links: Arc::new(SingleUseShareLinks::new(APPROVALS_KEPT)),
+        };
+
+        if recovered_approvals > 0 {
+            let _ = store.persist_sync();
+        }
+        Ok(store)
+    }
+
+    pub fn boot_id(&self) -> String {
+        self.inner
+            .lock()
+            .expect("dashboard lock poisoned")
+            .boot
+            .clone()
+    }
+
+    pub fn dropped_settings_warnings(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .expect("dashboard lock poisoned")
+            .dropped_warnings
+            .clone()
+    }
+
+    pub fn recovered_approval_count(&self) -> usize {
+        self.inner
+            .lock()
+            .expect("dashboard lock poisoned")
+            .recovered_approvals
+    }
+
+    fn persist_sync(&self) -> StoreResult<()> {
+        let bytes = {
+            let inner = self.inner.lock().expect("dashboard lock poisoned");
+            serde_json::to_vec(&inner.saved)?
+        };
+        write_atomic_fast(&self.file, &bytes, FILE_MODE)?;
+        Ok(())
+    }
+
+    async fn persist(&self) -> StoreResult<()> {
+        self.write_queue
+            .run("dashboard", || async { self.persist_sync() })
+            .await
+    }
+
+    // ---- Events ----------------------------------------------------------------------------
+
+    pub fn seq(&self) -> u64 {
+        self.inner.lock().expect("dashboard lock poisoned").seq
+    }
+
+    pub fn publish(&self, payload: Value, keep: bool) -> DashboardEvent {
+        let mut inner = self.inner.lock().expect("dashboard lock poisoned");
+        inner.seq += 1;
+        let event = DashboardEvent {
+            seq: inner.seq,
+            at: now_iso(),
+            payload,
+        };
+        if keep {
+            inner.events.push_back(event.clone());
+            if inner.events.len() > EVENTS_KEPT
+                && let Some(dropped) = inner.events.pop_front() {
+                    inner.dropped_through = dropped.seq;
+                }
+        }
+        event
+    }
+
+    pub fn replay(&self, since: u64, boot_id: &str) -> Option<Vec<DashboardEvent>> {
+        let inner = self.inner.lock().expect("dashboard lock poisoned");
+        if boot_id != inner.boot || since > inner.seq || since < inner.dropped_through {
+            return None;
+        }
+        Some(
+            inner
+                .events
+                .iter()
+                .filter(|e| e.seq > since)
+                .cloned()
+                .collect(),
+        )
+    }
+
+    // ---- Review Keys -----------------------------------------------------------------------
+
+    pub fn mint_review_key(&self) -> String {
+        let key = random_token_secret_43();
+        let mut inner = self.inner.lock().expect("dashboard lock poisoned");
+        inner.review_keys.push_back(key.clone());
+        while inner.review_keys.len() > REVIEW_KEYS_KEPT {
+            inner.review_keys.pop_front();
+        }
+        key
+    }
+
+    pub fn valid_review_key(&self, candidate: &str) -> bool {
+        let inner = self.inner.lock().expect("dashboard lock poisoned");
+        inner.review_keys.iter().any(|k| same_secret(k, candidate))
+    }
+
+    // ---- Settings --------------------------------------------------------------------------
+
+    pub fn settings(&self) -> DashboardSettings {
+        self.inner
+            .lock()
+            .expect("dashboard lock poisoned")
+            .saved
+            .settings
+            .clone()
+    }
+
+    pub async fn replace_settings(&self, next: DashboardSettings) -> StoreResult<DashboardSettings> {
+        {
+            let mut inner = self.inner.lock().expect("dashboard lock poisoned");
+            inner.saved.settings = next.clone();
+        }
+        self.persist().await?;
+        self.publish(
+            serde_json::json!({ "type": "settings", "settings": &next }),
+            true,
+        );
+        Ok(next)
+    }
+
+    // ---- Hold ------------------------------------------------------------------------------
+
+    pub fn hold(&self) -> HoldState {
+        self.inner
+            .lock()
+            .expect("dashboard lock poisoned")
+            .saved
+            .hold
+            .clone()
+    }
+
+    pub fn note_held_project(&self, project_id: &str) {
+        let mut inner = self.inner.lock().expect("dashboard lock poisoned");
+        if !inner.held_projects.iter().any(|p| p == project_id) {
+            inner.held_projects.push(project_id.to_string());
+        }
+    }
+
+    /// Update hold state. Returns the new `HoldState` and any previously held project IDs when
+    /// releasing an active hold.
+    pub async fn set_hold(&self, on: bool, note: &str) -> StoreResult<(HoldState, Vec<String>)> {
+        let (next_hold, released_projects) = {
+            let mut inner = self.inner.lock().expect("dashboard lock poisoned");
+            let was_on = inner.saved.hold.on;
+            inner.saved.hold = if on {
+                HoldState {
+                    on: true,
+                    since: if was_on {
+                        inner.saved.hold.since.clone()
+                    } else {
+                        Some(now_iso())
+                    },
+                    note: note.chars().take(300).collect(),
+                }
+            } else {
+                HoldState::default()
+            };
+            let released = if was_on && !on {
+                std::mem::take(&mut inner.held_projects)
+            } else {
+                Vec::new()
+            };
+            (inner.saved.hold.clone(), released)
+        };
+        self.persist().await?;
+        self.publish(serde_json::json!({ "type": "hold", "hold": &next_hold }), true);
+        Ok((next_hold, released_projects))
+    }
+
+    // ---- Approvals -------------------------------------------------------------------------
+
+    pub async fn request_approval(&self, req: ApprovalRequest) -> StoreResult<ApprovalDecision> {
+        let match_key = serde_json::to_string(&serde_json::json!([req.verb, req.input]))?;
+        let resend = req.verb == "project"
+            && req.input.get("action").and_then(Value::as_str) == Some("import");
+
+        let (decision, needs_persist) = {
+            let mut inner = self.inner.lock().expect("dashboard lock poisoned");
+            let policies = &inner.saved.settings.approvals;
+            if let Some(denied) = req
+                .kinds
+                .iter()
+                .find(|k| policies.get(&k.kind) == Some(&ApprovalPolicy::Deny))
+            {
+                return Ok(ApprovalDecision::Denied {
+                    kind: denied.kind.clone(),
+                    summary: denied.summary.clone(),
+                });
+            }
+            let asking: Vec<&ApprovalKindSpec> = req
+                .kinds
+                .iter()
+                .filter(|k| policies.get(&k.kind) != Some(&ApprovalPolicy::Allow))
+                .collect();
+            if asking.is_empty() {
+                return Ok(ApprovalDecision::Allowed { id: None });
+            }
+
+            let primary_kind = asking[0].kind.clone();
+            if let Some(allowed) = inner.saved.approvals.iter_mut().find(|a| {
+                a.status == "allowed"
+                    && a.used != Some(true)
+                    && a.resend
+                    && a.kind == primary_kind
+                    && a.project_id == req.project_id
+                    && a.r#match == match_key
+            }) {
+                allowed.used = Some(true);
+                let id = allowed.id.clone();
+                (ApprovalDecision::Allowed { id: Some(id) }, true)
+            } else if let Some(pending) = inner.saved.approvals.iter().find(|a| {
+                a.status == "pending"
+                    && a.kind == primary_kind
+                    && a.project_id == req.project_id
+                    && a.r#match == match_key
+                    && a.rev == req.rev
+            }) {
+                return Ok(ApprovalDecision::Pending {
+                    id: pending.id.clone(),
+                    summary: pending.summary.clone(),
+                    rev: pending.rev,
+                    replaced: None,
+                });
+            } else {
+                let id = format!("Q{}", inner.saved.next_approval);
+                inner.saved.next_approval += 1;
+                let summary: String = asking
+                    .iter()
+                    .map(|k| k.summary.as_str())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+                    .chars()
+                    .take(300)
+                    .collect();
+
+                let mut replaced_id = None;
+                if let Some(old_pending) = inner.saved.approvals.iter_mut().find(|a| {
+                    a.status == "pending"
+                        && a.kind == primary_kind
+                        && a.project_id == req.project_id
+                        && a.r#match == match_key
+                }) {
+                    let why = match req.rev {
+                        Some(r) => format!("{id} asks for rev {r} instead"),
+                        None => format!("{id} asks again instead"),
+                    };
+                    old_pending.status = "replaced".to_string();
+                    old_pending.answered_at = Some(now_iso());
+                    old_pending.result = Some(ApprovalResult {
+                        text: why,
+                        is_error: false,
+                        job: None,
+                    });
+                    replaced_id = Some(old_pending.id.clone());
+                }
+
+                let mut targets_map = BTreeMap::new();
+                for k in &asking {
+                    if let Some(ref t) = k.targets {
+                        targets_map.insert(k.kind.clone(), t.clone());
+                    }
+                }
+                let spec = asking.iter().find_map(|k| k.spec.clone());
+
+                let record = ApprovalRecord {
+                    id: id.clone(),
+                    kind: primary_kind,
+                    kinds: asking.iter().map(|k| k.kind.clone()).collect(),
+                    project_id: req.project_id.clone(),
+                    verb: req.verb,
+                    input: Some(req.input),
+                    r#match: match_key,
+                    client: req.client,
+                    agent: req.agent,
+                    targets: if targets_map.is_empty() {
+                        None
+                    } else {
+                        Some(targets_map)
+                    },
+                    rev: req.rev,
+                    summary: summary.clone(),
+                    status: "pending".to_string(),
+                    spec,
+                    resend,
+                    used: None,
+                    created_at: now_iso(),
+                    answered_at: None,
+                    note: String::new(),
+                    always: None,
+                    via: None,
+                    words: None,
+                    result: None,
+                    extra: BTreeMap::new(),
+                };
+                inner.saved.approvals.push(record);
+                if inner.saved.approvals.len() > APPROVALS_KEPT {
+                    let drop_n = inner.saved.approvals.len() - APPROVALS_KEPT;
+                    inner.saved.approvals.drain(0..drop_n);
+                }
+                (
+                    ApprovalDecision::Pending {
+                        id,
+                        summary,
+                        rev: req.rev,
+                        replaced: replaced_id,
+                    },
+                    true,
+                )
+            }
+        };
+
+        if needs_persist {
+            self.persist().await?;
+        }
+        Ok(decision)
+    }
+
+    /// Answer a pending approval (`allow` or `deny`), running `run` when allowed and not `resend`.
+    /// Share link URLs are stored in the single-consumption in-memory map and redacted from disk.
+    pub async fn answer_approval<F, Fut>(
+        &self,
+        id: &str,
+        ans: ApprovalAnswer,
+        run: F,
+    ) -> StoreResult<ApprovalRecord>
+    where
+        F: FnOnce(ApprovalRecord) -> Fut,
+        Fut: std::future::Future<Output = ApprovedRunReply>,
+    {
+        if ans.decision != "allow" && ans.decision != "deny" {
+            return Err(StoreError::dashboard(400, "decision is allow or deny."));
+        }
+        let chat = ans.via == "chat";
+        if chat && ans.words.trim().is_empty() {
+            return Err(StoreError::dashboard(
+                400,
+                "An answer from the chat keeps the person's words: give words.",
+            ));
+        }
+        let always = if chat { false } else { ans.always };
+        let clean_note: String = ans.note.trim().chars().take(500).collect();
+
+        let (snapshot, is_denied, is_resend) = {
+            let mut inner = self.inner.lock().expect("dashboard lock poisoned");
+            let idx = inner
+                .saved
+                .approvals
+                .iter()
+                .position(|a| a.id == id)
+                .ok_or_else(|| StoreError::dashboard(404, format!("No approval {id}.")))?;
+
+            if inner.saved.approvals[idx].status != "pending" {
+                let st = inner.saved.approvals[idx].status.clone();
+                let why = if st == "canceled" || st == "replaced" {
+                    let txt = inner.saved.approvals[idx]
+                        .result
+                        .as_ref()
+                        .map_or("", |r| r.text.as_str());
+                    format!("no longer waits: {txt}")
+                } else {
+                    format!("was already answered ({st})")
+                };
+                return Err(StoreError::dashboard(409, format!("{id} {why}.")));
+            }
+
+            let approval = &mut inner.saved.approvals[idx];
+            approval.status = if ans.decision == "allow" {
+                "allowed".to_string()
+            } else {
+                "denied".to_string()
+            };
+            approval.answered_at = Some(now_iso());
+            approval.note = clean_note;
+            approval.always = Some(always);
+            approval.via = Some(if chat { "chat" } else { "dashboard" }.to_string());
+            if chat {
+                approval.words = Some(ans.words.trim().chars().take(500).collect());
+            }
+
+            let kinds = if approval.kinds.is_empty() {
+                vec![approval.kind.clone()]
+            } else {
+                approval.kinds.clone()
+            };
+            let snap = approval.clone();
+            let denied = snap.status == "denied";
+            let resend = snap.resend;
+
+            if always {
+                let policy = if ans.decision == "allow" {
+                    ApprovalPolicy::Allow
+                } else {
+                    ApprovalPolicy::Deny
+                };
+                for k in kinds {
+                    inner.saved.settings.approvals.insert(k, policy);
+                }
+            }
+
+            (snap, denied, resend)
+        };
+
+        self.persist().await?;
+        if is_denied || is_resend {
+            return Ok(snapshot.public_copy());
+        }
+
+        let reply = run(snapshot.clone()).await;
+        let made_link = !reply.is_error
+            && (snapshot.kinds.iter().any(|k| k == "share-link") || snapshot.kind == "share-link");
+        if made_link
+            && let Some(link) = reply.share_link {
+                self.share_links.insert(snapshot.id.clone(), link);
+            }
+        let result_text = if made_link {
+            SHARE_LINK_RESULT.to_string()
+        } else {
+            let first_line = reply.text.lines().next().unwrap_or("");
+            let truncated: String = first_line.chars().take(400).collect();
+            hide_share_secrets(&truncated)
+        };
+
+        let public = {
+            let mut inner = self.inner.lock().expect("dashboard lock poisoned");
+            let entry = inner
+                .saved
+                .approvals
+                .iter_mut()
+                .find(|a| a.id == id)
+                .ok_or_else(|| StoreError::dashboard(404, format!("No approval {id}.")))?;
+            entry.result = Some(ApprovalResult {
+                text: result_text,
+                is_error: reply.is_error,
+                job: reply.job,
+            });
+            entry.public_copy()
+        };
+        self.persist().await?;
+        Ok(public)
+    }
+
+    /// Withdraw a pending approval. Returns `Ok(None)` when not pending.
+    pub async fn cancel_approval(&self, id: &str) -> StoreResult<Option<ApprovalRecord>> {
+        let lower = id.to_ascii_lowercase();
+        let canceled = {
+            let mut inner = self.inner.lock().expect("dashboard lock poisoned");
+            let Some(entry) = inner
+                .saved
+                .approvals
+                .iter_mut()
+                .find(|a| a.id.to_ascii_lowercase() == lower)
+            else {
+                return Ok(None);
+            };
+            if entry.status != "pending" {
+                return Ok(None);
+            }
+            entry.status = "canceled".to_string();
+            entry.answered_at = Some(now_iso());
+            entry.result = Some(ApprovalResult {
+                text: "the agent withdrew it".to_string(),
+                is_error: false,
+                job: None,
+            });
+            entry.public_copy()
+        };
+        self.persist().await?;
+        Ok(Some(canceled))
+    }
+
+    pub fn get_approval(&self, id: &str) -> Option<ApprovalRecord> {
+        let lower = id.to_ascii_lowercase();
+        self.inner
+            .lock()
+            .expect("dashboard lock poisoned")
+            .saved
+            .approvals
+            .iter()
+            .find(|a| a.id.to_ascii_lowercase() == lower)
+            .cloned()
+    }
+
+    pub fn approvals(&self, project_id: Option<&str>) -> Vec<ApprovalRecord> {
+        self.inner
+            .lock()
+            .expect("dashboard lock poisoned")
+            .saved
+            .approvals
+            .iter()
+            .filter(|a| project_id.is_none_or(|pid| a.project_id.as_deref() == Some(pid)))
+            .map(ApprovalRecord::public_copy)
+            .collect()
+    }
+
+    pub fn pending_count(&self) -> usize {
+        self.inner
+            .lock()
+            .expect("dashboard lock poisoned")
+            .saved
+            .approvals
+            .iter()
+            .filter(|a| a.status == "pending")
+            .count()
+    }
+
+    /// Consume the in-memory share link created by an approved `share-link` action, once.
+    pub fn take_share_link(&self, approval_id: &str) -> Option<ShareLinkPayload> {
+        self.share_links.take(approval_id)
+    }
+}
+
+// ---- runtime.json --------------------------------------------------------------------------
+
+/// Connection file written by the desktop app (`runtime.json`, `0o600`, `<= 4096 B`, uid-owned,
+/// loopback `http://127.0.0.1:<port>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeInfo {
+    pub version: u32,
+    pub origin: String,
+    pub owner_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+}
+
+fn is_valid_loopback_origin(origin: &str) -> bool {
+    let Some(rest) = origin.strip_prefix("http://127.0.0.1:") else {
+        return false;
+    };
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    rest.parse::<u16>().is_ok_and(|port| port > 0)
+}
+
+fn is_valid_owner_token(token: &str) -> bool {
+    token.len() == 64 && token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Atomically write `runtime.json` with `0o600` permissions after verifying version, loopback
+/// origin, 64-char hex owner token, and `<= 4096 B` size cap.
+pub fn write_runtime_file(path: &Path, info: &RuntimeInfo) -> StoreResult<()> {
+    if info.version != RUNTIME_VERSION {
+        return Err(StoreError::coded(
+            "ERR_RUNTIME",
+            400,
+            "runtime.json version must be 1.",
+        ));
+    }
+    if !is_valid_loopback_origin(&info.origin) {
+        return Err(StoreError::coded(
+            "ERR_RUNTIME",
+            400,
+            "runtime.json origin must be http://127.0.0.1:<port>.",
+        ));
+    }
+    if !is_valid_owner_token(&info.owner_token) {
+        return Err(StoreError::coded(
+            "ERR_RUNTIME",
+            400,
+            "runtime.json ownerToken must be a 64-character lowercase hex digest.",
+        ));
+    }
+    let bytes = serde_json::to_vec(info)?;
+    if bytes.len() as u64 > RUNTIME_FILE_MAX_BYTES {
+        return Err(StoreError::coded(
+            "ERR_RUNTIME",
+            400,
+            "runtime.json cannot exceed 4096 bytes.",
+        ));
+    }
+    write_atomic(path, &bytes)?;
+    Ok(())
+}
+
+/// Strictly read and validate `runtime.json` (`backend/agent/client.mjs desktopConnection`):
+/// - Must be a regular file (never a symlink)
+/// - Size `<= 4096` bytes
+/// - Mode `(mode & 0o077) == 0` (owner-only permissions)
+/// - Owned by current user (`meta.uid() == getuid()`)
+/// - Valid JSON with `version == 1`, loopback `http://127.0.0.1:<port>`, 64-hex `ownerToken`.
+///
+/// Returns `None` if any security or format check fails.
+pub fn read_runtime_file(path: &Path) -> Option<RuntimeInfo> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+    if meta.len() > RUNTIME_FILE_MAX_BYTES {
+        return None;
+    }
+    if (meta.mode() & 0o077) != 0 {
+        return None;
+    }
+    if meta.uid() != current_uid() {
+        return None;
+    }
+    let text = fs::read_to_string(path).ok()?;
+    let info: RuntimeInfo = serde_json::from_str(&text).ok()?;
+    if info.version != RUNTIME_VERSION
+        || !is_valid_loopback_origin(&info.origin)
+        || !is_valid_owner_token(&info.owner_token)
+    {
+        return None;
+    }
+    Some(info)
+}

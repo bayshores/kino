@@ -1,0 +1,24 @@
+[package]
+name = "kino-parity"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+kino-schema = { workspace = true }
+kino-geom = { workspace = true }
+kino-text = { workspace = true }
+kino-anim = { workspace = true }
+kino-audio-plan = { workspace = true }
+kino-ops = { workspace = true }
+kino-blocks = { workspace = true }
+kino-quality = { workspace = true }
+kino-store = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+kino-agent = { workspace = true }
+kino-render-gpu = { workspace = true }
+tokio = { workspace = true }
+uuid = { workspace = true }

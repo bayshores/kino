@@ -1,0 +1,1571 @@
+//! Comprehensive unit tests for `kino-audio-plan` covering all 10 modules and 12 operations.
+
+use std::collections::{BTreeMap, HashMap};
+use std::f64::consts::PI;
+
+use kino_schema::{
+    create_document, create_layer, create_scene_with_id, Cue, CueKind, Document, Layer, LayerType,
+    Rhythm,
+};
+
+use crate::beats::{
+    analyze_beats, apply_detect_beats, bar_grid, bar_lines, downbeat_phase, move_beat_cues,
+    BeatAnalysis, DetectBeatsOp, SongSection,
+};
+use crate::captions::{
+    apply_add_captions, apply_placeholder_lyrics, caption_look_spec, format_srt, format_vtt,
+    is_caption_cue, page_events, page_script, page_words, parse_srt, parse_synced_lyrics,
+    parse_timestamp, parse_vtt, phrases_of, placeholder_text, placeholders_in, readable_phrases,
+    repair_sung_words, split_into_pages, subtitle_format, sung_lines, wrap_caption, AddCaptionsOp,
+    CaptionBoxOption, DefaultTextMeasurer, SubtitleEvent, SubtitleFormat, SyncedLyricLine,
+    SyncedLyricsInput, SUBTITLE_LIMITS,
+};
+use crate::common::{apply_set_cues, cue_slug, CueReplace, SetCueInput, SetCuesOp};
+use crate::keep_line::{
+    apply_keep_line, find_line, kept_ranges, lower_kept_line, match_key, KeepLineOp,
+    LINE_DOWN_NAME, LINE_MUTE_NAME, LINE_UP_NAME,
+};
+use crate::mix::{
+    apply_duck_audio, bed_loudness, cue_rise, duck_depth, duck_stretches, heard_loudness,
+    level_gain, line_evening, line_over_music, line_ways, loudness_over, quiet_share,
+    song_ending_readout, voice_leveling, BedSpec, DuckAudioOp, LineOverMusicInput, LoudnessCurve,
+    MixWindow, DUCK_NAME_DOWN, DUCK_NAME_UP, LINE_EVEN_LU,
+};
+use crate::music::{
+    apply_fit_music, apply_song_move_operation, apply_song_moves, build_music_map, dip_at,
+    fade_length, follow_dip, key_distance, key_of, peak_causes, snap_to_song, song_grid,
+    FitMusicOp, PeakPlace, PeakPlayingClip, SongBars, SongMoveActionHint, SongMoveKind, SongMoveOp,
+    SongMoveSpec, SongShape,
+};
+use crate::sequence::{
+    apply_add_sequence, plan_sequence, AddSequenceOp, SequenceSceneProps, TransitionConfig,
+    TransitionInput,
+};
+use crate::sfx::{
+    apply_place_sounds, catalog_level, centroid_at, centroid_track, classify_effect, duck_offer,
+    effect_room, family_of_sound, heard_text, is_laser_sweep, is_voice_heard, louder_sound,
+    name_and_use, octaves_apart, pick_for_hit, plan_sound_pass, short_of, sound_family,
+    sound_features, sound_placement, themes_called_for, transient_of, visible_actions, voice_words,
+    ClipActionEvent, HeardRecord, HitCandidate, PlaceSoundItem, PlaceSoundsOp, PoolSound,
+    SoundFacts, TechniqueUse, WaveformPeaks,
+};
+use crate::speech::{
+    apply_cut_speech, caption_words_from_speech, clip_lines, file_words, names_other_language,
+    plain_word, plan_cut_speech, read_clip_sound, shift_scene_ranges, sound_events, sound_moments,
+    speech_flags, speech_pieces, CaptionWord, CutSpeechOp, PausePace, PauseSetting, SoundWindow,
+    TimeSpan, Transcript, TranscriptWord,
+};
+use crate::sync::{
+    alias_clip_links, apply_place_broll, apply_sync_clips, concept_stems, current_lag,
+    footage_cue_time, link_lag, match_envelopes, record_clip_link, stem, sync_envelopes,
+    EnvelopeMatch, MatchOptions, PlaceBrollOp, ShotSpan, SyncClipsOp, SyncPoint, SYNC_SAMPLE_RATE,
+};
+
+fn make_word(text: &str, start: f64, end: f64, p: f64) -> TranscriptWord {
+    TranscriptWord {
+        text: text.to_string(),
+        start,
+        end,
+        p,
+        cut: None,
+        unclear: false,
+    }
+}
+
+fn make_audio_layer(id: &str, name: &str, src: &str, start: f64, dur: f64) -> Layer {
+    let mut l = create_layer(LayerType::Audio);
+    l.id = id.to_string();
+    l.name = name.to_string();
+    l.src = src.to_string();
+    l.media_start = start;
+    l.media_duration = dur;
+    l.media_source_duration = dur.max(60.0);
+    l.volume = 1.0;
+    l
+}
+
+fn make_video_layer(id: &str, name: &str, src: &str, start: f64, dur: f64) -> Layer {
+    let mut l = create_layer(LayerType::Video);
+    l.id = id.to_string();
+    l.name = name.to_string();
+    l.src = src.to_string();
+    l.media_start = start;
+    l.media_duration = dur;
+    l.media_source_duration = dur.max(60.0);
+    l.volume = 1.0;
+    l
+}
+
+fn flat_curve(seconds: f64, lufs: f64) -> LoudnessCurve {
+    let step = 0.1;
+    let n = (seconds / step).ceil() as usize + 2;
+    LoudnessCurve {
+        step,
+        momentary: vec![Some(lufs); n],
+    }
+}
+
+fn make_doc_with_scene(duration: f64) -> (Document, String) {
+    let mut doc = create_document();
+    let mut scene = create_scene_with_id("s1");
+    scene.width = 1920.0;
+    scene.height = 1080.0;
+    scene.duration = duration;
+    doc.scenes = vec![scene];
+    (doc, "s1".to_string())
+}
+
+// ============================================================================
+// 1. Speech & Transcript Engine Tests
+// ============================================================================
+
+#[test]
+fn speech_flags_detects_fillers_repeats_pauses_and_low_confidence() {
+    let tx = Transcript {
+        words: vec![
+            make_word("Hello", 0.0, 0.3, 0.98),
+            make_word("um", 0.35, 0.5, 0.92),
+            make_word("the", 0.55, 0.7, 0.95),
+            make_word("the", 0.75, 0.9, 0.95),
+            make_word("like", 0.95, 1.1, 0.90),
+            make_word("mumble", 2.0, 2.3, 0.25),
+        ],
+        ..Transcript::default()
+    };
+    let words = file_words(&tx, None);
+    let flags = speech_flags(&words);
+    assert_eq!(flags.filler, vec![vec![1]]);
+    assert_eq!(flags.repeat, vec![vec![2]]);
+    assert_eq!(flags.maybe, vec![vec![4]]);
+    assert_eq!(flags.low, vec![vec![5]]);
+    assert_eq!(flags.pause.len(), 1);
+    assert_eq!(flags.pause[0].before, 5);
+    assert!(flags.pause[0].seconds >= 0.85);
+}
+
+#[test]
+fn speech_read_clip_sound_handles_foreign_language_and_cjk_no_space() {
+    assert!(names_other_language("[speaking in Japanese]"));
+    assert!(!names_other_language("[laughter]"));
+
+    let tx = Transcript {
+        language: Some("ja".to_string()),
+        language_p: Some(0.95),
+        words: vec![
+            make_word("こんにちは", 1.0, 1.4, 0.9),
+            make_word("世界", 1.45, 1.8, 0.9),
+        ],
+        ..Transcript::default()
+    };
+    let summary = read_clip_sound(&tx);
+    assert!(summary.other_language);
+    assert_eq!(summary.lines.len(), 1);
+    assert_eq!(summary.lines[0].text, "こんにちは世界");
+}
+
+#[test]
+fn speech_caption_words_applies_fixes_and_filters_fillers() {
+    let tx = Transcript {
+        words: vec![
+            make_word("Um", 0.0, 0.2, 0.95),
+            make_word("keeno", 0.3, 0.6, 0.90),
+            make_word("ships", 0.7, 1.0, 0.98),
+        ],
+        ..Transcript::default()
+    };
+    let words = file_words(&tx, None);
+    let mut fix = BTreeMap::new();
+    fix.insert("keeno".to_string(), "kino".to_string());
+    fix.insert("missing".to_string(), "nope".to_string());
+    let res = caption_words_from_speech(&words, &fix).unwrap();
+    assert_eq!(res.words.len(), 2);
+    assert_eq!(res.words[0].text, "kino");
+    assert_eq!(res.words[1].text, "ships");
+    assert_eq!(res.fixed, 1);
+    assert_eq!(res.left, 1);
+    assert_eq!(res.unused, vec!["missing"]);
+}
+
+#[test]
+fn speech_plan_and_apply_cut_speech_splits_non_destructively_and_ripples() {
+    let (mut doc, sid) = make_doc_with_scene(10.0);
+    let mut voice = make_video_layer("v1", "Interview", "interview.mp4", 0.0, 6.0);
+    voice.media_source_duration = 6.0;
+    let mut badge = create_layer(LayerType::Rectangle);
+    badge.id = "r1".to_string();
+    badge.name = "Badge".to_string();
+    badge.animations.push(crate::common::make_visibility_anim(true, 4.0));
+    doc.scenes[0].layers.push(voice);
+    doc.scenes[0].layers.push(badge);
+
+    let tx = Transcript {
+        words: vec![
+            make_word("We", 0.2, 0.5, 0.99),
+            make_word("um", 0.6, 1.2, 0.95),
+            make_word("ship", 1.3, 1.8, 0.99),
+            make_word("fast.", 3.5, 4.0, 0.99),
+        ],
+        duration: Some(6.0),
+        ..Transcript::default()
+    };
+
+    let op = CutSpeechOp {
+        scene_id: sid.clone(),
+        layer_id: "v1".to_string(),
+        words: Some(vec![1]),
+        spans: None,
+        pauses: Some(PauseSetting::Pace(PausePace::Tight)),
+        restore: None,
+        ripple: Some(true),
+        morph: None,
+        transcript: tx,
+    };
+    let (planned_doc, plan_receipt) = plan_cut_speech(&doc, &op).unwrap();
+    assert!(plan_receipt.removed.unwrap_or(0.0) > 0.5);
+    assert!(plan_receipt.pieces >= 2);
+    assert!(planned_doc.scenes[0].duration < 10.0);
+
+    let receipt = apply_cut_speech(&mut doc, &op).unwrap();
+    assert!(receipt.pieces >= 2);
+    assert!(receipt.removed.unwrap_or(0.0) > 0.5);
+    assert!(doc.scenes[0].duration < 10.0);
+    let pieces = speech_pieces(&doc.scenes[0], &doc.scenes[0].layers[0]);
+    assert_eq!(pieces.len(), receipt.pieces);
+}
+
+#[test]
+fn speech_shift_scene_ranges_shifts_positively() {
+    let (mut doc, _) = make_doc_with_scene(10.0);
+    let mut l1 = create_layer(LayerType::Text);
+    l1.id = "t1".to_string();
+    l1.name = "Title".to_string();
+    l1.animations.push(crate::common::make_visibility_anim(true, 5.0));
+    doc.scenes[0].layers.push(l1);
+    doc.cues = Some(vec![crate::common::make_cue("mark", 6.0, CueKind::Marker)]);
+
+    let res = shift_scene_ranges(&mut doc, "s1", 2.0, 1.5).unwrap();
+    assert!(res.shift.contains("+1.5"));
+    assert_eq!(doc.scenes[0].duration, 11.5);
+    assert_eq!(doc.scenes[0].layers[0].animations[0].start(), 6.5);
+    assert_eq!(doc.cues.as_ref().unwrap()[0].time, 7.5);
+}
+
+#[test]
+fn speech_sound_events_and_moments_join_and_rank_windows() {
+    let windows = vec![
+        SoundWindow {
+            t: 0.0,
+            d: 1.0,
+            top: vec![("laughter".to_string(), 0.8), ("chuckle".to_string(), 0.6)],
+            db: Some(-18.0),
+        },
+        SoundWindow {
+            t: 1.0,
+            d: 1.0,
+            top: vec![("laughter".to_string(), 0.85)],
+            db: Some(-16.0),
+        },
+    ];
+    let ev = sound_events(&windows, 0.5);
+    assert_eq!(ev.events.len(), 2);
+    let moments = sound_moments(&ev.events);
+    assert_eq!(moments.len(), 1);
+    assert_eq!(moments[0].name, "laughter");
+    assert_eq!(moments[0].start, 0.0);
+    assert_eq!(moments[0].end, 2.0);
+}
+
+// ============================================================================
+// 2. Keep-Line & Mix Leveling Tests
+// ============================================================================
+
+#[test]
+fn keep_line_fuzzy_matching_handles_punctuation_prefix_repeats_and_cjk() {
+    let words = vec![
+        CaptionWord { text: "I".into(), start: 0.0, end: 0.2 },
+        CaptionWord { text: "can't,".into(), start: 0.2, end: 0.5 },
+        CaptionWord { text: "I".into(), start: 0.5, end: 0.7 },
+        CaptionWord { text: "can't,".into(), start: 0.7, end: 1.0 },
+        CaptionWord { text: "I".into(), start: 1.0, end: 1.2 },
+        CaptionWord { text: "can't".into(), start: 1.2, end: 1.5 },
+        CaptionWord { text: "believe".into(), start: 1.5, end: 2.0 },
+        CaptionWord { text: "everything!".into(), start: 2.0, end: 2.5 },
+    ];
+    let m1 = find_line(&words, "I cant believe").unwrap();
+    assert_eq!(m1.words.len(), 3);
+    let m2 = find_line(&words, "believe every").unwrap();
+    assert_eq!(m2.words.len(), 2);
+    assert_eq!(m2.words[1].text, "everything!");
+    // Repeat folding: typed 4 repeats when 3 were said matches all 3 repeats
+    let m3 = find_line(&words, "I can't, I can't, I can't, I can't").unwrap();
+    assert_eq!(m3.words[0].at, 0.0);
+    assert_eq!(m3.words.last().unwrap().end, 1.5);
+    let m4 = find_line(&words, "I cant believe every single thing").unwrap();
+    assert!(m4.note.is_some());
+    assert_eq!(m4.words.len(), 3);
+
+    let cjk = vec![
+        CaptionWord { text: "今日".into(), start: 0.0, end: 0.4 },
+        CaptionWord { text: "は".into(), start: 0.4, end: 0.5 },
+        CaptionWord { text: "晴れ".into(), start: 0.5, end: 0.9 },
+    ];
+    let mcjk = find_line(&cjk, "今日は晴れ").unwrap();
+    assert_eq!(mcjk.words.len(), 3);
+    assert_eq!(match_key("Can't!"), "cant");
+}
+
+#[test]
+fn keep_line_gates_volume_adds_subtitle_ducks_music_and_lowers_receipt() {
+    let (mut doc, sid) = make_doc_with_scene(10.0);
+    let clip = make_video_layer("clip1", "Actor", "actor.mp4", 0.0, 10.0);
+    let music = make_audio_layer("song1", "Background Music", "song.mp3", 0.0, 10.0);
+    doc.scenes[0].layers.push(clip);
+    doc.scenes[0].layers.push(music);
+
+    let tx = Transcript {
+        words: vec![
+            make_word("Intro", 0.5, 0.9, 0.98),
+            make_word("Ship", 3.0, 3.3, 0.99),
+            make_word("it", 3.35, 3.6, 0.99),
+            make_word("today!", 3.65, 4.1, 0.99),
+            make_word("Outro", 7.0, 7.5, 0.98),
+        ],
+        ..Transcript::default()
+    };
+    let mut levels = HashMap::new();
+    levels.insert("clip1".to_string(), flat_curve(10.0, -24.0));
+    levels.insert("song1".to_string(), flat_curve(10.0, -14.0));
+
+    let op = KeepLineOp {
+        scene_id: sid,
+        layer_id: "clip1".to_string(),
+        line: Some("Ship it today".to_string()),
+        transcript: Some(tx),
+        levels,
+        ..KeepLineOp::default()
+    };
+    let mut receipt = apply_keep_line(&mut doc, &op, &DefaultTextMeasurer).unwrap();
+    assert_eq!(receipt.scene, [3.0, 4.1]);
+    assert_eq!(receipt.kept, 1);
+    assert!(receipt.mix.is_some());
+    assert!(receipt.ways.is_some());
+    assert_eq!(receipt.subtitle.status(), "added");
+
+    let clip_after = doc.scenes[0].layers.iter().find(|l| l.id == "clip1").unwrap();
+    let names: Vec<&str> = clip_after.animations.iter().map(|a| a.name()).collect();
+    assert!(names.contains(&LINE_MUTE_NAME));
+    assert!(names.contains(&LINE_UP_NAME));
+    assert!(names.contains(&LINE_DOWN_NAME));
+    assert_eq!(kept_ranges(clip_after).len(), 1);
+
+    let before_line = receipt.mix.as_ref().unwrap().line.unwrap();
+    assert!(lower_kept_line(&mut receipt, -2.5));
+    let after_line = receipt.mix.as_ref().unwrap().line.unwrap();
+    assert!((after_line - (before_line - 2.5)).abs() < 0.15);
+}
+
+#[test]
+fn mix_levels_ducking_and_readout_compute_accurate_lufs_and_envelopes() {
+    let over = line_over_music(
+        LineOverMusicInput {
+            line: -22.0,
+            around: Some(-14.0),
+            under: -14.0,
+            ceiling: Some(-12.0),
+        },
+        None,
+        false,
+    )
+    .unwrap();
+    assert!(over.gain > 0.0 && over.gain <= 12.0);
+    assert!(over.dip_db <= 0.0);
+
+    let ways = line_ways(LineOverMusicInput {
+        line: -24.0,
+        around: Some(-14.0),
+        under: -14.0,
+        ceiling: Some(-10.0),
+    })
+    .unwrap();
+    assert!(ways.lift.db > 0.0);
+    assert!(ways.dip.is_some());
+
+    let mut curve = flat_curve(5.0, -20.0);
+    for slot in &mut curve.momentary[10..15] {
+        *slot = Some(-12.0);
+    }
+    let evening = line_evening(
+        &curve,
+        &[
+            TimeSpan { start: 0.2, end: 0.7 },
+            TimeSpan { start: 1.0, end: 1.5 },
+            TimeSpan { start: 1.8, end: 2.3 },
+        ],
+        LINE_EVEN_LU,
+    )
+    .unwrap();
+    assert_eq!(evening.places.len(), 1);
+    assert!(evening.places[0].db < 0.0);
+
+    let (mut doc, sid) = make_doc_with_scene(10.0);
+    let song = make_audio_layer("song", "Song", "song.mp3", 0.0, 10.0);
+    let voice = make_audio_layer("vo", "Voice", "vo.wav", 0.0, 10.0);
+    doc.scenes[0].layers.push(song);
+    doc.scenes[0].layers.push(voice);
+
+    let mut speech = HashMap::new();
+    speech.insert(
+        "vo".to_string(),
+        Transcript {
+            words: vec![
+                make_word("Hello", 2.0, 2.5, 0.99),
+                make_word("world", 2.6, 3.2, 0.99),
+            ],
+            ..Transcript::default()
+        },
+    );
+    let duck_res = apply_duck_audio(
+        &mut doc,
+        &DuckAudioOp {
+            scene_id: sid,
+            layer_id: "song".to_string(),
+            under: vec!["vo".to_string()],
+            to: Some(0.35),
+            speech,
+            ..DuckAudioOp::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(duck_res.dips, 1);
+    let song_after = doc.scenes[0].layers.iter().find(|l| l.id == "song").unwrap();
+    assert!(song_after.animations.iter().any(|a| a.name() == DUCK_NAME_DOWN));
+    assert!(song_after.animations.iter().any(|a| a.name() == DUCK_NAME_UP));
+
+    let windows: Vec<MixWindow> = (0..40)
+        .map(|i| {
+            let t = i as f64 * 0.1;
+            MixWindow {
+                t,
+                m: Some(if t < 2.0 { -22.0 } else { -12.0 }),
+                peak: -2.0,
+            }
+        })
+        .collect();
+    let rise = cue_rise(&windows, 2.0, "drop", &[], Some(song_after));
+    assert!(rise.rise.unwrap() > 5.0);
+    let _ = (
+        bed_loudness,
+        duck_depth,
+        duck_stretches,
+        heard_loudness,
+        level_gain,
+        loudness_over,
+        quiet_share,
+        song_ending_readout,
+        voice_leveling,
+    );
+}
+
+// ============================================================================
+// 3. Beats & Music Tests
+// ============================================================================
+
+#[test]
+fn beats_analyze_synthetic_120_bpm_click_track_and_bar_grid() {
+    let sr = 22_050.0;
+    let duration = 8.0;
+    let total = (sr * duration) as usize;
+    let mut samples = vec![0.0_f32; total];
+    for beat_idx in 0..16 {
+        let start_s = beat_idx as f64 * 0.5 + 0.1;
+        let start = (start_s * sr) as usize;
+        let amp = if beat_idx % 4 == 0 { 0.95 } else { 0.55 };
+        for i in 0..900 {
+            if start + i < total {
+                let env = (-(i as f64) / 220.0).exp();
+                let freq = if beat_idx % 4 == 0 { 120.0 } else { 800.0 };
+                samples[start + i] +=
+                    (amp * env * (2.0 * PI * freq * i as f64 / sr).sin()) as f32;
+            }
+        }
+    }
+
+    let analysis = analyze_beats(&samples, sr);
+    let bpm = analysis.bpm.expect("expected detected BPM");
+    assert!((bpm - 120.0).abs() <= 3.0, "expected ~120 BPM, got {bpm}");
+    assert!(analysis.beats.len() >= 12);
+    assert!(analysis.confidence > 0.3);
+
+    let phase = downbeat_phase(&analysis, &[]);
+    assert!(phase < 4);
+    let bars = bar_lines(&analysis, &[]).unwrap();
+    assert!(!bars.lines.is_empty());
+    let grid = bar_grid(&analysis, &[]).unwrap();
+    assert!(grid.bar > 1.5 && grid.bar < 2.5);
+
+    let (mut doc, sid) = make_doc_with_scene(8.0);
+    doc.scenes[0]
+        .layers
+        .push(make_audio_layer("m1", "Track", "track.mp3", 0.0, 8.0));
+    let res = apply_detect_beats(
+        &mut doc,
+        &DetectBeatsOp {
+            scene_id: sid,
+            layer_id: "m1".to_string(),
+            analysis,
+            onsets: Some(true),
+            rhythm: Some(true),
+        },
+    )
+    .unwrap();
+    assert!(res.beats >= 12);
+    assert!(doc.rhythm.is_some());
+    assert!(doc.cues.as_ref().unwrap().iter().any(|c| c.kind == CueKind::Beat));
+
+    let mut starts_before = HashMap::new();
+    starts_before.insert("m1".to_string(), 0.0);
+    doc.scenes[0].layers[0].media_start = 1.0;
+    let moved = move_beat_cues(&mut doc, "s1", &starts_before, 8.0, None);
+    assert!(moved.is_some());
+}
+
+#[test]
+fn music_fit_music_map_keys_song_moves_and_peak_trim() {
+    // C major chroma profile (C, E, G strong) vs G major (G, B, D) vs A minor (A, C, E)
+    let c_maj = [1.0, 0.0, 0.2, 0.0, 0.8, 0.3, 0.0, 0.9, 0.0, 0.2, 0.0, 0.2];
+    let g_maj = [0.2, 0.0, 0.9, 0.0, 0.2, 0.0, 0.2, 1.0, 0.0, 0.2, 0.0, 0.8];
+    let a_min = [0.8, 0.0, 0.2, 0.0, 0.9, 0.2, 0.0, 0.2, 0.0, 1.0, 0.0, 0.2];
+    let kc = key_of(&c_maj).expect("C major key");
+    let kg = key_of(&g_maj).expect("G major key");
+    let ka = key_of(&a_min).expect("A minor key");
+    assert_eq!(kc.name, "C");
+    assert_eq!(kg.name, "G");
+    assert_eq!(ka.name, "Am");
+    assert_eq!(key_distance(Some(&kc), Some(&kg)), Some(1));
+    assert_eq!(key_distance(Some(&kc), Some(&ka)), Some(0));
+
+    let beats = BeatAnalysis {
+        version: 1,
+        duration: 20.0,
+        bpm: Some(120.0),
+        alt: None,
+        period: Some(0.5),
+        beats: (0..40).map(|i| i as f64 * 0.5).collect(),
+        onsets: Vec::new(),
+        confidence: 0.9,
+        note: None,
+    };
+    let bar_times: Vec<f64> = (0..10).map(|i| i as f64 * 2.0).collect();
+    let shape = SongShape {
+        sections: vec![
+            SongSection {
+                kind: "intro".into(),
+                at: 0.0,
+                weight: Some(0.4),
+                bar: Some(0),
+            },
+            SongSection {
+                kind: "drop".into(),
+                at: 8.0,
+                weight: Some(0.95),
+                bar: Some(4),
+            },
+            SongSection {
+                kind: "outro".into(),
+                at: 16.0,
+                weight: Some(0.3),
+                bar: Some(8),
+            },
+        ],
+        seams: Vec::new(),
+        seconds: Some(20.0),
+        whole: true,
+        bars: Some(SongBars {
+            lines: bar_times,
+            all: vec![-18.0, -18.0, -16.0, -14.0, -9.0, -9.0, -10.0, -10.0, -16.0, -18.0],
+            out: Vec::new(),
+            hits: Vec::new(),
+            last: None,
+        }),
+        voice: Vec::new(),
+        vocals: None,
+        chroma: None,
+        marks: Vec::new(),
+    };
+    let map = build_music_map(&shape, "Song").expect("expected music map");
+    assert!(!map.lines.is_empty());
+
+    let (mut doc, sid) = make_doc_with_scene(10.0);
+    let mut song = make_audio_layer("song", "Song", "song.mp3", 0.0, 20.0);
+    song.media_source_duration = 20.0;
+    doc.scenes[0].layers.push(song);
+
+    let fit_op = FitMusicOp {
+        scene_id: sid.clone(),
+        layer_id: "song".to_string(),
+        payoff: Some(4.0),
+        turn: None,
+        end: Some(10.0),
+        plan: None,
+        recut: false,
+        drop: None,
+        pinned: None,
+        shape,
+        analysis: beats,
+    };
+    let receipt = apply_fit_music(&mut doc, &fit_op).unwrap();
+    assert!(receipt.pieces >= 1);
+
+    doc.rhythm = Some(Rhythm {
+        bpm: 120.0,
+        offset: 0.0,
+    });
+    let grid = song_grid(&doc);
+    assert_eq!(grid.bpm, Some(120.0));
+    let _ = snap_to_song(&grid, 2.05, 30.0);
+
+    let move_res = apply_song_moves(
+        &mut doc,
+        &SongMoveOp {
+            scene_id: sid,
+            layer_id: Some("song".to_string()),
+            auto: false,
+            moves: vec![
+                SongMoveSpec {
+                    r#move: SongMoveKind::Gap,
+                    at: 4.0,
+                    beats: Some(0.5),
+                    slice: None,
+                    snap: Some(false),
+                    why: None,
+                },
+                SongMoveSpec {
+                    r#move: SongMoveKind::Muffle,
+                    at: 6.0,
+                    beats: Some(2.0),
+                    slice: None,
+                    snap: Some(false),
+                    why: None,
+                },
+            ],
+            actions: vec![SongMoveActionHint {
+                at: 4.0,
+                kind: "impact".to_string(),
+            }],
+            fps: Some(30.0),
+        },
+    )
+    .unwrap();
+    assert_eq!(move_res.moves.len(), 2);
+
+    // Dominant loud layer ("song") alone causes peak -> peak_causes identifies "song"
+    let place = PeakPlace {
+        at: 1.0,
+        from: 0.9,
+        to: 1.2,
+        factor: 0.75,
+        over_db: 2.0,
+        peak_dbtp: Some(1.0),
+        rest_dbfs: Vec::new(),
+        playing: vec![
+            PeakPlayingClip {
+                layer_id: "song".into(),
+                name: Some("Song".into()),
+                peak_dbfs: Some(0.0),
+            },
+            PeakPlayingClip {
+                layer_id: "sfx".into(),
+                name: Some("SFX".into()),
+                peak_dbfs: Some(-10.0),
+            },
+        ],
+    };
+    let causes = peak_causes(&place).expect("expected single dominant cause");
+    assert!(causes.contains_key("song"));
+    assert!(!causes.contains_key("sfx"));
+
+    // Two equally hot layers: neither alone can fix peak within MIN_CAUSE_FACTOR -> None
+    let both_hot = PeakPlace {
+        playing: vec![
+            PeakPlayingClip {
+                layer_id: "song".into(),
+                name: Some("Song".into()),
+                peak_dbfs: Some(-1.0),
+            },
+            PeakPlayingClip {
+                layer_id: "sfx".into(),
+                name: Some("SFX".into()),
+                peak_dbfs: Some(-2.0),
+            },
+        ],
+        ..place
+    };
+    assert!(peak_causes(&both_hot).is_none());
+
+    let layer_for_dip = make_audio_layer("d1", "D1", "d1.mp3", 0.0, 5.0);
+    let dip_anims = dip_at(&layer_for_dip, 1.0, 1.5, 0.5, 5.0).unwrap();
+    assert!(!dip_anims.is_empty());
+    let follow_anims = follow_dip(&layer_for_dip, &[(1.0, 1.5, 0.5)], 5.0).unwrap();
+    assert!(!follow_anims.is_empty());
+    let _ = (fade_length, apply_song_move_operation);
+}
+
+// ============================================================================
+// 4. SFX, Clip Sync, B-Roll, Footage Cues, Sequence Tests
+// ============================================================================
+
+#[test]
+fn sfx_features_classification_families_and_place_sounds() {
+    let sr = 22_050.0;
+    let sine: Vec<f32> = (0..11_025)
+        .map(|i| (0.8 * (2.0 * PI * 1000.0 * i as f64 / sr).sin()) as f32)
+        .collect();
+    let feat = sound_features(&sine, sr).unwrap();
+    assert!(feat.tonality >= 0.35);
+    assert_eq!(classify_effect(&feat), Some("tone"));
+    assert!(!is_laser_sweep(feat.tonality, feat.fall));
+
+    let chirp: Vec<f32> = (0..3_000)
+        .map(|i| {
+            let t = i as f64 / sr;
+            let freq = 3000.0 * (0.1_f64).powf(t / 0.13);
+            (0.8 * (2.0 * PI * freq * t).sin()) as f32
+        })
+        .collect();
+    let cfeat = sound_features(&chirp, sr).unwrap();
+    assert!(
+        cfeat.fall >= 12,
+        "expected laser fall >= 12 st, got {}",
+        cfeat.fall
+    );
+    assert!(is_laser_sweep(cfeat.tonality, cfeat.fall));
+
+    let track = centroid_track(&sine, sr, 0.1, 0.5);
+    let c_at = centroid_at(Some(&track), 0.2);
+    assert!((c_at - 1000).abs() < 150);
+    assert!(octaves_apart(1000.0, 2000.0) > 0.99);
+    let cands = vec![
+        HitCandidate { id: "dark".into(), centroid: Some(300.0) },
+        HitCandidate { id: "mid".into(), centroid: Some(1050.0) },
+    ];
+    let picked = pick_for_hit(&cands, 1000.0, &HashMap::new(), None, 2).unwrap();
+    assert_eq!(picked.id, "mid");
+
+    let themes = themes_called_for("retro gaming vibe, no lasers please", "cartoon");
+    assert_eq!(themes.asked, vec!["game"]);
+    assert!(themes.refused.contains(&"sci-fi".to_string()));
+    assert!(themes.refused.contains(&"cartoon".to_string()));
+
+    let fam = sound_family(
+        "cinematic bass boom",
+        &[("boom".to_string(), 0.9)],
+        Some(&SoundFacts {
+            seconds: 0.8,
+            tonality: 0.1,
+            centroid: 200,
+            fall: 0,
+            kind: Some("impact".to_string()),
+        }),
+    );
+    assert_eq!(fam, "impact");
+    assert_eq!(family_of_sound("laser_01", "zap", None), "sci-fi");
+
+    let voice_rec = HeardRecord {
+        words: "child giggling".into(),
+        family: "whoosh".into(),
+        ..HeardRecord::default()
+    };
+    assert!(is_voice_heard(&voice_rec));
+    assert!(voice_words(&voice_rec).contains("laugh"));
+    assert!(heard_text(&voice_rec).unwrap().starts_with("whoosh:"));
+    let (nm, us) = name_and_use("Sound: Laser blast. Use: Sci-fi weapon effects.");
+    assert_eq!(nm, "Laser blast");
+    assert_eq!(us, "Sci-fi weapon effects");
+
+    let mut found = HashMap::new();
+    found.insert(
+        "whip-pan".to_string(),
+        vec![TechniqueUse { at: 2.0, item_id: Some("l1".to_string()) }],
+    );
+    let events = vec![ClipActionEvent {
+        kind: "impact".to_string(),
+        at: 4.0,
+        from: None,
+        layer: Some("l2".to_string()),
+    }];
+    let cues = vec![
+        Cue {
+            name: "onset-1".into(),
+            time: 2.02,
+            kind: CueKind::Onset,
+            weight: Some(0.9),
+            layer: None,
+            media: None,
+            band: None,
+            rank: None,
+            downbeat: None,
+            fitted: None,
+            extra: BTreeMap::new(),
+        },
+        Cue {
+            name: "onset-2".into(),
+            time: 4.0,
+            kind: CueKind::Accent,
+            weight: Some(0.95),
+            layer: None,
+            media: None,
+            band: None,
+            rank: None,
+            downbeat: None,
+            fitted: None,
+            extra: BTreeMap::new(),
+        },
+    ];
+    let va = visible_actions(&found, &events, &cues, 30.0, 12);
+    assert_eq!(va.actions.len(), 2);
+    assert!(va.actions[0].song_hit);
+    let plan = plan_sound_pass(&va.all, &cues, 30.0, 10.0, &[], None);
+    assert_eq!(plan.place.len(), 2);
+
+    let peaks = WaveformPeaks {
+        peaks: vec![0.1, 0.3, 1.0, 0.4, 0.1],
+        seconds_per_peak: 0.05,
+    };
+    assert_eq!(transient_of(Some(&peaks)), 0.1);
+    let room = effect_room(1.3, 0.8, 0.7, 0.95).unwrap();
+    assert!(room.gain <= 1.0 && room.factor <= 1.0);
+    assert_eq!(catalog_level(None, Some(-2.0)), Some(-14.0));
+
+    let (mut doc, sid) = make_doc_with_scene(10.0);
+    doc.scenes[0]
+        .layers
+        .push(make_audio_layer("song", "Song", "song.mp3", 0.0, 10.0));
+    let mut levels = HashMap::new();
+    levels.insert("song".to_string(), flat_curve(10.0, -14.0));
+    let place_res = apply_place_sounds(
+        &mut doc,
+        &PlaceSoundsOp {
+            scene_id: sid,
+            sounds: vec![PlaceSoundItem {
+                at: 2.0,
+                kind: Some("whoosh".into()),
+                action: Some("a1".into()),
+                tags: vec!["whip-pan".into()],
+                src: "whoosh.wav".into(),
+                name: Some("Whoosh".into()),
+                duration: Some(0.8),
+                peaks: Some(peaks),
+                curve: Some(flat_curve(1.0, -18.0)),
+                peak: Some(-4.0),
+                level: Some(-18.0),
+                under: None,
+                swell: false,
+                pool: vec![PoolSound {
+                    id: "big-whoosh".into(),
+                    level: Some(-10.0),
+                    family: Some("whoosh".into()),
+                }],
+                heard: None,
+                theme_asked: false,
+            }],
+            beds: vec!["song".into()],
+            levels,
+            under: None,
+            pass: None,
+            pump: true,
+            song: Some("song".into()),
+            song_moves: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(place_res.placed, 1);
+    assert!(doc.scenes[0].layers.iter().any(|l| l.id == "sfx-whoosh-1"));
+
+    let _ = (
+        sound_placement,
+        louder_sound,
+        short_of,
+        duck_offer,
+        BedSpec {
+            curve: &flat_curve(2.0, -14.0),
+            layer: &doc.scenes[0].layers[0],
+            range: kino_anim::MediaPlaybackRange {
+                start: 0.0,
+                end: 2.0,
+                offset: 0.0,
+                duration: 2.0,
+                remapped: false,
+            },
+        },
+    );
+}
+
+#[test]
+fn sync_envelopes_matches_time_shifted_signal_and_applies_sync_clips() {
+    let sr = SYNC_SAMPLE_RATE;
+    let total = sr * 6;
+    let pulse_times = [0.4, 1.15, 1.6, 2.35, 3.1, 4.05, 4.7];
+    let mut base = vec![0.0_f32; total];
+    for (idx, &pt) in pulse_times.iter().enumerate() {
+        let start = (pt * sr as f64) as usize;
+        let freq = 400.0 + idx as f64 * 350.0;
+        for i in 0..800 {
+            if start + i < total {
+                let env = (-(i as f64) / 200.0).exp();
+                base[start + i] +=
+                    (0.8 * env * (2.0 * PI * freq * i as f64 / sr as f64).sin()) as f32;
+            }
+        }
+    }
+    let shift_samples = (0.75 * sr as f64) as usize;
+    let shifted: Vec<f32> = base[shift_samples..total].to_vec();
+
+    let env_a = sync_envelopes(&base, sr).unwrap();
+    let env_b = sync_envelopes(&shifted, sr).unwrap();
+    let matched = match_envelopes(&env_a, &env_b, MatchOptions::default());
+    let offset = matched.offset.expect("expected valid sync offset");
+    assert!(
+        (offset - 0.75).abs() < 0.05,
+        "expected offset ~0.75s, got {offset}"
+    );
+    assert!(
+        matched.confidence >= 0.4,
+        "expected confidence >= 0.4, got {}",
+        matched.confidence
+    );
+
+    let (mut doc, sid) = make_doc_with_scene(10.0);
+    let cam_a = make_video_layer("cam_a", "Cam A", "cam_a.mp4", 0.0, 8.0);
+    let cam_b = make_video_layer("cam_b", "Cam B", "cam_b.mp4", 0.0, 8.0);
+    doc.scenes[0].layers.push(cam_a);
+    doc.scenes[0].layers.push(cam_b);
+
+    let receipt = apply_sync_clips(
+        &mut doc,
+        &SyncClipsOp {
+            scene_id: sid,
+            layer_id: "cam_b".into(),
+            to_id: "cam_a".into(),
+            at: Some(SyncPoint { layer: 2.5, to: 1.0 }),
+            envelope_match: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(receipt.by, "at");
+    let cam_b_after = doc.scenes[0].layers.iter().find(|l| l.id == "cam_b").unwrap();
+    let cam_a_after = doc.scenes[0].layers.iter().find(|l| l.id == "cam_a").unwrap();
+    assert!((current_lag(cam_b_after, cam_a_after) - 1.5).abs() < 1e-3);
+    assert_eq!(
+        link_lag(doc.clip_links.as_deref(), "cam_a.mp4", "cam_b.mp4"),
+        Some(1.5)
+    );
+
+    alias_clip_links(&mut doc, "cam_b.mp4", "cam_b_clean.mp4");
+    assert_eq!(
+        link_lag(doc.clip_links.as_deref(), "cam_a.mp4", "cam_b_clean.mp4"),
+        Some(1.5)
+    );
+    let _ = (
+        EnvelopeMatch {
+            offset: None,
+            confidence: 0.0,
+            overlap: 0.0,
+            reason: None,
+        },
+        record_clip_link,
+    );
+}
+
+#[test]
+fn broll_footage_cues_set_cues_and_sequence_work_end_to_end() {
+    assert_eq!(stem("running"), "run");
+    assert_eq!(stem("Cities'"), "city");
+    assert_eq!(
+        concept_stems("Fresh coffee beans in the morning"),
+        vec!["fresh", "coffe", "bean", "morn"]
+    );
+
+    let (mut doc, sid) = make_doc_with_scene(10.0);
+    let voice = make_audio_layer("vo", "Voice", "vo.wav", 0.0, 10.0);
+    let broll = make_video_layer("br1", "Coffee Shot", "coffee.mp4", 0.0, 3.0);
+    doc.scenes[0].layers.push(voice);
+    doc.scenes[0].layers.push(broll);
+
+    let tx = Transcript {
+        words: vec![
+            make_word("Start", 0.2, 0.5, 0.99),
+            make_word("with", 0.6, 0.8, 0.99),
+            make_word("roasted", 2.0, 2.4, 0.99),
+            make_word("coffee", 2.5, 2.9, 0.99),
+            make_word("beans.", 3.0, 3.5, 0.99),
+            make_word("Next", 5.0, 5.4, 0.99),
+        ],
+        ..Transcript::default()
+    };
+    let mut shots = HashMap::new();
+    shots.insert(
+        "br1".to_string(),
+        vec![
+            ShotSpan { start: 0.0, end: 0.8 },
+            ShotSpan { start: 2.0, end: 6.0 },
+        ],
+    );
+    let res = apply_place_broll(
+        &mut doc,
+        &PlaceBrollOp {
+            scene_id: sid,
+            speech_id: "vo".into(),
+            layer_ids: vec!["br1".into()],
+            about: vec!["coffee beans".into()],
+            lead: Some(0.2),
+            transcript: Some(tx),
+            shots,
+        },
+    )
+    .unwrap();
+    assert_eq!(res.placed.len(), 1);
+    let br_after = doc.scenes[0].layers.iter().find(|l| l.id == "br1").unwrap();
+    assert!((br_after.media_start - 2.3).abs() < 0.05);
+    assert!((br_after.media_offset - 2.04).abs() < 0.05);
+
+    let placed = footage_cue_time(&doc, "br1", 3.04).unwrap();
+    assert!(placed.shown);
+    assert!((placed.time - (br_after.media_start + 1.0)).abs() < 0.05);
+
+    apply_set_cues(
+        &mut doc,
+        &SetCuesOp {
+            cues: vec![
+                SetCueInput {
+                    name: "intro".into(),
+                    time: Some(0.5),
+                    kind: Some(CueKind::Marker),
+                    layer: None,
+                    media: None,
+                },
+                SetCueInput {
+                    name: "pour".into(),
+                    time: None,
+                    kind: Some(CueKind::Marker),
+                    layer: Some("br1".into()),
+                    media: Some(3.04),
+                },
+            ],
+            replace: Some(CueReplace::All(true)),
+            remove: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert_eq!(doc.cues.as_ref().unwrap().len(), 2);
+
+    let mut seq_doc = create_document();
+    let mut s1 = create_scene_with_id("s1");
+    s1.name = "Part 1".into();
+    s1.width = 1920.0;
+    s1.height = 1080.0;
+    s1.duration = 4.0;
+    let mut s2 = create_scene_with_id("s2");
+    s2.name = "Part 2".into();
+    s2.width = 1920.0;
+    s2.height = 1080.0;
+    s2.duration = 5.0;
+    seq_doc.scenes = vec![s1, s2];
+
+    let seq_op = AddSequenceOp {
+        scenes: vec!["s1".into(), "s2".into()],
+        transition: Some(TransitionInput::Config(TransitionConfig {
+            kind: Some("whip".into()),
+            duration: Some(0.5),
+            direction: Some("left".into()),
+            ..TransitionConfig::default()
+        })),
+        transitions: None,
+        background: None,
+        properties: SequenceSceneProps {
+            id: Some("seq1".into()),
+            name: Some("Master Cut".into()),
+        },
+    };
+    let plan = plan_sequence(&seq_doc, &seq_op).unwrap();
+    assert_eq!(plan.scene.duration, 8.5);
+    assert_eq!(plan.scene.layers.len(), 2);
+    let rep = apply_add_sequence(&mut seq_doc, &seq_op).unwrap();
+    assert_eq!(rep.duration, 8.5);
+    assert_eq!(seq_doc.scenes.len(), 3);
+    assert!(seq_doc.scenes[0].is_component);
+    assert!(seq_doc.scenes[1].is_component);
+}
+
+// ============================================================================
+// 5. Captions, Subtitles, Paging & Lyrics Tests
+// ============================================================================
+
+#[test]
+fn subtitles_srt_and_vtt_parse_and_format_round_trip() {
+    assert_eq!(parse_timestamp("01:02:03,450"), Some(3723.45));
+    assert_eq!(parse_timestamp("02:03.5"), Some(123.5));
+    assert_eq!(parse_timestamp("bad"), None);
+
+    let srt = "1\n00:00:01,000 --> 00:00:03,500\n<i>Hello</i> world!\n\n2\n00:00:04,000 --> 00:00:06,250\nSecond line\nwith two rows\n";
+    assert_eq!(subtitle_format(srt), SubtitleFormat::Srt);
+    let parsed_srt = parse_srt(srt).unwrap();
+    assert_eq!(parsed_srt.len(), 2);
+    assert_eq!(parsed_srt[0].text, "Hello world!");
+    assert_eq!(parsed_srt[1].text, "Second line\nwith two rows");
+
+    let out_srt = format_srt(&parsed_srt);
+    let reparsed = parse_srt(&out_srt).unwrap();
+    assert_eq!(reparsed.len(), 2);
+    assert_eq!(reparsed[0].start, 1.0);
+    assert_eq!(reparsed[0].end, 3.5);
+
+    let vtt = "WEBVTT\n\nNOTE ignore me\n\n00:00:00.500 --> 00:00:02.000\nHello <00:00:01.000>world &amp; friends\n";
+    assert_eq!(subtitle_format(vtt), SubtitleFormat::Vtt);
+    let parsed_vtt = parse_vtt(vtt).unwrap();
+    assert_eq!(parsed_vtt.len(), 1);
+    assert_eq!(parsed_vtt[0].text, "Hello world & friends");
+    let inline = parsed_vtt[0].words.as_ref().unwrap();
+    assert_eq!(inline.len(), 4);
+    assert_eq!(inline[0].start, 0.5);
+    assert_eq!(inline[1].start, 1.0);
+
+    let out_vtt = format_vtt(&[SubtitleEvent {
+        start: 1.0,
+        end: 2.5,
+        text: "A -> B & <tag>".into(),
+        words: None,
+    }]);
+    assert!(out_vtt.starts_with("WEBVTT\n\n"));
+    assert!(out_vtt.contains("&amp;"));
+    assert!(out_vtt.contains("&lt;tag&gt;"));
+}
+
+#[test]
+fn caption_paging_wrapping_looks_and_apply_add_captions() {
+    let wrapped = wrap_caption(
+        &[
+            "This", "is", "a", "slightly", "longer", "caption", "that", "needs", "two", "lines.",
+        ],
+        SUBTITLE_LIMITS,
+        |_| true,
+    )
+    .unwrap();
+    assert_eq!(wrapped.len(), 2);
+
+    let pages = split_into_pages(
+        "This is a very long sentence with plenty of words so that it definitely has to be split across multiple two-line subtitle pages for comfortable reading.",
+        SUBTITLE_LIMITS,
+        |_| true,
+    )
+    .unwrap();
+    assert!(pages.len() >= 2);
+
+    let ev_paged = page_events(
+        &[SubtitleEvent {
+            start: 0.0,
+            end: 3.0,
+            text: "Short subtitle event".into(),
+            words: None,
+        }],
+        30.0,
+        "fit",
+        SUBTITLE_LIMITS,
+        |_| true,
+    )
+    .unwrap();
+    assert_eq!(ev_paged.pages.len(), 1);
+
+    let script = page_script(
+        "First short line.\n\nSecond short line.",
+        0.0,
+        6.0,
+        30.0,
+        SUBTITLE_LIMITS,
+        |_| true,
+    )
+    .unwrap();
+    assert_eq!(script.pages.len(), 2);
+
+    let words = vec![
+        CaptionWord { text: "Ship".into(), start: 0.2, end: 0.4 },
+        CaptionWord { text: "fast".into(), start: 0.42, end: 0.6 },
+        CaptionWord { text: "every".into(), start: 0.65, end: 0.85 },
+        CaptionWord { text: "single".into(), start: 0.9, end: 1.1 },
+        CaptionWord { text: "day.".into(), start: 1.15, end: 1.4 },
+        CaptionWord { text: "Now.".into(), start: 2.5, end: 2.8 },
+    ];
+    let pw = page_words(&words, 30.0, SUBTITLE_LIMITS, None, |_| true).unwrap();
+    assert!(!pw.pages.is_empty());
+
+    let grouped = phrases_of(&words, 3);
+    assert_eq!(grouped.len(), 3);
+    let readable = readable_phrases(&grouped, 3, |_| 0.2, 0.0, 2.0 / 30.0);
+    assert!(!readable.is_empty());
+
+    let (mut doc, sid) = make_doc_with_scene(6.0);
+    assert!(caption_look_spec("pop").is_some());
+    let rep_page = apply_add_captions(
+        &mut doc,
+        &AddCaptionsOp {
+            scene_id: sid.clone(),
+            name: Some("subs".into()),
+            words: Some(words.clone()),
+            look: Some("subtitle".into()),
+            ..AddCaptionsOp::default()
+        },
+        30.0,
+        None,
+        &DefaultTextMeasurer,
+    )
+    .unwrap();
+    assert!(rep_page.pages >= 1);
+    assert!(!rep_page.replaced);
+    let slug = cue_slug("subs", 80);
+    assert!(doc.cues.as_ref().unwrap().iter().any(|c| is_caption_cue(c, &slug)));
+
+    let rep_phrase = apply_add_captions(
+        &mut doc,
+        &AddCaptionsOp {
+            scene_id: sid,
+            name: Some("subs".into()),
+            words: Some(words),
+            look: Some("pop".into()),
+            box_opt: Some(CaptionBoxOption::Disabled(false)),
+            ..AddCaptionsOp::default()
+        },
+        30.0,
+        None,
+        &DefaultTextMeasurer,
+    )
+    .unwrap();
+    assert!(rep_phrase.replaced);
+    assert!(rep_phrase.phrases.unwrap_or(0) >= 1);
+}
+
+#[test]
+fn lyrics_placeholders_lrc_parsing_and_whisper_repair() {
+    assert_eq!(placeholder_text("Lyric line 1"), Some("a numbered stand-in"));
+    assert_eq!(placeholder_text("Lorem ipsum dolor"), Some("lorem ipsum"));
+    assert_eq!(placeholder_text("Timeline"), None);
+
+    let ph = placeholders_in(&[
+        ("l1".into(), "Item 1".into()),
+        ("l2".into(), "Item 2".into()),
+        ("l3".into(), "Real headline".into()),
+    ]);
+    assert_eq!(ph.len(), 2);
+
+    let lrc = "[ar:Artist]\n[00:01.50]First sung line.\n[00:04.00][00:08.00]Chorus line!\n[00:10.00]♪\n";
+    let synced = parse_synced_lyrics(lrc);
+    assert_eq!(synced.len(), 3);
+    assert_eq!(synced[0].text, "First sung line");
+    assert_eq!(synced[0].start, 1.5);
+    assert_eq!(synced[2].start, 8.0);
+
+    let mut bad_words: Vec<TranscriptWord> = ["we", "run", "the", "night", "with", "fire"]
+        .iter()
+        .enumerate()
+        .map(|(i, w)| make_word(w, i as f64 * 0.4, (i + 1) as f64 * 0.4, 0.95))
+        .collect();
+    for (i, w) in ["we", "run", "the", "night", "with", "fire", "now", "forever"]
+        .iter()
+        .enumerate()
+    {
+        let s = 3.0 + i as f64 * 0.02;
+        bad_words.push(make_word(w, s, s + 0.02, 0.8));
+    }
+    let repaired = repair_sung_words(&bad_words);
+    assert_eq!(repaired.looped, 6);
+    assert_eq!(repaired.spread, 2);
+
+    let (mut doc, sid) = make_doc_with_scene(10.0);
+    let song = make_audio_layer("song", "Song", "song.mp3", 0.0, 10.0);
+    let mut t1 = create_layer(LayerType::Text);
+    t1.id = "t1".into();
+    t1.name = "Lyric 1".into();
+    t1.text = "Lyric line 1".into();
+    t1.width = 800.0;
+    t1.height = 120.0;
+    t1.font_size = 48.0;
+    let mut t2 = t1.clone();
+    t2.id = "t2".into();
+    t2.name = "Lyric 2".into();
+    t2.text = "Lyric line 2".into();
+    t2.animations.push(crate::common::make_visibility_anim(true, 4.0));
+    doc.scenes[0].layers.extend([song, t1, t2]);
+
+    let receipt = apply_placeholder_lyrics(
+        &mut doc,
+        &AddCaptionsOp {
+            scene_id: sid,
+            speech_id: Some("song".into()),
+            replace: Some("placeholders".into()),
+            lyrics: Some(SyncedLyricsInput {
+                source: "lrclib".into(),
+                title: Some("Track".into()),
+                artist: Some("Band".into()),
+                lines: vec![
+                    SyncedLyricLine { text: "First sung line".into(), start: 1.0 },
+                    SyncedLyricLine { text: "Second sung line".into(), start: 4.5 },
+                ],
+            }),
+            ..AddCaptionsOp::default()
+        },
+        &DefaultTextMeasurer,
+    )
+    .unwrap();
+    assert_eq!(receipt.replaced, 2);
+    assert_eq!(
+        doc.scenes[0].layers.iter().find(|l| l.id == "t1").unwrap().text,
+        "First sung line"
+    );
+    assert_eq!(
+        doc.scenes[0].layers.iter().find(|l| l.id == "t2").unwrap().text,
+        "Second sung line"
+    );
+    let _ = (sung_lines, clip_lines, plain_word);
+}
+
+#[test]
+fn keep_line_dropout_beat_return_and_gain_lift() {
+    let (mut doc, sid) = make_doc_with_scene(10.0);
+    let clip = make_video_layer("clip1", "Actor", "actor.mp4", 0.0, 10.0);
+    let music = make_audio_layer("song1", "Music", "song.mp3", 0.0, 10.0);
+    doc.scenes[0].layers.extend([clip, music]);
+
+    let tx = Transcript {
+        words: vec![
+            make_word("Watch", 2.0, 2.3, 0.99),
+            make_word("this", 2.35, 2.6, 0.99),
+            make_word("now!", 2.65, 3.0, 0.99),
+        ],
+        ..Transcript::default()
+    };
+    let mut levels = HashMap::new();
+    levels.insert("clip1".to_string(), flat_curve(10.0, -30.0));
+    levels.insert("song1".to_string(), flat_curve(10.0, -10.0));
+    let mut beats = HashMap::new();
+    beats.insert(
+        "song1".to_string(),
+        BeatAnalysis {
+            version: 1,
+            duration: 10.0,
+            bpm: Some(120.0),
+            alt: None,
+            period: Some(0.5),
+            beats: (0..20).map(|i| i as f64 * 0.5).collect(),
+            onsets: Vec::new(),
+            confidence: 0.9,
+            note: None,
+        },
+    );
+
+    // 1) dropout:true with beat return
+    let dropout_res = apply_keep_line(
+        &mut doc,
+        &KeepLineOp {
+            scene_id: sid.clone(),
+            layer_id: "clip1".into(),
+            line: Some("Watch this now".into()),
+            dropout: Some(true),
+            dip: Some(0.0),
+            transcript: Some(tx.clone()),
+            levels: levels.clone(),
+            beats: beats.clone(),
+            ..KeepLineOp::default()
+        },
+        &DefaultTextMeasurer,
+    )
+    .unwrap();
+    assert!(dropout_res.duck.is_some());
+    assert!(dropout_res
+        .notes
+        .iter()
+        .any(|n| n.contains("downbeat") || n.contains("beat")));
+
+    // 2) lift:"gain" keeps song untouched and sets voice_lift
+    let gain_res = apply_keep_line(
+        &mut doc,
+        &KeepLineOp {
+            scene_id: sid,
+            layer_id: "clip1".into(),
+            line: Some("Watch this now".into()),
+            lift: Some(crate::keep_line::KeepLineLift::Mode("gain".into())),
+            transcript: Some(tx),
+            levels,
+            beats,
+            ..KeepLineOp::default()
+        },
+        &DefaultTextMeasurer,
+    )
+    .unwrap();
+    assert!(gain_res.gain.is_some());
+    let clip_after = doc.scenes[0].layers.iter().find(|l| l.id == "clip1").unwrap();
+    assert!(clip_after.voice_lift.is_some());
+}
+
+#[test]
+fn cut_speech_restore_restores_original_clip() {
+    let (mut doc, sid) = make_doc_with_scene(8.0);
+    let mut voice = make_video_layer("v1", "Speaker", "speaker.mp4", 0.0, 5.0);
+    voice.media_source_duration = 5.0;
+    doc.scenes[0].layers.push(voice);
+
+    let tx = Transcript {
+        words: vec![
+            make_word("One", 0.2, 0.5, 0.99),
+            make_word("um", 0.6, 1.4, 0.99),
+            make_word("two", 1.5, 2.0, 0.99),
+        ],
+        duration: Some(5.0),
+        ..Transcript::default()
+    };
+
+    let cut_res = apply_cut_speech(
+        &mut doc,
+        &CutSpeechOp {
+            scene_id: sid.clone(),
+            layer_id: "v1".into(),
+            words: Some(vec![1]),
+            spans: None,
+            pauses: None,
+            restore: None,
+            ripple: Some(false),
+            morph: None,
+            transcript: tx.clone(),
+        },
+    )
+    .unwrap();
+    assert!(cut_res.pieces >= 2);
+
+    let restore_res = apply_cut_speech(
+        &mut doc,
+        &CutSpeechOp {
+            scene_id: sid,
+            layer_id: "v1".into(),
+            words: None,
+            spans: None,
+            pauses: None,
+            restore: Some(crate::speech::RestoreSpec::All),
+            ripple: Some(false),
+            morph: None,
+            transcript: tx,
+        },
+    )
+    .unwrap();
+    assert_eq!(restore_res.pieces, 1);
+}
+
+#[test]
+fn captions_srt_input_and_bold_look_with_hook_and_highlight_look() {
+    let (mut doc, sid) = make_doc_with_scene(8.0);
+    let srt = "1\n00:00:00,500 --> 00:00:02,500\nBuild faster with kino.\n\n2\n00:00:03,000 --> 00:00:05,500\nEvery frame stays crisp.\n";
+    let rep_srt = apply_add_captions(
+        &mut doc,
+        &AddCaptionsOp {
+            scene_id: sid.clone(),
+            name: Some("srt-subs".into()),
+            text: Some(srt.into()),
+            look: Some("editorial".into()),
+            ..AddCaptionsOp::default()
+        },
+        30.0,
+        None,
+        &DefaultTextMeasurer,
+    )
+    .unwrap();
+    assert_eq!(rep_srt.format, "srt");
+    assert_eq!(rep_srt.pages, 2);
+
+    let words = vec![
+        CaptionWord { text: "Ship".into(), start: 0.2, end: 0.5 },
+        CaptionWord { text: "now.".into(), start: 0.6, end: 1.0 },
+        CaptionWord { text: "Zero".into(), start: 2.5, end: 2.9 },
+        CaptionWord { text: "fluff".into(), start: 3.0, end: 3.4 },
+        CaptionWord { text: "here.".into(), start: 3.5, end: 4.0 },
+    ];
+    let rep_bold = apply_add_captions(
+        &mut doc,
+        &AddCaptionsOp {
+            scene_id: sid.clone(),
+            name: Some("bold-subs".into()),
+            words: Some(words.clone()),
+            look: Some("bold".into()),
+            ..AddCaptionsOp::default()
+        },
+        30.0,
+        None,
+        &DefaultTextMeasurer,
+    )
+    .unwrap();
+    assert!(rep_bold.hook.is_some());
+
+    let rep_hl = apply_add_captions(
+        &mut doc,
+        &AddCaptionsOp {
+            scene_id: sid,
+            name: Some("hl-subs".into()),
+            words: Some(words),
+            look: Some("highlight".into()),
+            ..AddCaptionsOp::default()
+        },
+        30.0,
+        None,
+        &DefaultTextMeasurer,
+    )
+    .unwrap();
+    assert!(rep_hl.phrases.unwrap_or(0) >= 1);
+}
+
+#[test]
+fn sequence_supports_all_transition_types() {
+    let mut doc = create_document();
+    let mut scenes = Vec::new();
+    for i in 1..=7 {
+        let mut s = create_scene_with_id(format!("p{i}"));
+        s.name = format!("Part {i}");
+        s.width = 1280.0;
+        s.height = 720.0;
+        s.duration = 3.0;
+        scenes.push(s);
+    }
+    doc.scenes = scenes;
+
+    let transitions = vec![
+        TransitionInput::Name("cut".into()),
+        TransitionInput::Name("crossfade".into()),
+        TransitionInput::Config(TransitionConfig {
+            kind: Some("push".into()),
+            duration: Some(0.4),
+            direction: Some("right".into()),
+            ..TransitionConfig::default()
+        }),
+        TransitionInput::Config(TransitionConfig {
+            kind: Some("wipe".into()),
+            duration: Some(0.5),
+            knobs: BTreeMap::from([("shape".into(), serde_json::json!("iris"))]),
+            ..TransitionConfig::default()
+        }),
+        TransitionInput::Name("zoom".into()),
+        TransitionInput::Name("spin".into()),
+    ];
+    let rep = apply_add_sequence(
+        &mut doc,
+        &AddSequenceOp {
+            scenes: (1..=7).map(|i| format!("p{i}")).collect(),
+            transition: None,
+            transitions: Some(transitions),
+            background: None,
+            properties: SequenceSceneProps {
+                id: Some("all-trans".into()),
+                name: Some("All Transitions".into()),
+            },
+        },
+    )
+    .unwrap();
+    assert_eq!(rep.parts.len(), 7);
+    assert_eq!(rep.transitions.len(), 6);
+    assert!(rep.transitions[3].contains("iris"));
+    // 7 * 3.0 - (0 + 0.5 + 0.4 + 0.5 + 0.5 + 0.5) = 18.6
+    assert!((rep.duration - 18.6).abs() < 1e-3);
+}

@@ -1,0 +1,69 @@
+//! `kino-audio`: native in-process audio decoding, resampling, EBU R128 loudness & peak
+//! analysis, real-time & offline multi-track DSP mixing, lock-free live playback clock,
+//! and zero-temp-file streaming export.
+
+use thiserror::Error;
+
+pub mod analyze;
+pub mod decode;
+pub mod dsp;
+pub mod export;
+pub mod live;
+
+#[cfg(test)]
+mod tests;
+
+/// Standard internal mixing and export sample rate (48 kHz).
+pub const OUTPUT_SAMPLE_RATE: u32 = 48_000;
+/// Standard output channel count (stereo).
+pub const OUTPUT_CHANNELS: usize = 2;
+/// Default LRU decoded-clip memory budget (128 MiB).
+pub const DEFAULT_CACHE_BYTES: usize = 128 * 1024 * 1024;
+/// Standard true-peak brickwall ceiling in dBTP (`-1.0 dBTP`).
+pub const TRUE_PEAK_TARGET_DBTP: f64 = -1.0;
+/// Default pre-encode master limiter ceiling in dBFS (`-1.5 dBFS`).
+pub const LIMITER_CEILING_DB: f64 = -1.5;
+/// Platform loudness target for web / social video (`-14.0 LUFS`).
+pub const LOUDNESS_WEB: f64 = -14.0;
+/// Platform loudness target for podcast / speech (`-16.0 LUFS`).
+pub const LOUDNESS_PODCAST: f64 = -16.0;
+/// Platform loudness target for broadcast (`-23.0 LUFS`).
+pub const LOUDNESS_BROADCAST: f64 = -23.0;
+
+/// Unified error type for decoding, resampling, DSP, analysis, live playback, and export.
+#[derive(Debug, Error)]
+pub enum AudioError {
+    #[error("schema error: {0}")]
+    Schema(#[from] kino_schema::SchemaError),
+
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("audio error: {0}")]
+    Audio(String),
+}
+
+// Primary crate re-exports.
+pub use analyze::{
+    analyze_loudness, band_edges, extract_audio_bands, extract_audio_bands_mono,
+    extract_waveform_peaks, extract_waveform_peaks_default, hits_of, plan_loudness_gain,
+    AudioBands, AudioPeaksEnvelope, AudioPeaksSidecar, BandHits, LoudnessGainPlan, LoudnessPoint,
+    LoudnessReport, LoudnessTarget, AUDIO_LEVELS_VERSION, AUDIO_PEAKS_PER_SECOND,
+    AUDIO_PEAK_VERSION, LEVELS_PER_SECOND, MAX_AUDIO_PEAKS,
+};
+pub use decode::{
+    decode_bytes, decode_file, decode_source, probe_audio_file, probe_audio_source,
+    resample_planar_stereo, AudioProbeInfo, ClipCacheKey, ClipCacheStats, DecodedClipCache,
+    StereoAudio,
+};
+pub use dsp::{
+    db_to_linear, equal_power_fade_in, equal_power_fade_out, linear_to_db, pan_gains, AudioMixer,
+    BiquadCoeffs, BiquadMode, BusCompressor, BusCompressorConfig, LevelLine, MixerConfig,
+    MixerTrack, SmoothedBiquad, StereoBiquad, TruePeakLimiter, VoiceCleanupChain,
+};
+pub use export::{
+    build_ffmpeg_pipe_args, encode_wav_bytes, stream_export_to_ffmpeg, stream_mixer_f32le,
+    stream_mixer_to_wav, write_wav_file, write_wav_to_writer, ExportAudioCodec, ExportStats,
+    FfmpegAudioExportOptions, WavSampleFormat,
+};
+pub use live::{LiveAudioEngine, TransportSnapshot, TransportState};

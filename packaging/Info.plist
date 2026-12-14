@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>kino</string>
+  <key>CFBundleExecutable</key>
+  <string>kino</string>
+  <key>CFBundleIconFile</key>
+  <string>kino-icon.icns</string>
+  <key>CFBundleIdentifier</key>
+  <string>org.kino.motion</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>kino</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.1.0</string>
+  <key>CFBundleVersion</key>
+  <string>0.1.0</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.graphics-design</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>14.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSSupportsAutomaticGraphicsSwitching</key>
+  <true/>
+  <key>NSHumanReadableCopyright</key>
+  <string>Copyright (c) kino contributors. Licensed under AGPL-3.0-only.</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>CFBundleURLName</key>
+      <string>org.kino.motion.link</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>kino</string>
+      </array>
+    </dict>
+  </array>
+  <key>SUFeedURL</key>
+  <string>https://github.com/bayshores/kino/releases/latest/download/appcast.xml</string>
+  <key>SUEnableAutomaticChecks</key>
+  <false/>
+  <key>SUAutomaticallyUpdate</key>
+  <false/>
+  <key>SUScheduledCheckInterval</key>
+  <integer>86400</integer>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>kino records your microphone only when an agent screen recording explicitly asks for microphone audio.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>kino captures your screen only when an agent screen recording is explicitly requested.</string>
+</dict>
+</plist>

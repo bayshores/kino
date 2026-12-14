@@ -1,0 +1,11 @@
+//! Domain-grouped rule evaluation modules covering all 140 non-pixel rules
+//! (paired with the 13 pixel rules in `crate::pixels` for all 153 rules).
+
+pub mod audio;
+pub mod direction;
+pub mod footage;
+pub mod layout;
+pub mod motion;
+pub mod style;
+pub mod tells;
+pub mod typography;

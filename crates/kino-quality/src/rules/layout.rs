@@ -1,0 +1,1123 @@
+//! Layout rules: `overlap`, `safe_zone`, `centered_run`, `card_grid`, `accent_stripe`,
+//! `glow_blob_pill`, `covered_layer`, `type_covered`, `cut_off_at_rest`.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::check_view::{
+    area, at_full_opacity, box_at, intersection, longest_run, overlap_area, round_box, runs, sec,
+    CheckView, ViewItem,
+};
+use crate::techniques::covered_at;
+use crate::types::{CheckContext, FadeChange, Finding, FixSpec, Rect, SampleRun, Severity};
+
+/// Safe zone rectangle and source description (`rules/layout.js SAFE_ZONES`).
+pub fn safe_rect(view: &CheckView) -> (Rect, &'static str) {
+    if view.is_portrait() {
+        let left = (120.0 / 1080.0) * view.width;
+        let right = (120.0 / 1080.0) * view.width;
+        let top = (270.0 / 1920.0) * view.height;
+        let bottom = (707.0 / 1920.0) * view.height;
+        (
+            Rect::new(left, top, view.width - right, view.height - bottom),
+            "Reels and TikTok interface areas from third-party measurements, unverified, 2026-10",
+        )
+    } else {
+        let inset_x = 0.05 * view.width;
+        let inset_y = 0.05 * view.height;
+        (
+            Rect::new(inset_x, inset_y, view.width - inset_x, view.height - inset_y),
+            "EBU R95 graphics-safe area, 5% each side",
+        )
+    }
+}
+
+fn protected_items(view: &CheckView) -> Vec<&ViewItem> {
+    let mut out = view.reading_texts();
+    let ids: HashSet<&str> = out.iter().map(|i| i.id.as_str()).collect();
+    for item in &view.items {
+        if !ids.contains(item.id.as_str())
+            && matches!(item.role.as_deref(), Some("logo" | "cta"))
+            && !item.is_mask
+        {
+            out.push(item);
+        }
+    }
+    out
+}
+
+fn persistence_severity(run: SampleRun) -> Severity {
+    if run.length <= 2 {
+        Severity::Info
+    } else {
+        Severity::Error
+    }
+}
+
+fn clipped_share(view: &CheckView, item: &ViewItem, idx: usize) -> (f64, Option<String>) {
+    let mut rect = box_at(item, idx);
+    let whole = rect.area();
+    if whole <= 0.0 || item.clip_ids.is_empty() {
+        return (1.0, None);
+    }
+    let mut clip_id = None;
+    let mut least = f64::INFINITY;
+    for cid in &item.clip_ids {
+        let Some(clip) = view.item_by_id(cid) else {
+            continue;
+        };
+        let kept = overlap_area(box_at(item, idx), box_at(clip, idx));
+        if kept < least {
+            least = kept;
+            clip_id = Some(cid.clone());
+        }
+        rect = intersection(rect, box_at(clip, idx));
+    }
+    (rect.area() / whole, clip_id)
+}
+
+fn unfaded_cause(view: &CheckView, item: &ViewItem, run: SampleRun) -> Option<FadeChange> {
+    let from = view.times[run.from];
+    let to = view.times[run.to];
+    let tweens = view.tweens_of(&item.id);
+    let hides = |tw: &&crate::types::ViewTween| {
+        tw.keys.iter().any(|k| k == "opacity" || k == "reveal")
+    };
+    if let Some(exit) = tweens
+        .iter()
+        .copied().rfind(|tw| tw.kind == "out" && tw.end <= from + 1e-6)
+    {
+        let other_hides = tweens.iter().any(|tw| {
+            tw.id != exit.id && hides(tw) && tw.end <= from + 1e-6 && tw.start >= exit.start - 1e-6
+        });
+        if !hides(&exit) && !other_hides {
+            return Some(FadeChange {
+                item_id: item.id.clone(),
+                tween_id: Some(exit.id.clone()),
+                mode: "out".to_string(),
+                start: exit.start,
+                end: exit.end,
+                unblur: false,
+            });
+        }
+    }
+    if let Some(ent) = tweens
+        .iter()
+        .copied()
+        .find(|tw| tw.kind == "in" && tw.start >= to - 1e-6)
+    {
+        let other_hides = tweens.iter().any(|tw| {
+            tw.id != ent.id
+                && hides(tw)
+                && tw.kind == "in"
+                && tw.start <= ent.start + 1e-6
+                && tw.start >= to - 1e-6
+        });
+        if !hides(&ent) && !other_hides {
+            return Some(FadeChange {
+                item_id: item.id.clone(),
+                tween_id: Some(ent.id.clone()),
+                mode: "in".to_string(),
+                start: ent.start,
+                end: ent.end,
+                unblur: ent.keys.iter().any(|k| k == "blur"),
+            });
+        }
+    }
+    None
+}
+
+fn stack_fix(view: &CheckView, lower: &ViewItem, upper: &ViewItem, run: SampleRun) -> Option<FixSpec> {
+    let one = view.visible_box_at(lower, run.to);
+    let two = view.visible_box_at(upper, run.to);
+    let height = one.height().min(two.height());
+    if (one.x0 - two.x0).abs() + (one.y0 - two.y0).abs() < 0.1 * height {
+        return None;
+    }
+    let gap = (0.25 * height).round();
+    let margin = 0.05 * view.height;
+    let mut below = f64::NEG_INFINITY;
+    let mut above = f64::INFINITY;
+    let mut top = f64::INFINITY;
+    let mut bottom = f64::NEG_INFINITY;
+    for idx in run.from..=run.to {
+        let a = view.visible_box_at(lower, idx);
+        let b = view.visible_box_at(upper, idx);
+        below = below.max(a.y1 + gap - b.y0);
+        above = above.min(a.y0 - gap - b.y1);
+        top = top.min(b.y0);
+        bottom = bottom.max(b.y1);
+    }
+    let dy = if bottom + below <= view.height - margin {
+        Some(below)
+    } else if top + above >= margin {
+        Some(above)
+    } else {
+        None
+    }?;
+    Some(FixSpec::Move {
+        item_id: upper.id.clone(),
+        dx: 0.0,
+        dy: dy.round(),
+        auto: true,
+        why: Some(format!(
+            "moved {}px {} the other text",
+            dy.abs().round() as i32,
+            if dy > 0.0 { "below" } else { "above" }
+        )),
+    })
+}
+
+/// `overlap`: unintended overlap, covering, or clipping of text or logos.
+pub fn overlap(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let guarded: Vec<&ViewItem> = protected_items(view)
+        .into_iter()
+        .filter(|i| !i.allow_overlap)
+        .collect();
+    let count = view.times.len();
+
+    // 1. Text/logo over text/logo
+    for a in 0..guarded.len() {
+        for b in (a + 1)..guarded.len() {
+            let (lower, upper) = if guarded[a].z < guarded[b].z {
+                (guarded[a], guarded[b])
+            } else {
+                (guarded[b], guarded[a])
+            };
+            if lower.text.is_none() && upper.text.is_none() {
+                continue;
+            }
+            let run = longest_run(&runs(count, |idx| {
+                if lower.samples.opacity[idx] < 0.5 || upper.samples.opacity[idx] < 0.5 {
+                    return false;
+                }
+                let one = view.visible_box_at(lower, idx);
+                let two = view.visible_box_at(upper, idx);
+                let shared = overlap_area(one, two);
+                shared > 0.0 && shared >= 0.02 * one.area().min(two.area())
+            }));
+            let Some(run) = run else { continue };
+            let mut causes = Vec::new();
+            if let Some(c) = unfaded_cause(view, upper, run) {
+                causes.push(c);
+            }
+            if let Some(c) = unfaded_cause(view, lower, run) {
+                causes.push(c);
+            }
+            let fix = if !causes.is_empty() {
+                FixSpec::Fades {
+                    changes: causes,
+                    auto: true,
+                }
+            } else {
+                stack_fix(view, lower, upper, run).unwrap_or_else(|| {
+                    FixSpec::hint(format!(
+                        "Move one of them, or set allowOverlap on {} if the overlap is on purpose.",
+                        ctx.format_item_name(Some(&upper.name))
+                    ))
+                })
+            };
+            let inter = intersection(
+                view.visible_box_at(upper, run.from),
+                view.visible_box_at(lower, run.from),
+            );
+            findings.push(
+                Finding::new(
+                    "overlap",
+                    persistence_severity(run),
+                    format!(
+                        "{} overlaps {} from {}s to {}s.",
+                        ctx.format_item_name(Some(&upper.name)),
+                        ctx.format_item_name(Some(&lower.name)),
+                        sec(view.times[run.from]),
+                        sec(view.times[run.to])
+                    ),
+                )
+                .with_item(&upper.id)
+                .with_other(&lower.id)
+                .with_span(sec(view.times[run.from]), sec(view.times[run.to]))
+                .with_bbox(round_box(inter))
+                .with_measured(format!("{}s overlapping", sec(run.length as f64 / view.fps)), "no overlap")
+                .with_fix(fix),
+            );
+        }
+    }
+
+    // 2. Opaque non-full-frame layer covering text/logo
+    let guarded_ids: HashSet<&str> = guarded.iter().map(|i| i.id.as_str()).collect();
+    let covers: Vec<&ViewItem> = view
+        .items
+        .iter()
+        .filter(|i| i.painted && i.opaque && !i.is_mask && !i.allow_overlap && !view.covers_frame(i))
+        .collect();
+    for &target in &guarded {
+        for &cover in &covers {
+            if cover.z <= target.z || cover.id == target.id || guarded_ids.contains(cover.id.as_str()) {
+                continue;
+            }
+            let run = longest_run(&runs(count, |idx| {
+                if target.samples.opacity[idx] < 0.5 || cover.samples.opacity[idx] < 0.5 {
+                    return false;
+                }
+                let b = view.visible_box_at(target, idx);
+                let shared = overlap_area(b, view.visible_box_at(cover, idx));
+                shared > 0.0 && shared >= 0.15 * b.area()
+            }));
+            let Some(run) = run else { continue };
+            let inter = intersection(
+                view.visible_box_at(target, run.from),
+                view.visible_box_at(cover, run.from),
+            );
+            findings.push(
+                Finding::new(
+                    "overlap",
+                    persistence_severity(run),
+                    format!(
+                        "{} is drawn over {} and hides part of it from {}s to {}s.",
+                        ctx.format_item_name(Some(&cover.name)),
+                        ctx.format_item_name(Some(&target.name)),
+                        sec(view.times[run.from]),
+                        sec(view.times[run.to])
+                    ),
+                )
+                .with_item(&target.id)
+                .with_other(&cover.id)
+                .with_span(sec(view.times[run.from]), sec(view.times[run.to]))
+                .with_bbox(round_box(inter))
+                .with_measured(format!("{}s hidden", sec(run.length as f64 / view.fps)), "not hidden")
+                .with_fix(FixSpec::hint(format!(
+                    "Move {} below {} in the layer order, move it aside, or set allowOverlap.",
+                    ctx.format_item_name(Some(&cover.name)),
+                    ctx.format_item_name(Some(&target.name))
+                ))),
+            );
+        }
+    }
+
+    // 3. Clipped at rest by parent group or mask
+    for &target in &guarded {
+        if target.clip_ids.is_empty() {
+            continue;
+        }
+        let run = longest_run(&runs(count, |idx| {
+            if !at_full_opacity(target, idx) || view.moving_at(target, view.times[idx], None) {
+                return false;
+            }
+            let (share, _) = clipped_share(view, target, idx);
+            share > 0.0 && share < 0.95
+        }));
+        let Some(run) = run else { continue };
+        let (share, clip_id) = clipped_share(view, target, run.from);
+        let clip_name = clip_id
+            .as_deref()
+            .and_then(|id| view.item_by_id(id))
+            .map(|c| ctx.format_item_name(Some(&c.name)))
+            .unwrap_or_else(|| "its group".to_string());
+        let mut f = Finding::new(
+            "overlap",
+            persistence_severity(run),
+            format!(
+                "{} is cut off by {clip_name} ({}% hidden) while it is still.",
+                ctx.format_item_name(Some(&target.name)),
+                ((1.0 - share) * 100.0).round() as i32
+            ),
+        )
+        .with_item(&target.id)
+        .with_span(sec(view.times[run.from]), sec(view.times[run.to]))
+        .with_bbox(round_box(box_at(target, run.from)))
+        .with_measured(
+            format!("{}% cut off", ((1.0 - share) * 100.0).round() as i32),
+            "fully shown at rest",
+        )
+        .with_fix(FixSpec::hint("Make the group or mask larger, or move the layer inside it."));
+        if let Some(cid) = clip_id {
+            f = f.with_other(cid);
+        }
+        findings.push(f);
+    }
+
+    findings
+}
+
+/// `safe_zone`: text, logo, and CTA stay inside the safe zone while at rest.
+pub fn safe_zone(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let (safe, zone_source) = safe_rect(view);
+    let safe_w = safe.width();
+    let safe_h = safe.height();
+    let margin = (4.0 * view.scale_of()).round().max(2.0);
+
+    for item in protected_items(view) {
+        let judged = |idx: usize| -> bool {
+            at_full_opacity(item, idx)
+                && !view.moving_at(item, view.times[idx], None)
+                && view.inside_share(box_at(item, idx)) > 0.0
+        };
+        let outside = |idx: usize| -> bool {
+            if !judged(idx) {
+                return false;
+            }
+            let b = box_at(item, idx);
+            b.x0 < safe.x0 - 0.5
+                || b.y0 < safe.y0 - 0.5
+                || b.x1 > safe.x1 + 0.5
+                || b.y1 > safe.y1 + 0.5
+        };
+        let spans = runs(view.times.len(), outside);
+        let Some(run) = longest_run(&spans) else {
+            continue;
+        };
+
+        let union_of = |pred: &dyn Fn(usize) -> bool| -> Rect {
+            let mut x0 = f64::INFINITY;
+            let mut y0 = f64::INFINITY;
+            let mut x1 = f64::NEG_INFINITY;
+            let mut y1 = f64::NEG_INFINITY;
+            for i in 0..view.times.len() {
+                if !pred(i) {
+                    continue;
+                }
+                let b = box_at(item, i);
+                x0 = x0.min(b.x0);
+                y0 = y0.min(b.y0);
+                x1 = x1.max(b.x1);
+                y1 = y1.max(b.y1);
+            }
+            Rect::new(x0, y0, x1, y1)
+        };
+        let all = union_of(&judged);
+        let out_box = union_of(&outside);
+        let longest_box = box_at(item, run.from);
+        let fits = longest_box.width() <= safe_w && longest_box.height() <= safe_h;
+        let together = all.width() <= safe_w && all.height() <= safe_h;
+
+        let room_x = (safe_w - all.width()).min(margin).max(0.0);
+        let room_y = (safe_h - all.height()).min(margin).max(0.0);
+        let dx = if out_box.x0 < safe.x0 {
+            safe.x0 - out_box.x0 + room_x
+        } else if out_box.x1 > safe.x1 {
+            safe.x1 - out_box.x1 - room_x
+        } else {
+            0.0
+        };
+        let dy = if out_box.y0 < safe.y0 {
+            safe.y0 - out_box.y0 + room_y
+        } else if out_box.y1 > safe.y1 {
+            safe.y1 - out_box.y1 - room_y
+        } else {
+            0.0
+        };
+        let placed = view.tweens_of(&item.id).iter().any(|tw| {
+            tw.kind == "custom" && tw.keys.iter().any(|k| k == "x" || k == "y")
+        });
+
+        let fix = if !fits {
+            FixSpec::hint(format!(
+                "It is larger than the safe zone ({}x{}); make it smaller.",
+                safe_w.round() as i32,
+                safe_h.round() as i32
+            ))
+        } else if !together {
+            FixSpec::hint(
+                "Its places at rest span more than the safe zone; shorten its move or make it smaller.",
+            )
+        } else {
+            FixSpec::Move {
+                item_id: item.id.clone(),
+                dx: dx.round(),
+                dy: dy.round(),
+                auto: !placed,
+                why: Some("move inside safe zone".to_string()),
+            }
+        };
+
+        findings.push(
+            Finding::new(
+                "safe_zone",
+                persistence_severity(run),
+                format!(
+                    "{} is outside the safe zone ({zone_source}) from {}s to {}s, so a TV or app may cut or cover it.",
+                    ctx.format_item_name(Some(&item.name)),
+                    sec(view.times[run.from]),
+                    sec(view.times[run.to])
+                ),
+            )
+            .with_item(&item.id)
+            .with_span(sec(view.times[run.from]), sec(view.times[run.to]))
+            .with_bbox(round_box(longest_box))
+            .with_measured(
+                format!("{:?}", round_box(out_box)),
+                format!("{:?}", round_box(safe)),
+            )
+            .with_fix(fix),
+        );
+    }
+    findings
+}
+
+/// `centered_run`: not everything centered in 3 sections in a row.
+pub fn centered_run(view: &CheckView, _ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let primary_texts: Vec<&ViewItem> = view
+        .primary_items()
+        .into_iter()
+        .filter(|i| i.text.is_some())
+        .collect();
+    let sections = view.sections();
+    let mut streak = Vec::new();
+    let mut longest = Vec::new();
+
+    for section in sections {
+        let from = view.frame_at(section.start);
+        let to = view.frame_at(section.end).saturating_sub(1).max(from);
+        let shown: Vec<&ViewItem> = primary_texts
+            .iter()
+            .copied()
+            .filter(|it| (from..=to).any(|i| it.samples.opacity[i] >= 0.5))
+            .collect();
+        if shown.is_empty() {
+            continue;
+        }
+        let all_centered = shown.iter().all(|it| {
+            let idx = (from..=to)
+                .find(|&i| it.samples.opacity[i] >= 0.5)
+                .unwrap_or(from);
+            let b = box_at(it, idx);
+            it.text_align.as_deref() == Some("center")
+                && ((b.x0 + b.x1) * 0.5 - view.width * 0.5).abs() <= 0.02 * view.width
+        });
+        if all_centered {
+            streak.push(section);
+            if streak.len() > longest.len() {
+                longest = streak.clone();
+            }
+        } else {
+            streak.clear();
+        }
+    }
+    if longest.len() < 3 {
+        return Vec::new();
+    }
+    let start = sec(longest[0].start);
+    let end = sec(longest.last().unwrap().end);
+    vec![Finding::new(
+        "centered_run",
+        Severity::Warn,
+        format!(
+            "Everything is centered in {} sections in a row ({start}s to {end}s) in \"{}\".",
+            longest.len(),
+            view.scene_name
+        ),
+    )
+    .with_span(start, end)
+    .with_measured(format!("{} sections centered", longest.len()), "at most 2 in a row")
+    .with_fix(FixSpec::hint(
+        "Left-align or offset one section's text to give the layout a direction.",
+    ))]
+}
+
+fn is_card_shape(item: &ViewItem) -> bool {
+    matches!(item.kind.as_str(), "rectangle" | "group")
+        && item.painted
+        && item.radius > 0.0
+        && item.rest_width > 0.0
+        && item.rest_height > 0.0
+}
+
+fn near_rel(a: f64, b: f64, tol: f64) -> bool {
+    (a - b).abs() <= tol * a.abs().max(b.abs()).max(1.0)
+}
+
+/// `card_grid`: no identical rounded card grids (3+ identical cards in a row or column).
+pub fn card_grid(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let cards: Vec<&ViewItem> = view.items.iter().filter(|i| is_card_shape(i)).collect();
+    if cards.len() < 3 {
+        return Vec::new();
+    }
+    let step = (view.fps * 0.5).round().max(1.0) as usize;
+    let mut idx = 0;
+    while idx < view.times.len() {
+        let shown: Vec<&ViewItem> = cards
+            .iter()
+            .copied()
+            .filter(|i| i.samples.opacity[idx] >= 0.5)
+            .collect();
+        for &first in &shown {
+            let same: Vec<&ViewItem> = shown
+                .iter()
+                .copied()
+                .filter(|it| {
+                    near_rel(it.rest_width, first.rest_width, 0.02)
+                        && near_rel(it.rest_height, first.rest_height, 0.02)
+                        && near_rel(it.radius, first.radius, 0.05)
+                })
+                .collect();
+            let fb = box_at(first, idx);
+            let row: Vec<&ViewItem> = same
+                .iter()
+                .copied()
+                .filter(|it| (box_at(it, idx).y0 - fb.y0).abs() <= 0.02 * view.height)
+                .collect();
+            let col: Vec<&ViewItem> = same
+                .iter()
+                .copied()
+                .filter(|it| (box_at(it, idx).x0 - fb.x0).abs() <= 0.02 * view.width)
+                .collect();
+            let (line, dir) = if row.len() >= 3 {
+                (row, "row")
+            } else if col.len() >= 3 {
+                (col, "column")
+            } else {
+                continue;
+            };
+            let names = line
+                .iter()
+                .take(4)
+                .map(|i| ctx.format_item_name(Some(&i.name)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return vec![Finding::new(
+                "card_grid",
+                Severity::Warn,
+                format!(
+                    "{} identical rounded cards ({names}) sit in a {dir}; identical card grids are a common generic look.",
+                    line.len()
+                ),
+            )
+            .with_item(&first.id)
+            .with_items(line.iter().map(|i| i.id.clone()).collect())
+            .with_time(sec(view.times[idx]))
+            .with_measured(format!("{} identical cards", line.len()), "varied layout")
+            .with_fix(FixSpec::hint(
+                "Give one card more weight, change the sizes, or show them one at a time.",
+            ))];
+        }
+        idx += step;
+    }
+    Vec::new()
+}
+
+/// `accent_stripe`: no thin left-edge accent stripes beside cards or text.
+pub fn accent_stripe(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let s = view.scale_of();
+    let stripes: Vec<&ViewItem> = view
+        .items
+        .iter()
+        .filter(|i| {
+            i.kind == "rectangle"
+                && i.role.as_deref() != Some("ui")
+                && i.painted
+                && i.rest_width > 0.0
+                && i.rest_width <= 12.0 * s
+                && i.rest_height >= 3.0 * i.rest_width
+        })
+        .collect();
+    let step = (view.fps * 0.5).round().max(1.0) as usize;
+    let mut findings = Vec::new();
+    for stripe in stripes {
+        let mut idx = 0;
+        while idx < view.times.len() {
+            if stripe.samples.opacity[idx] >= 0.5 {
+                let b = box_at(stripe, idx);
+                let h = b.height();
+                if let Some(partner) = view.items.iter().find(|other| {
+                    if other.id == stripe.id || other.samples.opacity[idx] < 0.5 {
+                        return false;
+                    }
+                    let t = box_at(other, idx);
+                    let shared = b.y1.min(t.y1) - b.y0.max(t.y0);
+                    if shared < 0.6 * h {
+                        return false;
+                    }
+                    if is_card_shape(other) && t.width() > 6.0 * b.width() {
+                        return b.x0 >= t.x0 - 1.0 && b.x0 - t.x0 <= 0.08 * t.width();
+                    }
+                    if other.text.is_some() {
+                        return t.x0 - b.x1 >= 0.0
+                            && t.x0 - b.x1 <= 24.0 * s
+                            && shared >= 0.6 * t.height();
+                    }
+                    false
+                }) {
+                    findings.push(
+                        Finding::new(
+                            "accent_stripe",
+                            Severity::Warn,
+                            format!(
+                                "{} is a thin accent stripe on the left edge of {}, a common generic look.",
+                                ctx.format_item_name(Some(&stripe.name)),
+                                ctx.format_item_name(Some(&partner.name))
+                            ),
+                        )
+                        .with_item(&stripe.id)
+                        .with_other(&partner.id)
+                        .with_time(sec(view.times[idx]))
+                        .with_bbox(round_box(b))
+                        .with_measured(
+                            format!("{}px stripe", b.width().round() as i32),
+                            "no left-edge accent stripe",
+                        )
+                        .with_fix(FixSpec::hint(
+                            "Remove the stripe, or mark emphasis with type size, weight, or color instead.",
+                        )),
+                    );
+                    break;
+                }
+            }
+            idx += step;
+        }
+    }
+    findings
+}
+
+/// `glow_blob_pill`: not glow + blurred blob + pill button all together.
+pub fn glow_blob_pill(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let s = view.scale_of();
+    let frame_a = view.frame_area();
+    let glow = view.items.iter().find(|i| {
+        i.shadow.as_ref().is_some_and(|sh| {
+            sh.blur >= 16.0 * s && sh.x.abs() <= 4.0 * s && sh.y.abs() <= 4.0 * s
+        })
+    });
+    let blob = view.items.iter().find(|i| {
+        if i.is_mask {
+            return false;
+        }
+        let largest = (0..view.times.len())
+            .filter(|&idx| i.samples.opacity[idx] > 0.05)
+            .map(|idx| area(box_at(i, idx)))
+            .fold(0.0_f64, f64::max);
+        (i.blur >= 30.0 * s && largest >= 0.05 * frame_a)
+            || (i.kind == "ellipse"
+                && i.fill.as_ref().is_some_and(crate::check_view::is_gradient)
+                && largest >= 0.1 * frame_a)
+    });
+    let texts: Vec<&ViewItem> = view.items.iter().filter(|i| i.text.is_some()).collect();
+    let pill = view.items.iter().find(|i| {
+        if !matches!(i.kind.as_str(), "rectangle" | "group") || !i.painted {
+            return false;
+        }
+        let short = i.rest_width.min(i.rest_height);
+        if short < 24.0 * s || i.radius < 0.45 * short || i.rest_width < 2.0 * i.rest_height {
+            return false;
+        }
+        let slack = 2.0 * s;
+        texts.iter().any(|txt| {
+            (0..view.times.len()).any(|idx| {
+                if i.samples.opacity[idx] < 0.5 || txt.samples.opacity[idx] < 0.5 {
+                    return false;
+                }
+                let b = box_at(i, idx);
+                let inner = box_at(txt, idx);
+                inner.x0 >= b.x0 - slack
+                    && inner.x1 <= b.x1 + slack
+                    && inner.y0 >= b.y0 - slack
+                    && inner.y1 <= b.y1 + slack
+            })
+        })
+    });
+    let (Some(glow), Some(blob), Some(pill)) = (glow, blob, pill) else {
+        return Vec::new();
+    };
+    vec![Finding::new(
+        "glow_blob_pill",
+        Severity::Warn,
+        format!(
+            "\"{}\" combines a glow ({}), a blurred blob ({}) and a pill button ({}), the most common generic AI look.",
+            view.scene_name,
+            ctx.format_item_name(Some(&glow.name)),
+            ctx.format_item_name(Some(&blob.name)),
+            ctx.format_item_name(Some(&pill.name))
+        ),
+    )
+    .with_item(&pill.id)
+    .with_items(vec![glow.id.clone(), blob.id.clone(), pill.id.clone()])
+    .with_measured("glow + blob + pill", "not all three")
+    .with_fix(FixSpec::hint(
+        "Drop at least one: a plain button, no glow, or a flat background.",
+    ))]
+}
+
+/// `covered_layer`: a layer hidden for all its visible time by opaque layers above it (`rules/covered.js`).
+pub fn covered_layer(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    const SOLID: f64 = 0.98;
+    let can_cover = |item: &ViewItem| -> bool {
+        if !item.painted
+            || item.is_mask
+            || item.keyed
+            || item.allow_overlap
+            || item.blend_mode != "normal"
+        {
+            return false;
+        }
+        if item.kind == "video" {
+            let src = item.src.as_deref().unwrap_or("").to_ascii_lowercase();
+            return src.ends_with(".mp4")
+                || src.ends_with(".m4v")
+                || src.ends_with(".mkv")
+                || src.ends_with(".avi");
+        }
+        if item.kind == "image" {
+            let src = item.src.as_deref().unwrap_or("").to_ascii_lowercase();
+            return (src.ends_with(".jpg") || src.ends_with(".jpeg") || src.ends_with(".bmp"))
+                && view.covers_frame(item);
+        }
+        item.kind == "rectangle" && item.fill.is_some() && item.paint_alpha.unwrap_or(1.0) >= SOLID
+    };
+
+    let covers: Vec<&ViewItem> = view.items.iter().filter(|i| can_cover(i)).collect();
+    if covers.is_empty() {
+        return Vec::new();
+    }
+    let mut findings = Vec::new();
+    for target in &view.items {
+        if !target.painted
+            || target.is_mask
+            || target.allow_overlap
+            || matches!(target.kind.as_str(), "group" | "text")
+            || target.role.as_deref() == Some("background")
+            || target.scene_background
+            || view.is_helper_layer(target)
+        {
+            continue;
+        }
+        let above: Vec<&ViewItem> = covers
+            .iter()
+            .copied()
+            .filter(|c| c.parent_id == target.parent_id && c.z > target.z)
+            .collect();
+        if above.is_empty() {
+            continue;
+        }
+        let mut seen = Vec::new();
+        let mut peak = 0.0_f32;
+        for idx in 0..view.times.len() {
+            let op = target.samples.opacity[idx];
+            if op >= 0.05 && intersection(view.visible_box_at(target, idx), view.frame_rect()).area() > 4.0 {
+                seen.push(idx);
+                if op > peak {
+                    peak = op;
+                }
+            }
+        }
+        if seen.len() < 2 || peak < 0.3 {
+            continue;
+        }
+
+        let mut hiders: HashMap<usize, usize> = HashMap::new();
+        let mut missed = false;
+        for &idx in &seen {
+            let b = intersection(view.visible_box_at(target, idx), view.frame_rect());
+            let found = above
+                .iter()
+                .copied()
+                .filter(|c| {
+                    if (c.samples.opacity[idx] as f64) < SOLID
+                        || c.samples.blur[idx] > 0.5
+                        || c.samples.turn[idx].abs() > 0.01
+                    {
+                        return false;
+                    }
+                    let edge = view.visible_box_at(c, idx);
+                    let inset = 0.3 * c.radius + 0.5;
+                    b.x0 >= edge.x0 + inset - 1.0
+                        && b.y0 >= edge.y0 + inset - 1.0
+                        && b.x1 <= edge.x1 - inset + 1.0
+                        && b.y1 <= edge.y1 - inset + 1.0
+                })
+                .max_by_key(|c| c.z);
+            if let Some(c) = found {
+                *hiders.entry(c.z).or_insert(0) += 1;
+            } else {
+                missed = true;
+                break;
+            }
+        }
+        if missed || hiders.is_empty() {
+            continue;
+        }
+        let top_z = *hiders.keys().max().unwrap();
+        let top = &view.items[top_z];
+        let from = view.times[seen[0]];
+        let to = view.times[*seen.last().unwrap()];
+        let is_overlay = matches!(target.kind.as_str(), "rectangle" | "ellipse" | "path" | "star")
+            && view.covers_frame(target)
+            && (target.blend_mode != "normal"
+                || target.paint_alpha.unwrap_or(1.0) < SOLID
+                || (view.tweens_of(&target.id).iter().any(|tw| tw.keys.iter().any(|k| k == "opacity"))
+                    && seen.len() as f64 / view.fps <= 2.0));
+        findings.push(
+            Finding::new(
+                "covered_layer",
+                Severity::Warn,
+                format!(
+                    "{} never shows: {} is drawn over it and opaque for all of its time on screen ({}s to {}s).",
+                    ctx.format_item_name(Some(&target.name)),
+                    ctx.format_item_name(Some(&top.name)),
+                    sec(from),
+                    sec(to)
+                ),
+            )
+            .with_item(&target.id)
+            .with_other(&top.id)
+            .with_span(sec(from), sec(to))
+            .with_bbox(round_box(box_at(target, seen[0])))
+            .with_measured(
+                format!("{}s on screen, all of it covered", sec(seen.len() as f64 / view.fps)),
+                "seen at some time",
+            )
+            .with_fix(FixSpec::Reorder {
+                item_id: target.id.clone(),
+                above_id: top.id.clone(),
+                auto: is_overlay,
+            }),
+        );
+    }
+    findings
+}
+
+/// `type_covered`: type behind a cut-out subject covered >40% for >50% of its visible time (`rules/typeCovered.js`).
+pub fn type_covered(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let cutouts: Vec<&ViewItem> = view
+        .items
+        .iter()
+        .filter(|i| i.cutout_of.is_some() && !i.is_mask && i.samples.subject.is_some())
+        .collect();
+    if cutouts.is_empty() {
+        return Vec::new();
+    }
+    let mut findings = Vec::new();
+    for text in view.reading_texts() {
+        for &cut in &cutouts {
+            let Some(clip_id) = &cut.cutout_of else {
+                continue;
+            };
+            let Some(clip) = view.item_by_id(clip_id) else {
+                continue;
+            };
+            if !(clip.z < text.z && text.z < cut.z) {
+                continue;
+            }
+            let subj = cut.samples.subject.as_ref().unwrap();
+            let mut shown = 0usize;
+            let mut covered = 0usize;
+            let mut first_idx = None;
+            for idx in 0..view.times.len() {
+                if text.samples.opacity[idx] < 0.5 || cut.samples.opacity[idx] < 0.5 {
+                    continue;
+                }
+                let tb = box_at(text, idx);
+                let ta = tb.area();
+                if ta <= 0.0 {
+                    continue;
+                }
+                shown += 1;
+                let sb = Rect::new(
+                    subj.x0[idx] as f64,
+                    subj.y0[idx] as f64,
+                    subj.x1[idx] as f64,
+                    subj.y1[idx] as f64,
+                );
+                if overlap_area(tb, sb) / ta > 0.4 {
+                    covered += 1;
+                    if first_idx.is_none() {
+                        first_idx = Some(idx);
+                    }
+                }
+            }
+            if shown > 0 && (covered as f64 / shown as f64) > 0.5 {
+                let idx = first_idx.unwrap_or(0);
+                findings.push(
+                    Finding::new(
+                        "type_covered",
+                        Severity::Warn,
+                        format!(
+                            "{} stands behind cut-out {} and is over 40% inside the subject for {}% of the time it shows.",
+                            ctx.format_item_name(Some(&text.name)),
+                            ctx.format_item_name(Some(&cut.name)),
+                            ((covered as f64 / shown as f64) * 100.0).round() as i32
+                        ),
+                    )
+                    .with_item(&text.id)
+                    .with_other(&cut.id)
+                    .with_time(sec(view.times[idx]))
+                    .with_measured(
+                        format!("{}% of time >40% covered", ((covered as f64 / shown as f64) * 100.0).round() as i32),
+                        "at most 40% inside the subject box",
+                    )
+                    .with_fix(FixSpec::Reorder {
+                        item_id: text.id.clone(),
+                        above_id: cut.id.clone(),
+                        auto: false,
+                    }),
+                );
+            }
+        }
+    }
+    findings
+}
+
+/// `cut_off_at_rest`: a picture, clip, or device (8% to 70% of frame) at rest sits cramped or cut off at frame edge.
+pub fn cut_off_at_rest(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Finding> {
+    let (safe, _) = safe_rect(view);
+    let diag = view.width.hypot(view.height);
+    let lag = (0.25 * view.fps).round().max(1.0) as usize;
+    let mut findings = Vec::new();
+
+    // Port of `importantPictures(model, 0.08)` from `rules/polishShared.js:69-99`.
+    let mut media_map: HashMap<&str, Vec<&ViewItem>> = HashMap::new();
+    for item in &view.items {
+        if matches!(item.kind.as_str(), "video" | "image") && !item.is_mask {
+            for anc in view.chain_of(item) {
+                media_map.entry(anc.id.as_str()).or_default().push(item);
+            }
+        }
+    }
+    let picture_shown = |item: &ViewItem, idx: usize| -> bool {
+        if item.samples.opacity[idx] < 0.3 {
+            return false;
+        }
+        match media_map.get(item.id.as_str()) {
+            Some(list) => list.iter().any(|m| m.samples.opacity[idx] >= 0.3),
+            None => true,
+        }
+    };
+    let usual_share = |item: &ViewItem| -> f64 {
+        let mut shares: Vec<f64> = Vec::new();
+        for idx in 0..view.times.len() {
+            if picture_shown(item, idx) {
+                shares.push(view.frame_share(view.visible_box_at(item, idx)));
+            }
+        }
+        if shares.is_empty() {
+            return 0.0;
+        }
+        shares.sort_by(|a, b| a.total_cmp(b));
+        shares[shares.len() / 2]
+    };
+    let candidates: Vec<&ViewItem> = view
+        .items
+        .iter()
+        .filter(|item| {
+            media_map.contains_key(item.id.as_str())
+                && !item.is_mask
+                && !view.covers_frame(item)
+                && matches!(item.kind.as_str(), "group" | "video" | "image")
+        })
+        .filter(|item| {
+            let share = usual_share(item);
+            (0.08..0.70).contains(&share)
+        })
+        .collect();
+    let cand_ids: HashSet<&str> = candidates.iter().map(|i| i.id.as_str()).collect();
+    let important: Vec<&ViewItem> = candidates
+        .into_iter()
+        .filter(|item| {
+            !view
+                .chain_of(item)
+                .into_iter()
+                .skip(1)
+                .any(|parent| cand_ids.contains(parent.id.as_str()))
+        })
+        .collect();
+
+    for item in important {
+        let problem_at = |idx: usize| -> Option<(f64, &'static str, f64, f64, Rect)> {
+            if !picture_shown(item, idx) || !at_full_opacity(item, idx) || covered_at(view, item, idx) {
+                return None;
+            }
+            let b = view.visible_box_at(item, idx);
+            let whole = b.area();
+            if whole <= 0.0 {
+                return None;
+            }
+            let cut = 1.0 - intersection(b, view.frame_rect()).area() / whole;
+            if cut > 0.3 {
+                return None;
+            }
+            let a = idx.saturating_sub(lag);
+            let c = (idx + lag).min(view.times.len().saturating_sub(1));
+            if a != c {
+                let one = view.visible_box_at(item, a);
+                let two = view.visible_box_at(item, c);
+                let moved = (one.x0 - two.x0)
+                    .abs()
+                    .max((one.y0 - two.y0).abs())
+                    .max((one.x1 - two.x1).abs())
+                    .max((one.y1 - two.y1).abs());
+                if (moved * view.fps) / (c - a) as f64 > 0.01 * diag {
+                    return None;
+                }
+            }
+            let sides = [
+                ("left", b.x0, safe.x0),
+                ("top", b.y0, safe.y0),
+                ("right", view.width - b.x1, view.width - safe.x1),
+                ("bottom", view.height - b.y1, view.height - safe.y1),
+            ];
+            let (side, gap, margin) = sides
+                .into_iter()
+                .min_by(|x, y| (x.1 / x.2.max(1.0)).total_cmp(&(y.1 / y.2.max(1.0))))
+                .unwrap();
+            if gap >= margin - 0.5 || gap.abs() <= 0.5 {
+                return None;
+            }
+            Some((cut, side, gap, margin, b))
+        };
+
+        let spans: Vec<SampleRun> = runs(view.times.len(), |i| problem_at(i).is_some())
+            .into_iter()
+            .filter(|r| r.length as f64 / view.fps >= 1.0)
+            .collect();
+        let Some(run) = longest_run(&spans) else {
+            continue;
+        };
+        let Some((cut, side, gap, margin, b)) = problem_at(run.from) else {
+            continue;
+        };
+        let measured = if cut > 0.005 {
+            format!("{}% cut off at the {side}", (cut * 100.0).round() as i32)
+        } else {
+            format!("{}px from the {side} edge", gap.round() as i32)
+        };
+        let dx = if b.x0 < safe.x0 {
+            (safe.x0 - b.x0).ceil()
+        } else if b.x1 > safe.x1 {
+            (safe.x1 - b.x1).floor()
+        } else {
+            0.0
+        };
+        let dy = if b.y0 < safe.y0 {
+            (safe.y0 - b.y0).ceil()
+        } else if b.y1 > safe.y1 {
+            (safe.y1 - b.y1).floor()
+        } else {
+            0.0
+        };
+        findings.push(
+            Finding::new(
+                "cut_off_at_rest",
+                Severity::Warn,
+                format!(
+                    "{} sits {measured} for {}s while it is still: it looks cut off or cramped against the frame.",
+                    ctx.format_item_name(Some(&item.name)),
+                    sec(run.length as f64 / view.fps)
+                ),
+            )
+            .with_item(&item.id)
+            .with_span(sec(view.times[run.from]), sec(view.times[run.to]))
+            .with_bbox(round_box(b))
+            .with_measured(
+                measured,
+                format!("inside the {}px margin, or clearly bleeding off", margin.round() as i32),
+            )
+            .with_fix(FixSpec::Move {
+                item_id: item.id.clone(),
+                dx,
+                dy,
+                auto: true,
+                why: Some("move inside safe area".to_string()),
+            }),
+        );
+    }
+    findings
+}

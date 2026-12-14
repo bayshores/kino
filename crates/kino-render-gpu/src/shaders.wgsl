@@ -1,0 +1,1373 @@
+// Unified wgpu 31 Metal/cross-platform WGSL shaders for kino-render-gpu.
+// Covers: background + letterbox, 4x4 perspective layer quad + reveal + full CSS/Porter-Duff blends,
+// separable Gaussian blur, Liquid Glass backdrop refraction/dispersion/specular, mask compositing,
+// unified 68-effect + 7-preset GPU uber-shader, single-pass 3D LUT, scene finish + dithering,
+// and multi-sample shutter motion blur accumulation.
+
+// ============================================================================
+// Common vertex shaders
+// ============================================================================
+
+struct FsTriOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_fullscreen(@builtin(vertex_index) vid: u32) -> FsTriOut {
+    var positions = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>( 3.0, -1.0),
+        vec2<f32>(-1.0,  3.0),
+    );
+    var uvs = array<vec2<f32>, 3>(
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(2.0, 1.0),
+        vec2<f32>(0.0, -1.0),
+    );
+    var out: FsTriOut;
+    out.pos = vec4<f32>(positions[vid], 0.0, 1.0);
+    out.uv = uvs[vid];
+    return out;
+}
+
+// ============================================================================
+// 1. Background & letterbox pass
+// ============================================================================
+
+struct BgUniforms {
+    color0: vec4<f32>,
+    color1: vec4<f32>,
+    color2: vec4<f32>,
+    /// x = kind (0=solid, 1=linear, 2=radial), y = angle_rad, z = stop_count (2 or 3), w = mid_offset
+    grad: vec4<f32>,
+    /// x = width, y = height, z = letterbox_bar_px, w = unused
+    viewport: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> bg_u: BgUniforms;
+
+@fragment
+fn fs_bg(in: FsTriOut) -> @location(0) vec4<f32> {
+    var col = bg_u.color0;
+    let kind = i32(round(bg_u.grad.x));
+    if (kind == 1) {
+        let dir = vec2<f32>(cos(bg_u.grad.y), sin(bg_u.grad.y));
+        let p = in.uv - vec2<f32>(0.5, 0.5);
+        let t = clamp(dot(p, dir) + 0.5, 0.0, 1.0);
+        if (bg_u.grad.z > 2.5) {
+            let mid = clamp(bg_u.grad.w, 0.01, 0.99);
+            if (t <= mid) {
+                col = mix(bg_u.color0, bg_u.color1, t / mid);
+            } else {
+                col = mix(bg_u.color1, bg_u.color2, (t - mid) / (1.0 - mid));
+            }
+        } else {
+            col = mix(bg_u.color0, bg_u.color1, t);
+        }
+    } else if (kind == 2) {
+        let d = clamp(length((in.uv - vec2<f32>(0.5, 0.5)) * 2.0), 0.0, 1.0);
+        if (bg_u.grad.z > 2.5) {
+            let mid = clamp(bg_u.grad.w, 0.01, 0.99);
+            if (d <= mid) {
+                col = mix(bg_u.color0, bg_u.color1, d / mid);
+            } else {
+                col = mix(bg_u.color1, bg_u.color2, (d - mid) / (1.0 - mid));
+            }
+        } else {
+            col = mix(bg_u.color0, bg_u.color1, d);
+        }
+    }
+    return vec4<f32>(col.rgb * col.a, col.a);
+}
+
+// ============================================================================
+// 2. Layer quad compositor with 4x4 perspective tilt + reveal + CSS/Porter-Duff blend
+// ============================================================================
+
+struct LayerUniforms {
+    mvp: mat4x4<f32>,
+    /// x = opacity, y = blend_mode_id, z = reveal_mode (0=none, 1=linear, 2=radial), w = reveal_progress
+    params0: vec4<f32>,
+    /// x = reveal_angle_rad, y = reveal_softness, z = reveal_invert, w = premultiplied_src (1 or 0)
+    params1: vec4<f32>,
+    /// x = clip_min_x_ndc, y = clip_min_y_ndc, z = clip_max_x_ndc, w = clip_max_y_ndc (in 0..1 screen uv)
+    clip_rect: vec4<f32>,
+    /// x = clip_radius_uv, y = has_clip (0 or 1), z = viewport_w, w = viewport_h
+    clip_params: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> layer_u: LayerUniforms;
+@group(0) @binding(1) var layer_tex: texture_2d<f32>;
+@group(0) @binding(2) var backdrop_tex: texture_2d<f32>;
+@group(0) @binding(3) var linear_sampler: sampler;
+
+struct QuadOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) screen_uv: vec2<f32>,
+};
+
+@vertex
+fn vs_layer_quad(@builtin(vertex_index) vid: u32) -> QuadOut {
+    var uvs = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0),
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, 0.0),
+        vec2<f32>(1.0, 1.0),
+        vec2<f32>(1.0, 0.0),
+    );
+    let uv = uvs[vid];
+    let clip_pos = layer_u.mvp * vec4<f32>(uv.x, uv.y, 0.0, 1.0);
+    var out: QuadOut;
+    out.pos = clip_pos;
+    out.uv = uv;
+    let ndc = clip_pos.xy / max(abs(clip_pos.w), 1e-6);
+    out.screen_uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    return out;
+}
+
+fn lum_rec709(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+fn set_lum(c: vec3<f32>, l: f32) -> vec3<f32> {
+    let d = l - lum_rec709(c);
+    var r = c + vec3<f32>(d);
+    let l2 = lum_rec709(r);
+    let n = min(r.r, min(r.g, r.b));
+    let x = max(r.r, max(r.g, r.b));
+    if (n < 0.0) {
+        r = vec3<f32>(l2) + (r - vec3<f32>(l2)) * l2 / max(l2 - n, 1e-5);
+    }
+    if (x > 1.0) {
+        r = vec3<f32>(l2) + (r - vec3<f32>(l2)) * (1.0 - l2) / max(x - l2, 1e-5);
+    }
+    return clamp(r, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn sat_c(c: vec3<f32>) -> f32 {
+    return max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+}
+
+fn set_sat(c: vec3<f32>, s: f32) -> vec3<f32> {
+    let cur = sat_c(c);
+    if (cur <= 1e-5) {
+        return vec3<f32>(0.0);
+    }
+    let mn = min(c.r, min(c.g, c.b));
+    return (c - vec3<f32>(mn)) * (s / cur);
+}
+
+fn blend_channel_overlay(d: f32, s: f32) -> f32 {
+    if (d <= 0.5) {
+        return 2.0 * d * s;
+    }
+    return 1.0 - 2.0 * (1.0 - d) * (1.0 - s);
+}
+
+fn blend_channel_dodge(d: f32, s: f32) -> f32 {
+    if (d <= 0.0) { return 0.0; }
+    if (s >= 1.0) { return 1.0; }
+    return min(1.0, d / max(1.0 - s, 1e-5));
+}
+
+fn blend_channel_burn(d: f32, s: f32) -> f32 {
+    if (d >= 1.0) { return 1.0; }
+    if (s <= 0.0) { return 0.0; }
+    return 1.0 - min(1.0, (1.0 - d) / max(s, 1e-5));
+}
+
+fn blend_channel_soft(d: f32, s: f32) -> f32 {
+    if (s <= 0.5) {
+        return d - (1.0 - 2.0 * s) * d * (1.0 - d);
+    }
+    let g = select(sqrt(max(d, 0.0)), ((16.0 * d - 12.0) * d + 4.0) * d, d <= 0.25);
+    return d + (2.0 * s - 1.0) * (g - d);
+}
+
+fn blend_rgb(mode: i32, dst: vec3<f32>, src: vec3<f32>) -> vec3<f32> {
+    switch mode {
+        case 1: { return clamp(dst + src, vec3<f32>(0.0), vec3<f32>(1.0)); } // add / plus-lighter
+        case 2: { return dst * src; } // multiply
+        case 3: { return 1.0 - (1.0 - dst) * (1.0 - src); } // screen
+        case 4: {
+            return vec3<f32>(
+                blend_channel_overlay(dst.r, src.r),
+                blend_channel_overlay(dst.g, src.g),
+                blend_channel_overlay(dst.b, src.b),
+            );
+        } // overlay
+        case 5: { return min(dst, src); } // darken
+        case 6: { return max(dst, src); } // lighten
+        case 7: {
+            return vec3<f32>(
+                blend_channel_dodge(dst.r, src.r),
+                blend_channel_dodge(dst.g, src.g),
+                blend_channel_dodge(dst.b, src.b),
+            );
+        } // color-dodge
+        case 8: {
+            return vec3<f32>(
+                blend_channel_burn(dst.r, src.r),
+                blend_channel_burn(dst.g, src.g),
+                blend_channel_burn(dst.b, src.b),
+            );
+        } // color-burn
+        case 9: {
+            return vec3<f32>(
+                blend_channel_overlay(src.r, dst.r),
+                blend_channel_overlay(src.g, dst.g),
+                blend_channel_overlay(src.b, dst.b),
+            );
+        } // hard-light
+        case 10: {
+            return vec3<f32>(
+                blend_channel_soft(dst.r, src.r),
+                blend_channel_soft(dst.g, src.g),
+                blend_channel_soft(dst.b, src.b),
+            );
+        } // soft-light
+        case 11: { return abs(dst - src); } // difference
+        case 12: { return dst + src - 2.0 * dst * src; } // exclusion
+        case 13: { return set_lum(set_sat(src, sat_c(dst)), lum_rec709(dst)); } // hue
+        case 14: { return set_lum(set_sat(dst, sat_c(src)), lum_rec709(dst)); } // saturation
+        case 15: { return set_lum(src, lum_rec709(dst)); } // color
+        case 16: { return set_lum(dst, lum_rec709(src)); } // luminosity
+        default: { return src; } // normal
+    }
+}
+
+fn eval_reveal_alpha(uv: vec2<f32>) -> f32 {
+    let mode = i32(round(layer_u.params0.z));
+    if (mode == 0) {
+        return 1.0;
+    }
+    let progress = clamp(layer_u.params0.w, 0.0, 1.0);
+    let softness = max(layer_u.params1.y, 0.0001);
+    var d = 0.0;
+    if (mode == 1) {
+        let dir = vec2<f32>(cos(layer_u.params1.x), sin(layer_u.params1.x));
+        let p = uv - vec2<f32>(0.5, 0.5);
+        d = clamp(dot(p, dir) + 0.5, 0.0, 1.0);
+    } else {
+        d = clamp(length((uv - vec2<f32>(0.5, 0.5)) * 2.0), 0.0, 1.0);
+    }
+    let edge = progress * (1.0 + softness) - softness * 0.5;
+    var a = 1.0 - smoothstep(edge - softness * 0.5, edge + softness * 0.5, d);
+    if (layer_u.params1.z > 0.5) {
+        a = 1.0 - a;
+    }
+    return clamp(a, 0.0, 1.0);
+}
+
+fn eval_clip_alpha(screen_uv: vec2<f32>) -> f32 {
+    if (layer_u.clip_params.y < 0.5) {
+        return 1.0;
+    }
+    let bmin = layer_u.clip_rect.xy;
+    let bmax = layer_u.clip_rect.zw;
+    let center = (bmin + bmax) * 0.5;
+    let half_sz = max((bmax - bmin) * 0.5, vec2<f32>(1e-5));
+    let px = (screen_uv - center) * vec2<f32>(layer_u.clip_params.z, layer_u.clip_params.w);
+    let half_px = half_sz * vec2<f32>(layer_u.clip_params.z, layer_u.clip_params.w);
+    let r = min(layer_u.clip_params.x, min(half_px.x, half_px.y));
+    let q = abs(px) - (half_px - vec2<f32>(r));
+    let sdf = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
+    return 1.0 - smoothstep(-0.75, 0.75, sdf);
+}
+
+@fragment
+fn fs_layer_normal(in: QuadOut) -> @location(0) vec4<f32> {
+    let raw = textureSampleLevel(layer_tex, linear_sampler, in.uv, 0.0);
+    let premul = layer_u.params1.w > 0.5;
+    var src = select(vec4<f32>(raw.rgb * raw.a, raw.a), raw, premul);
+    let suv = in.pos.xy / max(layer_u.clip_params.zw, vec2<f32>(1.0));
+    let mask_a = layer_u.params0.x * eval_reveal_alpha(in.uv) * eval_clip_alpha(suv);
+    src *= mask_a;
+    return src;
+}
+
+@fragment
+fn fs_layer_blend(in: QuadOut) -> @location(0) vec4<f32> {
+    let raw = textureSampleLevel(layer_tex, linear_sampler, in.uv, 0.0);
+    let premul = layer_u.params1.w > 0.5;
+    let suv = in.pos.xy / max(layer_u.clip_params.zw, vec2<f32>(1.0));
+    let mask_a = layer_u.params0.x * eval_reveal_alpha(in.uv) * eval_clip_alpha(suv);
+    let sa = clamp(raw.a * mask_a, 0.0, 1.0);
+    let sc = select(raw.rgb, raw.rgb / max(raw.a, 1e-5), premul);
+
+    let dst_p = textureSampleLevel(backdrop_tex, linear_sampler, clamp(suv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+    let da = clamp(dst_p.a, 0.0, 1.0);
+    let dc = dst_p.rgb / max(da, 1e-5);
+
+    let mode = i32(round(layer_u.params0.y));
+    // Porter-Duff modes 17..24
+    if (mode >= 17) {
+        let sp = sc * sa;
+        switch mode {
+            case 17: { return vec4<f32>(sp * da, sa * da); } // source-in
+            case 18: { return vec4<f32>(sp * (1.0 - da), sa * (1.0 - da)); } // source-out
+            case 19: { return vec4<f32>(sp * da + dst_p.rgb * (1.0 - sa), da); } // source-atop
+            case 20: { return vec4<f32>(dst_p.rgb + sp * (1.0 - da), da + sa * (1.0 - da)); } // destination-over
+            case 21: { return vec4<f32>(dst_p.rgb * sa, da * sa); } // destination-in
+            case 22: { return vec4<f32>(dst_p.rgb * (1.0 - sa), da * (1.0 - sa)); } // destination-out
+            case 23: { return vec4<f32>(dst_p.rgb * sa + sp * (1.0 - da), sa); } // destination-atop
+            case 24: { return vec4<f32>(sp * (1.0 - da) + dst_p.rgb * (1.0 - sa), sa + da - 2.0 * sa * da); } // xor
+            default: {}
+        }
+    }
+
+    if (mode == 1) {
+        // Additive / plus-lighter in premultiplied space
+        let out_rgb = clamp(dst_p.rgb + sc * sa, vec3<f32>(0.0), vec3<f32>(1.0));
+        let out_a = clamp(da + sa, 0.0, 1.0);
+        return vec4<f32>(out_rgb, out_a);
+    }
+
+    let blended = blend_rgb(mode, dc, sc);
+    let out_rgb = (1.0 - da) * sc * sa + (1.0 - sa) * dst_p.rgb + sa * da * blended;
+    let out_a = sa + da * (1.0 - sa);
+    return vec4<f32>(clamp(out_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(out_a, 0.0, 1.0));
+}
+
+// ============================================================================
+// 3. Separable Gaussian Blur Pass (horizontal & vertical)
+// ============================================================================
+
+struct BlurUniforms {
+    /// x = dx, y = dy (1/w, 0) or (0, 1/h), z = sigma_px, w = tap_radius
+    params: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> blur_u: BlurUniforms;
+@group(0) @binding(1) var blur_src: texture_2d<f32>;
+@group(0) @binding(2) var blur_sampler: sampler;
+
+@fragment
+fn fs_blur(in: FsTriOut) -> @location(0) vec4<f32> {
+    let sigma = max(blur_u.params.z, 0.001);
+    let radius = clamp(i32(round(blur_u.params.w)), 1, 32);
+    let step_uv = blur_u.params.xy;
+    let inv_two_sigma2 = 1.0 / (2.0 * sigma * sigma);
+    var accum = textureSampleLevel(blur_src, blur_sampler, in.uv, 0.0);
+    var weight_sum = 1.0;
+    for (var i: i32 = 1; i <= radius; i = i + 1) {
+        let fi = f32(i);
+        let w = exp(-(fi * fi) * inv_two_sigma2);
+        let off = step_uv * fi;
+        accum += textureSampleLevel(blur_src, blur_sampler, clamp(in.uv + off, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0) * w;
+        accum += textureSampleLevel(blur_src, blur_sampler, clamp(in.uv - off, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0) * w;
+        weight_sum += 2.0 * w;
+    }
+    return accum / weight_sum;
+}
+
+// ============================================================================
+// 4. Liquid Glass & Backdrop Blur Pass
+// ============================================================================
+
+struct GlassUniforms {
+    /// x = refraction (0..1), y = depth (0..1), z = dispersion (0..1), w = frost_lift (0..0.2)
+    p0: vec4<f32>,
+    /// x = light_intensity (0..2), y = light_angle_rad, z = inv_w, w = inv_h
+    p1: vec4<f32>,
+    /// x = bbox_min_u, y = bbox_min_v, z = bbox_max_u, w = bbox_max_v
+    bounds: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> glass_u: GlassUniforms;
+@group(0) @binding(1) var glass_backdrop: texture_2d<f32>;
+@group(0) @binding(2) var glass_silhouette: texture_2d<f32>;
+@group(0) @binding(3) var glass_sampler: sampler;
+
+@fragment
+fn fs_glass(in: FsTriOut) -> @location(0) vec4<f32> {
+    let mask_a = textureSampleLevel(glass_silhouette, glass_sampler, in.uv, 0.0).a;
+    let base_bg = textureSampleLevel(glass_backdrop, glass_sampler, in.uv, 0.0);
+    if (mask_a <= 0.001) {
+        return base_bg;
+    }
+    // Estimate local bevel normal from silhouette alpha gradient & normalized box edges.
+    let eps = vec2<f32>(glass_u.p1.z * 3.0, glass_u.p1.w * 3.0);
+    let ax1 = textureSampleLevel(glass_silhouette, glass_sampler, clamp(in.uv + vec2<f32>(eps.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).a;
+    let ax0 = textureSampleLevel(glass_silhouette, glass_sampler, clamp(in.uv - vec2<f32>(eps.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).a;
+    let ay1 = textureSampleLevel(glass_silhouette, glass_sampler, clamp(in.uv + vec2<f32>(0.0, eps.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).a;
+    let ay0 = textureSampleLevel(glass_silhouette, glass_sampler, clamp(in.uv - vec2<f32>(0.0, eps.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).a;
+    let grad = vec2<f32>(ax1 - ax0, ay1 - ay0);
+
+    let bsz = max(glass_u.bounds.zw - glass_u.bounds.xy, vec2<f32>(1e-4));
+    let local = clamp((in.uv - glass_u.bounds.xy) / bsz, vec2<f32>(0.0), vec2<f32>(1.0));
+    let edge_d = min(min(local.x, 1.0 - local.x), min(local.y, 1.0 - local.y));
+    let band = max(0.25 * glass_u.p0.y, 0.001);
+    let profile = select(0.0, sin(3.14159265 * clamp(edge_d / band, 0.0, 1.0)), edge_d < band);
+
+    let box_n = normalize(local - vec2<f32>(0.5, 0.5) + vec2<f32>(1e-5, 0.0));
+    let n = select(box_n, normalize(grad + box_n * 0.25), length(grad) > 0.01);
+
+    let disp_amp = glass_u.p0.x * 0.035 * profile;
+    let disp = glass_u.p0.z * 0.18;
+    let uv_r = clamp(in.uv - n * disp_amp * (1.0 + disp), vec2<f32>(0.0), vec2<f32>(1.0));
+    let uv_g = clamp(in.uv - n * disp_amp, vec2<f32>(0.0), vec2<f32>(1.0));
+    let uv_b = clamp(in.uv - n * disp_amp * (1.0 - disp), vec2<f32>(0.0), vec2<f32>(1.0));
+
+    let r = textureSampleLevel(glass_backdrop, glass_sampler, uv_r, 0.0).r;
+    let g = textureSampleLevel(glass_backdrop, glass_sampler, uv_g, 0.0).g;
+    let b = textureSampleLevel(glass_backdrop, glass_sampler, uv_b, 0.0).b;
+    var col = vec3<f32>(r, g, b);
+
+    // Frost lift
+    let lift = glass_u.p0.w;
+    col = col * (1.0 - lift) + vec3<f32>(lift);
+
+    // Directional specular rim highlight
+    let ldir = vec2<f32>(cos(glass_u.p1.y), sin(glass_u.p1.y));
+    let facing = max(0.0, dot(-n, ldir));
+    let spec = clamp(profile * facing * glass_u.p1.x * glass_u.p0.x * 0.35, 0.0, 0.65);
+    col = clamp(col + vec3<f32>(spec), vec3<f32>(0.0), vec3<f32>(1.0));
+
+    return mix(base_bg, vec4<f32>(col, 1.0), mask_a);
+}
+
+// ============================================================================
+// 5. Mask Compositing Pass (alpha & luminance + invert)
+// ============================================================================
+
+struct MaskUniforms {
+    /// x = mode (0=alpha, 1=luminance), y = invert (0 or 1), z = unused, w = unused
+    params: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> mask_u: MaskUniforms;
+@group(0) @binding(1) var mask_content: texture_2d<f32>;
+@group(0) @binding(2) var mask_tex: texture_2d<f32>;
+@group(0) @binding(3) var mask_sampler: sampler;
+
+@fragment
+fn fs_mask(in: FsTriOut) -> @location(0) vec4<f32> {
+    let content = textureSampleLevel(mask_content, mask_sampler, in.uv, 0.0);
+    let m = textureSampleLevel(mask_tex, mask_sampler, in.uv, 0.0);
+    let is_luma = mask_u.params.x > 0.5;
+    let m_rgb = m.rgb / max(m.a, 1e-5);
+    var factor = select(m.a, lum_rec709(m_rgb) * m.a, is_luma);
+    if (mask_u.params.y > 0.5) {
+        factor = 1.0 - factor;
+    }
+    return content * clamp(factor, 0.0, 1.0);
+}
+
+// ============================================================================
+// 6. Unified GPU Effect Uber-Shader (All 68 Catalog Effects + 7 Presets)
+// ============================================================================
+
+struct EffectUniforms {
+    /// x = effect_op_id, y = mix (0..1), z = time_s, w = progress (0..1)
+    header: vec4<f32>,
+    /// x = width, y = height, z = seed, w = flags_bits
+    fx_meta: vec4<f32>,
+    /// 8 general-purpose parameter vec4s covering all effect families cleanly
+    p0: vec4<f32>,
+    p1: vec4<f32>,
+    p2: vec4<f32>,
+    p3: vec4<f32>,
+    c0: vec4<f32>,
+    c1: vec4<f32>,
+    c2: vec4<f32>,
+    lut_domain_min: vec4<f32>,
+    lut_domain_max: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> fx_u: EffectUniforms;
+@group(0) @binding(1) var fx_src: texture_2d<f32>;
+@group(0) @binding(2) var fx_aux: texture_2d<f32>;     // curves 256x1 / blurred glow / field / echo
+@group(0) @binding(3) var fx_lut3d: texture_3d<f32>;   // 3D LUT texture
+@group(0) @binding(4) var fx_sampler: sampler;
+
+fn hash21(p: vec2<f32>) -> f32 {
+    var p3 = fract(vec3<f32>(p.x, p.y, p.x) * 0.1031);
+    p3 += dot(p3, p3.yzx + vec3<f32>(33.33));
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+fn value_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = hash21(i);
+    let b = hash21(i + vec2<f32>(1.0, 0.0));
+    let c = hash21(i + vec2<f32>(0.0, 1.0));
+    let d = hash21(i + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn fbm(p_in: vec2<f32>, octaves: i32) -> f32 {
+    var p = p_in;
+    var val = 0.0;
+    var amp = 0.5;
+    let oct = clamp(octaves, 1, 8);
+    for (var i: i32 = 0; i < oct; i = i + 1) {
+        val += amp * value_noise(p);
+        p = p * 2.03 + vec2<f32>(17.13, 31.71);
+        amp *= 0.5;
+    }
+    return val;
+}
+
+fn rgb_to_hsl_fx(c: vec3<f32>) -> vec3<f32> {
+    let mx = max(c.r, max(c.g, c.b));
+    let mn = min(c.r, min(c.g, c.b));
+    let l = (mx + mn) * 0.5;
+    let d = mx - mn;
+    if (d <= 1e-5) {
+        return vec3<f32>(0.0, 0.0, l);
+    }
+    let s = d / max(1.0 - abs(2.0 * l - 1.0), 1e-5);
+    var h = 0.0;
+    if (mx == c.r) {
+        h = ((c.g - c.b) / d) % 6.0;
+    } else if (mx == c.g) {
+        h = (c.b - c.r) / d + 2.0;
+    } else {
+        h = (c.r - c.g) / d + 4.0;
+    }
+    h = fract(h / 6.0);
+    return vec3<f32>(h, s, l);
+}
+
+fn hsl_to_rgb_fx(hsl: vec3<f32>) -> vec3<f32> {
+    let h = fract(hsl.x) * 6.0;
+    let s = clamp(hsl.y, 0.0, 1.0);
+    let l = clamp(hsl.z, 0.0, 1.0);
+    let c = (1.0 - abs(2.0 * l - 1.0)) * s;
+    let x = c * (1.0 - abs((h % 2.0) - 1.0));
+    var rgb = vec3<f32>(0.0);
+    if (h < 1.0) { rgb = vec3<f32>(c, x, 0.0); }
+    else if (h < 2.0) { rgb = vec3<f32>(x, c, 0.0); }
+    else if (h < 3.0) { rgb = vec3<f32>(0.0, c, x); }
+    else if (h < 4.0) { rgb = vec3<f32>(0.0, x, c); }
+    else if (h < 5.0) { rgb = vec3<f32>(x, 0.0, c); }
+    else { rgb = vec3<f32>(c, 0.0, x); }
+    return clamp(rgb + vec3<f32>(l - c * 0.5), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn sample_clamped(uv: vec2<f32>) -> vec4<f32> {
+    return textureSampleLevel(fx_src, fx_sampler, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+}
+
+fn sample_bounds(uv: vec2<f32>) -> vec4<f32> {
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+        return vec4<f32>(0.0);
+    }
+    return textureSampleLevel(fx_src, fx_sampler, uv, 0.0);
+}
+
+fn bayer4(px: vec2<f32>) -> f32 {
+    let x = i32(floor(px.x)) & 3;
+    let y = i32(floor(px.y)) & 3;
+    let idx = y * 4 + x;
+    var m = array<f32, 16>(
+        0.0,  8.0,  2.0, 10.0,
+       12.0,  4.0, 14.0,  6.0,
+        3.0, 11.0,  1.0,  9.0,
+       15.0,  7.0, 13.0,  5.0,
+    );
+    return (m[idx] + 0.5) / 16.0;
+}
+
+@fragment
+fn fs_effect_uber(in: FsTriOut) -> @location(0) vec4<f32> {
+    let op = i32(round(fx_u.header.x));
+    let mix_amt = clamp(fx_u.header.y, 0.0, 1.0);
+    let t = fx_u.header.z;
+    let prog = fx_u.header.w;
+    let sz = max(fx_u.fx_meta.xy, vec2<f32>(1.0));
+    let inv_sz = 1.0 / sz;
+    let seed = fx_u.fx_meta.z;
+
+    let orig = textureSampleLevel(fx_src, fx_sampler, in.uv, 0.0);
+    let orig_a = orig.a;
+    let orig_rgb = orig.rgb / max(orig_a, 1e-5);
+    var out = orig;
+
+    switch op {
+        // ---- DISTORTION (1..15) ----
+        case 1: {
+            // bulge / barrel: p0.x = amount
+            let p = in.uv - vec2<f32>(0.5, 0.5);
+            let r = length(p) * 2.0;
+            if (r < 1.0 && r > 1e-5) {
+                let k = fx_u.p0.x;
+                let rn = pow(r, max(0.1, 1.0 + k));
+                let nuv = vec2<f32>(0.5, 0.5) + p * (rn / r);
+                out = sample_bounds(nuv);
+            }
+        }
+        case 2: {
+            // displacement: p0.x=amp_px, p0.y=offset, p0.z=repeat, p0.w=dir(0=h,1=v,2=both)
+            let amp = fx_u.p0.x * inv_sz;
+            let wave_x = sin((in.uv.y * fx_u.p0.z + fx_u.p0.y) * 6.2831853);
+            let wave_y = cos((in.uv.x * fx_u.p0.z + fx_u.p0.y) * 6.2831853);
+            let dir = i32(round(fx_u.p0.w));
+            var delta = vec2<f32>(0.0);
+            if (dir == 0) { delta.x = wave_x * amp.x; }
+            else if (dir == 1) { delta.y = wave_y * amp.y; }
+            else { delta = vec2<f32>(wave_x * amp.x, wave_y * amp.y); }
+            out = sample_clamped(in.uv + delta);
+        }
+        case 3: {
+            // fluid-warp & noise-warp: p0.x=amp_px, p0.y=noise_scale, p0.z=octaves, p0.w=speed
+            let sc = fx_u.p0.y * 4.0;
+            let shift = vec2<f32>(t * fx_u.p0.w, t * fx_u.p0.w * 0.73) + vec2<f32>(seed * 0.013, seed * 0.029);
+            let oct = i32(round(fx_u.p0.z));
+            let nx = fbm(in.uv * sc + shift, oct) * 2.0 - 1.0;
+            let ny = fbm(in.uv * sc + shift + vec2<f32>(5.2, 1.3), oct) * 2.0 - 1.0;
+            let delta = vec2<f32>(nx, ny) * fx_u.p0.x * inv_sz;
+            out = sample_clamped(in.uv + delta);
+        }
+        case 4: {
+            // fluted-glass: p0.x=columns, p0.y=strength, p0.z=glowStrength, p0.w=glowWidth
+            let cols = max(fx_u.p0.x, 1.0);
+            let cell = fract(in.uv.x * cols);
+            let refract_x = (cell - 0.5) * fx_u.p0.y / cols;
+            var s = sample_clamped(vec2<f32>(in.uv.x - refract_x, in.uv.y));
+            let ridge = exp(-pow((cell - 0.5) / max(fx_u.p0.w * 0.5, 0.02), 2.0)) * fx_u.p0.z;
+            s = vec4<f32>(clamp(s.rgb + vec3<f32>(ridge) * s.a, vec3<f32>(0.0), vec3<f32>(1.0)), s.a);
+            out = s;
+        }
+        case 5: {
+            // ripple: p0=(speed, strength, frequency, falloff), p1=(cx, cy, sharpness, 0)
+            let c = fx_u.p1.xy;
+            let d = in.uv - c;
+            let dist = length(d);
+            let phase = dist * fx_u.p0.z * 6.2831853 - t * fx_u.p0.x * 6.2831853;
+            let atten = exp(-dist * fx_u.p0.w);
+            let wave = sin(phase) * fx_u.p0.y * atten;
+            let dir = select(vec2<f32>(0.0), d / dist, dist > 1e-5);
+            out = sample_clamped(in.uv + dir * wave);
+        }
+        case 6: {
+            // twirl: p0=(angle_rad, radius, cx, cy)
+            let c = fx_u.p0.zw;
+            let d = in.uv - c;
+            let dist = length(d);
+            let r = max(fx_u.p0.y, 0.001);
+            if (dist < r) {
+                let f = 1.0 - dist / r;
+                let a = fx_u.p0.x * f * f;
+                let ca = cos(a);
+                let sa = sin(a);
+                let rot = vec2<f32>(d.x * ca - d.y * sa, d.x * sa + d.y * ca);
+                out = sample_clamped(c + rot);
+            }
+        }
+        case 7: {
+            // edge-fill: p0.x=mode(0=mirror, 1=tile), p0.y=extend
+            let ext = 1.0 + max(fx_u.p0.y, 0.0);
+            let u = (in.uv - vec2<f32>(0.5)) * ext + vec2<f32>(0.5);
+            var nuv = fract(u);
+            if (fx_u.p0.x < 0.5) {
+                let m = abs(fract(u * 0.5) * 2.0 - vec2<f32>(1.0));
+                nuv = vec2<f32>(1.0) - m;
+            }
+            out = sample_clamped(nuv);
+        }
+        case 8: {
+            // mirror: p0=(angle_rad, cx, cy, 0)
+            let c = fx_u.p0.yz;
+            let n = vec2<f32>(cos(fx_u.p0.x), sin(fx_u.p0.x));
+            let p = in.uv - c;
+            let proj = dot(p, n);
+            let q = select(p, p - 2.0 * proj * n, proj > 0.0);
+            out = sample_clamped(c + q);
+        }
+        case 9: {
+            // kaleidoscope: p0=(segments, angle_rad, cx, cy)
+            let c = fx_u.p0.zw;
+            let p = in.uv - c;
+            let r = length(p);
+            let seg = max(fx_u.p0.x, 2.0);
+            let sector = 6.2831853 / seg;
+            var a = atan2(p.y, p.x) - fx_u.p0.y;
+            a = abs(((a % sector) + sector) % sector - sector * 0.5);
+            let nuv = c + vec2<f32>(cos(a), sin(a)) * r;
+            out = sample_clamped(nuv);
+        }
+        case 10: {
+            // field (using pre-evaluated field texture in fx_aux): p0=(use:0=displace,1=alpha,2=color; amount_px, threshold, softness)
+            let fval = textureSampleLevel(fx_aux, fx_sampler, in.uv, 0.0);
+            let mode = i32(round(fx_u.p0.x));
+            if (mode == 0) {
+                let disp = (fval.rg * 2.0 - vec2<f32>(1.0)) * fx_u.p0.y * inv_sz;
+                out = sample_clamped(in.uv + disp);
+            } else if (mode == 1) {
+                let soft = max(fx_u.p0.w, 0.001);
+                let m = smoothstep(fx_u.p0.z - soft, fx_u.p0.z + soft, fval.r);
+                out = orig * m;
+            } else {
+                let m = clamp(fval.r, 0.0, 1.0);
+                out = vec4<f32>(mix(orig.rgb, fx_u.c0.rgb * orig.a, m), orig.a);
+            }
+        }
+        case 11: {
+            // glitch preset: p0=(slice_px, speed, color_shift, variant)
+            let slice_h = max(fx_u.p0.x, 2.0);
+            let row = floor(in.uv.y * sz.y / slice_h);
+            let step_t = floor(t * max(fx_u.p0.y * 0.3, 1.0));
+            let rnd = hash21(vec2<f32>(row + fx_u.p0.w * 13.0, step_t));
+            let is_active = select(0.0, 1.0, rnd > 0.65);
+            let shift = (hash21(vec2<f32>(row * 3.1, step_t + 7.0)) * 2.0 - 1.0) * 0.06 * is_active * (1.0 - prog);
+            let cs = fx_u.p0.z * 0.00025 * is_active;
+            let sr = sample_clamped(in.uv + vec2<f32>(shift + cs, 0.0));
+            let sg = sample_clamped(in.uv + vec2<f32>(shift, 0.0));
+            let sb = sample_clamped(in.uv + vec2<f32>(shift - cs, 0.0));
+            out = vec4<f32>(sr.r, sg.g, sb.b, max(sr.a, max(sg.a, sb.a)));
+        }
+
+        // ---- COLOR (20..35) ----
+        case 20: {
+            // color-grade: p0=(exposure_gain, brightness, contrast, saturation), p1=(shoulder, 0, 0, 0)
+            var c = orig_rgb * fx_u.p0.x * fx_u.p0.y;
+            if (fx_u.p1.x > 0.001) {
+                let sh = fx_u.p1.x;
+                c = c / (vec3<f32>(1.0) + c * sh);
+            }
+            c = (c - vec3<f32>(0.5)) * fx_u.p0.z + vec3<f32>(0.5);
+            let l = lum_rec709(c);
+            c = mix(vec3<f32>(l), c, fx_u.p0.w);
+            c = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+            out = vec4<f32>(c * orig_a, orig_a);
+        }
+        case 21: {
+            // hue-saturation: p0=(hue_deg, saturation, lightness, colorize), c0=tint
+            var c = orig_rgb;
+            if (fx_u.p0.w > 0.5) {
+                let l = lum_rec709(c);
+                let thsl = rgb_to_hsl_fx(fx_u.c0.rgb);
+                c = hsl_to_rgb_fx(vec3<f32>(thsl.x, thsl.y, l));
+            } else {
+                let rad = fx_u.p0.x * 0.0174532925;
+                let co = cos(rad);
+                let si = sin(rad);
+                let same = co + (1.0 - co) / 3.0;
+                let next = (1.0 - co) / 3.0 - si / 1.7320508;
+                let prev = (1.0 - co) / 3.0 + si / 1.7320508;
+                c = vec3<f32>(
+                    same * c.r + next * c.g + prev * c.b,
+                    prev * c.r + same * c.g + next * c.b,
+                    next * c.r + prev * c.g + same * c.b,
+                );
+                let l = lum_rec709(c);
+                c = mix(vec3<f32>(l), c, fx_u.p0.y);
+                let li = fx_u.p0.z;
+                if (li >= 0.0) { c = c * (1.0 - li) + vec3<f32>(li); }
+                else { c = c * (1.0 + li); }
+            }
+            out = vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)) * orig_a, orig_a);
+        }
+        case 22: {
+            // white-balance: p0=(gain_r, gain_g, gain_b, 0) in linear light
+            let lin = pow(clamp(orig_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(2.2));
+            let bal = clamp(lin * fx_u.p0.xyz, vec3<f32>(0.0), vec3<f32>(1.0));
+            let srgb = pow(bal, vec3<f32>(1.0 / 2.2));
+            out = vec4<f32>(srgb * orig_a, orig_a);
+        }
+        case 23: {
+            // color-wheels: p0=(liftR, liftG, liftB, 0), p1=(gammaR, gammaG, gammaB, 0), p2=(gainR, gainG, gainB, 0)
+            var c = orig_rgb * fx_u.p2.xyz + fx_u.p0.xyz;
+            c = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+            let inv_g = vec3<f32>(1.0) / max(fx_u.p1.xyz, vec3<f32>(0.05));
+            c = pow(c, inv_g);
+            out = vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)) * orig_a, orig_a);
+        }
+        case 24: {
+            // keep-color: c0=targetColor, p0=(hue_range_deg, softness_deg, amount, 0)
+            let hsl = rgb_to_hsl_fx(orig_rgb);
+            let thsl = rgb_to_hsl_fx(fx_u.c0.rgb);
+            var dh = abs(hsl.x - thsl.x) * 360.0;
+            dh = min(dh, 360.0 - dh);
+            let keep = 1.0 - smoothstep(fx_u.p0.x, fx_u.p0.x + max(fx_u.p0.y, 0.5), dh);
+            let gray = vec3<f32>(lum_rec709(orig_rgb));
+            let c = mix(gray, orig_rgb, mix(1.0 - fx_u.p0.z, 1.0, keep));
+            out = vec4<f32>(c * orig_a, orig_a);
+        }
+        case 25: {
+            // color-ranges: p0=(highlights, shadows, sat_shift, hue_shift)
+            let l = lum_rec709(orig_rgb);
+            var c = orig_rgb + vec3<f32>(fx_u.p0.x * l * l + fx_u.p0.y * (1.0 - l) * (1.0 - l));
+            let hsl = rgb_to_hsl_fx(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)));
+            c = hsl_to_rgb_fx(vec3<f32>(hsl.x + fx_u.p0.w / 360.0, clamp(hsl.y * (1.0 + fx_u.p0.z), 0.0, 1.0), hsl.z));
+            out = vec4<f32>(c * orig_a, orig_a);
+        }
+        case 26: {
+            // curves (256x1 LUT in fx_aux): p0.x = strength
+            let r = textureSampleLevel(fx_aux, fx_sampler, vec2<f32>(orig_rgb.r, 0.5), 0.0).r;
+            let g = textureSampleLevel(fx_aux, fx_sampler, vec2<f32>(orig_rgb.g, 0.5), 0.0).g;
+            let b = textureSampleLevel(fx_aux, fx_sampler, vec2<f32>(orig_rgb.b, 0.5), 0.0).b;
+            let c = mix(orig_rgb, vec3<f32>(r, g, b), fx_u.p0.x);
+            out = vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)) * orig_a, orig_a);
+        }
+        case 27: {
+            // 3D LUT & color-look (single-pass texture_3d): p0.x = strength, p0.y = lut_size
+            let dom_span = max(fx_u.lut_domain_max.rgb - fx_u.lut_domain_min.rgb, vec3<f32>(1e-5));
+            let norm = clamp((orig_rgb - fx_u.lut_domain_min.rgb) / dom_span, vec3<f32>(0.0), vec3<f32>(1.0));
+            let n = max(fx_u.p0.y, 2.0);
+            let lut_uv = norm * ((n - 1.0) / n) + vec3<f32>(0.5 / n);
+            let graded = textureSampleLevel(fx_lut3d, fx_sampler, lut_uv, 0.0).rgb;
+            let c = mix(orig_rgb, graded, fx_u.p0.x);
+            out = vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)) * orig_a, orig_a);
+        }
+        case 28: {
+            // invert: p0=(amount, keep_hue, 0, 0)
+            var inv_c = vec3<f32>(1.0) - orig_rgb;
+            if (fx_u.p0.y > 0.5) {
+                let h = rgb_to_hsl_fx(orig_rgb);
+                inv_c = hsl_to_rgb_fx(vec3<f32>(h.x, h.y, 1.0 - h.z));
+            }
+            let c = mix(orig_rgb, inv_c, fx_u.p0.x);
+            out = vec4<f32>(c * orig_a, orig_a);
+        }
+        case 29: {
+            // duotone & tritone: p0=(midpoint/t1, contrast, t2, softness), c0=shadow, c1=mid, c2=highlight, p1.x=is_tritone
+            let l = clamp((lum_rec709(orig_rgb) - 0.5) * fx_u.p0.y + 0.5, 0.0, 1.0);
+            var c = vec3<f32>(0.0);
+            if (fx_u.p1.x > 0.5) {
+                let s = max(fx_u.p0.w, 0.01);
+                let w1 = smoothstep(fx_u.p0.x - s, fx_u.p0.x + s, l);
+                let w2 = smoothstep(fx_u.p0.z - s, fx_u.p0.z + s, l);
+                c = mix(mix(fx_u.c0.rgb, fx_u.c1.rgb, w1), fx_u.c2.rgb, w2);
+            } else {
+                let t_duo = smoothstep(0.0, 1.0, clamp(l / max(fx_u.p0.x * 2.0, 0.01), 0.0, 1.0));
+                c = mix(fx_u.c0.rgb, fx_u.c2.rgb, t_duo);
+            }
+            out = vec4<f32>(c * orig_a, orig_a);
+        }
+        case 30: {
+            // threshold-color / luma-highlight / luma-reveal:
+            // p0=(contrast, threshold, softness, mode:0=threshold-color,1=luma-highlight,2=luma-reveal), p1.x=invert, c0=color
+            var l = clamp((lum_rec709(orig_rgb) - 0.5) * fx_u.p0.x + 0.5, 0.0, 1.0);
+            if (fx_u.p1.x > 0.5) { l = 1.0 - l; }
+            let mode = i32(round(fx_u.p0.w));
+            let s = max(fx_u.p0.z, 0.005);
+            if (mode == 0) {
+                let m = smoothstep(fx_u.p0.y - s, fx_u.p0.y + s, l);
+                let c = mix(fx_u.c0.rgb, orig_rgb, m);
+                out = vec4<f32>(c * orig_a, orig_a);
+            } else if (mode == 1) {
+                let m = smoothstep(fx_u.p0.y - s, fx_u.p0.y + s, l) * fx_u.p1.y;
+                let c = mix(orig_rgb, fx_u.c0.rgb, m);
+                out = vec4<f32>(c * orig_a, orig_a);
+            } else {
+                let m = smoothstep(prog - s, prog + s, l);
+                out = orig * m;
+            }
+        }
+        case 31: {
+            // color-remover (chroma key): c0=targetColor, p0=(range, softness, 0, 0)
+            let dist = length(orig_rgb - fx_u.c0.rgb) / 1.7320508;
+            let keep = smoothstep(fx_u.p0.x, fx_u.p0.x + max(fx_u.p0.y, 0.005), dist);
+            out = orig * keep;
+        }
+
+        // ---- BLUR (40..45) ----
+        case 40: {
+            // directional-blur: p0=(length_px, angle_rad, 0, 0)
+            let dir = vec2<f32>(cos(fx_u.p0.y), sin(fx_u.p0.y)) * fx_u.p0.x * inv_sz;
+            var acc = vec4<f32>(0.0);
+            let samples = 15;
+            for (var i: i32 = -7; i <= 7; i = i + 1) {
+                let f = f32(i) / 14.0;
+                acc += sample_clamped(in.uv + dir * f);
+            }
+            out = acc / f32(samples);
+        }
+        case 41: {
+            // zoom-blur: p0=(amount, cx, cy, 0)
+            let c = fx_u.p0.yz;
+            let d = in.uv - c;
+            var acc = vec4<f32>(0.0);
+            let samples = 16;
+            for (var i: i32 = 0; i < samples; i = i + 1) {
+                let f = f32(i) / f32(samples - 1);
+                let scale = 1.0 - fx_u.p0.x * 0.5 * f;
+                acc += sample_clamped(c + d * scale);
+            }
+            out = acc / f32(samples);
+        }
+        case 42: {
+            // spin-blur: p0=(angle_rad, cx, cy, 0)
+            let c = fx_u.p0.yz;
+            let d = in.uv - c;
+            var acc = vec4<f32>(0.0);
+            let samples = 15;
+            for (var i: i32 = -7; i <= 7; i = i + 1) {
+                let a = fx_u.p0.x * (f32(i) / 14.0);
+                let ca = cos(a);
+                let sa = sin(a);
+                let rot = vec2<f32>(d.x * ca - d.y * sa, d.x * sa + d.y * ca);
+                acc += sample_clamped(c + rot);
+            }
+            out = acc / f32(samples);
+        }
+        case 43: {
+            // focus-band (tilt-shift using blurred fx_aux): p0=(cx, cy, angle_rad, width), p1=(height, falloff, is_rect, 0)
+            let p = in.uv - fx_u.p0.xy;
+            let ca = cos(-fx_u.p0.z);
+            let sa = sin(-fx_u.p0.z);
+            let rp = vec2<f32>(p.x * ca - p.y * sa, p.x * sa + p.y * ca);
+            var d = abs(rp.y) - fx_u.p0.w * 0.5;
+            if (fx_u.p1.z > 0.5) {
+                let q = abs(rp) - vec2<f32>(fx_u.p0.w * 0.5, fx_u.p1.x * 0.5);
+                d = length(max(q, vec2<f32>(0.0)));
+            }
+            let blur_w = smoothstep(0.0, max(fx_u.p1.y, 0.01), max(d, 0.0));
+            let blurred = textureSampleLevel(fx_aux, fx_sampler, in.uv, 0.0);
+            out = mix(orig, blurred, blur_w);
+        }
+
+        // ---- LIGHT (50..55) ----
+        case 50: {
+            // glow: fx_aux holds blurred pass; p0=(strength, color_mix, mode:0=add,1=behind,2=spill, threshold), p1=(softness, ...), c0=color
+            var bloom = textureSampleLevel(fx_aux, fx_sampler, in.uv, 0.0);
+            if (fx_u.p0.w > 0.0) {
+                let bl = lum_rec709(bloom.rgb);
+                let bmask = smoothstep(fx_u.p0.w, fx_u.p0.w + max(fx_u.p1.x, 0.05), bl);
+                bloom = bloom * bmask;
+            }
+            let tinted = mix(bloom.rgb, fx_u.c0.rgb * max(bloom.a, lum_rec709(bloom.rgb)), fx_u.p0.y);
+            let g_rgb = tinted * fx_u.p0.x;
+            let mode = i32(round(fx_u.p0.z));
+            if (mode == 1) {
+                // behind
+                out = vec4<f32>(orig.rgb + g_rgb * (1.0 - orig_a), clamp(orig_a + bloom.a * fx_u.p0.x, 0.0, 1.0));
+            } else {
+                out = vec4<f32>(clamp(orig.rgb + g_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(max(orig_a, bloom.a * 0.8), 0.0, 1.0));
+            }
+        }
+        case 51: {
+            // light-rays: p0=(strength, length, decay, threshold), p1=(cx, cy, softness, color_mix), c0=color
+            let c = fx_u.p1.xy;
+            let delta = (in.uv - c) * (fx_u.p0.y / 24.0);
+            var uv_cur = in.uv;
+            var acc = vec3<f32>(0.0);
+            var illum = 1.0;
+            for (var i: i32 = 0; i < 24; i = i + 1) {
+                uv_cur -= delta;
+                let s = sample_bounds(uv_cur);
+                let l = lum_rec709(s.rgb);
+                let mask = smoothstep(fx_u.p0.w, fx_u.p0.w + max(fx_u.p1.z, 0.05), l);
+                acc += s.rgb * mask * illum;
+                illum *= mix(0.82, 0.98, fx_u.p0.z);
+            }
+            let rays = (acc / 24.0) * fx_u.p0.x;
+            let tinted = mix(rays, fx_u.c0.rgb * lum_rec709(rays), fx_u.p1.w);
+            out = vec4<f32>(clamp(orig.rgb + tinted, vec3<f32>(0.0), vec3<f32>(1.0)), max(orig_a, clamp(lum_rec709(tinted), 0.0, 1.0)));
+        }
+        case 52: {
+            // lens-flare: p0=(x, y, strength, size), p1=(style, angle_rad, ghosts, thickness), c0=color
+            let aspect = sz.x / sz.y;
+            let p = (in.uv - fx_u.p0.xy) * vec2<f32>(aspect, 1.0);
+            let ca = cos(-fx_u.p1.y);
+            let sa = sin(-fx_u.p1.y);
+            let rp = vec2<f32>(p.x * ca - p.y * sa, p.x * sa + p.y * ca);
+            let d = length(rp);
+            let sz_f = max(fx_u.p0.w, 0.05);
+            let core = exp(-d * (8.0 / sz_f));
+            let streak = exp(-abs(rp.y) * (60.0 / max(fx_u.p1.w, 0.1))) * exp(-abs(rp.x) * (2.5 / sz_f));
+            let ring = exp(-pow((d - 0.25 * sz_f) * 28.0, 2.0)) * 0.45 * fx_u.p1.z;
+            // Ghost opposite center
+            let gp = (in.uv - (vec2<f32>(1.0) - fx_u.p0.xy)) * vec2<f32>(aspect, 1.0);
+            let ghost = exp(-length(gp) * (10.0 / sz_f)) * 0.4 * fx_u.p1.z;
+            let flare = (core + streak * 0.85 + ring + ghost) * fx_u.p0.z;
+            let fc = fx_u.c0.rgb * flare + vec3<f32>(core * 0.5 * fx_u.p0.z);
+            out = vec4<f32>(clamp(orig.rgb + fc, vec3<f32>(0.0), vec3<f32>(1.0)), max(orig_a, clamp(flare, 0.0, 1.0)));
+        }
+        case 53: {
+            // rim-light: p0=(width_px, angle_rad, intensity, spread_px), p1=(edge_outside, light_only, 0, 0), c0=color
+            let w_uv = max(fx_u.p0.x, 1.0) * inv_sz;
+            let dir = vec2<f32>(cos(fx_u.p0.y), sin(fx_u.p0.y));
+            let a_shift = sample_bounds(in.uv - dir * w_uv).a;
+            let rim = select(clamp(orig_a - a_shift, 0.0, 1.0), clamp(a_shift - orig_a, 0.0, 1.0), fx_u.p1.x > 0.5);
+            let glow_col = fx_u.c0.rgb * rim * fx_u.p0.z;
+            if (fx_u.p1.y > 0.5) {
+                out = vec4<f32>(glow_col, clamp(rim * fx_u.p0.z, 0.0, 1.0));
+            } else {
+                out = vec4<f32>(clamp(orig.rgb + glow_col, vec3<f32>(0.0), vec3<f32>(1.0)), max(orig_a, rim));
+            }
+        }
+
+        // ---- POST FX (60..75) ----
+        case 60: {
+            // dithering: p0=(subdivisions, contrast, 0, 0), c0=dark, c1=light
+            let cell = max(floor(sz.x / max(fx_u.p0.x, 1.0)), 1.0);
+            let q_uv = (floor(in.uv * sz / cell) + vec2<f32>(0.5)) * cell * inv_sz;
+            let s = sample_clamped(q_uv);
+            let l = clamp((lum_rec709(s.rgb / max(s.a, 1e-5)) - 0.5) * fx_u.p0.y + 0.5, 0.0, 1.0);
+            let thresh = bayer4(in.uv * sz / cell);
+            let col = select(fx_u.c0.rgb, fx_u.c1.rgb, l >= thresh);
+            out = vec4<f32>(col * s.a, s.a);
+        }
+        case 61: {
+            // dot-grid: p0=(grid_rep, dot_scale, contrast, invert), c0=shadow, c1=highlight
+            let rep = max(fx_u.p0.x, 2.0);
+            let grid_uv = in.uv * vec2<f32>(rep, rep * sz.y / sz.x);
+            let cell_uv = (floor(grid_uv) + vec2<f32>(0.5)) / vec2<f32>(rep, rep * sz.y / sz.x);
+            let s = sample_clamped(cell_uv);
+            var l = clamp((lum_rec709(s.rgb / max(s.a, 1e-5)) - 0.5) * fx_u.p0.z + 0.5, 0.0, 1.0);
+            if (fx_u.p0.w > 0.5) { l = 1.0 - l; }
+            let d = length(fract(grid_uv) - vec2<f32>(0.5));
+            let r = clamp((1.0 - l) * (fx_u.p0.y * 0.075), 0.0, 0.6);
+            let dot_m = 1.0 - smoothstep(r - 0.05, r + 0.05, d);
+            let col = mix(fx_u.c1.rgb, fx_u.c0.rgb, dot_m);
+            out = vec4<f32>(col * s.a, s.a);
+        }
+        case 62: {
+            // noise-mask / dissolve: p0=(threshold, scale, octaves, softness), p1=(cell_size, 0, 0, 0)
+            var p = in.uv * sz;
+            if (fx_u.p1.x >= 1.0) {
+                p = floor(p / fx_u.p1.x) * fx_u.p1.x;
+            }
+            let n = fbm(p * 0.015 * fx_u.p0.y + vec2<f32>(seed * 0.17, seed * 0.31), i32(round(fx_u.p0.z)));
+            let soft = max(fx_u.p0.w, 0.005);
+            let m = smoothstep(fx_u.p0.x - soft, fx_u.p0.x + soft, n);
+            out = orig * m;
+        }
+        case 63: {
+            // pixelate / pixel / pixel-wipe / mosaic:
+            // p0=(pixel_size_px, gap_px, progress, mode:0=pixelate,1=pixel-wipe,2=mosaic)
+            let px_sz = max(fx_u.p0.x, 1.0);
+            let grid = in.uv * sz / px_sz;
+            let cell = floor(grid);
+            let local = fract(grid);
+            let q_uv = (cell + vec2<f32>(0.5)) * px_sz * inv_sz;
+            let sampled = sample_clamped(q_uv);
+            let mode = i32(round(fx_u.p0.w));
+            if (mode == 0) {
+                out = sampled;
+            } else if (mode == 1) {
+                let rnd = hash21(cell + vec2<f32>(seed));
+                let thr = in.uv.x * 0.7 + rnd * 0.3;
+                out = select(vec4<f32>(0.0), sampled, thr <= prog);
+            } else {
+                // mosaic with gap
+                let gap_f = clamp(fx_u.p0.y / px_sz, 0.0, 0.45);
+                let in_tile = local.x >= gap_f && local.x <= (1.0 - gap_f) && local.y >= gap_f && local.y <= (1.0 - gap_f);
+                let rnd = hash21(cell + vec2<f32>(seed));
+                let show_m = select(0.0, 1.0, rnd <= fx_u.p0.z && in_tile);
+                out = mix(orig, sampled * show_m, clamp(fx_u.p0.z, 0.0, 1.0));
+            }
+        }
+        case 64: {
+            // rgb-shift: p0=(amount, dir_rad, 0, 0)
+            let off = vec2<f32>(cos(fx_u.p0.y), sin(fx_u.p0.y)) * fx_u.p0.x * 0.04;
+            let sr = sample_clamped(in.uv + off);
+            let sg = orig;
+            let sb = sample_clamped(in.uv - off);
+            out = vec4<f32>(sr.r, sg.g, sb.b, max(sr.a, max(sg.a, sb.a)));
+        }
+        case 65: {
+            // edge-lines (Sobel edge detector): p0=(width_px, threshold, dim, keep_bg), c0=color
+            let step = max(fx_u.p0.x, 1.0) * inv_sz;
+            let l00 = lum_rec709(sample_clamped(in.uv + vec2<f32>(-step.x, -step.y)).rgb);
+            let l10 = lum_rec709(sample_clamped(in.uv + vec2<f32>(0.0, -step.y)).rgb);
+            let l20 = lum_rec709(sample_clamped(in.uv + vec2<f32>(step.x, -step.y)).rgb);
+            let l01 = lum_rec709(sample_clamped(in.uv + vec2<f32>(-step.x, 0.0)).rgb);
+            let l21 = lum_rec709(sample_clamped(in.uv + vec2<f32>(step.x, 0.0)).rgb);
+            let l02 = lum_rec709(sample_clamped(in.uv + vec2<f32>(-step.x, step.y)).rgb);
+            let l12 = lum_rec709(sample_clamped(in.uv + vec2<f32>(0.0, step.y)).rgb);
+            let l22 = lum_rec709(sample_clamped(in.uv + vec2<f32>(step.x, step.y)).rgb);
+            let gx = -l00 + l20 - 2.0 * l01 + 2.0 * l21 - l02 + l22;
+            let gy = -l00 - 2.0 * l10 - l20 + l02 + 2.0 * l12 + l22;
+            let mag = sqrt(gx * gx + gy * gy);
+            let edge = smoothstep(fx_u.p0.y, fx_u.p0.y + 0.15, mag);
+            if (fx_u.p0.w > 0.5) {
+                let bg = orig.rgb * (1.0 - fx_u.p0.z);
+                out = vec4<f32>(mix(bg, fx_u.c0.rgb * orig_a, edge), orig_a);
+            } else {
+                out = vec4<f32>(fx_u.c0.rgb * edge * orig_a, edge * orig_a);
+            }
+        }
+        case 66: {
+            // grain: p0=(amount, size_px, monochrome, rate)
+            let step_t = floor(t * max(fx_u.p0.w, 1.0));
+            let cell = floor(in.uv * sz / max(fx_u.p0.y, 0.5));
+            let gr = (hash21(cell + vec2<f32>(seed + step_t * 17.3, step_t * 7.1)) +
+                      hash21(cell + vec2<f32>(seed + step_t * 3.7 + 19.0, 11.3))) * 0.5 - 0.5;
+            var gvec = vec3<f32>(gr);
+            if (fx_u.p0.z < 0.5) {
+                let gg = hash21(cell + vec2<f32>(seed + step_t * 23.1, 41.7)) - 0.5;
+                let gb = hash21(cell + vec2<f32>(seed + step_t * 31.9, 73.1)) - 0.5;
+                gvec = vec3<f32>(gr, gg, gb);
+            }
+            let c = clamp(orig_rgb + gvec * fx_u.p0.x * 0.5, vec3<f32>(0.0), vec3<f32>(1.0));
+            out = vec4<f32>(c * orig_a, orig_a);
+        }
+        case 67: {
+            // vignette: p0=(amount, midpoint, roundness, feather), c0=color
+            let u = in.uv.x * 2.0 - 1.0;
+            let v = in.uv.y * 2.0 - 1.0;
+            let longer = max(sz.x, sz.y);
+            let toward = max(0.0, fx_u.p0.z);
+            let sx = 1.0 + (sz.x / longer - 1.0) * toward;
+            let sy = 1.0 + (sz.y / longer - 1.0) * toward;
+            let pwr = 2.0 + 6.0 * max(0.0, -fx_u.p0.z);
+            let d_pt = pow(pow(abs(u * sx), pwr) + pow(abs(v * sy), pwr), 1.0 / pwr);
+            let d_max = pow(pow(abs(sx), pwr) + pow(abs(sy), pwr), 1.0 / pwr);
+            let d = d_pt / max(d_max, 1e-4);
+            let fe = max(fx_u.p0.w, 0.001);
+            let shade = smoothstep(fx_u.p0.y - fe * 0.5, fx_u.p0.y + fe * 0.5, d) * fx_u.p0.x;
+            let c = mix(orig_rgb, fx_u.c0.rgb, shade);
+            out = vec4<f32>(c * orig_a, orig_a);
+        }
+        case 68: {
+            // speed-lines & impact-lines: p0=(count, thickness_px, opacity, angle_rad), p1=(is_impact, cx, cy, inner), c0=color
+            var line_a = 0.0;
+            if (fx_u.p1.x > 0.5) {
+                let p = in.uv - fx_u.p1.yz;
+                let r = length(p) * 2.0;
+                let ang = atan2(p.y, p.x);
+                let sector = floor((ang + 3.14159265) / 6.2831853 * fx_u.p0.x);
+                let rnd = hash21(vec2<f32>(sector + seed, floor(t * 12.0)));
+                let inner = fx_u.p1.w + rnd * 0.25;
+                let frac_a = abs(fract((ang + 3.14159265) / 6.2831853 * fx_u.p0.x) - 0.5);
+                let w = clamp(fx_u.p0.y * 0.006, 0.02, 0.45);
+                line_a = select(0.0, 1.0, r > inner && frac_a < w * (r - inner)) * fx_u.p0.z;
+            } else {
+                let ca = cos(-fx_u.p0.w);
+                let sa = sin(-fx_u.p0.w);
+                let p = in.uv - vec2<f32>(0.5);
+                let rp = vec2<f32>(p.x * ca - p.y * sa, p.x * sa + p.y * ca) + vec2<f32>(0.5);
+                let lane = floor(rp.y * fx_u.p0.x);
+                let rnd = hash21(vec2<f32>(lane + seed, 1.0));
+                let streak = fract(rp.x * 1.5 - t * (1.5 + rnd * 2.0) + rnd);
+                let thin = abs(fract(rp.y * fx_u.p0.x) - 0.5);
+                line_a = select(0.0, 1.0, streak < 0.35 && thin < 0.14) * fx_u.p0.z * (0.5 + 0.5 * rnd);
+            }
+            out = vec4<f32>(mix(orig.rgb, fx_u.c0.rgb, line_a), max(orig_a, line_a));
+        }
+        case 69: {
+            // film-burn: p0=(amount, reach, scale, speed), c0=deep, c1=mid, c2=hot
+            let n = fbm(in.uv * fx_u.p0.z * 3.5 + vec2<f32>(t * fx_u.p0.w, seed * 0.11), 4);
+            let edge_w = smoothstep(fx_u.p0.y, 0.0, in.uv.x) * (0.4 + 0.9 * n);
+            let burn = clamp(edge_w * fx_u.p0.x, 0.0, 1.0);
+            let col = mix(mix(fx_u.c0.rgb, fx_u.c1.rgb, clamp(burn * 2.0, 0.0, 1.0)), fx_u.c2.rgb, clamp(burn * 2.0 - 1.0, 0.0, 1.0));
+            out = vec4<f32>(clamp(orig.rgb + col * burn, vec3<f32>(0.0), vec3<f32>(1.0)), max(orig_a, burn));
+        }
+        case 70: {
+            // lightning: p0=(bolts, jag, thickness_px, glow), c0=color, c1=core
+            let step_t = floor(t * 12.0);
+            let jitter = (fbm(vec2<f32>(in.uv.y * 8.0 + step_t * 3.1, seed), 4) - 0.5) * fx_u.p0.y * 0.6;
+            let dist = abs(in.uv.x - (0.5 + jitter));
+            let core_w = max(fx_u.p0.z * inv_sz.x * 0.5, 0.002);
+            let core = exp(-dist / core_w);
+            let halo = exp(-dist / (core_w * 6.0)) * fx_u.p0.w;
+            let bolt = fx_u.c0.rgb * halo + fx_u.c1.rgb * core;
+            out = vec4<f32>(clamp(orig.rgb + bolt, vec3<f32>(0.0), vec3<f32>(1.0)), max(orig_a, clamp(core + halo, 0.0, 1.0)));
+        }
+
+        // ---- UTILITY (80..95) ----
+        case 80: {
+            // grid-scroll-x / grid-scroll-y / noise-tile / film-roll:
+            // p0=(rep_x, rep_y, speed_x, speed_y), p1=(scale, line_offset, 0, 0)
+            let rep = max(fx_u.p0.xy, vec2<f32>(1.0));
+            let cell_pos = in.uv * rep;
+            let row = floor(cell_pos.y);
+            let col = floor(cell_pos.x);
+            let off_x = t * fx_u.p0.z + row * fx_u.p1.y;
+            let off_y = t * fx_u.p0.w + col * fx_u.p1.y;
+            let tile_uv = fract(cell_pos + vec2<f32>(off_x, off_y));
+            out = sample_clamped(tile_uv);
+        }
+        case 81: {
+            // inward-echoes: p0=(scale_down, repeat_count, cx, cy)
+            let c = fx_u.p0.zw;
+            let reps = clamp(i32(round(fx_u.p0.y)), 1, 12);
+            var acc = orig;
+            for (var i: i32 = 1; i <= reps; i = i + 1) {
+                let s = mix(1.0, max(fx_u.p0.x, 0.05), f32(i) / f32(reps));
+                let nuv = c + (in.uv - c) / s;
+                let samp = sample_bounds(nuv);
+                acc = samp + acc * (1.0 - samp.a);
+            }
+            out = acc;
+        }
+        case 82: {
+            // radial-repeat-blur: p0=(angle_rad, blur_amt, repeats, cx), p1=(cy, 0, 0, 0)
+            let c = vec2<f32>(fx_u.p0.w, fx_u.p1.x);
+            let d = in.uv - c;
+            let reps = clamp(i32(round(fx_u.p0.z)), 1, 16);
+            var acc = vec4<f32>(0.0);
+            for (var i: i32 = 0; i < reps; i = i + 1) {
+                let a = fx_u.p0.x * (f32(i) / f32(reps));
+                let ca = cos(a);
+                let sa = sin(a);
+                let rot = vec2<f32>(d.x * ca - d.y * sa, d.x * sa + d.y * ca);
+                acc += sample_bounds(c + rot);
+            }
+            out = acc / f32(reps);
+        }
+        case 83: {
+            // wiggle: p0=(wx_px, wy_px, speed, angle_rad)
+            let dx = sin(t * fx_u.p0.z * 6.2831853 + seed) * fx_u.p0.x * inv_sz.x;
+            let dy = cos(t * fx_u.p0.z * 4.7123889 + seed * 1.7) * fx_u.p0.y * inv_sz.y;
+            out = sample_clamped(in.uv + vec2<f32>(dx, dy));
+        }
+        case 84: {
+            // sharpen (unsharp mask using blurred fx_aux): p0=(amount, 0, 0, 0)
+            let blurred = textureSampleLevel(fx_aux, fx_sampler, in.uv, 0.0);
+            let sharp = clamp(orig.rgb + (orig.rgb - blurred.rgb) * fx_u.p0.x, vec3<f32>(0.0), vec3<f32>(1.0));
+            out = vec4<f32>(sharp, orig_a);
+        }
+        case 85: {
+            // deblock & deband: p0=(radius_px, threshold, grain, 0)
+            let r = fx_u.p0.x * inv_sz;
+            let s1 = sample_clamped(in.uv + vec2<f32>(r.x, 0.0));
+            let s2 = sample_clamped(in.uv - vec2<f32>(r.x, 0.0));
+            let s3 = sample_clamped(in.uv + vec2<f32>(0.0, r.y));
+            let s4 = sample_clamped(in.uv - vec2<f32>(0.0, r.y));
+            let avg = (s1 + s2 + s3 + s4) * 0.25;
+            let diff = length(orig.rgb - avg.rgb);
+            var res = select(orig, avg, diff < fx_u.p0.y * 2.5);
+            if (fx_u.p0.z > 0.001) {
+                let dither = (hash21(in.uv * sz + vec2<f32>(seed)) - 0.5) * (fx_u.p0.z / 255.0);
+                res = vec4<f32>(clamp(res.rgb + vec3<f32>(dither), vec3<f32>(0.0), vec3<f32>(1.0)), res.a);
+            }
+            out = res;
+        }
+        case 86: {
+            // 3d-orbit / card-flip (homography-projected UV): p0=(rot_y_rad, rot_x_rad, persp, 0)
+            let p = in.uv - vec2<f32>(0.5);
+            let cy = cos(fx_u.p0.x);
+            let sy = sin(fx_u.p0.x);
+            let cx = cos(fx_u.p0.y);
+            let sx = sin(fx_u.p0.y);
+            let z = 1.0 + (p.x * sy + p.y * sx) * fx_u.p0.z;
+            let inv_z = 1.0 / max(abs(z), 0.15);
+            let u = p.x / max(abs(cy), 0.08) * inv_z + 0.5;
+            let v = p.y / max(abs(cx), 0.08) * inv_z + 0.5;
+            out = sample_bounds(vec2<f32>(u, v));
+        }
+        case 87: {
+            // echo composite (fx_aux holds accumulated previous trail): p0=(decay, mode:0=add,1=screen,2=max, 0, 0), c0=tint
+            let trail = textureSampleLevel(fx_aux, fx_sampler, in.uv, 0.0) * fx_u.p0.x;
+            let t_rgb = trail.rgb * fx_u.c0.rgb;
+            let mode = i32(round(fx_u.p0.y));
+            if (mode == 0) {
+                out = vec4<f32>(clamp(orig.rgb + t_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(max(orig_a, trail.a), 0.0, 1.0));
+            } else if (mode == 1) {
+                out = vec4<f32>(1.0 - (1.0 - orig.rgb) * (1.0 - t_rgb), clamp(max(orig_a, trail.a), 0.0, 1.0));
+            } else {
+                out = vec4<f32>(max(orig.rgb, t_rgb), max(orig_a, trail.a));
+            }
+        }
+        default: {
+            out = orig;
+        }
+    }
+
+    return mix(orig, out, mix_amt);
+}
+
+// ============================================================================
+// 7. Scene Finish (blackLift, halation, vignette, grain, soften, haze) + Letterbox + Export Dither
+// ============================================================================
+
+struct FinishUniforms {
+    /// x = black_lift, y = halation, z = vignette, w = grain
+    f0: vec4<f32>,
+    /// x = soften, y = haze, z = dither_mode (0=none, 1=ordered, 2=blue-noise), w = time_s
+    f1: vec4<f32>,
+    /// x = width, y = height, z = letterbox_bar_px, w = frame_index
+    viewport: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> fin_u: FinishUniforms;
+@group(0) @binding(1) var fin_src: texture_2d<f32>;
+@group(0) @binding(2) var fin_blur: texture_2d<f32>;
+@group(0) @binding(3) var fin_sampler: sampler;
+
+fn interleaved_gradient_noise(px: vec2<f32>) -> f32 {
+    let magic = vec3<f32>(0.06711056, 0.00583715, 52.9829189);
+    return fract(magic.z * fract(dot(px, magic.xy)));
+}
+
+@fragment
+fn fs_finish(in: FsTriOut) -> @location(0) vec4<f32> {
+    let px = in.uv * fin_u.viewport.xy;
+    let bar = fin_u.viewport.z;
+    if (bar > 0.0 && (px.y < bar || px.y > fin_u.viewport.y - bar)) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+
+    let base = textureSampleLevel(fin_src, fin_sampler, in.uv, 0.0);
+    let blurred = textureSampleLevel(fin_blur, fin_sampler, in.uv, 0.0);
+    var col = base.rgb;
+
+    // Soften
+    if (fin_u.f1.x > 0.001) {
+        col = mix(col, blurred.rgb, clamp(fin_u.f1.x * 0.45, 0.0, 0.6));
+    }
+
+    // Warm film halation from bright blurred highlights
+    if (fin_u.f0.y > 0.001) {
+        let bluma = lum_rec709(blurred.rgb);
+        let halo_m = smoothstep(0.62, 0.98, bluma) * fin_u.f0.y;
+        col += vec3<f32>(1.0, 0.34, 0.16) * halo_m * 0.45;
+    }
+
+    // Atmospheric haze lift
+    if (fin_u.f1.y > 0.001) {
+        col = mix(col, vec3<f32>(0.78, 0.80, 0.84), clamp(fin_u.f1.y * 0.22, 0.0, 0.35));
+    }
+
+    // Black lift (matte toe)
+    if (fin_u.f0.x > 0.0001) {
+        let lift = clamp(fin_u.f0.x, 0.0, 0.25);
+        col = col * (1.0 - lift) + vec3<f32>(lift);
+    }
+
+    // Vignette
+    if (fin_u.f0.z > 0.001) {
+        let d = length((in.uv - vec2<f32>(0.5)) * 2.0);
+        let vig = smoothstep(0.65, 1.45, d) * fin_u.f0.z * 0.65;
+        col *= (1.0 - vig);
+    }
+
+    // Film grain
+    if (fin_u.f0.w > 0.001) {
+        let step_t = floor(fin_u.f1.w * 24.0);
+        let g = (hash21(floor(px) + vec2<f32>(step_t * 13.7, step_t * 5.3)) - 0.5) * fin_u.f0.w * 0.18;
+        col += vec3<f32>(g);
+    }
+
+    // Export dithering (1 = ordered 4x4 Bayer, 2 = blue-noise / interleaved gradient noise)
+    let dmode = i32(round(fin_u.f1.z));
+    if (dmode == 1) {
+        let n = (bayer4(px) - 0.5) / 255.0;
+        col += vec3<f32>(n);
+    } else if (dmode == 2) {
+        let n = (interleaved_gradient_noise(px + vec2<f32>(fin_u.viewport.w * 11.0, fin_u.viewport.w * 7.0)) - 0.5) / 255.0;
+        col += vec3<f32>(n);
+    }
+
+    return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), base.a);
+}
+
+// ============================================================================
+// 8. Multi-sample shutter motion blur accumulation
+// ============================================================================
+
+struct AccumUniforms {
+    /// x = weight (1 / sample_count), y = clear_first (1 or 0), z = 0, w = 0
+    params: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> accum_u: AccumUniforms;
+@group(0) @binding(1) var accum_src: texture_2d<f32>;
+@group(0) @binding(2) var accum_sampler: sampler;
+
+@fragment
+fn fs_accum(in: FsTriOut) -> @location(0) vec4<f32> {
+    let s = textureSampleLevel(accum_src, accum_sampler, in.uv, 0.0);
+    return s * accum_u.params.x;
+}

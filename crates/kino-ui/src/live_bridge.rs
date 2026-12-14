@@ -1,0 +1,3133 @@
+//! Live Desktop-to-`AgentService` bridge for the native GPUI app (`crates/kino-ui`).
+//!
+//! Connects UI commands directly to real `AgentService` verb calls (`project`, `edit`,
+//! `history`, `notes`, `render`, `check`), `kino_store` persistence (`dashboard_state`,
+//! `shares`, `pruner`), and `kino_platform` integrations (`reveal_in_finder`,
+//! `SparkleUpdater`). Subscribes to `AgentService::subscribe_events()` so external
+//! CLI / MCP agent calls (`claude`, `codex`, `agy`) update the open desktop window
+//! immediately with zero busy polling.
+
+use std::collections::{HashMap, VecDeque};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use kino_agent::chat::ChatRole;
+use kino_agent::check::handle_check;
+use kino_agent::providers::{
+    McpServerSpec, ProviderConfig, ProviderKind, ProviderToolsMode, run_provider_turn,
+};
+use kino_agent::stops::{StopDecision, answer_stop, parse_stops, waiting_stop};
+use kino_agent::tries::list_tries;
+use kino_agent::{AgentService, CallerContext, ToolVerb};
+use kino_platform::{
+    DisplayAccessibilityState, SparkleFeedConfig, SparkleUpdater, UpdateStatus, UpdaterBackend,
+};
+use kino_schema::{ApprovalPolicy, DockLayoutId, Document, LayerType, VideoEncoder, VideoQuality};
+use kino_store::{
+    AccessRole, AgentState, CachePruner, DraftRenderPruneOptions, FILE_MODE, read_runtime_file,
+    write_atomic_fast,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::{broadcast, mpsc};
+
+use crate::state::{
+    ActiveRender, ActivityTurn, AppScreen, AppState, ChatMessage, CheckSeverity, CrewMember,
+    DecisionKind, DecisionOption, DecisionPayload, DockLayout, DrawerTab, LayerKind, MediaItem,
+    OverlayState, ProjectMeta, QualityCheck, RenderRecord, SettingsState, ShareLinkItem, StageMode,
+    StopCheckpoint, StoryboardShot, TimelineLayer, ToolCallItem, VoiceState, WorkStep,
+    format_short_time,
+};
+use crate::theme::ThemeMode;
+
+/// Maximum queued `LiveEvent` items buffered before dropping oldest unread events.
+const MAX_QUEUED_EVENTS: usize = 256;
+
+/// Maximum cached `(project_id, revision)` quality check lists kept in memory.
+const MAX_CHECK_CACHE_ENTRIES: usize = 16;
+
+/// Commands sent from GPUI controls into the live background Tokio bridge.
+#[derive(Clone, Debug, PartialEq)]
+pub enum UiCommand {
+    CreateProject {
+        prompt: String,
+        aspect_label: String,
+        starter: Option<String>,
+    },
+    OpenProject {
+        project_id: String,
+    },
+    DuplicateProject {
+        project_id: String,
+    },
+    TrashProject {
+        project_id: String,
+    },
+    RestoreProject {
+        project_id: String,
+    },
+    SendChat {
+        text: String,
+        frame_time: Option<f64>,
+    },
+    StopAgent,
+    UndoLastEdit,
+    ToggleHold {
+        held: bool,
+    },
+    StartRender {
+        format: String,
+        quality: String,
+    },
+    CancelRender,
+    AnswerDecision {
+        kind: DecisionKind,
+        choice_index: Option<usize>,
+        approved: Option<bool>,
+        note: Option<String>,
+    },
+    CreateShare {
+        role: String,
+        label: String,
+    },
+    RevokeShare {
+        share_id: String,
+    },
+    SaveAppearance {
+        theme_mode: ThemeMode,
+        stage_theme_id: String,
+        dock_layout: DockLayout,
+        scrim_pct: u8,
+    },
+    RevealInFinder {
+        path: String,
+    },
+    ClearCaches,
+    CheckForUpdates,
+    RefreshAll,
+}
+
+/// Complete live workspace projection applied to `AppState` on startup and on every sync.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkspaceSyncPayload {
+    pub projects: Vec<ProjectMeta>,
+    pub active_project: Option<ProjectMeta>,
+    pub layers: Vec<TimelineLayer>,
+    pub brief_summary: String,
+    pub plan_steps: Vec<String>,
+    pub chat_messages: Vec<ChatMessage>,
+    pub activity_turns: Vec<ActivityTurn>,
+    pub crew: Vec<CrewMember>,
+    pub checks: Vec<QualityCheck>,
+    pub stops: Vec<StopCheckpoint>,
+    pub media: Vec<MediaItem>,
+    pub renders: Vec<RenderRecord>,
+    pub storyboard: Vec<StoryboardShot>,
+    pub decision: Option<DecisionPayload>,
+    pub voice: VoiceState,
+    pub held: bool,
+    pub share_links: Vec<ShareLinkItem>,
+    pub stage_theme_id: String,
+    pub dock_layout: DockLayout,
+    pub scrim_pct: u8,
+    pub persisted_theme_mode: Option<ThemeMode>,
+    pub storage_path: String,
+    pub storage_used_label: String,
+    pub stop_on_storyboard: bool,
+    pub stop_on_rough_cut: bool,
+    pub stop_on_color: bool,
+    pub stop_on_sound: bool,
+    pub selected_agent_app: String,
+    pub export_encoder: String,
+    pub export_preset: String,
+}
+
+impl WorkspaceSyncPayload {
+    /// Applies this live workspace snapshot onto an existing `AppState` without discarding
+    /// local UI navigation state unless a project opened, closed, or entered a decision gate.
+    pub fn apply_to(&self, state: &mut AppState) {
+        state.projects = self.projects.clone();
+        state.held = self.held;
+
+        state.settings.share_links = self.share_links.clone();
+        state.settings.stage_theme_id = self.stage_theme_id.clone();
+        state.settings.dock_layout = self.dock_layout;
+        state.settings.scrim_pct = self.scrim_pct;
+        if let Some(theme_mode) = self.persisted_theme_mode {
+            state.settings.theme_mode = theme_mode;
+        }
+        state.settings.storage_path = self.storage_path.clone();
+        state.settings.storage_used_label = self.storage_used_label.clone();
+        state.settings.stop_on_storyboard = self.stop_on_storyboard;
+        state.settings.stop_on_rough_cut = self.stop_on_rough_cut;
+        state.settings.stop_on_color = self.stop_on_color;
+        state.settings.stop_on_sound = self.stop_on_sound;
+        state.settings.selected_agent_app = self.selected_agent_app.clone();
+        state.settings.export_encoder = self.export_encoder.clone();
+        state.settings.export_preset = self.export_preset.clone();
+
+        if let Some(proj) = &self.active_project {
+            let switched_project = state.project.id != proj.id;
+            state.project = proj.clone();
+            state.layers = self.layers.clone();
+            state.brief_summary = self.brief_summary.clone();
+            state.plan_steps = self.plan_steps.clone();
+            state.chat_messages = self.chat_messages.clone();
+            state.activity_turns = self.activity_turns.clone();
+            state.crew = self.crew.clone();
+            state.checks = self.checks.clone();
+            state.stops = self.stops.clone();
+            state.media = self.media.clone();
+            state.renders = self.renders.clone();
+            state.storyboard = self.storyboard.clone();
+            state.decision = self.decision.clone();
+            state.voice = self.voice.clone();
+
+            let max_t = proj.duration_secs.max(0.0);
+            if switched_project {
+                state.playhead_secs = 0.0;
+                state.playing = false;
+            } else if state.playhead_secs > max_t {
+                state.playhead_secs = max_t;
+            }
+
+            if let Some(dec) = &self.decision {
+                state.stage_mode = StageMode::Decision(dec.kind);
+            } else if matches!(state.stage_mode, StageMode::Decision(_))
+                || (state.stage_mode == StageMode::NewVideo && switched_project)
+            {
+                state.stage_mode = StageMode::Live;
+                state.drawer_open = true;
+                state.drawer_idle_rail = false;
+            }
+        } else {
+            state.project = ProjectMeta {
+                id: String::new(),
+                title: "Untitled video".to_string(),
+                width: 1920,
+                height: 1080,
+                fps: 30,
+                duration_secs: 0.0,
+                rev: 0,
+                updated_label: String::new(),
+                aspect_label: "16:9 1080p".to_string(),
+                trashed: false,
+            };
+            state.layers.clear();
+            state.brief_summary.clear();
+            state.plan_steps.clear();
+            state.chat_messages.clear();
+            state.activity_turns.clear();
+            state.crew = self.crew.clone();
+            state.checks.clear();
+            state.stops.clear();
+            state.media.clear();
+            state.renders.clear();
+            state.storyboard.clear();
+            state.decision = None;
+            state.voice = self.voice.clone();
+            state.playhead_secs = 0.0;
+            state.playing = false;
+            state.stage_mode = StageMode::NewVideo;
+            state.drawer_open = false;
+            state.timeline_open = false;
+        }
+    }
+}
+
+/// Live events emitted from the background Tokio bridge to the GPUI workspace view.
+#[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
+pub enum LiveEvent {
+    WorkspaceSynced {
+        state_patch: WorkspaceSyncPayload,
+        active_document: Option<Document>,
+    },
+    StatusFlash(String),
+    RenderProgress(ActiveRender),
+    RenderFinished {
+        path: Option<String>,
+        message: String,
+    },
+    ErrorFlash(String),
+}
+
+/// Lightweight persisted UI preference file (`<data_dir>/agent/ui-prefs.json`) for fields
+/// not stored inside `DashboardSettings` (specifically light/dark theme override).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UiPrefsFile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    theme: Option<String>,
+}
+
+/// Live event-driven bridge between GPUI (`KinoWorkspaceView`) and `AgentService`.
+#[derive(Clone)]
+pub struct LiveDesktopBridge {
+    service: Arc<AgentService>,
+    rt: tokio::runtime::Handle,
+    cmd_tx: mpsc::UnboundedSender<UiCommand>,
+    event_rx: Arc<Mutex<VecDeque<LiveEvent>>>,
+    notify_tx: broadcast::Sender<()>,
+}
+
+struct BridgeRuntimeState {
+    check_cache: VecDeque<((String, u64), Vec<QualityCheck>)>,
+    session_share_urls: HashMap<String, String>,
+}
+
+impl BridgeRuntimeState {
+    fn new() -> Self {
+        Self {
+            check_cache: VecDeque::new(),
+            session_share_urls: HashMap::new(),
+        }
+    }
+
+    fn get_cached_checks(&self, project_id: &str, rev: u64) -> Option<Vec<QualityCheck>> {
+        self.check_cache
+            .iter()
+            .find(|((pid, r), _)| pid == project_id && *r == rev)
+            .map(|(_, checks)| checks.clone())
+    }
+
+    fn insert_cached_checks(&mut self, project_id: String, rev: u64, checks: Vec<QualityCheck>) {
+        if let Some(existing) = self
+            .check_cache
+            .iter_mut()
+            .find(|((pid, r), _)| pid == &project_id && *r == rev)
+        {
+            existing.1 = checks;
+            return;
+        }
+        while self.check_cache.len() >= MAX_CHECK_CACHE_ENTRIES {
+            self.check_cache.pop_front();
+        }
+        self.check_cache.push_back(((project_id, rev), checks));
+    }
+}
+
+impl LiveDesktopBridge {
+    /// Starts the single background Tokio bridge task subscribed to both `UiCommand`s
+    /// and live `AgentService::subscribe_events()`.
+    pub fn start(service: Arc<AgentService>, rt: tokio::runtime::Handle) -> Self {
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<UiCommand>();
+        let (notify_tx, _) = broadcast::channel::<()>(64);
+        let event_queue: Arc<Mutex<VecDeque<LiveEvent>>> = Arc::new(Mutex::new(VecDeque::new()));
+
+        let svc_bg = Arc::clone(&service);
+        let queue_bg = Arc::clone(&event_queue);
+        let notify_bg = notify_tx.clone();
+        let rt_bg = rt.clone();
+
+        rt.spawn(async move {
+            svc_bg.app_seen(1);
+            let mut agent_events = svc_bg.subscribe_events();
+            let mut bridge_state = BridgeRuntimeState::new();
+
+            loop {
+                tokio::select! {
+                    maybe_cmd = cmd_rx.recv() => {
+                        let Some(cmd) = maybe_cmd else {
+                            break;
+                        };
+                        handle_ui_command(
+                            &svc_bg,
+                            &rt_bg,
+                            cmd,
+                            &mut bridge_state,
+                            &queue_bg,
+                            &notify_bg,
+                        )
+                        .await;
+                        // Drain self-emitted service events already accounted for by
+                        // handle_ui_command's sync while forwarding any render updates.
+                        while let Ok(ev) = agent_events.try_recv() {
+                            forward_render_event(&ev, &queue_bg, &notify_bg);
+                        }
+                    }
+                    event_res = agent_events.recv() => {
+                        match event_res {
+                            Ok(event) => {
+                                forward_render_event(&event, &queue_bg, &notify_bg);
+                                // Coalesce bursts of simultaneous service events into one sync.
+                                while let Ok(extra) = agent_events.try_recv() {
+                                    forward_render_event(&extra, &queue_bg, &notify_bg);
+                                }
+                                emit_full_sync(&svc_bg, &mut bridge_state, &queue_bg, &notify_bg)
+                                    .await;
+                            }
+                            Err(broadcast::error::RecvError::Lagged(_)) => {
+                                emit_full_sync(&svc_bg, &mut bridge_state, &queue_bg, &notify_bg)
+                                    .await;
+                            }
+                            Err(broadcast::error::RecvError::Closed) => {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            svc_bg.app_seen(-1);
+        });
+
+        Self {
+            service,
+            rt,
+            cmd_tx,
+            event_rx: event_queue,
+            notify_tx,
+        }
+    }
+
+    /// Sends a `UiCommand` to the background Tokio bridge (non-blocking, safe on GPUI main thread).
+    pub fn send(&self, cmd: UiCommand) {
+        let _ = self.cmd_tx.send(cmd);
+    }
+
+    /// Drains all pending `LiveEvent`s accumulated since the last UI wake.
+    pub fn drain_events(&self) -> Vec<LiveEvent> {
+        let Ok(mut guard) = self.event_rx.lock() else {
+            return Vec::new();
+        };
+        guard.drain(..).collect()
+    }
+
+    /// Subscribes to zero-poll wake notifications fired whenever a `LiveEvent` is queued.
+    pub fn subscribe_wake(&self) -> broadcast::Receiver<()> {
+        self.notify_tx.subscribe()
+    }
+
+    /// Accesses the backing `AgentService`.
+    pub fn service(&self) -> &Arc<AgentService> {
+        &self.service
+    }
+
+    /// Accesses the Tokio runtime handle driving this bridge.
+    pub fn runtime_handle(&self) -> &tokio::runtime::Handle {
+        &self.rt
+    }
+}
+
+/// Builds a genuinely clean, empty real `AppState` with zero seeded projects, zero fake
+/// chat messages, and zero placeholder renders.
+pub fn build_clean_empty_state(
+    a11y: &DisplayAccessibilityState,
+    theme_override: Option<ThemeMode>,
+    storage_path: String,
+) -> AppState {
+    let theme_mode = theme_override.unwrap_or(if a11y.is_dark_appearance {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    });
+
+    let settings = SettingsState {
+        theme_mode,
+        reduce_motion: a11y.reduce_motion,
+        reduce_transparency: a11y.reduce_transparency,
+        storage_path,
+        storage_used_label: "0 MB".to_string(),
+        ..SettingsState::default()
+    };
+
+    AppState {
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        screen: AppScreen::YourVideo,
+        stage_mode: StageMode::NewVideo,
+        drawer_tab: DrawerTab::Chat,
+        drawer_open: false,
+        drawer_pinned: false,
+        drawer_idle_rail: false,
+        timeline_open: false,
+        follow_agent: true,
+        playing: false,
+        playhead_secs: 0.0,
+        held: false,
+        recording: false,
+        chat_notes_only: false,
+        activity_raw_calls: false,
+        projects_trash_tab: false,
+        overlay: OverlayState::None,
+        project: ProjectMeta {
+            id: String::new(),
+            title: "Untitled video".to_string(),
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            duration_secs: 0.0,
+            rev: 0,
+            updated_label: String::new(),
+            aspect_label: "16:9 1080p".to_string(),
+            trashed: false,
+        },
+        brief_summary: String::new(),
+        plan_steps: Vec::new(),
+        layers: Vec::new(),
+        voice: VoiceState {
+            working: false,
+            headline: "Ready when you are.".to_string(),
+            can_undo: false,
+            inline_confirm_prompt: None,
+            active_render: None,
+        },
+        chat_messages: Vec::new(),
+        activity_turns: Vec::new(),
+        crew: Vec::new(),
+        checks: Vec::new(),
+        stops: Vec::new(),
+        media: Vec::new(),
+        renders: Vec::new(),
+        decision: None,
+        reference: None,
+        storyboard: Vec::new(),
+        new_video_prompt: String::new(),
+        new_video_format: "16:9 1080p".to_string(),
+        new_video_attachments: Vec::new(),
+        projects: Vec::new(),
+        studio_query: String::new(),
+        studio_library: default_real_studio_library(),
+        studio_references: Vec::new(),
+        settings,
+        status_flash: None,
+    }
+}
+
+/// Builds a complete live `WorkspaceSyncPayload` and optional active `Document` directly from
+/// persisted `AgentService` / `kino_store` state. Used both on desktop launch and live syncs.
+pub async fn build_workspace_snapshot(
+    service: &AgentService,
+) -> (WorkspaceSyncPayload, Option<Document>) {
+    let mut ephemeral = BridgeRuntimeState::new();
+    build_workspace_snapshot_inner(service, &mut ephemeral).await
+}
+
+/// Maps a persisted `Document` + revision into `ProjectMeta`.
+pub fn project_meta_from_document(doc: &Document, rev: u64) -> ProjectMeta {
+    let scene = doc.scenes.first();
+    let width = scene.map(|s| s.width.round().max(1.0) as u32).unwrap_or(1920);
+    let height = scene
+        .map(|s| s.height.round().max(1.0) as u32)
+        .unwrap_or(1080);
+    let duration_secs = scene.map(|s| s.duration.max(0.1)).unwrap_or(1.0);
+    let fps = doc.fps.map(|f| f.as_f64().round().max(1.0) as u32).unwrap_or(30);
+    let aspect_label = format_aspect_label(width, height);
+
+    ProjectMeta {
+        id: doc.id.clone(),
+        title: if doc.name.trim().is_empty() {
+            "Untitled video".to_string()
+        } else {
+            doc.name.clone()
+        },
+        width,
+        height,
+        fps,
+        duration_secs,
+        rev,
+        updated_label: "Just now".to_string(),
+        aspect_label,
+        trashed: false,
+    }
+}
+
+/// Projects the active scene's layers from a `Document` into `TimelineLayer` rows.
+pub fn timeline_layers_from_document(doc: &Document) -> Vec<TimelineLayer> {
+    let Some(scene) = doc.scenes.first() else {
+        return Vec::new();
+    };
+    let scene_dur = scene.duration.max(0.1);
+    scene
+        .layers
+        .iter()
+        .enumerate()
+        .map(|(idx, layer)| {
+            let kind = match layer.layer_type {
+                LayerType::Text => LayerKind::Text,
+                LayerType::Video => LayerKind::Video,
+                LayerType::Audio => LayerKind::Audio,
+                LayerType::Script => {
+                    if layer.src.ends_with(".riv") {
+                        LayerKind::VectorRig
+                    } else {
+                        LayerKind::Scene3D
+                    }
+                }
+                _ => LayerKind::Shape,
+            };
+            let start_secs = layer.media_start.max(0.0);
+            let dur = if layer.media_duration > 0.0 {
+                layer.media_duration
+            } else {
+                scene_dur
+            };
+            let end_secs = (start_secs + dur).clamp(start_secs + 0.05, scene_dur.max(start_secs + 0.05));
+            TimelineLayer {
+                id: layer.id.clone(),
+                name: if layer.name.trim().is_empty() {
+                    format!("Layer {}", idx + 1)
+                } else {
+                    layer.name.clone()
+                },
+                kind,
+                start_secs,
+                end_secs,
+                selected: idx == 0,
+                muted: !layer.visible,
+                active_agent_index: None,
+            }
+        })
+        .collect()
+}
+
+/// Reads persisted light/dark theme override from `<data_dir>/agent/ui-prefs.json` if present.
+pub fn read_persisted_theme_mode(data_dir: &Path) -> Option<ThemeMode> {
+    let path = data_dir.join("agent").join("ui-prefs.json");
+    let text = fs::read_to_string(path).ok()?;
+    let prefs: UiPrefsFile = serde_json::from_str(&text).ok()?;
+    match prefs.theme.as_deref() {
+        Some("light") => Some(ThemeMode::Light),
+        Some("dark") => Some(ThemeMode::Dark),
+        _ => None,
+    }
+}
+
+fn write_persisted_theme_mode(data_dir: &Path, mode: ThemeMode) -> Result<(), String> {
+    let path = data_dir.join("agent").join("ui-prefs.json");
+    let prefs = UiPrefsFile {
+        theme: Some(match mode {
+            ThemeMode::Light => "light".to_string(),
+            ThemeMode::Dark => "dark".to_string(),
+        }),
+    };
+    let bytes = serde_json::to_vec(&prefs).map_err(|e| format!("encode ui-prefs failed: {e}"))?;
+    write_atomic_fast(&path, &bytes, FILE_MODE)
+        .map_err(|e| format!("save ui-prefs failed: {e}"))?;
+    Ok(())
+}
+
+fn push_event(
+    queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
+    notify: &broadcast::Sender<()>,
+    event: LiveEvent,
+) {
+    if let Ok(mut guard) = queue.lock() {
+        while guard.len() >= MAX_QUEUED_EVENTS {
+            guard.pop_front();
+        }
+        guard.push_back(event);
+    }
+    let _ = notify.send(());
+}
+
+fn desktop_caller(project_id: Option<String>) -> CallerContext {
+    CallerContext {
+        channel: "desktop".to_string(),
+        agent_name: Some("Desktop".to_string()),
+        client: Some("kino-app".to_string()),
+        project_id,
+        allow_held: true,
+        force_stop: true,
+        ..CallerContext::default()
+    }
+}
+
+async fn emit_full_sync(
+    service: &AgentService,
+    bridge_state: &mut BridgeRuntimeState,
+    queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
+    notify: &broadcast::Sender<()>,
+) {
+    let (state_patch, active_document) =
+        build_workspace_snapshot_inner(service, bridge_state).await;
+    push_event(
+        queue,
+        notify,
+        LiveEvent::WorkspaceSynced {
+            state_patch,
+            active_document,
+        },
+    );
+}
+
+fn forward_render_event(
+    event: &Value,
+    queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
+    notify: &broadcast::Sender<()>,
+) {
+    let ev_type = event.get("type").and_then(Value::as_str).unwrap_or("");
+
+    match ev_type {
+        "render_completed" => {
+            let path = event
+                .get("outputPath")
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
+            let message = match &path {
+                Some(p) => format!("Render finished: {p}"),
+                None => "Render finished.".to_string(),
+            };
+            push_event(queue, notify, LiveEvent::RenderFinished { path, message });
+        }
+        "render_failed" => {
+            let err = event
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("Render failed.");
+            push_event(
+                queue,
+                notify,
+                LiveEvent::RenderFinished {
+                    path: None,
+                    message: format!("Render failed: {err}"),
+                },
+            );
+            push_event(queue, notify, LiveEvent::ErrorFlash(format!("Render failed: {err}")));
+        }
+        "render_cancelled" => {
+            push_event(
+                queue,
+                notify,
+                LiveEvent::RenderFinished {
+                    path: None,
+                    message: "Render canceled.".to_string(),
+                },
+            );
+        }
+        "render_queued" => {
+            let format = event
+                .get("format")
+                .and_then(Value::as_str)
+                .unwrap_or("MP4")
+                .to_ascii_uppercase();
+            push_event(
+                queue,
+                notify,
+                LiveEvent::RenderProgress(ActiveRender {
+                    format_label: format,
+                    progress_pct: 5,
+                    eta_label: "Rendering...".to_string(),
+                }),
+            );
+        }
+        _ => {}
+    }
+}
+
+async fn handle_ui_command(
+    service: &AgentService,
+    rt: &tokio::runtime::Handle,
+    cmd: UiCommand,
+    bridge_state: &mut BridgeRuntimeState,
+    queue: &Arc<Mutex<VecDeque<LiveEvent>>>,
+    notify: &broadcast::Sender<()>,
+) {
+    match cmd {
+        UiCommand::CreateProject {
+            prompt,
+            aspect_label,
+            starter,
+        } => {
+            let (width, height) = parse_aspect_dimensions(&aspect_label);
+            let full_prompt = combine_prompt(&prompt, starter.as_deref());
+            let title = derive_project_title(&full_prompt, starter.as_deref());
+            let res = service
+                .call(
+                    ToolVerb::Project,
+                    json!({
+                        "action": "new",
+                        "name": title,
+                        "width": width,
+                        "height": height,
+                        "duration": 5.0,
+                    }),
+                    desktop_caller(None),
+                )
+                .await;
+
+            match res {
+                Ok(resp) => {
+                    let pid = resp
+                        .data
+                        .get("project")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string)
+                        .or_else(|| service.current_project().read());
+                    let mut flash = format!("Created \"{title}\".");
+                    if let Some(pid) = pid
+                        && !full_prompt.is_empty()
+                    {
+                        let _ = service
+                            .call(
+                                ToolVerb::Notes,
+                                json!({
+                                    "action": "brief",
+                                    "project": pid,
+                                    "brief": { "ask": full_prompt },
+                                }),
+                                desktop_caller(Some(pid.clone())),
+                            )
+                            .await;
+                        match send_chat_message_live(service, rt, &pid, &full_prompt, None).await {
+                            Ok(note) => {
+                                flash = format!("Created \"{title}\". {note}");
+                            }
+                            Err(err) => {
+                                push_event(queue, notify, LiveEvent::ErrorFlash(err));
+                            }
+                        }
+                    }
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    push_event(queue, notify, LiveEvent::StatusFlash(flash));
+                }
+                Err(err) => {
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::ErrorFlash(format!("Could not create project: {err}")),
+                    );
+                }
+            }
+        }
+
+        UiCommand::OpenProject { project_id } => {
+            match service
+                .call(
+                    ToolVerb::Project,
+                    json!({ "action": "open", "id": project_id }),
+                    desktop_caller(Some(project_id.clone())),
+                )
+                .await
+            {
+                Ok(resp) => {
+                    let name = resp
+                        .data
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&project_id);
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::StatusFlash(format!("Opened \"{name}\".")),
+                    );
+                }
+                Err(err) => {
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::ErrorFlash(format!("Could not open project: {err}")),
+                    );
+                }
+            }
+        }
+
+        UiCommand::DuplicateProject { project_id } => {
+            match service
+                .call(
+                    ToolVerb::Project,
+                    json!({ "action": "duplicate", "id": project_id, "open": true }),
+                    desktop_caller(Some(project_id.clone())),
+                )
+                .await
+            {
+                Ok(resp) => {
+                    let name = resp
+                        .data
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("copy");
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::StatusFlash(format!("Duplicated as \"{name}\".")),
+                    );
+                }
+                Err(err) => {
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::ErrorFlash(format!("Could not duplicate project: {err}")),
+                    );
+                }
+            }
+        }
+
+        UiCommand::TrashProject { project_id } => {
+            match service
+                .call(
+                    ToolVerb::Project,
+                    json!({ "action": "delete", "id": project_id, "permanent": false }),
+                    desktop_caller(Some(project_id.clone())),
+                )
+                .await
+            {
+                Ok(_) => {
+                    // If current project was trashed, fall back to the first remaining active project if any.
+                    if service.current_project().read().is_none()
+                        && let Ok(remaining) = service.store().list_projects().await
+                        && let Some(first) = remaining.first()
+                    {
+                        let _ = service.current_project().set(Some(first.id.clone()));
+                    }
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::StatusFlash("Moved project to Trash.".to_string()),
+                    );
+                }
+                Err(err) => {
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::ErrorFlash(format!("Could not trash project: {err}")),
+                    );
+                }
+            }
+        }
+
+        UiCommand::RestoreProject { project_id } => {
+            match service.store().restore_project(&project_id).await {
+                Ok(restored) => {
+                    let _ = service
+                        .current_project()
+                        .set(Some(restored.document.id.clone()));
+                    service.emit_event(json!({
+                        "type": "project_restored",
+                        "projectId": restored.document.id,
+                    }));
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::StatusFlash(format!(
+                            "Restored \"{}\".",
+                            restored.document.name
+                        )),
+                    );
+                }
+                Err(err) => {
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::ErrorFlash(format!("Could not restore project: {err}")),
+                    );
+                }
+            }
+        }
+
+        UiCommand::SendChat { text, frame_time } => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let Some(pid) = service.current_project().read() else {
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::ErrorFlash("Create or open a video before sending a message.".to_string()),
+                );
+                return;
+            };
+            match send_chat_message_live(service, rt, &pid, trimmed, frame_time).await {
+                Ok(flash) => {
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    push_event(queue, notify, LiveEvent::StatusFlash(flash));
+                }
+                Err(err) => {
+                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
+                }
+            }
+        }
+
+        UiCommand::StopAgent => {
+            let mut stopped_any = false;
+            if let Some(pid) = service.current_project().read()
+                && let Ok(Some(thread)) = service.chat().thread_for_project(service, &pid).await
+                && let Ok(cancelled) = service.chat().cancel_run(service, &thread.id)
+            {
+                stopped_any = cancelled;
+            }
+            emit_full_sync(service, bridge_state, queue, notify).await;
+            let msg = if stopped_any {
+                "Stopped the active agent turn.".to_string()
+            } else {
+                "No active agent turn is running.".to_string()
+            };
+            push_event(queue, notify, LiveEvent::StatusFlash(msg));
+        }
+
+        UiCommand::UndoLastEdit => {
+            let Some(pid) = service.current_project().read() else {
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::ErrorFlash("No open project to undo.".to_string()),
+                );
+                return;
+            };
+            match service
+                .call(
+                    ToolVerb::History,
+                    json!({ "action": "undo", "project": pid }),
+                    desktop_caller(Some(pid.clone())),
+                )
+                .await
+            {
+                Ok(resp) => {
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    let msg = resp
+                        .text
+                        .lines()
+                        .next()
+                        .unwrap_or("Reverted the last edit.")
+                        .to_string();
+                    push_event(queue, notify, LiveEvent::StatusFlash(msg));
+                }
+                Err(err) => {
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::ErrorFlash(format!("Could not undo: {err}")),
+                    );
+                }
+            }
+        }
+
+        UiCommand::ToggleHold { held } => {
+            let action = if held { "hold" } else { "unhold" };
+            match service
+                .call(
+                    ToolVerb::Notes,
+                    json!({ "action": action }),
+                    desktop_caller(service.current_project().read()),
+                )
+                .await
+            {
+                Ok(_) => {
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    let msg = if held {
+                        "Agent writes are now on hold.".to_string()
+                    } else {
+                        "Released agent write hold.".to_string()
+                    };
+                    push_event(queue, notify, LiveEvent::StatusFlash(msg));
+                }
+                Err(err) => {
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::ErrorFlash(format!("Could not update hold state: {err}")),
+                    );
+                }
+            }
+        }
+
+        UiCommand::StartRender { format, quality } => {
+            let Some(pid) = service.current_project().read() else {
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::ErrorFlash("Open a project before rendering.".to_string()),
+                );
+                return;
+            };
+            let fmt = normalize_render_format(&format);
+            let qual = normalize_render_quality(&quality);
+            match service
+                .call(
+                    ToolVerb::Render,
+                    json!({
+                        "action": "queue",
+                        "project": pid,
+                        "format": fmt,
+                        "quality": qual,
+                    }),
+                    desktop_caller(Some(pid.clone())),
+                )
+                .await
+            {
+                Ok(resp) => {
+                    let eta = resp
+                        .data
+                        .get("job")
+                        .and_then(|j| j.get("etaWords"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("Rendering...")
+                        .to_string();
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::RenderProgress(ActiveRender {
+                            format_label: format!("{} {}", qual_label(&qual), fmt.to_ascii_uppercase()),
+                            progress_pct: 10,
+                            eta_label: eta,
+                        }),
+                    );
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::StatusFlash(format!("Started {qual} {fmt} render.")),
+                    );
+                }
+                Err(err) => {
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::ErrorFlash(format!("Could not start render: {err}")),
+                    );
+                }
+            }
+        }
+
+        UiCommand::CancelRender => {
+            let active_job_id = {
+                let jobs = service.render_jobs().read().await;
+                jobs.values().find_map(|j| {
+                    let st = j.get("status").and_then(Value::as_str).unwrap_or("");
+                    if matches!(st, "queued" | "running") {
+                        j.get("id").and_then(Value::as_str).map(ToString::to_string)
+                    } else {
+                        None
+                    }
+                })
+            };
+            let Some(job_id) = active_job_id else {
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::StatusFlash("No active render job to cancel.".to_string()),
+                );
+                return;
+            };
+            match service
+                .call(
+                    ToolVerb::Render,
+                    json!({ "action": "cancel", "id": job_id }),
+                    desktop_caller(service.current_project().read()),
+                )
+                .await
+            {
+                Ok(_) => {
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::RenderFinished {
+                            path: None,
+                            message: "Render canceled.".to_string(),
+                        },
+                    );
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                }
+                Err(err) => {
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::ErrorFlash(format!("Could not cancel render: {err}")),
+                    );
+                }
+            }
+        }
+
+        UiCommand::AnswerDecision {
+            kind,
+            choice_index,
+            approved,
+            note,
+        } => {
+            let res = answer_decision_live(service, kind, choice_index, approved, note).await;
+            match res {
+                Ok(flash) => {
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    push_event(queue, notify, LiveEvent::StatusFlash(flash));
+                }
+                Err(err) => {
+                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
+                }
+            }
+        }
+
+        UiCommand::CreateShare { role, label } => {
+            let Some(pid) = service.current_project().read() else {
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::ErrorFlash("Open a project before creating a share link.".to_string()),
+                );
+                return;
+            };
+            let access_role = match role.trim().to_ascii_lowercase().as_str() {
+                "edit" => AccessRole::Edit,
+                "comment" => AccessRole::Comment,
+                _ => AccessRole::View,
+            };
+            let clean_label = if label.trim().is_empty() {
+                format!("{} link", role_display_label(access_role))
+            } else {
+                label.trim().chars().take(100).collect()
+            };
+            match service.shares().create(&pid, access_role, &clean_label).await {
+                Ok(created) => {
+                    let origin = runtime_origin(&service.config().data_dir);
+                    let url = format!("{origin}/?project={pid}#share={}", created.token);
+                    bridge_state
+                        .session_share_urls
+                        .insert(created.grant.id.clone(), url);
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::StatusFlash(format!("Created share link \"{}\".", created.grant.label)),
+                    );
+                }
+                Err(err) => {
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::ErrorFlash(format!("Could not create share link: {err}")),
+                    );
+                }
+            }
+        }
+
+        UiCommand::RevokeShare { share_id } => {
+            let Some(pid) = service.current_project().read() else {
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::ErrorFlash("No open project for share revocation.".to_string()),
+                );
+                return;
+            };
+            match service.shares().revoke(&pid, &share_id).await {
+                Ok(_) => {
+                    bridge_state.session_share_urls.remove(&share_id);
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::StatusFlash("Revoked share link.".to_string()),
+                    );
+                }
+                Err(err) => {
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::ErrorFlash(format!("Could not revoke share link: {err}")),
+                    );
+                }
+            }
+        }
+
+        UiCommand::SaveAppearance {
+            theme_mode,
+            stage_theme_id,
+            dock_layout,
+            scrim_pct,
+        } => {
+            let mut next = service.dashboard_state().settings();
+            next.appearance.pinned_stage_id = stage_theme_id.clone();
+            next.appearance.dock_layout = dock_layout_to_schema(dock_layout);
+            next.appearance.scrim_opacity = u64::from(scrim_pct.min(70));
+            next.appearance.stage_mode = kino_schema::StageMode::Pinned;
+
+            let save_dashboard = service.dashboard_state().replace_settings(next).await;
+            let save_theme = write_persisted_theme_mode(&service.config().data_dir, theme_mode);
+
+            match (save_dashboard, save_theme) {
+                (Ok(_), Ok(())) => {
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::StatusFlash("Saved appearance settings.".to_string()),
+                    );
+                }
+                (Err(err), _) => {
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::ErrorFlash(format!("Could not save settings: {err}")),
+                    );
+                }
+                (_, Err(err)) => {
+                    push_event(queue, notify, LiveEvent::ErrorFlash(err));
+                }
+            }
+        }
+
+        UiCommand::RevealInFinder { path } => {
+            let resolved = resolve_user_path(&path, &service.config().data_dir);
+            if service.config().no_outside || kino_platform::is_outside_blocked() {
+                push_event(
+                    queue,
+                    notify,
+                    LiveEvent::StatusFlash(format!("Path: {}", resolved.display())),
+                );
+                return;
+            }
+            match kino_platform::reveal_in_finder(&resolved) {
+                Ok(()) => {
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::StatusFlash(format!("Revealed {} in Finder.", resolved.display())),
+                    );
+                }
+                Err(err) => {
+                    push_event(
+                        queue,
+                        notify,
+                        LiveEvent::ErrorFlash(format!("Could not reveal in Finder: {err}")),
+                    );
+                }
+            }
+        }
+
+        UiCommand::ClearCaches => {
+            let pruner = CachePruner::new(&service.config().data_dir);
+            let now_ms = now_epoch_ms();
+            let mut total_files = 0usize;
+            let mut total_bytes = 0u64;
+
+            for report in [
+                pruner.prune_flow(Some(0), Some(0), now_ms).unwrap_or_default(),
+                pruner
+                    .prune_check_proxy(Some(0), Some(0), now_ms)
+                    .unwrap_or_default(),
+                pruner.prune_look(Some(0), Some(0), now_ms).unwrap_or_default(),
+                pruner.prune_posters(Some(0), now_ms).unwrap_or_default(),
+                pruner.prune_renders(&DraftRenderPruneOptions {
+                    limit_bytes: 0,
+                    ..DraftRenderPruneOptions::default()
+                }),
+            ] {
+                total_files = total_files.saturating_add(report.count);
+                total_bytes = total_bytes.saturating_add(report.bytes);
+            }
+
+            // Also clear segment cache files if present.
+            let seg_dir = service.config().data_dir.join("cache").join("segments");
+            if let Ok(entries) = fs::read_dir(&seg_dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if let Ok(meta) = fs::metadata(&p)
+                        && meta.is_file()
+                        && fs::remove_file(&p).is_ok()
+                    {
+                        total_files += 1;
+                        total_bytes = total_bytes.saturating_add(meta.len());
+                    }
+                }
+            }
+
+            emit_full_sync(service, bridge_state, queue, notify).await;
+            let msg = if total_files == 0 {
+                "Caches are already empty.".to_string()
+            } else {
+                format!(
+                    "Cleared {} cached file(s) ({}).",
+                    total_files,
+                    format_bytes(total_bytes)
+                )
+            };
+            push_event(queue, notify, LiveEvent::StatusFlash(msg));
+        }
+
+        UiCommand::CheckForUpdates => {
+            let is_packaged = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.to_str().map(|s| s.contains(".app/Contents/MacOS")))
+                .unwrap_or(false);
+            let updater = SparkleUpdater::new(
+                env!("CARGO_PKG_VERSION"),
+                is_packaged,
+                service.config().no_outside,
+                true,
+                SparkleFeedConfig::default(),
+            );
+            match updater.check_for_updates().await {
+                Ok(st) => {
+                    let msg = match st.status {
+                        UpdateStatus::UpToDate => {
+                            format!("kino {} is up to date.", st.current_version)
+                        }
+                        UpdateStatus::Available => format!(
+                            "Update {} is available.",
+                            st.available_version.as_deref().unwrap_or("ready")
+                        ),
+                        UpdateStatus::ReadyToRestart => {
+                            "Update downloaded and ready to restart.".to_string()
+                        }
+                        _ => "Update check completed.".to_string(),
+                    };
+                    push_event(queue, notify, LiveEvent::StatusFlash(msg));
+                }
+                Err(err) => {
+                    push_event(queue, notify, LiveEvent::StatusFlash(err.to_string()));
+                }
+            }
+        }
+
+        UiCommand::RefreshAll => {
+            emit_full_sync(service, bridge_state, queue, notify).await;
+        }
+    }
+}
+
+async fn send_chat_message_live(
+    service: &AgentService,
+    rt: &tokio::runtime::Handle,
+    project_id: &str,
+    text: &str,
+    frame_time: Option<f64>,
+) -> Result<String, String> {
+    // 1. If pinned to a frame timestamp, persist as a real frame-pinned note + store comment.
+    if let Some(t) = frame_time {
+        service
+            .call(
+                ToolVerb::Notes,
+                json!({
+                    "action": "add",
+                    "project": project_id,
+                    "text": text,
+                    "time": t,
+                    "author": "You",
+                    "comment": true,
+                }),
+                desktop_caller(Some(project_id.to_string())),
+            )
+            .await
+            .map_err(|e| format!("Could not save frame note: {e}"))?;
+    }
+
+    // 2. Ensure a persisted ChatThread exists for this project and append the user message.
+    let settings = service.dashboard_state().settings();
+    let provider = ProviderKind::parse(&settings.agents.app).unwrap_or(ProviderKind::ClaudeCode);
+    let thread = match service.chat().thread_for_project(service, project_id).await {
+        Ok(Some(existing)) => existing,
+        Ok(None) => service
+            .chat()
+            .create_thread(service, provider, Some(project_id))
+            .await
+            .map_err(|e| format!("Could not create chat thread: {e}"))?,
+        Err(err) => return Err(format!("Could not load chat thread: {err}")),
+    };
+
+    let display_text = if let Some(t) = frame_time {
+        format!("[{}] {}", format_short_time(t), text)
+    } else {
+        text.to_string()
+    };
+    service
+        .chat()
+        .append_user_message(service, &thread.id, &display_text)
+        .map_err(|e| format!("Could not save chat message: {e}"))?;
+
+    // 3. Enqueue an inbox message so any connected external MCP/CLI agent sees it immediately.
+    let _ = service
+        .agent_state()
+        .update(project_id, |st| {
+            let id = format!("M{}", st.inbox.len() + 1);
+            st.inbox.push(json!({
+                "id": id,
+                "from": "You",
+                "text": display_text,
+                "time": frame_time,
+            }));
+        })
+        .await;
+
+    // 4. If outside execution is allowed and the configured provider binary is installed,
+    //    spawn a real background provider turn streaming directly into `ChatManager`.
+    if !service.config().no_outside && !kino_platform::is_outside_blocked() {
+        let target_provider = thread.routing.target_provider.unwrap_or(provider);
+        if let Some(program) = find_provider_binary(target_provider) {
+            let cancel_rx = service
+                .chat()
+                .start_run(service, &thread.id)
+                .map_err(|e| format!("Could not start agent turn: {e}"))?;
+
+            let chat_dir = service
+                .config()
+                .data_dir
+                .join("agent")
+                .join("chat")
+                .join(&thread.id);
+            let work_dir = chat_dir.join("work");
+            let kino_bin = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.to_str().map(ToString::to_string))
+                .unwrap_or_else(|| "kino".to_string());
+
+            let config = ProviderConfig {
+                kind: target_provider,
+                program,
+                cwd: work_dir,
+                folder: chat_dir,
+                mcp: McpServerSpec {
+                    command: kino_bin,
+                    args: vec!["mcp".to_string()],
+                    env: std::collections::BTreeMap::new(),
+                },
+                session: thread.session.clone(),
+                model: None,
+                tools: match settings.agents.tools {
+                    kino_schema::AgentTools::Read => ProviderToolsMode::Read,
+                    kino_schema::AgentTools::Kino => ProviderToolsMode::KinoOnly,
+                },
+                stream: true,
+                env_overrides: std::collections::BTreeMap::new(),
+            };
+
+            let svc_bg = service.clone();
+            let thread_id = thread.id.clone();
+            let prompt_owned = display_text.clone();
+            rt.spawn(async move {
+                let outcome = run_provider_turn(
+                    &config,
+                    &prompt_owned,
+                    |ev| {
+                        let _ = svc_bg.chat().apply_provider_event(&svc_bg, &thread_id, &ev);
+                    },
+                    cancel_rx,
+                )
+                .await;
+                if let Err(err) = outcome {
+                    let _ = svc_bg.chat().finish_run(
+                        &svc_bg,
+                        &thread_id,
+                        false,
+                        None,
+                        Some(&err.to_string()),
+                    );
+                }
+            });
+
+            return Ok(format!("Sent to {}.", target_provider.label()));
+        }
+    }
+
+    if let Some(t) = frame_time {
+        Ok(format!("Pinned note at {}.", format_short_time(t)))
+    } else {
+        Ok("Message saved for Agent.".to_string())
+    }
+}
+
+async fn answer_decision_live(
+    service: &AgentService,
+    kind: DecisionKind,
+    choice_index: Option<usize>,
+    approved: Option<bool>,
+    note: Option<String>,
+) -> Result<String, String> {
+    let pid = service
+        .current_project()
+        .read()
+        .ok_or_else(|| "No open project for decision.".to_string())?;
+    let note_str = note.unwrap_or_default();
+
+    match kind {
+        DecisionKind::Stop => {
+            let state = service
+                .agent_state()
+                .read(&pid)
+                .await
+                .map_err(|e| format!("Read agent state failed: {e}"))?;
+
+            // Path 1: `stops::StopRecord` with `status == "waiting"`.
+            if let Some(stop) = waiting_stop(&state) {
+                let decision = match approved {
+                    Some(false) => StopDecision::Reject,
+                    _ if !note_str.trim().is_empty() => StopDecision::ApproveWithNotes,
+                    _ => StopDecision::Approve,
+                };
+                let stop_id = stop.id.clone();
+                let note_opt = (!note_str.trim().is_empty()).then_some(note_str.as_str());
+                let res = service
+                    .agent_state()
+                    .update(&pid, |draft| {
+                        answer_stop(draft, Some(&stop_id), decision, note_opt, "desktop")
+                    })
+                    .await
+                    .map_err(|e| format!("Save stop answer failed: {e}"))?;
+                res.map_err(|e| format!("Answer stop failed: {e}"))?;
+                service.emit_event(json!({
+                    "type": "stop_answered",
+                    "projectId": pid,
+                    "id": stop_id,
+                    "approved": approved != Some(false),
+                }));
+                return Ok(if approved == Some(false) {
+                    "Sent revision request for checkpoint.".to_string()
+                } else {
+                    "Approved checkpoint.".to_string()
+                });
+            }
+
+            // Path 2: `notes` verb stop (`status == "open"`, id `"S1"`).
+            if let Some(open_id) = state.stops.iter().rev().find_map(|s| {
+                if s.get("status").and_then(Value::as_str) == Some("open") {
+                    s.get("id").and_then(Value::as_str).map(ToString::to_string)
+                } else {
+                    None
+                }
+            }) {
+                let action = if approved == Some(false) {
+                    "reject"
+                } else {
+                    "approve"
+                };
+                service
+                    .call(
+                        ToolVerb::Notes,
+                        json!({
+                            "action": action,
+                            "project": pid,
+                            "id": open_id,
+                            "note": note_str,
+                        }),
+                        desktop_caller(Some(pid.clone())),
+                    )
+                    .await
+                    .map_err(|e| format!("Could not answer stop: {e}"))?;
+                return Ok(if approved == Some(false) {
+                    "Sent revision request for checkpoint.".to_string()
+                } else {
+                    "Approved checkpoint.".to_string()
+                });
+            }
+
+            Err("No waiting checkpoint stop found.".to_string())
+        }
+
+        DecisionKind::Approval => {
+            let pending = service
+                .dashboard_state()
+                .approvals(Some(&pid))
+                .into_iter()
+                .find(|a| a.status == "pending")
+                .or_else(|| {
+                    service
+                        .dashboard_state()
+                        .approvals(None)
+                        .into_iter()
+                        .find(|a| a.status == "pending")
+                })
+                .ok_or_else(|| "No pending approval found.".to_string())?;
+            let action = if approved == Some(false) {
+                "reject"
+            } else {
+                "approve"
+            };
+            service
+                .call(
+                    ToolVerb::Notes,
+                    json!({
+                        "action": action,
+                        "project": pid,
+                        "id": pending.id,
+                        "note": note_str,
+                    }),
+                    desktop_caller(Some(pid.clone())),
+                )
+                .await
+                .map_err(|e| format!("Could not answer approval: {e}"))?;
+            Ok(if approved == Some(false) {
+                format!("Denied {}.", pending.id)
+            } else {
+                format!("Approved {}.", pending.id)
+            })
+        }
+
+        DecisionKind::TrySketch
+        | DecisionKind::TryQuestion
+        | DecisionKind::Variants
+        | DecisionKind::Pick => {
+            let state = service
+                .agent_state()
+                .read(&pid)
+                .await
+                .map_err(|e| format!("Read agent state failed: {e}"))?;
+            let waiting_round = list_tries(&state)
+                .into_iter()
+                .rev()
+                .find(|r| r.get("status").and_then(Value::as_str) == Some("waiting"))
+                .ok_or_else(|| "No waiting try round found.".to_string())?;
+            let round_id = waiting_round
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let pick_val = if approved == Some(false) {
+                "none".to_string()
+            } else {
+                let letters = ["A", "B", "C", "D"];
+                letters
+                    .get(choice_index.unwrap_or(0))
+                    .copied()
+                    .unwrap_or("A")
+                    .to_string()
+            };
+            let mut input = json!({
+                "action": "pick",
+                "project": pid,
+                "pick": pick_val,
+            });
+            if !round_id.is_empty()
+                && let Some(map) = input.as_object_mut()
+            {
+                map.insert("id".to_string(), json!(round_id));
+            }
+            if !note_str.trim().is_empty()
+                && let Some(map) = input.as_object_mut()
+            {
+                map.insert("note".to_string(), json!(note_str.trim()));
+            }
+            service
+                .call(ToolVerb::Notes, input, desktop_caller(Some(pid.clone())))
+                .await
+                .map_err(|e| format!("Could not submit pick: {e}"))?;
+            Ok(if pick_val == "none" {
+                "Asked Agent to try another direction.".to_string()
+            } else {
+                format!("Picked option {pick_val}.")
+            })
+        }
+
+        DecisionKind::Judge => {
+            let winner = match choice_index {
+                Some(0) => "a",
+                Some(1) => "b",
+                _ => "same",
+            };
+            service
+                .call(
+                    ToolVerb::Notes,
+                    json!({
+                        "action": "judge",
+                        "project": pid,
+                        "winner": winner,
+                        "note": note_str,
+                    }),
+                    desktop_caller(Some(pid.clone())),
+                )
+                .await
+                .map_err(|e| format!("Could not record comparison verdict: {e}"))?;
+            Ok(match winner {
+                "a" => "Picked take A.".to_string(),
+                "b" => "Picked take B.".to_string(),
+                _ => "Marked both takes equal.".to_string(),
+            })
+        }
+    }
+}
+
+async fn build_workspace_snapshot_inner(
+    service: &AgentService,
+    bridge_state: &mut BridgeRuntimeState,
+) -> (WorkspaceSyncPayload, Option<Document>) {
+    let data_dir = &service.config().data_dir;
+    let dash_settings = service.dashboard_state().settings();
+    let hold_state = service.dashboard_state().hold();
+    let persisted_theme_mode = read_persisted_theme_mode(data_dir);
+
+    let active_summaries = service.store().list_projects().await.unwrap_or_default();
+    let trashed_summaries = service
+        .store()
+        .list_trashed_projects()
+        .await
+        .unwrap_or_default();
+
+    let mut projects: Vec<ProjectMeta> = Vec::with_capacity(active_summaries.len() + trashed_summaries.len());
+    for summary in &active_summaries {
+        projects.push(ProjectMeta {
+            id: summary.id.clone(),
+            title: summary.name.clone(),
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            duration_secs: 1.0,
+            rev: summary.revision,
+            updated_label: format_iso_short(&summary.updated_at),
+            aspect_label: "16:9 1080p".to_string(),
+            trashed: false,
+        });
+    }
+    for summary in &trashed_summaries {
+        projects.push(ProjectMeta {
+            id: summary.id.clone(),
+            title: summary.name.clone(),
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            duration_secs: 1.0,
+            rev: summary.revision,
+            updated_label: format_iso_short(&summary.updated_at),
+            aspect_label: "16:9 1080p".to_string(),
+            trashed: true,
+        });
+    }
+
+    // Resolve the currently open active project (never auto-opening a trashed project).
+    let current_id = service
+        .current_project()
+        .read()
+        .filter(|id| active_summaries.iter().any(|p| p.id == *id))
+        .or_else(|| active_summaries.first().map(|p| p.id.clone()));
+
+    let mut active_doc: Option<Document> = None;
+    let mut active_project: Option<ProjectMeta> = None;
+    let mut layers = Vec::new();
+    let mut brief_summary = String::new();
+    let mut plan_steps = Vec::new();
+    let mut chat_messages = Vec::new();
+    let mut activity_turns = Vec::new();
+    let mut checks = Vec::new();
+    let mut stops = Vec::new();
+    let mut media = Vec::new();
+    let mut renders = Vec::new();
+    let mut storyboard = Vec::new();
+    let mut decision = None;
+    let mut share_links = Vec::new();
+    let mut active_render: Option<ActiveRender> = None;
+    let mut chat_working = false;
+    let mut chat_headline: Option<String> = None;
+
+    if let Some(pid) = current_id
+        && let Ok(Some(stored)) = service.store().get_project(&pid).await
+    {
+        let doc = stored.document;
+        let rev = stored.revision;
+        let meta = project_meta_from_document(&doc, rev);
+        if let Some(existing) = projects.iter_mut().find(|p| p.id == meta.id) {
+            existing.width = meta.width;
+            existing.height = meta.height;
+            existing.fps = meta.fps;
+            existing.duration_secs = meta.duration_secs;
+            existing.aspect_label = meta.aspect_label.clone();
+            existing.rev = meta.rev;
+        }
+        layers = timeline_layers_from_document(&doc);
+        storyboard = storyboard_from_document(&doc);
+
+        let agent_state = service.agent_state().read(&pid).await.unwrap_or_default();
+        brief_summary = extract_brief_summary(&agent_state);
+        plan_steps = extract_plan_steps(&agent_state);
+        activity_turns = project_activity_turns(&agent_state);
+        stops = project_stops(&agent_state, &dash_settings.approvals);
+
+        let thread = service
+            .chat()
+            .thread_for_project(service, &pid)
+            .await
+            .ok()
+            .flatten();
+        if let Some(ref t) = thread
+            && t.state.is_alive()
+        {
+            chat_working = true;
+            chat_headline = t
+                .active_tool
+                .as_deref()
+                .map(|tool| format!("Running {tool}..."))
+                .or_else(|| {
+                    (!t.streaming_words.trim().is_empty())
+                        .then(|| truncate_line(&t.streaming_words, 96))
+                })
+                .or_else(|| Some("Agent is working...".to_string()));
+        }
+        chat_messages = project_chat_messages(thread.as_ref(), &agent_state);
+
+        // Cached read-only data quality checks (zero writes to store/agent_state).
+        if let Some(cached) = bridge_state.get_cached_checks(&pid, rev) {
+            checks = cached;
+        } else {
+            let fresh = run_readonly_checks(service, &pid).await;
+            bridge_state.insert_cached_checks(pid.clone(), rev, fresh.clone());
+            checks = fresh;
+        }
+
+        // Open decision priority: pending approval -> waiting stop -> waiting try round.
+        decision = project_open_decision(service, &pid, &agent_state);
+
+        // Media records used in this project.
+        media = project_media_items(service, &pid);
+
+        // Render jobs for this project.
+        let (job_records, running_render) = project_renders(service, &pid).await;
+        renders = job_records;
+        active_render = running_render;
+
+        // Share grants for this project.
+        share_links = project_share_links(service, &pid, &bridge_state.session_share_urls).await;
+
+        active_project = Some(meta);
+        active_doc = Some(doc);
+    }
+
+    // Active crew presence across the workspace.
+    let crew_snap = service.crew().snapshot();
+    let active_pid_ref = active_project.as_ref().map(|p| p.id.as_str());
+    let mut crew: Vec<CrewMember> = Vec::new();
+    let live_list: Vec<_> = crew_snap
+        .live
+        .iter()
+        .filter(|p| {
+            p.name != "Desktop"
+                && active_pid_ref.is_none_or(|pid| p.project_id.as_deref() == Some(pid))
+        })
+        .collect();
+    for (idx, presence) in live_list.iter().enumerate() {
+        let busy = presence.running > 0 || presence.phase == "working";
+        crew.push(CrewMember {
+            id: presence.agent_id.clone(),
+            index: idx,
+            status: presence
+                .active_tool
+                .as_deref()
+                .map(|v| format!("Running {v}"))
+                .unwrap_or_else(|| "Idle".to_string()),
+            working: busy,
+            held: hold_state.on,
+            watched: idx == 0,
+            task_summary: presence.focused_layer.clone().unwrap_or_default(),
+        });
+    }
+
+    let any_crew_working = crew.iter().any(|c| c.working);
+    let working = chat_working || any_crew_working || active_render.is_some();
+    let headline = if let Some(ref dec) = decision {
+        dec.question.clone()
+    } else if let Some(h) = chat_headline {
+        h
+    } else if let Some(ref r) = active_render {
+        format!("Rendering {} ({}%)...", r.format_label, r.progress_pct)
+    } else if hold_state.on {
+        "On hold. Agent edits are paused.".to_string()
+    } else if any_crew_working {
+        crew.iter()
+            .find(|c| c.working)
+            .map(|c| format!("{}...", c.status))
+            .unwrap_or_else(|| "Agent is working...".to_string())
+    } else {
+        "Ready when you are.".to_string()
+    };
+
+    let can_undo = active_project.as_ref().is_some_and(|p| p.rev > 1);
+    let voice = VoiceState {
+        working,
+        headline,
+        can_undo,
+        inline_confirm_prompt: None,
+        active_render,
+    };
+
+    let stop_enabled = |key: &str| {
+        dash_settings.approvals.get(key).copied().unwrap_or(ApprovalPolicy::Ask)
+            == ApprovalPolicy::Ask
+    };
+
+    let selected_agent_app = ProviderKind::parse(&dash_settings.agents.app)
+        .map(|p| p.label().to_string())
+        .unwrap_or_else(|| "Claude Code".to_string());
+    let export_encoder = match dash_settings.exports.video_encoder {
+        VideoEncoder::Auto | VideoEncoder::Videotoolbox => "Apple hardware".to_string(),
+        VideoEncoder::Software => "Software (CPU)".to_string(),
+        other => format!("{other:?}"),
+    };
+    let export_preset = format!(
+        "{} {} ({})",
+        match dash_settings.exports.video_quality {
+            VideoQuality::High => "Final",
+            VideoQuality::Small => "Compact",
+            VideoQuality::Standard => "Standard",
+        },
+        format!("{:?}", dash_settings.exports.format).to_ascii_uppercase(),
+        dash_settings.exports.resolution
+    );
+
+    let storage_bytes = directory_size_bytes(data_dir);
+    let payload = WorkspaceSyncPayload {
+        projects,
+        active_project,
+        layers,
+        brief_summary,
+        plan_steps,
+        chat_messages,
+        activity_turns,
+        crew,
+        checks,
+        stops,
+        media,
+        renders,
+        storyboard,
+        decision,
+        voice,
+        held: hold_state.on,
+        share_links,
+        stage_theme_id: dash_settings.appearance.pinned_stage_id.clone(),
+        dock_layout: dock_layout_from_schema(dash_settings.appearance.dock_layout),
+        scrim_pct: dash_settings.appearance.scrim_opacity.min(70) as u8,
+        persisted_theme_mode,
+        storage_path: data_dir.display().to_string(),
+        storage_used_label: format_bytes(storage_bytes),
+        stop_on_storyboard: stop_enabled("checkpoint-board"),
+        stop_on_rough_cut: stop_enabled("checkpoint-rough"),
+        stop_on_color: stop_enabled("checkpoint-color"),
+        stop_on_sound: stop_enabled("checkpoint-sound"),
+        selected_agent_app,
+        export_encoder,
+        export_preset,
+    };
+
+    (payload, active_doc)
+}
+
+async fn run_readonly_checks(service: &AgentService, project_id: &str) -> Vec<QualityCheck> {
+    let caller = desktop_caller(Some(project_id.to_string()));
+    let Ok(resp) = handle_check(
+        service,
+        &json!({ "project": project_id, "pixels": false, "limit": 20 }),
+        &caller,
+    )
+    .await
+    else {
+        return Vec::new();
+    };
+
+    let Some(findings) = resp.data.get("findings").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+
+    findings
+        .iter()
+        .enumerate()
+        .map(|(idx, f)| {
+            let severity = match f.get("severity").and_then(Value::as_str).unwrap_or("info") {
+                "error" => CheckSeverity::Error,
+                "warn" | "warning" => CheckSeverity::Warning,
+                _ => CheckSeverity::Ok,
+            };
+            let rule = f
+                .get("rule")
+                .and_then(Value::as_str)
+                .unwrap_or("check");
+            let message = f
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let at = f.get("at").and_then(Value::as_f64).unwrap_or(0.0);
+            QualityCheck {
+                id: format!("chk-{idx}-{rule}"),
+                severity,
+                title: rule.replace('-', " "),
+                detail: message.to_string(),
+                frame_time_secs: at,
+            }
+        })
+        .collect()
+}
+
+fn project_open_decision(
+    service: &AgentService,
+    project_id: &str,
+    agent_state: &AgentState,
+) -> Option<DecisionPayload> {
+    // 1. Pending dashboard approval
+    if let Some(approval) = service
+        .dashboard_state()
+        .approvals(Some(project_id))
+        .into_iter()
+        .find(|a| a.status == "pending")
+    {
+        return Some(DecisionPayload {
+            kind: DecisionKind::Approval,
+            question: if approval.summary.trim().is_empty() {
+                format!("Approve {}?", approval.verb)
+            } else {
+                approval.summary
+            },
+            context_detail: Some(format!("Action: {}", approval.kind)),
+            options: Vec::new(),
+            watched_index: 0,
+            span_start_secs: None,
+            span_end_secs: None,
+            note_text: String::new(),
+            primary_label: "Allow".to_string(),
+            secondary_label: None,
+            reject_label: Some("Deny".to_string()),
+        });
+    }
+
+    // 2. Waiting checkpoint stop (`stops::StopRecord` or `notes` open stop)
+    if let Some(stop) = waiting_stop(agent_state) {
+        return Some(DecisionPayload {
+            kind: DecisionKind::Stop,
+            question: stop.question,
+            context_detail: Some(format!("Checkpoint: {}", stop.kind.as_str())),
+            options: Vec::new(),
+            watched_index: 0,
+            span_start_secs: None,
+            span_end_secs: None,
+            note_text: String::new(),
+            primary_label: "Approve".to_string(),
+            secondary_label: Some("Approve with notes".to_string()),
+            reject_label: Some("Revise".to_string()),
+        });
+    }
+    if let Some(open_stop) = agent_state
+        .stops
+        .iter()
+        .rev()
+        .find(|s| s.get("status").and_then(Value::as_str) == Some("open"))
+    {
+        let reason = open_stop
+            .get("reason")
+            .or_else(|| open_stop.get("question"))
+            .and_then(Value::as_str)
+            .unwrap_or("Checkpoint review requested");
+        let kind_str = open_stop
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("checkpoint");
+        return Some(DecisionPayload {
+            kind: DecisionKind::Stop,
+            question: reason.to_string(),
+            context_detail: Some(format!("Checkpoint: {kind_str}")),
+            options: Vec::new(),
+            watched_index: 0,
+            span_start_secs: None,
+            span_end_secs: None,
+            note_text: String::new(),
+            primary_label: "Approve".to_string(),
+            secondary_label: Some("Approve with notes".to_string()),
+            reject_label: Some("Revise".to_string()),
+        });
+    }
+
+    // 3. Waiting try / sketch / question round
+    if let Some(round) = list_tries(agent_state)
+        .into_iter()
+        .rev()
+        .find(|r| r.get("status").and_then(Value::as_str) == Some("waiting"))
+    {
+        let kind = match round.get("kind").and_then(Value::as_str).unwrap_or("try") {
+            "question" => DecisionKind::TryQuestion,
+            "variants" => DecisionKind::Variants,
+            "pick" => DecisionKind::Pick,
+            _ => DecisionKind::TrySketch,
+        };
+        let question = round
+            .get("question")
+            .and_then(Value::as_str)
+            .unwrap_or("Choose a direction")
+            .to_string();
+        let recommend = round.get("recommend").and_then(Value::as_str);
+        let options: Vec<DecisionOption> = round
+            .get("options")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .enumerate()
+                    .map(|(idx, item)| {
+                        let letter_str = item
+                            .get("letter")
+                            .and_then(Value::as_str)
+                            .unwrap_or("A");
+                        let letter = letter_str.chars().next().unwrap_or('A');
+                        let title = item
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Option")
+                            .to_string();
+                        let detail = item
+                            .get("detail")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let is_rec = recommend.is_some_and(|r| r.eq_ignore_ascii_case(letter_str));
+                        DecisionOption {
+                            id: format!("opt-{idx}-{letter}"),
+                            letter,
+                            title,
+                            detail,
+                            recommended: is_rec,
+                            pick_label: format!("Pick {letter}"),
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let watched_index = options.iter().position(|o| o.recommended).unwrap_or(0);
+        let primary_label = options
+            .get(watched_index)
+            .map(|o| o.pick_label.clone())
+            .unwrap_or_else(|| "Pick A".to_string());
+
+        return Some(DecisionPayload {
+            kind,
+            question,
+            context_detail: None,
+            options,
+            watched_index,
+            span_start_secs: round.get("from").and_then(Value::as_f64),
+            span_end_secs: round.get("to").and_then(Value::as_f64),
+            note_text: String::new(),
+            primary_label,
+            secondary_label: None,
+            reject_label: Some("Try another".to_string()),
+        });
+    }
+
+    None
+}
+
+fn project_chat_messages(
+    thread: Option<&kino_agent::chat::ChatThread>,
+    agent_state: &AgentState,
+) -> Vec<ChatMessage> {
+    let mut out = Vec::new();
+    if let Some(t) = thread {
+        for m in &t.messages {
+            let is_user = m.role == ChatRole::User;
+            let sender = if is_user {
+                "You".to_string()
+            } else {
+                m.agent_name
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "Agent".to_string())
+            };
+            let work_steps: Vec<WorkStep> = m
+                .tool_calls
+                .iter()
+                .map(|tc| WorkStep {
+                    summary: tc.summary.clone().unwrap_or_else(|| tc.name.clone()),
+                    done: tc.finished_at.is_some() || tc.status != "running",
+                })
+                .collect();
+            out.push(ChatMessage {
+                id: m.id.clone(),
+                sender,
+                is_user,
+                text: m.text.clone(),
+                timestamp_label: format_iso_hhmm(&m.at),
+                frame_time_secs: None,
+                is_frame_note: false,
+                work_steps,
+            });
+        }
+        if t.state.is_alive() && !t.streaming_words.trim().is_empty() {
+            out.push(ChatMessage {
+                id: "streaming".to_string(),
+                sender: "Agent".to_string(),
+                is_user: false,
+                text: t.streaming_words.clone(),
+                timestamp_label: "Now".to_string(),
+                frame_time_secs: None,
+                is_frame_note: false,
+                work_steps: t
+                    .active_tool
+                    .as_ref()
+                    .map(|tool| {
+                        vec![WorkStep {
+                            summary: format!("Running {tool}"),
+                            done: false,
+                        }]
+                    })
+                    .unwrap_or_default(),
+            });
+        }
+    }
+
+    // Merge frame-pinned notes that are not already represented in the chat thread.
+    for note in &agent_state.notes {
+        let Some(frame_time) = note.get("time").and_then(Value::as_f64) else {
+            continue;
+        };
+        let id = note
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("note")
+            .to_string();
+        let text = note
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let author = note
+            .get("author")
+            .and_then(Value::as_str)
+            .unwrap_or("You")
+            .to_string();
+        let created = note
+            .get("createdAt")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let tagged = format!("[{}] {}", format_short_time(frame_time), text);
+        if let Some(existing) = out.iter_mut().find(|m| m.text == tagged) {
+            existing.frame_time_secs = Some(frame_time);
+            existing.is_frame_note = true;
+            existing.text = text;
+            continue;
+        }
+        out.push(ChatMessage {
+            id: format!("note-{id}"),
+            sender: author.clone(),
+            is_user: author.eq_ignore_ascii_case("you"),
+            text,
+            timestamp_label: format_iso_hhmm(created),
+            frame_time_secs: Some(frame_time),
+            is_frame_note: true,
+            work_steps: Vec::new(),
+        });
+    }
+
+    out
+}
+
+fn project_activity_turns(agent_state: &AgentState) -> Vec<ActivityTurn> {
+    agent_state
+        .turns
+        .iter()
+        .enumerate()
+        .rev()
+        .take(24)
+        .map(|(idx, turn)| {
+            let calls: Vec<ToolCallItem> = turn
+                .edits
+                .iter()
+                .enumerate()
+                .map(|(cidx, edit)| {
+                    let summary = edit
+                        .get("summary")
+                        .or_else(|| edit.get("verb"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("Updated project")
+                        .to_string();
+                    let tool_name = edit
+                        .get("verb")
+                        .and_then(Value::as_str)
+                        .unwrap_or("edit")
+                        .to_string();
+                    let detail = edit
+                        .get("detail")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    ToolCallItem {
+                        id: format!("{}-{}", turn.id, cidx),
+                        agent_index: 0,
+                        summary,
+                        tool_name,
+                        detail,
+                        duration_label: String::new(),
+                        can_see: false,
+                        can_undo: turn.reverted != Some(true),
+                        inspected_frames: Vec::new(),
+                    }
+                })
+                .collect();
+
+            ActivityTurn {
+                id: turn.id.clone(),
+                number: (idx + 1) as u32,
+                summary: format!("Edit {} ({} call(s))", idx + 1, turn.calls),
+                timestamp_label: format_iso_hhmm(&turn.last_call_at),
+                expanded: idx + 1 == agent_state.turns.len(),
+                can_undo: turn.reverted != Some(true),
+                calls,
+            }
+        })
+        .collect()
+}
+
+fn project_stops(
+    agent_state: &AgentState,
+    approvals: &std::collections::BTreeMap<String, ApprovalPolicy>,
+) -> Vec<StopCheckpoint> {
+    let parsed = parse_stops(agent_state);
+    let defs = [
+        ("checkpoint-board", "board", "Storyboard"),
+        ("checkpoint-rough", "rough", "Rough cut"),
+        ("checkpoint-color", "color", "Color"),
+        ("checkpoint-sound", "sound", "Sound"),
+    ];
+    defs.iter()
+        .map(|(policy_key, kind_str, label)| {
+            let enabled = approvals
+                .get(*policy_key)
+                .copied()
+                .unwrap_or(ApprovalPolicy::Ask)
+                == ApprovalPolicy::Ask;
+            let reached = parsed.iter().any(|s| s.kind.as_str() == *kind_str)
+                || agent_state.stops.iter().any(|s| {
+                    s.get("kind")
+                        .and_then(Value::as_str)
+                        .is_some_and(|k| k.eq_ignore_ascii_case(kind_str))
+                });
+            StopCheckpoint {
+                id: format!("stop-{kind_str}"),
+                label: (*label).to_string(),
+                enabled,
+                reached,
+            }
+        })
+        .collect()
+}
+
+fn project_media_items(service: &AgentService, project_id: &str) -> Vec<MediaItem> {
+    let Ok(records) = service.media().read_all_records() else {
+        return Vec::new();
+    };
+    records
+        .into_iter()
+        .filter(|rec| kino_store::media_allowed_in(rec, project_id))
+        .map(|rec| {
+            let name = rec.name.clone().unwrap_or_else(|| rec.id.clone());
+            let kind_label = if name.ends_with(".riv") {
+                "Animated vector (.riv)".to_string()
+            } else if let Some(mime) = &rec.mime {
+                if mime.starts_with("audio/") {
+                    "Audio".to_string()
+                } else if mime.starts_with("video/") {
+                    "Video".to_string()
+                } else if mime.starts_with("image/") {
+                    "Image".to_string()
+                } else {
+                    "Media".to_string()
+                }
+            } else {
+                "Media".to_string()
+            };
+            let dur = rec
+                .extra
+                .get("duration")
+                .and_then(Value::as_f64)
+                .map(format_short_time)
+                .unwrap_or_default();
+            let size_label = rec.size.map(format_bytes).unwrap_or_default();
+            MediaItem {
+                id: rec.id,
+                name,
+                kind_label,
+                duration_label: dur,
+                size_label,
+            }
+        })
+        .collect()
+}
+
+async fn project_renders(
+    service: &AgentService,
+    project_id: &str,
+) -> (Vec<RenderRecord>, Option<ActiveRender>) {
+    let jobs = service.render_jobs().read().await;
+    let mut records = Vec::new();
+    let mut active: Option<ActiveRender> = None;
+
+    for job in jobs.values() {
+        if job.get("projectId").and_then(Value::as_str) != Some(project_id) {
+            continue;
+        }
+        let id = job
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let format = job
+            .get("format")
+            .and_then(Value::as_str)
+            .unwrap_or("mp4")
+            .to_ascii_uppercase();
+        let quality = job
+            .get("quality")
+            .and_then(Value::as_str)
+            .unwrap_or("draft");
+        let format_label = format!("{} {}", qual_label(quality), format);
+        let status = job.get("status").and_then(Value::as_str).unwrap_or("");
+        if matches!(status, "queued" | "running") {
+            let eta = job
+                .get("etaWords")
+                .and_then(Value::as_str)
+                .unwrap_or("Rendering...")
+                .to_string();
+            active = Some(ActiveRender {
+                format_label: format_label.clone(),
+                progress_pct: if status == "running" { 45 } else { 10 },
+                eta_label: eta,
+            });
+            continue;
+        }
+        let output_path = job
+            .get("outputPath")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let bytes = job
+            .get("artifact")
+            .and_then(|a| a.get("bytes"))
+            .and_then(Value::as_u64)
+            .or_else(|| fs::metadata(&output_path).ok().map(|m| m.len()));
+        let created_label = job
+            .get("finishedAt")
+            .or_else(|| job.get("queuedAt"))
+            .and_then(Value::as_str)
+            .map(format_iso_hhmm)
+            .unwrap_or_default();
+
+        records.push(RenderRecord {
+            id,
+            format_label,
+            output_path,
+            size_label: bytes.map(format_bytes).unwrap_or_default(),
+            created_label,
+            succeeded: status == "completed",
+        });
+    }
+
+    (records, active)
+}
+
+async fn project_share_links(
+    service: &AgentService,
+    project_id: &str,
+    session_urls: &HashMap<String, String>,
+) -> Vec<ShareLinkItem> {
+    let Ok(grants) = service.shares().list(project_id).await else {
+        return Vec::new();
+    };
+    grants
+        .into_iter()
+        .filter(|g| g.revoked_at.is_none())
+        .map(|g| ShareLinkItem {
+            id: g.id.clone(),
+            label: if g.label.is_empty() {
+                "Share link".to_string()
+            } else {
+                g.label
+            },
+            role_label: role_display_label(g.role).to_string(),
+            url: session_urls
+                .get(&g.id)
+                .cloned()
+                .unwrap_or_else(|| format!("Share grant {}", &g.id[..g.id.len().min(8)])),
+        })
+        .collect()
+}
+
+fn storyboard_from_document(doc: &Document) -> Vec<StoryboardShot> {
+    if let Some(board) = &doc.board {
+        return board
+            .shots
+            .iter()
+            .enumerate()
+            .map(|(idx, shot)| StoryboardShot {
+                id: shot.id.clone(),
+                index: idx + 1,
+                title: if shot.why.trim().is_empty() {
+                    format!("Shot {}", idx + 1)
+                } else {
+                    shot.why.clone()
+                },
+                duration_secs: shot.dur.max(0.1),
+                note: None,
+                selected: idx == 0,
+            })
+            .collect();
+    }
+    doc.scenes
+        .iter()
+        .enumerate()
+        .map(|(idx, scene)| StoryboardShot {
+            id: scene.id.clone(),
+            index: idx + 1,
+            title: if scene.name.trim().is_empty() {
+                format!("Scene {}", idx + 1)
+            } else {
+                scene.name.clone()
+            },
+            duration_secs: scene.duration.max(0.1),
+            note: None,
+            selected: idx == 0,
+        })
+        .collect()
+}
+
+fn extract_brief_summary(state: &AgentState) -> String {
+    let Some(brief) = state.brief.as_ref().and_then(Value::as_object) else {
+        return String::new();
+    };
+    brief
+        .get("ask")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            brief
+                .get("message")
+                .and_then(|m| m.get("text"))
+                .and_then(Value::as_str)
+        })
+        .unwrap_or("")
+        .to_string()
+}
+
+fn extract_plan_steps(state: &AgentState) -> Vec<String> {
+    state
+        .plan
+        .steps
+        .iter()
+        .filter_map(|step| {
+            step.as_str()
+                .map(ToString::to_string)
+                .or_else(|| step.get("text").and_then(Value::as_str).map(ToString::to_string))
+                .or_else(|| step.get("title").and_then(Value::as_str).map(ToString::to_string))
+        })
+        .collect()
+}
+
+fn default_real_studio_library() -> Vec<crate::state::StudioLibraryItem> {
+    vec![
+        crate::state::StudioLibraryItem {
+            id: "lib-3d".to_string(),
+            title: "3D scene".to_string(),
+            category: "Motion".to_string(),
+            summary: "Interactive 3D scenes, lighting, and 3D models (.glb).".to_string(),
+            starter_prompt: "Build a lit 3D scene for: ".to_string(),
+        },
+        crate::state::StudioLibraryItem {
+            id: "lib-vector-rig".to_string(),
+            title: "Animated vector".to_string(),
+            category: "Vector rig".to_string(),
+            summary: "Rigged vector characters, icons, and interactive motion (.riv).".to_string(),
+            starter_prompt: "Build around a rigged animated vector for: ".to_string(),
+        },
+        crate::state::StudioLibraryItem {
+            id: "lib-color".to_string(),
+            title: "Color finish".to_string(),
+            category: "Look".to_string(),
+            summary: "Color looks, hue adjustments, color grades (.cube), and film finish."
+                .to_string(),
+            starter_prompt: "Apply a color finish to match: ".to_string(),
+        },
+        crate::state::StudioLibraryItem {
+            id: "lib-cutout".to_string(),
+            title: "Subject cut-out".to_string(),
+            category: "Footage".to_string(),
+            summary: "Isolate a person or product from the background to layer typography behind."
+                .to_string(),
+            starter_prompt: "Cut out the main subject and place titles behind: ".to_string(),
+        },
+    ]
+}
+
+fn dock_layout_to_schema(dock: DockLayout) -> DockLayoutId {
+    match dock {
+        DockLayout::TahoeGlass => DockLayoutId::TahoeGlass,
+        DockLayout::SplitIslands => DockLayoutId::SplitIslands,
+        DockLayout::TwoTierConsole => DockLayoutId::TwoTierConsole,
+        DockLayout::SculptedCradle => DockLayoutId::SculptedCradle,
+        DockLayout::WhisperRail => DockLayoutId::WhisperRail,
+    }
+}
+
+fn dock_layout_from_schema(dock: DockLayoutId) -> DockLayout {
+    match dock {
+        DockLayoutId::TahoeGlass => DockLayout::TahoeGlass,
+        DockLayoutId::SplitIslands => DockLayout::SplitIslands,
+        DockLayoutId::TwoTierConsole => DockLayout::TwoTierConsole,
+        DockLayoutId::SculptedCradle => DockLayout::SculptedCradle,
+        DockLayoutId::WhisperRail => DockLayout::WhisperRail,
+    }
+}
+
+fn parse_aspect_dimensions(label: &str) -> (f64, f64) {
+    let lower = label.to_ascii_lowercase();
+    if lower.contains("9:16") || lower.contains("vertical") {
+        (1080.0, 1920.0)
+    } else if lower.contains("1:1") || lower.contains("square") {
+        (1080.0, 1080.0)
+    } else if lower.contains("4:5") {
+        (1080.0, 1350.0)
+    } else if lower.contains("4k") || lower.contains("2160") {
+        (3840.0, 2160.0)
+    } else if lower.contains("720") {
+        (1280.0, 720.0)
+    } else {
+        (1920.0, 1080.0)
+    }
+}
+
+fn format_aspect_label(width: u32, height: u32) -> String {
+    if height > width {
+        format!("9:16 {}p", width)
+    } else if width == height {
+        format!("1:1 {}p", height)
+    } else {
+        format!("16:9 {}p", height)
+    }
+}
+
+fn combine_prompt(prompt: &str, starter: Option<&str>) -> String {
+    let p = prompt.trim();
+    let s = starter.map(str::trim).unwrap_or("");
+    if !p.is_empty() {
+        p.to_string()
+    } else if !s.is_empty() {
+        format!("Build a {s} video")
+    } else {
+        String::new()
+    }
+}
+
+fn derive_project_title(prompt: &str, starter: Option<&str>) -> String {
+    let candidate = if !prompt.trim().is_empty() {
+        prompt.trim()
+    } else if let Some(s) = starter.map(str::trim).filter(|s| !s.is_empty()) {
+        s
+    } else {
+        return "New video".to_string();
+    };
+    let clean: String = candidate
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(48)
+        .collect();
+    if clean.is_empty() {
+        "New video".to_string()
+    } else {
+        clean
+    }
+}
+
+fn normalize_render_format(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.contains("webm") {
+        "webm".to_string()
+    } else if lower.contains("mov") || lower.contains("prores") {
+        "mov".to_string()
+    } else if lower.contains("gif") {
+        "gif".to_string()
+    } else if lower.contains("apng") {
+        "apng".to_string()
+    } else if lower.contains("png-zip") || lower.contains("zip") {
+        "png-zip".to_string()
+    } else if lower.contains("lottie") {
+        "lottie".to_string()
+    } else if lower.contains("still") || lower.contains("png") {
+        "still".to_string()
+    } else {
+        "mp4".to_string()
+    }
+}
+
+fn normalize_render_quality(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.contains("final") || lower.contains("high") {
+        "final".to_string()
+    } else {
+        "draft".to_string()
+    }
+}
+
+fn qual_label(quality: &str) -> &'static str {
+    if quality.eq_ignore_ascii_case("final") {
+        "Final"
+    } else {
+        "Draft"
+    }
+}
+
+fn role_display_label(role: AccessRole) -> &'static str {
+    match role {
+        AccessRole::Edit => "Can edit",
+        AccessRole::Comment => "Can comment",
+        AccessRole::View => "Can view",
+        AccessRole::Owner => "Owner",
+    }
+}
+
+fn runtime_origin(data_dir: &Path) -> String {
+    read_runtime_file(&data_dir.join("runtime.json"))
+        .map(|info| info.origin)
+        .unwrap_or_else(|| "http://127.0.0.1".to_string())
+}
+
+fn resolve_user_path(raw: &str, data_dir: &Path) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return data_dir.to_path_buf();
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/")
+        && let Ok(home) = std::env::var("HOME")
+    {
+        return PathBuf::from(home).join(rest);
+    }
+    PathBuf::from(trimmed)
+}
+
+fn find_provider_binary(kind: ProviderKind) -> Option<PathBuf> {
+    if let Ok(override_path) = std::env::var(kind.env_var()) {
+        let p = PathBuf::from(override_path.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(kind.program());
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn format_iso_hhmm(iso: &str) -> String {
+    if let Some(t_pos) = iso.find('T') {
+        let after_t = &iso[t_pos + 1..];
+        if after_t.len() >= 5 {
+            return after_t[..5].to_string();
+        }
+    }
+    iso.chars().take(16).collect()
+}
+
+fn format_iso_short(iso: &str) -> String {
+    if iso.len() >= 10 {
+        iso[..10].to_string()
+    } else if iso.is_empty() {
+        "Just now".to_string()
+    } else {
+        iso.to_string()
+    }
+}
+
+fn truncate_line(raw: &str, max_chars: usize) -> String {
+    let single: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if single.chars().count() > max_chars {
+        let prefix: String = single.chars().take(max_chars.saturating_sub(3)).collect();
+        format!("{prefix}...")
+    } else {
+        single
+    }
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn directory_size_bytes(root: &Path) -> u64 {
+    let mut total = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    let mut visited = 0usize;
+    while let Some(dir) = stack.pop() {
+        if visited > 512 {
+            break;
+        }
+        visited += 1;
+        let Ok(rd) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            } else if meta.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    total
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.1} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kino_agent::ServiceConfig;
+    use std::time::Duration;
+
+    fn assert_send_sync_clone<T: Send + Sync + Clone>() {}
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let path = std::env::temp_dir().join(format!(
+                "kino-live-bridge-{tag}-{}-{nanos}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).expect("create temp workspace");
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    async fn wait_for_sync_until<F>(
+        bridge: &LiveDesktopBridge,
+        wake: &mut broadcast::Receiver<()>,
+        predicate: F,
+    ) -> (WorkspaceSyncPayload, Option<Document>)
+    where
+        F: Fn(&WorkspaceSyncPayload, Option<&Document>) -> bool,
+    {
+        for _ in 0..40 {
+            let mut latest = None;
+            for ev in bridge.drain_events() {
+                if let LiveEvent::WorkspaceSynced {
+                    state_patch,
+                    active_document,
+                } = ev
+                {
+                    if predicate(&state_patch, active_document.as_ref()) {
+                        return (state_patch, active_document);
+                    }
+                    latest = Some((state_patch, active_document));
+                }
+            }
+            let _ = latest;
+            let _ = tokio::time::timeout(Duration::from_millis(150), wake.recv()).await;
+        }
+        panic!("timed out waiting for matching WorkspaceSynced event");
+    }
+
+    #[test]
+    fn bridge_is_clone_send_sync() {
+        assert_send_sync_clone::<LiveDesktopBridge>();
+    }
+
+    #[test]
+    fn clean_empty_state_has_zero_fake_projects_or_chat() {
+        let a11y = DisplayAccessibilityState {
+            reduce_motion: false,
+            reduce_transparency: false,
+            is_dark_appearance: true,
+            ..DisplayAccessibilityState::default()
+        };
+        let state = build_clean_empty_state(&a11y, None, "/tmp/empty".to_string());
+        assert_eq!(state.stage_mode, StageMode::NewVideo);
+        assert!(state.projects.is_empty());
+        assert!(state.chat_messages.is_empty());
+        assert!(state.layers.is_empty());
+        assert!(state.renders.is_empty());
+        assert!(!state.drawer_open);
+        assert!(!state.timeline_open);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn live_bridge_dispatches_real_commands_and_external_edits() {
+        let temp = TempDir::new("e2e");
+        let mut cfg = ServiceConfig::new(&temp.path);
+        cfg.no_outside = true;
+        let service = Arc::new(AgentService::open(cfg).expect("open AgentService"));
+
+        let bridge = LiveDesktopBridge::start(Arc::clone(&service), tokio::runtime::Handle::current());
+        let mut wake = bridge.subscribe_wake();
+
+        // 1. Create a real project from a prompt.
+        bridge.send(UiCommand::CreateProject {
+            prompt: "Product launch opener".to_string(),
+            aspect_label: "9:16 Vertical".to_string(),
+            starter: None,
+        });
+        let (patch, doc) = wait_for_sync_until(&bridge, &mut wake, |p, d| {
+            d.is_some() && !p.chat_messages.is_empty()
+        })
+        .await;
+        let doc = doc.expect("active document after create");
+        assert_eq!(patch.projects.len(), 1);
+        assert_eq!(doc.scenes[0].width, 1080.0);
+        assert_eq!(doc.scenes[0].height, 1920.0);
+        assert_eq!(patch.brief_summary, "Product launch opener");
+        assert_eq!(patch.chat_messages.len(), 1);
+        let pid = doc.id.clone();
+
+        // 2. External agent edit wakes the bridge automatically and updates layers.
+        let edit_resp = service
+            .call(
+                ToolVerb::Edit,
+                json!({
+                    "project": pid,
+                    "ops": [{
+                        "op": "add_text",
+                        "name": "Headline",
+                        "text": "Live Engine",
+                        "width": 600,
+                        "height": 80
+                    }]
+                }),
+                CallerContext::for_channel("mcp"),
+            )
+            .await
+            .expect("external edit");
+        assert!(edit_resp.ok);
+        let (patch_after_edit, doc_after_edit) =
+            wait_for_sync_until(&bridge, &mut wake, |p, _| p.layers.len() == 1).await;
+        assert_eq!(patch_after_edit.layers[0].name, "Headline");
+        assert_eq!(doc_after_edit.expect("doc").scenes[0].layers.len(), 1);
+
+        // 3. Send a frame-pinned chat note.
+        bridge.send(UiCommand::SendChat {
+            text: "Tighten the fade".to_string(),
+            frame_time: Some(1.5),
+        });
+        let (patch_after_note, _) = wait_for_sync_until(&bridge, &mut wake, |p, _| {
+            p.chat_messages
+                .iter()
+                .any(|m| m.is_frame_note && m.text == "Tighten the fade")
+        })
+        .await;
+        assert!(
+            patch_after_note
+                .chat_messages
+                .iter()
+                .any(|m| m.is_frame_note && m.text == "Tighten the fade")
+        );
+
+        // 4. Undo last edit restores empty layer list.
+        bridge.send(UiCommand::UndoLastEdit);
+        let (patch_undone, _) =
+            wait_for_sync_until(&bridge, &mut wake, |p, _| p.layers.is_empty()).await;
+        assert!(patch_undone.layers.is_empty());
+
+        // 5. Toggle hold on and off.
+        bridge.send(UiCommand::ToggleHold { held: true });
+        let (patch_held, _) = wait_for_sync_until(&bridge, &mut wake, |p, _| p.held).await;
+        assert!(patch_held.held);
+
+        bridge.send(UiCommand::ToggleHold { held: false });
+        let (patch_unheld, _) = wait_for_sync_until(&bridge, &mut wake, |p, _| !p.held).await;
+        assert!(!patch_unheld.held);
+
+        // 6. Save appearance and verify persistence across fresh AgentService::open.
+        bridge.send(UiCommand::SaveAppearance {
+            theme_mode: ThemeMode::Light,
+            stage_theme_id: "mist-pine".to_string(),
+            dock_layout: DockLayout::SplitIslands,
+            scrim_pct: 34,
+        });
+        let (patch_appearance, _) = wait_for_sync_until(&bridge, &mut wake, |p, _| {
+            p.stage_theme_id == "mist-pine"
+                && p.dock_layout == DockLayout::SplitIslands
+                && p.scrim_pct == 34
+        })
+        .await;
+        assert_eq!(patch_appearance.persisted_theme_mode, Some(ThemeMode::Light));
+
+        let reopened = AgentService::open(ServiceConfig::new(&temp.path)).expect("reopen");
+        let persisted = reopened.dashboard_state().settings();
+        assert_eq!(persisted.appearance.pinned_stage_id, "mist-pine");
+        assert_eq!(persisted.appearance.dock_layout, DockLayoutId::SplitIslands);
+        assert_eq!(persisted.appearance.scrim_opacity, 34);
+        assert_eq!(read_persisted_theme_mode(&temp.path), Some(ThemeMode::Light));
+
+        // 7. Create and revoke a real share link.
+        bridge.send(UiCommand::CreateShare {
+            role: "comment".to_string(),
+            label: "Client review".to_string(),
+        });
+        let (patch_share, _) =
+            wait_for_sync_until(&bridge, &mut wake, |p, _| p.share_links.len() == 1).await;
+        let share_id = patch_share.share_links[0].id.clone();
+
+        bridge.send(UiCommand::RevokeShare { share_id });
+        let (patch_revoked, _) =
+            wait_for_sync_until(&bridge, &mut wake, |p, _| p.share_links.is_empty()).await;
+        assert!(patch_revoked.share_links.is_empty());
+
+        // 8. Decision overlay: open a real try round via notes verb and answer it via bridge.
+        service
+            .call(
+                ToolVerb::Notes,
+                json!({
+                    "action": "tries",
+                    "project": pid,
+                    "question": "Which title cut?",
+                    "options": ["Snappy wipe", "Soft fade"]
+                }),
+                CallerContext::for_channel("mcp"),
+            )
+            .await
+            .expect("create try round");
+        let (patch_dec, _) =
+            wait_for_sync_until(&bridge, &mut wake, |p, _| p.decision.is_some()).await;
+        let dec = patch_dec.decision.expect("open try decision");
+        assert_eq!(dec.question, "Which title cut?");
+        assert_eq!(dec.options.len(), 2);
+
+        bridge.send(UiCommand::AnswerDecision {
+            kind: dec.kind,
+            choice_index: Some(1),
+            approved: Some(true),
+            note: Some("Prefer soft fade".to_string()),
+        });
+        let (patch_dec_done, _) =
+            wait_for_sync_until(&bridge, &mut wake, |p, _| p.decision.is_none()).await;
+        assert!(patch_dec_done.decision.is_none());
+
+        // 9. Trash and restore project.
+        bridge.send(UiCommand::TrashProject {
+            project_id: pid.clone(),
+        });
+        let (patch_trashed, doc_trashed) =
+            wait_for_sync_until(&bridge, &mut wake, |p, d| {
+                d.is_none() && p.projects.iter().any(|item| item.id == pid && item.trashed)
+            })
+            .await;
+        assert!(doc_trashed.is_none());
+        assert!(patch_trashed.projects.iter().any(|p| p.id == pid && p.trashed));
+
+        bridge.send(UiCommand::RestoreProject {
+            project_id: pid.clone(),
+        });
+        let (patch_restored, doc_restored) =
+            wait_for_sync_until(&bridge, &mut wake, |p, d| {
+                d.is_some() && p.projects.iter().any(|item| item.id == pid && !item.trashed)
+            })
+            .await;
+        assert!(doc_restored.is_some());
+        assert!(patch_restored.projects.iter().any(|p| p.id == pid && !p.trashed));
+    }
+}

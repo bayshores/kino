@@ -1,0 +1,23 @@
+[package]
+name = "kino-text"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+kino-schema = { workspace = true }
+kino-geom = { workspace = true }
+skrifa = { workspace = true }
+read-fonts = { workspace = true }
+rustybuzz = { workspace = true }
+unicode-bidi = { workspace = true }
+unicode-segmentation = { workspace = true }
+unicode-normalization = { workspace = true }
+unicode-script = { workspace = true }
+flate2 = { workspace = true }
+roxmltree = { workspace = true }
+lru = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
