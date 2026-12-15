@@ -13,7 +13,7 @@ use std::sync::Arc;
 use gpui::{
     AnyElement, BorderStyle, Bounds, Corners, Div, Edges, ElementId, FontWeight, ObjectFit,
     PaintQuad, RenderImage, SharedString, Stateful, canvas, div, img, linear_color_stop,
-    linear_gradient, point, prelude::*, px, size, transparent_black,
+    linear_gradient, point, prelude::*, px, relative, size, transparent_black,
 };
 
 use crate::components::{
@@ -126,10 +126,11 @@ pub fn render_decision_with_focus(
         .child(header)
         .child(
             div()
+                .id("decision-body-scroll")
                 .flex_1()
                 .min_h(px(0.0))
                 .w_full()
-                .overflow_hidden()
+                .overflow_y_scroll()
                 .child(body),
         );
 
@@ -769,8 +770,11 @@ fn render_sketch_round(
             .child(right_col)
     };
 
+    // At least as tall as the stage (so the reject button sits at the bottom), taller when the
+    // options need it (then the stage scrolls).
     let mut wrapper = div()
-        .size_full()
+        .w_full()
+        .min_h(relative(1.0))
         .flex()
         .flex_col()
         .justify_between()

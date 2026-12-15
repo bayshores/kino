@@ -48,10 +48,10 @@ use crate::stage::{
 use crate::state::{
     ActiveRender, AppScreen, AppState, ChatMessage, CloseOverlay, DecisionKind, DrawerTab,
     GoProjects, GoSettings, GoStudioLibrary, GoStudioReferences, GoYourVideo, NewVideoPopover,
-    OpenPalette, OverlayState, ProjectMeta, ReactionKind, ReactionMark, ReferencePayload,
-    SettingsSection, ShareLinkItem, StageBackgroundMode, StageMode, StageMotionMode, StartRender,
-    StepBack, StepForward, StudioTab, ToggleDrawer, ToggleFollowAgent, TogglePlay, ToggleShortcuts,
-    ToggleTheme, ToggleTimeline, UndoTurn, VoiceState, format_short_time,
+    OpenPalette, OverlayState, ReactionKind, ReactionMark, ReferencePayload, SettingsSection,
+    StageBackgroundMode, StageMode, StageMotionMode, StartRender, StepBack, StepForward, StudioTab,
+    ToggleDrawer, ToggleFollowAgent, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline,
+    UndoTurn, VoiceState, format_short_time,
 };
 use crate::statusbar::render_status_toast;
 use crate::studio::{StudioEvent, render_studio_with_focus};
@@ -343,6 +343,37 @@ impl KinoWorkspaceView {
             }
         });
         self.bridge_task = Some(task);
+    }
+
+    /// True when kino's engine is not connected; it then tells the person so. Actions that
+    /// only the engine can finish (make, change, export or delete a video) stop here instead
+    /// of showing a result that never happened.
+    fn engine_off(&mut self) -> bool {
+        let off = self.live_bridge.is_none();
+        if off {
+            self.state.status_flash = Some(ENGINE_OFF_NOTICE.to_string());
+        }
+        off
+    }
+
+    /// Starts an export and shows its progress pill. Without the engine nothing would ever
+    /// finish, so it says so instead of showing a pill that stays at 5%.
+    fn begin_render(&mut self, label: String, format: String, quality: String) {
+        if self.engine_off() {
+            return;
+        }
+        self.state.voice.active_render = Some(ActiveRender {
+            format_label: label,
+            progress_pct: 5,
+            eta_label: "Starting".to_string(),
+        });
+        self.send_bridge_cmd(UiCommand::StartRender { format, quality });
+    }
+
+    /// True when the video and its controls are showing. Keys that play, step, undo, export
+    /// or mark the video only work then.
+    fn video_on_screen(&self) -> bool {
+        self.state.screen == AppScreen::YourVideo && self.state.stage_mode != StageMode::NewVideo
     }
 
     fn send_bridge_cmd(&self, cmd: UiCommand) {
@@ -802,7 +833,11 @@ impl KinoWorkspaceView {
             let mods = &event.keystroke.modifiers;
             if !mods.platform && !mods.control && !mods.alt {
                 let k = event.keystroke.key.as_str();
+                let video = self.video_on_screen();
                 let handled = match (k, mods.shift) {
+                    // Every key but "1" (back to the video) acts on the video, so it does
+                    // nothing on Home, Studio, Settings or the videos screen.
+                    (key, _) if !video && key != "1" => false,
                     ("0", false) => {
                         self.state.playing = false;
                         self.sync_playback_loop(cx);
@@ -1142,7 +1177,7 @@ impl KinoWorkspaceView {
                 let label = std::mem::take(&mut self.share_label_draft);
                 let role = self.share_role_draft.clone();
                 self.active_field = ActiveTextField::None;
-                self.create_share_link(role, label, cx);
+                self.create_share_link(role, label);
             }
             ActiveTextField::ShotNote => {
                 let note = std::mem::take(&mut self.shot_note_draft);
@@ -1183,6 +1218,10 @@ impl KinoWorkspaceView {
         if prompt.is_empty() && self.state.new_video_attachments.is_empty() {
             self.active_field = ActiveTextField::NewVideoPrompt;
             self.pending_focus_window = true;
+            return;
+        }
+        // The prompt stays in the field, so nothing typed is lost.
+        if self.engine_off() {
             return;
         }
         let aspect_label = format!(
@@ -1238,6 +1277,10 @@ impl KinoWorkspaceView {
         if text.is_empty() {
             return;
         }
+        // The note stays in the field: it would reach nobody without the engine.
+        if self.engine_off() {
+            return;
+        }
         self.chat_draft.clear();
         let frame_time = self.comment_on_frame.then_some(self.state.playhead_secs);
         let next_id = self.state.chat_messages.len() + 1;
@@ -1251,14 +1294,12 @@ impl KinoWorkspaceView {
             is_frame_note: frame_time.is_some(),
             work_steps: Vec::new(),
         });
-        if self.live_bridge.is_some() {
-            self.state.voice.working = true;
-            self.state.voice.headline = "Working on your note...".to_string();
-        }
+        self.state.voice.working = true;
+        self.state.voice.headline = "Working on your note...".to_string();
         self.send_bridge_cmd(UiCommand::SendChat { text, frame_time });
     }
 
-    fn create_share_link(&mut self, role: String, label: String, cx: &mut Context<Self>) {
+    fn create_share_link(&mut self, role: String, label: String) {
         let next_idx = self.state.settings.share_links.len() + 1;
         let final_label = if label.trim().is_empty() {
             format!("Review link {next_idx}")
@@ -1272,16 +1313,8 @@ impl KinoWorkspaceView {
             });
             self.state.status_flash = Some("Creating share link...".to_string());
         } else {
-            let url = format!("http://127.0.0.1:4317/s/review-{next_idx}");
-            cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-            self.state.share_last_created_url = Some(url.clone());
-            self.state.settings.share_links.push(ShareLinkItem {
-                id: format!("share-{next_idx}"),
-                label: final_label,
-                role_label: role,
-                url,
-            });
-            self.state.status_flash = Some("Created and copied share link.".to_string());
+            // No engine, no link: a made-up address would open nothing.
+            self.state.status_flash = Some(ENGINE_OFF_NOTICE.to_string());
         }
     }
 
@@ -2346,22 +2379,16 @@ impl KinoWorkspaceView {
                 self.send_bridge_cmd(UiCommand::OpenProject { project_id: id });
             }
             ProjectsEvent::DuplicateProject(id) => {
-                if self.live_bridge.is_none()
-                    && let Some(orig) = self.state.projects.iter().find(|p| p.id == id).cloned()
-                {
-                    let copy = ProjectMeta {
-                        id: format!("{}-copy", orig.id),
-                        title: format!("{} copy", orig.title),
-                        updated_label: "Just now".to_string(),
-                        trashed: false,
-                        ..orig
-                    };
-                    self.state.projects.push(copy);
+                // No engine, no copy: a card with no project behind it would open nothing.
+                if !self.engine_off() {
+                    self.state.status_flash = Some("Duplicated project.".to_string());
+                    self.send_bridge_cmd(UiCommand::DuplicateProject { project_id: id });
                 }
-                self.state.status_flash = Some("Duplicated project.".to_string());
-                self.send_bridge_cmd(UiCommand::DuplicateProject { project_id: id });
             }
             ProjectsEvent::TrashProject(id) => {
+                if self.engine_off() {
+                    return;
+                }
                 if let Some(proj) = self.state.projects.iter_mut().find(|p| p.id == id) {
                     proj.trashed = true;
                 }
@@ -2369,6 +2396,9 @@ impl KinoWorkspaceView {
                 self.send_bridge_cmd(UiCommand::TrashProject { project_id: id });
             }
             ProjectsEvent::RestoreProject(id) => {
+                if self.engine_off() {
+                    return;
+                }
                 if let Some(proj) = self.state.projects.iter_mut().find(|p| p.id == id) {
                     proj.trashed = false;
                 }
@@ -2376,6 +2406,9 @@ impl KinoWorkspaceView {
                 self.send_bridge_cmd(UiCommand::RestoreProject { project_id: id });
             }
             ProjectsEvent::DeleteProjectForever(id) => {
+                if self.engine_off() {
+                    return;
+                }
                 self.state.projects.retain(|p| p.id != id);
                 self.state.status_flash = Some("Deleted project permanently.".to_string());
                 self.send_bridge_cmd(UiCommand::DeleteProjectForever { project_id: id });
@@ -2919,7 +2952,7 @@ impl KinoWorkspaceView {
             }
             OverlayEvent::CreateShareLink { role } => {
                 let label = std::mem::take(&mut self.share_label_draft);
-                self.create_share_link(role, label, cx);
+                self.create_share_link(role, label);
             }
             OverlayEvent::CopyShareLink(url) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(url));
@@ -2956,15 +2989,11 @@ impl KinoWorkspaceView {
                 self.state.drawer_tab = DrawerTab::Project;
                 self.sync_ambient_player(cx);
             }
-            OverlayEvent::StartExport(format_label) => {
+            OverlayEvent::StartExport(choice_id) => {
                 self.state.overlay = OverlayState::None;
-                let (format, quality) = parse_export_choice(&format_label);
-                self.state.voice.active_render = Some(ActiveRender {
-                    format_label,
-                    progress_pct: 5,
-                    eta_label: "Starting".to_string(),
-                });
-                self.send_bridge_cmd(UiCommand::StartRender { format, quality });
+                let (format, quality) = parse_export_choice(&choice_id);
+                let label = crate::overlays::export_choice_label(&choice_id).to_string();
+                self.begin_render(label, format, quality);
             }
             OverlayEvent::ConfirmAction(action_id) => {
                 self.state.overlay = OverlayState::None;
@@ -3087,23 +3116,14 @@ impl KinoWorkspaceView {
             "render" | "export" => {
                 let label = self.state.settings.export_preset.clone();
                 let (format, quality) = parse_export_choice(&label);
-                self.state.voice.active_render = Some(ActiveRender {
-                    format_label: label,
-                    progress_pct: 5,
-                    eta_label: "Starting".to_string(),
-                });
-                self.send_bridge_cmd(UiCommand::StartRender { format, quality });
+                self.begin_render(label, format, quality);
             }
             "draft" => {
-                self.state.voice.active_render = Some(ActiveRender {
-                    format_label: "Draft MP4".to_string(),
-                    progress_pct: 5,
-                    eta_label: "Starting".to_string(),
-                });
-                self.send_bridge_cmd(UiCommand::StartRender {
-                    format: "mp4".to_string(),
-                    quality: "draft".to_string(),
-                });
+                self.begin_render(
+                    "Draft MP4".to_string(),
+                    "mp4".to_string(),
+                    "draft".to_string(),
+                );
             }
             "cancel" => {
                 self.state.voice.active_render = None;
@@ -3155,12 +3175,18 @@ impl KinoWorkspaceView {
     }
 
     fn on_toggle_timeline(&mut self, _: &ToggleTimeline, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.video_on_screen() {
+            return;
+        }
         self.preserve_explicit_layout = true;
         self.state.timeline_open = !self.state.timeline_open;
         cx.notify();
     }
 
     fn on_toggle_drawer(&mut self, _: &ToggleDrawer, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.video_on_screen() {
+            return;
+        }
         if self.state.drawer_idle_rail {
             self.state.drawer_idle_rail = false;
             self.state.drawer_open = true;
@@ -3173,11 +3199,17 @@ impl KinoWorkspaceView {
     }
 
     fn on_toggle_follow(&mut self, _: &ToggleFollowAgent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.video_on_screen() {
+            return;
+        }
         self.state.follow_agent = !self.state.follow_agent;
         cx.notify();
     }
 
     fn on_toggle_play(&mut self, _: &TogglePlay, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.video_on_screen() {
+            return;
+        }
         self.last_play_action_at = Some(Instant::now());
         self.state.playing = !self.state.playing;
         self.sync_playback_loop(cx);
@@ -3185,6 +3217,9 @@ impl KinoWorkspaceView {
     }
 
     fn on_step_back(&mut self, _: &StepBack, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.video_on_screen() {
+            return;
+        }
         self.last_step_action_at = Some(Instant::now());
         self.state.playing = false;
         self.sync_playback_loop(cx);
@@ -3194,6 +3229,9 @@ impl KinoWorkspaceView {
     }
 
     fn on_step_forward(&mut self, _: &StepForward, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.video_on_screen() {
+            return;
+        }
         self.last_step_action_at = Some(Instant::now());
         self.state.playing = false;
         self.sync_playback_loop(cx);
@@ -3203,6 +3241,9 @@ impl KinoWorkspaceView {
     }
 
     fn on_undo_turn(&mut self, _: &UndoTurn, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.video_on_screen() {
+            return;
+        }
         self.last_undo_action_at = Some(Instant::now());
         if self.state.voice.inline_confirm_prompt.is_some() {
             self.state.voice.inline_confirm_prompt = None;
@@ -3217,6 +3258,9 @@ impl KinoWorkspaceView {
     }
 
     fn on_start_render(&mut self, _: &StartRender, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.video_on_screen() {
+            return;
+        }
         if self.state.voice.active_render.is_some() {
             self.state.voice.active_render = None;
             self.state.status_flash = Some("Render canceled.".to_string());
@@ -3224,12 +3268,7 @@ impl KinoWorkspaceView {
         } else {
             let label = self.state.settings.export_preset.clone();
             let (format, quality) = parse_export_choice(&label);
-            self.state.voice.active_render = Some(ActiveRender {
-                format_label: label,
-                progress_pct: 5,
-                eta_label: "Starting".to_string(),
-            });
-            self.send_bridge_cmd(UiCommand::StartRender { format, quality });
+            self.begin_render(label, format, quality);
         }
         cx.notify();
     }
@@ -3346,6 +3385,15 @@ impl KinoWorkspaceView {
         } else if self.state.overlay != OverlayState::None {
             self.state.overlay = OverlayState::None;
             cx.notify();
+        } else if self.state.screen == AppScreen::YourVideo && self.state.studio_picker_open {
+            self.state.studio_picker_open = false;
+            cx.notify();
+        } else if self.state.screen == AppScreen::YourVideo
+            && self.state.voice.inline_confirm_prompt.is_some()
+        {
+            // Escape answers "Undo last edit?" with Cancel.
+            self.state.voice.inline_confirm_prompt = None;
+            cx.notify();
         } else if !matches!(self.state.screen, AppScreen::YourVideo) {
             // Nothing is open on top: Escape leaves Settings, Studio or the videos screen.
             self.state.screen = AppScreen::YourVideo;
@@ -3399,7 +3447,7 @@ impl KinoWorkspaceView {
         theme: &KinoTheme,
         available_w: f32,
         viewport_w: f32,
-        viewport_h: f32,
+        panel_h: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let entity = cx.entity().clone();
@@ -3409,7 +3457,7 @@ impl KinoWorkspaceView {
             &self.fonts,
             available_w,
             viewport_w,
-            viewport_h,
+            panel_h,
             self.timeline_zoom,
             move |event, _window, cx| {
                 entity.update(cx, |view, cx| {
@@ -3601,8 +3649,9 @@ impl KinoWorkspaceView {
         let pad_top = Geometry::BODY_TOP_PAD;
         let inner_w = (viewport_w - 2.0 * margin).max(400.0);
         let inner_h = (body_h - pad_top - margin).max(260.0);
+        let open_timeline_h = Geometry::timeline_height_for_window(viewport_h);
         let target_timeline_h = if self.state.timeline_open {
-            Geometry::timeline_height_for_window(viewport_h)
+            open_timeline_h
         } else {
             SHOT_STRIP_TOTAL_H
         };
@@ -3695,7 +3744,7 @@ impl KinoWorkspaceView {
             },
         );
         let timeline_el =
-            self.render_timeline_interactive(theme, left_col_w, viewport_w, viewport_h, cx);
+            self.render_timeline_interactive(theme, left_col_w, viewport_w, open_timeline_h, cx);
 
         let left_column = div()
             .w(px(left_col_w))
@@ -3777,8 +3826,10 @@ impl KinoWorkspaceView {
         let inner_h = (body_h - pad_top - gutter).max(260.0);
         let stack_gap = Geometry::panel_gap_for_width(viewport_w);
 
+        // The open timeline is drawn at exactly this height, so its bottom edge is never cut.
+        let open_timeline_h = Geometry::timeline_height_for_window(viewport_h).min(inner_h * 0.34);
         let target_timeline_h = if self.state.timeline_open {
-            Geometry::timeline_height_for_window(viewport_h).min(inner_h * 0.34)
+            open_timeline_h
         } else {
             SHOT_STRIP_TOTAL_H
         };
@@ -3876,8 +3927,13 @@ impl KinoWorkspaceView {
                     on_event: Some(self.stage_event_handler()),
                 },
             );
-            let timeline_el =
-                self.render_timeline_interactive(theme, left_col_w, viewport_w, viewport_h, cx);
+            let timeline_el = self.render_timeline_interactive(
+                theme,
+                left_col_w,
+                viewport_w,
+                open_timeline_h,
+                cx,
+            );
 
             let left_column = div()
                 .w(px(left_col_w))
@@ -3985,7 +4041,7 @@ impl KinoWorkspaceView {
             },
         );
         let timeline_el =
-            self.render_timeline_interactive(theme, col_w, viewport_w, viewport_h, cx);
+            self.render_timeline_interactive(theme, col_w, viewport_w, open_timeline_h, cx);
 
         let mut col = div()
             .w(px(col_w))
@@ -4055,8 +4111,9 @@ impl KinoWorkspaceView {
             .clamp(160.0, (body_h * 0.44).max(200.0));
         let stage_h = frame_h + under_stage_h;
 
+        let open_timeline_h = Geometry::timeline_height_for_window(viewport_h).min(240.0);
         let target_timeline_h = if self.state.timeline_open {
-            Geometry::timeline_height_for_window(viewport_h).min(240.0)
+            open_timeline_h
         } else {
             SHOT_STRIP_TOTAL_H
         };
@@ -4111,7 +4168,7 @@ impl KinoWorkspaceView {
             },
         );
         let timeline_el =
-            self.render_timeline_interactive(theme, col_w, viewport_w, viewport_h, cx);
+            self.render_timeline_interactive(theme, col_w, viewport_w, open_timeline_h, cx);
 
         let mut scroll_body = div()
             .id("narrow-workspace-scroll")
@@ -4191,6 +4248,9 @@ impl KinoWorkspaceView {
         Some((text, alpha.clamp(0.0, 1.0)))
     }
 }
+
+/// Shown when an action needs kino's engine and the app started without it.
+const ENGINE_OFF_NOTICE: &str = "kino's engine is not running. Restart kino.";
 
 fn parse_export_choice(label: &str) -> (String, String) {
     let lower = label.to_ascii_lowercase();
@@ -4529,7 +4589,10 @@ impl Render for KinoWorkspaceView {
         }
 
         if let Some((text, alpha)) = toast {
-            root = root.child(render_status_toast(&text, alpha, &theme));
+            let on_home = self.state.screen == AppScreen::YourVideo
+                && self.state.stage_mode == StageMode::NewVideo;
+            let bottom = if on_home { 96.0 } else { 28.0 };
+            root = root.child(render_status_toast(&text, alpha, bottom, &theme));
         }
 
         if let Some(overlay_el) = overlay {
@@ -4710,6 +4773,11 @@ mod tests {
         assert_eq!(
             parse_export_choice("Animated GIF"),
             ("gif".to_string(), "final".to_string())
+        );
+        // The progress pill names the export as the menu does, never by its id.
+        assert_eq!(
+            crate::overlays::export_choice_label("final-mp4"),
+            "Final MP4"
         );
     }
 }

@@ -35,8 +35,17 @@ const LUT_SIZE: u32 = 17;
 const BENCH_WARMUP_FRAMES: u32 = 3;
 const BENCH_FRAMES: u32 = 30;
 
-const WGPU_PNG_PATH: &str = "/Users/seane/.gemini/antigravity-cli/brain/ce529e0d-ffe8-4a2c-9575-b0a5c961a970/scratch/spike-b-wgpu.png";
-const GPUI_PNG_PATH: &str = "/Users/seane/.gemini/antigravity-cli/brain/ce529e0d-ffe8-4a2c-9575-b0a5c961a970/scratch/spike-b-gpui.png";
+const WGPU_PNG_NAME: &str = "spike-b-wgpu.png";
+const GPUI_PNG_NAME: &str = "spike-b-gpui.png";
+
+/// Where a proof image is saved: the system's temporary folder, so it works on any machine.
+fn proof_png_path(name: &str) -> String {
+    std::env::temp_dir()
+        .join("kino-spike-wgpu")
+        .join(name)
+        .to_string_lossy()
+        .into_owned()
+}
 
 const SHADER_WGSL: &str = r#"
 struct Uniforms {
@@ -1065,7 +1074,12 @@ fn run_wgpu_proof() -> WgpuProofResult {
     drop(mapped);
     readback_buf.unmap();
 
-    save_rgba_png(WGPU_PNG_PATH, WGPU_WIDTH, WGPU_HEIGHT, &rgba);
+    save_rgba_png(
+        &proof_png_path(WGPU_PNG_NAME),
+        WGPU_WIDTH,
+        WGPU_HEIGHT,
+        &rgba,
+    );
 
     // Drop wgpu HAL wrappers explicitly after GPU work is synced; CVPixelBuffer retains its IOSurface.
     drop(y_view);
@@ -1353,7 +1367,7 @@ fn run_gpui_headless_proof(proof1: &WgpuProofResult) -> (u32, u32, f64) {
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     let (w, h) = (image.width(), image.height());
-    save_rgba_png(GPUI_PNG_PATH, w, h, image.as_raw());
+    save_rgba_png(&proof_png_path(GPUI_PNG_NAME), w, h, image.as_raw());
     (w, h, elapsed_ms)
 }
 
@@ -1372,12 +1386,12 @@ fn main() {
         "  Full pipeline (+ zero-copy IOSurface NV12 GPU encode):        avg={:.3} ms/frame (min={:.3}, max={:.3})",
         proof1.full_avg_ms, proof1.full_min_ms, proof1.full_max_ms
     );
-    println!("  Saved Proof 1 PNG: {}", WGPU_PNG_PATH);
+    println!("  Saved Proof 1 PNG: {}", proof_png_path(WGPU_PNG_NAME));
 
     let (gpui_w, gpui_h, gpui_ms) = run_gpui_headless_proof(&proof1);
     println!(
         "Proof 2 (GPUI 0.3.0 HeadlessAppContext + MetalHeadlessRenderer): {}x{} in {:.2} ms (zero NSWindow, zero focus steal, zero Screen Recording permission)",
         gpui_w, gpui_h, gpui_ms
     );
-    println!("  Saved Proof 2 PNG: {}", GPUI_PNG_PATH);
+    println!("  Saved Proof 2 PNG: {}", proof_png_path(GPUI_PNG_NAME));
 }

@@ -1384,6 +1384,28 @@ where
     row
 }
 
+/// The Export menu's rows: id, name, one-line detail.
+const EXPORT_CHOICES: [(&str, &str, &str); 6] = [
+    ("final-mp4", "Final MP4", "Full quality video"),
+    ("draft-mp4", "Draft MP4", "Fast preview export"),
+    ("final-gif", "Final GIF", "Looping animation"),
+    ("final-webm", "Final WebM", "Web video with alpha"),
+    ("final-mov", "Final MOV", "Studio master file"),
+    (
+        "vector-lottie",
+        "Animated vector (.json)",
+        "Lightweight vector export",
+    ),
+];
+
+/// The name the Export menu shows for one of its row ids ("final-mp4" gives "Final MP4").
+pub fn export_choice_label(id: &str) -> &str {
+    EXPORT_CHOICES
+        .iter()
+        .find(|(choice, _, _)| *choice == id)
+        .map_or(id, |(_, label, _)| *label)
+}
+
 fn render_render_menu<F>(window_w: f32, theme: &KinoTheme, fonts: &BundledFonts, on_event: F) -> Div
 where
     F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
@@ -1393,18 +1415,7 @@ where
     let right_edge = (Geometry::gutter_for_width(window_w).max(Geometry::POPOVER_EDGE) + 78.0)
         .min((window_w - pop_w - Geometry::POPOVER_EDGE).max(Geometry::POPOVER_EDGE));
 
-    let options: [(&str, &str, &str); 6] = [
-        ("final-mp4", "Final MP4", "Full quality video"),
-        ("draft-mp4", "Draft MP4", "Fast preview export"),
-        ("final-gif", "Final GIF", "Looping animation"),
-        ("final-webm", "Final WebM", "Web video with alpha"),
-        ("final-mov", "Final MOV", "Studio master file"),
-        (
-            "vector-lottie",
-            "Animated vector (.json)",
-            "Lightweight vector export",
-        ),
-    ];
+    let options = EXPORT_CHOICES;
 
     let mut list = div().w_full().p(px(6.0)).flex().flex_col().gap(px(2.0));
     for (id, label, detail) in options {

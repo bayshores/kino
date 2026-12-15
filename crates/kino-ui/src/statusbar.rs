@@ -8,7 +8,8 @@ use crate::components::{OpticalMaterial, optical_drop_shadows, optical_surface_b
 use crate::theme::KinoTheme;
 
 /// Renders `text` as a centered glass pill near the bottom edge at the given opacity.
-pub fn render_status_toast(text: &str, alpha: f32, theme: &KinoTheme) -> AnyElement {
+/// `bottom` is the gap under the toast: more on Home, where the "Your video" button sits there.
+pub fn render_status_toast(text: &str, alpha: f32, bottom: f32, theme: &KinoTheme) -> AnyElement {
     let mat = OpticalMaterial::LiquidGlass {
         sheet: true,
         over_stage: false,
@@ -17,7 +18,7 @@ pub fn render_status_toast(text: &str, alpha: f32, theme: &KinoTheme) -> AnyElem
         .absolute()
         .left_0()
         .right_0()
-        .bottom(px(28.0))
+        .bottom(px(bottom))
         .flex()
         .flex_row()
         .justify_center()

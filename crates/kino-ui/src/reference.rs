@@ -113,6 +113,8 @@ pub fn render_reference(
         ));
 
     let waveform_w = (stage_w - 40.0).max(200.0);
+    // The tallest the waveform gets. It shrinks when the card is short, so the reason line and
+    // the preview button under it are never cut off.
     let waveform_h = (stage_h - 210.0).clamp(110.0, 220.0);
 
     let play_cb = on_event.cloned();
@@ -271,7 +273,9 @@ fn render_waveform_panel(
 
     let wave_box = machined_well(theme, 14.0)
         .w_full()
-        .h(px(height))
+        .flex_1()
+        .min_h(px(48.0))
+        .max_h(px(height))
         .relative()
         .overflow_hidden()
         .child(
@@ -374,6 +378,9 @@ fn render_waveform_panel(
 
     div()
         .w_full()
+        .flex_1()
+        .min_h(px(0.0))
+        .max_h(px(height + 24.0))
         .flex()
         .flex_col()
         .gap(px(6.0))

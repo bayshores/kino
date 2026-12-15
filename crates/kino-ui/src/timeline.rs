@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, Corners, Div, Edges, FontWeight, Hsla, MouseButton,
     MouseDownEvent, PaintQuad, PathBuilder, Pixels, SharedString, Stateful, Window, canvas, div,
-    point, prelude::*, px, size, transparent_black,
+    linear_color_stop, linear_gradient, point, prelude::*, px, size, transparent_black,
 };
 
 use crate::components::{
@@ -48,13 +48,14 @@ pub fn render_timeline(
         fonts,
         available_w,
         window_w,
-        window_h,
+        Geometry::timeline_height_for_window(window_h),
         1.0,
         |_, _, _| {},
     )
 }
 
 /// Renders the expanded `G10` timeline or folded shot strip with scrubbing and zoom controls.
+/// `panel_h` is the height of the open timeline: the room the layout gives it.
 #[allow(clippy::too_many_arguments)]
 pub fn render_timeline_with<F>(
     state: &AppState,
@@ -62,7 +63,7 @@ pub fn render_timeline_with<F>(
     fonts: &BundledFonts,
     available_w: f32,
     window_w: f32,
-    window_h: f32,
+    panel_h: f32,
     zoom: f32,
     on_event: F,
 ) -> AnyElement
@@ -76,7 +77,7 @@ where
             fonts,
             available_w,
             window_w,
-            window_h,
+            panel_h,
             zoom.clamp(1.0, 32.0),
             on_event,
         )
@@ -138,11 +139,13 @@ const ROWS_BOTTOM_PAD: f32 = 16.0;
 
 /// Row sizes for one density step, roomiest first:
 /// `(film, lane, sound, gap between groups, gap between lanes)`.
-const DENSITY: [(f32, f32, f32, f32, f32); 4] = [
+const DENSITY: [(f32, f32, f32, f32, f32); 5] = [
     (72.0, 44.0, 56.0, 16.0, 6.0),
     (56.0, 36.0, 44.0, 12.0, 5.0),
     (44.0, 30.0, 36.0, 8.0, 4.0),
     (40.0, 28.0, 32.0, 6.0, 3.0),
+    // Four layer lanes and the sound row fit a 1280 x 800 window at this step.
+    (36.0, 24.0, 28.0, 5.0, 3.0),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -253,14 +256,13 @@ fn render_open_timeline<F>(
     fonts: &BundledFonts,
     available_w: f32,
     _window_w: f32,
-    window_h: f32,
+    total_h: f32,
     zoom: f32,
     on_event: F,
 ) -> AnyElement
 where
     F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let total_h = Geometry::timeline_height_for_window(window_h);
     let compact = available_w < 620.0;
     let pad = if compact { 12.0_f32 } else { 20.0 };
     let track_left = if compact { 68.0_f32 } else { 84.0 };
@@ -317,6 +319,7 @@ where
     let avail_h = (total_h - RULER_H - ROWS_BOTTOM_PAD).max(60.0);
     let plan = plan_rows(avail_h, has_film, n_visual, n_sound);
     let content_h = plan.total(has_film, n_visual, n_sound);
+    let rows_overflow = content_h > avail_h + ROWS_BOTTOM_PAD;
 
     let lock_xs: Vec<f32> = state
         .locked_beats
@@ -332,7 +335,7 @@ where
     let mut content = div()
         .relative()
         .w_full()
-        .h(px(content_h.max(avail_h)))
+        .h(px(content_h.max(avail_h) + ROWS_BOTTOM_PAD))
         .child(
             div()
                 .id("timeline-seek-catcher")
@@ -514,7 +517,24 @@ where
                 .overflow_y_scroll()
                 .child(content),
         )
-        .child(overlay_guides);
+        .child(overlay_guides)
+        .when(rows_overflow, |el| {
+            // More rows below: the last visible one fades into the panel instead of being cut.
+            let fill = panel_fill(theme);
+            el.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(ROWS_BOTTOM_PAD + 6.0))
+                    .bg(linear_gradient(
+                        180.0,
+                        linear_color_stop(fill.opacity(0.0), 0.0),
+                        linear_color_stop(fill, 1.0),
+                    )),
+            )
+        });
 
     div()
         .w_full()
@@ -1703,6 +1723,10 @@ mod tests {
         // Rows shrink a density step at a time until they fit.
         assert_eq!(plan_rows(216.0, true, 1, 1).lane_h, 44.0);
         assert_eq!(plan_rows(216.0, false, 4, 1).lane_h, 36.0);
+        // The tightest step still shows a film row, four layer lanes and the sound row.
+        let tight = plan_rows(184.0, true, 4, 1);
+        assert_eq!(tight.lane_h, 24.0);
+        assert!(tight.total(true, 4, 1) <= 184.0);
 
         let (start, dur) = visible_time_window(20.0, 10.0, 2.0);
         assert!((start - 5.0).abs() < 1e-6);
