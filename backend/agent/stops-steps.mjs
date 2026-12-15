@@ -351,7 +351,7 @@ export function stopWaitReply(round, told = null) {
   const ask = `Ask again: notes {action:"checkpoint", id:"${kind}"}.`;
   const base = { id, kind, rev };
   if (round.status === "waiting")
-    return { text: `still waiting for ${id} (${labelOf(kind)}) in the app: the person answers it there, or in the chat (record that with notes {action:"answer", id:"${id}", rev:${rev}, words, read_as}).`, data: { status: "waiting", ...base, waiting: [id] } };
+    return { text: `still waiting for ${id} (${labelOf(kind)}) in the app and in the chat: if its ask is not in the chat yet, send it there now and end your turn. The person answers in either place (record a chat reply with notes {action:"answer", id:"${id}", rev:${rev}, words, read_as}).`, data: { status: "waiting", ...base, waiting: [id] } };
   if (round.status === "answered") {
     const { read_as: readAs, words = null, via = null, shots } = round.answer ?? {};
     return {

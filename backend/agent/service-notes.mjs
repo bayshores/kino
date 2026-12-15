@@ -218,7 +218,7 @@ export function createServiceNotes(ctx) {
         const ids = open.map((round) => round.id).join(", ");
         // A wait on a question queued behind others says which one the app shows now.
         const queued = ahead?.length ? `, queued behind ${ahead.join(", ")} (${ahead.length} ahead)` : "";
-        return ctx.done(projectId, { text: [...lines, `still waiting for ${ids} in the app${queued} (the person may also answer in the chat: record it with notes {action:"ask", id, pick, words}).`].join("\n"),
+        return ctx.done(projectId, { text: [...lines, `still waiting for ${ids} in the app${queued}. A reply in the chat answers it too: record it with notes {action:"ask", id, pick, words}. Is the question not in the chat yet? Write it there.`].join("\n"),
           nextCall: nextOf("notes", { action: "ask", id: open[0].id }), data: { status: "waiting", waiting: open.map((round) => round.id), answers: answered.map(answerData), ...left, ...(ahead?.length ? { ahead } : {}) } });
       }
       return ctx.done(projectId, { text: lines.join("\n"), data: { status: answered.length ? "answered" : "withdrawn", answers: answered.map(answerData), ...left } });
@@ -233,7 +233,7 @@ export function createServiceNotes(ctx) {
     const shown = clips ? ` ${clips} option${clips === 1 ? "" : "s"} show${clips === 1 ? "s" : ""} as a tile to play${made.rendered ? " (stretches render now, one after another)" : ""}.` : "";
     const text = [
       `asked ${ids.join(", ")} in the kino app: ${made.rounds.length > 1 ? `${made.rounds.length} questions, shown one after another` : `"${made.rounds[0].question}"`}.${queued}${shown}`,
-      `Tell the person in one line that it waits for them in kino (${made.ahead.length ? `after ${made.ahead.join(", ")}` : "the app opens it by itself"}), then wait: notes {action:"ask", id:"${first}"} returns as soon as they answer (up to ${Math.round((deps.askWaitMs ?? ASK_WAIT_MS) / 1000)} s a call); in a shell, \`kino notes ask id=${first}\` waits until they do (run it in the background if your app can).`,
+      `Write the question and its lettered answers in the chat too: the person answers there or in kino (${made.ahead.length ? `after ${made.ahead.join(", ")}` : "the app opens it by itself"}). A chat reply: notes {action:"ask", id:"${first}", pick:"A", words:"<their words>"}. Then wait: notes {action:"ask", id:"${first}"} returns as soon as they answer in the app (up to ${Math.round((deps.askWaitMs ?? ASK_WAIT_MS) / 1000)} s a call); in a shell, \`kino notes ask id=${first}\` waits until they do (run it in the background if your app can).`,
     ].join("\n");
     return ctx.done(projectId, { text, nextCall: nextOf("notes", { action: "ask", id: first }), data: { ids, status: "waiting", ...(made.ahead.length ? { queued: true, ahead: made.ahead } : {}) } });
   }

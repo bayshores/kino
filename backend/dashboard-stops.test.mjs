@@ -436,7 +436,7 @@ test("notes ask on a stop: still waiting repeats the call, an unknown stop is no
   const call = (input) => service.call("notes", { project: id, ...input }, { client: "claude-code" });
   const still = await call({ action: "ask", id: "C1" });
   assert.deepEqual([still.data.status, still.data.waiting], ["waiting", ["C1"]]);
-  assert.match(still.text, /still waiting for C1 \(rough cut\) in the app/);
+  assert.match(still.text, /still waiting for C1 \(rough cut\) in the app and in the chat: if its ask is not in the chat yet, send it there now/);
   assert.match(still.text, /^next: notes .*"ask".*"C1"/m, "the next call repeats the wait");
   const missing = await call({ action: "ask", id: "C9" });
   assert.equal(missing.isError, true);

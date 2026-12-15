@@ -663,6 +663,7 @@ test("a question: the agent asks, the app shows it, the person answers there and
   assert.equal(asked.isError, undefined, asked.text);
   assert.match(asked.text, /asked T1 in the kino app: "How long should the trailer be\?"/);
   assert.match(asked.text, /`kino notes ask id=T1` waits until they do/);
+  assert.match(asked.text, /Write the question and its lettered answers in the chat too.*A chat reply: notes \{action:"ask", id:"T1", pick:"A"/, "the person may answer in the agent's chat, not only in the app");
   const shown = (await (await server.api(`/api/dashboard/snapshot?project=${id}`)).json()).agent.tries.rounds[0];
   assert.deepEqual([shown.kind, shown.status, shown.recommend, shown.context, shown.options.map((option) => option.name)],
     ["question", "waiting", "A", "The song is 77 s.", ["38 s cut", "Full song, 77 s"]]);

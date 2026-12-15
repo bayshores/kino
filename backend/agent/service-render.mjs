@@ -701,7 +701,7 @@ export function createServiceRender(ctx) {
       if (approval.status === "pending") {
         const asked = Date.parse(approval.createdAt ?? "");
         const minutes = Number.isFinite(asked) ? Math.max(0, Math.round((now() - asked) / 60_000)) : null;
-        data.next = `Only the person can answer it, in the kino app or in the chat${minutes === null ? "" : ` (asked ${minutes} min ago)`}; asking again does not speed it up. Tell them it waits for them, then keep working or end your turn: the answer arrives in your inbox. When they answer in the chat, record their words: notes {action:"answer", id:"${approval.id}", words:"<their words>", read_as:"approve"}. Do not poll; one wait blocks up to 55 s.`;
+        data.next = `Only the person can answer it, in the kino app or in the chat${minutes === null ? "" : ` (asked ${minutes} min ago)`}; asking again does not speed it up. Ask them in the chat in one line, then keep working or end your turn: the answer arrives in your inbox. When they answer in the chat, record their words: notes {action:"answer", id:"${approval.id}", words:"<their words>", read_as:"approve"}. Do not poll; one wait blocks up to 55 s.`;
       }
       // An allowed share link: this answer is the one place its URL appears (it is never saved).
       if ((approval.kinds ?? [approval.kind]).includes("share-link") && approval.result && !approval.result.isError) {

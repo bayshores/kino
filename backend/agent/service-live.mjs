@@ -36,7 +36,7 @@ export function createServiceLive(ctx) {
       throw new AgentError("denied", `The person's approval rules deny ${answer.summary}.`, { kind: answer.kind, next: "Do not retry. Leave a note (notes add) if you need it." });
     const data = { status: "awaiting_approval", id: answer.id, summary: answer.summary,
       ...(answer.rev === undefined ? {} : { rev: answer.rev }), ...(answer.replaced ? { replaced: answer.replaced } : {}),
-      next: `Tell the person it waits for them: they answer it in the kino app or in the chat (record a chat answer with notes {action:"answer", id:"${answer.id}", words:"<their words>", read_as:"approve"}). ${answer.rev === undefined ? "" : `Allowing it renders rev ${answer.rev}; after an edit it asks again. `}Keep working or end your turn; the answer arrives in your inbox. Do not poll: render {action:"wait", job:"${answer.id}"} blocks until they answer (up to 55 s). {action:"cancel", job:"${answer.id}"} withdraws it.` };
+      next: `Ask the person in the chat now, in one line (what it is, and "allow it?"): they answer it in the kino app or in the chat (record a chat answer with notes {action:"answer", id:"${answer.id}", words:"<their words>", read_as:"approve"}). ${answer.rev === undefined ? "" : `Allowing it renders rev ${answer.rev}; after an edit it asks again. `}Keep working or end your turn; the answer arrives in your inbox. Do not poll: render {action:"wait", job:"${answer.id}"} blocks until they answer (up to 55 s). {action:"cancel", job:"${answer.id}"} withdraws it.` };
     // An allowed call that would now do more than its approval named, or render a newer
     // revision: the dashboard shows this text as that approval's result, and the agent reads it
     // in its inbox.
