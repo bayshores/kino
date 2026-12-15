@@ -1,16 +1,20 @@
 //! Bottom StatusBar (`STATUSBAR_H = 30px`) for kino's consolidated GPUI workspace.
 //!
-//! Displays the `DM Mono` playback clock and comma-separated resolution/fps on the left
-//! (never dot-separated), an optional brief status flash in the center, and open quality
-//! checks plus a calm ready dot (`"Ready"`, `"Working"`, or `"Held"`) on the right.
+//! Displays quiet comma-separated project format specs on the left (never duplicating the
+//! transport playback timecode and never dot-separated), an optional brief status flash in
+//! the center, and a refined frosted crystal check badge plus a calm signal mark (`"Ready"`,
+//! `"Working"`, or `"Paused"`) on the right.
 
 use gpui::{AnyElement, Div, FontWeight, div, prelude::*, px};
 
-use crate::components::{ChipTone, agent_signal_mark, badge_chip};
-use crate::state::{AppState, CheckSeverity, format_timecode};
+use crate::components::{
+    ChipTone, CrystalTone, OpticalMaterial, agent_signal_mark, badge_chip,
+    optical_surface_backdrop,
+};
+use crate::state::{AppState, CheckSeverity};
 use crate::theme::{BundledFonts, Geometry, KinoTheme};
 
-/// Renders the fixed-height (`30px`) bottom status band.
+/// Renders the fixed-height (`30px`) quiet bottom status band.
 pub fn render_statusbar(
     state: &AppState,
     theme: &KinoTheme,
@@ -21,42 +25,32 @@ pub fn render_statusbar(
     let narrow = window_w < Geometry::BREAKPOINT_MEDIUM;
     let show_flash = window_w >= Geometry::BREAKPOINT_COMPACT_TOPBAR;
 
-    let clock = format!(
-        "{} / {}",
-        format_timecode(state.playhead_secs, state.project.fps),
-        format_timecode(state.project.duration_secs, state.project.fps)
-    );
-    let specs = format!(
-        "{}x{}, {} fps",
-        state.project.width, state.project.height, state.project.fps
-    );
+    // Transport bar above already owns the live playback timecode; keep the statusbar focused
+    // on quiet technical format specs so the clock is never duplicated across chrome.
+    let specs = if narrow {
+        format!("{}p, {} fps", state.project.height, state.project.fps)
+    } else {
+        format!(
+            "{}x{}, {} fps",
+            state.project.width, state.project.height, state.project.fps
+        )
+    };
 
-    let mut left = div()
+    let left = div()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(12.0))
+        .gap(px(10.0))
         .flex_shrink_0()
         .child(
             div()
                 .font_family(fonts.mono.clone())
-                .text_size(px(Geometry::TEXT_MONO_META))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_mid)
-                .whitespace_nowrap()
-                .child(clock),
-        );
-
-    if !narrow {
-        left = left.child(
-            div()
-                .font_family(fonts.mono.clone())
                 .text_size(px(Geometry::TEXT_MONO_CHIP))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.fg1)
                 .whitespace_nowrap()
                 .child(specs),
         );
-    }
 
     let center = if show_flash
         && let Some(flash) = &state.status_flash
@@ -122,17 +116,12 @@ fn render_right_status(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts
             .checks
             .iter()
             .any(|c| c.severity == CheckSeverity::Error);
-        let tone = if has_error {
-            ChipTone::Error
-        } else {
-            ChipTone::Yellow
-        };
         let label = if open_checks == 1 {
             "1 check".to_string()
         } else {
             format!("{open_checks} checks")
         };
-        right = right.child(badge_chip(label, tone, theme, fonts));
+        right = right.child(render_check_crystal_badge(label, has_error, theme, fonts));
     }
 
     if state.recording {
@@ -165,4 +154,54 @@ fn render_right_status(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts
                     .child(status_word),
             ),
     )
+}
+
+/// Refined frosted crystal check pill (quiet LiquidGlass or AuroFlow Crimson on error,
+/// never a muddy flat tan rectangle).
+fn render_check_crystal_badge(
+    label: String,
+    has_error: bool,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+) -> Div {
+    let (mat, dot_color, fg) = if has_error {
+        (
+            OpticalMaterial::AuroFlow(CrystalTone::Crimson),
+            theme.on_rec,
+            theme.on_rec,
+        )
+    } else {
+        (
+            OpticalMaterial::LiquidGlass {
+                sheet: false,
+                over_stage: false,
+            },
+            theme.needs_orange,
+            theme.fg_mid,
+        )
+    };
+
+    div()
+        .relative()
+        .h(px(21.0))
+        .px(px(9.0))
+        .rounded(px(999.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(5.0))
+        .font_family(fonts.mono.clone())
+        .text_size(px(Geometry::TEXT_MONO_CHIP))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(fg)
+        .whitespace_nowrap()
+        .child(optical_surface_backdrop(mat, 999.0, theme))
+        .child(
+            div()
+                .w(px(5.0))
+                .h(px(5.0))
+                .rounded(px(999.0))
+                .bg(dot_color),
+        )
+        .child(label)
 }
