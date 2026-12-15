@@ -95,8 +95,11 @@ export function createServiceProject(ctx) {
       : (defaultFps && defaultFps !== 30 ? defaultFps : null);
     const document = createDocument({ ...(id ? { id } : {}), name: String(input.name ?? id ?? "New video").slice(0, 120), ...(fps ? { fps } : {}) });
     document.scenes[0] = { ...document.scenes[0], name: String(input.scene ?? "Scene 1").slice(0, 120), width, height, duration, background: input.background ?? "#ffffff" };
+    // folder: the group this video sits in on the Projects screen, so one job holds several
+    // videos. A name or an id; a name no folder has makes the folder.
+    const folder = input.folder == null ? null : await folderFor(input.folder);
     let created;
-    try { created = await deps.createProject(parseDocument(document)); }
+    try { created = await deps.createProject(parseDocument(document), { folderId: folder?.id ?? null }); }
     catch (error) {
       if (error?.code === "ERR_DUPLICATE_PROJECT") throw new AgentError("exists", `Project "${id}" already exists. project open {id} opens it.`);
       throw new AgentError("bad_input", error.message);
@@ -107,8 +110,18 @@ export function createServiceProject(ctx) {
     // Without a duration the 5 s is kino's, not the video's length: the brief's next step does
     // not count the video as short while the scene keeps it (brief.mjs questionLimit).
     const rate = projectFps(created.document);
-    return ctx.done(created.document.id, { text: `created ${created.document.id} rev ${created.revision} and opened it · ${refName(scene.id, codes)} ${scene.width}×${scene.height} ${sec(scene.duration)}s ${fpsLabel(rate)} fps bg ${scene.background}`, data: { project: created.document.id, rev: created.revision, scene: refName(scene.id, codes), fps: rate } },
+    return ctx.done(created.document.id, { text: `created ${created.document.id} rev ${created.revision}${folder ? ` in folder '${folder.name}'` : ""} and opened it · ${refName(scene.id, codes)} ${scene.width}×${scene.height} ${sec(scene.duration)}s ${fpsLabel(rate)} fps bg ${scene.background}`, data: { project: created.document.id, rev: created.revision, scene: refName(scene.id, codes), fps: rate } },
       { shared: true, change(draft) { draft.defaultLength = input.duration == null ? duration : null; } });
+  }
+
+  // The folder a new video goes in: by id or by name (case ignored), made when none has the name.
+  async function folderFor(value) {
+    const words = typeof value === "string" ? value.trim() : "";
+    if (!words) throw new AgentError("bad_input", 'folder is the name of the group this video belongs to, such as "Launch videos".');
+    const known = (await store.listFolders()).find((entry) => entry.id === words || entry.name.toLowerCase() === words.toLowerCase());
+    if (known) return known;
+    try { return await store.createFolder(words); }
+    catch (error) { throw new AgentError("bad_input", error.message); }
   }
 
   async function projectOpen(input) {

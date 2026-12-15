@@ -373,7 +373,7 @@ agentService = createAgentService({
   loadFonts: () => loadProjectFonts({ catalog: fontCatalog, mediaRoot }),
   operationContext: (document, operations) => operationContext(document, operations, OWNER_ACCESS),
   saveDocument: projectWrites.saveAgentDocument,
-  createProject: (document) => projectWrites.createProject(document, { folderId: null, access: OWNER_ACCESS, publishProjects: true }),
+  createProject: (document, { folderId = null } = {}) => projectWrites.createProject(document, { folderId, access: OWNER_ACCESS, publishProjects: true }),
   duplicateProject: (id, name) => projectWrites.duplicateProject(id, { name, access: OWNER_ACCESS, publishProjects: true }),
   archiveProject: (id) => projectWrites.archiveProject(id),
   listMedia: () => media.readMediaRecords(),
