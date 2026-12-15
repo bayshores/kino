@@ -939,6 +939,10 @@ test("chat-first product coherence and studio discoverability in both dark and l
     btn.click();
   })()`);
   await browser.waitFor(`!!${q(".prompt-box")}`, { timeout: 5000, what: "empty PromptBox after New video" });
+  // The home screen lists the person's other recent videos as posters above the prompt box.
+  const recent = await browser.evaluate(`[...document.querySelectorAll(".home-recent-card")].map((el) => ({ name: el.querySelector(".home-recent-name")?.innerText ?? "", poster: Boolean(el.querySelector(".home-recent-poster")), inside: el.getBoundingClientRect().bottom <= document.querySelector(".prompt-box").getBoundingClientRect().top }))`);
+  assert.ok(recent.some((card) => /Launch Reel/i.test(card.name)), `home screen should list recent videos: ${JSON.stringify(recent)}`);
+  assert.ok(recent.length <= 4 && recent.every((card) => card.poster && card.inside), `recent videos: four at most, each a poster above the prompt box: ${JSON.stringify(recent)}`);
   for (const theme of ["dark", "light"]) {
     await browser.setTheme(theme);
     const emptyPrompt = await browser.evaluate(`(() => {

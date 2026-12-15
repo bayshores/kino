@@ -22,6 +22,15 @@ export function projectGroups(projects, filter = "") {
 }
 
 /**
+ * The home screen's recent videos: the person's own (not the verification ones), without the
+ * open one, newest change first, `most` at the most.
+ */
+export function recentProjects(projects, openId = null, most = 4) {
+  return projectGroups(projects).mine.map((row) => row.project).filter((project) => project.id !== openId)
+    .sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? ""))).slice(0, most);
+}
+
+/**
  * The rows of one group in the order the Projects screen shows them: videos in no folder first,
  * then each folder's videos together, folders in the order of `folders` (a folder with no video
  * here is left out). Each section is {folder: {id, name} | null, rows}, the first one the videos
