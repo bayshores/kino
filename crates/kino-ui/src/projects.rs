@@ -856,11 +856,27 @@ where
                 .hover(move |s| s.text_color(hover_fg).bg(hover_bg))
                 .child(label)
         };
+        // The actions sit on the footer's own color, and the title fades out under their
+        // left edge, so a long title is never cut mid-letter or drawn under a label.
+        let footer_solid = match theme.mode {
+            ThemeMode::Dark => hex(0x080c15),
+            ThemeMode::Light => hex(0xfafafb),
+        };
+        let title_fade = div()
+            .h_full()
+            .w(px(36.0))
+            .bg(linear_gradient(
+                90.0,
+                linear_color_stop(footer_solid.opacity(0.0), 0.0),
+                linear_color_stop(footer_solid, 1.0),
+            ))
+            .opacity(0.0)
+            .group_hover(group_name.clone(), |s| s.opacity(1.0));
         // Copy and Trash show while the pointer is over the card. Open stays on the open video.
         let links = div()
             .h_full()
             .pl(px(12.0))
-            .bg(card_bg)
+            .bg(footer_solid)
             .flex()
             .flex_row()
             .items_center()
@@ -880,7 +896,7 @@ where
         let open = div()
             .h_full()
             .pl(px(6.0))
-            .bg(card_bg)
+            .bg(footer_solid)
             .flex()
             .items_center()
             .when(!is_current, |el| {
@@ -908,6 +924,7 @@ where
             .flex()
             .flex_row()
             .items_center()
+            .child(title_fade)
             .child(links)
             .child(open)
     };
