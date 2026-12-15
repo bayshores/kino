@@ -2,22 +2,32 @@
 //! `Appearance` pane (two-column Live Preview, Stage Background controls, 5 Dock Layout
 //! schematics, Stage Packs installer/browser, Approvals, Render, Notify, Storage, Screens, Updates).
 
+use std::cell::RefCell;
+use std::time::Instant;
+
 use gpui::{
-    App, Div, ElementId, FontWeight, ObjectFit, SharedString, Stateful, Window, div, hsla, img,
-    linear_color_stop, linear_gradient, prelude::*, px,
+    App, Div, ElementId, FontWeight, ObjectFit, SharedString, Stateful, Window, canvas, div, img,
+    prelude::*, px,
 };
 use kino_schema::CURATED_STAGE_PACKS;
 
 use crate::components::{
-    ChipTone, badge_chip, compact_button, glass_shadows, machined_well, optical_glass_switch,
-    setting_row,
+    ChipTone, CrystalTone, OpticalMaterial, badge_chip, compact_button, liquid_glass_stage_pod,
+    machined_well, optical_drop_shadows, optical_glass_slider_interactive, optical_glass_switch,
+    optical_surface_backdrop, segment_item, segmented_control, setting_row,
 };
+use crate::motion::{AnimatedChannelMap, MotionSpec};
 use crate::new_video::load_stage_theme_assets_by_id;
 use crate::state::{
     AppScreen, AppState, DockLayout, GoStudioLibrary, STAGE_THEMES, SettingsSection,
     StageBackgroundMode, StageMotionMode, ToggleShortcuts, ToggleTheme,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemePreference, hex, hexa};
+
+thread_local! {
+    static SETTINGS_SWITCH_ANIMS: RefCell<AnimatedChannelMap> =
+        RefCell::new(AnimatedChannelMap::new(MotionSpec::SWITCH_SLIDE));
+}
 
 /// Interactive events emitted by controls inside the 10-section `Settings` screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -220,64 +230,57 @@ where
         .flex_col()
         .justify_between();
 
+    let active_mat = OpticalMaterial::AuroFlow(CrystalTone::Sapphire);
     let mut items = div().flex().flex_col().gap(px(4.0));
     for section in SettingsSection::ALL {
         let is_active = section == active;
         let on_pick = on_event.clone();
-        let fg = if is_active { theme.fg0 } else { theme.fg1 };
+        let fg = if is_active { hex(0xffffff) } else { theme.fg1 };
         let hover_bg = theme.dock_pill_bg;
+        let hover_fg = theme.fg0;
 
-        items = items.child(
-            div()
-                .id(ElementId::Name(SharedString::from(format!(
-                    "settings-nav-{}",
-                    section.label().to_lowercase().replace(' ', "-")
-                ))))
-                .h(px(36.0))
-                .px(px(14.0))
-                .rounded(px(999.0))
-                .when(is_active, |el| {
-                    el.bg(linear_gradient(
-                        180.0,
-                        linear_color_stop(theme.glass_top, 0.0),
-                        linear_color_stop(theme.glass_bottom, 1.0),
-                    ))
-                    .border_1()
-                    .border_color(theme.sapphire_rim)
-                    .shadow(glass_shadows(
-                        Some(theme.sapphire_glow.opacity(0.42)),
-                        false,
-                        theme,
-                    ))
-                })
-                .when(!is_active, |el| el.hover(move |s| s.bg(hover_bg)))
-                .flex()
-                .items_center()
-                .text_size(px(Geometry::TEXT_BODY))
-                .font_weight(if is_active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .text_color(fg)
-                .cursor_pointer()
-                .on_click(move |_, window, cx| {
-                    on_pick(SettingsEvent::SelectSection(section), window, cx);
-                })
-                .child(section.label()),
-        );
+        let mut row = div()
+            .id(ElementId::Name(SharedString::from(format!(
+                "settings-nav-{}",
+                section.label().to_lowercase().replace(' ', "-")
+            ))))
+            .h(px(40.0))
+            .px(px(14.0))
+            .rounded(px(14.0))
+            .relative()
+            .flex()
+            .items_center()
+            .text_size(px(Geometry::TEXT_BODY))
+            .font_weight(if is_active {
+                FontWeight::BOLD
+            } else {
+                FontWeight::MEDIUM
+            })
+            .text_color(fg)
+            .cursor_pointer()
+            .on_click(move |_, window, cx| {
+                on_pick(SettingsEvent::SelectSection(section), window, cx);
+            });
+
+        if is_active {
+            row = row
+                .shadow(optical_drop_shadows(active_mat, false, theme))
+                .child(optical_surface_backdrop(active_mat, 14.0, theme));
+        } else {
+            row = row.hover(move |s| s.bg(hover_bg).text_color(hover_fg));
+        }
+
+        items = items.child(row.child(section.label()));
     }
 
     let on_shortcuts = on_event;
-    let footer = div()
-        .pt(px(14.0))
-        .child(
-            compact_button("settings-footer-shortcuts", "Shortcuts ?", false, theme)
-                .rounded(px(8.0))
-                .on_click(move |_, window, cx| {
-                    on_shortcuts(SettingsEvent::OpenShortcuts, window, cx);
-                }),
-        );
+    let footer = div().pt(px(14.0)).child(
+        compact_button("settings-footer-shortcuts", "Shortcuts ?", false, theme)
+            .w_full()
+            .on_click(move |_, window, cx| {
+                on_shortcuts(SettingsEvent::OpenShortcuts, window, cx);
+            }),
+    );
 
     nav = nav.child(items).child(footer);
     nav
@@ -307,7 +310,7 @@ where
         let is_active = section == active;
         let on_pick = on_event.clone();
         row = row.child(
-            pill_choice_button(
+            action_pill_button(
                 format!("settings-compact-{}", section.label()),
                 section.label(),
                 is_active,
@@ -330,61 +333,49 @@ fn section_heading(title: &str, theme: &KinoTheme, fonts: &BundledFonts) -> Div 
         .child(title.to_string())
 }
 
-/// Optical Liquid Glass switch (`S1`) with sea-glass active glow and crystal thumb.
+/// Animated optical Liquid Glass switch (`S1`: `56x30`, SeaGlass ON glow, `24x24` SoftCapLens thumb).
+/// Seeds unseen keys at their initial settled value so initial renders and headless captures never
+/// flash, then animates smoothly over `MotionSpec::MICRO` whenever toggled.
 fn sapphire_switch(
-    id: impl Into<ElementId>,
+    id: impl Into<String>,
     checked: bool,
+    reduce_motion: bool,
     theme: &KinoTheme,
 ) -> Stateful<Div> {
-    optical_glass_switch(id, checked, if checked { 1.0 } else { 0.0 }, theme)
+    let key = id.into();
+    let target = if checked { 1.0 } else { 0.0 };
+    let now = Instant::now();
+    let (slide_t, still_running) = SETTINGS_SWITCH_ANIMS.with(|cell| {
+        let mut map = cell.borrow_mut();
+        map.sync_target(&key, target, reduce_motion);
+        map.value_at(&key, target, now, reduce_motion)
+    });
+
+    let mut sw = optical_glass_switch(ElementId::Name(SharedString::from(key)), checked, slide_t, theme);
+    if still_running {
+        sw = sw.child(
+            canvas(
+                |_bounds, _window, _cx| (),
+                |_bounds, (), window, _cx| {
+                    window.request_animation_frame();
+                },
+            )
+            .absolute()
+            .inset_0(),
+        );
+    }
+    sw
 }
 
-/// Calm smoked Liquid Glass / brushed-metal option pill (`S2`, never flat white, never yellow).
-fn pill_choice_button(
+/// Tactile Liquid Glass / AuroFlow action pill button (`BTN_COMPACT_H = 32px`, `r=999`) for
+/// standalone Settings actions and steppers so no button ever renders as unstyled floating text.
+fn action_pill_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     active: bool,
     theme: &KinoTheme,
 ) -> Stateful<Div> {
-    let fg = if active { theme.fg0 } else { theme.fg1 };
-    let hover_bg = theme.dock_pill_hover;
-
-    div()
-        .id(id)
-        .h(px(32.0))
-        .px(px(13.0))
-        .rounded(px(999.0))
-        .when(active, |el| {
-            el.bg(linear_gradient(
-                180.0,
-                linear_color_stop(theme.glass_top, 0.0),
-                linear_color_stop(theme.glass_bottom, 1.0),
-            ))
-            .border_1()
-            .border_color(theme.sapphire_rim)
-            .shadow(glass_shadows(
-                Some(theme.sapphire_glow.opacity(0.45)),
-                false,
-                theme,
-            ))
-        })
-        .when(!active, |el| {
-            el.bg(hsla(0.0, 0.0, 0.0, 0.0))
-                .hover(move |s| s.bg(hover_bg))
-        })
-        .text_color(fg)
-        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-        .font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
-        .whitespace_nowrap()
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .child(label.into())
+    compact_button(id, label, active, theme)
 }
 
 /// Spacious open editorial Settings group (zero stacked boxes, zero thin 1px dividers).
@@ -435,13 +426,17 @@ where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let two_col = window_w >= 960.0;
+    let reduce_motion = state.settings.reduce_motion;
 
-    // 1. Theme selector (Dark | Light | System inside brushed metal well, zero redundant subtitle)
+    // 1. Theme selector (constrained BrushedMetal track + AuroFlow(Sapphire) active thumb)
     let mut theme_seg = machined_well(theme, 999.0)
         .w_full()
+        .max_w(px(380.0))
+        .h(px(42.0))
         .p(px(3.0))
         .flex()
         .flex_row()
+        .items_center()
         .gap(px(3.0));
     for pref in [
         ThemePreference::Dark,
@@ -451,8 +446,11 @@ where
         let active = state.settings.theme_preference == pref;
         let on_pick = on_event.clone();
         theme_seg = theme_seg.child(
-            pill_choice_button(
-                format!("apr-theme-{}", pref.label().to_lowercase()),
+            segment_item(
+                ElementId::Name(SharedString::from(format!(
+                    "apr-theme-{}",
+                    pref.label().to_lowercase()
+                ))),
                 pref.label(),
                 active,
                 theme,
@@ -474,12 +472,15 @@ where
         )
         .child(theme_seg);
 
-    // 2. Home stage background (brushed metal segmented picker, zero stacked box)
+    // 2. Home stage background (constrained BrushedMetal track + AuroFlow(Sapphire) active thumb)
     let mut mode_seg = machined_well(theme, 999.0)
         .w_full()
+        .max_w(px(420.0))
+        .h(px(42.0))
         .p(px(3.0))
         .flex()
         .flex_row()
+        .items_center()
         .gap(px(3.0));
     for (mode, label) in [
         (StageBackgroundMode::Rotate, "Rotate on return"),
@@ -489,8 +490,8 @@ where
         let active = state.settings.stage_mode == mode;
         let on_pick = on_event.clone();
         mode_seg = mode_seg.child(
-            pill_choice_button(
-                format!("apr-mode-{label}"),
+            segment_item(
+                ElementId::Name(SharedString::from(format!("apr-mode-{label}"))),
                 label,
                 active,
                 theme,
@@ -502,50 +503,20 @@ where
         );
     }
 
-    // Continuous clickable Dark layer slider (15 stops across 0..=70% + exact readout)
+    // Continuous interactive Pen S2 Dark layer slider across 0..=70%
     let scrim_pct = state.settings.scrim_pct.min(70);
-    let mut slider_stops = div()
-        .w_full()
-        .h(px(22.0))
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(2.0));
-    for step in (0u8..=70).step_by(5) {
-        let filled = step <= scrim_pct;
-        let is_thumb = (scrim_pct as i16 - step as i16).abs() <= 2;
-        let on_set = on_event.clone();
-        slider_stops = slider_stops.child(
-            div()
-                .id(ElementId::Name(SharedString::from(format!(
-                    "apr-scrim-{step}"
-                ))))
-                .flex_1()
-                .h(px(22.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .on_click(move |_, window, cx| {
-                    on_set(SettingsEvent::SetScrimPct(step), window, cx);
-                })
-                .child(if is_thumb {
-                    div()
-                        .w(px(14.0))
-                        .h(px(14.0))
-                        .rounded(px(999.0))
-                        .bg(hex(0xf6f8fb))
-                        .border_1()
-                        .border_color(hex(0x4b83c3))
-                } else {
-                    div()
-                        .w_full()
-                        .h(px(4.0))
-                        .rounded(px(2.0))
-                        .bg(if filled { hex(0x6d98d0) } else { theme.bg2 })
-                }),
-        );
-    }
+    let scrim_frac = (scrim_pct as f32) / 70.0;
+    let on_scrim = on_event.clone();
+    let scrim_slider = optical_glass_slider_interactive(
+        "apr-scrim-slider",
+        scrim_frac,
+        None,
+        theme,
+        move |frac, window, cx| {
+            let pct = (frac * 70.0).round().clamp(0.0, 70.0) as u8;
+            on_scrim(SettingsEvent::SetScrimPct(pct), window, cx);
+        },
+    );
 
     let on_motion_ambient = on_event.clone();
     let on_motion_still = on_event.clone();
@@ -563,42 +534,37 @@ where
                 .text_color(theme.fg0)
                 .child("Motion"),
         )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(6.0))
-                .child(
-                    pill_choice_button(
-                        "apr-motion-ambient",
-                        "Ambient loop",
-                        state.settings.stage_motion == StageMotionMode::Ambient,
-                        theme,
-                    )
-                    .on_click(move |_, window, cx| {
-                        on_motion_ambient(
-                            SettingsEvent::SetStageMotion(StageMotionMode::Ambient),
-                            window,
-                            cx,
-                        );
-                    }),
+        .child(segmented_control(
+            vec![
+                segment_item(
+                    "apr-motion-ambient",
+                    "Ambient loop",
+                    state.settings.stage_motion == StageMotionMode::Ambient,
+                    theme,
                 )
-                .child(
-                    pill_choice_button(
-                        "apr-motion-still",
-                        "Still frame",
-                        state.settings.stage_motion == StageMotionMode::Still,
-                        theme,
-                    )
-                    .on_click(move |_, window, cx| {
-                        on_motion_still(
-                            SettingsEvent::SetStageMotion(StageMotionMode::Still),
-                            window,
-                            cx,
-                        );
-                    }),
-                ),
-        );
+                .on_click(move |_, window, cx| {
+                    on_motion_ambient(
+                        SettingsEvent::SetStageMotion(StageMotionMode::Ambient),
+                        window,
+                        cx,
+                    );
+                }),
+                segment_item(
+                    "apr-motion-still",
+                    "Still frame",
+                    state.settings.stage_motion == StageMotionMode::Still,
+                    theme,
+                )
+                .on_click(move |_, window, cx| {
+                    on_motion_still(
+                        SettingsEvent::SetStageMotion(StageMotionMode::Still),
+                        window,
+                        cx,
+                    );
+                }),
+            ],
+            theme,
+        ));
 
     let on_egg = on_event.clone();
     let easter_row = div()
@@ -616,11 +582,15 @@ where
                 .child("Hidden stage editions"),
         )
         .child(
-            sapphire_switch("apr-easter-eggs", state.settings.easter_eggs, theme).on_click(
-                move |_, window, cx| {
-                    on_egg(SettingsEvent::ToggleEasterEggs, window, cx);
-                },
-            ),
+            sapphire_switch(
+                "apr-easter-eggs",
+                state.settings.easter_eggs,
+                reduce_motion,
+                theme,
+            )
+            .on_click(move |_, window, cx| {
+                on_egg(SettingsEvent::ToggleEasterEggs, window, cx);
+            }),
         );
 
     let stage_bg_card = apr_card(theme)
@@ -635,6 +605,7 @@ where
         .child(
             div()
                 .w_full()
+                .max_w(px(460.0))
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
@@ -660,12 +631,12 @@ where
                                 .child(format!("{scrim_pct}%")),
                         ),
                 )
-                .child(slider_stops),
+                .child(scrim_slider),
         )
         .child(motion_row)
         .child(easter_row);
 
-    // 3. Dock layout picker card (all 5 visual mini-schematics)
+    // 3. Dock layout picker card (all 5 visual mini-schematics with balanced 3-col grid)
     let dock_card = render_dock_layout_card(
         state.settings.dock_layout,
         window_w,
@@ -682,7 +653,7 @@ where
             .flex()
             .flex_row()
             .items_start()
-            .gap(px(18.0))
+            .gap(px(22.0))
             .child(
                 div()
                     .flex_1()
@@ -746,8 +717,8 @@ where
 
     let mut stage_frame = div()
         .w_full()
-        .h(px(196.0))
-        .rounded(px(12.0))
+        .h(px(208.0))
+        .rounded(px(16.0))
         .relative()
         .overflow_hidden()
         .bg(if is_plain {
@@ -777,41 +748,41 @@ where
         }
     }
 
-    // Mini topbar capsules inside live preview
+    // Mini topbar capsules inside live preview (smoked liquid_glass_stage_pod over dark backdrops)
+    let mini_pod = |label: String| {
+        if is_plain {
+            div()
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(999.0))
+                .bg(theme.tahoe_glass_bg)
+                .border_1()
+                .border_color(theme.tahoe_glass_border)
+                .text_size(px(9.5))
+                .text_color(theme.dock_ink)
+                .child(label)
+        } else {
+            liquid_glass_stage_pod(theme, 999.0)
+                .h(px(20.0))
+                .px(px(8.0))
+                .text_size(px(9.5))
+                .text_color(hex(0xf2f6ff))
+                .child(label)
+        }
+    };
+
     let mini_top = div()
         .w_full()
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
-        .child(
-            div()
-                .px(px(8.0))
-                .py(px(3.0))
-                .rounded(px(999.0))
-                .bg(theme.tahoe_glass_bg)
-                .border_1()
-                .border_color(theme.tahoe_glass_border)
-                .text_size(px(9.5))
-                .text_color(theme.dock_ink)
-                .child("kino  New video"),
-        )
-        .child(
-            div()
-                .px(px(8.0))
-                .py(px(3.0))
-                .rounded(px(999.0))
-                .bg(theme.tahoe_glass_bg)
-                .border_1()
-                .border_color(theme.tahoe_glass_border)
-                .text_size(px(9.5))
-                .text_color(theme.dock_ink)
-                .child(if is_plain {
-                    "Plain".to_string()
-                } else {
-                    assets.name.clone()
-                }),
-        );
+        .child(mini_pod("kino  Home".to_string()))
+        .child(mini_pod(if is_plain {
+            "Plain".to_string()
+        } else {
+            assets.name.clone()
+        }));
 
     let mini_hero = if let Some(hero) = assets.hero.clone() {
         div()
@@ -850,7 +821,12 @@ where
             .justify_between()
             .child(mini_top)
             .child(mini_hero)
-            .child(render_dock_schematic(state.settings.dock_layout, true, theme)),
+            .child(render_dock_schematic(
+                state.settings.dock_layout,
+                true,
+                !is_plain,
+                theme,
+            )),
     );
 
     let on_pin = on_event;
@@ -871,17 +847,7 @@ where
                         .text_color(theme.fg0)
                         .child("Preview"),
                 )
-                .child(
-                    div()
-                        .px(px(8.0))
-                        .py(px(3.0))
-                        .rounded(px(6.0))
-                        .bg(theme.dock_pill_active)
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg0)
-                        .child(badge_label),
-                ),
+                .child(badge_chip(badge_label, ChipTone::Neutral, theme, fonts)),
         )
         .child(stage_frame)
         .child(
@@ -918,7 +884,7 @@ where
                         ),
                 )
                 .child(
-                    pill_choice_button("apr-preview-pin", "Pin", false, theme).on_click(
+                    action_pill_button("apr-preview-pin", "Pin", false, theme).on_click(
                         move |_, window, cx| {
                             on_pin(SettingsEvent::PinStageTheme(theme_id.clone()), window, cx);
                         },
@@ -937,20 +903,26 @@ where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let cols = if window_w >= 1120.0 { 3 } else { 2 };
-    let mut rows = div().w_full().flex().flex_col().gap(px(8.0));
+    let mut rows = div().w_full().flex().flex_col().gap(px(10.0));
 
     for chunk in DockLayout::ALL.chunks(cols) {
-        let mut row = div().w_full().flex().flex_row().gap(px(8.0));
+        let mut row = div().w_full().flex().flex_row().gap(px(10.0));
         for &layout in chunk {
             let is_active = layout == active;
             let on_pick = on_event.clone();
-            let border = if is_active {
-                hex(0x6d98d0)
+            let card_mat = if is_active {
+                OpticalMaterial::AuroFlow(CrystalTone::Sapphire)
             } else {
-                theme.line_soft
+                OpticalMaterial::LiquidGlass {
+                    sheet: false,
+                    over_stage: false,
+                }
             };
-            let bg = if is_active { theme.bg2 } else { theme.bg1 };
-            let hover_bg = theme.bg2;
+            let label_color = if is_active {
+                hex(0xffffff)
+            } else {
+                theme.fg0
+            };
 
             row = row.child(
                 div()
@@ -960,32 +932,36 @@ where
                     ))))
                     .flex_1()
                     .min_w(px(0.0))
-                    .p(px(10.0))
-                    .rounded(px(12.0))
-                    .bg(bg)
-                    .border_1()
-                    .border_color(border)
+                    .p(px(11.0))
+                    .rounded(px(16.0))
+                    .relative()
+                    .shadow(optical_drop_shadows(card_mat, false, theme))
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
                     .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
+                    .hover(|s| s.opacity(0.95))
                     .on_click(move |_, window, cx| {
                         on_pick(SettingsEvent::SelectDockLayout(layout), window, cx);
                     })
-                    .child(render_dock_schematic(layout, is_active, theme))
+                    .child(optical_surface_backdrop(card_mat, 16.0, theme))
+                    .child(render_dock_schematic(layout, is_active, false, theme))
                     .child(
                         div()
                             .text_size(px(12.5))
                             .font_weight(if is_active {
-                                FontWeight::SEMIBOLD
+                                FontWeight::BOLD
                             } else {
                                 FontWeight::MEDIUM
                             })
-                            .text_color(theme.fg0)
+                            .text_color(label_color)
                             .child(layout.label()),
                     ),
             );
+        }
+        // Pad partial final row so cards never stretch wider than full rows.
+        for _ in chunk.len()..cols {
+            row = row.child(div().flex_1().min_w(px(0.0)));
         }
         rows = rows.child(row);
     }
@@ -1015,30 +991,71 @@ where
         .child(rows)
 }
 
-fn render_dock_schematic(layout: DockLayout, active: bool, theme: &KinoTheme) -> Div {
-    let accent = if active { hex(0x6d98d0) } else { theme.fg2 };
-    let bar = if theme.mode.is_dark() {
-        hexa(0xffffff24)
+fn render_dock_schematic(
+    layout: DockLayout,
+    active: bool,
+    over_stage: bool,
+    theme: &KinoTheme,
+) -> Div {
+    let accent = if active || over_stage {
+        hex(0x66b8ff)
     } else {
-        hexa(0x14181f24)
+        theme.fg2
+    };
+    let bar = if over_stage {
+        hexa(0xffffff38)
+    } else if active {
+        hexa(0xffffff34)
+    } else if theme.mode.is_dark() {
+        hexa(0xffffff2c)
+    } else {
+        hexa(0x14181f2c)
     };
 
-    let shell = div()
-        .w_full()
-        .h(px(48.0))
-        .rounded(px(8.0))
-        .bg(theme.bg0)
-        .border_1()
-        .border_color(theme.line_soft)
-        .p(px(6.0))
-        .flex()
-        .flex_col()
-        .justify_end()
-        .items_center()
-        .gap(px(4.0));
+    let build_shell = || {
+        if over_stage {
+            // Smoked translucent crystal pod over dark stage preview in both Dark and Light modes.
+            liquid_glass_stage_pod(theme, 12.0)
+                .w_full()
+                .h(px(44.0))
+                .p(px(6.0))
+                .flex_col()
+                .justify_end()
+                .items_center()
+                .gap(px(4.0))
+        } else if active {
+            div()
+                .w_full()
+                .h(px(48.0))
+                .rounded(px(10.0))
+                .bg(hexa(0x07101ec8))
+                .border_1()
+                .border_color(hexa(0x90ceff55))
+                .p(px(6.0))
+                .flex()
+                .flex_col()
+                .justify_end()
+                .items_center()
+                .gap(px(4.0))
+        } else {
+            div()
+                .w_full()
+                .h(px(48.0))
+                .rounded(px(10.0))
+                .bg(theme.bg0)
+                .border_1()
+                .border_color(theme.line_soft)
+                .p(px(6.0))
+                .flex()
+                .flex_col()
+                .justify_end()
+                .items_center()
+                .gap(px(4.0))
+        }
+    };
 
     match layout {
-        DockLayout::TahoeGlass => shell
+        DockLayout::TahoeGlass => build_shell()
             .child(div().w(px(54.0)).h(px(4.0)).rounded(px(2.0)).bg(bar))
             .child(
                 div()
@@ -1052,7 +1069,7 @@ fn render_dock_schematic(layout: DockLayout, active: bool, theme: &KinoTheme) ->
                     .justify_end()
                     .child(div().w(px(16.0)).h(px(7.0)).rounded(px(4.0)).bg(accent)),
             ),
-        DockLayout::SplitIslands => shell
+        DockLayout::SplitIslands => build_shell()
             .child(div().w(px(54.0)).h(px(4.0)).rounded(px(2.0)).bg(bar))
             .child(
                 div()
@@ -1073,7 +1090,7 @@ fn render_dock_schematic(layout: DockLayout, active: bool, theme: &KinoTheme) ->
                             .child(div().w(px(14.0)).h(px(7.0)).rounded(px(4.0)).bg(accent)),
                     ),
             ),
-        DockLayout::TwoTierConsole => shell
+        DockLayout::TwoTierConsole => build_shell()
             .child(
                 div()
                     .w(px(96.0))
@@ -1087,7 +1104,7 @@ fn render_dock_schematic(layout: DockLayout, active: bool, theme: &KinoTheme) ->
                     .child(div().w(px(14.0)).h(px(6.0)).rounded(px(3.0)).bg(accent)),
             )
             .child(div().w(px(96.0)).h(px(9.0)).rounded(px(4.0)).bg(bar)),
-        DockLayout::SculptedCradle => shell.child(
+        DockLayout::SculptedCradle => build_shell().child(
             div()
                 .w(px(92.0))
                 .h(px(22.0))
@@ -1100,31 +1117,57 @@ fn render_dock_schematic(layout: DockLayout, active: bool, theme: &KinoTheme) ->
                 .items_end()
                 .child(div().w(px(16.0)).h(px(7.0)).rounded(px(3.0)).bg(accent)),
         ),
-        DockLayout::WhisperRail => div()
-            .w_full()
-            .h(px(48.0))
-            .rounded(px(8.0))
-            .bg(theme.bg0)
-            .border_1()
-            .border_color(theme.line_soft)
-            .p(px(6.0))
-            .flex()
-            .flex_row()
-            .items_end()
-            .justify_between()
-            .child(
+        DockLayout::WhisperRail => {
+            let whisper_shell = if over_stage {
+                liquid_glass_stage_pod(theme, 12.0)
+                    .w_full()
+                    .h(px(44.0))
+                    .p(px(6.0))
+                    .flex_row()
+                    .items_end()
+                    .justify_between()
+            } else if active {
                 div()
-                    .w(px(76.0))
-                    .h(px(11.0))
-                    .rounded(px(5.0))
-                    .bg(bar)
-                    .px(px(3.0))
+                    .w_full()
+                    .h(px(48.0))
+                    .rounded(px(10.0))
+                    .bg(hexa(0x07101ec8))
+                    .border_1()
+                    .border_color(hexa(0x90ceff55))
+                    .p(px(6.0))
                     .flex()
-                    .items_center()
-                    .justify_end()
-                    .child(div().w(px(14.0)).h(px(6.0)).rounded(px(3.0)).bg(accent)),
-            )
-            .child(div().w(px(16.0)).h(px(30.0)).rounded(px(4.0)).bg(bar)),
+                    .flex_row()
+                    .items_end()
+                    .justify_between()
+            } else {
+                div()
+                    .w_full()
+                    .h(px(48.0))
+                    .rounded(px(10.0))
+                    .bg(theme.bg0)
+                    .border_1()
+                    .border_color(theme.line_soft)
+                    .p(px(6.0))
+                    .flex()
+                    .flex_row()
+                    .items_end()
+                    .justify_between()
+            };
+            whisper_shell
+                .child(
+                    div()
+                        .w(px(76.0))
+                        .h(px(11.0))
+                        .rounded(px(5.0))
+                        .bg(bar)
+                        .px(px(3.0))
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .child(div().w(px(14.0)).h(px(6.0)).rounded(px(3.0)).bg(accent)),
+                )
+                .child(div().w(px(16.0)).h(px(28.0)).rounded(px(4.0)).bg(bar))
+        }
     }
 }
 
@@ -1139,13 +1182,12 @@ fn render_stage_packs_card<F>(
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    // Build combined pack list: built-in core + unlocked secrets + user-installed packs.
     struct PackCardItem {
         id: String,
         name: String,
         tagline: String,
         builtin: bool,
-        size_label: String,
+        badge_label: String,
     }
 
     let mut packs: Vec<PackCardItem> = Vec::new();
@@ -1162,7 +1204,7 @@ where
             name: meta.name.to_string(),
             tagline: meta.tagline.to_string(),
             builtin: true,
-            size_label: "Built-in".to_string(),
+            badge_label: "Built-in".to_string(),
         });
     }
     for custom in &state.settings.installed_stage_packs {
@@ -1174,7 +1216,11 @@ where
             name: custom.name.clone(),
             tagline: custom.tagline.clone(),
             builtin: custom.builtin,
-            size_label: format_bytes(custom.size_bytes),
+            badge_label: if custom.size_bytes > 0 {
+                format_bytes(custom.size_bytes)
+            } else {
+                "Installed".to_string()
+            },
         });
     }
 
@@ -1214,13 +1260,13 @@ where
                 .flex_row()
                 .gap(px(8.0))
                 .child(
-                    pill_choice_button("apr-install-folder", "Install from folder", false, theme)
+                    action_pill_button("apr-install-folder", "Install from folder", false, theme)
                         .on_click(move |_, window, cx| {
                             on_install_folder(SettingsEvent::InstallPackFromFolder, window, cx);
                         }),
                 )
                 .child(
-                    pill_choice_button(
+                    action_pill_button(
                         "apr-browse-packs",
                         if browse_packs_open {
                             "Hide pack browser"
@@ -1244,6 +1290,11 @@ where
         1
     };
 
+    let card_mat = OpticalMaterial::LiquidGlass {
+        sheet: false,
+        over_stage: false,
+    };
+
     let mut grid = div().w_full().flex().flex_col().gap(px(12.0));
     for chunk in packs.chunks(cols) {
         let mut row = div().w_full().flex().flex_row().gap(px(12.0));
@@ -1252,16 +1303,11 @@ where
             let is_pinned = state.settings.stage_mode == StageBackgroundMode::Pinned
                 && state.settings.pinned_stage_id == item.id;
             let assets = load_stage_theme_assets_by_id(&item.id);
-            let border = if is_pinned || is_preview {
-                hex(0x6d98d0)
-            } else {
-                theme.line_soft
-            };
 
             let mut thumb = div()
                 .w_full()
                 .h(px(110.0))
-                .rounded(px(9.0))
+                .rounded(px(10.0))
                 .overflow_hidden()
                 .bg(hex(0x0b0e14))
                 .relative();
@@ -1270,18 +1316,15 @@ where
             }
             if is_pinned {
                 thumb = thumb.child(
-                    div()
+                    liquid_glass_stage_pod(theme, 999.0)
                         .absolute()
                         .top(px(6.0))
                         .right(px(6.0))
-                        .px(px(7.0))
-                        .py(px(2.0))
-                        .rounded(px(6.0))
-                        .bg(theme.tahoe_glass_bg)
-                        .border_1()
-                        .border_color(hex(0x6d98d0))
+                        .h(px(22.0))
+                        .px(px(8.0))
                         .text_size(px(10.5))
-                        .text_color(theme.dock_ink)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(hex(0xf4f8ff))
                         .child("Pinned"),
                 );
             }
@@ -1297,7 +1340,7 @@ where
                 .flex_row()
                 .gap(px(6.0))
                 .child(
-                    pill_choice_button(
+                    action_pill_button(
                         format!("pack-prev-{}", item.id),
                         if is_preview { "Previewing" } else { "Preview" },
                         is_preview,
@@ -1309,7 +1352,7 @@ where
                     }),
                 )
                 .child(
-                    pill_choice_button(
+                    action_pill_button(
                         format!("pack-pin-{}", item.id),
                         if is_pinned { "Pinned" } else { "Pin" },
                         is_pinned,
@@ -1325,7 +1368,7 @@ where
                 let on_rm = on_event.clone();
                 let id_rm = item.id.clone();
                 actions = actions.child(
-                    pill_choice_button(format!("pack-rm-{}", item.id), "Remove", false, theme)
+                    action_pill_button(format!("pack-rm-{}", item.id), "Remove", false, theme)
                         .on_click(move |_, window, cx| {
                             on_rm(SettingsEvent::UninstallPack(id_rm.clone()), window, cx);
                         }),
@@ -1336,14 +1379,17 @@ where
                 div()
                     .flex_1()
                     .min_w(px(0.0))
-                    .rounded(px(12.0))
-                    .bg(theme.bg1)
-                    .border_1()
-                    .border_color(border)
-                    .p(px(10.0))
+                    .rounded(px(16.0))
+                    .relative()
+                    .shadow(optical_drop_shadows(card_mat, false, theme))
+                    .when(is_pinned || is_preview, |el| {
+                        el.border_1().border_color(theme.sapphire_rim)
+                    })
+                    .p(px(11.0))
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
+                    .child(optical_surface_backdrop(card_mat, 16.0, theme))
                     .child(thumb)
                     .child(
                         div()
@@ -1352,39 +1398,47 @@ where
                             .flex_row()
                             .items_center()
                             .justify_between()
+                            .gap(px(8.0))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.fg0)
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
                                     .child(item.name.clone()),
                             )
                             .child(
                                 div()
-                                    .px(px(6.0))
+                                    .flex_shrink_0()
+                                    .px(px(7.0))
                                     .py(px(2.0))
-                                    .rounded(px(5.0))
-                                    .bg(theme.bg2)
+                                    .rounded(px(999.0))
+                                    .bg(theme.dock_pill_bg)
+                                    .font_family(fonts.mono.clone())
                                     .text_size(px(10.5))
                                     .text_color(theme.fg1)
-                                    .child(if item.builtin { "Built-in" } else { "Installed" }),
+                                    .child(item.badge_label.clone()),
                             ),
                     )
                     .child(
                         div()
                             .text_size(px(12.0))
                             .text_color(theme.fg1)
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
                             .child(item.tagline.clone()),
-                    )
-                    .child(
-                        div()
-                            .font_family(fonts.mono.clone())
-                            .text_size(px(10.5))
-                            .text_color(theme.fg2)
-                            .child(item.size_label.clone()),
                     )
                     .child(actions),
             );
+        }
+        // Pad partial final row so the 10th Stage Pack card keeps uniform 1/3 width.
+        for _ in chunk.len()..cols {
+            row = row.child(div().flex_1().min_w(px(0.0)));
         }
         grid = grid.child(row);
     }
@@ -1394,11 +1448,11 @@ where
     if browse_packs_open {
         let mut drawer = div()
             .w_full()
-            .rounded(px(12.0))
-            .bg(theme.bg0)
+            .rounded(px(16.0))
+            .bg(theme.bg1)
             .border_1()
             .border_color(theme.line_soft)
-            .p(px(12.0))
+            .p(px(14.0))
             .flex()
             .flex_col()
             .gap(px(10.0))
@@ -1424,11 +1478,11 @@ where
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .rounded(px(10.0))
+                        .rounded(px(12.0))
                         .bg(theme.well)
                         .border_1()
                         .border_color(theme.line_soft)
-                        .p(px(10.0))
+                        .p(px(11.0))
                         .flex()
                         .flex_col()
                         .gap(px(6.0))
@@ -1460,7 +1514,7 @@ where
                                         .child(format_bytes(pack.size_bytes)),
                                 )
                                 .child(
-                                    pill_choice_button(
+                                    action_pill_button(
                                         format!("curated-inst-{}", pack.id),
                                         if installed { "Installed" } else { "Install" },
                                         installed,
@@ -1476,6 +1530,9 @@ where
                                 ),
                         ),
                 );
+            }
+            for _ in chunk.len()..cols {
+                r = r.child(div().flex_1().min_w(px(0.0)));
             }
             drawer = drawer.child(r);
         }
@@ -1499,32 +1556,43 @@ fn render_agents_section<F>(
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    let reduce_motion = state.settings.reduce_motion;
     let apps = ["Auto", "Claude Code", "Codex", "Antigravity"];
-    let mut app_row = div().flex().flex_row().flex_wrap().gap(px(6.0));
-    for app in apps {
-        let active = state.settings.selected_agent_app.eq_ignore_ascii_case(app);
-        let on_pick = on_event.clone();
-        let val = app.to_string();
-        app_row = app_row.child(
-            pill_choice_button(format!("settings-agent-{app}"), app, active, theme).on_click(
-                move |_, window, cx| {
-                    on_pick(SettingsEvent::SelectAgentApp(val.clone()), window, cx);
-                },
-            ),
-        );
-    }
+    let app_items: Vec<Stateful<Div>> = apps
+        .iter()
+        .map(|&app| {
+            let active = state.settings.selected_agent_app.eq_ignore_ascii_case(app);
+            let on_pick = on_event.clone();
+            let val = app.to_string();
+            segment_item(
+                ElementId::Name(SharedString::from(format!("settings-agent-{app}"))),
+                app,
+                active,
+                theme,
+            )
+            .on_click(move |_, window, cx| {
+                on_pick(SettingsEvent::SelectAgentApp(val.clone()), window, cx);
+            })
+        })
+        .collect();
+    let app_row = segmented_control(app_items, theme);
 
-    let mut helper_row = div().flex().flex_row().gap(px(6.0));
-    for n in 1u8..=4 {
-        let active = state.settings.max_helper_agents == n;
-        let on_set = on_event.clone();
-        helper_row = helper_row.child(
-            pill_choice_button(format!("settings-helper-{n}"), format!("{n}"), active, theme)
-                .on_click(move |_, window, cx| {
-                    on_set(SettingsEvent::SetMaxHelperAgents(n), window, cx);
-                }),
-        );
-    }
+    let helper_items: Vec<Stateful<Div>> = (1u8..=4)
+        .map(|n| {
+            let active = state.settings.max_helper_agents == n;
+            let on_set = on_event.clone();
+            segment_item(
+                ElementId::Name(SharedString::from(format!("settings-helper-{n}"))),
+                format!("{n}"),
+                active,
+                theme,
+            )
+            .on_click(move |_, window, cx| {
+                on_set(SettingsEvent::SetMaxHelperAgents(n), window, cx);
+            })
+        })
+        .collect();
+    let helper_row = segmented_control(helper_items, theme);
 
     let on_read = on_event.clone();
     let on_channels = on_event.clone();
@@ -1550,10 +1618,15 @@ where
                 .child(setting_row(
                     "Let that agent read files and the web",
                     Some("Allow read-only file lookup and web search alongside kino tools.".into()),
-                    sapphire_switch("settings-agent-read", state.settings.agent_tools_read, theme)
-                        .on_click(move |_, window, cx| {
-                            on_read(SettingsEvent::ToggleAgentToolsRead, window, cx);
-                        }),
+                    sapphire_switch(
+                        "settings-agent-read",
+                        state.settings.agent_tools_read,
+                        reduce_motion,
+                        theme,
+                    )
+                    .on_click(move |_, window, cx| {
+                        on_read(SettingsEvent::ToggleAgentToolsRead, window, cx);
+                    }),
                     theme,
                 ))
                 .child(setting_row(
@@ -1568,25 +1641,31 @@ where
                     div()
                         .flex()
                         .flex_row()
+                        .flex_wrap()
                         .gap(px(6.0))
                         .child(
-                            pill_choice_button("settings-copy-mcp", "Copy MCP config", false, theme)
+                            action_pill_button("settings-copy-mcp", "Copy MCP config", false, theme)
                                 .on_click(move |_, window, cx| {
                                     on_mcp(SettingsEvent::CopyMcpConfig, window, cx);
                                 }),
                         )
                         .child(
-                            pill_choice_button("settings-signin-claude", "Open Terminal sign-in", false, theme)
-                                .on_click(move |_, window, cx| {
-                                    on_signin(
-                                        SettingsEvent::OpenTerminalSignIn("claude".to_string()),
-                                        window,
-                                        cx,
-                                    );
-                                }),
+                            action_pill_button(
+                                "settings-signin-claude",
+                                "Open Terminal sign-in",
+                                false,
+                                theme,
+                            )
+                            .on_click(move |_, window, cx| {
+                                on_signin(
+                                    SettingsEvent::OpenTerminalSignIn("claude".to_string()),
+                                    window,
+                                    cx,
+                                );
+                            }),
                         )
                         .child(
-                            pill_choice_button("settings-recheck-agents", "Recheck", false, theme)
+                            action_pill_button("settings-recheck-agents", "Recheck", false, theme)
                                 .on_click(move |_, window, cx| {
                                     on_recheck(SettingsEvent::RecheckReadiness, window, cx);
                                 }),
@@ -1596,19 +1675,29 @@ where
                 .child(setting_row(
                     "Push messages right away (Claude dev channels)",
                     Some("Deliver live dashboard notes straight to an attached Claude session.".into()),
-                    sapphire_switch("settings-channels", state.settings.channels_enabled, theme)
-                        .on_click(move |_, window, cx| {
-                            on_channels(SettingsEvent::ToggleChannels, window, cx);
-                        }),
+                    sapphire_switch(
+                        "settings-channels",
+                        state.settings.channels_enabled,
+                        reduce_motion,
+                        theme,
+                    )
+                    .on_click(move |_, window, cx| {
+                        on_channels(SettingsEvent::ToggleChannels, window, cx);
+                    }),
                     theme,
                 ))
                 .child(setting_row(
                     "Web search for media",
                     Some("Allow agents to search Openverse and royalty-free sound libraries.".into()),
-                    sapphire_switch("settings-web-media", state.settings.web_media_search, theme)
-                        .on_click(move |_, window, cx| {
-                            on_web(SettingsEvent::ToggleWebMediaSearch, window, cx);
-                        }),
+                    sapphire_switch(
+                        "settings-web-media",
+                        state.settings.web_media_search,
+                        reduce_motion,
+                        theme,
+                    )
+                    .on_click(move |_, window, cx| {
+                        on_web(SettingsEvent::ToggleWebMediaSearch, window, cx);
+                    }),
                     theme,
                 )),
         )
@@ -1627,6 +1716,7 @@ fn render_stops_section<F>(
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    let reduce_motion = state.settings.reduce_motion;
     let items: [(&str, &str, &str, bool, u32, SettingsEvent); 4] = [
         (
             "board",
@@ -1674,13 +1764,13 @@ where
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(10.0))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(px(6.0))
                     .child(
                         div()
                             .text_size(px(11.5))
@@ -1688,8 +1778,8 @@ where
                             .child("Skip under"),
                     )
                     .child(
-                        pill_choice_button(format!("skip-dec-{key}"), "-", false, theme)
-                            .px(px(8.0))
+                        action_pill_button(format!("skip-dec-{key}"), "-", false, theme)
+                            .px(px(10.0))
                             .on_click(move |_, window, cx| {
                                 on_dec(
                                     SettingsEvent::StepSkipUnder {
@@ -1703,15 +1793,18 @@ where
                     )
                     .child(
                         div()
+                            .w(px(36.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .font_family(fonts.mono.clone())
                             .text_size(px(12.0))
                             .text_color(theme.fg0)
-                            .px(px(4.0))
                             .child(format!("{skip_secs}s")),
                     )
                     .child(
-                        pill_choice_button(format!("skip-inc-{key}"), "+", false, theme)
-                            .px(px(8.0))
+                        action_pill_button(format!("skip-inc-{key}"), "+", false, theme)
+                            .px(px(10.0))
                             .on_click(move |_, window, cx| {
                                 on_inc(
                                     SettingsEvent::StepSkipUnder {
@@ -1724,11 +1817,13 @@ where
                             }),
                     ),
             )
-            .child(sapphire_switch(format!("stop-sw-{key}"), enabled, theme).on_click(
-                move |_, window, cx| {
-                    on_t(toggle_ev.clone(), window, cx);
-                },
-            ));
+            .child(
+                sapphire_switch(format!("stop-sw-{key}"), enabled, reduce_motion, theme).on_click(
+                    move |_, window, cx| {
+                        on_t(toggle_ev.clone(), window, cx);
+                    },
+                ),
+            );
 
         card = card.child(setting_row(title, Some(desc.into()), controls, theme));
     }
@@ -1802,28 +1897,37 @@ where
 
     let mut card = card_panel(theme, false);
     for (key, title, desc, current) in rows {
-        let mut choices = div().flex().flex_row().gap(px(6.0));
-        for (pol, label) in [("ask", "Ask"), ("allow", "Allow"), ("deny", "Deny")] {
-            let active = current.eq_ignore_ascii_case(pol);
-            let on_set = on_event.clone();
-            let k = key.to_string();
-            let p = pol.to_string();
-            choices = choices.child(
-                pill_choice_button(format!("appr-{key}-{pol}"), label, active, theme).on_click(
-                    move |_, window, cx| {
-                        on_set(
-                            SettingsEvent::SetApprovalPolicy {
-                                key: k.clone(),
-                                policy: p.clone(),
-                            },
-                            window,
-                            cx,
-                        );
-                    },
-                ),
-            );
-        }
-        card = card.child(setting_row(title, Some(desc.into()), choices, theme));
+        let choices: Vec<Stateful<Div>> = [("ask", "Ask"), ("allow", "Allow"), ("deny", "Deny")]
+            .into_iter()
+            .map(|(pol, label)| {
+                let active = current.eq_ignore_ascii_case(pol);
+                let on_set = on_event.clone();
+                let k = key.to_string();
+                let p = pol.to_string();
+                segment_item(
+                    ElementId::Name(SharedString::from(format!("appr-{key}-{pol}"))),
+                    label,
+                    active,
+                    theme,
+                )
+                .on_click(move |_, window, cx| {
+                    on_set(
+                        SettingsEvent::SetApprovalPolicy {
+                            key: k.clone(),
+                            policy: p.clone(),
+                        },
+                        window,
+                        cx,
+                    );
+                })
+            })
+            .collect();
+        card = card.child(setting_row(
+            title,
+            Some(desc.into()),
+            segmented_control(choices, theme),
+            theme,
+        ));
     }
 
     let on_f_dec = on_event.clone();
@@ -1839,9 +1943,9 @@ where
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(8.0))
                 .child(
-                    pill_choice_button("appr-frames-dec", "-100", false, theme).on_click(
+                    action_pill_button("appr-frames-dec", "-100", false, theme).on_click(
                         move |_, window, cx| {
                             on_f_dec(SettingsEvent::StepFinalRenderFrames(-100), window, cx);
                         },
@@ -1849,13 +1953,17 @@ where
                 )
                 .child(
                     div()
+                        .w(px(86.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .font_family(fonts.mono.clone())
                         .text_size(px(12.5))
                         .text_color(theme.fg0)
                         .child(format!("{} frames", state.settings.limit_final_render_frames)),
                 )
                 .child(
-                    pill_choice_button("appr-frames-inc", "+100", false, theme).on_click(
+                    action_pill_button("appr-frames-inc", "+100", false, theme).on_click(
                         move |_, window, cx| {
                             on_f_inc(SettingsEvent::StepFinalRenderFrames(100), window, cx);
                         },
@@ -1870,9 +1978,9 @@ where
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(8.0))
                 .child(
-                    pill_choice_button("appr-mb-dec", "-50", false, theme).on_click(
+                    action_pill_button("appr-mb-dec", "-50", false, theme).on_click(
                         move |_, window, cx| {
                             on_mb_dec(SettingsEvent::StepImportMegabytes(-50), window, cx);
                         },
@@ -1880,13 +1988,17 @@ where
                 )
                 .child(
                     div()
+                        .w(px(86.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .font_family(fonts.mono.clone())
                         .text_size(px(12.5))
                         .text_color(theme.fg0)
                         .child(format!("{} MB", state.settings.limit_import_mb)),
                 )
                 .child(
-                    pill_choice_button("appr-mb-inc", "+50", false, theme).on_click(
+                    action_pill_button("appr-mb-inc", "+50", false, theme).on_click(
                         move |_, window, cx| {
                             on_mb_inc(SettingsEvent::StepImportMegabytes(50), window, cx);
                         },
@@ -1917,115 +2029,119 @@ fn render_export_section<F>(
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let mut fmt_row = div().flex().flex_row().gap(px(6.0));
-    for (val, lbl) in [("mp4", "MP4"), ("webm", "WebM"), ("mov", "MOV"), ("gif", "GIF")] {
-        let on_set = on_event.clone();
-        let v = val.to_string();
-        fmt_row = fmt_row.child(
-            pill_choice_button(
-                format!("exp-fmt-{val}"),
-                lbl,
-                state.settings.export_format.eq_ignore_ascii_case(val),
-                theme,
-            )
-            .on_click(move |_, window, cx| {
-                on_set(SettingsEvent::SetExportFormat(v.clone()), window, cx);
-            }),
-        );
-    }
+    let fmt_items: Vec<Stateful<Div>> =
+        [("mp4", "MP4"), ("webm", "WebM"), ("mov", "MOV"), ("gif", "GIF")]
+            .into_iter()
+            .map(|(val, lbl)| {
+                let on_set = on_event.clone();
+                let v = val.to_string();
+                segment_item(
+                    ElementId::Name(SharedString::from(format!("exp-fmt-{val}"))),
+                    lbl,
+                    state.settings.export_format.eq_ignore_ascii_case(val),
+                    theme,
+                )
+                .on_click(move |_, window, cx| {
+                    on_set(SettingsEvent::SetExportFormat(v.clone()), window, cx);
+                })
+            })
+            .collect();
 
-    let mut asp_row = div().flex().flex_row().gap(px(6.0));
-    for asp in ["16:9", "9:16", "1:1", "4:5"] {
-        let on_set = on_event.clone();
-        let v = asp.to_string();
-        asp_row = asp_row.child(
-            pill_choice_button(
-                format!("exp-asp-{asp}"),
+    let asp_items: Vec<Stateful<Div>> = ["16:9", "9:16", "1:1", "4:5"]
+        .into_iter()
+        .map(|asp| {
+            let on_set = on_event.clone();
+            let v = asp.to_string();
+            segment_item(
+                ElementId::Name(SharedString::from(format!("exp-asp-{asp}"))),
                 asp,
                 state.settings.export_aspect == asp,
                 theme,
             )
             .on_click(move |_, window, cx| {
                 on_set(SettingsEvent::SetExportAspect(v.clone()), window, cx);
-            }),
-        );
-    }
+            })
+        })
+        .collect();
 
-    let mut res_row = div().flex().flex_row().gap(px(6.0));
-    for res in ["720p", "1080p", "4K"] {
-        let on_set = on_event.clone();
-        let v = res.to_string();
-        res_row = res_row.child(
-            pill_choice_button(
-                format!("exp-res-{res}"),
+    let res_items: Vec<Stateful<Div>> = ["720p", "1080p", "4K"]
+        .into_iter()
+        .map(|res| {
+            let on_set = on_event.clone();
+            let v = res.to_string();
+            segment_item(
+                ElementId::Name(SharedString::from(format!("exp-res-{res}"))),
                 res,
                 state.settings.export_resolution.eq_ignore_ascii_case(res),
                 theme,
             )
             .on_click(move |_, window, cx| {
                 on_set(SettingsEvent::SetExportResolution(v.clone()), window, cx);
-            }),
-        );
-    }
+            })
+        })
+        .collect();
 
-    let mut fps_row = div().flex().flex_row().gap(px(6.0));
-    for fps in [24u32, 25, 30, 50, 60] {
-        let on_set = on_event.clone();
-        fps_row = fps_row.child(
-            pill_choice_button(
-                format!("exp-fps-{fps}"),
+    let fps_items: Vec<Stateful<Div>> = [24u32, 25, 30, 50, 60]
+        .into_iter()
+        .map(|fps| {
+            let on_set = on_event.clone();
+            segment_item(
+                ElementId::Name(SharedString::from(format!("exp-fps-{fps}"))),
                 format!("{fps}"),
                 state.settings.export_fps == fps,
                 theme,
             )
             .on_click(move |_, window, cx| {
                 on_set(SettingsEvent::SetExportFps(fps), window, cx);
-            }),
-        );
-    }
+            })
+        })
+        .collect();
 
-    let mut qual_row = div().flex().flex_row().gap(px(6.0));
-    for (val, lbl) in [
-        ("smaller", "Smaller"),
-        ("standard", "Standard"),
-        ("high", "High"),
-    ] {
-        let on_set = on_event.clone();
-        let v = val.to_string();
-        qual_row = qual_row.child(
-            pill_choice_button(
-                format!("exp-q-{val}"),
-                lbl,
-                state.settings.export_quality.eq_ignore_ascii_case(val),
-                theme,
-            )
-            .on_click(move |_, window, cx| {
-                on_set(SettingsEvent::SetExportQuality(v.clone()), window, cx);
-            }),
-        );
-    }
+    let qual_items: Vec<Stateful<Div>> =
+        [("small", "Smaller"), ("standard", "Standard"), ("high", "High")]
+            .into_iter()
+            .map(|(val, lbl)| {
+                let on_set = on_event.clone();
+                let v = val.to_string();
+                let active = state.settings.export_quality.eq_ignore_ascii_case(val)
+                    || (val == "small"
+                        && state.settings.export_quality.eq_ignore_ascii_case("smaller"));
+                segment_item(
+                    ElementId::Name(SharedString::from(format!("exp-q-{val}"))),
+                    lbl,
+                    active,
+                    theme,
+                )
+                .on_click(move |_, window, cx| {
+                    on_set(SettingsEvent::SetExportQuality(v.clone()), window, cx);
+                })
+            })
+            .collect();
 
-    let mut enc_row = div().flex().flex_row().gap(px(6.0));
-    for (val, lbl) in [
+    let enc_items: Vec<Stateful<Div>> = [
         ("auto", "Auto"),
-        ("apple", "Apple hardware"),
+        ("videotoolbox", "Apple hardware"),
         ("software", "Software (CPU)"),
-    ] {
+    ]
+    .into_iter()
+    .map(|(val, lbl)| {
         let on_set = on_event.clone();
         let v = val.to_string();
-        enc_row = enc_row.child(
-            pill_choice_button(
-                format!("exp-enc-{val}"),
-                lbl,
-                state.settings.export_encoder.eq_ignore_ascii_case(val)
-                    || state.settings.export_encoder.eq_ignore_ascii_case(lbl),
-                theme,
-            )
-            .on_click(move |_, window, cx| {
-                on_set(SettingsEvent::SetExportEncoder(v.clone()), window, cx);
-            }),
-        );
-    }
+        let active = state.settings.export_encoder.eq_ignore_ascii_case(val)
+            || state.settings.export_encoder.eq_ignore_ascii_case(lbl)
+            || (val == "videotoolbox"
+                && state.settings.export_encoder.eq_ignore_ascii_case("apple"));
+        segment_item(
+            ElementId::Name(SharedString::from(format!("exp-enc-{val}"))),
+            lbl,
+            active,
+            theme,
+        )
+        .on_click(move |_, window, cx| {
+            on_set(SettingsEvent::SetExportEncoder(v.clone()), window, cx);
+        })
+    })
+    .collect();
 
     div()
         .w_full()
@@ -2035,15 +2151,40 @@ where
         .child(section_heading("Export", theme, fonts))
         .child(
             card_panel(theme, false)
-                .child(setting_row("Format", None, fmt_row, theme))
-                .child(setting_row("Aspect ratio", None, asp_row, theme))
-                .child(setting_row("Resolution", None, res_row, theme))
-                .child(setting_row("Frame rate", None, fps_row, theme))
-                .child(setting_row("Quality", None, qual_row, theme))
+                .child(setting_row(
+                    "Format",
+                    None,
+                    segmented_control(fmt_items, theme),
+                    theme,
+                ))
+                .child(setting_row(
+                    "Aspect ratio",
+                    None,
+                    segmented_control(asp_items, theme),
+                    theme,
+                ))
+                .child(setting_row(
+                    "Resolution",
+                    None,
+                    segmented_control(res_items, theme),
+                    theme,
+                ))
+                .child(setting_row(
+                    "Frame rate",
+                    None,
+                    segmented_control(fps_items, theme),
+                    theme,
+                ))
+                .child(setting_row(
+                    "Quality",
+                    None,
+                    segmented_control(qual_items, theme),
+                    theme,
+                ))
                 .child(setting_row(
                     "Video encoder",
                     Some("Hardware VideoToolbox is fastest on Apple Silicon.".into()),
-                    enc_row,
+                    segmented_control(enc_items, theme),
                     theme,
                 )),
         )
@@ -2071,93 +2212,117 @@ where
         .flex_row()
         .flex_wrap()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(8.0))
         .child(badge_chip(
-            if state.settings.ffmpeg_ok { "FFmpeg ready" } else { "FFmpeg missing" },
-            if state.settings.ffmpeg_ok { ChipTone::Ok } else { ChipTone::Error },
+            if state.settings.ffmpeg_ok {
+                "FFmpeg ready"
+            } else {
+                "FFmpeg missing"
+            },
+            if state.settings.ffmpeg_ok {
+                ChipTone::Ok
+            } else {
+                ChipTone::Error
+            },
             theme,
             fonts,
         ))
         .child(badge_chip(
-            if state.settings.ffprobe_ok { "FFprobe ready" } else { "FFprobe missing" },
-            if state.settings.ffprobe_ok { ChipTone::Ok } else { ChipTone::Error },
+            if state.settings.ffprobe_ok {
+                "FFprobe ready"
+            } else {
+                "FFprobe missing"
+            },
+            if state.settings.ffprobe_ok {
+                ChipTone::Ok
+            } else {
+                ChipTone::Error
+            },
             theme,
             fonts,
         ))
         .child(badge_chip(
-            if state.settings.gifski_ok { "Gifski ready" } else { "Gifski missing" },
-            if state.settings.gifski_ok { ChipTone::Ok } else { ChipTone::Error },
+            if state.settings.gifski_ok {
+                "Gifski ready"
+            } else {
+                "Gifski missing"
+            },
+            if state.settings.gifski_ok {
+                ChipTone::Ok
+            } else {
+                ChipTone::Error
+            },
             theme,
             fonts,
         ))
         .child(
-            pill_choice_button("render-copy-brew", "Copy brew install", false, theme).on_click(
+            action_pill_button("render-copy-brew", "Copy brew install", false, theme).on_click(
                 move |_, window, cx| {
                     on_brew(SettingsEvent::CopyBrewInstallCommand, window, cx);
                 },
             ),
         )
         .child(
-            pill_choice_button("render-recheck", "Recheck", false, theme).on_click(
+            action_pill_button("render-recheck", "Recheck", false, theme).on_click(
                 move |_, window, cx| {
                     on_recheck(SettingsEvent::RecheckReadiness, window, cx);
                 },
             ),
         );
 
-    let mut gpu_row = div().flex().flex_row().gap(px(6.0));
-    for (val, lbl) in [("auto", "Auto (Metal GPU)"), ("processor", "CPU only")] {
-        let on_set = on_event.clone();
-        let v = val.to_string();
-        gpu_row = gpu_row.child(
-            pill_choice_button(
-                format!("render-gpu-{val}"),
+    let gpu_items: Vec<Stateful<Div>> = [("auto", "Auto (Metal GPU)"), ("processor", "CPU only")]
+        .into_iter()
+        .map(|(val, lbl)| {
+            let on_set = on_event.clone();
+            let v = val.to_string();
+            segment_item(
+                ElementId::Name(SharedString::from(format!("render-gpu-{val}"))),
                 lbl,
                 state.settings.render_gpu.eq_ignore_ascii_case(val),
                 theme,
             )
             .on_click(move |_, window, cx| {
                 on_set(SettingsEvent::SetRenderGpu(v.clone()), window, cx);
-            }),
-        );
-    }
+            })
+        })
+        .collect();
 
-    let mut par_row = div().flex().flex_row().gap(px(6.0));
-    for n in [0u8, 1, 2, 4, 6, 8] {
-        let on_set = on_event.clone();
-        let lbl = if n == 0 {
-            "Auto".to_string()
-        } else {
-            format!("{n}")
-        };
-        par_row = par_row.child(
-            pill_choice_button(
-                format!("render-par-{n}"),
+    let par_items: Vec<Stateful<Div>> = [0u8, 1, 2, 4, 6, 8]
+        .into_iter()
+        .map(|n| {
+            let on_set = on_event.clone();
+            let lbl = if n == 0 {
+                "Auto".to_string()
+            } else {
+                format!("{n}")
+            };
+            segment_item(
+                ElementId::Name(SharedString::from(format!("render-par-{n}"))),
                 lbl,
                 state.settings.render_frames_at_once == n,
                 theme,
             )
             .on_click(move |_, window, cx| {
                 on_set(SettingsEvent::SetRenderFramesAtOnce(n), window, cx);
-            }),
-        );
-    }
+            })
+        })
+        .collect();
 
-    let mut draft_row = div().flex().flex_row().gap(px(6.0));
-    for sz in [480u16, 640, 960] {
-        let on_set = on_event.clone();
-        draft_row = draft_row.child(
-            pill_choice_button(
-                format!("render-draft-{sz}"),
+    let draft_items: Vec<Stateful<Div>> = [480u16, 640, 960]
+        .into_iter()
+        .map(|sz| {
+            let on_set = on_event.clone();
+            segment_item(
+                ElementId::Name(SharedString::from(format!("render-draft-{sz}"))),
                 format!("{sz}px"),
                 state.settings.render_draft_size == sz,
                 theme,
             )
             .on_click(move |_, window, cx| {
                 on_set(SettingsEvent::SetRenderDraftSize(sz), window, cx);
-            }),
-        );
-    }
+            })
+        })
+        .collect();
 
     let on_mem_dec = on_event.clone();
     let on_mem_inc = on_event;
@@ -2179,14 +2344,24 @@ where
                 .child(setting_row(
                     "Screen Recording permission",
                     Some("Required on macOS for capturing screen recordings.".into()),
-                    pill_choice_button("render-sys-screenrec", "Open System Settings", false, theme)
+                    action_pill_button("render-sys-screenrec", "Open System Settings", false, theme)
                         .on_click(move |_, window, cx| {
                             on_sys(SettingsEvent::OpenSystemScreenRecording, window, cx);
                         }),
                     theme,
                 ))
-                .child(setting_row("Graphics card", None, gpu_row, theme))
-                .child(setting_row("Frames at once", None, par_row, theme))
+                .child(setting_row(
+                    "Graphics card",
+                    None,
+                    segmented_control(gpu_items, theme),
+                    theme,
+                ))
+                .child(setting_row(
+                    "Frames at once",
+                    None,
+                    segmented_control(par_items, theme),
+                    theme,
+                ))
                 .child(setting_row(
                     "Memory to leave free",
                     Some("Keep headroom for macOS and other apps during heavy exports.".into()),
@@ -2194,9 +2369,9 @@ where
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(px(8.0))
                         .child(
-                            pill_choice_button("render-mem-dec", "-5%", false, theme).on_click(
+                            action_pill_button("render-mem-dec", "-5%", false, theme).on_click(
                                 move |_, window, cx| {
                                     on_mem_dec(SettingsEvent::StepRenderFreeMemPct(-5), window, cx);
                                 },
@@ -2204,13 +2379,17 @@ where
                         )
                         .child(
                             div()
+                                .w(px(40.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
                                 .font_family(fonts.mono.clone())
                                 .text_size(px(12.5))
                                 .text_color(theme.fg0)
                                 .child(format!("{}%", state.settings.render_free_mem_pct)),
                         )
                         .child(
-                            pill_choice_button("render-mem-inc", "+5%", false, theme).on_click(
+                            action_pill_button("render-mem-inc", "+5%", false, theme).on_click(
                                 move |_, window, cx| {
                                     on_mem_inc(SettingsEvent::StepRenderFreeMemPct(5), window, cx);
                                 },
@@ -2221,7 +2400,7 @@ where
                 .child(setting_row(
                     "Draft preview size",
                     Some("Live preview width while editing; press o for full quality.".into()),
-                    draft_row,
+                    segmented_control(draft_items, theme),
                     theme,
                 )),
         )
@@ -2240,6 +2419,7 @@ fn render_notify_section<F>(
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    let reduce_motion = state.settings.reduce_motion;
     let on_perm = on_event.clone();
     let on_quiet = on_event;
 
@@ -2257,9 +2437,16 @@ where
                     if state.settings.notify_allowed {
                         badge_chip("Allowed", ChipTone::Ok, theme, fonts).into_any_element()
                     } else {
-                        pill_choice_button("notify-allow", "Allow", false, theme)
+                        action_pill_button("notify-allow", "Notification Settings", false, theme)
                             .on_click(move |_, window, cx| {
-                                on_perm(SettingsEvent::RequestNotifyPermission, window, cx);
+                                on_perm(
+                                    SettingsEvent::OpenExternalInstall(
+                                        "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
+                                            .to_string(),
+                                    ),
+                                    window,
+                                    cx,
+                                );
                             })
                             .into_any_element()
                     },
@@ -2268,11 +2455,15 @@ where
                 .child(setting_row(
                     "Tell me when an agent goes quiet",
                     Some("Notify after 30 seconds if an agent finishes while kino is in the background.".into()),
-                    sapphire_switch("notify-quiet", state.settings.notify_quiet, theme).on_click(
-                        move |_, window, cx| {
-                            on_quiet(SettingsEvent::ToggleNotifyQuiet, window, cx);
-                        },
-                    ),
+                    sapphire_switch(
+                        "notify-quiet",
+                        state.settings.notify_quiet,
+                        reduce_motion,
+                        theme,
+                    )
+                    .on_click(move |_, window, cx| {
+                        on_quiet(SettingsEvent::ToggleNotifyQuiet, window, cx);
+                    }),
                     theme,
                 )),
         )
@@ -2291,6 +2482,7 @@ fn render_storage_section<F>(
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    let reduce_motion = state.settings.reduce_motion;
     let on_reveal = on_event.clone();
     let on_copy = on_event.clone();
     let on_clear_render = on_event.clone();
@@ -2317,16 +2509,16 @@ where
                     div()
                         .flex()
                         .flex_row()
-                        .gap(px(6.0))
+                        .gap(px(8.0))
                         .child(
-                            pill_choice_button("storage-copy", "Copy path", false, theme).on_click(
+                            action_pill_button("storage-copy", "Copy path", false, theme).on_click(
                                 move |_, window, cx| {
                                     on_copy(SettingsEvent::CopyStoragePath, window, cx);
                                 },
                             ),
                         )
                         .child(
-                            pill_choice_button("storage-reveal", "Reveal in Finder", false, theme)
+                            action_pill_button("storage-reveal", "Reveal in Finder", false, theme)
                                 .on_click(move |_, window, cx| {
                                     on_reveal(SettingsEvent::OpenStorageFolder, window, cx);
                                 }),
@@ -2335,49 +2527,52 @@ where
                 ))
                 .child(setting_row(
                     "Render cache",
-                    Some(format!(
-                        "{} used of {} MB limit",
-                        format_bytes(state.settings.render_cache_used_bytes),
-                        state.settings.render_cache_mb
-                    ).into()),
+                    Some(
+                        format!(
+                            "{} used of {} MB limit",
+                            format_bytes(state.settings.render_cache_used_bytes),
+                            state.settings.render_cache_mb
+                        )
+                        .into(),
+                    ),
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
                         .gap(px(6.0))
                         .child(
-                            pill_choice_button("cache-r-dec", "-", false, theme).on_click(
-                                move |_, window, cx| {
+                            action_pill_button("cache-r-dec", "-", false, theme)
+                                .px(px(10.0))
+                                .on_click(move |_, window, cx| {
                                     on_r_dec(
                                         SettingsEvent::StepCacheLimitMb {
-                                            kind: "render".into(),
+                                            kind: "renders".into(),
                                             delta: -256,
                                         },
                                         window,
                                         cx,
                                     );
-                                },
-                            ),
+                                }),
                         )
                         .child(
-                            pill_choice_button("cache-r-inc", "+", false, theme).on_click(
-                                move |_, window, cx| {
+                            action_pill_button("cache-r-inc", "+", false, theme)
+                                .px(px(10.0))
+                                .on_click(move |_, window, cx| {
                                     on_r_inc(
                                         SettingsEvent::StepCacheLimitMb {
-                                            kind: "render".into(),
+                                            kind: "renders".into(),
                                             delta: 256,
                                         },
                                         window,
                                         cx,
                                     );
-                                },
-                            ),
+                                }),
                         )
                         .child(
-                            pill_choice_button("cache-r-clear", "Clear", false, theme).on_click(
+                            action_pill_button("cache-r-clear", "Clear", false, theme).on_click(
                                 move |_, window, cx| {
                                     on_clear_render(
-                                        SettingsEvent::ClearCache("render".into()),
+                                        SettingsEvent::ClearCache("renders".into()),
                                         window,
                                         cx,
                                     );
@@ -2388,19 +2583,23 @@ where
                 ))
                 .child(setting_row(
                     "Preview cache",
-                    Some(format!(
-                        "{} used of {} MB limit",
-                        format_bytes(state.settings.preview_cache_used_bytes),
-                        state.settings.preview_cache_mb
-                    ).into()),
+                    Some(
+                        format!(
+                            "{} used of {} MB limit",
+                            format_bytes(state.settings.preview_cache_used_bytes),
+                            state.settings.preview_cache_mb
+                        )
+                        .into(),
+                    ),
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
                         .gap(px(6.0))
                         .child(
-                            pill_choice_button("cache-p-dec", "-", false, theme).on_click(
-                                move |_, window, cx| {
+                            action_pill_button("cache-p-dec", "-", false, theme)
+                                .px(px(10.0))
+                                .on_click(move |_, window, cx| {
                                     on_p_dec(
                                         SettingsEvent::StepCacheLimitMb {
                                             kind: "preview".into(),
@@ -2409,12 +2608,12 @@ where
                                         window,
                                         cx,
                                     );
-                                },
-                            ),
+                                }),
                         )
                         .child(
-                            pill_choice_button("cache-p-inc", "+", false, theme).on_click(
-                                move |_, window, cx| {
+                            action_pill_button("cache-p-inc", "+", false, theme)
+                                .px(px(10.0))
+                                .on_click(move |_, window, cx| {
                                     on_p_inc(
                                         SettingsEvent::StepCacheLimitMb {
                                             kind: "preview".into(),
@@ -2423,13 +2622,13 @@ where
                                         window,
                                         cx,
                                     );
-                                },
-                            ),
+                                }),
                         )
                         .child(
                             sapphire_switch(
                                 "cache-p-toggle",
                                 state.settings.preview_cache_enabled,
+                                reduce_motion,
                                 theme,
                             )
                             .on_click(move |_, window, cx| {
@@ -2440,49 +2639,52 @@ where
                 ))
                 .child(setting_row(
                     "Frame cache",
-                    Some(format!(
-                        "{} used of {} MB limit",
-                        format_bytes(state.settings.frame_cache_used_bytes),
-                        state.settings.frame_cache_mb
-                    ).into()),
+                    Some(
+                        format!(
+                            "{} used of {} MB limit",
+                            format_bytes(state.settings.frame_cache_used_bytes),
+                            state.settings.frame_cache_mb
+                        )
+                        .into(),
+                    ),
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
                         .gap(px(6.0))
                         .child(
-                            pill_choice_button("cache-f-dec", "-", false, theme).on_click(
-                                move |_, window, cx| {
+                            action_pill_button("cache-f-dec", "-", false, theme)
+                                .px(px(10.0))
+                                .on_click(move |_, window, cx| {
                                     on_f_dec(
                                         SettingsEvent::StepCacheLimitMb {
-                                            kind: "frame".into(),
+                                            kind: "frames".into(),
                                             delta: -128,
                                         },
                                         window,
                                         cx,
                                     );
-                                },
-                            ),
+                                }),
                         )
                         .child(
-                            pill_choice_button("cache-f-inc", "+", false, theme).on_click(
-                                move |_, window, cx| {
+                            action_pill_button("cache-f-inc", "+", false, theme)
+                                .px(px(10.0))
+                                .on_click(move |_, window, cx| {
                                     on_f_inc(
                                         SettingsEvent::StepCacheLimitMb {
-                                            kind: "frame".into(),
+                                            kind: "frames".into(),
                                             delta: 128,
                                         },
                                         window,
                                         cx,
                                     );
-                                },
-                            ),
+                                }),
                         )
                         .child(
-                            pill_choice_button("cache-f-clear", "Clear", false, theme).on_click(
+                            action_pill_button("cache-f-clear", "Clear", false, theme).on_click(
                                 move |_, window, cx| {
                                     on_clear_frame(
-                                        SettingsEvent::ClearCache("frame".into()),
+                                        SettingsEvent::ClearCache("frames".into()),
                                         window,
                                         cx,
                                     );
@@ -2522,7 +2724,7 @@ where
                 .child(setting_row(
                     "References",
                     Some("Browse saved reference clips, soundtracks, and sound effects.".into()),
-                    pill_choice_button("screens-open-refs", "Open References", false, theme)
+                    action_pill_button("screens-open-refs", "Open References", false, theme)
                         .on_click(move |_, window, cx| {
                             on_ref(SettingsEvent::OpenReferences, window, cx);
                         }),
@@ -2531,7 +2733,7 @@ where
                 .child(setting_row(
                     "Library",
                     Some("Explore motion recipes, looks, effects, and studio tools.".into()),
-                    pill_choice_button("screens-open-lib", "Open Library", false, theme).on_click(
+                    action_pill_button("screens-open-lib", "Open Library", false, theme).on_click(
                         move |_, window, cx| {
                             on_lib(SettingsEvent::OpenStudio, window, cx);
                         },
@@ -2541,7 +2743,7 @@ where
                 .child(setting_row(
                     "Projects",
                     Some("Switch, search, duplicate, or restore projects.".into()),
-                    pill_choice_button("screens-open-proj", "Open Projects", false, theme)
+                    action_pill_button("screens-open-proj", "Open Projects", false, theme)
                         .on_click(move |_, window, cx| {
                             on_proj(SettingsEvent::OpenProjects, window, cx);
                         }),
@@ -2550,7 +2752,7 @@ where
                 .child(setting_row(
                     "Agents",
                     Some("Inspect live agent turns, tool calls, and crew activity.".into()),
-                    pill_choice_button("screens-open-agents", "Open Agents", false, theme)
+                    action_pill_button("screens-open-agents", "Open Agents", false, theme)
                         .on_click(move |_, window, cx| {
                             on_agents(SettingsEvent::OpenAgentsActivity, window, cx);
                         }),
@@ -2572,40 +2774,38 @@ fn render_updates_section<F>(
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    let reduce_motion = state.settings.reduce_motion;
     let on_auto = on_event.clone();
     let on_check = on_event.clone();
-    let on_dl = on_event.clone();
-    let on_restart = on_event;
+    let on_release = on_event;
 
-    let mut actions = div().flex().flex_row().gap(px(6.0)).child(
-        pill_choice_button("updates-check", "Check for updates", false, theme).on_click(
+    let mut actions = div().flex().flex_row().gap(px(8.0)).child(
+        action_pill_button("updates-check", "Check for updates", false, theme).on_click(
             move |_, window, cx| {
                 on_check(SettingsEvent::CheckForUpdates, window, cx);
             },
         ),
     );
     if state.settings.update_ready_version.is_some() {
-        actions = actions
-            .child(
-                pill_choice_button("updates-download", "Download", false, theme).on_click(
-                    move |_, window, cx| {
-                        on_dl(SettingsEvent::DownloadUpdate, window, cx);
-                    },
-                ),
-            )
-            .child(
-                pill_choice_button("updates-restart", "Restart to update", true, theme).on_click(
-                    move |_, window, cx| {
-                        on_restart(SettingsEvent::RestartToUpdate, window, cx);
-                    },
-                ),
-            );
+        actions = actions.child(
+            action_pill_button("updates-open-release", "Open release", true, theme).on_click(
+                move |_, window, cx| {
+                    on_release(
+                        SettingsEvent::OpenExternalInstall(
+                            "https://github.com/bayshores/kino/releases".to_string(),
+                        ),
+                        window,
+                        cx,
+                    );
+                },
+            ),
+        );
     }
 
     let status_desc = if let Some(err) = &state.settings.update_error {
         err.clone()
     } else if let Some(ver) = &state.settings.update_ready_version {
-        format!("Version {ver} is ready to install.")
+        format!("Version {ver} is available.")
     } else {
         format!(
             "Current version: {} (status: {})",
@@ -2624,10 +2824,15 @@ where
                 .child(setting_row(
                     "Check automatically",
                     Some("Look for signed updates when kino opens (never restarts without asking).".into()),
-                    sapphire_switch("updates-auto", state.settings.auto_check_updates, theme)
-                        .on_click(move |_, window, cx| {
-                            on_auto(SettingsEvent::ToggleAutoCheckUpdates, window, cx);
-                        }),
+                    sapphire_switch(
+                        "updates-auto",
+                        state.settings.auto_check_updates,
+                        reduce_motion,
+                        theme,
+                    )
+                    .on_click(move |_, window, cx| {
+                        on_auto(SettingsEvent::ToggleAutoCheckUpdates, window, cx);
+                    }),
                     theme,
                 ))
                 .child(setting_row(

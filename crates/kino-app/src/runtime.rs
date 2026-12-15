@@ -16,7 +16,7 @@ use kino_server::{RunningServer, ServerConfig, ServerOptions};
 use kino_ui::live_bridge::{
     LiveDesktopBridge, build_clean_empty_state, build_workspace_snapshot,
 };
-use kino_ui::{AppState, ThemeMode};
+use kino_ui::{AppState, ThemeMode, ThemePreference};
 
 /// Live desktop session holding the in-process `AgentService`, background HTTP/SSE server,
 /// live UI bridge, and dedicated Tokio runtime thread.
@@ -97,6 +97,10 @@ impl DesktopRuntime {
         // Explicit CLI `--theme` override takes precedence over persisted preference.
         if let Some(explicit_theme) = theme_override {
             state.settings.theme_mode = explicit_theme;
+            state.settings.theme_preference = match explicit_theme {
+                ThemeMode::Dark => ThemePreference::Dark,
+                ThemeMode::Light => ThemePreference::Light,
+            };
         }
 
         (state, active_doc)
@@ -212,6 +216,11 @@ mod tests {
         assert_eq!(state.settings.dock_layout, DockLayout::WhisperRail);
         assert_eq!(state.settings.scrim_pct, 40);
         assert_eq!(state.settings.theme_mode, ThemeMode::Light);
+
+        // Explicit CLI `--theme dark` override must update both theme_mode and theme_preference.
+        let (overridden, _) = rt2.build_initial_state(a11y, Some(ThemeMode::Dark));
+        assert_eq!(overridden.settings.theme_mode, ThemeMode::Dark);
+        assert_eq!(overridden.settings.theme_preference, ThemePreference::Dark);
 
         drop(rt2);
         let _ = fs::remove_dir_all(&dir);

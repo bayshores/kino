@@ -11,7 +11,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kino_agent::chat::ChatRole;
 use kino_agent::check::handle_check;
@@ -53,6 +53,12 @@ const MAX_QUEUED_EVENTS: usize = 256;
 
 /// Maximum cached `(project_id, revision)` quality check lists kept in memory.
 const MAX_CHECK_CACHE_ENTRIES: usize = 16;
+
+/// Maximum cached `(project_id -> (revision, ProjectMeta))` entries kept in memory.
+const MAX_PROJECT_META_CACHE_ENTRIES: usize = 64;
+
+/// Minimum interval between full `data_dir` disk usage scans when nothing dirtied storage.
+const STORAGE_SCAN_TTL: Duration = Duration::from_secs(30);
 
 /// Commands sent from GPUI controls into the live background Tokio bridge.
 #[derive(Clone, Debug, PartialEq)]
@@ -227,8 +233,47 @@ impl WorkspaceSyncPayload {
 
         if let Some(proj) = &self.active_project {
             let switched_project = state.project.id != proj.id;
+            let prev_selected_layers: Vec<String> = if switched_project {
+                Vec::new()
+            } else {
+                state
+                    .layers
+                    .iter()
+                    .filter(|l| l.selected)
+                    .map(|l| l.id.clone())
+                    .collect()
+            };
+            let prev_selected_shot_id: Option<String> = if switched_project {
+                None
+            } else {
+                state
+                    .storyboard
+                    .iter()
+                    .find(|s| s.selected)
+                    .map(|s| s.id.clone())
+            };
+            let prev_shot_notes: HashMap<String, String> = if switched_project {
+                HashMap::new()
+            } else {
+                state
+                    .storyboard
+                    .iter()
+                    .filter_map(|s| s.note.clone().map(|n| (s.id.clone(), n)))
+                    .collect()
+            };
+
             state.project = proj.clone();
             state.layers = self.layers.clone();
+            if !prev_selected_layers.is_empty()
+                && state
+                    .layers
+                    .iter()
+                    .any(|l| prev_selected_layers.iter().any(|id| id == &l.id))
+            {
+                for layer in &mut state.layers {
+                    layer.selected = prev_selected_layers.iter().any(|id| id == &layer.id);
+                }
+            }
             state.scenes = self.scenes.clone();
             state.brief_summary = self.brief_summary.clone();
             state.plan_steps = self.plan_steps.clone();
@@ -242,6 +287,22 @@ impl WorkspaceSyncPayload {
             state.media = self.media.clone();
             state.renders = self.renders.clone();
             state.storyboard = self.storyboard.clone();
+            if !switched_project && !state.storyboard.is_empty() {
+                if let Some(sel_id) = prev_selected_shot_id
+                    && state.storyboard.iter().any(|s| s.id == sel_id)
+                {
+                    for shot in &mut state.storyboard {
+                        shot.selected = shot.id == sel_id;
+                    }
+                }
+                for shot in &mut state.storyboard {
+                    if shot.note.is_none()
+                        && let Some(local_note) = prev_shot_notes.get(&shot.id)
+                    {
+                        shot.note = Some(local_note.clone());
+                    }
+                }
+            }
             state.decision = self.decision.clone();
             state.voice = self.voice.clone();
 
@@ -318,7 +379,7 @@ pub enum LiveEvent {
 }
 
 /// Lightweight persisted UI preference file (`<data_dir>/agent/ui-prefs.json`) for fields
-/// not stored inside `DashboardSettings` (specifically light/dark theme override).
+/// not stored inside `DashboardSettings` (theme override and active Rotate-mode stage edition).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UiPrefsFile {
@@ -326,6 +387,8 @@ struct UiPrefsFile {
     theme: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     theme_preference: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active_stage_theme_id: Option<String>,
 }
 
 /// Live event-driven bridge between GPUI (`KinoWorkspaceView`) and `AgentService`.
@@ -338,19 +401,100 @@ pub struct LiveDesktopBridge {
     notify_tx: broadcast::Sender<()>,
 }
 
+#[derive(Clone, Debug)]
+struct CachedStorageSnapshot {
+    measured_at: Instant,
+    storage_bytes: u64,
+    preview_cache_used_bytes: u64,
+    frame_cache_used_bytes: u64,
+    render_cache_used_bytes: u64,
+    installed_stage_packs: Vec<InstalledStagePack>,
+    ffmpeg_ok: bool,
+    ffprobe_ok: bool,
+    gifski_ok: bool,
+}
+
+#[derive(Clone, Debug)]
+struct CachedProjectDimensions {
+    rev: u64,
+    width: u32,
+    height: u32,
+    fps: u32,
+    duration_secs: f64,
+    aspect_label: String,
+}
+
 struct BridgeRuntimeState {
     check_cache: VecDeque<((String, u64), Vec<QualityCheck>)>,
+    project_meta_cache: HashMap<String, CachedProjectDimensions>,
+    storage_cache: Option<CachedStorageSnapshot>,
+    storage_dirty: bool,
     session_share_urls: HashMap<String, String>,
     last_created_share_url: Option<String>,
+    active_stage_theme_id: Option<String>,
+    update_status: String,
+    update_ready_version: Option<String>,
+    update_error: Option<String>,
 }
 
 impl BridgeRuntimeState {
     fn new() -> Self {
         Self {
             check_cache: VecDeque::new(),
+            project_meta_cache: HashMap::new(),
+            storage_cache: None,
+            storage_dirty: true,
             session_share_urls: HashMap::new(),
             last_created_share_url: None,
+            active_stage_theme_id: None,
+            update_status: "idle".to_string(),
+            update_ready_version: None,
+            update_error: None,
         }
+    }
+
+    fn mark_storage_dirty(&mut self) {
+        self.storage_dirty = true;
+    }
+
+    fn storage_snapshot(&mut self, data_dir: &Path) -> CachedStorageSnapshot {
+        let fresh = self
+            .storage_cache
+            .as_ref()
+            .filter(|c| !self.storage_dirty && c.measured_at.elapsed() < STORAGE_SCAN_TTL);
+        if let Some(cached) = fresh {
+            return cached.clone();
+        }
+        let snap = CachedStorageSnapshot {
+            measured_at: Instant::now(),
+            storage_bytes: directory_size_bytes(data_dir),
+            preview_cache_used_bytes: directory_size_bytes(&data_dir.join("cache").join("segments")),
+            frame_cache_used_bytes: directory_size_bytes(&data_dir.join("cache").join("flow")),
+            render_cache_used_bytes: directory_size_bytes(&data_dir.join("renders")),
+            installed_stage_packs: scan_installed_stage_packs(data_dir),
+            ffmpeg_ok: command_exists_in_path("ffmpeg"),
+            ffprobe_ok: command_exists_in_path("ffprobe"),
+            gifski_ok: command_exists_in_path("gifski"),
+        };
+        self.storage_cache = Some(snap.clone());
+        self.storage_dirty = false;
+        snap
+    }
+
+    fn get_cached_project_dims(&self, project_id: &str, rev: u64) -> Option<&CachedProjectDimensions> {
+        self.project_meta_cache
+            .get(project_id)
+            .filter(|entry| entry.rev == rev)
+    }
+
+    fn insert_cached_project_dims(&mut self, project_id: String, dims: CachedProjectDimensions) {
+        if self.project_meta_cache.len() >= MAX_PROJECT_META_CACHE_ENTRIES
+            && !self.project_meta_cache.contains_key(&project_id)
+            && let Some(evict_key) = self.project_meta_cache.keys().next().cloned()
+        {
+            self.project_meta_cache.remove(&evict_key);
+        }
+        self.project_meta_cache.insert(project_id, dims);
     }
 
     fn get_cached_checks(&self, project_id: &str, rev: u64) -> Option<Vec<QualityCheck>> {
@@ -690,11 +834,15 @@ pub fn timeline_layers_from_document(doc: &Document) -> Vec<TimelineLayer> {
         .collect()
 }
 
-/// Reads persisted light/dark theme override from `<data_dir>/agent/ui-prefs.json` if present.
-pub fn read_persisted_theme_mode(data_dir: &Path) -> Option<ThemeMode> {
+fn read_ui_prefs_file(data_dir: &Path) -> Option<UiPrefsFile> {
     let path = data_dir.join("agent").join("ui-prefs.json");
     let text = fs::read_to_string(path).ok()?;
-    let prefs: UiPrefsFile = serde_json::from_str(&text).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Reads persisted light/dark theme override from `<data_dir>/agent/ui-prefs.json` if present.
+pub fn read_persisted_theme_mode(data_dir: &Path) -> Option<ThemeMode> {
+    let prefs = read_ui_prefs_file(data_dir)?;
     match prefs.theme.as_deref() {
         Some("light") => Some(ThemeMode::Light),
         Some("dark") => Some(ThemeMode::Dark),
@@ -703,9 +851,7 @@ pub fn read_persisted_theme_mode(data_dir: &Path) -> Option<ThemeMode> {
 }
 
 pub fn read_persisted_theme_preference(data_dir: &Path) -> Option<ThemePreference> {
-    let path = data_dir.join("agent").join("ui-prefs.json");
-    let text = fs::read_to_string(path).ok()?;
-    let prefs: UiPrefsFile = serde_json::from_str(&text).ok()?;
+    let prefs = read_ui_prefs_file(data_dir)?;
     match prefs.theme_preference.as_deref().or(prefs.theme.as_deref()) {
         Some("light") => Some(ThemePreference::Light),
         Some("dark") => Some(ThemePreference::Dark),
@@ -714,12 +860,26 @@ pub fn read_persisted_theme_preference(data_dir: &Path) -> Option<ThemePreferenc
     }
 }
 
-fn write_persisted_theme_prefs(
+fn read_persisted_stage_theme_id(data_dir: &Path) -> Option<String> {
+    let prefs = read_ui_prefs_file(data_dir)?;
+    prefs
+        .active_stage_theme_id
+        .filter(|id| !id.trim().is_empty())
+}
+
+fn write_persisted_ui_prefs(
     data_dir: &Path,
     mode: ThemeMode,
     pref: ThemePreference,
+    active_stage_theme_id: Option<&str>,
 ) -> Result<(), String> {
     let path = data_dir.join("agent").join("ui-prefs.json");
+    let existing = read_ui_prefs_file(data_dir).unwrap_or_default();
+    let stage_id = active_stage_theme_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or(existing.active_stage_theme_id);
     let prefs = UiPrefsFile {
         theme: Some(match mode {
             ThemeMode::Light => "light".to_string(),
@@ -730,6 +890,7 @@ fn write_persisted_theme_prefs(
             ThemePreference::Dark => "dark".to_string(),
             ThemePreference::System => "system".to_string(),
         }),
+        active_stage_theme_id: stage_id,
     };
     let bytes = serde_json::to_vec(&prefs).map_err(|e| format!("encode ui-prefs failed: {e}"))?;
     write_atomic_fast(&path, &bytes, FILE_MODE)
@@ -919,6 +1080,7 @@ async fn handle_ui_command(
                             }
                         }
                     }
+                    bridge_state.mark_storage_dirty();
                     emit_full_sync(service, bridge_state, queue, notify).await;
                     push_event(queue, notify, LiveEvent::StatusFlash(flash));
                 }
@@ -979,6 +1141,7 @@ async fn handle_ui_command(
                         .get("name")
                         .and_then(Value::as_str)
                         .unwrap_or("copy");
+                    bridge_state.mark_storage_dirty();
                     emit_full_sync(service, bridge_state, queue, notify).await;
                     push_event(
                         queue,
@@ -1040,6 +1203,8 @@ async fn handle_ui_command(
                 .await
             {
                 Ok(_) => {
+                    bridge_state.project_meta_cache.remove(&project_id);
+                    bridge_state.mark_storage_dirty();
                     emit_full_sync(service, bridge_state, queue, notify).await;
                     push_event(
                         queue,
@@ -1102,6 +1267,7 @@ async fn handle_ui_command(
             };
             match send_chat_message_live(service, rt, &pid, trimmed, frame_time).await {
                 Ok(flash) => {
+                    bridge_state.mark_storage_dirty();
                     emit_full_sync(service, bridge_state, queue, notify).await;
                     push_event(queue, notify, LiveEvent::StatusFlash(flash));
                 }
@@ -1310,6 +1476,7 @@ async fn handle_ui_command(
             let res = answer_decision_live(service, kind, choice_index, approved, note).await;
             match res {
                 Ok(flash) => {
+                    bridge_state.mark_storage_dirty();
                     emit_full_sync(service, bridge_state, queue, notify).await;
                     push_event(queue, notify, LiveEvent::StatusFlash(flash));
                 }
@@ -1452,14 +1619,19 @@ async fn handle_ui_command(
             next.appearance.pinned_stage_id = stage_theme_id.clone();
             next.appearance.dock_layout = dock_layout_to_schema(dock_layout);
             next.appearance.scrim_opacity = u64::from(scrim_pct.min(70));
+            bridge_state.active_stage_theme_id = Some(stage_theme_id.clone());
 
             let save_dashboard = service.dashboard_state().replace_settings(next).await;
             let pref = match theme_mode {
                 ThemeMode::Dark => ThemePreference::Dark,
                 ThemeMode::Light => ThemePreference::Light,
             };
-            let save_theme =
-                write_persisted_theme_prefs(&service.config().data_dir, theme_mode, pref);
+            let save_theme = write_persisted_ui_prefs(
+                &service.config().data_dir,
+                theme_mode,
+                pref,
+                Some(&stage_theme_id),
+            );
 
             match (save_dashboard, save_theme) {
                 (Ok(_), Ok(())) => {
@@ -1486,11 +1658,13 @@ async fn handle_ui_command(
         UiCommand::SaveSettings { settings } => {
             let mut next = service.dashboard_state().settings();
             apply_ui_settings_to_schema(&settings, &mut next);
+            bridge_state.active_stage_theme_id = Some(settings.stage_theme_id.clone());
             let save_dashboard = service.dashboard_state().replace_settings(next).await;
-            let save_theme = write_persisted_theme_prefs(
+            let save_theme = write_persisted_ui_prefs(
                 &service.config().data_dir,
                 settings.theme_mode,
                 settings.theme_preference,
+                Some(&settings.stage_theme_id),
             );
             match (save_dashboard, save_theme) {
                 (Ok(_), Ok(())) => {
@@ -1518,6 +1692,7 @@ async fn handle_ui_command(
             match install_stage_theme_from_folder(&service.config().data_dir, Path::new(&path)) {
                 Ok(pack_name) => {
                     crate::new_video::clear_stage_theme_asset_cache();
+                    bridge_state.mark_storage_dirty();
                     emit_full_sync(service, bridge_state, queue, notify).await;
                     push_event(
                         queue,
@@ -1545,6 +1720,10 @@ async fn handle_ui_command(
                 match fs::remove_dir_all(&dir) {
                     Ok(()) => {
                         crate::new_video::clear_stage_theme_asset_cache();
+                        if bridge_state.active_stage_theme_id.as_deref() == Some(id.as_str()) {
+                            bridge_state.active_stage_theme_id = Some("rain-glass".to_string());
+                        }
+                        bridge_state.mark_storage_dirty();
                         emit_full_sync(service, bridge_state, queue, notify).await;
                         push_event(
                             queue,
@@ -1583,6 +1762,7 @@ async fn handle_ui_command(
             match install_curated_stage_pack(&service.config().data_dir, &id, &repo, &path).await {
                 Ok(name) => {
                     crate::new_video::clear_stage_theme_asset_cache();
+                    bridge_state.mark_storage_dirty();
                     emit_full_sync(service, bridge_state, queue, notify).await;
                     push_event(
                         queue,
@@ -1599,6 +1779,7 @@ async fn handle_ui_command(
         UiCommand::ClearCacheTarget { target } => {
             let (total_files, total_bytes) =
                 clear_cache_target(&service.config().data_dir, &target);
+            bridge_state.mark_storage_dirty();
             emit_full_sync(service, bridge_state, queue, notify).await;
             let msg = if total_files == 0 {
                 format!("{target} cache is already empty.")
@@ -1677,6 +1858,7 @@ async fn handle_ui_command(
                 }
             }
 
+            bridge_state.mark_storage_dirty();
             emit_full_sync(service, bridge_state, queue, notify).await;
             let msg = if total_files == 0 {
                 "Caches are already empty.".to_string()
@@ -1704,28 +1886,46 @@ async fn handle_ui_command(
             );
             match updater.check_for_updates().await {
                 Ok(st) => {
+                    bridge_state.update_error = None;
                     let msg = match st.status {
                         UpdateStatus::UpToDate => {
+                            bridge_state.update_status = "up to date".to_string();
+                            bridge_state.update_ready_version = None;
                             format!("kino {} is up to date.", st.current_version)
                         }
-                        UpdateStatus::Available => format!(
-                            "Update {} is available.",
-                            st.available_version.as_deref().unwrap_or("ready")
-                        ),
+                        UpdateStatus::Available => {
+                            bridge_state.update_status = "available".to_string();
+                            bridge_state.update_ready_version = st.available_version.clone();
+                            format!(
+                                "Update {} is available.",
+                                st.available_version.as_deref().unwrap_or("ready")
+                            )
+                        }
                         UpdateStatus::ReadyToRestart => {
+                            bridge_state.update_status = "ready".to_string();
+                            bridge_state.update_ready_version = st.available_version.clone();
                             "Update downloaded and ready to restart.".to_string()
                         }
-                        _ => "Update check completed.".to_string(),
+                        _ => {
+                            bridge_state.update_status = "checked".to_string();
+                            "Update check completed.".to_string()
+                        }
                     };
+                    emit_full_sync(service, bridge_state, queue, notify).await;
                     push_event(queue, notify, LiveEvent::StatusFlash(msg));
                 }
                 Err(err) => {
-                    push_event(queue, notify, LiveEvent::StatusFlash(err.to_string()));
+                    let err_msg = err.to_string();
+                    bridge_state.update_status = "error".to_string();
+                    bridge_state.update_error = Some(err_msg.clone());
+                    emit_full_sync(service, bridge_state, queue, notify).await;
+                    push_event(queue, notify, LiveEvent::StatusFlash(err_msg));
                 }
             }
         }
 
         UiCommand::RefreshAll => {
+            bridge_state.mark_storage_dirty();
             emit_full_sync(service, bridge_state, queue, notify).await;
         }
     }
@@ -2111,7 +2311,13 @@ async fn build_workspace_snapshot_inner(
             aspect_label: "16:9 1080p".to_string(),
             trashed: false,
         };
-        if idx < 24
+        if let Some(cached) = bridge_state.get_cached_project_dims(&summary.id, summary.revision) {
+            meta.width = cached.width;
+            meta.height = cached.height;
+            meta.fps = cached.fps;
+            meta.duration_secs = cached.duration_secs;
+            meta.aspect_label = cached.aspect_label.clone();
+        } else if idx < 24
             && let Ok(Some(stored)) = service.store().get_project(&summary.id).await
         {
             let doc_meta = project_meta_from_document(&stored.document, stored.revision);
@@ -2119,7 +2325,18 @@ async fn build_workspace_snapshot_inner(
             meta.height = doc_meta.height;
             meta.fps = doc_meta.fps;
             meta.duration_secs = doc_meta.duration_secs;
-            meta.aspect_label = doc_meta.aspect_label;
+            meta.aspect_label = doc_meta.aspect_label.clone();
+            bridge_state.insert_cached_project_dims(
+                summary.id.clone(),
+                CachedProjectDimensions {
+                    rev: stored.revision,
+                    width: doc_meta.width,
+                    height: doc_meta.height,
+                    fps: doc_meta.fps,
+                    duration_secs: doc_meta.duration_secs,
+                    aspect_label: doc_meta.aspect_label,
+                },
+            );
         }
         projects.push(meta);
     }
@@ -2324,15 +2541,27 @@ async fn build_workspace_snapshot_inner(
         dash_settings.exports.resolution
     );
 
-    let storage_bytes = directory_size_bytes(data_dir);
-    let synced_settings = build_synced_settings(
+    let storage_snap = bridge_state.storage_snapshot(data_dir);
+    let active_stage_theme_id = match dash_settings.appearance.stage_mode {
+        SchemaStageMode::Pinned => dash_settings.appearance.pinned_stage_id.clone(),
+        SchemaStageMode::Rotate | SchemaStageMode::Plain => bridge_state
+            .active_stage_theme_id
+            .clone()
+            .or_else(|| read_persisted_stage_theme_id(data_dir))
+            .unwrap_or_else(|| dash_settings.appearance.pinned_stage_id.clone()),
+    };
+    let mut synced_settings = build_synced_settings(
         &dash_settings,
         data_dir,
-        storage_bytes,
+        &storage_snap,
+        &active_stage_theme_id,
         persisted_theme_mode,
         persisted_theme_preference,
         &share_links,
     );
+    synced_settings.update_status = bridge_state.update_status.clone();
+    synced_settings.update_ready_version = bridge_state.update_ready_version.clone();
+    synced_settings.update_error = bridge_state.update_error.clone();
 
     let payload = WorkspaceSyncPayload {
         projects,
@@ -2357,13 +2586,13 @@ async fn build_workspace_snapshot_inner(
         held: hold_state.on,
         share_links,
         last_created_share_url: bridge_state.last_created_share_url.clone(),
-        stage_theme_id: dash_settings.appearance.pinned_stage_id.clone(),
+        stage_theme_id: active_stage_theme_id,
         dock_layout: dock_layout_from_schema(dash_settings.appearance.dock_layout),
         scrim_pct: dash_settings.appearance.scrim_opacity.min(70) as u8,
         persisted_theme_mode,
         persisted_theme_preference,
         storage_path: data_dir.display().to_string(),
-        storage_used_label: format_bytes(storage_bytes),
+        storage_used_label: format_bytes(storage_snap.storage_bytes),
         stop_on_storyboard: stop_enabled("checkpoint-board"),
         stop_on_rough_cut: stop_enabled("checkpoint-rough"),
         stop_on_color: stop_enabled("checkpoint-color"),
@@ -2992,104 +3221,7 @@ fn extract_plan_steps(state: &AgentState) -> Vec<String> {
 }
 
 fn default_real_studio_library() -> Vec<crate::state::StudioLibraryItem> {
-    vec![
-        crate::state::StudioLibraryItem {
-            id: "lib-3d".to_string(),
-            title: "3D scene".to_string(),
-            category: "Motion".to_string(),
-            summary: "Interactive 3D scenes, camera moves, lighting, and 3D models (.glb)."
-                .to_string(),
-            starter_prompt: "Build a lit 3D scene for: ".to_string(),
-        },
-        crate::state::StudioLibraryItem {
-            id: "lib-hand-drawn".to_string(),
-            title: "Hand-drawn frame".to_string(),
-            category: "Illustration".to_string(),
-            summary: "Paper grain, chalk ink strokes, boiling line art, and stop-motion feel."
-                .to_string(),
-            starter_prompt: "Create a hand-drawn ink animation for: ".to_string(),
-        },
-        crate::state::StudioLibraryItem {
-            id: "lib-screen-rec".to_string(),
-            title: "Screen recording".to_string(),
-            category: "Product".to_string(),
-            summary: "App demo framing, cursor spotlight zooms, callout pills, and clean pacing."
-                .to_string(),
-            starter_prompt: "Turn a product screen recording into a tight demo for: ".to_string(),
-        },
-        crate::state::StudioLibraryItem {
-            id: "lib-cutout".to_string(),
-            title: "Subject cut-out".to_string(),
-            category: "Footage".to_string(),
-            summary: "Isolate a person or product from the background to layer typography behind."
-                .to_string(),
-            starter_prompt: "Cut out the main subject and place titles behind: ".to_string(),
-        },
-        crate::state::StudioLibraryItem {
-            id: "lib-vector-rig".to_string(),
-            title: "Vector motion".to_string(),
-            category: "Vector rig".to_string(),
-            summary: "Rigged vector characters, state machines, and interactive motion (.riv)."
-                .to_string(),
-            starter_prompt: "Build around a rigged animated vector for: ".to_string(),
-        },
-        crate::state::StudioLibraryItem {
-            id: "lib-kinetic-type".to_string(),
-            title: "Kinetic typography".to_string(),
-            category: "Type".to_string(),
-            summary: "Beat-synced display headlines, variable-font weight reveals, and tight lockups."
-                .to_string(),
-            starter_prompt: "Build a kinetic typography opener for: ".to_string(),
-        },
-        crate::state::StudioLibraryItem {
-            id: "lib-captions".to_string(),
-            title: "Word-by-word captions".to_string(),
-            category: "Type".to_string(),
-            summary: "Timed subtitles with active word highlight tuned for vertical or widescreen."
-                .to_string(),
-            starter_prompt: "Add crisp timed captions with active word highlight for: ".to_string(),
-        },
-        crate::state::StudioLibraryItem {
-            id: "lib-color".to_string(),
-            title: "Color finish".to_string(),
-            category: "Look".to_string(),
-            summary: "Color looks, hue adjustments, LUT grades (.cube), halation, and film grain."
-                .to_string(),
-            starter_prompt: "Apply a color finish and subtle film grain to match: ".to_string(),
-        },
-        crate::state::StudioLibraryItem {
-            id: "lib-beat-sync".to_string(),
-            title: "Music beat cut".to_string(),
-            category: "Audio".to_string(),
-            summary: "Detect beats and lock cuts, scale hits, and title entrances onto the downbeat."
-                .to_string(),
-            starter_prompt: "Cut and sync scene transitions to the beat of: ".to_string(),
-        },
-        crate::state::StudioLibraryItem {
-            id: "lib-shader-bg".to_string(),
-            title: "Ambient backdrop".to_string(),
-            category: "Look".to_string(),
-            summary: "Looping optical caustics, rain glass, film darkroom, or paper grain canvases."
-                .to_string(),
-            starter_prompt: "Set a looping ambient visual backdrop for: ".to_string(),
-        },
-        crate::state::StudioLibraryItem {
-            id: "lib-data-card".to_string(),
-            title: "Animated chart".to_string(),
-            category: "Motion".to_string(),
-            summary: "Smooth spring-driven stat counters, sparklines, and comparison bars."
-                .to_string(),
-            starter_prompt: "Animate clean stat callouts and charts showing: ".to_string(),
-        },
-        crate::state::StudioLibraryItem {
-            id: "lib-transitions".to_string(),
-            title: "Optical transitions".to_string(),
-            category: "Motion".to_string(),
-            summary: "Whip pans, match cuts, iris wipes, and light-leak bridge cuts between scenes."
-                .to_string(),
-            starter_prompt: "Connect the scenes with crisp optical transitions for: ".to_string(),
-        },
-    ]
+    crate::state::default_studio_library()
 }
 
 fn scenes_from_document(doc: &Document) -> Vec<SceneSummary> {
@@ -3329,7 +3461,8 @@ fn scan_installed_stage_packs(data_dir: &Path) -> Vec<InstalledStagePack> {
 fn build_synced_settings(
     dash: &kino_schema::DashboardSettings,
     data_dir: &Path,
-    storage_bytes: u64,
+    storage: &CachedStorageSnapshot,
+    active_stage_theme_id: &str,
     persisted_theme_mode: Option<ThemeMode>,
     persisted_theme_preference: Option<ThemePreference>,
     share_links: &[ShareLinkItem],
@@ -3341,7 +3474,7 @@ fn build_synced_settings(
     if let Some(p) = persisted_theme_preference {
         s.theme_preference = p;
     }
-    s.stage_theme_id = dash.appearance.pinned_stage_id.clone();
+    s.stage_theme_id = active_stage_theme_id.to_string();
     s.pinned_stage_id = dash.appearance.pinned_stage_id.clone();
     s.dock_layout = dock_layout_from_schema(dash.appearance.dock_layout);
     s.scrim_pct = dash.appearance.scrim_opacity.min(70) as u8;
@@ -3357,7 +3490,7 @@ fn build_synced_settings(
     s.easter_eggs = dash.appearance.easter_eggs;
     s.unlocked_stages = dash.appearance.unlocked_stages.clone();
     s.disabled_stages = dash.appearance.disabled_stages.clone();
-    s.installed_stage_packs = scan_installed_stage_packs(data_dir);
+    s.installed_stage_packs = storage.installed_stage_packs.clone();
 
     s.selected_agent_app = ProviderKind::parse(&dash.agents.app)
         .map(|p| p.label().to_string())
@@ -3446,17 +3579,17 @@ fn build_synced_settings(
     s.frame_cache_mb = dash.compute.frame_cache_megabytes as u32;
     s.render_cache_mb = dash.compute.render_cache_megabytes as u32;
     s.preview_cache_mb = dash.compute.preview_cache_megabytes as u32;
-    s.ffmpeg_ok = command_exists_in_path("ffmpeg");
-    s.ffprobe_ok = command_exists_in_path("ffprobe");
-    s.gifski_ok = command_exists_in_path("gifski");
+    s.ffmpeg_ok = storage.ffmpeg_ok;
+    s.ffprobe_ok = storage.ffprobe_ok;
+    s.gifski_ok = storage.gifski_ok;
 
     s.notify_quiet = dash.notify.quiet;
 
     s.storage_path = data_dir.display().to_string();
-    s.storage_used_label = format_bytes(storage_bytes);
-    s.preview_cache_used_bytes = directory_size_bytes(&data_dir.join("cache").join("segments"));
-    s.frame_cache_used_bytes = directory_size_bytes(&data_dir.join("cache").join("flow"));
-    s.render_cache_used_bytes = directory_size_bytes(&data_dir.join("renders"));
+    s.storage_used_label = format_bytes(storage.storage_bytes);
+    s.preview_cache_used_bytes = storage.preview_cache_used_bytes;
+    s.frame_cache_used_bytes = storage.frame_cache_used_bytes;
+    s.render_cache_used_bytes = storage.render_cache_used_bytes;
     s.share_links = share_links.to_vec();
     s
 }
@@ -3535,14 +3668,14 @@ fn apply_ui_settings_to_schema(ui: &SettingsState, dst: &mut kino_schema::Dashbo
     dst.exports.resolution = ui.export_resolution.clone();
     dst.exports.fps = FrameRate::from_f64(f64::from(ui.export_fps.max(1))).unwrap_or(FrameRate::FPS_30);
     dst.exports.folder = ui.export_folder.clone();
-    dst.exports.video_quality = match ui.export_quality.as_str() {
-        "small" => VideoQuality::Small,
+    dst.exports.video_quality = match ui.export_quality.to_ascii_lowercase().as_str() {
+        "small" | "smaller" => VideoQuality::Small,
         "high" => VideoQuality::High,
         _ => VideoQuality::Standard,
     };
     dst.exports.video_encoder = match ui.export_encoder.to_ascii_lowercase().as_str() {
-        "software" => VideoEncoder::Software,
-        "videotoolbox" => VideoEncoder::Videotoolbox,
+        "software" | "software (cpu)" => VideoEncoder::Software,
+        "videotoolbox" | "apple" | "apple hardware" => VideoEncoder::Videotoolbox,
         _ => VideoEncoder::Auto,
     };
 
@@ -3673,10 +3806,10 @@ fn clear_cache_target(data_dir: &Path, target: &str) -> (usize, u64) {
     };
 
     match target {
-        "preview" => {
+        "preview" | "previews" => {
             clear_dir_files(&data_dir.join("cache").join("segments"), &mut files, &mut bytes);
         }
-        "frames" => {
+        "frame" | "frames" => {
             for report in [
                 pruner.prune_flow(Some(0), Some(0), now_ms).unwrap_or_default(),
                 pruner.prune_check_proxy(Some(0), Some(0), now_ms).unwrap_or_default(),
@@ -3687,7 +3820,7 @@ fn clear_cache_target(data_dir: &Path, target: &str) -> (usize, u64) {
                 bytes = bytes.saturating_add(report.bytes);
             }
         }
-        "renders" => {
+        "render" | "renders" => {
             let report = pruner.prune_renders(&DraftRenderPruneOptions {
                 limit_bytes: 0,
                 ..DraftRenderPruneOptions::default()
@@ -4218,5 +4351,134 @@ mod tests {
             .await;
         assert!(doc_restored.is_some());
         assert!(patch_restored.projects.iter().any(|p| p.id == pid && !p.trashed));
+    }
+
+    #[test]
+    fn apply_to_preserves_layer_and_storyboard_selection_and_notes() {
+        let mut state = AppState::demo_populated();
+        // User selects layer 2 and storyboard shot 2 with a custom local note.
+        for (idx, layer) in state.layers.iter_mut().enumerate() {
+            layer.selected = idx == 2;
+        }
+        for (idx, shot) in state.storyboard.iter_mut().enumerate() {
+            shot.selected = idx == 1;
+            if idx == 1 {
+                shot.note = Some("Keep rim glow crisp".to_string());
+            }
+        }
+
+        // Incoming background sync resets layers to idx == 0 and storyboard notes to None.
+        let mut fresh_layers = state.layers.clone();
+        for (idx, layer) in fresh_layers.iter_mut().enumerate() {
+            layer.selected = idx == 0;
+        }
+        let mut fresh_shots = state.storyboard.clone();
+        for (idx, shot) in fresh_shots.iter_mut().enumerate() {
+            shot.selected = idx == 0;
+            shot.note = None;
+        }
+
+        let payload = WorkspaceSyncPayload {
+            projects: state.projects.clone(),
+            active_project: Some(state.project.clone()),
+            layers: fresh_layers,
+            scenes: state.scenes.clone(),
+            brief_summary: state.brief_summary.clone(),
+            plan_steps: state.plan_steps.clone(),
+            chat_messages: state.chat_messages.clone(),
+            activity_turns: state.activity_turns.clone(),
+            crew: state.crew.clone(),
+            checks: state.checks.clone(),
+            stops: state.stops.clone(),
+            needs_items: state.needs_items.clone(),
+            viewer_comments: state.viewer_comments.clone(),
+            media: state.media.clone(),
+            studio_references: state.studio_references.clone(),
+            renders: state.renders.clone(),
+            storyboard: fresh_shots,
+            decision: None,
+            voice: state.voice.clone(),
+            held: false,
+            share_links: Vec::new(),
+            last_created_share_url: None,
+            stage_theme_id: state.settings.stage_theme_id.clone(),
+            dock_layout: state.settings.dock_layout,
+            scrim_pct: state.settings.scrim_pct,
+            persisted_theme_mode: Some(state.settings.theme_mode),
+            persisted_theme_preference: Some(state.settings.theme_preference),
+            storage_path: state.settings.storage_path.clone(),
+            storage_used_label: state.settings.storage_used_label.clone(),
+            stop_on_storyboard: true,
+            stop_on_rough_cut: true,
+            stop_on_color: false,
+            stop_on_sound: false,
+            selected_agent_app: "Claude Code".to_string(),
+            export_encoder: "auto".to_string(),
+            export_preset: "Standard MP4 (1080p)".to_string(),
+            synced_settings: state.settings.clone(),
+        };
+
+        payload.apply_to(&mut state);
+        assert!(state.layers[2].selected);
+        assert!(!state.layers[0].selected);
+        assert!(state.storyboard[1].selected);
+        assert!(!state.storyboard[0].selected);
+        assert_eq!(
+            state.storyboard[1].note.as_deref(),
+            Some("Keep rim glow crisp")
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn save_settings_preserves_rotate_mode_stage_theme_across_syncs() {
+        let temp = TempDir::new("rotate-stage");
+        let mut cfg = ServiceConfig::new(&temp.path);
+        cfg.no_outside = true;
+        let service = Arc::new(AgentService::open(cfg).expect("open AgentService"));
+
+        let bridge = LiveDesktopBridge::start(Arc::clone(&service), tokio::runtime::Handle::current());
+        let mut wake = bridge.subscribe_wake();
+
+        let settings = SettingsState {
+            stage_mode: StageBackgroundMode::Rotate,
+            pinned_stage_id: "rain-glass".to_string(),
+            stage_theme_id: "mist-pine".to_string(),
+            ..SettingsState::default()
+        };
+
+        bridge.send(UiCommand::SaveSettings {
+            settings: Box::new(settings),
+        });
+        let (patch, _) = wait_for_sync_until(&bridge, &mut wake, |p, _| {
+            p.stage_theme_id == "mist-pine"
+        })
+        .await;
+        assert_eq!(patch.stage_theme_id, "mist-pine");
+        assert_eq!(patch.synced_settings.stage_theme_id, "mist-pine");
+        assert_eq!(patch.synced_settings.pinned_stage_id, "rain-glass");
+    }
+
+    #[test]
+    fn clear_cache_target_accepts_singular_and_plural_without_wiping_other_caches() {
+        let temp = TempDir::new("cache-clear");
+        let seg_dir = temp.path.join("cache").join("segments");
+        let flow_dir = temp.path.join("cache").join("flow");
+        fs::create_dir_all(&seg_dir).expect("create segments");
+        fs::create_dir_all(&flow_dir).expect("create flow");
+        let seg_file = seg_dir.join("seg-1.ts");
+        let flow_file = flow_dir.join("flow-1.mkv");
+        fs::write(&seg_file, b"segment-data").expect("write seg");
+        fs::write(&flow_file, b"flow-data").expect("write flow");
+
+        // Clearing "frame" (singular) or "frames" (plural) must NOT wipe preview segments.
+        let (removed, _) = clear_cache_target(&temp.path, "frame");
+        assert!(removed >= 1);
+        assert!(!flow_file.exists());
+        assert!(seg_file.exists());
+
+        // Clearing "preview" removes segment files.
+        let (removed_prev, _) = clear_cache_target(&temp.path, "preview");
+        assert_eq!(removed_prev, 1);
+        assert!(!seg_file.exists());
     }
 }

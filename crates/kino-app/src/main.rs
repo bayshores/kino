@@ -12,20 +12,20 @@ mod dispatch;
 mod runtime;
 
 use std::fs;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, Entity, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, actions,
-    point, prelude::*, px, size,
+    App, Bounds, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, actions, point,
+    prelude::*, px, size,
 };
 use kino_platform::{InstanceLock, parse_desktop_link, set_dock_badge, sync_gpui_reduce_motion};
 use kino_ui::live_bridge::build_clean_empty_state;
 use kino_ui::{
     AppScreen, AppState, DockLayout, DrawerTab, Geometry, GoProjects, GoSettings, GoStudioLibrary,
     GoStudioReferences, GoYourVideo, KinoWorkspaceView, OpenPalette, OverlayState, SettingsSection,
-    StageMode, StartRender, StepBack, StepForward, StudioTab, ThemeMode, ToggleDrawer,
-    ToggleFollowAgent, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline, UndoTurn,
-    capture_workspace_png, register_bundled_fonts, register_workspace_keybindings,
+    StageMode, StartRender, StepBack, StepForward, StudioTab, ThemeMode, ThemePreference,
+    ToggleDrawer, ToggleFollowAgent, TogglePlay, ToggleShortcuts, ToggleTheme, ToggleTimeline,
+    UndoTurn, capture_workspace_png, register_bundled_fonts, register_workspace_keybindings,
 };
 
 actions!(kino_app, [QuitApp]);
@@ -86,6 +86,10 @@ fn run_snapshot(opts: SnapshotOptions) {
         let theme_mode = opts.theme.modes().into_iter().next().unwrap_or(ThemeMode::Dark);
         let mut state = build_fixture(opts.fixture.as_deref().unwrap_or("populated"));
         state.settings.theme_mode = theme_mode;
+        state.settings.theme_preference = match theme_mode {
+            ThemeMode::Dark => ThemePreference::Dark,
+            ThemeMode::Light => ThemePreference::Light,
+        };
         match capture_workspace_png(state, opts.width.round() as u32, opts.height.round() as u32, &opts.output) {
             Ok(()) => {
                 println!(
@@ -171,6 +175,10 @@ fn build_snapshot_jobs(
         let tag = mode.label().to_ascii_lowercase();
         let with_mode = |mut s: AppState| {
             s.settings.theme_mode = mode;
+            s.settings.theme_preference = match mode {
+                ThemeMode::Dark => ThemePreference::Dark,
+                ThemeMode::Light => ThemePreference::Light,
+            };
             s
         };
 
@@ -347,24 +355,14 @@ fn run_desktop(opts: DesktopOptions) {
     };
 
     let app = gpui_platform::application();
-    let workspace_handle: Arc<Mutex<Option<Entity<KinoWorkspaceView>>>> =
-        Arc::new(Mutex::new(None));
-    let url_workspace_handle = Arc::clone(&workspace_handle);
-
-    let pending_links: Arc<Mutex<Vec<kino_platform::DesktopLink>>> = Arc::new(Mutex::new(Vec::new()));
-    let pending_links_for_urls = Arc::clone(&pending_links);
+    let (link_tx, link_rx) = tokio::sync::mpsc::unbounded_channel::<kino_platform::DesktopLink>();
+    let link_rx = std::sync::Mutex::new(Some(link_rx));
 
     app.on_open_urls(move |urls| {
-        let mut parsed = Vec::new();
         for raw in urls {
             if let Some(link) = parse_desktop_link(&raw) {
-                parsed.push(link);
+                let _ = link_tx.send(link);
             }
-        }
-        if !parsed.is_empty()
-            && let Ok(mut queue) = pending_links_for_urls.lock()
-        {
-            queue.extend(parsed);
         }
     });
 
@@ -408,17 +406,16 @@ fn run_desktop(opts: DesktopOptions) {
 
         let bounds = Bounds {
             origin: point(px(60.0), px(60.0)),
-            size: size(px(opts.width), px(opts.height)),
+            size: size(px(opts.width.max(640.0)), px(opts.height.max(520.0))),
         };
         let (tl_x, tl_y) = Geometry::MAC_TRAFFIC_LIGHT_POS;
 
-        let handle_slot = Arc::clone(&workspace_handle);
-        let initial_links = Arc::clone(&pending_links);
-        let _ = &url_workspace_handle;
+        let incoming_links_rx = link_rx.lock().ok().and_then(|mut slot| slot.take());
 
-        cx.open_window(
+        let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(640.0), px(520.0))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("kino".into()),
                     appears_transparent: true,
@@ -428,7 +425,7 @@ fn run_desktop(opts: DesktopOptions) {
                 ..Default::default()
             },
             move |_window, cx| {
-                let entity = cx.new(|cx| {
+                cx.new(|cx| {
                     let mut view = KinoWorkspaceView::new(
                         initial_state.clone(),
                         fonts.clone(),
@@ -441,19 +438,36 @@ fn run_desktop(opts: DesktopOptions) {
                     if let Some(bridge) = live_bridge.clone() {
                         view.attach_live_bridge(bridge, cx);
                     }
-                    if let Ok(mut queue) = initial_links.lock() {
-                        for link in queue.drain(..) {
-                            view.handle_desktop_link(link, cx);
-                        }
-                    }
                     view
-                });
-                if let Ok(mut guard) = handle_slot.lock() {
-                    *guard = Some(entity.clone());
-                }
-                entity
+                })
             },
-        )
-        .detach_and_log_err(cx);
+        );
+
+        cx.spawn(async move |cx| {
+            let window_handle = match opened.await {
+                Ok(handle) => handle,
+                Err(err) => {
+                    eprintln!("kino-app: open window failed: {err}");
+                    return;
+                }
+            };
+
+            let Some(mut rx) = incoming_links_rx else {
+                return;
+            };
+
+            // Deliver any `kino://` links queued during launch and stay subscribed (zero-poll)
+            // for every link arriving while the desktop window stays open.
+            while let Some(link) = rx.recv().await {
+                cx.update(|cx| {
+                    cx.activate(true);
+                    let _ = window_handle.update(cx, |view, window, cx| {
+                        window.activate_window();
+                        view.handle_desktop_link(link, cx);
+                    });
+                });
+            }
+        })
+        .detach();
     });
 }
