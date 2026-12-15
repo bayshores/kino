@@ -111,7 +111,7 @@
   --gutter: clamp(24px, 3vw, 48px);
   --side-gap: 32px;
   --chrome: 260px;
-  --side: clamp(400px, calc(100vw - 2 * var(--gutter) - var(--side-gap) - (100vh - var(--chrome)) * var(--stage-aspect, 1.7778)), 520px);
+  --side: clamp(340px, calc(100vw - 2 * var(--gutter) - var(--side-gap) - (100vh - var(--chrome)) * var(--stage-aspect, 1.7778)), 400px);
   --center-room: calc(100% - 2 * var(--gutter) - var(--side-gap) - var(--side));
   --center: clamp(min(560px, var(--center-room)), var(--well-h, 100vh) * var(--stage-aspect, 1.7778), var(--center-room));
   grid-template-columns: [full-start] var(--edge) [center-start] var(--center) [center-end] var(--side-gap) [side-start] var(--side) [side-end] var(--edge) [full-end];
@@ -633,7 +633,7 @@
 @keyframes side-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateX(14px); } }
 .screening > .p-agent > .pane-facts { display: none; }
 .screening > .p-agent > .pane-body { grid-column: 1; padding: 0; overflow: hidden; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
-/* The views are chips on one row, the close button at its right end. */
+/* One feed: its title at the left, the other lists as small chips at the right end of the row. */
 .screening > .p-agent.live-pane .view-tabs { display: flex; align-items: center; gap: 2px; padding: 0; margin: 0 0 10px; border: 0; background: none; height: 32px; }
 .screening > .p-agent.live-pane .view-tabs .view-tab {
   height: 28px; font-size: 13px; padding: 0 10px; border: 0; border-radius: 0; color: var(--fg1); font-weight: 500; text-transform: none;
@@ -641,6 +641,11 @@
 }
 .screening > .p-agent.live-pane .view-tabs .view-tab:hover { color: var(--fg0); background: var(--bg1); }
 .screening > .p-agent.live-pane .view-tabs .view-tab[aria-selected="true"] { background: var(--solid); color: var(--on-solid); font-weight: 700; box-shadow: none; }
+.screening > .p-agent.live-pane .view-tabs .view-title { margin-right: auto; padding: 0; font-size: 14px; font-weight: 700; color: var(--fg1); background: none; }
+.screening > .p-agent.live-pane .view-tabs .view-title:hover { background: none; }
+.screening > .p-agent.live-pane .view-tabs .view-title[aria-selected="true"] { background: none; color: var(--fg0); }
+.screening > .p-agent.live-pane .view-tabs .view-chip { height: 24px; padding: 0 8px; font-size: 12px; box-shadow: inset 0 0 0 1px var(--line); }
+.screening > .p-agent.live-pane .view-tabs .view-chip[aria-selected="true"] { box-shadow: none; }
 .screening .view-tab .tab-count { min-width: 16px; height: 16px; padding: 0 4px; display: inline-grid; place-items: center; background: var(--yellow); color: var(--on-yellow); font-family: var(--mono-ui); font-size: 10px; }
 .screening .view-body { min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 /* A call: the time (mono), the tool, the words; the row under the pointer is filled. */
