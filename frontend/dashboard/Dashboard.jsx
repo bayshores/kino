@@ -659,7 +659,7 @@ export function Dashboard() {
   const stage = (
     <StagePane {...paneProps(1)} data={data} scene={visualScene ? scene : null} onChat={sendChat} onChatStop={stopChat}
       dragging={dragging} stagedMedia={stagedMedia} initialPrompt={initialPrompt} onInitialPromptConsumed={() => setInitialPrompt("")}
-      onAttachFiles={dropFiles} onRemoveMedia={removeStagedMedia} onOpenMcpSettings={() => setScreen({ name: "settings", externalMcp: true })} onChangeVideoSpec={changeVideoSpec}
+      onAttachFiles={dropFiles} onRemoveMedia={removeStagedMedia} onOpenMcpSettings={() => setScreen({ name: "settings", externalMcp: true })} onChangeVideoSpec={changeVideoSpec} onOpenProject={openProject}
       stageOffstage={screen.name !== "main"} onStageEditionChange={handleStageEditionChange} onUnlockStage={unlockStage}
       time={time} rev={stageRev} checkpoint={checkpoint?.turn ?? null} full={full} playing={playing} fps={fps} still={still} previewList={previewList}
       marks={reactions.marks} onUnmark={reactions.remove} onClearMarks={reactions.clear}

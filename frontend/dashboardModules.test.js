@@ -13,7 +13,7 @@ import { desktopServiceLine, nextRetryDelay, openStream } from "./dashboard/stre
 import { readDocumentHidden } from "./dashboard/useDocumentHidden.js";
 import { tickWhileShown } from "./dashboard/visibleClock.js";
 import { agentChips, idleLine, nowBlock, renderAgent, runningRender } from "./dashboard/topbar.js";
-import { folderSections, isFlat, mainScene, projectGroups } from "./dashboard/projectRows.js";
+import { folderSections, isFlat, mainScene, projectGroups, recentProjects } from "./dashboard/projectRows.js";
 import { handleMenuKeyDown } from "./dashboard/popover.js";
 import { buildCommandItems, selectedProjectOf } from "./dashboard/dashboardCommands.js";
 import { agentRows, appsThatCalled, applyEvent, attention, backgroundCheckInput, briefRows, commentRows, fromSnapshot, planRows, seenImages, turnChips, turnRows, variantChoices, videoLayers, WORKING_MS, withRecord } from "./dashboard/state.js";
@@ -415,6 +415,10 @@ test("the projects screen folds the verification projects away under tests, and 
   const laid = folderSections(rows, [{ id: "f0", name: "Empty" }, { id: "f1", name: "Setup loops" }]);
   assert.deepEqual(laid.sections.map((section) => [section.folder?.name ?? null, section.rows.map((row) => row.project.id)]), [[null, ["solo", "lost"]], ["Setup loops", ["loop-1", "loop-2"]]]);
   assert.deepEqual(laid.rows.map((row) => row.project.id), ["solo", "lost", "loop-1", "loop-2"]);
+  // The home screen's recent videos: mine only, without the open one, newest first, four at most.
+  const dated = [["old", "2026-12-01"], ["open", "2026-12-09"], ["new", "2026-12-08"], ["c", "2026-12-05"], ["d", "2026-12-04"], ["e", "2026-12-03"]]
+    .map(([id, day]) => ({ id, name: id, updatedAt: `${day}T00:00:00.000Z` }));
+  assert.deepEqual(recentProjects([...dated, { id: "t", name: "Motion study", updatedAt: "2026-12-10T00:00:00.000Z" }], "open").map((project) => project.id), ["new", "c", "d", "e"]);
 });
 
 test("a project card shows its longest scene, and skips a frame that is flat", () => {

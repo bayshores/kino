@@ -3,6 +3,9 @@
 // rotating editions + easter-egg unlocks, and the 5-layout Tahoe glass PromptBox dock.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../client.js";
+import { projectPosterUrl } from "./api.js";
+import { ago, cut } from "./format.js";
+import { recentProjects } from "./projectRows.js";
 import { boxChat } from "./agentView.js";
 import { PromptBox } from "./promptBox.jsx";
 import { StageBackdrop, clampScrimOpacity, computeParallaxTransform } from "./StageBackdrop.jsx";
@@ -355,8 +358,36 @@ function writeSessionStorage(key, value) {
  * First-Open / New Video canvas: calm full-bleed Blender stage backdrop, bespoke hero SVG,
  * rotating editions + easter eggs, and the 5-layout Tahoe glass PromptBox dock.
  */
+/**
+ * The home screen's recent videos: up to four of the person's other videos, newest first, each a
+ * poster with its name and age. One click opens it. A video with no poster shows a plain tile.
+ */
+function RecentVideos({ projects, onOpen }) {
+  const [missing, setMissing] = useState(() => new Set());
+  if (!projects.length) return null;
+  return (
+    <nav className="home-recent" aria-label="Recent videos">
+      {projects.map((project) => {
+        const src = projectPosterUrl(project.id, project.revision);
+        return (
+          <button key={project.id} type="button" className="home-recent-card" data-id={project.id}
+            aria-label={`Open ${project.name}`} onClick={() => onOpen(project.id)}>
+            {missing.has(src)
+              ? <span className="home-recent-poster" aria-hidden="true" />
+              : <img className="home-recent-poster" alt="" loading="lazy" decoding="async" src={src}
+                  onError={() => setMissing((value) => new Set(value).add(src))} />}
+            <span className="home-recent-name">{cut(project.name, 40)}</span>
+            {project.updatedAt ? <span className="home-recent-age">{ago(project.updatedAt)} ago</span> : null}
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
 export function FirstOpenCanvas({
   data,
+  onOpenProject,
   connected = false,
   still = false,
   dragging = false,
@@ -654,6 +685,7 @@ export function FirstOpenCanvas({
   const heroTitle = hasCustomName ? rawName : (activeEdition?.tagline ?? "what's the edit?");
   const showHeroSvg = !hasCustomName && stageMode !== "plain" && Boolean(activeEdition?.heroUrl) && !heroFailed;
   const heroAlignment = activeEdition?.alignment === "left" ? "left" : "center";
+  const recent = useMemo(() => (onOpenProject ? recentProjects(data?.projects, data?.projectId) : []), [data?.projects, data?.projectId, onOpenProject]);
 
   const videoSpec = useMemo(() => {
     const saved = data?.settings?.exports ?? {};
@@ -713,7 +745,7 @@ export function FirstOpenCanvas({
         parallaxRef={parallaxRef}
       />
 
-      <div className={`first-open-column dock-${dockLayout}`}>
+      <div className={`first-open-column dock-${dockLayout}${recent.length ? " has-recent" : ""}`}>
         <div
           className={`projection-gate stage-hero-band${heroAlignment === "left" ? " is-left" : ""}`}
           data-align={heroAlignment}
@@ -736,6 +768,8 @@ export function FirstOpenCanvas({
             <span className="stage-unlock-chip" role="status">{unlockNotice}</span>
           ) : null}
         </div>
+
+        <RecentVideos projects={recent} onOpen={onOpenProject} />
 
         <PromptBox
           chat={chat}
