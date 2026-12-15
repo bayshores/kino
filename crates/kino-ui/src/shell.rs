@@ -2427,6 +2427,8 @@ impl KinoWorkspaceView {
                 if self.active_field == ActiveTextField::StudioSearch {
                     self.active_field = ActiveTextField::None;
                 }
+                // Search covers every category, so picking one goes back to browsing.
+                self.state.studio_query.clear();
                 self.state.studio_category = cat;
             }
             StudioEvent::SetSpeedPct(pct) => {

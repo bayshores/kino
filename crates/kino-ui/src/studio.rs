@@ -507,7 +507,8 @@ fn render_library_tab<F>(
 where
     F: Fn(StudioEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let active_cat = if state.studio_category.is_empty() {
+    // A typed search looks through the whole library, whatever category was open before.
+    let active_cat = if state.studio_category.is_empty() || !query.is_empty() {
         "All"
     } else {
         state.studio_category.as_str()
@@ -625,7 +626,28 @@ where
         .unwrap_or(filtered[0]);
 
     let dark = theme.mode.is_dark();
-    let mut specimen_list = div().w_full().flex().flex_col().gap(px(14.0)).pb(px(8.0));
+    // The selected row's sapphire pill slides to the row that is picked next.
+    let pill_theme = *theme;
+    let row_pill = move || {
+        let mat = OpticalMaterial::AuroFlow(CrystalTone::Sapphire);
+        div()
+            .relative()
+            .rounded(px(20.0))
+            .shadow(optical_drop_shadows(mat, false, &pill_theme))
+            .child(optical_surface_backdrop(mat, 20.0, &pill_theme))
+    };
+    let (list_thumb, list_collector) =
+        crate::motion::sliding_thumb("studio-row-thumb", move |size| {
+            row_pill().w(size.width).h(size.height).into_any_element()
+        });
+    let mut specimen_list = div()
+        .relative()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .pb(px(8.0))
+        .child(list_thumb);
     for (idx, item) in filtered.iter().enumerate() {
         let is_selected = item.id == selected_item.id;
         let picked = state.studio_picks.iter().any(|p| p == &item.id);
@@ -633,7 +655,6 @@ where
         let on_sel = on_event.clone();
         let dur_label = format!("{:.2}s", specimen_duration_secs(item));
 
-        let row_mat = OpticalMaterial::AuroFlow(CrystalTone::Sapphire);
         let title_color = if is_selected {
             theme.sapphire_ink
         } else {
@@ -683,8 +704,7 @@ where
                 window.refresh();
             });
         row = if is_selected {
-            row.shadow(optical_drop_shadows(row_mat, false, theme))
-                .child(optical_surface_backdrop(row_mat, 20.0, theme))
+            row.child(crate::motion::slide_probe(row_pill().absolute().inset_0()))
                 .child(crate::components::control_wash(20.0, true, theme))
         } else {
             row.bg(rest_bg)
@@ -762,6 +782,8 @@ where
         );
     }
 
+    let specimen_list = specimen_list.child(list_collector);
+
     let selected_idx = filtered
         .iter()
         .position(|i| i.id == selected_item.id)
@@ -777,6 +799,11 @@ where
         theme,
         fonts,
         on_event,
+    );
+    // Picking another row fades its preview in instead of swapping it in one frame.
+    let monitor = crate::motion::entrance(
+        SharedString::from(format!("studio-monitor-{}", selected_item.id)),
+        monitor,
     );
 
     if split_desktop {
@@ -1978,9 +2005,15 @@ fn render_no_matches(
         format!("No matches for \"{query}\".")
     };
 
+    // Centered in the space the results would fill, so it does not read as a stray label.
     div()
         .w_full()
-        .py(px(40.0))
+        .min_h(px(260.0))
+        .px(px(24.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_center()
         .font_family(fonts.display.clone())
         .text_size(px(Geometry::TEXT_VOICE_IDLE))
         .text_color(theme.fg1)
