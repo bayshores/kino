@@ -1373,8 +1373,13 @@ fn render_redo_popover(
     );
 
     let anchor_bottom = transport_row_h + 6.0 + (1.0 - t) * 6.0;
+    let backing = match theme.mode {
+        ThemeMode::Dark => hexa(0x080c15fb),
+        ThemeMode::Light => hexa(0xf8fafefc),
+    };
 
     liquid_glass_sheet(theme, 20.0)
+        .bg(backing)
         .id("stage-redo-popover")
         .w(px(300.0))
         .absolute()

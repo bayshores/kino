@@ -92,7 +92,7 @@ pub use state::{
 };
 pub use statusbar::render_statusbar;
 pub use storyboard::{render_storyboard, render_storyboard_with_draft};
-pub use studio::{StudioEvent, render_studio, render_studio_with};
+pub use studio::{StudioEvent, render_studio, render_studio_with, render_studio_with_focus};
 pub use theme::{
     Breakpoint, BundledFonts, FONT_CODE_MONO, FONT_DISPLAY, FONT_MONO, FONT_UI_SANS, Geometry,
     KinoTheme, ThemeMode, ThemePreference, hex, hexa, register_bundled_fonts,

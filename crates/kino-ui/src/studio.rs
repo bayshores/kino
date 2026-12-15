@@ -4,7 +4,7 @@
 //! `Interactive 3D scenes`, `Color grades (.cube)`), renders audio references as waveform
 //! bars plus plain words (never stock speaker thumbnails), and omits empty sections cleanly.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::time::Instant;
 
 use gpui::{
@@ -14,17 +14,17 @@ use gpui::{
 };
 
 use crate::components::{
-    ChipTone, CrystalTone, OpticalMaterial, badge_chip, card_panel, compact_button,
-    crystal_button, liquid_glass_sheet, liquid_glass_stage_pod, machined_well,
-    optical_drop_shadows, optical_glass_slider_interactive, optical_surface_backdrop,
-    play_prism_mark, segment_item, segmented_control, solid_button, start_shutter_mark,
+    ChipTone, CrystalTone, OpticalMaterial, badge_chip, compact_button, crystal_button,
+    liquid_glass_sheet, liquid_glass_stage_pod, machined_well, optical_drop_shadows,
+    optical_glass_slider_interactive, optical_surface_backdrop, play_prism_mark, segment_item,
+    segmented_control, solid_button, start_shutter_mark,
 };
 use crate::input::render_editable_line;
 use crate::state::{
     AppScreen, AppState, GoStudioLibrary, GoStudioReferences, GoYourVideo, StudioLibraryItem,
     StudioReferenceItem, StudioTab,
 };
-use crate::theme::{BundledFonts, Geometry, KinoTheme, hex, hexa};
+use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 
 /// Interactive events emitted by the `Studio` screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,16 +51,7 @@ struct SpecimenPlayback {
 }
 
 thread_local! {
-    static STUDIO_SEARCH_FOCUSED: Cell<bool> = const { Cell::new(false) };
     static STUDIO_PLAYBACK: RefCell<Option<SpecimenPlayback>> = const { RefCell::new(None) };
-}
-
-fn set_search_focused(focused: bool) {
-    STUDIO_SEARCH_FOCUSED.with(|f| f.set(focused));
-}
-
-fn is_search_focused() -> bool {
-    STUDIO_SEARCH_FOCUSED.with(Cell::get)
 }
 
 fn trigger_specimen_replay(specimen_id: &str) {
@@ -144,6 +135,21 @@ pub fn render_studio_with<F>(
 where
     F: Fn(StudioEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    render_studio_with_focus(state, theme, fonts, window_w, false, on_event)
+}
+
+/// Renders the `Studio` screen with explicit search-input focus caret state driven by `shell.rs`.
+pub fn render_studio_with_focus<F>(
+    state: &AppState,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    window_w: f32,
+    search_focused: bool,
+    on_event: F,
+) -> Div
+where
+    F: Fn(StudioEvent, &mut Window, &mut App) + Clone + 'static,
+{
     let active_tab = match state.screen {
         AppScreen::Studio(tab) => tab,
         _ => StudioTab::Library,
@@ -163,7 +169,6 @@ where
                 theme,
             )
             .on_click(move |_, window, cx| {
-                set_search_focused(false);
                 on_lib(StudioEvent::SelectTab(StudioTab::Library), window, cx);
             }),
             segment_item(
@@ -173,7 +178,6 @@ where
                 theme,
             )
             .on_click(move |_, window, cx| {
-                set_search_focused(false);
                 on_ref(StudioEvent::SelectTab(StudioTab::References), window, cx);
             }),
         ],
@@ -197,7 +201,6 @@ where
                 theme,
             )
             .on_click(move |_, window, cx| {
-                set_search_focused(false);
                 on_in_video(StudioEvent::ToggleInVideoOnly, window, cx);
             }),
         );
@@ -207,7 +210,7 @@ where
         &state.studio_query,
         active_tab,
         narrow,
-        is_search_focused(),
+        search_focused,
         theme,
         on_event.clone(),
     ));
@@ -343,7 +346,6 @@ where
                 .child(
                     solid_button("studio-ask-picked", "Ask Agent with picks", false, theme)
                         .on_click(move |_, window, cx| {
-                            set_search_focused(false);
                             on_ask_picked(StudioEvent::AskPicked, window, cx);
                         }),
                 ),
@@ -383,7 +385,6 @@ where
         .gap(px(8.0))
         .cursor_text()
         .on_click(move |_, window, cx| {
-            set_search_focused(true);
             on_focus(StudioEvent::FocusSearch, window, cx);
             window.refresh();
         })
@@ -405,7 +406,6 @@ where
         well = well.child(
             compact_button("studio-search-clear", "Clear", false, theme).on_click(
                 move |_, window, cx| {
-                    set_search_focused(false);
                     on_event(StudioEvent::ClearQuery, window, cx);
                 },
             ),
@@ -533,7 +533,6 @@ where
                 .h(px(32.0))
                 .px(px(13.0))
                 .on_click(move |_, window, cx| {
-                    set_search_focused(false);
                     on_cat(StudioEvent::SelectCategory(cat_s.clone()), window, cx);
                 }),
         );
@@ -669,7 +668,6 @@ where
                 .cursor_pointer()
                 .hover(|s| s.opacity(0.95))
                 .on_click(move |_, window, cx| {
-                    set_search_focused(false);
                     trigger_specimen_replay(&sel_id);
                     on_sel(StudioEvent::SelectSpecimen(sel_id.clone()), window, cx);
                     window.refresh();
@@ -855,7 +853,6 @@ where
         .hover(|s| s.opacity(0.94))
         .active(|s| s.opacity(0.84))
         .on_click(move |_, window, cx| {
-            set_search_focused(false);
             trigger_specimen_replay(&replay_id);
             on_replay(StudioEvent::SelectSpecimen(replay_id.clone()), window, cx);
             window.refresh();
@@ -1023,7 +1020,6 @@ where
             .h(px(26.0))
             .px(px(9.0))
             .on_click(move |_, window, cx| {
-                set_search_focused(false);
                 on_preset(StudioEvent::SetSpeedPct(pct), window, cx);
             }),
         );
@@ -1086,7 +1082,6 @@ where
                     None,
                     theme,
                     move |frac, window, cx| {
-                        set_search_focused(false);
                         let pct = (50.0 + frac * 150.0).round().clamp(50.0, 200.0) as u16;
                         on_speed(StudioEvent::SetSpeedPct(pct), window, cx);
                     },
@@ -1107,7 +1102,6 @@ where
                     )
                     .flex_1()
                     .on_click(move |_, window, cx| {
-                        set_search_focused(false);
                         on_ask(
                             StudioEvent::AskForLibraryItem {
                                 id: id.clone(),
@@ -1132,7 +1126,6 @@ where
                     )
                     .px(px(18.0))
                     .on_click(move |_, window, cx| {
-                        set_search_focused(false);
                         on_pick(StudioEvent::TogglePick(pick_id.clone()), window, cx);
                     }),
                 ),
@@ -1814,7 +1807,6 @@ where
                 theme,
             )
             .on_click(move |_, window, cx| {
-                set_search_focused(false);
                 on_preview(StudioEvent::PreviewReference(preview_id.clone()), window, cx);
             }),
         );
@@ -1829,48 +1821,127 @@ where
             theme,
         )
         .on_click(move |_, window, cx| {
-            set_search_focused(false);
             on_use(StudioEvent::UseReference(use_id.clone()), window, cx);
         }),
     );
 
-    card_panel(theme, true)
+    liquid_glass_sheet(theme, 20.0)
+        .p(px(16.0))
         .flex_1()
         .min_w(px(0.0))
         .flex()
         .flex_col()
         .justify_between()
-        .gap(px(10.0))
+        .gap(px(12.0))
         .child(top)
         .child(actions)
 }
 
-/// Deterministic audio waveform bars (never stock speaker thumbnails).
+/// Deterministic razor-fine hairline audio waveform (never stock speaker thumbnails or block bars).
 fn render_inline_waveform(seed_id: &str, theme: &KinoTheme) -> Div {
     let seed = seed_id
         .bytes()
         .fold(17u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32));
-    let bar_count = 28usize;
-
-    machined_well(theme, 10.0)
-        .w_full()
-        .h(px(40.0))
-        .px(px(10.0))
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(3.0))
-        .children((0..bar_count).map(|idx| {
-            let phase = ((idx as u32).wrapping_mul(13).wrapping_add(seed)) % 10;
-            let envelope = if idx > 10 && idx < 20 { 1.0 } else { 0.68 };
-            let h = ((8.0 + (phase as f32) * 2.0) * envelope).clamp(6.0, 26.0);
-            let color = if idx == 14 {
-                theme.accent
+    let bar_count = 72usize;
+    let samples: Vec<f32> = (0..bar_count)
+        .map(|idx| {
+            let phase = ((idx as u32).wrapping_mul(17).wrapping_add(seed)) % 13;
+            let wave = ((idx as f32) * 0.24).sin().abs();
+            let frac = (idx as f32) / (bar_count as f32);
+            let build = if (0.28..=0.72).contains(&frac) {
+                0.85 + 0.15 * ((frac - 0.28) * 7.0).sin().abs()
             } else {
-                theme.bar_active
+                0.56
             };
-            div().flex_1().h(px(h)).rounded(px(2.0)).bg(color)
-        }))
+            ((0.18 + (phase as f32) * 0.048 + wave * 0.26) * build).clamp(0.14, 0.96)
+        })
+        .collect();
+    let beats: [f32; 4] = [0.22, 0.44, 0.66, 0.84];
+    let split_frac = 0.44_f32;
+
+    let played_col = match theme.mode {
+        ThemeMode::Dark => hexa(0x7cc8ffdd),
+        ThemeMode::Light => hexa(0x1b5698dd),
+    };
+    let unplayed_col = match theme.mode {
+        ThemeMode::Dark => hexa(0x73829a78),
+        ThemeMode::Light => hexa(0x69748870),
+    };
+    let beat_col = match theme.mode {
+        ThemeMode::Dark => hexa(0x58e4b5ee),
+        ThemeMode::Light => hexa(0x13885cee),
+    };
+    let baseline_col = match theme.mode {
+        ThemeMode::Dark => hexa(0xffffff14),
+        ThemeMode::Light => hexa(0x12161f18),
+    };
+
+    machined_well(theme, 12.0)
+        .w_full()
+        .h(px(44.0))
+        .relative()
+        .overflow_hidden()
+        .child(
+            canvas(
+                |_bounds, _window, _cx| (),
+                move |bounds, (), window, _cx| {
+                    let w = f32::from(bounds.size.width).max(24.0);
+                    let h = f32::from(bounds.size.height).max(16.0);
+                    let pad_x = 12.0_f32;
+                    let usable_w = (w - 2.0 * pad_x).max(8.0);
+                    let mid_y = bounds.origin.y + px(h * 0.5);
+
+                    // Subtle horizontal centerline
+                    let mut base_pb = PathBuilder::stroke(px(1.0));
+                    base_pb.move_to(point(bounds.origin.x + px(pad_x), mid_y));
+                    base_pb.line_to(point(bounds.origin.x + px(w - pad_x), mid_y));
+                    if let Ok(path) = base_pb.build() {
+                        window.paint_path(path, baseline_col);
+                    }
+
+                    // Three-pass razor-fine 1.8px vertical hairline bars
+                    let mut pb_played = PathBuilder::stroke(px(1.8));
+                    let mut pb_unplayed = PathBuilder::stroke(px(1.8));
+                    let mut pb_beat = PathBuilder::stroke(px(2.0));
+                    let count = samples.len().max(1);
+                    let mut has_played = false;
+                    let mut has_unplayed = false;
+                    let mut has_beat = false;
+
+                    for (idx, amp) in samples.iter().enumerate() {
+                        let frac = (idx as f32 + 0.5) / (count as f32);
+                        let x = bounds.origin.x + px(pad_x + frac * usable_w);
+                        let near_beat = beats.iter().any(|&b| (b - frac).abs() < 0.015);
+                        let peak = if near_beat { amp.max(0.84) } else { *amp };
+                        let half_h = (peak * (h * 0.36)).max(2.5);
+                        if near_beat {
+                            pb_beat.move_to(point(x, mid_y - px(half_h)));
+                            pb_beat.line_to(point(x, mid_y + px(half_h)));
+                            has_beat = true;
+                        } else if frac <= split_frac {
+                            pb_played.move_to(point(x, mid_y - px(half_h)));
+                            pb_played.line_to(point(x, mid_y + px(half_h)));
+                            has_played = true;
+                        } else {
+                            pb_unplayed.move_to(point(x, mid_y - px(half_h)));
+                            pb_unplayed.line_to(point(x, mid_y + px(half_h)));
+                            has_unplayed = true;
+                        }
+                    }
+
+                    if has_unplayed && let Ok(path) = pb_unplayed.build() {
+                        window.paint_path(path, unplayed_col);
+                    }
+                    if has_played && let Ok(path) = pb_played.build() {
+                        window.paint_path(path, played_col);
+                    }
+                    if has_beat && let Ok(path) = pb_beat.build() {
+                        window.paint_path(path, beat_col);
+                    }
+                },
+            )
+            .size_full(),
+        )
 }
 
 fn render_no_matches(

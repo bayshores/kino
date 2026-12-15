@@ -239,8 +239,8 @@ pub enum OverlayEvent {
 /// with a high-opacity ground so overlay text stays crisp over busy video or drawer layers.
 fn overlay_glass_sheet(theme: &KinoTheme, radius: f32) -> Div {
     let backing = match theme.mode {
-        ThemeMode::Dark => hexa(0x0a0e17f2),
-        ThemeMode::Light => hexa(0xfbfcfffa),
+        ThemeMode::Dark => hexa(0x080c15fb),
+        ThemeMode::Light => hexa(0xf8fafefc),
     };
     liquid_glass_sheet(theme, radius)
         .bg(backing)
@@ -664,7 +664,7 @@ where
     F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let panel_w = (window_w - 32.0).clamp(320.0, 720.0);
-    let max_body_h = (window_h - 168.0).clamp(220.0, 520.0);
+    let max_body_h = (window_h - 140.0).clamp(220.0, 660.0);
     let two_cols = panel_w >= 580.0;
 
     let groups: [(&str, &[(&str, &str)]); 5] = [
@@ -726,8 +726,8 @@ where
         .collect();
 
     let body = if two_cols {
-        let mut left = div().flex_1().min_w(px(0.0)).flex().flex_col().gap(px(18.0));
-        let mut right = div().flex_1().min_w(px(0.0)).flex().flex_col().gap(px(18.0));
+        let mut left = div().flex_1().min_w(px(0.0)).flex().flex_col().gap(px(14.0));
+        let mut right = div().flex_1().min_w(px(0.0)).flex().flex_col().gap(px(14.0));
         for (i, card) in group_cards.into_iter().enumerate() {
             if i % 2 == 0 {
                 left = left.child(card);
@@ -748,7 +748,7 @@ where
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(18.0))
+            .gap(px(14.0))
             .children(group_cards)
     };
 
@@ -801,7 +801,7 @@ where
                         .max_h(px(max_body_h))
                         .overflow_y_scroll()
                         .px(px(20.0))
-                        .pb(px(20.0))
+                        .pb(px(16.0))
                         .child(body),
                 ),
         )
@@ -813,9 +813,9 @@ fn render_shortcut_group(
     theme: &KinoTheme,
     fonts: &BundledFonts,
 ) -> Div {
-    let mut group = div().w_full().flex().flex_col().gap(px(4.0)).child(
+    let mut group = div().w_full().flex().flex_col().gap(px(2.0)).child(
         div()
-            .pb(px(4.0))
+            .pb(px(2.0))
             .font_family(fonts.display.clone())
             .text_size(px(Geometry::TEXT_ROW_TITLE))
             .font_weight(FontWeight::SEMIBOLD)
@@ -827,7 +827,7 @@ fn render_shortcut_group(
         group = group.child(
             div()
                 .w_full()
-                .h(px(32.0))
+                .h(px(28.0))
                 .flex_shrink_0()
                 .px(px(8.0))
                 .rounded(px(8.0))
@@ -1562,7 +1562,9 @@ where
         .absolute()
         .inset_0()
         .bg(theme.modal_backdrop())
-        .p(px(28.0))
+        .pt(px(Geometry::TOPBAR_H + 16.0))
+        .pb(px(28.0))
+        .px(px(28.0))
         .flex()
         .items_center()
         .justify_center()

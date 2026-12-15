@@ -49,13 +49,13 @@ use crate::stage::{
 use crate::state::{
     ActiveRender, AppScreen, AppState, ChatMessage, CloseOverlay, DecisionKind, DrawerTab,
     GoProjects, GoSettings, GoStudioLibrary, GoStudioReferences, GoYourVideo, NewVideoPopover,
-    OpenPalette, OverlayState, ProjectMeta, ReactionKind, ReactionMark, SettingsSection,
-    ShareLinkItem, StageBackgroundMode, StageMode, StageMotionMode, StartRender, StepBack,
-    StepForward, StudioTab, ToggleDrawer, ToggleFollowAgent, TogglePlay, ToggleShortcuts,
+    OpenPalette, OverlayState, ProjectMeta, ReactionKind, ReactionMark, ReferencePayload,
+    SettingsSection, ShareLinkItem, StageBackgroundMode, StageMode, StageMotionMode, StartRender,
+    StepBack, StepForward, StudioTab, ToggleDrawer, ToggleFollowAgent, TogglePlay, ToggleShortcuts,
     ToggleTheme, ToggleTimeline, UndoTurn, VoiceState, format_short_time,
 };
 use crate::statusbar::render_statusbar;
-use crate::studio::{StudioEvent, render_studio_with};
+use crate::studio::{StudioEvent, render_studio_with_focus};
 use crate::theme::{Breakpoint, BundledFonts, Geometry, KinoTheme, ThemeMode, ThemePreference};
 use crate::timeline::{TimelineEvent, render_timeline_with};
 use crate::topbar::{TopbarEvent, TopbarHoverState, render_topbar_interactive};
@@ -2358,8 +2358,9 @@ impl KinoWorkspaceView {
         match event {
             StudioEvent::SelectTab(tab) => {
                 self.state.screen = AppScreen::Studio(tab);
-                self.active_field = ActiveTextField::StudioSearch;
-                self.pending_focus_window = true;
+                if self.active_field == ActiveTextField::StudioSearch {
+                    self.active_field = ActiveTextField::None;
+                }
             }
             StudioEvent::FocusSearch => {
                 self.active_field = ActiveTextField::StudioSearch;
@@ -2367,11 +2368,20 @@ impl KinoWorkspaceView {
             }
             StudioEvent::ClearQuery => {
                 self.state.studio_query.clear();
+                if self.active_field == ActiveTextField::StudioSearch {
+                    self.active_field = ActiveTextField::None;
+                }
             }
             StudioEvent::ToggleInVideoOnly => {
                 self.state.studio_in_video_only = !self.state.studio_in_video_only;
+                if self.active_field == ActiveTextField::StudioSearch {
+                    self.active_field = ActiveTextField::None;
+                }
             }
             StudioEvent::TogglePick(id) => {
+                if self.active_field == ActiveTextField::StudioSearch {
+                    self.active_field = ActiveTextField::None;
+                }
                 if let Some(pos) = self.state.studio_picks.iter().position(|p| p == &id) {
                     self.state.studio_picks.remove(pos);
                 } else {
@@ -2379,12 +2389,21 @@ impl KinoWorkspaceView {
                 }
             }
             StudioEvent::SelectSpecimen(id) => {
+                if self.active_field == ActiveTextField::StudioSearch {
+                    self.active_field = ActiveTextField::None;
+                }
                 self.state.studio_selected_id = Some(id);
             }
             StudioEvent::SelectCategory(cat) => {
+                if self.active_field == ActiveTextField::StudioSearch {
+                    self.active_field = ActiveTextField::None;
+                }
                 self.state.studio_category = cat;
             }
             StudioEvent::SetSpeedPct(pct) => {
+                if self.active_field == ActiveTextField::StudioSearch {
+                    self.active_field = ActiveTextField::None;
+                }
                 self.state.studio_speed_pct = pct.clamp(50, 200);
             }
             StudioEvent::AskPicked => {
@@ -2432,8 +2451,59 @@ impl KinoWorkspaceView {
                 self.refresh_preview_frame();
             }
             StudioEvent::PreviewReference(id) => {
-                if let Some(item) = self.state.studio_references.iter().find(|r| r.id == id) {
-                    self.state.status_flash = Some(format!("Previewing {}.", item.title));
+                if let Some(item) = self
+                    .state
+                    .studio_references
+                    .iter()
+                    .find(|r| r.id == id)
+                    .cloned()
+                {
+                    let duration_secs = parse_duration_label_secs(&item.duration_label);
+                    let seed = item
+                        .id
+                        .bytes()
+                        .fold(17u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32));
+                    let waveform_peaks: Vec<f32> = (0..36)
+                        .map(|idx| {
+                            let phase = ((idx as u32).wrapping_mul(17).wrapping_add(seed)) % 13;
+                            let wave = ((idx as f32) * 0.28).sin().abs();
+                            let frac = (idx as f32) / 36.0;
+                            let env = if (0.25..=0.75).contains(&frac) { 0.95 } else { 0.62 };
+                            ((0.20 + (phase as f32) * 0.048 + wave * 0.24) * env).clamp(0.16, 0.96)
+                        })
+                        .collect();
+                    let tempo_label = if item.title.to_ascii_uppercase().contains("BPM") {
+                        item.title
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .windows(2)
+                            .find(|w| w[1].eq_ignore_ascii_case("BPM"))
+                            .map(|w| format!("{} BPM", w[0]))
+                            .unwrap_or_else(|| "120 BPM".to_string())
+                    } else {
+                        "120 BPM".to_string()
+                    };
+                    let title = item.title.clone();
+                    self.state.reference = Some(ReferencePayload {
+                        title: item.title,
+                        source_label: item.kind_label,
+                        duration_secs,
+                        tempo_label,
+                        mood_label: "Saved Studio reference".to_string(),
+                        reason: item.note,
+                        playing: true,
+                        playhead_secs: 0.0,
+                        waveform_peaks,
+                        beat_markers: vec![0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875],
+                    });
+                    self.state.screen = AppScreen::YourVideo;
+                    self.state.stage_mode = StageMode::Reference;
+                    self.state.home_vault_open = false;
+                    self.state.playing = false;
+                    self.state.status_flash = Some(format!("Previewing {title}."));
+                    self.active_field = ActiveTextField::None;
+                    self.sync_ambient_player(cx);
+                    self.sync_playback_loop(cx);
                 }
             }
             StudioEvent::UseReference(id) => {
@@ -2441,7 +2511,14 @@ impl KinoWorkspaceView {
                     let title = item.title.clone();
                     self.state.status_flash = Some(format!("Attached {title} to project."));
                     self.state.screen = AppScreen::YourVideo;
+                    self.state.stage_mode = StageMode::Live;
+                    self.state.home_vault_open = false;
+                    self.state.drawer_open = true;
+                    self.state.drawer_idle_rail = false;
+                    self.state.drawer_tab = DrawerTab::Chat;
+                    self.active_field = ActiveTextField::None;
                     self.sync_ambient_player(cx);
+                    self.refresh_preview_frame();
                     self.send_bridge_cmd(UiCommand::SendChat {
                         text: format!("Use reference {title} in this video."),
                         frame_time: None,
@@ -3329,11 +3406,12 @@ impl KinoWorkspaceView {
             }
             AppScreen::Studio(_) => {
                 let entity = cx.entity().clone();
-                render_studio_with(
+                render_studio_with_focus(
                     &self.state,
                     theme,
                     &self.fonts,
                     viewport_w,
+                    self.active_field == ActiveTextField::StudioSearch,
                     move |event, _window, cx| {
                         entity.update(cx, |view, cx| {
                             view.handle_studio_event(event, cx);
@@ -4509,6 +4587,19 @@ pub fn build_synthetic_preview_image(
     }
 
     rgba_to_render_image(w, h, &rgba).expect("synthetic preview buffer valid")
+}
+
+fn parse_duration_label_secs(label: &str) -> f64 {
+    let trimmed = label.trim();
+    if let Some((min_s, sec_s)) = trimmed.split_once(':')
+        && let (Ok(m), Ok(s)) = (min_s.trim().parse::<f64>(), sec_s.trim().parse::<f64>())
+    {
+        return (m * 60.0 + s).clamp(1.0, 3600.0);
+    }
+    if let Ok(secs) = trimmed.trim_end_matches('s').trim().parse::<f64>() {
+        return secs.clamp(1.0, 3600.0);
+    }
+    24.0
 }
 
 #[cfg(test)]
