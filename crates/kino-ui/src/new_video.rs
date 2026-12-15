@@ -1,9 +1,9 @@
-//! `New Video` First-Open stage with bundled Blender Stage Themes and 5 Tahoe liquid-glass docks.
+//! Home: the first screen. One prompt card, a Start button, starter chips and the videos pill,
+//! over the chosen Home stage backdrop.
 //!
 //! Loads `manifest.json`, `poster.webp`, and `hero.svg` (rasterized once at HiDPI via GPUI's
 //! `SvgRenderer` and cached in a bounded map) from bundled `assets/stage-themes/<id>/` or
 //! user-installed `<data_dir>/stage-themes/<id>/`.
-//! Zero yellow buttons, zero flat white buttons, zero 1px hairline dividers, and zero arrows.
 
 use std::collections::HashMap;
 use std::fs;
@@ -12,20 +12,20 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui::{
     AnyElement, Div, ElementId, FontWeight, Hsla, Image, ImageFormat, MouseButton, ObjectFit,
-    RenderImage, SharedString, Stateful, SvgRenderer, div, img, linear_color_stop,
-    linear_gradient, prelude::*, px,
+    RenderImage, SharedString, Stateful, SvgRenderer, div, img, linear_color_stop, linear_gradient,
+    prelude::*, px,
 };
 use kino_schema::strip_banned_cta_glyphs;
 use serde::Deserialize;
 
 use crate::components::{
     CrystalTone, OpticalMaterial, agent_signal_mark, aspect_icon_mark, chevron_down_mark,
-    chevron_up_mark, optical_cta_button, optical_surface_backdrop, starter_icon_mark,
+    chevron_up_mark, optical_surface_backdrop, start_diamond_mark,
 };
-use crate::input::{render_editable_line, render_editable_multiline};
+use crate::input::render_editable_multiline;
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{
-    AppState, DockLayout, NewVideoPopover, StageBackgroundMode, StageMotionMode, stage_theme_by_id,
+    AppState, NewVideoPopover, StageBackgroundMode, StageMotionMode, stage_theme_by_id,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, hex, hexa};
 
@@ -55,8 +55,13 @@ pub fn starter_prompt_text(label: &str) -> &'static str {
 }
 
 const MAX_CACHED_STAGE_THEMES: usize = 24;
-/// Unified height for every control inside a Home dock row (matches `BTN_PRIMARY_H = 36px`).
-const DOCK_CTRL_H: f32 = Geometry::BTN_PRIMARY_H;
+/// Height of every chip inside the prompt card.
+const DOCK_CTRL_H: f32 = 32.0;
+/// Prompt card and Start button sizes at full width.
+const CARD_MAX_W: f32 = 668.0;
+const CARD_H: f32 = 126.0;
+const START_W: f32 = 146.0;
+const COMPOSER_GAP: f32 = 14.0;
 
 /// Adaptive ink & pill palette for Home floating surfaces:
 /// Over dark Blender stage footage (`over_stage = true`), surfaces stay smoked translucent
@@ -173,11 +178,7 @@ pub fn locate_stage_theme_dir(theme_id: &str) -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(macos_dir) = exe.parent()
     {
-        candidates.push(
-            macos_dir
-                .join("../Resources/stage-themes")
-                .join(theme_id),
-        );
+        candidates.push(macos_dir.join("../Resources/stage-themes").join(theme_id));
     }
 
     candidates.into_iter().find(|path| path.is_dir())
@@ -208,7 +209,9 @@ fn decode_poster_image(path: &Path) -> Option<Arc<RenderImage>> {
         _ => ImageFormat::Webp,
     };
     let renderer = SvgRenderer::new(Arc::new(()));
-    Image::from_bytes(format, bytes).to_image_data(renderer).ok()
+    Image::from_bytes(format, bytes)
+        .to_image_data(renderer)
+        .ok()
 }
 
 fn rasterize_hero_svg(path: &Path) -> Option<Arc<RenderImage>> {
@@ -379,8 +382,6 @@ pub fn render_new_video_with_motion(
     let palette = DockPalette::for_stage(has_backdrop, theme);
 
     let pad_x = if width < 680.0 { 16.0 } else { 32.0 };
-    let pad_top = Geometry::TOPBAR_H + 16.0;
-    let pad_bottom = if height < 520.0 { 16.0 } else { 26.0 };
 
     let mut root = div()
         .w(px(width))
@@ -395,9 +396,7 @@ pub fn render_new_video_with_motion(
 
     // Backdrop layer 1: static `poster.webp` sits underneath so there is zero blank flash
     // before the live video surface decodes its first frame.
-    if !is_plain
-        && let Some(poster) = assets.poster.clone()
-    {
+    if !is_plain && let Some(poster) = assets.poster.clone() {
         root = root.child(
             div()
                 .absolute()
@@ -408,10 +407,14 @@ pub fn render_new_video_with_motion(
     }
 
     // Backdrop layer 2: live ambient Blender loop when motion is enabled.
-    if allow_motion
-        && let Some(surface_el) = ambient_surface
-    {
-        root = root.child(div().absolute().inset_0().overflow_hidden().child(surface_el));
+    if allow_motion && let Some(surface_el) = ambient_surface {
+        root = root.child(
+            div()
+                .absolute()
+                .inset_0()
+                .overflow_hidden()
+                .child(surface_el),
+        );
     }
 
     // Dark layer scrim (0..=70% user-controlled in Settings -> Appearance) plus smooth vertical
@@ -425,20 +428,14 @@ pub fn render_new_video_with_motion(
                     .bg(theme.scrim_color(state.settings.scrim_pct)),
             );
         }
-        root = root
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(160.0))
-                    .bg(linear_gradient(
-                        180.0,
-                        linear_color_stop(hexa(0x05070c66), 0.0),
-                        linear_color_stop(hexa(0x05070c00), 1.0),
-                    )),
-            )
+        root =
+            root.child(div().absolute().top_0().left_0().right_0().h(px(160.0)).bg(
+                linear_gradient(
+                    180.0,
+                    linear_color_stop(hexa(0x05070c66), 0.0),
+                    linear_color_stop(hexa(0x05070c00), 1.0),
+                ),
+            ))
             .child(
                 div()
                     .absolute()
@@ -454,84 +451,118 @@ pub fn render_new_video_with_motion(
             );
     }
 
-    let hero_el = render_hero_wording(&assets, has_backdrop, width, height, theme, fonts);
     let avail_w = (width - pad_x * 2.0).max(300.0);
-    let cta_label = strip_banned_cta_glyphs(&assets.cta, state.settings.dock_layout.cta_label());
+    let small_h = height < 620.0;
+    let vault_h = if small_h { 48.0 } else { 60.0 };
+    let vault_bottom = if small_h { 16.0 } else { 34.0 };
 
-    let dock_el = match state.settings.dock_layout {
-        DockLayout::TahoeGlass => render_dock_tahoe_glass(
-            state,
-            &assets.placeholder,
-            &cta_label,
-            avail_w,
-            palette,
-            theme,
-            fonts,
-            prompt_focused,
-            on_focus_prompt,
-            on_event,
-        ),
-        DockLayout::SplitIslands => render_dock_split_islands(
-            state,
-            &assets.placeholder,
-            &cta_label,
-            avail_w,
-            palette,
-            theme,
-            fonts,
-            prompt_focused,
-            on_focus_prompt,
-            on_event,
-        ),
-        DockLayout::TwoTierConsole => render_dock_two_tier_console(
-            state,
-            &assets.placeholder,
-            &cta_label,
-            avail_w,
-            palette,
-            theme,
-            fonts,
-            prompt_focused,
-            on_focus_prompt,
-            on_event,
-        ),
-        DockLayout::SculptedCradle => render_dock_sculpted_cradle(
-            state,
-            &assets.placeholder,
-            &cta_label,
-            avail_w,
-            palette,
-            theme,
-            fonts,
-            prompt_focused,
-            on_focus_prompt,
-            on_event,
-        ),
-        DockLayout::WhisperRail => render_dock_whisper_rail(
-            state,
-            &assets.placeholder,
-            &cta_label,
-            avail_w,
-            width,
-            palette,
-            theme,
-            fonts,
-            prompt_focused,
-            on_focus_prompt,
-            on_event,
-        ),
+    // Prompt card and Start button sit side by side when there is room, stacked otherwise.
+    let side_by_side = avail_w >= 600.0;
+    let card_w = if side_by_side {
+        (avail_w - START_W - COMPOSER_GAP).min(CARD_MAX_W)
+    } else {
+        avail_w.min(CARD_MAX_W)
     };
+    let card_h = CARD_H
+        + if state.new_video_attachments.is_empty() {
+            0.0
+        } else {
+            36.0
+        };
+    let composer_h = if side_by_side {
+        card_h
+    } else {
+        card_h + 12.0 + 54.0
+    };
+    let chips_h = if avail_w < 660.0 { 76.0 } else { 34.0 };
+    let chips_gap = if small_h { 16.0 } else { 30.0 };
 
-    let mut content = div()
+    let tagline_chars = assets.tagline.chars().count().max(1) as f32;
+    let hero_size = (width * 0.054)
+        .min(avail_w / (tagline_chars * 0.58))
+        .clamp(30.0, 78.0);
+    let hero_h = hero_size * 1.3;
+
+    // Vertical placement: the group sits a little above the middle of the free area.
+    let top_limit = Geometry::TOPBAR_H + 16.0;
+    let bottom_limit = height - vault_bottom - vault_h - 20.0;
+    let room = bottom_limit - top_limit;
+    let show_chips = room >= composer_h + chips_gap + chips_h;
+    let below_h = composer_h + if show_chips { chips_gap + chips_h } else { 0.0 };
+    let show_hero = room >= below_h + hero_h + 20.0;
+    let hero_gap = if room >= below_h + hero_h + 62.0 {
+        (height * 0.069).clamp(20.0, 62.0)
+    } else {
+        20.0
+    };
+    let group_h = below_h + if show_hero { hero_h + hero_gap } else { 0.0 };
+    let group_top = top_limit + ((room - group_h) * 0.4).max(0.0);
+    let composer_top = group_top + if show_hero { hero_h + hero_gap } else { 0.0 };
+
+    let mut group = div()
         .absolute()
-        .inset_0()
-        .px(px(pad_x))
-        .pt(px(pad_top))
-        .pb(px(pad_bottom))
+        .left(px(pad_x))
+        .right(px(pad_x))
+        .top(px(group_top))
         .flex()
         .flex_col()
-        .justify_between()
         .items_center();
+
+    if show_hero {
+        group = group.child(
+            render_hero_wording(
+                &assets.tagline,
+                hero_size,
+                hero_h,
+                has_backdrop,
+                theme,
+                fonts,
+            )
+            .mb(px(hero_gap)),
+        );
+    }
+
+    let card = render_prompt_card(
+        state,
+        &assets.placeholder,
+        card_w,
+        card_h,
+        palette,
+        theme,
+        fonts,
+        prompt_focused,
+        on_focus_prompt,
+        on_event,
+    );
+    let composer = if side_by_side {
+        div()
+            .flex()
+            .flex_row()
+            .gap(px(COMPOSER_GAP))
+            .child(card)
+            .child(start_video_button(
+                state, START_W, card_h, false, theme, fonts, on_event,
+            ))
+    } else {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(card)
+            .child(start_video_button(
+                state, card_w, 54.0, true, theme, fonts, on_event,
+            ))
+    };
+    group = group.child(composer);
+
+    if show_chips {
+        group = group.child(
+            render_starters_rail(state, palette, theme, fonts, on_event)
+                .mt(px(chips_gap))
+                .max_w(px(avail_w.min(CARD_MAX_W + COMPOSER_GAP + START_W + 80.0))),
+        );
+    }
+    root = root.child(group);
 
     // Easter-egg unlock confirmation chip
     if let Some(banner) = &state.stage_unlock_banner {
@@ -540,81 +571,65 @@ pub fn render_new_video_with_motion(
             sheet: false,
             over_stage: has_backdrop,
         };
-        content = content.child(
-            div()
-                .id("nv-unlock-banner")
-                .relative()
-                .h(px(32.0))
-                .px(px(14.0))
-                .rounded(px(999.0))
-                .flex()
-                .items_center()
-                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(palette.ink)
-                .cursor_pointer()
-                .on_click(move |_, _, _| {
-                    if let Some(h) = &cb {
-                        h(StageEvent::DismissUnlockBanner);
-                    }
-                })
-                .child(optical_surface_backdrop(chip_mat, 999.0, theme))
-                .child(banner.clone()),
-        );
-    }
-
-    // Center / left-aligned hero band (never shifts when a dock popover opens)
-    let mut hero_wrap = div()
-        .w_full()
-        .flex_1()
-        .min_h(px(60.0))
-        .flex()
-        .flex_col()
-        .justify_center();
-    if assets.left_aligned && width >= 820.0 {
-        hero_wrap = hero_wrap.items_start().pl(px((width * 0.16).min(240.0)));
-    } else {
-        hero_wrap = hero_wrap.items_center();
-    }
-    content = content.child(hero_wrap.child(hero_el));
-
-    // Bottom dock stack + Pull-Up Videos Vault pill (H2-v2).
-    // Popover is rendered in its own floating overlay layer below so this stack never jumps.
-    let mut bottom_stack = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(14.0))
-        .child(dock_el);
-    if !state.home_vault_open {
-        bottom_stack = bottom_stack.child(render_vault_pull_pill(state, palette, theme, on_event));
-    }
-    content = content.child(bottom_stack);
-
-    // WhisperRail right-side floating mode stack when window is wide enough
-    if state.settings.dock_layout == DockLayout::WhisperRail && width >= 980.0 {
-        let rail = render_whisper_side_rail(state, palette, theme, on_event);
-        root = root.child(content).child(
+        root = root.child(
             div()
                 .absolute()
-                .right(px(28.0))
-                .top(px(0.0))
-                .bottom(px(0.0))
+                .left_0()
+                .right_0()
+                .top(px(top_limit))
                 .flex()
-                .items_center()
-                .child(rail),
+                .justify_center()
+                .child(
+                    div()
+                        .id("nv-unlock-banner")
+                        .relative()
+                        .h(px(32.0))
+                        .px(px(14.0))
+                        .rounded(px(999.0))
+                        .flex()
+                        .items_center()
+                        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.ink)
+                        .cursor_pointer()
+                        .on_click(move |_, _, _| {
+                            if let Some(h) = &cb {
+                                h(StageEvent::DismissUnlockBanner);
+                            }
+                        })
+                        .child(optical_surface_backdrop(chip_mat, 999.0, theme))
+                        .child(banner.clone()),
+                ),
         );
-    } else {
-        root = root.child(content);
     }
 
-    // Floating anchored Liquid Glass popover (Format / FPS / Agent) with click-outside backdrop
-    // dismissal and smooth reveal, rendered above content so hero & dock never shift.
+    // The videos pill rests at the bottom; it hides while the videos panel is open.
+    if !state.home_vault_open {
+        root = root.child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(vault_bottom))
+                .flex()
+                .justify_center()
+                .child(render_vault_pull_pill(
+                    state,
+                    (avail_w).min(332.0),
+                    vault_h,
+                    palette,
+                    theme,
+                    fonts,
+                    on_event,
+                )),
+        );
+    }
+
+    // Format, frame rate and agent pickers float just above the prompt card.
     if let Some(popover_layer) = render_floating_popover_layer(
         state,
         width,
-        pad_bottom,
+        (height - composer_top + 12.0).max(16.0),
         popover_t,
         palette,
         theme,
@@ -628,46 +643,40 @@ pub fn render_new_video_with_motion(
 }
 
 fn render_hero_wording(
-    assets: &CachedStageThemeAssets,
+    tagline: &str,
+    size: f32,
+    box_h: f32,
     has_backdrop: bool,
-    width: f32,
-    height: f32,
     theme: &KinoTheme,
     fonts: &BundledFonts,
 ) -> Div {
-    let max_w = (width * 0.44).clamp(240.0, 500.0);
-    let max_h = (height * 0.22).clamp(72.0, 168.0);
-
-    if let Some(hero) = assets.hero.clone() {
-        return div()
-            .w(px(max_w))
-            .h(px(max_h))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                img(hero)
-                    .max_w(px(max_w))
-                    .max_h(px(max_h))
-                    .object_fit(ObjectFit::Contain),
-            );
-    }
-
-    let ink = if has_backdrop { hex(0xf2f4f8) } else { theme.fg0 };
+    let ink = if has_backdrop {
+        hexa(0xfffffff2)
+    } else {
+        theme.fg0
+    };
     div()
+        .h(px(box_h))
+        .flex()
+        .items_center()
+        .justify_center()
         .font_family(fonts.display.clone())
-        .text_size(px((width * 0.044).clamp(32.0, 54.0)))
+        .text_size(px(size))
         .font_weight(FontWeight::EXTRA_BOLD)
         .text_color(ink)
-        .child(assets.tagline.clone())
+        .whitespace_nowrap()
+        .child(tagline.to_string())
 }
 
-/// Sculpted Pen `H2-v2` Pull-Up Vault Pill (`h=48px, r=999px, px=18px, gap=12px`) with
-/// 3 overlapping stepped mini-frames, bold video count, and crisp stacked chevron.
+/// The pill at the bottom of Home that opens the videos panel: three stacked frames, the
+/// count, and an up chevron.
 fn render_vault_pull_pill(
     state: &AppState,
+    pill_w: f32,
+    pill_h: f32,
     palette: DockPalette,
     theme: &KinoTheme,
+    fonts: &BundledFonts,
     on_event: Option<&StageEventHandler>,
 ) -> Stateful<Div> {
     let active_count = state.projects.iter().filter(|p| !p.trashed).count();
@@ -686,8 +695,8 @@ fn render_vault_pull_pill(
         (
             hexa(0x131926e0),
             hexa(0x1b2436eb),
-            theme.auro_sapphire_top,
-            theme.auro_sapphire_bottom,
+            hexa(0x2a3a55f0),
+            hexa(0x101828f0),
         )
     } else {
         (
@@ -698,7 +707,7 @@ fn render_vault_pull_pill(
         )
     };
     let (rim_back, rim_mid, rim_front) = if palette.over_stage {
-        (hexa(0xffffff55), hexa(0xffffff77), hexa(0xffffffaa))
+        (hexa(0xffffff44), hexa(0xffffff66), hexa(0xffffff99))
     } else {
         (
             theme.glass_rim.opacity(0.65),
@@ -707,70 +716,44 @@ fn render_vault_pull_pill(
         )
     };
 
-    // Three overlapping stepped mini cinema frames (30x19 -> 32x21 -> 34x23, r=6)
+    let fh = (pill_h - 24.0).clamp(22.0, 36.0);
+    let frame = |left: f32, inset: f32, fill: Hsla, rim: Hsla| {
+        div()
+            .absolute()
+            .left(px(left))
+            .top(px(inset))
+            .w(px((fh - inset * 2.0) * 1.5))
+            .h(px(fh - inset * 2.0))
+            .rounded(px(7.0))
+            .bg(fill)
+            .border_1()
+            .border_color(rim)
+    };
     let stepped_frames = div()
-        .w(px(54.0))
-        .h(px(26.0))
+        .w(px(fh * 1.5 + 40.0))
+        .h(px(fh))
         .relative()
         .flex_shrink_0()
-        .child(
-            div()
-                .absolute()
-                .left(px(0.0))
-                .top(px(5.0))
-                .w(px(30.0))
-                .h(px(19.0))
-                .rounded(px(6.0))
-                .bg(back_fill)
-                .border_1()
-                .border_color(rim_back),
-        )
-        .child(
-            div()
-                .absolute()
-                .left(px(10.0))
-                .top(px(3.0))
-                .w(px(32.0))
-                .h(px(21.0))
-                .rounded(px(6.0))
-                .bg(mid_fill)
-                .border_1()
-                .border_color(rim_mid),
-        )
-        .child(
-            div()
-                .absolute()
-                .left(px(20.0))
-                .top(px(1.5))
-                .w(px(34.0))
-                .h(px(23.0))
-                .rounded(px(6.0))
-                .bg(linear_gradient(
-                    160.0,
-                    linear_color_stop(front_top, 0.0),
-                    linear_color_stop(front_bot, 1.0),
-                ))
-                .border_1()
-                .border_color(rim_front),
-        );
-
-    let stacked_chevron = div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .child(chevron_up_mark(palette.ink_mid))
-        .child(div().mt(px(-2.0)).child(chevron_up_mark(palette.ink_muted)));
+        .child(frame(0.0, 4.0, back_fill, rim_back))
+        .child(frame(18.0, 2.0, mid_fill, rim_mid))
+        .child(frame(40.0, 0.0, front_bot, rim_front).bg(linear_gradient(
+            160.0,
+            linear_color_stop(front_top, 0.0),
+            linear_color_stop(front_bot, 1.0),
+        )));
 
     div()
         .id("home-vault-pull-pill")
         .relative()
-        .h(px(48.0))
-        .px(px(18.0))
+        .w(px(pill_w))
+        .h(px(pill_h))
+        .pl(px(12.0))
+        .pr(px(22.0))
         .rounded(px(999.0))
         .flex()
         .flex_row()
         .items_center()
+        .justify_between()
         .gap(px(12.0))
         .cursor_pointer()
         .hover(|s| s.opacity(0.95))
@@ -784,13 +767,21 @@ fn render_vault_pull_pill(
         .child(stepped_frames)
         .child(
             div()
-                .text_size(px(13.5))
-                .font_weight(FontWeight::BOLD)
-                .text_color(palette.ink)
-                .whitespace_nowrap()
-                .child(label),
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .font_family(fonts.display.clone())
+                        .text_size(px(14.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(palette.ink)
+                        .whitespace_nowrap()
+                        .child(label),
+                )
+                .child(chevron_up_mark(palette.ink_mid)),
         )
-        .child(stacked_chevron)
 }
 
 /// Optical Tahoe Liquid Glass surface shell for Home composer docks and popovers.
@@ -809,13 +800,12 @@ fn glass_shell(theme: &KinoTheme, sheet: bool, over_stage: bool, radius: f32) ->
         .child(optical_surface_backdrop(mat, effective_radius, theme))
 }
 
-/// Individual floating `LiquidGlass` capability/starter pills (`h=34px, r=999px, px=15px, gap=10px`).
-/// Selected starter lights up with `AuroFlow(Sapphire)` and crisp white bold text.
+/// Starter chips under the prompt card. Clicking one fills the prompt with a starting idea.
 fn render_starters_rail(
     state: &AppState,
     palette: DockPalette,
     theme: &KinoTheme,
-    compact: bool,
+    fonts: &BundledFonts,
     on_event: Option<&StageEventHandler>,
 ) -> Div {
     let mut rail = div()
@@ -825,123 +815,56 @@ fn render_starters_rail(
         .flex_wrap()
         .items_center()
         .justify_center()
-        .gap(px(if compact { 7.0 } else { 10.0 }));
+        .gap(px(8.0));
 
     for (idx, label) in NEW_VIDEO_STARTERS.iter().enumerate() {
         let active = state.new_video_selected_starter == Some(idx);
         let cb = on_event.cloned();
         let chosen = (*label).to_string();
-        let mat = if active {
-            OpticalMaterial::AuroFlow(CrystalTone::Sapphire)
-        } else {
-            OpticalMaterial::LiquidGlass {
-                sheet: false,
-                over_stage: palette.over_stage,
-            }
+        let (fill, rim, fg) = match (palette.over_stage, active) {
+            (true, true) => (hexa(0xffffff1e), hexa(0xffffff66), hex(0xffffff)),
+            (true, false) => (hexa(0x090d1678), hexa(0xffffff24), hex(0xc5d2e6)),
+            (false, true) => (palette.pill_hover, theme.fg2, theme.fg0),
+            (false, false) => (palette.pill_bg, palette.pill_border, palette.ink_mid),
         };
-        let fg = if active {
-            theme.sapphire_ink
+        let hover_fill = if palette.over_stage {
+            hexa(0xffffff16)
         } else {
-            palette.ink
+            palette.pill_hover
         };
 
         rail = rail.child(
             div()
-                .id(ElementId::Name(SharedString::from(format!("nv-starter-{idx}"))))
-                .relative()
-                .h(px(if compact { 32.0 } else { 34.0 }))
-                .px(px(if compact { 12.0 } else { 15.0 }))
+                .id(ElementId::Name(SharedString::from(format!(
+                    "nv-starter-{idx}"
+                ))))
+                .h(px(34.0))
+                .px(px(15.0))
                 .rounded(px(999.0))
+                .bg(fill)
+                .border_1()
+                .border_color(rim)
                 .text_color(fg)
-                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                .font_family(fonts.ui_sans.clone())
+                .text_size(px(12.5))
                 .font_weight(if active {
-                    FontWeight::BOLD
+                    FontWeight::SEMIBOLD
                 } else {
                     FontWeight::MEDIUM
                 })
                 .whitespace_nowrap()
                 .flex()
-                .flex_row()
                 .items_center()
-                .gap(px(7.0))
                 .cursor_pointer()
-                .hover(|s| s.opacity(0.92))
+                .hover(move |s| s.bg(hover_fill))
                 .active(|s| s.opacity(0.82))
                 .on_click(move |_, _, _| {
                     if let Some(handler) = &cb {
                         handler(StageEvent::SelectStarter(chosen.clone()));
                     }
                 })
-                .child(optical_surface_backdrop(mat, 999.0, theme))
-                .child(starter_icon_mark(idx, fg))
                 .child(*label),
         );
-    }
-
-    rail
-}
-
-fn render_whisper_side_rail(
-    state: &AppState,
-    palette: DockPalette,
-    theme: &KinoTheme,
-    on_event: Option<&StageEventHandler>,
-) -> Div {
-    let mut rail = glass_shell(theme, false, palette.over_stage, 20.0)
-        .p(px(8.0))
-        .flex()
-        .flex_col()
-        .gap(px(4.0));
-
-    for (idx, label) in NEW_VIDEO_STARTERS.iter().enumerate() {
-        let active = state.new_video_selected_starter == Some(idx);
-        let cb = on_event.cloned();
-        let chosen = (*label).to_string();
-        let fg = if active {
-            theme.sapphire_ink
-        } else {
-            palette.ink_mid
-        };
-        let hover_bg = palette.pill_hover;
-
-        let mut item = div()
-            .id(ElementId::Name(SharedString::from(format!(
-                "nv-whisper-starter-{idx}"
-            ))))
-            .relative()
-            .h(px(34.0))
-            .px(px(12.0))
-            .rounded(px(12.0))
-            .text_color(fg)
-            .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-            .font_weight(if active {
-                FontWeight::BOLD
-            } else {
-                FontWeight::MEDIUM
-            })
-            .whitespace_nowrap()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.0))
-            .cursor_pointer()
-            .on_click(move |_, _, _| {
-                if let Some(handler) = &cb {
-                    handler(StageEvent::SelectStarter(chosen.clone()));
-                }
-            });
-
-        if active {
-            item = item.child(optical_surface_backdrop(
-                OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
-                12.0,
-                theme,
-            ));
-        } else {
-            item = item.hover(move |s| s.bg(hover_bg));
-        }
-
-        rail = rail.child(item.child(starter_icon_mark(idx, fg)).child(*label));
     }
 
     rail
@@ -951,44 +874,34 @@ fn render_whisper_side_rail(
 fn render_prompt_input_box(
     state: &AppState,
     placeholder: &str,
-    min_h: f32,
-    multiline: bool,
     palette: DockPalette,
     theme: &KinoTheme,
     prompt_focused: bool,
     on_focus_prompt: Option<&PromptFocusHandler>,
 ) -> Stateful<Div> {
     let focus_cb = on_focus_prompt.cloned();
-    let content = if multiline {
-        render_editable_multiline(
-            &state.new_video_prompt,
-            placeholder,
-            prompt_focused,
-            palette.ink_muted,
-            palette.ink,
-            theme,
-        )
-    } else {
-        render_editable_line(
-            &state.new_video_prompt,
-            placeholder,
-            prompt_focused,
-            palette.ink_muted,
-            theme,
-        )
-    };
+    let content = render_editable_multiline(
+        &state.new_video_prompt,
+        placeholder,
+        prompt_focused,
+        palette.ink_mid,
+        palette.ink,
+        theme,
+    );
 
     div()
         .id("nv-prompt-input")
+        .w_full()
         .flex_1()
-        .min_w(px(150.0))
-        .min_h(px(min_h))
+        .min_h(px(40.0))
         .px(px(10.0))
-        .py(px(if multiline { 10.0 } else { 6.0 }))
+        .py(px(8.0))
         .text_color(palette.ink)
+        .text_size(px(16.0))
+        .overflow_hidden()
         .flex()
         .flex_row()
-        .items_center()
+        .items_start()
         .cursor_text()
         .on_click(move |_, _, _| {
             if let Some(cb) = &focus_cb {
@@ -998,274 +911,269 @@ fn render_prompt_input_box(
         .child(content)
 }
 
-fn dock_control_radius(layout: DockLayout) -> f32 {
-    match layout {
-        DockLayout::TwoTierConsole | DockLayout::SculptedCradle => 12.0,
-        DockLayout::TahoeGlass | DockLayout::SplitIslands | DockLayout::WhisperRail => 999.0,
+/// One chip in the prompt card's bottom row. A chip whose picker is open lights up.
+fn card_chip(
+    id: &'static str,
+    active: bool,
+    palette: DockPalette,
+    theme: &KinoTheme,
+) -> Stateful<Div> {
+    let hover_bg = palette.pill_hover;
+    let mut chip = div()
+        .id(id)
+        .relative()
+        .h(px(DOCK_CTRL_H))
+        .px(px(12.0))
+        .rounded(px(999.0))
+        .text_color(if active {
+            theme.sapphire_ink
+        } else {
+            palette.ink
+        })
+        .text_size(px(12.5))
+        .font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .whitespace_nowrap()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .flex_shrink_0()
+        .cursor_pointer();
+    if active {
+        chip = chip.child(optical_surface_backdrop(
+            OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
+            999.0,
+            theme,
+        ));
+    } else {
+        chip = chip
+            .bg(palette.pill_bg)
+            .border_1()
+            .border_color(palette.pill_border)
+            .hover(move |s| s.bg(hover_bg));
     }
+    chip
 }
 
 fn attach_button(
     compact: bool,
-    radius: f32,
     palette: DockPalette,
+    theme: &KinoTheme,
     on_event: Option<&StageEventHandler>,
 ) -> Stateful<Div> {
     let cb = on_event.cloned();
-    let hover_bg = palette.pill_hover;
-    let mut btn = div()
-        .id("nv-attach")
-        .h(px(DOCK_CTRL_H))
-        .rounded(px(radius))
-        .bg(palette.pill_bg)
-        .border_1()
-        .border_color(palette.pill_border)
-        .text_color(palette.ink)
-        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-        .font_weight(FontWeight::MEDIUM)
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .gap(px(5.0))
-        .flex_shrink_0()
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
+    card_chip("nv-attach", false, palette, theme)
         .on_click(move |_, _, _| {
             if let Some(handler) = &cb {
                 handler(StageEvent::AttachFile);
             }
-        });
-
-    if compact {
-        btn = btn.w(px(DOCK_CTRL_H)).text_size(px(16.0)).child("+");
-    } else {
-        btn = btn.px(px(12.0)).child("+ Attach");
-    }
-    btn
+        })
+        .child(
+            div()
+                .text_size(px(15.0))
+                .text_color(palette.ink_mid)
+                .child("+"),
+        )
+        .when(!compact, |chip| chip.child("Footage"))
 }
 
 fn format_pill(
     state: &AppState,
-    radius: f32,
     palette: DockPalette,
     theme: &KinoTheme,
     on_event: Option<&StageEventHandler>,
 ) -> Stateful<Div> {
     let cb = on_event.cloned();
     let active = state.new_video_popover == NewVideoPopover::Format;
-    let hover_bg = palette.pill_hover;
-    let label = format!("{} {}", state.new_video_aspect, state.new_video_resolution);
-    let fg = if active { theme.sapphire_ink } else { palette.ink };
     let icon_fg = if active {
         theme.sapphire_ink
     } else {
         palette.ink_mid
     };
-    let chevron_fg = if active {
-        theme.sapphire_ink.opacity(0.85)
-    } else {
-        palette.ink_muted
-    };
-
-    let mut pill = div()
-        .id("nv-format-pill")
-        .relative()
-        .h(px(DOCK_CTRL_H))
-        .px(px(11.0))
-        .rounded(px(radius))
-        .text_color(fg)
-        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-        .font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
-        .whitespace_nowrap()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .flex_shrink_0()
-        .cursor_pointer()
+    card_chip("nv-format-pill", active, palette, theme)
         .on_click(move |_, _, _| {
             if let Some(h) = &cb {
                 h(StageEvent::ToggleNewVideoPopover(NewVideoPopover::Format));
             }
-        });
-
-    if active {
-        pill = pill.child(optical_surface_backdrop(
-            OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
-            radius,
-            theme,
-        ));
-    } else {
-        pill = pill
-            .bg(palette.pill_bg)
-            .border_1()
-            .border_color(palette.pill_border)
-            .hover(move |s| s.bg(hover_bg));
-    }
-
-    pill.child(aspect_icon_mark(&state.new_video_aspect, icon_fg))
-        .child(label)
-        .child(chevron_down_mark(chevron_fg))
+        })
+        .child(aspect_icon_mark(&state.new_video_aspect, icon_fg))
+        .child(format!(
+            "{} {}",
+            state.new_video_aspect, state.new_video_resolution
+        ))
 }
 
 fn fps_pill(
     state: &AppState,
-    radius: f32,
     palette: DockPalette,
     theme: &KinoTheme,
     on_event: Option<&StageEventHandler>,
 ) -> Stateful<Div> {
     let cb = on_event.cloned();
     let active = state.new_video_popover == NewVideoPopover::Fps;
-    let hover_bg = palette.pill_hover;
-    let fg = if active { theme.sapphire_ink } else { palette.ink };
-    let chevron_fg = if active {
-        theme.sapphire_ink.opacity(0.85)
-    } else {
-        palette.ink_muted
-    };
-
-    let mut pill = div()
-        .id("nv-fps-pill")
-        .relative()
-        .h(px(DOCK_CTRL_H))
-        .px(px(11.0))
-        .rounded(px(radius))
-        .text_color(fg)
-        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-        .font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
-        .whitespace_nowrap()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(5.0))
-        .flex_shrink_0()
-        .cursor_pointer()
+    card_chip("nv-fps-pill", active, palette, theme)
         .on_click(move |_, _, _| {
             if let Some(h) = &cb {
                 h(StageEvent::ToggleNewVideoPopover(NewVideoPopover::Fps));
             }
-        });
-
-    if active {
-        pill = pill.child(optical_surface_backdrop(
-            OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
-            radius,
-            theme,
-        ));
-    } else {
-        pill = pill
-            .bg(palette.pill_bg)
-            .border_1()
-            .border_color(palette.pill_border)
-            .hover(move |s| s.bg(hover_bg));
-    }
-
-    pill.child(format!("{} fps", state.new_video_fps))
-        .child(chevron_down_mark(chevron_fg))
+        })
+        .child(format!("{} fps", state.new_video_fps))
 }
 
 fn agent_pill(
     state: &AppState,
-    radius: f32,
     palette: DockPalette,
     theme: &KinoTheme,
     on_event: Option<&StageEventHandler>,
 ) -> Stateful<Div> {
     let cb = on_event.cloned();
     let active = state.new_video_popover == NewVideoPopover::Agent;
-    let hover_bg = palette.pill_hover;
-    let agent_name = if state.settings.selected_agent_app.eq_ignore_ascii_case("auto") {
+    let agent_name = if state
+        .settings
+        .selected_agent_app
+        .eq_ignore_ascii_case("auto")
+    {
         "Claude Code".to_string()
     } else {
         state.settings.selected_agent_app.clone()
     };
-    let fg = if active { theme.sapphire_ink } else { palette.ink };
     let chevron_fg = if active {
         theme.sapphire_ink.opacity(0.85)
     } else {
         palette.ink_muted
     };
-
-    let mut pill = div()
-        .id("nv-agent-pill")
-        .relative()
-        .h(px(DOCK_CTRL_H))
-        .px(px(11.0))
-        .rounded(px(radius))
-        .text_color(fg)
-        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-        .font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
-        .whitespace_nowrap()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .flex_shrink_0()
-        .cursor_pointer()
+    card_chip("nv-agent-pill", active, palette, theme)
         .on_click(move |_, _, _| {
             if let Some(h) = &cb {
                 h(StageEvent::ToggleNewVideoPopover(NewVideoPopover::Agent));
             }
-        });
-
-    if active {
-        pill = pill.child(optical_surface_backdrop(
-            OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
-            radius,
-            theme,
-        ));
-    } else {
-        pill = pill
-            .bg(palette.pill_bg)
-            .border_1()
-            .border_color(palette.pill_border)
-            .hover(move |s| s.bg(hover_bg));
-    }
-
-    pill.child(agent_signal_mark(if active {
-        theme.sapphire_ink
-    } else {
-        theme.ok
-    }))
-    .child(agent_name)
-    .child(chevron_down_mark(chevron_fg))
+        })
+        .child(agent_name)
+        .child(chevron_down_mark(chevron_fg))
 }
 
-fn dock_cta_button(
+/// The prompt card: the text box on top, the footage, format, frame rate and agent chips below.
+#[allow(clippy::too_many_arguments)]
+fn render_prompt_card(
     state: &AppState,
-    cta_label: &str,
+    placeholder: &str,
+    card_w: f32,
+    card_h: f32,
+    palette: DockPalette,
     theme: &KinoTheme,
+    fonts: &BundledFonts,
+    prompt_focused: bool,
+    on_focus_prompt: Option<&PromptFocusHandler>,
+    on_event: Option<&StageEventHandler>,
+) -> Div {
+    let mut card = glass_shell(theme, true, palette.over_stage, 26.0)
+        .w(px(card_w))
+        .h(px(card_h))
+        .px(px(12.0))
+        .pt(px(10.0))
+        .pb(px(16.0))
+        .font_family(fonts.ui_sans.clone())
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(render_prompt_input_box(
+            state,
+            placeholder,
+            palette,
+            theme,
+            prompt_focused,
+            on_focus_prompt,
+        ));
+
+    if let Some(files) = attachments_row(state, palette, on_event) {
+        card = card.child(files.px(px(10.0)));
+    }
+
+    let mut chips = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(attach_button(card_w < 440.0, palette, theme, on_event))
+        .child(format_pill(state, palette, theme, on_event));
+    if card_w >= 500.0 {
+        chips = chips.child(fps_pill(state, palette, theme, on_event));
+    }
+
+    card.child(
+        div()
+            .w_full()
+            .px(px(10.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(chips)
+            .child(agent_pill(state, palette, theme, on_event)),
+    )
+}
+
+/// The Start button beside the prompt card. It does nothing until there is a prompt or footage.
+fn start_video_button(
+    state: &AppState,
+    w: f32,
+    h: f32,
+    in_row: bool,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
     on_event: Option<&StageEventHandler>,
 ) -> Stateful<Div> {
     let cb = on_event.cloned();
     let enabled =
         !state.new_video_prompt.trim().is_empty() || !state.new_video_attachments.is_empty();
-    optical_cta_button(
-        "nv-submit",
-        cta_label.to_string(),
-        state.settings.dock_layout,
-        enabled,
-        theme,
-    )
-    .on_click(move |_, _, _| {
-        // Guard blank submissions directly at click time so empty prompts never launch a project.
-        if enabled
-            && let Some(handler) = &cb
-        {
+    let radius = if in_row { 999.0 } else { 26.0 };
+    let ink = hex(0xffffff);
+
+    let mut btn = div()
+        .id("nv-submit")
+        .relative()
+        .w(px(w))
+        .h(px(h))
+        .rounded(px(radius))
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_family(fonts.display.clone())
+        .text_size(px(15.0))
+        .font_weight(FontWeight::BOLD)
+        .text_color(ink)
+        .whitespace_nowrap()
+        .child(optical_surface_backdrop(
+            OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
+            radius,
+            theme,
+        ));
+    btn = if in_row {
+        btn.flex_row()
+            .gap(px(10.0))
+            .child(start_diamond_mark(14.0, ink))
+    } else {
+        btn.flex_col()
+            .gap(px(12.0))
+            .child(start_diamond_mark(22.0, ink))
+    };
+    btn = btn.child("Start video");
+    if enabled {
+        btn = btn
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.94))
+            .active(|s| s.opacity(0.84));
+    } else {
+        btn = btn.opacity(0.62);
+    }
+    btn.on_click(move |_, _, _| {
+        // Guard blank submissions at click time so an empty prompt never starts a project.
+        if enabled && let Some(handler) = &cb {
             handler(StageEvent::SubmitNewVideo);
         }
     })
@@ -1326,7 +1234,7 @@ fn attachments_row(
 fn render_floating_popover_layer(
     state: &AppState,
     window_w: f32,
-    pad_bottom: f32,
+    anchor_bottom: f32,
     popover_t: f32,
     palette: DockPalette,
     theme: &KinoTheme,
@@ -1341,14 +1249,6 @@ fn render_floating_popover_layer(
     let rise_px = (1.0 - t) * 10.0;
     let sheet_el = render_active_popover(state, palette, theme, fonts, on_event)?;
 
-    // Anchor cleanly above the active dock + vault pull pill without overlapping dock pills.
-    let vault_offset = if state.home_vault_open { 0.0 } else { 62.0 };
-    let dock_h = match state.settings.dock_layout {
-        DockLayout::SculptedCradle => 144.0,
-        DockLayout::TwoTierConsole => 160.0,
-        DockLayout::TahoeGlass | DockLayout::SplitIslands | DockLayout::WhisperRail => 66.0,
-    };
-    let anchor_bottom = pad_bottom + vault_offset + dock_h + 14.0;
     let max_pop_w = (window_w - 32.0).max(240.0);
     let cb_dismiss = on_event.cloned();
 
@@ -1448,7 +1348,8 @@ fn render_active_popover(
                         .border_color(palette.pill_border)
                         .hover(move |s| s.bg(hover_bg));
                 }
-                aspect_row = aspect_row.child(item.child(aspect_icon_mark(asp, icon_fg)).child(asp));
+                aspect_row =
+                    aspect_row.child(item.child(aspect_icon_mark(asp, icon_fg)).child(asp));
             }
 
             let mut res_row = div().flex().flex_row().flex_wrap().gap(px(6.0));
@@ -1522,7 +1423,7 @@ fn render_active_popover(
                             )
                             .child(
                                 div()
-                                    .font_family(fonts.mono.clone())
+                                    .font_family(fonts.display.clone())
                                     .text_size(px(11.0))
                                     .text_color(palette.ink_muted)
                                     .child(format!(
@@ -1698,475 +1599,5 @@ fn render_active_popover(
                     .child(list),
             )
         }
-    }
-}
-
-/// Style 1 (`tahoe-glass`): Floating Liquid Glass starter pills above one sculpted pill dock (`r=26`).
-#[allow(clippy::too_many_arguments)]
-fn render_dock_tahoe_glass(
-    state: &AppState,
-    placeholder: &str,
-    cta_label: &str,
-    avail_w: f32,
-    palette: DockPalette,
-    theme: &KinoTheme,
-    _fonts: &BundledFonts,
-    prompt_focused: bool,
-    on_focus_prompt: Option<&PromptFocusHandler>,
-    on_event: Option<&StageEventHandler>,
-) -> Div {
-    let dock_w = avail_w.min(880.0);
-    let ctrl_r = dock_control_radius(DockLayout::TahoeGlass);
-    let compact_row = dock_w < 680.0;
-
-    let mut dock = glass_shell(theme, true, palette.over_stage, 26.0)
-        .w(px(dock_w))
-        .px(px(10.0))
-        .py(px(9.0))
-        .flex()
-        .flex_col()
-        .gap(px(8.0));
-
-    if let Some(files) = attachments_row(state, palette, on_event) {
-        dock = dock.child(files);
-    }
-
-    let mut row = div()
-        .w_full()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(8.0));
-    if compact_row {
-        row = row.flex_wrap();
-    }
-    row = row
-        .child(attach_button(true, ctrl_r, palette, on_event))
-        .child(render_prompt_input_box(
-            state,
-            placeholder,
-            DOCK_CTRL_H,
-            false,
-            palette,
-            theme,
-            prompt_focused,
-            on_focus_prompt,
-        ))
-        .child(format_pill(state, ctrl_r, palette, theme, on_event))
-        .child(fps_pill(state, ctrl_r, palette, theme, on_event))
-        .child(agent_pill(state, ctrl_r, palette, theme, on_event))
-        .child(dock_cta_button(state, cta_label, theme, on_event));
-
-    dock = dock.child(row);
-
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(12.0))
-        .child(render_starters_rail(
-            state,
-            palette,
-            theme,
-            compact_row,
-            on_event,
-        ))
-        .child(dock)
-}
-
-/// Style 2 (`split-islands`): Two twin frosted islands (prompt left, controls + mercury slit CTA right).
-#[allow(clippy::too_many_arguments)]
-fn render_dock_split_islands(
-    state: &AppState,
-    placeholder: &str,
-    cta_label: &str,
-    avail_w: f32,
-    palette: DockPalette,
-    theme: &KinoTheme,
-    _fonts: &BundledFonts,
-    prompt_focused: bool,
-    on_focus_prompt: Option<&PromptFocusHandler>,
-    on_event: Option<&StageEventHandler>,
-) -> Div {
-    let total_w = avail_w.min(940.0);
-    let stacked = total_w < 720.0;
-    let ctrl_r = dock_control_radius(DockLayout::SplitIslands);
-
-    let mut left_island = glass_shell(theme, true, palette.over_stage, 24.0)
-        .flex_1()
-        .min_w(px(260.0))
-        .px(px(12.0))
-        .py(px(10.0))
-        .flex()
-        .flex_col()
-        .gap(px(8.0));
-    if let Some(files) = attachments_row(state, palette, on_event) {
-        left_island = left_island.child(files);
-    }
-    left_island = left_island.child(
-        div()
-            .w_full()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.0))
-            .child(attach_button(true, ctrl_r, palette, on_event))
-            .child(render_prompt_input_box(
-                state,
-                placeholder,
-                DOCK_CTRL_H,
-                false,
-                palette,
-                theme,
-                prompt_focused,
-                on_focus_prompt,
-            )),
-    );
-
-    let right_island = glass_shell(theme, true, palette.over_stage, 24.0)
-        .px(px(10.0))
-        .py(px(10.0))
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap(px(8.0))
-        .child(format_pill(state, ctrl_r, palette, theme, on_event))
-        .child(fps_pill(state, ctrl_r, palette, theme, on_event))
-        .child(agent_pill(state, ctrl_r, palette, theme, on_event))
-        .child(dock_cta_button(state, cta_label, theme, on_event));
-
-    let islands = if stacked {
-        div()
-            .w(px(total_w))
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(left_island)
-            .child(right_island)
-    } else {
-        div()
-            .w(px(total_w))
-            .flex()
-            .flex_row()
-            .items_stretch()
-            .gap(px(12.0))
-            .child(left_island)
-            .child(right_island)
-    };
-
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(12.0))
-        .child(render_starters_rail(
-            state,
-            palette,
-            theme,
-            stacked,
-            on_event,
-        ))
-        .child(islands)
-}
-
-/// Style 3 (`two-tier-console`): Sleek prompt bar stacked over a calm lower shelf (controls top, starters below).
-#[allow(clippy::too_many_arguments)]
-fn render_dock_two_tier_console(
-    state: &AppState,
-    placeholder: &str,
-    cta_label: &str,
-    avail_w: f32,
-    palette: DockPalette,
-    theme: &KinoTheme,
-    _fonts: &BundledFonts,
-    prompt_focused: bool,
-    on_focus_prompt: Option<&PromptFocusHandler>,
-    on_event: Option<&StageEventHandler>,
-) -> Div {
-    let dock_w = avail_w.min(860.0);
-    let ctrl_r = dock_control_radius(DockLayout::TwoTierConsole);
-
-    let mut top_bar = glass_shell(theme, true, palette.over_stage, 22.0)
-        .w(px(dock_w))
-        .px(px(12.0))
-        .py(px(9.0))
-        .flex()
-        .flex_col()
-        .gap(px(6.0));
-    if let Some(files) = attachments_row(state, palette, on_event) {
-        top_bar = top_bar.child(files);
-    }
-    top_bar = top_bar.child(
-        div()
-            .w_full()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(10.0))
-            .child(render_prompt_input_box(
-                state,
-                placeholder,
-                DOCK_CTRL_H,
-                false,
-                palette,
-                theme,
-                prompt_focused,
-                on_focus_prompt,
-            ))
-            .child(dock_cta_button(state, cta_label, theme, on_event)),
-    );
-
-    let lower_shelf = glass_shell(theme, false, palette.over_stage, 20.0)
-        .w(px(dock_w))
-        .px(px(10.0))
-        .py(px(9.0))
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(px(8.0))
-                .child(attach_button(false, ctrl_r, palette, on_event))
-                .child(format_pill(state, ctrl_r, palette, theme, on_event))
-                .child(fps_pill(state, ctrl_r, palette, theme, on_event))
-                .child(agent_pill(state, ctrl_r, palette, theme, on_event)),
-        )
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(px(6.0))
-                .children(NEW_VIDEO_STARTERS.iter().enumerate().map(|(idx, label)| {
-                    let active = state.new_video_selected_starter == Some(idx);
-                    let cb = on_event.cloned();
-                    let chosen = (*label).to_string();
-                    let fg = if active {
-                        theme.sapphire_ink
-                    } else {
-                        palette.ink_mid
-                    };
-                    let hover_bg = palette.pill_hover;
-                    let mut chip = div()
-                        .id(ElementId::Name(SharedString::from(format!(
-                            "nv-tier-starter-{idx}"
-                        ))))
-                        .relative()
-                        .h(px(30.0))
-                        .px(px(11.0))
-                        .rounded(px(999.0))
-                        .text_color(fg)
-                        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                        .font_weight(if active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .cursor_pointer()
-                        .on_click(move |_, _, _| {
-                            if let Some(h) = &cb {
-                                h(StageEvent::SelectStarter(chosen.clone()));
-                            }
-                        });
-                    if active {
-                        chip = chip.child(optical_surface_backdrop(
-                            OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
-                            999.0,
-                            theme,
-                        ));
-                    } else {
-                        chip = chip.bg(palette.pill_bg).hover(move |s| s.bg(hover_bg));
-                    }
-                    chip.child(starter_icon_mark(idx, fg)).child(*label)
-                })),
-        );
-
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(8.0))
-        .child(top_bar)
-        .child(lower_shelf)
-}
-
-/// Style 4 (`sculpted-cradle`): Taller multi-line glass tray with zero hairline dividers,
-/// all 5 starters floating cleanly above, and machined obsidian `⌘↩` CTA.
-#[allow(clippy::too_many_arguments)]
-fn render_dock_sculpted_cradle(
-    state: &AppState,
-    placeholder: &str,
-    cta_label: &str,
-    avail_w: f32,
-    palette: DockPalette,
-    theme: &KinoTheme,
-    _fonts: &BundledFonts,
-    prompt_focused: bool,
-    on_focus_prompt: Option<&PromptFocusHandler>,
-    on_event: Option<&StageEventHandler>,
-) -> Div {
-    let dock_w = avail_w.min(780.0);
-    let ctrl_r = dock_control_radius(DockLayout::SculptedCradle);
-
-    let mut cradle = glass_shell(theme, true, palette.over_stage, 26.0)
-        .w(px(dock_w))
-        .px(px(14.0))
-        .py(px(12.0))
-        .flex()
-        .flex_col()
-        .gap(px(12.0));
-
-    if let Some(files) = attachments_row(state, palette, on_event) {
-        cradle = cradle.child(files);
-    }
-
-    cradle = cradle
-        .child(render_prompt_input_box(
-            state,
-            placeholder,
-            56.0,
-            true,
-            palette,
-            theme,
-            prompt_focused,
-            on_focus_prompt,
-        ))
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(attach_button(false, ctrl_r, palette, on_event))
-                        .child(format_pill(state, ctrl_r, palette, theme, on_event))
-                        .child(fps_pill(state, ctrl_r, palette, theme, on_event))
-                        .child(agent_pill(state, ctrl_r, palette, theme, on_event)),
-                )
-                .child(dock_cta_button(state, cta_label, theme, on_event)),
-        );
-
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(12.0))
-        .child(render_starters_rail(
-            state,
-            palette,
-            theme,
-            dock_w < 680.0,
-            on_event,
-        ))
-        .child(cradle)
-}
-
-/// Style 5 (`whisper-rail`): Slim centered glass bar with starters floating on the right rail.
-#[allow(clippy::too_many_arguments)]
-fn render_dock_whisper_rail(
-    state: &AppState,
-    placeholder: &str,
-    cta_label: &str,
-    avail_w: f32,
-    window_w: f32,
-    palette: DockPalette,
-    theme: &KinoTheme,
-    _fonts: &BundledFonts,
-    prompt_focused: bool,
-    on_focus_prompt: Option<&PromptFocusHandler>,
-    on_event: Option<&StageEventHandler>,
-) -> Div {
-    let dock_w = avail_w.min(880.0);
-    let ctrl_r = dock_control_radius(DockLayout::WhisperRail);
-    let compact_row = dock_w < 680.0;
-    // Keep single-line WhisperRail placeholder crisp so it never truncates mid-word.
-    let rail_placeholder = if placeholder.len() > 30 {
-        "Describe a scene or drop clips..."
-    } else {
-        placeholder
-    };
-
-    let mut bar = glass_shell(theme, true, palette.over_stage, 26.0)
-        .w(px(dock_w))
-        .px(px(10.0))
-        .py(px(9.0))
-        .flex()
-        .flex_col()
-        .gap(px(8.0));
-
-    if let Some(files) = attachments_row(state, palette, on_event) {
-        bar = bar.child(files);
-    }
-
-    let mut row = div()
-        .w_full()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(8.0));
-    if compact_row {
-        row = row.flex_wrap();
-    }
-    row = row
-        .child(attach_button(true, ctrl_r, palette, on_event))
-        .child(render_prompt_input_box(
-            state,
-            rail_placeholder,
-            DOCK_CTRL_H,
-            false,
-            palette,
-            theme,
-            prompt_focused,
-            on_focus_prompt,
-        ))
-        .child(format_pill(state, ctrl_r, palette, theme, on_event))
-        .child(fps_pill(state, ctrl_r, palette, theme, on_event))
-        .child(agent_pill(state, ctrl_r, palette, theme, on_event))
-        .child(dock_cta_button(state, cta_label, theme, on_event));
-
-    bar = bar.child(row);
-
-    if window_w < 980.0 {
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(10.0))
-            .child(render_starters_rail(
-                state,
-                palette,
-                theme,
-                true,
-                on_event,
-            ))
-            .child(bar)
-    } else {
-        div().w_full().flex().justify_center().child(bar)
     }
 }

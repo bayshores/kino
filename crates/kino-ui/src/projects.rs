@@ -1,8 +1,8 @@
-//! Unified Home Pull-Up Videos Vault (`H2-v2`) and standalone Projects contact sheet.
+//! "Your videos": the panel that rises over Home, and the same panel as its own screen.
 //!
-//! Uses calm brushed-metal filter pickers (`Mine | Tests | Trash`) with `AuroFlow(Sapphire)`
-//! active pills, high-opacity frosted backdrop scrims (zero hero bleed-through), and unified
-//! `r=20` Tahoe Liquid Glass cinema poster cards with `>=32px` actions and zero wireframe clutter.
+//! One rounded panel holds the title, a name filter, the Mine / Trash switch, New video and a
+//! grid of video cards. The open video's card carries the blue rim and its actions; other cards
+//! show their actions when the pointer is over them.
 
 use gpui::{
     App, Div, FontWeight, Hsla, SharedString, Stateful, Window, div, linear_color_stop,
@@ -10,8 +10,8 @@ use gpui::{
 };
 
 use crate::components::{
-    CrystalTone, OpticalMaterial, chevron_down_mark, compact_button, crystal_button,
-    machined_well, optical_drop_shadows, optical_surface_backdrop, segment_item, segmented_control,
+    CrystalTone, OpticalMaterial, chevron_down_mark, compact_button, crystal_button, machined_well,
+    optical_drop_shadows, segment_item, segmented_control,
 };
 use crate::input::render_editable_line;
 use crate::state::{AppState, GoYourVideo, ProjectMeta, ProjectsFilter, format_short_time};
@@ -76,17 +76,56 @@ pub fn render_projects_with_focus<F>(
 where
     F: Fn(ProjectsEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    render_vault_contents(
-        state,
-        theme,
-        fonts,
-        window_w,
-        false,
-        search_focused,
-        on_event,
-    )
-    .size_full()
-    .bg(theme.bg0)
+    let margin = vault_margin(window_w);
+    let panel_w = (window_w - margin * 2.0).max(320.0);
+    div()
+        .size_full()
+        .bg(theme.bg0)
+        .pt(px(4.0))
+        .px(px(margin))
+        .pb(px(24.0))
+        .flex()
+        .flex_col()
+        .child(
+            vault_panel(theme)
+                .flex_1()
+                .min_h(px(0.0))
+                .w_full()
+                .child(render_vault_contents(
+                    state,
+                    theme,
+                    fonts,
+                    panel_w,
+                    false,
+                    search_focused,
+                    on_event,
+                )),
+        )
+}
+
+/// Side margin of the videos panel: 44 px on a wide window, the page margin on a narrow one.
+fn vault_margin(window_w: f32) -> f32 {
+    if window_w >= 1100.0 {
+        44.0
+    } else {
+        Geometry::page_margin_for_width(window_w)
+    }
+}
+
+/// The rounded panel behind the videos grid.
+fn vault_panel(theme: &KinoTheme) -> Div {
+    let (fill, rim) = match theme.mode {
+        ThemeMode::Dark => (hex(0x080b13), hexa(0xffffff30)),
+        ThemeMode::Light => (hex(0xf7f9fc), hexa(0x12161f24)),
+    };
+    div()
+        .rounded(px(30.0))
+        .bg(fill)
+        .border_1()
+        .border_color(rim)
+        .overflow_hidden()
+        .flex()
+        .flex_col()
 }
 
 /// Renders the spring-animated Pull-Up Tahoe Liquid Glass Videos Vault sheet (`02 Unified Home`)
@@ -126,9 +165,9 @@ where
 {
     let t = vault_t.clamp(0.0, 1.0);
     let rise_px = (1.0 - t) * 72.0;
-    let gutter = Geometry::gutter_for_width(window_w);
-    let sheet_w = (window_w - gutter * 2.0).clamp(320.0, 1280.0);
-    let sheet_h = (window_h - Geometry::TOPBAR_H - 32.0).max(320.0);
+    let gutter = vault_margin(window_w);
+    let sheet_w = (window_w - gutter * 2.0).max(320.0);
+    let sheet_h = (window_h - Geometry::TOPBAR_H - 28.0 - 24.0).max(320.0);
     let on_dismiss = on_event.clone();
 
     // High-opacity frosted backdrop scrim tied to `vault_t` so hero SVG & bottom dock fade out
@@ -136,10 +175,6 @@ where
     let scrim_color = match theme.mode {
         ThemeMode::Dark => hexa(0x05070ce6).opacity(t),
         ThemeMode::Light => hexa(0xe8ecf4eb).opacity(t),
-    };
-    let sheet_backing = match theme.mode {
-        ThemeMode::Dark => hexa(0x080c15f5),
-        ThemeMode::Light => hexa(0xf7f9fcfc),
     };
     let sheet_mat = OpticalMaterial::LiquidGlass {
         sheet: true,
@@ -151,9 +186,9 @@ where
         .absolute()
         .inset_0()
         .bg(scrim_color)
-        .pt(px(Geometry::TOPBAR_H + 12.0))
+        .pt(px(Geometry::TOPBAR_H + 28.0))
         .px(px(gutter))
-        .pb(px(20.0))
+        .pb(px(24.0))
         .flex()
         .flex_col()
         .items_center()
@@ -162,23 +197,16 @@ where
             on_dismiss(ProjectsEvent::CloseVault, window, cx);
         })
         .child(
-            div()
+            vault_panel(theme)
                 .id("home-vault-sheet")
-                .relative()
                 .w(px(sheet_w))
                 .h(px(sheet_h))
                 .mt(px(rise_px))
-                .rounded(px(28.0))
-                .bg(sheet_backing)
                 .shadow(optical_drop_shadows(sheet_mat, true, theme))
                 .opacity(t)
-                .overflow_hidden()
-                .flex()
-                .flex_col()
                 .on_click(|_, _, cx| {
                     cx.stop_propagation();
                 })
-                .child(optical_surface_backdrop(sheet_mat, 28.0, theme))
                 .child(render_vault_contents(
                     state,
                     theme,
@@ -259,11 +287,7 @@ fn render_vault_contents<F>(
 where
     F: Fn(ProjectsEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let gutter = if is_sheet {
-        26.0
-    } else {
-        Geometry::gutter_for_width(container_w)
-    };
+    let gutter = if container_w >= 900.0 { 32.0 } else { 18.0 };
     let narrow = container_w < Geometry::BREAKPOINT_MEDIUM;
     let compact = container_w < 860.0;
     let filter = if state.projects_trash_tab {
@@ -283,17 +307,11 @@ where
             || low.contains("fixture")
     };
 
-    let mine_count = state
-        .projects
-        .iter()
-        .filter(|p| !p.trashed && !is_test_project(p))
-        .count();
     let test_count = state
         .projects
         .iter()
         .filter(|p| !p.trashed && is_test_project(p))
         .count();
-    let trash_count = state.projects.iter().filter(|p| p.trashed).count();
 
     let mut visible: Vec<&ProjectMeta> = state
         .projects
@@ -318,12 +336,6 @@ where
             .then_with(|| a.title.cmp(&b.title))
     });
 
-    let trash_label = if trash_count > 0 {
-        format!("Trash ({trash_count})")
-    } else {
-        "Trash".to_string()
-    };
-
     let on_mine = on_event.clone();
     let on_tests = on_event.clone();
     let on_trash = on_event.clone();
@@ -335,7 +347,7 @@ where
     let mut seg_items = vec![
         segment_item(
             "projects-tab-mine",
-            format!("Mine ({mine_count})"),
+            "Mine",
             filter == ProjectsFilter::Mine,
             theme,
         )
@@ -347,7 +359,7 @@ where
         seg_items.push(
             segment_item(
                 "projects-tab-tests",
-                format!("Tests ({test_count})"),
+                "Tests",
                 filter == ProjectsFilter::Tests,
                 theme,
             )
@@ -357,20 +369,20 @@ where
         );
     }
     seg_items.push(
-        segment_item("projects-tab-trash", trash_label, showing_trash, theme).on_click(
+        segment_item("projects-tab-trash", "Trash", showing_trash, theme).on_click(
             move |_, window, cx| {
                 on_trash(ProjectsEvent::SetFilter(ProjectsFilter::Trash), window, cx);
             },
         ),
     );
-    let switcher = segmented_control(seg_items, theme).h(px(36.0));
+    let switcher = segmented_control(seg_items, theme).h(px(38.0));
 
     // Plain name filter well (zero magnifying-glass icon, crisp focus rim & live caret).
     let has_query = !state.projects_query.trim().is_empty();
     let mut search_box = machined_well(theme, 999.0)
         .id("projects-search-box")
-        .w(px(if narrow { 170.0 } else { 220.0 }))
-        .h(px(36.0))
+        .w(px(if narrow { 170.0 } else { 240.0 }))
+        .h(px(38.0))
         .px(px(14.0))
         .when(search_focused, |el| {
             el.border_1().border_color(theme.auro_sapphire_rim)
@@ -402,65 +414,76 @@ where
         );
     }
 
-    let mut controls_group = div()
+    let controls_group = div()
         .flex()
         .flex_row()
         .flex_wrap()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(12.0))
         .child(search_box)
-        .child(switcher);
-
-    if is_sheet {
-        controls_group = controls_group.child(
-            crystal_button(
-                "projects-close-vault",
-                "Back to stage",
-                CrystalTone::Neutral,
-                36.0,
-                theme,
-            )
-            .child(chevron_down_mark(theme.fg1))
-            .on_click(move |_, window, cx| {
-                on_close(ProjectsEvent::CloseVault, window, cx);
-            }),
-        );
-    } else {
-        controls_group = controls_group.child(
+        .child(switcher)
+        .child(
             crystal_button(
                 "projects-new-video",
-                "New video",
+                "+  New video",
                 CrystalTone::Sapphire,
-                36.0,
+                38.0,
                 theme,
             )
             .on_click(move |_, window, cx| {
                 on_new(ProjectsEvent::NewVideo, window, cx);
             }),
         );
-    }
 
-    let heading_group = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(10.0))
-        .child(
+    let mut heading_group = div().flex().flex_row().items_center().gap(px(16.0)).child(
+        div()
+            .font_family(fonts.display.clone())
+            .text_size(px(if compact { 22.0 } else { 28.0 }))
+            .font_weight(FontWeight::BOLD)
+            .text_color(theme.fg0)
+            .whitespace_nowrap()
+            .child("Your videos"),
+    );
+    if is_sheet {
+        let (chip_fill, chip_rim, chip_ink) = match theme.mode {
+            ThemeMode::Dark => (hexa(0xffffff0e), hexa(0xffffff22), hex(0xd0dcef)),
+            ThemeMode::Light => (theme.dock_pill_bg, theme.glass_border, theme.fg1),
+        };
+        let chip_hover = theme.dock_pill_hover;
+        heading_group = heading_group.child(
             div()
-                .font_family(fonts.display.clone())
-                .text_size(px(22.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(theme.fg0)
+                .id("projects-close-vault")
+                .h(px(32.0))
+                .pl(px(10.0))
+                .pr(px(13.0))
+                .rounded(px(999.0))
+                .bg(chip_fill)
+                .border_1()
+                .border_color(chip_rim)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(chip_ink)
                 .whitespace_nowrap()
-                .child("Your videos"),
+                .cursor_pointer()
+                .hover(move |s| s.bg(chip_hover))
+                .on_click(move |_, window, cx| {
+                    on_close(ProjectsEvent::CloseVault, window, cx);
+                })
+                .child(chevron_down_mark(chip_ink))
+                .child("Back to stage"),
         );
+    }
 
     let header = if compact {
         div()
             .w_full()
             .px(px(gutter))
             .pt(px(20.0))
-            .pb(px(14.0))
+            .pb(px(16.0))
             .flex()
             .flex_col()
             .gap(px(12.0))
@@ -470,8 +493,8 @@ where
         div()
             .w_full()
             .px(px(gutter))
-            .pt(px(if is_sheet { 22.0 } else { Geometry::SETTINGS_TOP_PAD }))
-            .pb(px(18.0))
+            .pt(px(24.0))
+            .pb(px(24.0))
             .flex()
             .flex_row()
             .items_center()
@@ -481,25 +504,34 @@ where
             .child(controls_group)
     };
 
-    let cols = if container_w >= 1060.0 {
+    let cols: usize = if container_w >= 1000.0 {
         3
-    } else if container_w >= Geometry::BREAKPOINT_MEDIUM {
+    } else if container_w >= 620.0 {
         2
     } else {
         1
     };
+    let card_gap = 20.0;
+    let card_w = (container_w - gutter * 2.0 - card_gap * (cols as f32 - 1.0)) / cols as f32;
+    let poster_h = (card_w * 0.54).clamp(150.0, 224.0);
 
     let body = if visible.is_empty() {
         render_empty_state(showing_trash, theme, fonts, on_event)
     } else {
-        let mut grid = div().w_full().flex().flex_col().gap(px(18.0));
+        let mut grid = div().w_full().flex().flex_col().gap(px(card_gap));
         for chunk in visible.chunks(cols) {
-            let mut row = div().w_full().flex().flex_row().items_stretch().gap(px(18.0));
+            let mut row = div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_stretch()
+                .gap(px(card_gap));
             for project in chunk {
                 let is_current = !project.trashed && project.id == state.project.id;
                 row = row.child(render_project_card(
                     project,
                     is_current,
+                    poster_h,
                     theme,
                     fonts,
                     on_event.clone(),
@@ -531,7 +563,7 @@ where
                 .w_full()
                 .overflow_y_scroll()
                 .px(px(gutter))
-                .pb(px(26.0))
+                .pb(px(28.0))
                 .child(body),
         )
 }
@@ -601,9 +633,9 @@ fn cinema_poster_palette(id: &str, is_current: bool) -> (Hsla, Hsla, Hsla) {
     if is_current {
         return (hex(0x132642), hex(0x09101d), hexa(0x58b2ff38));
     }
-    let hash: usize = id
-        .bytes()
-        .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
+    let hash: usize = id.bytes().fold(0usize, |acc, b| {
+        acc.wrapping_mul(31).wrapping_add(b as usize)
+    });
     match hash % 4 {
         0 => (hex(0x132336), hex(0x0a1019), hexa(0x76b8f22e)),
         1 => (hex(0x122926), hex(0x091313), hexa(0x48dca828)),
@@ -612,13 +644,12 @@ fn cinema_poster_palette(id: &str, is_current: bool) -> (Hsla, Hsla, Hsla) {
     }
 }
 
-/// Unified `r=20` Tahoe Liquid Glass Vault / Projects poster card.
-/// Full-bleed cinema top poster (`h=180px`) with bottom gradient fade into a uniform-height
-/// glass footer housing title, metadata, quiet `Copy`/`Trash` pills (with Light-safe hover),
-/// and `AuroFlow(Sapphire)` `Open` CTA (`h=34px`).
+/// One video card: poster on top, then the name, when it was last edited, and its actions.
+/// The poster is a soft gradient with the video's shape drawn in it (no frame is cached yet).
 fn render_project_card<F>(
     project: &ProjectMeta,
     is_current: bool,
+    poster_h: f32,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     on_event: F,
@@ -627,19 +658,17 @@ where
     F: Fn(ProjectsEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let duration_text = format_short_time(project.duration_secs);
-    let meta_text = format!("{}, {}", project.aspect_label, project.updated_label);
-    let spec_tag = format!(
-        "{}x{}, {} fps",
-        project.width, project.height, project.fps
-    );
+    let meta_text = project.updated_label.clone();
+    let group_name = SharedString::from(format!("proj-card-{}", project.id));
 
     let is_portrait = project.height > project.width;
-    let (frame_w, frame_h) = if is_portrait {
-        (72.0, 124.0)
+    let frame_h = poster_h * 0.58;
+    let frame_w = if is_portrait {
+        frame_h * 9.0 / 16.0
     } else if project.width == project.height {
-        (110.0, 110.0)
+        frame_h
     } else {
-        (188.0, 106.0)
+        frame_h * 16.0 / 9.0
     };
 
     let (grad_top, grad_bot, aura_tint) = cinema_poster_palette(&project.id, is_current);
@@ -651,10 +680,11 @@ where
         ThemeMode::Dark => hexa(0x090d16eb),
         ThemeMode::Light => hexa(0xffffffeb),
     };
-    let card_border = if is_current {
-        theme.auro_sapphire_rim
-    } else {
-        theme.glass_rim
+    let card_border = match (is_current, theme.mode) {
+        (true, ThemeMode::Dark) => hexa(0x84ccffaa),
+        (true, ThemeMode::Light) => theme.auro_sapphire_rim,
+        (false, ThemeMode::Dark) => hexa(0xffffff24),
+        (false, ThemeMode::Light) => hexa(0x12161f24),
     };
     let poster_fade_bottom = match theme.mode {
         ThemeMode::Dark => hexa(0x090d16f0),
@@ -665,10 +695,10 @@ where
     let on_poster_open = on_event.clone();
     let can_click_open = !project.trashed;
 
-    let mut poster = div()
+    let poster = div()
         .id(SharedString::from(format!("proj-poster-{}", project.id)))
         .w_full()
-        .h(px(180.0))
+        .h(px(poster_h))
         .rounded_t(px(19.0))
         .relative()
         .overflow_hidden()
@@ -735,18 +765,6 @@ where
                     linear_color_stop(poster_fade_bottom, 1.0),
                 )),
         )
-        // Quiet resolution/fps tag aligned on the same 16px left edge as the card title below
-        .child(
-            div()
-                .absolute()
-                .left(px(16.0))
-                .bottom(px(10.0))
-                .font_family(fonts.mono.clone())
-                .text_size(px(10.5))
-                .text_color(hexa(0xeef2f8b8))
-                .whitespace_nowrap()
-                .child(spec_tag),
-        )
         // Floating top-right mono duration pill
         .child(
             div()
@@ -761,32 +779,12 @@ where
                 .border_color(hexa(0xffffff2e))
                 .flex()
                 .items_center()
-                .font_family(fonts.mono.clone())
-                .text_size(px(11.0))
-                .font_weight(FontWeight::MEDIUM)
+                .font_family(fonts.display.clone())
+                .text_size(px(11.5))
+                .font_weight(FontWeight::BOLD)
                 .text_color(hex(0xf4f7fc))
                 .child(duration_text),
         );
-
-    if is_current {
-        let badge_mat = OpticalMaterial::AuroFlow(CrystalTone::Sapphire);
-        poster = poster.child(
-            div()
-                .absolute()
-                .left(px(12.0))
-                .top(px(12.0))
-                .h(px(24.0))
-                .px(px(10.0))
-                .rounded(px(999.0))
-                .flex()
-                .items_center()
-                .text_size(px(11.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(theme.sapphire_ink)
-                .child(optical_surface_backdrop(badge_mat, 999.0, theme))
-                .child("Current"),
-        );
-    }
 
     let id = project.id.clone();
     let hover_fg = theme.fg0;
@@ -813,7 +811,11 @@ where
                 )
                 .px(px(12.0))
                 .on_click(move |_, window, cx| {
-                    on_restore(ProjectsEvent::RestoreProject(restore_id.clone()), window, cx);
+                    on_restore(
+                        ProjectsEvent::RestoreProject(restore_id.clone()),
+                        window,
+                        cx,
+                    );
                 }),
             )
             .child(
@@ -840,68 +842,79 @@ where
         let on_open = on_event.clone();
         let on_dup = on_event.clone();
         let on_trash = on_event;
-        div()
+        let quiet_link = |link_id: String, label: &'static str| {
+            div()
+                .id(SharedString::from(link_id))
+                .h(px(Geometry::BTN_COMPACT_H))
+                .px(px(10.0))
+                .rounded(px(999.0))
+                .flex()
+                .items_center()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.fg1)
+                .cursor_pointer()
+                .hover(move |s| s.text_color(hover_fg).bg(hover_bg))
+                .child(label)
+        };
+        // Copy and Trash show while the pointer is over the card. Open stays on the open video.
+        let links = div()
+            .h_full()
+            .pl(px(12.0))
+            .bg(card_bg)
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(4.0))
-            .flex_shrink_0()
+            .gap(px(2.0))
+            .opacity(0.0)
+            .group_hover(group_name.clone(), |s| s.opacity(1.0))
             .child(
-                div()
-                    .id(SharedString::from(format!("proj-dup-{id}")))
-                    .h(px(Geometry::BTN_COMPACT_H))
-                    .px(px(10.0))
-                    .rounded(px(999.0))
-                    .flex()
-                    .items_center()
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg1)
-                    .cursor_pointer()
-                    .hover(move |s| s.text_color(hover_fg).bg(hover_bg))
-                    .on_click(move |_, window, cx| {
-                        on_dup(ProjectsEvent::DuplicateProject(dup_id.clone()), window, cx);
-                    })
-                    .child("Copy"),
+                quiet_link(format!("proj-dup-{id}"), "Copy").on_click(move |_, window, cx| {
+                    on_dup(ProjectsEvent::DuplicateProject(dup_id.clone()), window, cx);
+                }),
             )
-            .child(
-                div()
-                    .id(SharedString::from(format!("proj-trash-{id}")))
-                    .h(px(Geometry::BTN_COMPACT_H))
-                    .px(px(10.0))
-                    .rounded(px(999.0))
-                    .flex()
-                    .items_center()
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg1)
-                    .cursor_pointer()
-                    .hover(move |s| s.text_color(hover_fg).bg(hover_bg))
-                    .on_click(move |_, window, cx| {
-                        on_trash(ProjectsEvent::TrashProject(trash_id.clone()), window, cx);
-                    })
-                    .child("Trash"),
-            )
+            .child(quiet_link(format!("proj-trash-{id}"), "Trash").on_click(
+                move |_, window, cx| {
+                    on_trash(ProjectsEvent::TrashProject(trash_id.clone()), window, cx);
+                },
+            ));
+        let open = div()
+            .h_full()
+            .pl(px(6.0))
+            .bg(card_bg)
+            .flex()
+            .items_center()
+            .when(!is_current, |el| {
+                el.opacity(0.0)
+                    .group_hover(group_name.clone(), |s| s.opacity(1.0))
+            })
             .child(
                 crystal_button(
                     SharedString::from(format!("proj-open-{id}")),
                     "Open",
-                    if is_current {
-                        CrystalTone::Sapphire
-                    } else {
-                        CrystalTone::Neutral
-                    },
+                    CrystalTone::Sapphire,
                     Geometry::BTN_H,
                     theme,
                 )
-                .px(px(14.0))
+                .px(px(16.0))
                 .on_click(move |_, window, cx| {
                     on_open(ProjectsEvent::OpenProject(open_id.clone()), window, cx);
                 }),
-            )
+            );
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right(px(14.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .child(links)
+            .child(open)
     };
 
     div()
+        .group(group_name)
         .flex_1()
         .min_w(px(0.0))
         .relative()
@@ -917,8 +930,11 @@ where
         .child(
             div()
                 .w_full()
-                .px(px(16.0))
-                .py(px(14.0))
+                .relative()
+                .pl(px(18.0))
+                .pr(px(14.0))
+                .pt(px(14.0))
+                .pb(px(18.0))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -928,9 +944,10 @@ where
                     div()
                         .flex_1()
                         .min_w(px(0.0))
+                        .when(is_current, |el| el.pr(px(82.0)))
                         .flex()
                         .flex_col()
-                        .gap(px(3.0))
+                        .gap(px(5.0))
                         .child(
                             div()
                                 .w_full()
@@ -947,7 +964,7 @@ where
                             div()
                                 .w_full()
                                 .text_size(px(12.5))
-                                .text_color(theme.fg1)
+                                .text_color(theme.fg2)
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .whitespace_nowrap()

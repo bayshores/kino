@@ -10,13 +10,24 @@ use gpui::{App, Hsla, SharedString, hsla, rgb, rgba};
 use serde::{Deserialize, Serialize};
 
 /// Canonical family names registered from bundled `.ttf` files.
-pub const FONT_DISPLAY: &str = "Bricolage Grotesque";
+pub const FONT_DISPLAY: &str = "Plus Jakarta Sans";
 pub const FONT_MONO: &str = "DM Mono";
 pub const FONT_CODE_MONO: &str = "JetBrains Mono";
-pub const FONT_UI_SANS: &str = ".AppleSystemUIFont";
+pub const FONT_UI_SANS: &str = "Inter";
 
-const BRICOLAGE_VARIABLE_TTF: &[u8] =
-    include_bytes!("../../../assets/fonts/BricolageGrotesque-Variable.ttf");
+// Fixed-weight faces: the text system does not pick a weight out of a variable font.
+const PLUS_JAKARTA_500_TTF: &[u8] =
+    include_bytes!("../../../assets/fonts/PlusJakartaSans-Medium.ttf");
+const PLUS_JAKARTA_600_TTF: &[u8] =
+    include_bytes!("../../../assets/fonts/PlusJakartaSans-SemiBold.ttf");
+const PLUS_JAKARTA_700_TTF: &[u8] =
+    include_bytes!("../../../assets/fonts/PlusJakartaSans-Bold.ttf");
+const PLUS_JAKARTA_800_TTF: &[u8] =
+    include_bytes!("../../../assets/fonts/PlusJakartaSans-ExtraBold.ttf");
+const INTER_400_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-400.ttf");
+const INTER_500_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-500.ttf");
+const INTER_600_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-600.ttf");
+const INTER_700_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-700.ttf");
 const DM_MONO_REGULAR_TTF: &[u8] = include_bytes!("../../../assets/fonts/DMMono-Regular.ttf");
 const DM_MONO_MEDIUM_TTF: &[u8] = include_bytes!("../../../assets/fonts/DMMono-Medium.ttf");
 const JETBRAINS_MONO_REGULAR_TTF: &[u8] =
@@ -46,15 +57,22 @@ impl Default for BundledFonts {
     }
 }
 
-/// Registers the bundled normalized `.ttf` fonts (`Bricolage Grotesque`, `DM Mono`,
-/// `JetBrains Mono`) into GPUI's `TextSystem`.
+/// Registers the bundled `.ttf` fonts (`Plus Jakarta Sans` for titles and labels, `Inter` for
+/// body text, `DM Mono` and `JetBrains Mono` for code) into GPUI's `TextSystem`.
 ///
 /// Safe to call once on app startup (and in headless snapshot tests).
 pub fn register_bundled_fonts(cx: &App) -> BundledFonts {
     let before: HashSet<String> = cx.text_system().all_font_names().into_iter().collect();
 
     let faces = vec![
-        Cow::Borrowed(BRICOLAGE_VARIABLE_TTF),
+        Cow::Borrowed(PLUS_JAKARTA_500_TTF),
+        Cow::Borrowed(PLUS_JAKARTA_600_TTF),
+        Cow::Borrowed(PLUS_JAKARTA_700_TTF),
+        Cow::Borrowed(PLUS_JAKARTA_800_TTF),
+        Cow::Borrowed(INTER_400_TTF),
+        Cow::Borrowed(INTER_500_TTF),
+        Cow::Borrowed(INTER_600_TTF),
+        Cow::Borrowed(INTER_700_TTF),
         Cow::Borrowed(DM_MONO_REGULAR_TTF),
         Cow::Borrowed(DM_MONO_MEDIUM_TTF),
         Cow::Borrowed(JETBRAINS_MONO_REGULAR_TTF),
@@ -74,10 +92,10 @@ pub fn register_bundled_fonts(cx: &App) -> BundledFonts {
     registered_families.sort();
 
     BundledFonts {
-        display: resolve_font_name(&after, FONT_DISPLAY, "Bricolage"),
+        display: resolve_font_name(&after, FONT_DISPLAY, "Plus Jakarta"),
         mono: resolve_font_name(&after, FONT_MONO, "DM Mono"),
         code_mono: resolve_font_name(&after, FONT_CODE_MONO, "JetBrains Mono"),
-        ui_sans: SharedString::from(FONT_UI_SANS),
+        ui_sans: resolve_font_name(&after, FONT_UI_SANS, "Inter"),
         registered_families,
     }
 }
@@ -398,12 +416,12 @@ impl KinoTheme {
                             hexa(0xffffff24),
                         )
                     };
-                let (tahoe_glass_bg, tahoe_glass_hover, tahoe_glass_border) =
-                    if reduce_transparency {
-                        (bg1, hex(0x1d2332), line)
-                    } else {
-                        (hexa(0x121620c4), hexa(0x1c2333db), hexa(0xffffff24))
-                    };
+                let (tahoe_glass_bg, tahoe_glass_hover, tahoe_glass_border) = if reduce_transparency
+                {
+                    (bg1, hex(0x1d2332), line)
+                } else {
+                    (hexa(0x121620c4), hexa(0x1c2333db), hexa(0xffffff24))
+                };
                 let (dock_pill_bg, dock_pill_hover, dock_pill_active) = if reduce_transparency {
                     (hex(0x1c212c), hex(0x262d3d), hex(0x263a57))
                 } else {
@@ -589,12 +607,12 @@ impl KinoTheme {
                             hexa(0xffffffaa),
                         )
                     };
-                let (tahoe_glass_bg, tahoe_glass_hover, tahoe_glass_border) =
-                    if reduce_transparency {
-                        (bg1, hex(0xe3e7f0), line)
-                    } else {
-                        (hexa(0xf6f8fce0), hexa(0xedf0f7f2), hexa(0x14181f22))
-                    };
+                let (tahoe_glass_bg, tahoe_glass_hover, tahoe_glass_border) = if reduce_transparency
+                {
+                    (bg1, hex(0xe3e7f0), line)
+                } else {
+                    (hexa(0xf6f8fce0), hexa(0xedf0f7f2), hexa(0x14181f22))
+                };
                 let (dock_pill_bg, dock_pill_hover, dock_pill_active) = if reduce_transparency {
                     (hex(0xe2e6ef), hex(0xd5dbe7), hex(0xc8d9ee))
                 } else {
@@ -791,10 +809,21 @@ pub struct Geometry;
 
 impl Geometry {
     // Topbar and macOS titlebar
-    pub const TOPBAR_H: f32 = 52.0;
-    pub const MAC_TRAFFIC_LIGHT_POS: (f32, f32) = (22.0, 20.0);
-    pub const MAC_LEFT_PAD: f32 = 94.0;
-    pub const MAC_LEFT_PAD_COMPACT: f32 = 88.0;
+    pub const TOPBAR_H: f32 = 64.0;
+    /// Space between the topbar and the first panel of a page.
+    pub const BODY_TOP_PAD: f32 = 16.0;
+    pub const MAC_TRAFFIC_LIGHT_POS: (f32, f32) = (28.0, 26.0);
+    /// Left edge of the first topbar pod: page margin + traffic-light capsule + gap.
+    pub const MAC_LEFT_PAD: f32 = Self::PAGE_MARGIN + Self::TRAFFIC_POD_W + 10.0;
+    pub const MAC_LEFT_PAD_COMPACT: f32 = Self::PAGE_MARGIN_COMPACT + Self::TRAFFIC_POD_W + 8.0;
+    pub const TRAFFIC_POD_W: f32 = 68.0;
+
+    // Page frame: every screen keeps the same outer margin, and panels sit one gap apart.
+    pub const PAGE_MARGIN: f32 = 20.0;
+    pub const PAGE_MARGIN_COMPACT: f32 = 14.0;
+    pub const PANEL_GAP: f32 = 16.0;
+    pub const PANEL_GAP_COMPACT: f32 = 10.0;
+    pub const RADIUS_PANEL: f32 = 22.0;
 
     // Controls and buttons (worded buttons strictly 32..36px)
     pub const BTN_H: f32 = 34.0;
@@ -895,10 +924,28 @@ impl Geometry {
         }
     }
 
+    /// Outer page margin: `20px`, tightening to `14px` below `900px`.
+    pub fn page_margin_for_width(w: f32) -> f32 {
+        if w < Self::BREAKPOINT_COMPACT_TOPBAR {
+            Self::PAGE_MARGIN_COMPACT
+        } else {
+            Self::PAGE_MARGIN
+        }
+    }
+
+    /// Gap between neighboring panels: `16px`, tightening to `10px` below `900px`.
+    pub fn panel_gap_for_width(w: f32) -> f32 {
+        if w < Self::BREAKPOINT_COMPACT_TOPBAR {
+            Self::PANEL_GAP_COMPACT
+        } else {
+            Self::PANEL_GAP
+        }
+    }
+
     /// Left topbar clearance for macOS traffic lights.
     pub fn mac_left_pad_for_width(w: f32, fullscreen: bool) -> f32 {
         if fullscreen {
-            Self::gutter_for_width(w)
+            Self::page_margin_for_width(w)
         } else if w < Self::BREAKPOINT_COMPACT_TOPBAR {
             Self::MAC_LEFT_PAD_COMPACT
         } else {
@@ -922,12 +969,10 @@ impl Geometry {
         (w * 0.12).clamp(116.0, 192.0)
     }
 
-    /// Side-docked 3-view drawer width on wide desktops:
-    /// `clamp(400px, w - 2*gutter - 32px - stage_w, 520px)`.
-    pub fn drawer_width_for_window(w: f32, stage_w: f32) -> f32 {
-        let gutter = Self::gutter_for_width(w);
-        let available = w - 2.0 * gutter - Self::SIDE_GAP - stage_w;
-        available.clamp(400.0, 520.0)
+    /// Side-docked Director notes width on wide desktops: about 29% of the page's inner width
+    /// (`408px` at a `1440px` window), kept between `360px` and `460px`.
+    pub fn drawer_width_for_inner(inner_w: f32) -> f32 {
+        (inner_w * 0.2915).round().clamp(360.0, 460.0)
     }
 
     /// Expanded timeline height responsive to window height.
@@ -937,7 +982,7 @@ impl Geometry {
         } else if h <= 740.0 {
             (h * 0.31).clamp(220.0, 250.0)
         } else {
-            (h * 0.28).clamp(250.0, 350.0)
+            (h * 0.32).clamp(250.0, 350.0)
         }
     }
 
@@ -1063,22 +1108,27 @@ mod tests {
 
         assert_eq!(Geometry::timeline_height_for_window(600.0), 180.0);
         assert_eq!(Geometry::timeline_height_for_window(700.0), 220.0);
-        assert_eq!(Geometry::timeline_height_for_window(900.0), 252.0);
+        assert_eq!(Geometry::timeline_height_for_window(900.0), 288.0);
         assert_eq!(Geometry::timeline_height_for_window(1500.0), 350.0);
 
         assert!(Geometry::timeline_starts_open(1160.0, 760.0));
         assert!(!Geometry::timeline_starts_open(1159.0, 760.0));
         assert!(!Geometry::timeline_starts_open(1160.0, 759.0));
 
-        assert!((Geometry::drawer_width_for_window(1440.0, 820.0) - 501.6).abs() < 1e-3);
-        assert_eq!(Geometry::drawer_width_for_window(1160.0, 720.0), 400.0);
-        assert_eq!(Geometry::drawer_width_for_window(2000.0, 800.0), 520.0);
+        assert_eq!(Geometry::drawer_width_for_inner(1400.0), 408.0);
+        assert_eq!(Geometry::drawer_width_for_inner(1120.0), 360.0);
+        assert_eq!(Geometry::drawer_width_for_inner(1960.0), 460.0);
+        assert_eq!(Geometry::page_margin_for_width(1440.0), 20.0);
+        assert_eq!(Geometry::page_margin_for_width(800.0), 14.0);
 
         assert_eq!(Geometry::motion_ms(Geometry::THEME_REVEAL_MS, false), 600);
         assert_eq!(Geometry::motion_ms(Geometry::THEME_REVEAL_MS, true), 0);
 
         // Working voice headline is always larger than quiet idle voice line.
         assert!(Geometry::voice_working_size_for_width(800.0) > Geometry::TEXT_VOICE_IDLE);
-        assert!(Geometry::voice_working_size_for_width(1440.0) > Geometry::voice_working_size_for_width(800.0));
+        assert!(
+            Geometry::voice_working_size_for_width(1440.0)
+                > Geometry::voice_working_size_for_width(800.0)
+        );
     }
 }

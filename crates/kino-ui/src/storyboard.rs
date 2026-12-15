@@ -146,7 +146,7 @@ pub fn render_storyboard_with_draft(
                 .child(return_btn)
                 .child(
                     div()
-                        .font_family(fonts.mono.clone())
+                        .font_family(fonts.display.clone())
                         .text_size(px(Geometry::TEXT_MONO_META))
                         .text_color(theme.fg_mid)
                         .child(summary_text),
@@ -162,7 +162,9 @@ pub fn render_storyboard_with_draft(
     let strip_gap = 10.0;
     let total_gaps = strip_gap * (shot_count.saturating_sub(1) as f32);
     let min_strip_w = (shot_count as f32) * 144.0 + total_gaps;
-    let inner_w = (stage_w - 28.0 - total_gaps).max(min_strip_w - total_gaps).max(200.0);
+    let inner_w = (stage_w - 28.0 - total_gaps)
+        .max(min_strip_w - total_gaps)
+        .max(200.0);
     let widths = compute_proportional_widths(&state.storyboard, total_secs, inner_w);
     let preview_h = (stage_h - 216.0).clamp(92.0, 210.0);
 
@@ -177,23 +179,9 @@ pub fn render_storyboard_with_draft(
         .items_stretch()
         .gap(px(strip_gap))
         .overflow_x_scroll()
-        .children(
-            state
-                .storyboard
-                .iter()
-                .enumerate()
-                .map(|(idx, shot)| {
-                    render_shot_card(
-                        idx,
-                        shot,
-                        widths[idx],
-                        preview_h,
-                        theme,
-                        fonts,
-                        on_event,
-                    )
-                }),
-        );
+        .children(state.storyboard.iter().enumerate().map(|(idx, shot)| {
+            render_shot_card(idx, shot, widths[idx], preview_h, theme, fonts, on_event)
+        }));
 
     let note_bar = render_inline_shot_note(
         selected_pos,
@@ -218,7 +206,11 @@ pub fn render_storyboard_with_draft(
         .into_any_element()
 }
 
-fn compute_proportional_widths(shots: &[StoryboardShot], total_secs: f64, avail_w: f32) -> Vec<f32> {
+fn compute_proportional_widths(
+    shots: &[StoryboardShot],
+    total_secs: f64,
+    avail_w: f32,
+) -> Vec<f32> {
     let min_w = (avail_w / (shots.len().max(1) as f32)).min(110.0);
     let raw: Vec<f32> = shots
         .iter()
@@ -263,7 +255,7 @@ fn render_shot_card(
         .gap(px(6.0))
         .child(
             div()
-                .font_family(fonts.mono.clone())
+                .font_family(fonts.display.clone())
                 .text_size(px(Geometry::TEXT_MONO_META))
                 .text_color(theme.fg1)
                 .child(format_shot_duration(shot.duration_secs)),
@@ -282,110 +274,107 @@ fn render_shot_card(
         }
     };
 
-    div()
-        .w(px(width))
-        .h_full()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .id(card_id)
-                .size_full()
-                .rounded(px(14.0))
-                .relative()
-                .when(shot.selected, |el| el.border_1().border_color(theme.sapphire_rim))
-                .shadow(optical_drop_shadows(card_mat, shot.selected, theme))
-                .flex()
-                .flex_col()
-                .overflow_hidden()
-                .cursor_pointer()
-                .hover({
-                    let hover_border = theme.sapphire_rim;
-                    move |s| s.border_color(hover_border)
-                })
-                .on_click(move |_ev, _window, _cx| {
-                    if let Some(handler) = &select_cb {
-                        handler(StageEvent::SelectStoryboardShot(idx));
-                    }
-                })
-                .child(optical_surface_backdrop(card_mat, 14.0, theme))
-                // Subtle sapphire active top accent bar
-                .child(div().w_full().h(px(2.5)).bg(if shot.selected {
-                    theme.accent
-                } else {
-                    hexa(0x00000000)
-                }))
-                // Visual frame tile
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(preview_h))
-                        .relative()
-                        .bg(preview_bg)
-                        .border_b_1()
-                        .border_color(theme.line_soft)
-                        .overflow_hidden()
-                        .flex()
-                        .items_end()
-                        .p(px(10.0))
-                        .child(
-                            div()
-                                .absolute()
-                                .top(px(8.0))
-                                .left(px(8.0))
-                                .w(px(26.0))
-                                .h(px(26.0))
-                                .rounded(px(8.0))
-                                .shadow(optical_drop_shadows(badge_mat, false, theme))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .font_family(fonts.mono.clone())
-                                .text_size(px(Geometry::TEXT_MONO_META))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(if shot.selected {
-                                    theme.sapphire_ink
-                                } else {
-                                    hex(0xf4f7fc)
-                                })
-                                .child(optical_surface_backdrop(badge_mat, 8.0, theme))
-                                .child(shot.index.to_string()),
-                        )
-                        .child(
-                            div()
-                                .w(px((width * 0.35).clamp(24.0, 80.0)))
-                                .h(px(3.0))
-                                .rounded(px(999.0))
-                                .bg(if shot.selected {
-                                    theme.accent
-                                } else {
-                                    hexa(0xe8eef844)
-                                }),
-                        ),
-                )
-                // Shot title and uniform-baseline duration row
-                .child(
-                    div()
-                        .flex_1()
-                        .w_full()
-                        .p(px(10.0))
-                        .flex()
-                        .flex_col()
-                        .justify_between()
-                        .gap(px(4.0))
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .font_family(fonts.display.clone())
-                                .text_size(px(Geometry::TEXT_ROW_TITLE))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.fg0)
-                                .truncate()
-                                .child(shot.title.clone()),
-                        )
-                        .child(meta_row),
-                ),
-        )
+    div().w(px(width)).h_full().flex().flex_col().child(
+        div()
+            .id(card_id)
+            .size_full()
+            .rounded(px(14.0))
+            .relative()
+            .when(shot.selected, |el| {
+                el.border_1().border_color(theme.sapphire_rim)
+            })
+            .shadow(optical_drop_shadows(card_mat, shot.selected, theme))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .cursor_pointer()
+            .hover({
+                let hover_border = theme.sapphire_rim;
+                move |s| s.border_color(hover_border)
+            })
+            .on_click(move |_ev, _window, _cx| {
+                if let Some(handler) = &select_cb {
+                    handler(StageEvent::SelectStoryboardShot(idx));
+                }
+            })
+            .child(optical_surface_backdrop(card_mat, 14.0, theme))
+            // Subtle sapphire active top accent bar
+            .child(div().w_full().h(px(2.5)).bg(if shot.selected {
+                theme.accent
+            } else {
+                hexa(0x00000000)
+            }))
+            // Visual frame tile
+            .child(
+                div()
+                    .w_full()
+                    .h(px(preview_h))
+                    .relative()
+                    .bg(preview_bg)
+                    .border_b_1()
+                    .border_color(theme.line_soft)
+                    .overflow_hidden()
+                    .flex()
+                    .items_end()
+                    .p(px(10.0))
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(8.0))
+                            .left(px(8.0))
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .rounded(px(8.0))
+                            .shadow(optical_drop_shadows(badge_mat, false, theme))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .font_family(fonts.display.clone())
+                            .text_size(px(Geometry::TEXT_MONO_META))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(if shot.selected {
+                                theme.sapphire_ink
+                            } else {
+                                hex(0xf4f7fc)
+                            })
+                            .child(optical_surface_backdrop(badge_mat, 8.0, theme))
+                            .child(shot.index.to_string()),
+                    )
+                    .child(
+                        div()
+                            .w(px((width * 0.35).clamp(24.0, 80.0)))
+                            .h(px(3.0))
+                            .rounded(px(999.0))
+                            .bg(if shot.selected {
+                                theme.accent
+                            } else {
+                                hexa(0xe8eef844)
+                            }),
+                    ),
+            )
+            // Shot title and uniform-baseline duration row
+            .child(
+                div()
+                    .flex_1()
+                    .w_full()
+                    .p(px(10.0))
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .gap(px(4.0))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .font_family(fonts.display.clone())
+                            .text_size(px(Geometry::TEXT_ROW_TITLE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.fg0)
+                            .truncate()
+                            .child(shot.title.clone()),
+                    )
+                    .child(meta_row),
+            ),
+    )
 }
 
 fn render_inline_shot_note(

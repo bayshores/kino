@@ -17,7 +17,7 @@ use crate::components::{
     ChipTone, CrystalTone, OpticalMaterial, badge_chip, compact_button, crystal_button,
     liquid_glass_sheet, liquid_glass_stage_pod, machined_well, optical_drop_shadows,
     optical_glass_slider_interactive, optical_surface_backdrop, play_prism_mark, segment_item,
-    segmented_control, solid_button, start_shutter_mark,
+    segmented_control, start_diamond_mark,
 };
 use crate::input::render_editable_line;
 use crate::state::{
@@ -102,26 +102,32 @@ pub fn render_studio(
     fonts: &BundledFonts,
     window_w: f32,
 ) -> Div {
-    render_studio_with(state, theme, fonts, window_w, |event, window, cx| match event {
-        StudioEvent::SelectTab(StudioTab::Library) => {
-            window.dispatch_action(Box::new(GoStudioLibrary), cx);
-        }
-        StudioEvent::SelectTab(StudioTab::References) => {
-            window.dispatch_action(Box::new(GoStudioReferences), cx);
-        }
-        StudioEvent::AskForLibraryItem { .. } | StudioEvent::UseReference(_) => {
-            window.dispatch_action(Box::new(GoYourVideo), cx);
-        }
-        StudioEvent::ClearQuery
-        | StudioEvent::PreviewReference(_)
-        | StudioEvent::FocusSearch
-        | StudioEvent::ToggleInVideoOnly
-        | StudioEvent::TogglePick(_)
-        | StudioEvent::SelectSpecimen(_)
-        | StudioEvent::SelectCategory(_)
-        | StudioEvent::SetSpeedPct(_)
-        | StudioEvent::AskPicked => {}
-    })
+    render_studio_with(
+        state,
+        theme,
+        fonts,
+        window_w,
+        |event, window, cx| match event {
+            StudioEvent::SelectTab(StudioTab::Library) => {
+                window.dispatch_action(Box::new(GoStudioLibrary), cx);
+            }
+            StudioEvent::SelectTab(StudioTab::References) => {
+                window.dispatch_action(Box::new(GoStudioReferences), cx);
+            }
+            StudioEvent::AskForLibraryItem { .. } | StudioEvent::UseReference(_) => {
+                window.dispatch_action(Box::new(GoYourVideo), cx);
+            }
+            StudioEvent::ClearQuery
+            | StudioEvent::PreviewReference(_)
+            | StudioEvent::FocusSearch
+            | StudioEvent::ToggleInVideoOnly
+            | StudioEvent::TogglePick(_)
+            | StudioEvent::SelectSpecimen(_)
+            | StudioEvent::SelectCategory(_)
+            | StudioEvent::SetSpeedPct(_)
+            | StudioEvent::AskPicked => {}
+        },
+    )
 }
 
 /// Renders the `Studio` screen and routes interactive clicks through `on_event`.
@@ -154,7 +160,7 @@ where
         AppScreen::Studio(tab) => tab,
         _ => StudioTab::Library,
     };
-    let gutter = Geometry::gutter_for_width(window_w);
+    let margin = studio_margin(window_w);
     let narrow = window_w < Geometry::BREAKPOINT_MEDIUM;
     let query = state.studio_query.trim().to_ascii_lowercase();
 
@@ -168,6 +174,7 @@ where
                 active_tab == StudioTab::Library,
                 theme,
             )
+            .px(px(16.0))
             .on_click(move |_, window, cx| {
                 on_lib(StudioEvent::SelectTab(StudioTab::Library), window, cx);
             }),
@@ -177,83 +184,80 @@ where
                 active_tab == StudioTab::References,
                 theme,
             )
+            .px(px(16.0))
             .on_click(move |_, window, cx| {
                 on_ref(StudioEvent::SelectTab(StudioTab::References), window, cx);
             }),
         ],
         theme,
-    );
+    )
+    .h(px(38.0));
 
-    let mut search_bar = div()
+    let mut controls = div()
         .flex()
         .flex_row()
+        .flex_wrap()
         .items_center()
-        .gap(px(8.0));
+        .gap(px(12.0))
+        .child(render_search_bar(
+            &state.studio_query,
+            active_tab,
+            narrow,
+            search_focused,
+            theme,
+            on_event.clone(),
+        ));
 
-    // Only show "In this video" filter on Library tab (no-op on References tab).
+    // The "In this video" filter only applies to the library.
     if active_tab == StudioTab::Library {
         let on_in_video = on_event.clone();
-        search_bar = search_bar.child(
+        controls = controls.child(
             compact_button(
                 "studio-in-video",
                 "In this video",
                 state.studio_in_video_only,
                 theme,
             )
+            .h(px(38.0))
+            .px(px(16.0))
             .on_click(move |_, window, cx| {
                 on_in_video(StudioEvent::ToggleInVideoOnly, window, cx);
             }),
         );
     }
+    controls = controls.child(switcher);
 
-    search_bar = search_bar.child(render_search_bar(
-        &state.studio_query,
-        active_tab,
-        narrow,
-        search_focused,
-        theme,
-        on_event.clone(),
-    ));
-
-    let left_group = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(14.0))
-        .child(
-            div()
-                .font_family(fonts.display.clone())
-                .text_size(px(Geometry::TEXT_SECTION))
-                .font_weight(FontWeight::BOLD)
-                .text_color(theme.fg0)
-                .child("Studio"),
-        )
-        .child(switcher);
+    let title = div()
+        .font_family(fonts.display.clone())
+        .text_size(px(if narrow { 24.0 } else { 32.0 }))
+        .font_weight(FontWeight::BOLD)
+        .text_color(theme.fg0)
+        .child("Studio");
 
     let header = if narrow {
         div()
             .w_full()
-            .px(px(gutter))
-            .pt(px(20.0))
-            .pb(px(12.0))
+            .px(px(margin))
+            .pt(px(14.0))
+            .pb(px(16.0))
             .flex()
             .flex_col()
-            .gap(px(12.0))
-            .child(left_group)
-            .child(search_bar)
+            .gap(px(14.0))
+            .child(title)
+            .child(controls)
     } else {
         div()
             .w_full()
-            .px(px(gutter))
-            .pt(px(Geometry::SETTINGS_TOP_PAD))
-            .pb(px(14.0))
+            .px(px(margin))
+            .pt(px(26.0))
+            .pb(px(22.0))
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
             .gap(px(16.0))
-            .child(left_group)
-            .child(search_bar)
+            .child(title)
+            .child(controls)
     };
 
     let split_desktop = active_tab == StudioTab::Library && window_w >= 920.0;
@@ -262,8 +266,8 @@ where
             .flex_1()
             .min_h(px(0.0))
             .w_full()
-            .px(px(gutter))
-            .pb(px(18.0))
+            .px(px(margin))
+            .pb(px(24.0))
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -271,7 +275,7 @@ where
                 state,
                 &query,
                 window_w,
-                gutter,
+                margin,
                 theme,
                 fonts,
                 on_event.clone(),
@@ -283,7 +287,7 @@ where
                 state,
                 &query,
                 window_w,
-                gutter,
+                margin,
                 theme,
                 fonts,
                 on_event.clone(),
@@ -303,8 +307,8 @@ where
             .min_h(px(0.0))
             .w_full()
             .overflow_y_scroll()
-            .px(px(gutter))
-            .py(px(12.0))
+            .px(px(margin))
+            .pb(px(24.0))
             .child(content)
             .into_any_element()
     };
@@ -325,34 +329,67 @@ where
         .child(body);
 
     if picked_count > 0 {
+        let picked_label = if picked_count == 1 {
+            "1 pick ready".to_string()
+        } else {
+            format!("{picked_count} picks ready")
+        };
         root = root.child(
-            div()
-                .w_full()
-                .px(px(gutter))
-                .py(px(10.0))
-                .bg(theme.bg1)
-                .border_t_1()
-                .border_color(theme.line)
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(Geometry::TEXT_BODY))
-                        .text_color(theme.fg0)
-                        .child(format!("{picked_count} item(s) picked for your video")),
-                )
-                .child(
-                    solid_button("studio-ask-picked", "Ask Agent with picks", false, theme)
+            div().w_full().px(px(margin)).pb(px(20.0)).child(
+                studio_panel(theme, 22.0)
+                    .w_full()
+                    .h(px(62.0))
+                    .pl(px(24.0))
+                    .pr(px(12.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_family(fonts.display.clone())
+                            .text_size(px(14.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.fg0)
+                            .child(picked_label),
+                    )
+                    .child(
+                        crystal_button(
+                            "studio-ask-picked",
+                            "Ask with picks",
+                            CrystalTone::Sapphire,
+                            38.0,
+                            theme,
+                        )
+                        .px(px(18.0))
                         .on_click(move |_, window, cx| {
                             on_ask_picked(StudioEvent::AskPicked, window, cx);
                         }),
-                ),
+                    ),
+            ),
         );
     }
 
     root
+}
+
+/// Side margin of the Studio page: wide on a desktop window, the page margin below that.
+fn studio_margin(window_w: f32) -> f32 {
+    if window_w >= 1100.0 {
+        40.0
+    } else {
+        Geometry::page_margin_for_width(window_w)
+    }
+}
+
+/// Solid panel used for the Studio preview controls and the picks bar.
+fn studio_panel(theme: &KinoTheme, radius: f32) -> Div {
+    let (bg, rim) = if theme.mode.is_dark() {
+        (hex(0x080b12), hexa(0xffffff1e))
+    } else {
+        (hex(0xf7f9fc), hexa(0x12161f1f))
+    };
+    div().rounded(px(radius)).bg(bg).border_1().border_color(rim)
 }
 
 fn render_search_bar<F>(
@@ -367,22 +404,25 @@ where
     F: Fn(StudioEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let placeholder = match tab {
-        StudioTab::Library => "Search looks, moves, recipes, tools...",
-        StudioTab::References => "Search saved sounds and references...",
+        StudioTab::Library => "Search the library...",
+        StudioTab::References => "Search references...",
     };
     let has_query = !raw_query.trim().is_empty();
 
     let on_focus = on_event.clone();
     let mut well = machined_well(theme, 999.0)
         .id("studio-search-well")
-        .h(px(Geometry::BTN_H))
+        .w(px(if narrow { 200.0 } else { 240.0 }))
+        .h(px(38.0))
         .px(px(14.0))
-        .when(focused, |el| el.border_1().border_color(theme.accent))
+        .when(focused, |el| {
+            el.border_1().border_color(theme.auro_sapphire_rim)
+        })
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(8.0))
+        .gap(px(6.0))
         .cursor_text()
         .on_click(move |_, window, cx| {
             on_focus(StudioEvent::FocusSearch, window, cx);
@@ -396,19 +436,14 @@ where
             theme,
         ));
 
-    if narrow {
-        well = well.w_full();
-    } else {
-        well = well.w(px(300.0));
-    }
-
     if has_query {
         well = well.child(
-            compact_button("studio-search-clear", "Clear", false, theme).on_click(
-                move |_, window, cx| {
+            compact_button("studio-search-clear", "Clear", false, theme)
+                .h(px(24.0))
+                .px(px(8.0))
+                .on_click(move |_, window, cx| {
                     on_event(StudioEvent::ClearQuery, window, cx);
-                },
-            ),
+                }),
         );
     }
 
@@ -505,19 +540,18 @@ where
         })
         .collect();
 
-    // BrushedMetal segmented category rail with AuroFlow(Sapphire) active thumb.
+    // Category switch: one brushed track, the chosen category lit blue.
     let categories = collect_library_categories(&state.studio_library);
     let compact_rail = window_w < 860.0;
-    let rail_radius = if compact_rail { 16.0 } else { 999.0 };
-    let mut rail = machined_well(theme, rail_radius)
-        .p(px(3.0))
+    let mut rail = machined_well(theme, if compact_rail { 22.0 } else { 999.0 })
+        .p(px(4.0))
         .flex()
         .flex_row()
         .flex_wrap()
         .items_center()
         .gap(px(2.0));
     if !compact_rail {
-        rail = rail.h(px(38.0));
+        rail = rail.h(px(46.0));
     }
 
     for cat in categories {
@@ -530,8 +564,10 @@ where
         ));
         rail = rail.child(
             segment_item(item_id, cat, active, theme)
-                .h(px(32.0))
-                .px(px(13.0))
+                .h(px(38.0))
+                .px(px(17.0))
+                .font_family(fonts.display.clone())
+                .text_size(px(13.0))
                 .on_click(move |_, window, cx| {
                     on_cat(StudioEvent::SelectCategory(cat_s.clone()), window, cx);
                 }),
@@ -540,23 +576,28 @@ where
 
     let cat_bar = div()
         .w_full()
-        .pb(px(14.0))
+        .pb(px(22.0))
         .flex()
         .flex_row()
         .items_center()
         .child(rail);
 
     if filtered.is_empty() {
-        return div().w_full().flex().flex_col().child(cat_bar).child(render_no_matches(
-            query,
-            if state.studio_in_video_only {
-                "No studio tools match the layers in this video yet."
-            } else {
-                "No studio tools available."
-            },
-            theme,
-            fonts,
-        ));
+        return div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(cat_bar)
+            .child(render_no_matches(
+                query,
+                if state.studio_in_video_only {
+                    "No studio tools match the layers in this video yet."
+                } else {
+                    "No studio tools available."
+                },
+                theme,
+                fonts,
+            ));
     }
 
     let selected_item = state
@@ -565,37 +606,30 @@ where
         .and_then(|sid| filtered.iter().copied().find(|i| i.id == sid))
         .unwrap_or(filtered[0]);
 
-    // S3 Open Editorial Specimen Index (left, 42% up to 480px) + Live Specimen Monitor (right, 58%+)
-    let mut specimen_list = div().w_full().flex().flex_col().gap(px(9.0)).pb(px(8.0));
+    let dark = theme.mode.is_dark();
+    let mut specimen_list = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .pb(px(8.0));
     for (idx, item) in filtered.iter().enumerate() {
         let is_selected = item.id == selected_item.id;
         let picked = state.studio_picks.iter().any(|p| p == &item.id);
         let sel_id = item.id.clone();
         let on_sel = on_event.clone();
-        let dur_label = format!("{:.1}s", specimen_duration_secs(item));
+        let dur_label = format!("{:.2}s", specimen_duration_secs(item));
 
-        let row_mat = if is_selected {
-            OpticalMaterial::AuroFlow(CrystalTone::Sapphire)
-        } else {
-            OpticalMaterial::LiquidGlass {
-                sheet: false,
-                over_stage: false,
-            }
-        };
+        let row_mat = OpticalMaterial::AuroFlow(CrystalTone::Sapphire);
         let title_color = if is_selected {
             theme.sapphire_ink
         } else {
-            theme.fg0
-        };
-        let summary_color = if is_selected {
-            theme.sapphire_ink.opacity(0.80)
-        } else {
-            theme.fg1
+            theme.fg0.opacity(0.84)
         };
         let meta_color = if is_selected {
-            theme.sapphire_ink.opacity(0.90)
+            if dark { hex(0x9ed0ff) } else { theme.sapphire_ink.opacity(0.86) }
         } else {
-            theme.fg1
+            theme.fg2
         };
         let curve_color = if is_selected {
             hex(0x84ceff)
@@ -603,133 +637,110 @@ where
             hexa(0x9ec5ebcc)
         };
         let thumb_border = if is_selected {
-            hexa(0x7bc4ff88)
-        } else if theme.mode.is_dark() {
-            hexa(0xffffff1a)
+            hexa(0x7bc4ff66)
         } else {
-            hexa(0x12161f24)
+            hexa(0xffffff1a)
+        };
+        let (rest_bg, rest_rim, hover_bg) = if dark {
+            (hexa(0xffffff06), hexa(0xffffff14), hexa(0xffffff0d))
+        } else {
+            (hexa(0x12161f08), hexa(0x12161f1a), hexa(0x12161f10))
         };
 
-        let right_meta = if picked {
-            div()
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .items_end()
-                .gap(px(4.0))
-                .child(badge_chip("Picked", ChipTone::Ok, theme, fonts))
-                .child(
-                    div()
-                        .font_family(fonts.mono.clone())
-                        .text_size(px(11.0))
-                        .text_color(meta_color)
-                        .child(dur_label),
-                )
+        let mut row = div()
+            .id(SharedString::from(format!("studio-row-{}", item.id)))
+            .w_full()
+            .h(px(84.0))
+            .pl(px(16.0))
+            .pr(px(18.0))
+            .rounded(px(20.0))
+            .relative()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(18.0))
+            .cursor_pointer()
+            .on_click(move |_, window, cx| {
+                trigger_specimen_replay(&sel_id);
+                on_sel(StudioEvent::SelectSpecimen(sel_id.clone()), window, cx);
+                window.refresh();
+            });
+        row = if is_selected {
+            row.shadow(optical_drop_shadows(row_mat, false, theme))
+                .child(optical_surface_backdrop(row_mat, 20.0, theme))
         } else {
-            div()
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .items_end()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .font_family(fonts.mono.clone())
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(meta_color)
-                        .whitespace_nowrap()
-                        .child(item.category.clone()),
-                )
-                .child(
-                    div()
-                        .font_family(fonts.mono.clone())
-                        .text_size(px(11.0))
-                        .text_color(summary_color)
-                        .whitespace_nowrap()
-                        .child(dur_label),
-                )
+            row.bg(rest_bg)
+                .border_1()
+                .border_color(rest_rim)
+                .hover(move |s| s.bg(hover_bg))
         };
+
+        let mut right_meta = div()
+            .flex_shrink_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0));
+        if picked {
+            right_meta = right_meta.child(badge_chip("Picked", ChipTone::Ok, theme, fonts));
+        }
+        right_meta = right_meta.child(
+            div()
+                .font_family(fonts.display.clone())
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(meta_color)
+                .whitespace_nowrap()
+                .child(dur_label),
+        );
 
         specimen_list = specimen_list.child(
-            div()
-                .id(SharedString::from(format!("studio-row-{}", item.id)))
-                .w_full()
-                .min_h(px(78.0))
-                .px(px(12.0))
-                .py(px(12.0))
-                .rounded(px(18.0))
-                .relative()
-                .shadow(optical_drop_shadows(row_mat, false, theme))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(14.0))
-                .cursor_pointer()
-                .hover(|s| s.opacity(0.95))
-                .on_click(move |_, window, cx| {
-                    trigger_specimen_replay(&sel_id);
-                    on_sel(StudioEvent::SelectSpecimen(sel_id.clone()), window, cx);
-                    window.refresh();
-                })
-                .child(optical_surface_backdrop(row_mat, 18.0, theme))
-                .child(
-                    div()
-                        .w(px(116.0))
-                        .h(px(40.0))
-                        .flex_shrink_0()
-                        .rounded(px(10.0))
-                        .bg(if theme.mode.is_dark() {
-                            hexa(0x07090fd8)
-                        } else {
-                            hexa(0x0c1320e8)
-                        })
-                        .border_1()
-                        .border_color(thumb_border)
-                        .overflow_hidden()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(render_specimen_canvas(
-                            &item.id,
-                            idx,
-                            curve_color,
-                            false,
-                            0.72,
-                            false,
-                            116.0,
-                            40.0,
-                        )),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0))
-                        .child(
-                            div()
-                                .font_family(fonts.display.clone())
-                                .text_size(px(15.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(title_color)
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .child(item.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(summary_color)
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .child(item.summary.clone()),
-                        ),
-                )
-                .child(right_meta),
+            row.child(
+                div()
+                    .w(px(124.0))
+                    .h(px(40.0))
+                    .flex_shrink_0()
+                    .rounded(px(11.0))
+                    .bg(if dark {
+                        hexa(0x07090fd8)
+                    } else {
+                        hexa(0x0c1320e8)
+                    })
+                    .border_1()
+                    .border_color(thumb_border)
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(render_specimen_canvas(
+                        &item.id,
+                        idx,
+                        curve_color,
+                        false,
+                        0.72,
+                        false,
+                        124.0,
+                        40.0,
+                    )),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .font_family(fonts.display.clone())
+                    .text_size(px(15.5))
+                    .font_weight(if is_selected {
+                        FontWeight::BOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(title_color)
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(item.title.clone()),
+            )
+            .child(right_meta),
         );
     }
 
@@ -738,19 +749,22 @@ where
         .position(|i| i.id == selected_item.id)
         .unwrap_or(0);
     let selected_picked = state.studio_picks.iter().any(|p| p == &selected_item.id);
+    let split_desktop = window_w >= 920.0;
     let monitor = render_specimen_monitor(
         state,
         selected_item,
         selected_idx,
         selected_picked,
+        split_desktop,
         theme,
         fonts,
         on_event,
     );
 
-    if window_w >= 920.0 {
+    if split_desktop {
         let content_w = (window_w - gutter * 2.0).max(600.0);
-        let left_w = ((content_w - 22.0) * 0.42).clamp(320.0, 480.0);
+        let gap = if window_w >= 1200.0 { 40.0 } else { 24.0 };
+        let left_w = ((content_w - gap) * 0.346).clamp(320.0, 456.0);
         let split = div()
             .flex_1()
             .min_h(px(0.0))
@@ -758,16 +772,23 @@ where
             .flex()
             .flex_row()
             .items_stretch()
-            .gap(px(22.0))
+            .gap(px(gap))
             .child(
                 div()
-                    .id("studio-specimen-list-scroll")
                     .w(px(left_w))
                     .flex_shrink_0()
                     .h_full()
-                    .overflow_y_scroll()
-                    .pr(px(4.0))
-                    .child(specimen_list),
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("studio-specimen-list-scroll")
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .w_full()
+                            .overflow_y_scroll()
+                            .child(specimen_list),
+                    ),
             )
             .child(
                 div()
@@ -791,7 +812,7 @@ where
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(18.0))
+            .gap(px(20.0))
             .child(monitor)
             .child(specimen_list);
         div().w_full().flex().flex_col().child(cat_bar).child(split)
@@ -809,11 +830,15 @@ fn monitor_backdrop_colors(item: &StudioLibraryItem) -> (Hsla, Hsla, Hsla) {
     }
 }
 
+/// The preview of the chosen tool, and below it the speed control and the two actions.
+/// `fill` makes the preview take the free height (the two-column desktop layout).
+#[allow(clippy::too_many_arguments)]
 fn render_specimen_monitor<F>(
     state: &AppState,
     item: &StudioLibraryItem,
     curve_idx: usize,
     picked: bool,
+    fill: bool,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     on_event: F,
@@ -828,27 +853,23 @@ where
     let on_ask = on_event.clone();
     let on_pick = on_event.clone();
     let on_replay = on_event.clone();
-    let on_speed = on_event.clone();
+    let on_speed = on_event;
+    let dark = theme.mode.is_dark();
     let speed = state.studio_speed_pct.clamp(50, 200);
     let speed_frac = ((speed as f32) - 50.0) / 150.0;
     let use_label = format!("Use in {}", state.project.title);
     let base_dur = specimen_duration_secs(item);
-    let (is_playing, progress) = sample_specimen_playback(
-        &item.id,
-        speed,
-        base_dur,
-        state.settings.reduce_motion,
-    );
+    let (is_playing, progress) =
+        sample_specimen_playback(&item.id, speed, base_dur, state.settings.reduce_motion);
     let (bg_top, bg_bot, stroke_color) = monitor_backdrop_colors(item);
 
-    // Cinema stage (`r=24`, tall `320px` hero preview + kinetic title + wired Replay preview pill)
     let lens_mat = OpticalMaterial::SoftCapLens { sapphire: true };
     let replay_pill = liquid_glass_stage_pod(theme, 999.0)
         .id("studio-replay-preview")
-        .h(px(44.0))
-        .pl(px(6.0))
-        .pr(px(16.0))
-        .gap(px(10.0))
+        .h(px(48.0))
+        .pl(px(7.0))
+        .pr(px(18.0))
+        .gap(px(11.0))
         .cursor_pointer()
         .hover(|s| s.opacity(0.94))
         .active(|s| s.opacity(0.84))
@@ -859,8 +880,8 @@ where
         })
         .child(
             div()
-                .w(px(32.0))
-                .h(px(32.0))
+                .w(px(34.0))
+                .h(px(34.0))
                 .rounded(px(999.0))
                 .relative()
                 .shadow(optical_drop_shadows(lens_mat, false, theme))
@@ -872,7 +893,8 @@ where
         )
         .child(
             div()
-                .text_size(px(13.0))
+                .font_family(fonts.display.clone())
+                .text_size(px(13.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(hex(0xf4f8ff))
                 .whitespace_nowrap()
@@ -883,10 +905,11 @@ where
                 }),
         );
 
-    let cinema_stage = div()
+    let pad = if fill { 36.0 } else { 22.0 };
+    let title_size = if fill { 40.0 } else { 26.0 };
+    let mut preview = div()
         .w_full()
-        .h(px(320.0))
-        .rounded(px(22.0))
+        .rounded(px(24.0))
         .relative()
         .overflow_hidden()
         .bg(linear_gradient(
@@ -895,30 +918,31 @@ where
             linear_color_stop(bg_bot, 1.0),
         ))
         .border_1()
-        .border_color(if theme.mode.is_dark() {
-            hexa(0xffffff26)
+        .border_color(if dark {
+            hexa(0xffffff22)
         } else {
             hexa(0x12161f2c)
         })
-        // Ambient radial-like luminous upper glow
+        // Soft light from the top-left corner.
         .child(
             div()
                 .absolute()
                 .inset_0()
+                .rounded(px(24.0))
                 .bg(linear_gradient(
                     135.0,
                     linear_color_stop(stroke_color.opacity(0.16), 0.0),
                     linear_color_stop(stroke_color.opacity(0.0), 0.62),
                 )),
         )
-        // Animated item-specific specimen visual (kept clear of top-right badge & bottom scrim)
+        // The moving artwork of this tool, clear of the title and the replay pill.
         .child(
             div()
                 .absolute()
                 .inset_0()
-                .px(px(26.0))
-                .pt(px(52.0))
-                .pb(px(82.0))
+                .px(px(pad + 4.0))
+                .pt(px(pad + title_size * 1.3 + 70.0))
+                .pb(px(96.0))
                 .child(render_specimen_canvas(
                     &item.id,
                     curve_idx,
@@ -930,56 +954,20 @@ where
                     0.0,
                 )),
         )
-        // Bottom gradient scrim for crisp title legibility
         .child(
             div()
                 .absolute()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .h(px(124.0))
-                .bg(linear_gradient(
-                    180.0,
-                    linear_color_stop(hexa(0x05081100), 0.0),
-                    linear_color_stop(hexa(0x050811e0), 1.0),
-                )),
-        )
-        // Top-right mono category & duration readout
-        .child(
-            div()
-                .absolute()
-                .top(px(14.0))
-                .right(px(14.0))
-                .px(px(10.0))
-                .py(px(5.0))
-                .rounded(px(999.0))
-                .bg(hexa(0x070c16b8))
-                .border_1()
-                .border_color(hexa(0xffffff28))
-                .font_family(fonts.mono.clone())
-                .text_size(px(11.0))
-                .text_color(hexa(0xe8f2ffd8))
-                .child(format!(
-                    "{}   {:.1}s",
-                    item.category,
-                    base_dur / (speed as f32 / 100.0)
-                )),
-        )
-        // Bottom-left kinetic title & summary
-        .child(
-            div()
-                .absolute()
-                .left(px(18.0))
-                .right(px(196.0))
-                .bottom(px(16.0))
+                .left(px(pad))
+                .right(px(pad))
+                .top(px(pad - 6.0))
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
+                .gap(px(6.0))
                 .child(
                     div()
                         .font_family(fonts.display.clone())
-                        .text_size(px(24.0))
-                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(title_size))
+                        .font_weight(FontWeight::EXTRA_BOLD)
                         .text_color(hex(0xf6f9ff))
                         .overflow_hidden()
                         .text_ellipsis()
@@ -988,187 +976,181 @@ where
                 )
                 .child(
                     div()
-                        .text_size(px(12.5))
-                        .text_color(hexa(0xd8e5f7cc))
+                        .text_size(px(14.0))
+                        .text_color(hexa(0xd8e5f7b8))
                         .overflow_hidden()
                         .text_ellipsis()
                         .whitespace_nowrap()
                         .child(item.summary.clone()),
                 ),
         )
-        // Bottom-right floating Replay preview pill
         .child(
             div()
                 .absolute()
-                .right(px(16.0))
-                .bottom(px(16.0))
+                .left(px(24.0))
+                .bottom(px(24.0))
                 .child(replay_pill),
         );
-
-    // Speed quick-presets row (clean chips, no awkward "Step" button)
-    let mut speed_presets = div().flex().flex_row().items_center().gap(px(4.0));
-    for (pct, label) in [(50u16, "0.5x"), (100, "1.0x"), (150, "1.5x"), (200, "2.0x")] {
-        let active = speed == pct;
-        let on_preset = on_event.clone();
-        speed_presets = speed_presets.child(
-            compact_button(
-                SharedString::from(format!("studio-speed-{pct}")),
-                label,
-                active,
-                theme,
-            )
-            .h(px(26.0))
-            .px(px(9.0))
-            .on_click(move |_, window, cx| {
-                on_preset(StudioEvent::SetSpeedPct(pct), window, cx);
-            }),
-        );
-    }
-
-    let tray_mat = OpticalMaterial::LiquidGlass {
-        sheet: false,
-        over_stage: false,
+    preview = if fill {
+        preview.flex_1().min_h(px(240.0))
+    } else {
+        preview.h(px(320.0))
     };
-    let control_tray = div()
-        .w_full()
-        .rounded(px(20.0))
-        .p(px(16.0))
-        .relative()
-        .shadow(optical_drop_shadows(tray_mat, false, theme))
+
+    let speed_block = div()
+        .flex_1()
+        .min_w(px(0.0))
+        .max_w(px(480.0))
         .flex()
         .flex_col()
-        .gap(px(14.0))
-        .child(optical_surface_backdrop(tray_mat, 20.0, theme))
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(12.0))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(
-                                    div()
-                                        .text_size(px(13.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.fg0)
-                                        .child("Speed"),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(fonts.mono.clone())
-                                        .text_size(px(12.5))
-                                        .text_color(theme.fg_mid)
-                                        .child(format!("{:.2}x", speed as f32 / 100.0)),
-                                ),
-                        )
-                        .child(speed_presets),
-                )
-                .child(optical_glass_slider_interactive(
-                    "studio-speed-slider",
-                    speed_frac,
-                    None,
-                    theme,
-                    move |frac, window, cx| {
-                        let pct = (50.0 + frac * 150.0).round().clamp(50.0, 200.0) as u16;
-                        on_speed(StudioEvent::SetSpeedPct(pct), window, cx);
-                    },
-                )),
-        )
+        .gap(px(12.0))
         .child(
             div()
                 .w_full()
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(10.0))
+                .justify_between()
                 .child(
-                    render_use_in_project_cta(
-                        ElementId::Name(SharedString::from(format!("studio-ask-{id}"))),
-                        use_label,
-                        theme,
-                    )
-                    .flex_1()
-                    .on_click(move |_, window, cx| {
-                        on_ask(
-                            StudioEvent::AskForLibraryItem {
-                                id: id.clone(),
-                                starter_prompt: starter.clone(),
-                            },
-                            window,
-                            cx,
-                        );
-                    }),
+                    div()
+                        .font_family(fonts.display.clone())
+                        .text_size(px(14.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.fg0)
+                        .child("Speed"),
                 )
                 .child(
-                    crystal_button(
-                        SharedString::from(format!("studio-pick-{pick_id}")),
-                        if picked { "Picked" } else { "Pick" },
-                        if picked {
-                            CrystalTone::SeaGlass
-                        } else {
-                            CrystalTone::Neutral
-                        },
-                        44.0,
-                        theme,
-                    )
-                    .px(px(18.0))
-                    .on_click(move |_, window, cx| {
-                        on_pick(StudioEvent::TogglePick(pick_id.clone()), window, cx);
-                    }),
+                    div()
+                        .font_family(fonts.display.clone())
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(if dark { hex(0x8ac8ff) } else { theme.accent })
+                        .child(format!(
+                            "{:.2}x   {:.2}s",
+                            speed as f32 / 100.0,
+                            base_dur / (speed as f32 / 100.0)
+                        )),
                 ),
+        )
+        .child(optical_glass_slider_interactive(
+            "studio-speed-slider",
+            speed_frac,
+            None,
+            theme,
+            move |frac, window, cx| {
+                let pct = (50.0 + frac * 150.0).round().clamp(50.0, 200.0) as u16;
+                on_speed(StudioEvent::SetSpeedPct(pct), window, cx);
+            },
+        ));
+
+    let actions = div()
+        .flex_shrink_0()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(10.0))
+        .child(
+            crystal_button(
+                SharedString::from(format!("studio-pick-{pick_id}")),
+                if picked { "Picked" } else { "Pick" },
+                if picked {
+                    CrystalTone::SeaGlass
+                } else {
+                    CrystalTone::Neutral
+                },
+                50.0,
+                theme,
+            )
+            .px(px(22.0))
+            .on_click(move |_, window, cx| {
+                on_pick(StudioEvent::TogglePick(pick_id.clone()), window, cx);
+            }),
+        )
+        .child(
+            render_use_in_project_cta(
+                ElementId::Name(SharedString::from(format!("studio-ask-{id}"))),
+                use_label,
+                theme,
+                fonts,
+            )
+            .on_click(move |_, window, cx| {
+                on_ask(
+                    StudioEvent::AskForLibraryItem {
+                        id: id.clone(),
+                        starter_prompt: starter.clone(),
+                    },
+                    window,
+                    cx,
+                );
+            }),
         );
 
-    liquid_glass_sheet(theme, 24.0)
-        .w_full()
-        .p(px(16.0))
-        .flex()
-        .flex_col()
-        .gap(px(14.0))
-        .child(cinema_stage)
-        .child(control_tray)
+    let tray = if fill {
+        studio_panel(theme, 22.0)
+            .w_full()
+            .min_h(px(110.0))
+            .px(px(26.0))
+            .py(px(20.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(28.0))
+            .child(speed_block)
+            .child(actions)
+    } else {
+        studio_panel(theme, 22.0)
+            .w_full()
+            .p(px(20.0))
+            .flex()
+            .flex_col()
+            .gap(px(18.0))
+            .child(speed_block)
+            .child(actions)
+    };
+
+    let mut column = div().w_full().flex().flex_col().gap(px(if fill {
+        26.0
+    } else {
+        16.0
+    }));
+    if fill {
+        column = column.flex_1().min_h(px(0.0));
+    }
+    column.child(preview).child(tray)
 }
 
-/// Primary `AuroFlow(Sapphire)` CTA (`h=44`, hollow aperture mark) for the Studio Monitor tray.
+/// The blue "Use in <video>" button under the Studio preview.
 fn render_use_in_project_cta(
     id: ElementId,
     label: String,
     theme: &KinoTheme,
+    fonts: &BundledFonts,
 ) -> gpui::Stateful<Div> {
     let mat = OpticalMaterial::AuroFlow(CrystalTone::Sapphire);
     div()
         .id(id)
-        .h(px(44.0))
-        .px(px(18.0))
+        .h(px(50.0))
+        .max_w(px(320.0))
+        .px(px(22.0))
         .rounded(px(999.0))
         .relative()
         .shadow(optical_drop_shadows(mat, true, theme))
         .text_color(theme.sapphire_ink)
-        .text_size(px(13.5))
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_family(fonts.display.clone())
+        .text_size(px(14.5))
+        .font_weight(FontWeight::BOLD)
         .whitespace_nowrap()
         .flex()
         .flex_row()
         .items_center()
         .justify_center()
-        .gap(px(8.0))
+        .gap(px(10.0))
         .cursor_pointer()
         .hover(|s| s.opacity(0.94))
         .active(|s| s.opacity(0.84))
         .child(optical_surface_backdrop(mat, 999.0, theme))
-        .child(start_shutter_mark(theme.sapphire_ink))
+        .child(start_diamond_mark(11.0, theme.sapphire_ink))
         .child(
             div()
                 .min_w(px(0.0))
@@ -1377,7 +1359,13 @@ fn paint_specimen_artwork(
                 border_color: color,
                 border_style: BorderStyle::Solid,
             });
-            paint_dot(spot_x, spot_y, if hero { 4.5 } else { 2.2 }, hex(0xffffff), window);
+            paint_dot(
+                spot_x,
+                spot_y,
+                if hero { 4.5 } else { 2.2 },
+                hex(0xffffff),
+                window,
+            );
         }
         "lib-cutout" => {
             // Foreground depth plane + behind-subject title bar
@@ -1455,8 +1443,20 @@ fn paint_specimen_artwork(
             }
             // Control nodes
             let node_r = if hero { 4.5 } else { 2.0 };
-            paint_dot(x0 + span_x * 0.28, y0 + span_y * 0.08, node_r, color.opacity(0.65), window);
-            paint_dot(x0 + span_x * 0.68, y0 + span_y * 0.96, node_r, color.opacity(0.65), window);
+            paint_dot(
+                x0 + span_x * 0.28,
+                y0 + span_y * 0.08,
+                node_r,
+                color.opacity(0.65),
+                window,
+            );
+            paint_dot(
+                x0 + span_x * 0.68,
+                y0 + span_y * 0.96,
+                node_r,
+                color.opacity(0.65),
+                window,
+            );
             let inv = 1.0 - t;
             let bx = inv.powi(3) * x0
                 + 3.0 * inv.powi(2) * t * (x0 + span_x * 0.28)
@@ -1651,7 +1651,9 @@ where
     }
 
     let (audio_items, visual_items): (Vec<&StudioReferenceItem>, Vec<&StudioReferenceItem>) =
-        filtered.into_iter().partition(|item| is_audio_reference(item));
+        filtered
+            .into_iter()
+            .partition(|item| is_audio_reference(item));
 
     let cols = if window_w >= 860.0 { 2 } else { 1 };
     let mut stack = div().w_full().flex().flex_col().gap(px(24.0));
@@ -1776,7 +1778,7 @@ where
                 )
                 .child(
                     div()
-                        .font_family(fonts.mono.clone())
+                        .font_family(fonts.display.clone())
                         .text_size(px(Geometry::TEXT_MONO_META))
                         .text_color(theme.fg1)
                         .whitespace_nowrap()
@@ -1807,7 +1809,11 @@ where
                 theme,
             )
             .on_click(move |_, window, cx| {
-                on_preview(StudioEvent::PreviewReference(preview_id.clone()), window, cx);
+                on_preview(
+                    StudioEvent::PreviewReference(preview_id.clone()),
+                    window,
+                    cx,
+                );
             }),
         );
     }

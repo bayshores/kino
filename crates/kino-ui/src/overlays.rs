@@ -372,7 +372,9 @@ where
             fonts,
             on_event,
         )),
-        OverlayState::Shortcuts => Some(render_shortcuts(window_w, window_h, theme, fonts, on_event)),
+        OverlayState::Shortcuts => {
+            Some(render_shortcuts(window_w, window_h, theme, fonts, on_event))
+        }
         OverlayState::Share => Some(render_share_popover(
             state,
             share_label,
@@ -384,12 +386,7 @@ where
             on_event,
         )),
         OverlayState::ProjectSwitcher => Some(render_project_switcher(
-            state,
-            window_w,
-            fullscreen,
-            theme,
-            fonts,
-            on_event,
+            state, window_w, fullscreen, theme, fonts, on_event,
         )),
         OverlayState::RenderMenu => Some(render_render_menu(window_w, theme, fonts, on_event)),
         OverlayState::Confirm {
@@ -434,7 +431,9 @@ where
     };
     let panel_w = (window_w - 32.0).clamp(300.0, 580.0);
     let row_h = 36.0_f32;
-    let visible_rows = ((window_h - 240.0) / (row_h + 2.0)).floor().clamp(6.0, 11.0);
+    let visible_rows = ((window_h - 240.0) / (row_h + 2.0))
+        .floor()
+        .clamp(6.0, 11.0);
     let max_list_h = visible_rows * (row_h + 2.0) + 12.0;
 
     let mut list = div()
@@ -546,7 +545,7 @@ where
                             .bg(hsla(0.0, 0.0, 1.0, 0.16))
                             .border_1()
                             .border_color(hsla(0.0, 0.0, 1.0, 0.28))
-                            .font_family(fonts.mono.clone())
+                            .font_family(fonts.display.clone())
                             .text_size(px(Geometry::TEXT_MONO_CHIP))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.sapphire_ink)
@@ -580,51 +579,48 @@ where
                 .w(px(panel_w))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
-                    div()
-                        .w_full()
-                        .p(px(10.0))
-                        .child(
-                            machined_well(theme, 12.0)
-                                .w_full()
-                                .h(px(42.0))
-                                .px(px(12.0))
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(10.0))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .child(
-                                            div()
-                                                .font_family(fonts.mono.clone())
-                                                .text_size(px(Geometry::TEXT_MONO_CLOCK))
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_color(theme.accent)
-                                                .child(":"),
-                                        )
-                                        .child(render_editable_line(
-                                            query,
-                                            "Type a command or filter...",
-                                            true,
-                                            theme.fg2,
-                                            theme,
-                                        )),
-                                )
-                                .child(
-                                    compact_button("palette-close", "Esc", false, theme).on_click(
-                                        move |_, window, cx| {
-                                            on_close(OverlayEvent::Close, window, cx);
-                                        },
-                                    ),
+                    div().w_full().p(px(10.0)).child(
+                        machined_well(theme, 12.0)
+                            .w_full()
+                            .h(px(42.0))
+                            .px(px(12.0))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .font_family(fonts.display.clone())
+                                            .text_size(px(Geometry::TEXT_MONO_CLOCK))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(theme.accent)
+                                            .child(":"),
+                                    )
+                                    .child(render_editable_line(
+                                        query,
+                                        "Type a command or filter...",
+                                        true,
+                                        theme.fg2,
+                                        theme,
+                                    )),
+                            )
+                            .child(
+                                compact_button("palette-close", "Esc", false, theme).on_click(
+                                    move |_, window, cx| {
+                                        on_close(OverlayEvent::Close, window, cx);
+                                    },
                                 ),
-                        ),
+                            ),
+                    ),
                 )
                 .child(list)
                 .child(
@@ -644,7 +640,7 @@ where
                         )
                         .child(
                             div()
-                                .font_family(fonts.mono.clone())
+                                .font_family(fonts.display.clone())
                                 .text_size(px(Geometry::TEXT_MONO_CHIP))
                                 .text_color(theme.fg2)
                                 .child(format!("{total_matches} commands")),
@@ -726,8 +722,18 @@ where
         .collect();
 
     let body = if two_cols {
-        let mut left = div().flex_1().min_w(px(0.0)).flex().flex_col().gap(px(14.0));
-        let mut right = div().flex_1().min_w(px(0.0)).flex().flex_col().gap(px(14.0));
+        let mut left = div()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .gap(px(14.0));
+        let mut right = div()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .gap(px(14.0));
         for (i, card) in group_cards.into_iter().enumerate() {
             if i % 2 == 0 {
                 left = left.child(card);
@@ -892,17 +898,26 @@ where
         vec![
             segment_item("share-role-watch", "Watch", active_role == "Watch", theme).on_click(
                 move |_, window, cx| {
-                    on_watch(OverlayEvent::SelectShareRole("Watch".to_string()), window, cx);
-                },
-            ),
-            segment_item("share-role-comment", "Comment", active_role == "Comment", theme)
-                .on_click(move |_, window, cx| {
-                    on_comment(
-                        OverlayEvent::SelectShareRole("Comment".to_string()),
+                    on_watch(
+                        OverlayEvent::SelectShareRole("Watch".to_string()),
                         window,
                         cx,
                     );
-                }),
+                },
+            ),
+            segment_item(
+                "share-role-comment",
+                "Comment",
+                active_role == "Comment",
+                theme,
+            )
+            .on_click(move |_, window, cx| {
+                on_comment(
+                    OverlayEvent::SelectShareRole("Comment".to_string()),
+                    window,
+                    cx,
+                );
+            }),
         ],
         theme,
     );
@@ -1026,7 +1041,7 @@ where
                 .child(
                     div()
                         .w_full()
-                        .font_family(fonts.mono.clone())
+                        .font_family(fonts.display.clone())
                         .text_size(px(Geometry::TEXT_MONO_CHIP))
                         .text_color(theme.fg1)
                         .overflow_hidden()
@@ -1059,7 +1074,8 @@ where
             .flex_col()
             .gap(px(8.0));
         for link in &state.settings.share_links {
-            links_col = links_col.child(render_share_link_row(link, theme, fonts, on_event.clone()));
+            links_col =
+                links_col.child(render_share_link_row(link, theme, fonts, on_event.clone()));
         }
         panel = panel.child(links_col);
     }
@@ -1131,7 +1147,7 @@ where
         .child(
             div()
                 .w_full()
-                .font_family(fonts.mono.clone())
+                .font_family(fonts.display.clone())
                 .text_size(px(Geometry::TEXT_MONO_CHIP))
                 .text_color(theme.fg1)
                 .overflow_hidden()
@@ -1193,12 +1209,7 @@ where
         .take(6)
         .collect();
 
-    let mut list = div()
-        .w_full()
-        .p(px(6.0))
-        .flex()
-        .flex_col()
-        .gap(px(2.0));
+    let mut list = div().w_full().p(px(6.0)).flex().flex_col().gap(px(2.0));
 
     for project in recent {
         let is_current = project.id == state.project.id;
@@ -1263,7 +1274,7 @@ where
             )
             .child(
                 div()
-                    .font_family(fonts.mono.clone())
+                    .font_family(fonts.display.clone())
                     .text_size(px(Geometry::TEXT_MONO_CHIP))
                     .text_color(dur_fg)
                     .child(format_short_time(project.duration_secs)),
@@ -1332,12 +1343,7 @@ where
                 .w(px(pop_w))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(list)
-                .child(
-                    div()
-                        .mx(px(12.0))
-                        .h(px(1.0))
-                        .bg(theme.line_soft),
-                )
+                .child(div().mx(px(12.0)).h(px(1.0)).bg(theme.line_soft))
                 .child(footer),
         )
 }
@@ -1379,12 +1385,7 @@ where
     row
 }
 
-fn render_render_menu<F>(
-    window_w: f32,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    on_event: F,
-) -> Div
+fn render_render_menu<F>(window_w: f32, theme: &KinoTheme, fonts: &BundledFonts, on_event: F) -> Div
 where
     F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
 {
@@ -1406,12 +1407,7 @@ where
         ),
     ];
 
-    let mut list = div()
-        .w_full()
-        .p(px(6.0))
-        .flex()
-        .flex_col()
-        .gap(px(2.0));
+    let mut list = div().w_full().p(px(6.0)).flex().flex_col().gap(px(2.0));
     for (id, label, detail) in options {
         let on_pick = on_event.clone();
         let hover_bg = theme.dock_pill_hover;
@@ -1536,19 +1532,14 @@ where
                             ),
                         )
                         .child(
-                            solid_button(
-                                "confirm-accept",
-                                confirm_label.to_string(),
-                                false,
-                                theme,
-                            )
-                            .on_click(move |_, window, cx| {
-                                on_confirm(
-                                    OverlayEvent::ConfirmAction(action_owned.clone()),
-                                    window,
-                                    cx,
-                                );
-                            }),
+                            solid_button("confirm-accept", confirm_label.to_string(), false, theme)
+                                .on_click(move |_, window, cx| {
+                                    on_confirm(
+                                        OverlayEvent::ConfirmAction(action_owned.clone()),
+                                        window,
+                                        cx,
+                                    );
+                                }),
                         ),
                 ),
         )

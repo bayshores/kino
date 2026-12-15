@@ -9,22 +9,21 @@
 //!   pixel-locked `[Theme | Settings]` glass pod on every screen.
 
 use gpui::{
-    AnyElement, App, Div, FontWeight, Hsla, MouseButton, SharedString, Stateful, Window, div,
-    hsla, prelude::*, px, relative,
+    AnyElement, App, Div, FontWeight, Hsla, MouseButton, Stateful, Window, div, hsla, prelude::*,
+    px, relative,
 };
 
 use crate::components::{
-    ChipTone, CrystalTone, OpticalMaterial, badge_chip, chevron_down_mark, crystal_button,
-    director_notes_mark, export_gate_mark, follow_reticle_mark, liquid_glass_pod,
-    liquid_glass_stage_pod, morphing_glass_control, optical_drop_shadows, optical_surface_backdrop,
-    pause_blades_mark, settings_sliders_mark, stage_edition_mark, theme_half_mark,
-    timeline_tracks_mark,
+    CrystalTone, OpticalMaterial, chevron_down_mark, crystal_button, director_notes_mark,
+    export_gate_mark, follow_reticle_mark, liquid_glass_pod, liquid_glass_stage_pod,
+    morphing_glass_control, optical_drop_shadows, optical_surface_backdrop, pause_blades_mark,
+    settings_sliders_mark, stage_edition_mark, theme_half_mark, timeline_tracks_mark,
 };
 use crate::new_video::load_stage_theme_assets_by_id;
 use crate::state::{
     ActiveRender, AppScreen, AppState, GoProjects, GoSettings, GoStudioLibrary, GoYourVideo,
     OverlayState, StageBackgroundMode, StageMode, StartRender, ToggleDrawer, ToggleFollowAgent,
-    ToggleTheme, ToggleTimeline, format_agent_label,
+    ToggleTheme, ToggleTimeline,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, hex, hexa};
 
@@ -208,14 +207,13 @@ where
     F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let left_pad = Geometry::mac_left_pad_for_width(window_w, fullscreen);
-    let right_pad = Geometry::gutter_for_width(window_w);
+    let right_pad = Geometry::page_margin_for_width(window_w);
     let tight = window_w < 1080.0;
     let compact = window_w < 920.0;
     let narrow = window_w < Geometry::BREAKPOINT_MEDIUM;
     let gap = if tight { 6.0 } else { 8.0 };
 
-    let is_home =
-        state.screen == AppScreen::YourVideo && state.stage_mode == StageMode::NewVideo;
+    let is_home = state.screen == AppScreen::YourVideo && state.stage_mode == StageMode::NewVideo;
     let is_secondary = state.screen != AppScreen::YourVideo;
     let over_stage = is_home
         && state.settings.stage_mode != StageBackgroundMode::Plain
@@ -269,15 +267,15 @@ where
         .gap(px(if tight { 8.0 } else { 12.0 }));
 
     // Separate macOS Tahoe Liquid Glass traffic-light capsule behind native macOS window controls.
-    // Width 68px at x=12px ends at x=80px, leaving >=8px clean separation even at <900px (88px pad).
+    // It starts on the page margin, so it lines up with the panels below it.
     if !fullscreen {
         bar = bar.child(
             palette
                 .pod(theme)
                 .absolute()
-                .left(px(12.0))
+                .left(px(Geometry::page_margin_for_width(window_w)))
                 .top(px((Geometry::TOPBAR_H - POD_H) * 0.5))
-                .w(px(68.0))
+                .w(px(Geometry::TRAFFIC_POD_W))
                 .px(px(0.0)),
         );
     }
@@ -340,8 +338,8 @@ where
             div()
                 .id("topbar-brand")
                 .font_family(fonts.display.clone())
-                .text_size(px(15.0))
-                .font_weight(FontWeight::EXTRA_BOLD)
+                .text_size(px(14.0))
+                .font_weight(FontWeight::BOLD)
                 .text_color(palette.fg0)
                 .whitespace_nowrap()
                 .cursor_pointer()
@@ -437,8 +435,18 @@ where
     };
     let on_pause_click = on_event.clone();
     let on_pause_hover = on_event.clone();
-    // Keep Resume agent visibly expanded when paused so the user immediately sees why it paused.
-    let pause_morph = if state.held { 1.0 } else { hover.pause };
+    // The pause control always shows its words: it is the one action here that changes what
+    // the agent does, so it is never an unlabeled icon. Tight windows fall back to the icon.
+    let pause_morph = if state.held || !tight {
+        1.0
+    } else {
+        hover.pause
+    };
+    let pause_icon_color = if !state.held && !tight {
+        theme.fg0
+    } else {
+        pause_icon_color
+    };
     let pause_btn = morphing_glass_control(
         "topbar-hold",
         pause_blades_mark(pause_icon_color, state.held).into_any_element(),
@@ -484,9 +492,8 @@ where
     })
     .on_click(move |_, window, cx| on_follow_click(TopbarEvent::ToggleFollowAgent, window, cx));
 
-    // Active morphing_glass_control(Neutral) also paints AuroFlow(Sapphire), so use sapphire_ink.
     let timeline_icon_color = if state.timeline_open {
-        theme.sapphire_ink
+        theme.fg0
     } else if hover.timeline > 0.05 {
         theme.fg0
     } else {
@@ -518,7 +525,7 @@ where
 
     let notes_active = state.drawer_open && !state.drawer_idle_rail;
     let notes_icon_color = if notes_active {
-        theme.sapphire_ink
+        theme.fg0
     } else if hover.notes > 0.05 {
         theme.fg0
     } else {
@@ -548,65 +555,18 @@ where
     })
     .on_click(move |_, window, cx| on_notes_click(TopbarEvent::ToggleDrawer, window, cx));
 
-    let mut cluster = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(8.0))
-        .child(
-            liquid_glass_pod(theme, 999.0)
-                .h(px(CENTER_POD_H))
-                .px(px(5.0))
-                .gap(px(5.0))
-                .child(pause_btn)
-                .child(follow_btn)
-                .child(timeline_btn)
-                .child(notes_btn),
-        );
-
-    if !tight && state.show_crew_bar() {
-        cluster = cluster.child(render_crew_chips(state, theme, fonts, on_event));
-    }
-
-    cluster
-}
-
-fn render_crew_chips<F>(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    on_event: F,
-) -> Div
-where
-    F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let total = state.crew.len();
-    let mut row = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .overflow_hidden();
-
-    for member in state.crew.iter().take(3) {
-        let label = format_agent_label(member.index, total);
-        let on_chip = on_event.clone();
-        row = row.child(
-            div()
-                .id(SharedString::from(format!("topbar-crew-{}", member.id)))
-                .cursor_pointer()
-                .hover(|s| s.opacity(0.9))
-                .on_click(move |_, window, cx| on_chip(TopbarEvent::OpenCrewActivity, window, cx))
-                .child(badge_chip(
-                    label,
-                    ChipTone::Agent(member.index),
-                    theme,
-                    fonts,
-                )),
-        );
-    }
-
-    row
+    // Who is working is shown in Director notes, not as name chips in the topbar.
+    let _ = fonts;
+    div().flex().flex_row().items_center().child(
+        liquid_glass_pod(theme, 999.0)
+            .h(px(CENTER_POD_H))
+            .px(px(5.0))
+            .gap(px(5.0))
+            .child(pause_btn)
+            .child(follow_btn)
+            .child(timeline_btn)
+            .child(notes_btn),
+    )
 }
 
 /// Pixel-locked right utility capsule (`[Theme | Settings]`) present on EVERY screen.
@@ -704,8 +664,8 @@ where
             .px(px(if compact { 11.0 } else { 14.0 }))
             .justify_center()
             .text_color(palette.fg0)
-            .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap()
             .cursor_pointer()
             .hover(|s| s.opacity(0.92))
@@ -752,7 +712,12 @@ where
         right = right.child(edition_pod);
     }
 
-    right.child(render_utility_capsule(settings_active, palette, theme, on_event))
+    right.child(render_utility_capsule(
+        settings_active,
+        palette,
+        theme,
+        on_event,
+    ))
 }
 
 /// Right pods on Secondary screens (`Studio`, `Settings`, `Projects`):
@@ -793,18 +758,28 @@ where
     let on_back = on_event.clone();
     let back_label = if narrow { "Stage" } else { "Back to stage" };
     right = right.child(
-        crystal_button(
-            "topbar-your-video",
-            back_label,
-            CrystalTone::Neutral,
-            POD_H,
-            theme,
-        )
-        .px(px(if narrow { 11.0 } else { 14.0 }))
-        .on_click(move |_, window, cx| on_back(TopbarEvent::GoYourVideo, window, cx)),
+        palette
+            .pod(theme)
+            .id("topbar-your-video")
+            .px(px(if narrow { 11.0 } else { 14.0 }))
+            .justify_center()
+            .text_color(palette.fg0)
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.92))
+            .active(|s| s.opacity(0.82))
+            .child(back_label)
+            .on_click(move |_, window, cx| on_back(TopbarEvent::GoYourVideo, window, cx)),
     );
 
-    right.child(render_utility_capsule(settings_active, palette, theme, on_event))
+    right.child(render_utility_capsule(
+        settings_active,
+        palette,
+        theme,
+        on_event,
+    ))
 }
 
 /// Right pods on `Your Video`: optional Needs / Rec pill + AuroFlow Sapphire `[Export]` + `[Theme | Settings]`.
@@ -860,7 +835,7 @@ where
                 POD_H,
                 theme,
             )
-            .font_family(fonts.mono.clone())
+            .font_family(fonts.display.clone())
             .on_click(move |_, window, cx| on_stop_rec(TopbarEvent::StopRecording, window, cx)),
         );
     }
@@ -873,7 +848,12 @@ where
             fonts,
             on_event.clone(),
         ))
-        .child(render_utility_capsule(settings_active, palette, theme, on_event))
+        .child(render_utility_capsule(
+            settings_active,
+            palette,
+            theme,
+            on_event,
+        ))
 }
 
 fn render_export_pod<F>(
@@ -886,7 +866,13 @@ fn render_export_pod<F>(
 where
     F: Fn(TopbarEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    let _ = fonts;
+    // Idle Export is quiet dark glass; the sapphire body appears only while a render runs.
     let mat = OpticalMaterial::AuroFlow(CrystalTone::Sapphire);
+    let idle_mat = OpticalMaterial::LiquidGlass {
+        sheet: false,
+        over_stage: false,
+    };
 
     if let Some(render) = active_render {
         let pct = render.progress_pct.min(100);
@@ -910,9 +896,8 @@ where
             .items_center()
             .justify_center()
             .text_color(theme.sapphire_ink)
-            .font_family(fonts.mono.clone())
             .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-            .font_weight(FontWeight::BOLD)
+            .font_weight(FontWeight::SEMIBOLD)
             .whitespace_nowrap()
             .overflow_hidden()
             .cursor_pointer()
@@ -937,9 +922,10 @@ where
             .h(px(POD_H))
             .px(px(15.0))
             .rounded(px(999.0))
-            .text_color(theme.sapphire_ink)
+            .shadow(optical_drop_shadows(idle_mat, false, theme))
+            .text_color(theme.fg0)
             .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-            .font_weight(FontWeight::BOLD)
+            .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap()
             .flex()
             .flex_row()
@@ -950,8 +936,8 @@ where
             .hover(|s| s.opacity(0.94))
             .active(|s| s.opacity(0.82))
             .on_click(move |_, window, cx| on_event(TopbarEvent::ToggleRenderMenu, window, cx))
-            .child(optical_surface_backdrop(mat, 999.0, theme))
-            .child(export_gate_mark(theme.sapphire_ink))
+            .child(optical_surface_backdrop(idle_mat, 999.0, theme))
+            .child(export_gate_mark(theme.fg_mid))
             .child("Export")
     }
 }

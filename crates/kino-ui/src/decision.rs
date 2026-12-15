@@ -23,9 +23,7 @@ use crate::components::{
 };
 use crate::input::{input_border_color, render_editable_line};
 use crate::stage::{StageEvent, StageEventHandler};
-use crate::state::{
-    AppState, DecisionKind, DecisionOption, DecisionPayload, format_short_time,
-};
+use crate::state::{AppState, DecisionKind, DecisionOption, DecisionPayload, format_short_time};
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 
 /// Formats a span or shot timestamp, preserving tenths when non-integer so `4.5s`
@@ -108,7 +106,15 @@ pub fn render_decision_with_focus(
             render_stop_or_approval(state, decision, note_focused, theme, fonts, on_event)
         }
         DecisionKind::Judge | DecisionKind::Pick => {
-            render_blind_compare(decision, content_w, video_image, theme, fonts, on_event)
+            render_blind_compare(
+                decision,
+                content_w,
+                stage_h,
+                video_image,
+                theme,
+                fonts,
+                on_event,
+            )
         }
     };
 
@@ -120,7 +126,14 @@ pub fn render_decision_with_focus(
         .gap(px(12.0))
         .overflow_hidden()
         .child(header)
-        .child(div().flex_1().min_h(px(0.0)).w_full().overflow_hidden().child(body));
+        .child(
+            div()
+                .flex_1()
+                .min_h(px(0.0))
+                .w_full()
+                .overflow_hidden()
+                .child(body),
+        );
 
     if let Some(span) = span_bar {
         column = column.child(span);
@@ -259,46 +272,42 @@ fn render_span_indicator(
             .flex_col()
             .gap(px(5.0))
             .child(
-                div()
-                    .w_full()
-                    .h(px(6.0))
-                    .relative()
-                    .child(
-                        canvas(
-                            |_bounds, _window, _cx| (),
-                            move |bounds, (), window, _cx| {
-                                let w = f32::from(bounds.size.width).max(12.0);
-                                let h = f32::from(bounds.size.height).max(4.0);
-                                paint_optical_surface(
-                                    bounds,
-                                    999.0,
-                                    OpticalMaterial::BrushedMetal,
-                                    false,
-                                    &theme_copy,
-                                    window,
-                                );
-                                let sx = w * left_frac;
-                                let sw = (w * span_frac).clamp(8.0, (w - sx).max(8.0));
-                                let rail_h = (h - 1.0).max(3.0);
-                                window.paint_quad(PaintQuad {
-                                    bounds: Bounds::new(
-                                        point(bounds.origin.x + px(sx), bounds.origin.y + px(0.5)),
-                                        size(px(sw), px(rail_h)),
-                                    ),
-                                    corner_radii: Corners::all(px(rail_h * 0.5)),
-                                    background: linear_gradient(
-                                        90.0,
-                                        linear_color_stop(hex(0x286ce0), 0.0),
-                                        linear_color_stop(hex(0x76c8ff), 1.0),
-                                    ),
-                                    border_widths: Edges::all(px(0.0)),
-                                    border_color: transparent_black(),
-                                    border_style: BorderStyle::Solid,
-                                });
-                            },
-                        )
-                        .size_full(),
-                    ),
+                div().w_full().h(px(6.0)).relative().child(
+                    canvas(
+                        |_bounds, _window, _cx| (),
+                        move |bounds, (), window, _cx| {
+                            let w = f32::from(bounds.size.width).max(12.0);
+                            let h = f32::from(bounds.size.height).max(4.0);
+                            paint_optical_surface(
+                                bounds,
+                                999.0,
+                                OpticalMaterial::BrushedMetal,
+                                false,
+                                &theme_copy,
+                                window,
+                            );
+                            let sx = w * left_frac;
+                            let sw = (w * span_frac).clamp(8.0, (w - sx).max(8.0));
+                            let rail_h = (h - 1.0).max(3.0);
+                            window.paint_quad(PaintQuad {
+                                bounds: Bounds::new(
+                                    point(bounds.origin.x + px(sx), bounds.origin.y + px(0.5)),
+                                    size(px(sw), px(rail_h)),
+                                ),
+                                corner_radii: Corners::all(px(rail_h * 0.5)),
+                                background: linear_gradient(
+                                    90.0,
+                                    linear_color_stop(hex(0x286ce0), 0.0),
+                                    linear_color_stop(hex(0x76c8ff), 1.0),
+                                ),
+                                border_widths: Edges::all(px(0.0)),
+                                border_color: transparent_black(),
+                                border_style: BorderStyle::Solid,
+                            });
+                        },
+                    )
+                    .size_full(),
+                ),
             )
             .child(
                 div()
@@ -307,7 +316,7 @@ fn render_span_indicator(
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .font_family(fonts.mono.clone())
+                    .font_family(fonts.display.clone())
                     .text_size(px(Geometry::TEXT_MONO_CHIP))
                     .text_color(theme.fg1)
                     .child(format!(
@@ -351,7 +360,7 @@ fn letter_badge(
         .flex()
         .items_center()
         .justify_center()
-        .font_family(fonts.mono.clone())
+        .font_family(fonts.display.clone())
         .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
         .font_weight(FontWeight::BOLD)
         .text_color(fg)
@@ -429,9 +438,27 @@ fn sketch_preview_surface(
                 .flex()
                 .flex_col()
                 .gap(px(7.0))
-                .child(div().w(gpui::relative(0.76)).h(px(12.0)).rounded(px(3.0)).bg(hex(0xe8eef8)))
-                .child(div().w(gpui::relative(0.48)).h(px(8.0)).rounded(px(3.0)).bg(hexa(0xc2cee077)))
-                .child(div().w(gpui::relative(0.56)).h(px(4.0)).rounded(px(999.0)).bg(hex(0x58b2ff))),
+                .child(
+                    div()
+                        .w(gpui::relative(0.76))
+                        .h(px(12.0))
+                        .rounded(px(3.0))
+                        .bg(hex(0xe8eef8)),
+                )
+                .child(
+                    div()
+                        .w(gpui::relative(0.48))
+                        .h(px(8.0))
+                        .rounded(px(3.0))
+                        .bg(hexa(0xc2cee077)),
+                )
+                .child(
+                    div()
+                        .w(gpui::relative(0.56))
+                        .h(px(4.0))
+                        .rounded(px(999.0))
+                        .bg(hex(0x58b2ff)),
+                ),
             1 => div()
                 .w(gpui::relative(0.62))
                 .pl(px(32.0))
@@ -439,8 +466,20 @@ fn sketch_preview_surface(
                 .flex_col()
                 .items_start()
                 .gap(px(6.0))
-                .child(div().w(gpui::relative(0.82)).h(px(9.0)).rounded(px(3.0)).bg(hex(0x6ec0ff)))
-                .child(div().w(gpui::relative(0.54)).h(px(6.0)).rounded(px(3.0)).bg(hexa(0xe4ecf877))),
+                .child(
+                    div()
+                        .w(gpui::relative(0.82))
+                        .h(px(9.0))
+                        .rounded(px(3.0))
+                        .bg(hex(0x6ec0ff)),
+                )
+                .child(
+                    div()
+                        .w(gpui::relative(0.54))
+                        .h(px(6.0))
+                        .rounded(px(3.0))
+                        .bg(hexa(0xe4ecf877)),
+                ),
             _ => div()
                 .w(gpui::relative(0.64))
                 .pl(px(36.0))
@@ -449,10 +488,34 @@ fn sketch_preview_surface(
                 .items_center()
                 .justify_between()
                 .gap(px(6.0))
-                .child(div().flex_1().h(px(7.0)).rounded(px(3.0)).bg(hexa(0xe4ecf8aa)))
-                .child(div().flex_1().h(px(7.0)).rounded(px(3.0)).bg(hexa(0x58b2ffaa)))
-                .child(div().flex_1().h(px(7.0)).rounded(px(3.0)).bg(hexa(0xe4ecf899)))
-                .child(div().flex_1().h(px(7.0)).rounded(px(3.0)).bg(hexa(0xe4ecf855))),
+                .child(
+                    div()
+                        .flex_1()
+                        .h(px(7.0))
+                        .rounded(px(3.0))
+                        .bg(hexa(0xe4ecf8aa)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .h(px(7.0))
+                        .rounded(px(3.0))
+                        .bg(hexa(0x58b2ffaa)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .h(px(7.0))
+                        .rounded(px(3.0))
+                        .bg(hexa(0xe4ecf899)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .h(px(7.0))
+                        .rounded(px(3.0))
+                        .bg(hexa(0xe4ecf855)),
+                ),
         };
         surface = surface.child(cue);
     }
@@ -501,7 +564,7 @@ fn render_sketch_round(
     let left_w = if narrow {
         content_w
     } else {
-        (content_w * 0.56).floor()
+        (content_w * 0.5).floor()
     };
     let right_w = if narrow {
         content_w
@@ -512,7 +575,8 @@ fn render_sketch_round(
         .reject_label
         .as_ref()
         .is_some_and(|s| !s.trim().is_empty());
-    let reserved_vertical = if has_reject { 296.0 } else { 228.0 };
+    // Question, gaps, span bar and the card's own text row; plus the reject row when present.
+    let reserved_vertical = if has_reject { 250.0 } else { 206.0 };
     let main_preview_h = if narrow {
         (stage_h * 0.22).clamp(100.0, 156.0)
     } else {
@@ -589,13 +653,7 @@ fn render_sketch_round(
                 )),
         );
 
-    // Other options stacked cleanly on the right in matching LiquidGlass cards.
-    let other_preview_h = if others.len() <= 2 {
-        ((main_preview_h - 68.0) * 0.5).clamp(40.0, 54.0)
-    } else {
-        40.0
-    };
-
+    // Other options stacked on the right: a small preview, the text, then the pick button.
     let right_col = div()
         .w(px(right_w))
         .flex()
@@ -603,19 +661,20 @@ fn render_sketch_round(
         .gap(px(8.0))
         .children(others.into_iter().map(|(idx, opt)| {
             let watch_cb = on_event.cloned();
-            let preview_id =
-                ElementId::Name(SharedString::from(format!("decision-watch-{idx}")));
+            let preview_id = ElementId::Name(SharedString::from(format!("decision-watch-{idx}")));
             liquid_glass_sheet(theme, 16.0)
                 .w_full()
                 .p(px(9.0))
                 .flex()
-                .flex_col()
-                .gap(px(6.0))
+                .flex_row()
+                .items_center()
+                .gap(px(12.0))
                 .child(
                     div()
                         .id(preview_id)
-                        .w_full()
-                        .h(px(other_preview_h))
+                        .w(px(104.0))
+                        .h(px(60.0))
+                        .flex_shrink_0()
                         .rounded(px(10.0))
                         .border_1()
                         .border_color(if theme.mode == ThemeMode::Dark {
@@ -634,11 +693,26 @@ fn render_sketch_round(
                                 handler(StageEvent::WatchDecisionOption(idx));
                             }
                         })
-                        .child(sketch_preview_surface(opt, idx, false, None, theme, fonts)),
+                        .bg(if theme.mode == ThemeMode::Dark {
+                            hex(0x0b0f17)
+                        } else {
+                            hex(0xe9edf3)
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(letter_badge(
+                            opt.letter.to_string(),
+                            28.0,
+                            opt.recommended,
+                            theme,
+                            fonts,
+                        )),
                 )
                 .child(
                     div()
-                        .w_full()
+                        .flex_1()
+                        .min_w(px(0.0))
                         .flex()
                         .flex_row()
                         .items_center()
@@ -742,18 +816,16 @@ fn render_question_round(
     fonts: &BundledFonts,
     on_event: Option<&StageEventHandler>,
 ) -> Div {
-    let mut list = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(10.0))
-        .children(decision.options.iter().enumerate().map(|(idx, opt)| {
+    let mut list = div().w_full().flex().flex_col().gap(px(10.0)).children(
+        decision.options.iter().enumerate().map(|(idx, opt)| {
             liquid_glass_sheet(theme, 16.0)
                 .w_full()
                 .min_h(px(Geometry::DECISION_CHOICE_MIN_H))
                 .px(px(16.0))
                 .py(px(12.0))
-                .when(opt.recommended, |el| el.border_1().border_color(theme.sapphire_rim))
+                .when(opt.recommended, |el| {
+                    el.border_1().border_color(theme.sapphire_rim)
+                })
                 .flex()
                 .flex_row()
                 .items_center()
@@ -805,7 +877,8 @@ fn render_question_round(
                     theme,
                     on_event,
                 ))
-        }));
+        }),
+    );
 
     let your_call_cb = on_event.cloned();
     let mut footer = div()
@@ -908,62 +981,59 @@ fn render_stop_or_approval(
         .gap(px(12.0));
 
     if !is_approval && !state.storyboard.is_empty() {
-        context = context.child(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .gap(px(8.0))
-                .children(state.storyboard.iter().map(|shot| {
-                    let mat = OpticalMaterial::LiquidGlass {
-                        sheet: false,
-                        over_stage: false,
-                    };
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .p(px(10.0))
-                        .rounded(px(12.0))
-                        .relative()
-                        .when(shot.selected, |el| el.border_1().border_color(theme.sapphire_rim))
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(optical_surface_backdrop(mat, 12.0, theme))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .child(badge_chip(
-                                    format!("Shot {}", shot.index),
-                                    if shot.selected {
-                                        ChipTone::Ok
-                                    } else {
-                                        ChipTone::Neutral
-                                    },
-                                    theme,
-                                    fonts,
-                                ))
-                                .child(
-                                    div()
-                                        .font_family(fonts.mono.clone())
-                                        .text_size(px(Geometry::TEXT_MONO_CHIP))
-                                        .text_color(theme.fg1)
-                                        .child(format_precise_short_time(shot.duration_secs)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(Geometry::TEXT_BODY))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.fg0)
-                                .truncate()
-                                .child(shot.title.clone()),
-                        )
-                })),
-        );
+        context = context.child(div().w_full().flex().flex_row().gap(px(8.0)).children(
+            state.storyboard.iter().map(|shot| {
+                let mat = OpticalMaterial::LiquidGlass {
+                    sheet: false,
+                    over_stage: false,
+                };
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .p(px(10.0))
+                    .rounded(px(12.0))
+                    .relative()
+                    .when(shot.selected, |el| {
+                        el.border_1().border_color(theme.sapphire_rim)
+                    })
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(optical_surface_backdrop(mat, 12.0, theme))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(badge_chip(
+                                format!("Shot {}", shot.index),
+                                if shot.selected {
+                                    ChipTone::Ok
+                                } else {
+                                    ChipTone::Neutral
+                                },
+                                theme,
+                                fonts,
+                            ))
+                            .child(
+                                div()
+                                    .font_family(fonts.display.clone())
+                                    .text_size(px(Geometry::TEXT_MONO_CHIP))
+                                    .text_color(theme.fg1)
+                                    .child(format_precise_short_time(shot.duration_secs)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(Geometry::TEXT_BODY))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.fg0)
+                            .truncate()
+                            .child(shot.title.clone()),
+                    )
+            }),
+        ));
     }
 
     let note_cb = on_event.cloned();
@@ -1098,6 +1168,7 @@ fn render_stop_or_approval(
 fn render_blind_compare(
     decision: &DecisionPayload,
     content_w: f32,
+    stage_h: f32,
     video_image: Option<Arc<RenderImage>>,
     theme: &KinoTheme,
     fonts: &BundledFonts,
@@ -1105,7 +1176,10 @@ fn render_blind_compare(
 ) -> Div {
     let is_video_pick = decision.kind == DecisionKind::Pick;
     let frame_w = ((content_w - 14.0) * 0.5).max(180.0);
-    let frame_h = (frame_w * 9.0 / 16.0).clamp(150.0, 290.0);
+    // Leave room for the question, the answer buttons and the span bar under the frames.
+    let frame_h = (frame_w * 9.0 / 16.0)
+        .clamp(150.0, 290.0)
+        .min((stage_h - 196.0).max(110.0));
 
     let left_title = decision
         .options
@@ -1167,12 +1241,7 @@ fn render_blind_compare(
             if num == 2 {
                 // Subtle cool studio grade veil distinguishes Option 2 live preview when sharing
                 // the stage render buffer.
-                frame = frame.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .bg(hexa(0x1644881a)),
-                );
+                frame = frame.child(div().absolute().inset_0().bg(hexa(0x1644881a)));
             }
         } else {
             frame = frame.child(
@@ -1182,8 +1251,20 @@ fn render_blind_compare(
                     .flex_col()
                     .items_center()
                     .gap(px(10.0))
-                    .child(div().w(gpui::relative(0.74)).h(px(10.0)).rounded(px(3.0)).bg(hex(0x58b2ff)))
-                    .child(div().w(gpui::relative(0.48)).h(px(7.0)).rounded(px(3.0)).bg(hexa(0xe4ecf866)))
+                    .child(
+                        div()
+                            .w(gpui::relative(0.74))
+                            .h(px(10.0))
+                            .rounded(px(3.0))
+                            .bg(hex(0x58b2ff)),
+                    )
+                    .child(
+                        div()
+                            .w(gpui::relative(0.48))
+                            .h(px(7.0))
+                            .rounded(px(3.0))
+                            .bg(hexa(0xe4ecf866)),
+                    )
                     .child(
                         div()
                             .font_family(fonts.display.clone())
@@ -1286,13 +1367,12 @@ fn render_blind_compare(
     });
 
     let skip_cb = on_event.cloned();
-    let skip_btn = compact_button("compare-skip", "Skip", false, theme).on_click(
-        move |_ev, _window, _cx| {
+    let skip_btn =
+        compact_button("compare-skip", "Skip", false, theme).on_click(move |_ev, _window, _cx| {
             if let Some(handler) = &skip_cb {
                 handler(StageEvent::SkipDecision);
             }
-        },
-    );
+        });
 
     let mut action_row = div()
         .w_full()

@@ -101,7 +101,7 @@ Inside `kino.app/Contents/MacOS/kino` (built by `kino-app`), a single dispatcher
 The GPUI app collapses 27 older screens, tabs, and popovers into a calm, predictable layout:
 
 - **1 Morphing Stage ("Your video")**: Automatically shifts between 5 states: `New Video` (with
-  12 Stage Themes and 5 Tahoe liquid-glass dock layouts), `Live`, `Decision Overlay` (for stops,
+  12 Stage Themes and one prompt card), `Live`, `Decision Overlay` (for stops,
   approvals, tries, and blind picks), `Reference`, and `Storyboard`.
 - **1 Slim 3-View Drawer**: `Chat` (conversation and frame notes), `Activity` (live tool calls,
   turn diffs, inspected frames, and automatic multi-agent controls), and `Project` (brief, plan,

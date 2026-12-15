@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use gpui::{
     App, Div, ElementId, FontWeight, ObjectFit, SharedString, Stateful, Window, canvas, div, img,
+    linear_color_stop, linear_gradient,
     prelude::*, px,
 };
 use kino_schema::CURATED_STAGE_PACKS;
@@ -19,7 +20,7 @@ use crate::components::{
 use crate::motion::{AnimatedChannelMap, MotionSpec};
 use crate::new_video::load_stage_theme_assets_by_id;
 use crate::state::{
-    AppScreen, AppState, DockLayout, GoStudioLibrary, STAGE_THEMES, SettingsSection,
+    AppScreen, AppState, GoStudioLibrary, STAGE_THEMES, SettingsSection,
     StageBackgroundMode, StageMotionMode, ToggleShortcuts, ToggleTheme,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemePreference, hex, hexa};
@@ -39,7 +40,6 @@ pub enum SettingsEvent {
     SelectStageTheme(String),
     PinStageTheme(String),
     ToggleEasterEggs,
-    SelectDockLayout(DockLayout),
     SetScrimPct(u8),
     ToggleReduceMotion,
     ToggleReduceTransparency,
@@ -111,18 +111,25 @@ pub fn render_settings(
     fonts: &BundledFonts,
     window_w: f32,
 ) -> Div {
-    render_settings_with(state, theme, fonts, window_w, false, |event, window, cx| match event {
-        SettingsEvent::SetThemePreference(_) => {
-            window.dispatch_action(Box::new(ToggleTheme), cx);
-        }
-        SettingsEvent::OpenStudio => {
-            window.dispatch_action(Box::new(GoStudioLibrary), cx);
-        }
-        SettingsEvent::OpenShortcuts => {
-            window.dispatch_action(Box::new(ToggleShortcuts), cx);
-        }
-        _ => {}
-    })
+    render_settings_with(
+        state,
+        theme,
+        fonts,
+        window_w,
+        false,
+        |event, window, cx| match event {
+            SettingsEvent::SetThemePreference(_) => {
+                window.dispatch_action(Box::new(ToggleTheme), cx);
+            }
+            SettingsEvent::OpenStudio => {
+                window.dispatch_action(Box::new(GoStudioLibrary), cx);
+            }
+            SettingsEvent::OpenShortcuts => {
+                window.dispatch_action(Box::new(ToggleShortcuts), cx);
+            }
+            _ => {}
+        },
+    )
 }
 
 /// Renders the full 10-section `Settings` screen and routes every control through `on_event`.
@@ -184,7 +191,11 @@ where
                 .w_full()
                 .max_w(px(content_max_w))
                 .px(px(gutter))
-                .pt(px(Geometry::SETTINGS_TOP_PAD))
+                .pt(px(if window_w >= 1200.0 {
+                    40.0
+                } else {
+                    Geometry::SETTINGS_TOP_PAD
+                }))
                 .pb(px(40.0))
                 .flex()
                 .flex_col()
@@ -206,32 +217,48 @@ where
             .child(scroll_pane)
     } else {
         root.flex_row()
-            .child(render_left_nav(active_section, theme, on_event))
+            .child(render_left_nav(
+                active_section,
+                window_w,
+                theme,
+                fonts,
+                on_event,
+            ))
             .child(scroll_pane)
     }
 }
 
 fn render_left_nav<F>(
     active: SettingsSection,
+    window_w: f32,
     theme: &KinoTheme,
+    fonts: &BundledFonts,
     on_event: F,
 ) -> Div
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    // Wide windows follow the design: the list starts 64 px in and is 220 px wide.
+    let wide = window_w >= 1200.0;
     let mut nav = div()
-        .w(px(Geometry::SETTINGS_NAV_W))
+        .w(px(if wide {
+            332.0
+        } else {
+            Geometry::SETTINGS_NAV_W
+        }))
         .h_full()
         .flex_shrink_0()
         .bg(theme.bg0)
-        .px(px(16.0))
-        .py(px(22.0))
+        .pl(px(if wide { 64.0 } else { 16.0 }))
+        .pr(px(if wide { 48.0 } else { 16.0 }))
+        .pt(px(if wide { 44.0 } else { 24.0 }))
+        .pb(px(24.0))
         .flex()
         .flex_col()
         .justify_between();
 
     let active_mat = OpticalMaterial::AuroFlow(CrystalTone::Sapphire);
-    let mut items = div().flex().flex_col().gap(px(4.0));
+    let mut items = div().flex().flex_col().gap(px(6.0));
     for section in SettingsSection::ALL {
         let is_active = section == active;
         let on_pick = on_event.clone();
@@ -244,13 +271,14 @@ where
                 "settings-nav-{}",
                 section.label().to_lowercase().replace(' ', "-")
             ))))
-            .h(px(40.0))
-            .px(px(14.0))
+            .h(px(44.0))
+            .px(px(18.0))
             .rounded(px(14.0))
             .relative()
             .flex()
             .items_center()
-            .text_size(px(Geometry::TEXT_BODY))
+            .font_family(fonts.display.clone())
+            .text_size(px(15.0))
             .font_weight(if is_active {
                 FontWeight::BOLD
             } else {
@@ -327,9 +355,10 @@ where
 fn section_heading(title: &str, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
     div()
         .font_family(fonts.display.clone())
-        .text_size(px(22.0))
+        .text_size(px(32.0))
         .font_weight(FontWeight::BOLD)
         .text_color(theme.fg0)
+        .pb(px(8.0))
         .child(title.to_string())
 }
 
@@ -351,7 +380,12 @@ fn sapphire_switch(
         map.value_at(&key, target, now, reduce_motion)
     });
 
-    let mut sw = optical_glass_switch(ElementId::Name(SharedString::from(key)), checked, slide_t, theme);
+    let mut sw = optical_glass_switch(
+        ElementId::Name(SharedString::from(key)),
+        checked,
+        slide_t,
+        theme,
+    );
     if still_running {
         sw = sw.child(
             canvas(
@@ -380,22 +414,12 @@ fn action_pill_button(
 
 /// Spacious open editorial Settings group (zero stacked boxes, zero thin 1px dividers).
 fn apr_card(_theme: &KinoTheme) -> Div {
-    div()
-        .w_full()
-        .py(px(6.0))
-        .flex()
-        .flex_col()
-        .gap(px(14.0))
+    div().w_full().py(px(6.0)).flex().flex_col().gap(px(14.0))
 }
 
 /// Open spacious Settings section group (replaces heavy stacked bordered boxes across all 10 sections).
 fn card_panel(_theme: &KinoTheme, _glass: bool) -> Div {
-    div()
-        .w_full()
-        .py(px(8.0))
-        .flex()
-        .flex_col()
-        .gap(px(10.0))
+    div().w_full().py(px(8.0)).flex().flex_col().gap(px(10.0))
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -465,7 +489,8 @@ where
     let theme_card = apr_card(theme)
         .child(
             div()
-                .text_size(px(15.0))
+                .font_family(fonts.display.clone())
+                .text_size(px(16.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.fg0)
                 .child("Theme"),
@@ -596,7 +621,8 @@ where
     let stage_bg_card = apr_card(theme)
         .child(
             div()
-                .text_size(px(15.0))
+                .font_family(fonts.display.clone())
+                .text_size(px(16.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.fg0)
                 .child("Stage background"),
@@ -625,7 +651,7 @@ where
                         )
                         .child(
                             div()
-                                .font_family(fonts.mono.clone())
+                                .font_family(fonts.display.clone())
                                 .text_size(px(12.5))
                                 .text_color(theme.fg_mid)
                                 .child(format!("{scrim_pct}%")),
@@ -635,14 +661,6 @@ where
         )
         .child(motion_row)
         .child(easter_row);
-
-    // 3. Dock layout picker card (all 5 visual mini-schematics with balanced 3-col grid)
-    let dock_card = render_dock_layout_card(
-        state.settings.dock_layout,
-        window_w,
-        theme,
-        on_event.clone(),
-    );
 
     // 4. Right column: Live Preview card
     let preview_card = render_live_preview_card(state, theme, fonts, on_event.clone());
@@ -662,8 +680,7 @@ where
                     .flex_col()
                     .gap(px(16.0))
                     .child(theme_card)
-                    .child(stage_bg_card)
-                    .child(dock_card),
+                    .child(stage_bg_card),
             )
             .child(div().w(px(360.0)).flex_shrink_0().child(preview_card))
     } else {
@@ -675,18 +692,11 @@ where
             .child(preview_card)
             .child(theme_card)
             .child(stage_bg_card)
-            .child(dock_card)
     };
 
     // 5. Stage packs manager card (Built-in + Installed + Install from folder + Browse packs)
-    let packs_card = render_stage_packs_card(
-        state,
-        window_w,
-        browse_packs_open,
-        theme,
-        fonts,
-        on_event,
-    );
+    let packs_card =
+        render_stage_packs_card(state, window_w, browse_packs_open, theme, fonts, on_event);
 
     div()
         .w_full()
@@ -729,9 +739,7 @@ where
         .border_1()
         .border_color(theme.line_soft);
 
-    if !is_plain
-        && let Some(poster) = assets.poster.clone()
-    {
+    if !is_plain && let Some(poster) = assets.poster.clone() {
         stage_frame = stage_frame.child(
             div()
                 .absolute()
@@ -784,32 +792,84 @@ where
             assets.name.clone()
         }));
 
-    let mini_hero = if let Some(hero) = assets.hero.clone() {
-        div()
-            .flex_1()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                img(hero)
-                    .max_w(px(170.0))
-                    .max_h(px(58.0))
-                    .object_fit(ObjectFit::Contain),
-            )
+    let mini_ink = if is_plain { theme.fg0 } else { hex(0xf2f4f8) };
+    let mini_hero = div()
+        .flex_1()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_family(fonts.display.clone())
+        .text_size(px(19.0))
+        .font_weight(FontWeight::EXTRA_BOLD)
+        .text_color(mini_ink)
+        .child(assets.tagline.clone());
+
+    // The Home composer in small: the prompt card and the Start button beside it.
+    let (mini_card_bg, mini_card_rim) = if is_plain && !theme.mode.is_dark() {
+        (hexa(0x12161f10), hexa(0x12161f24))
     } else {
-        div()
-            .flex_1()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .font_family(fonts.display.clone())
-            .text_size(px(16.0))
-            .font_weight(FontWeight::BOLD)
-            .text_color(if is_plain { theme.fg0 } else { hex(0xf2f4f8) })
-            .child(assets.tagline.clone())
+        (hexa(0x0a0e169e), hexa(0xffffff34))
     };
+    let mini_composer = div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .justify_center()
+        .gap(px(5.0))
+        .child(
+            div()
+                .w(px(168.0))
+                .h(px(34.0))
+                .rounded(px(8.0))
+                .bg(mini_card_bg)
+                .border_1()
+                .border_color(mini_card_rim)
+                .p(px(7.0))
+                .flex()
+                .flex_col()
+                .justify_between()
+                .child(
+                    div()
+                        .w(px(74.0))
+                        .h(px(3.0))
+                        .rounded(px(2.0))
+                        .bg(mini_ink.opacity(0.42)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .w(px(22.0))
+                                .h(px(6.0))
+                                .rounded(px(3.0))
+                                .bg(mini_ink.opacity(0.2)),
+                        )
+                        .child(
+                            div()
+                                .w(px(28.0))
+                                .h(px(6.0))
+                                .rounded(px(3.0))
+                                .bg(mini_ink.opacity(0.2)),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .w(px(38.0))
+                .h(px(34.0))
+                .rounded(px(8.0))
+                .bg(linear_gradient(
+                    180.0,
+                    linear_color_stop(hex(0x2a5894), 0.0),
+                    linear_color_stop(hex(0x16335a), 1.0),
+                ))
+                .border_1()
+                .border_color(hexa(0x8ecbff99)),
+        );
 
     stage_frame = stage_frame.child(
         div()
@@ -821,12 +881,7 @@ where
             .justify_between()
             .child(mini_top)
             .child(mini_hero)
-            .child(render_dock_schematic(
-                state.settings.dock_layout,
-                true,
-                !is_plain,
-                theme,
-            )),
+            .child(mini_composer),
     );
 
     let on_pin = on_event;
@@ -877,8 +932,7 @@ where
                                 .text_size(px(12.0))
                                 .text_color(theme.fg1)
                                 .child(format!(
-                                    "{}   {}% dark layer",
-                                    state.settings.dock_layout.label(),
+                                    "{}% dark layer",
                                     state.settings.scrim_pct
                                 )),
                         ),
@@ -891,284 +945,6 @@ where
                     ),
                 ),
         )
-}
-
-fn render_dock_layout_card<F>(
-    active: DockLayout,
-    window_w: f32,
-    theme: &KinoTheme,
-    on_event: F,
-) -> Div
-where
-    F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let cols = if window_w >= 1120.0 { 3 } else { 2 };
-    let mut rows = div().w_full().flex().flex_col().gap(px(10.0));
-
-    for chunk in DockLayout::ALL.chunks(cols) {
-        let mut row = div().w_full().flex().flex_row().gap(px(10.0));
-        for &layout in chunk {
-            let is_active = layout == active;
-            let on_pick = on_event.clone();
-            let card_mat = if is_active {
-                OpticalMaterial::AuroFlow(CrystalTone::Sapphire)
-            } else {
-                OpticalMaterial::LiquidGlass {
-                    sheet: false,
-                    over_stage: false,
-                }
-            };
-            let label_color = if is_active {
-                hex(0xffffff)
-            } else {
-                theme.fg0
-            };
-
-            row = row.child(
-                div()
-                    .id(ElementId::Name(SharedString::from(format!(
-                        "settings-dock-{}",
-                        layout.id()
-                    ))))
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .p(px(11.0))
-                    .rounded(px(16.0))
-                    .relative()
-                    .shadow(optical_drop_shadows(card_mat, false, theme))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.95))
-                    .on_click(move |_, window, cx| {
-                        on_pick(SettingsEvent::SelectDockLayout(layout), window, cx);
-                    })
-                    .child(optical_surface_backdrop(card_mat, 16.0, theme))
-                    .child(render_dock_schematic(layout, is_active, false, theme))
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(if is_active {
-                                FontWeight::BOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .text_color(label_color)
-                            .child(layout.label()),
-                    ),
-            );
-        }
-        // Pad partial final row so cards never stretch wider than full rows.
-        for _ in chunk.len()..cols {
-            row = row.child(div().flex_1().min_w(px(0.0)));
-        }
-        rows = rows.child(row);
-    }
-
-    apr_card(theme)
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(15.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.fg0)
-                        .child("Dock layout"),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(theme.fg1)
-                        .child(active.label()),
-                ),
-        )
-        .child(rows)
-}
-
-fn render_dock_schematic(
-    layout: DockLayout,
-    active: bool,
-    over_stage: bool,
-    theme: &KinoTheme,
-) -> Div {
-    let accent = if active || over_stage {
-        hex(0x66b8ff)
-    } else {
-        theme.fg2
-    };
-    let bar = if over_stage {
-        hexa(0xffffff38)
-    } else if active {
-        hexa(0xffffff34)
-    } else if theme.mode.is_dark() {
-        hexa(0xffffff2c)
-    } else {
-        hexa(0x14181f2c)
-    };
-
-    let build_shell = || {
-        if over_stage {
-            // Smoked translucent crystal pod over dark stage preview in both Dark and Light modes.
-            liquid_glass_stage_pod(theme, 12.0)
-                .w_full()
-                .h(px(44.0))
-                .p(px(6.0))
-                .flex_col()
-                .justify_end()
-                .items_center()
-                .gap(px(4.0))
-        } else if active {
-            div()
-                .w_full()
-                .h(px(48.0))
-                .rounded(px(10.0))
-                .bg(hexa(0x07101ec8))
-                .border_1()
-                .border_color(hexa(0x90ceff55))
-                .p(px(6.0))
-                .flex()
-                .flex_col()
-                .justify_end()
-                .items_center()
-                .gap(px(4.0))
-        } else {
-            div()
-                .w_full()
-                .h(px(48.0))
-                .rounded(px(10.0))
-                .bg(theme.bg0)
-                .border_1()
-                .border_color(theme.line_soft)
-                .p(px(6.0))
-                .flex()
-                .flex_col()
-                .justify_end()
-                .items_center()
-                .gap(px(4.0))
-        }
-    };
-
-    match layout {
-        DockLayout::TahoeGlass => build_shell()
-            .child(div().w(px(54.0)).h(px(4.0)).rounded(px(2.0)).bg(bar))
-            .child(
-                div()
-                    .w(px(96.0))
-                    .h(px(12.0))
-                    .rounded(px(6.0))
-                    .bg(bar)
-                    .px(px(3.0))
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .child(div().w(px(16.0)).h(px(7.0)).rounded(px(4.0)).bg(accent)),
-            ),
-        DockLayout::SplitIslands => build_shell()
-            .child(div().w(px(54.0)).h(px(4.0)).rounded(px(2.0)).bg(bar))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(4.0))
-                    .child(div().w(px(56.0)).h(px(12.0)).rounded(px(6.0)).bg(bar))
-                    .child(
-                        div()
-                            .w(px(38.0))
-                            .h(px(12.0))
-                            .rounded(px(6.0))
-                            .bg(bar)
-                            .px(px(3.0))
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .child(div().w(px(14.0)).h(px(7.0)).rounded(px(4.0)).bg(accent)),
-                    ),
-            ),
-        DockLayout::TwoTierConsole => build_shell()
-            .child(
-                div()
-                    .w(px(96.0))
-                    .h(px(10.0))
-                    .rounded(px(5.0))
-                    .bg(bar)
-                    .px(px(3.0))
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .child(div().w(px(14.0)).h(px(6.0)).rounded(px(3.0)).bg(accent)),
-            )
-            .child(div().w(px(96.0)).h(px(9.0)).rounded(px(4.0)).bg(bar)),
-        DockLayout::SculptedCradle => build_shell().child(
-            div()
-                .w(px(92.0))
-                .h(px(22.0))
-                .rounded(px(7.0))
-                .bg(bar)
-                .p(px(4.0))
-                .flex()
-                .flex_col()
-                .justify_end()
-                .items_end()
-                .child(div().w(px(16.0)).h(px(7.0)).rounded(px(3.0)).bg(accent)),
-        ),
-        DockLayout::WhisperRail => {
-            let whisper_shell = if over_stage {
-                liquid_glass_stage_pod(theme, 12.0)
-                    .w_full()
-                    .h(px(44.0))
-                    .p(px(6.0))
-                    .flex_row()
-                    .items_end()
-                    .justify_between()
-            } else if active {
-                div()
-                    .w_full()
-                    .h(px(48.0))
-                    .rounded(px(10.0))
-                    .bg(hexa(0x07101ec8))
-                    .border_1()
-                    .border_color(hexa(0x90ceff55))
-                    .p(px(6.0))
-                    .flex()
-                    .flex_row()
-                    .items_end()
-                    .justify_between()
-            } else {
-                div()
-                    .w_full()
-                    .h(px(48.0))
-                    .rounded(px(10.0))
-                    .bg(theme.bg0)
-                    .border_1()
-                    .border_color(theme.line_soft)
-                    .p(px(6.0))
-                    .flex()
-                    .flex_row()
-                    .items_end()
-                    .justify_between()
-            };
-            whisper_shell
-                .child(
-                    div()
-                        .w(px(76.0))
-                        .h(px(11.0))
-                        .rounded(px(5.0))
-                        .bg(bar)
-                        .px(px(3.0))
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .child(div().w(px(14.0)).h(px(6.0)).rounded(px(3.0)).bg(accent)),
-                )
-                .child(div().w(px(16.0)).h(px(28.0)).rounded(px(4.0)).bg(bar))
-        }
-    }
 }
 
 fn render_stage_packs_card<F>(
@@ -1348,7 +1124,11 @@ where
                     )
                     .flex_1()
                     .on_click(move |_, window, cx| {
-                        on_preview(SettingsEvent::SelectStageTheme(id_preview.clone()), window, cx);
+                        on_preview(
+                            SettingsEvent::SelectStageTheme(id_preview.clone()),
+                            window,
+                            cx,
+                        );
                     }),
                 )
                 .child(
@@ -1418,7 +1198,7 @@ where
                                     .py(px(2.0))
                                     .rounded(px(999.0))
                                     .bg(theme.dock_pill_bg)
-                                    .font_family(fonts.mono.clone())
+                                    .font_family(fonts.display.clone())
                                     .text_size(px(10.5))
                                     .text_color(theme.fg1)
                                     .child(item.badge_label.clone()),
@@ -1508,7 +1288,7 @@ where
                                 .justify_between()
                                 .child(
                                     div()
-                                        .font_family(fonts.mono.clone())
+                                        .font_family(fonts.display.clone())
                                         .text_size(px(10.5))
                                         .text_color(theme.fg2)
                                         .child(format_bytes(pack.size_bytes)),
@@ -1520,13 +1300,15 @@ where
                                         installed,
                                         theme,
                                     )
-                                    .on_click(move |_, window, cx| {
-                                        on_inst(
-                                            SettingsEvent::InstallCuratedPack(pid.clone()),
-                                            window,
-                                            cx,
-                                        );
-                                    }),
+                                    .on_click(
+                                        move |_, window, cx| {
+                                            on_inst(
+                                                SettingsEvent::InstallCuratedPack(pid.clone()),
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    ),
                                 ),
                         ),
                 );
@@ -1637,17 +1419,25 @@ where
                 ))
                 .child(setting_row(
                     "Connect an external agent (MCP)",
-                    Some("Copy the local stdio MCP server config or open Terminal to sign in.".into()),
+                    Some(
+                        "Copy the local stdio MCP server config or open Terminal to sign in."
+                            .into(),
+                    ),
                     div()
                         .flex()
                         .flex_row()
                         .flex_wrap()
                         .gap(px(6.0))
                         .child(
-                            action_pill_button("settings-copy-mcp", "Copy MCP config", false, theme)
-                                .on_click(move |_, window, cx| {
-                                    on_mcp(SettingsEvent::CopyMcpConfig, window, cx);
-                                }),
+                            action_pill_button(
+                                "settings-copy-mcp",
+                                "Copy MCP config",
+                                false,
+                                theme,
+                            )
+                            .on_click(move |_, window, cx| {
+                                on_mcp(SettingsEvent::CopyMcpConfig, window, cx);
+                            }),
                         )
                         .child(
                             action_pill_button(
@@ -1674,7 +1464,10 @@ where
                 ))
                 .child(setting_row(
                     "Push messages right away (Claude dev channels)",
-                    Some("Deliver live dashboard notes straight to an attached Claude session.".into()),
+                    Some(
+                        "Deliver live dashboard notes straight to an attached Claude session."
+                            .into(),
+                    ),
                     sapphire_switch(
                         "settings-channels",
                         state.settings.channels_enabled,
@@ -1688,7 +1481,9 @@ where
                 ))
                 .child(setting_row(
                     "Web search for media",
-                    Some("Allow agents to search Openverse and royalty-free sound libraries.".into()),
+                    Some(
+                        "Allow agents to search Openverse and royalty-free sound libraries.".into(),
+                    ),
                     sapphire_switch(
                         "settings-web-media",
                         state.settings.web_media_search,
@@ -1797,7 +1592,7 @@ where
                             .flex()
                             .items_center()
                             .justify_center()
-                            .font_family(fonts.mono.clone())
+                            .font_family(fonts.display.clone())
                             .text_size(px(12.0))
                             .text_color(theme.fg0)
                             .child(format!("{skip_secs}s")),
@@ -1957,10 +1752,13 @@ where
                         .flex()
                         .items_center()
                         .justify_center()
-                        .font_family(fonts.mono.clone())
+                        .font_family(fonts.display.clone())
                         .text_size(px(12.5))
                         .text_color(theme.fg0)
-                        .child(format!("{} frames", state.settings.limit_final_render_frames)),
+                        .child(format!(
+                            "{} frames",
+                            state.settings.limit_final_render_frames
+                        )),
                 )
                 .child(
                     action_pill_button("appr-frames-inc", "+100", false, theme).on_click(
@@ -1992,7 +1790,7 @@ where
                         .flex()
                         .items_center()
                         .justify_center()
-                        .font_family(fonts.mono.clone())
+                        .font_family(fonts.display.clone())
                         .text_size(px(12.5))
                         .text_color(theme.fg0)
                         .child(format!("{} MB", state.settings.limit_import_mb)),
@@ -2029,23 +1827,27 @@ fn render_export_section<F>(
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let fmt_items: Vec<Stateful<Div>> =
-        [("mp4", "MP4"), ("webm", "WebM"), ("mov", "MOV"), ("gif", "GIF")]
-            .into_iter()
-            .map(|(val, lbl)| {
-                let on_set = on_event.clone();
-                let v = val.to_string();
-                segment_item(
-                    ElementId::Name(SharedString::from(format!("exp-fmt-{val}"))),
-                    lbl,
-                    state.settings.export_format.eq_ignore_ascii_case(val),
-                    theme,
-                )
-                .on_click(move |_, window, cx| {
-                    on_set(SettingsEvent::SetExportFormat(v.clone()), window, cx);
-                })
-            })
-            .collect();
+    let fmt_items: Vec<Stateful<Div>> = [
+        ("mp4", "MP4"),
+        ("webm", "WebM"),
+        ("mov", "MOV"),
+        ("gif", "GIF"),
+    ]
+    .into_iter()
+    .map(|(val, lbl)| {
+        let on_set = on_event.clone();
+        let v = val.to_string();
+        segment_item(
+            ElementId::Name(SharedString::from(format!("exp-fmt-{val}"))),
+            lbl,
+            state.settings.export_format.eq_ignore_ascii_case(val),
+            theme,
+        )
+        .on_click(move |_, window, cx| {
+            on_set(SettingsEvent::SetExportFormat(v.clone()), window, cx);
+        })
+    })
+    .collect();
 
     let asp_items: Vec<Stateful<Div>> = ["16:9", "9:16", "1:1", "4:5"]
         .into_iter()
@@ -2097,26 +1899,32 @@ where
         })
         .collect();
 
-    let qual_items: Vec<Stateful<Div>> =
-        [("small", "Smaller"), ("standard", "Standard"), ("high", "High")]
-            .into_iter()
-            .map(|(val, lbl)| {
-                let on_set = on_event.clone();
-                let v = val.to_string();
-                let active = state.settings.export_quality.eq_ignore_ascii_case(val)
-                    || (val == "small"
-                        && state.settings.export_quality.eq_ignore_ascii_case("smaller"));
-                segment_item(
-                    ElementId::Name(SharedString::from(format!("exp-q-{val}"))),
-                    lbl,
-                    active,
-                    theme,
-                )
-                .on_click(move |_, window, cx| {
-                    on_set(SettingsEvent::SetExportQuality(v.clone()), window, cx);
-                })
-            })
-            .collect();
+    let qual_items: Vec<Stateful<Div>> = [
+        ("small", "Smaller"),
+        ("standard", "Standard"),
+        ("high", "High"),
+    ]
+    .into_iter()
+    .map(|(val, lbl)| {
+        let on_set = on_event.clone();
+        let v = val.to_string();
+        let active = state.settings.export_quality.eq_ignore_ascii_case(val)
+            || (val == "small"
+                && state
+                    .settings
+                    .export_quality
+                    .eq_ignore_ascii_case("smaller"));
+        segment_item(
+            ElementId::Name(SharedString::from(format!("exp-q-{val}"))),
+            lbl,
+            active,
+            theme,
+        )
+        .on_click(move |_, window, cx| {
+            on_set(SettingsEvent::SetExportQuality(v.clone()), window, cx);
+        })
+    })
+    .collect();
 
     let enc_items: Vec<Stateful<Div>> = [
         ("auto", "Auto"),
@@ -2344,10 +2152,15 @@ where
                 .child(setting_row(
                     "Screen Recording permission",
                     Some("Required on macOS for capturing screen recordings.".into()),
-                    action_pill_button("render-sys-screenrec", "Open System Settings", false, theme)
-                        .on_click(move |_, window, cx| {
-                            on_sys(SettingsEvent::OpenSystemScreenRecording, window, cx);
-                        }),
+                    action_pill_button(
+                        "render-sys-screenrec",
+                        "Open System Settings",
+                        false,
+                        theme,
+                    )
+                    .on_click(move |_, window, cx| {
+                        on_sys(SettingsEvent::OpenSystemScreenRecording, window, cx);
+                    }),
                     theme,
                 ))
                 .child(setting_row(
@@ -2383,7 +2196,7 @@ where
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .font_family(fonts.mono.clone())
+                                .font_family(fonts.display.clone())
                                 .text_size(px(12.5))
                                 .text_color(theme.fg0)
                                 .child(format!("{}%", state.settings.render_free_mem_pct)),
@@ -2700,11 +2513,7 @@ where
 // 8. Screens
 // ============================================================================
 
-fn render_screens_section<F>(
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    on_event: F,
-) -> Div
+fn render_screens_section<F>(theme: &KinoTheme, fonts: &BundledFonts, on_event: F) -> Div
 where
     F: Fn(SettingsEvent, &mut Window, &mut App) + Clone + 'static,
 {
@@ -2823,7 +2632,10 @@ where
             card_panel(theme, false)
                 .child(setting_row(
                     "Check automatically",
-                    Some("Look for signed updates when kino opens (never restarts without asking).".into()),
+                    Some(
+                        "Look for signed updates when kino opens (never restarts without asking)."
+                            .into(),
+                    ),
                     sapphire_switch(
                         "updates-auto",
                         state.settings.auto_check_updates,

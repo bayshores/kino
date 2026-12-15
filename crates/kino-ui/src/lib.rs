@@ -46,7 +46,9 @@ pub use components::{
     top_button, voice_banner, yellow_button,
 };
 pub use decision::{render_decision, render_decision_with_focus};
-pub use drawer::{DrawerEvent, DrawerInputState, render_drawer, render_drawer_rail, render_drawer_with};
+pub use drawer::{
+    DrawerEvent, DrawerInputState, render_drawer, render_drawer_rail, render_drawer_with,
+};
 pub use input::{
     ActiveTextField, TextKeyOutcome, apply_key_down, input_border_color, render_editable_line,
     render_editable_multiline, text_caret,
@@ -90,7 +92,7 @@ pub use state::{
     ViewerComment, VoiceState, WorkStep, format_agent_label, format_short_time, format_timecode,
     stage_theme_by_id,
 };
-pub use statusbar::render_statusbar;
+pub use statusbar::render_status_toast;
 pub use storyboard::{render_storyboard, render_storyboard_with_draft};
 pub use studio::{StudioEvent, render_studio, render_studio_with, render_studio_with_focus};
 pub use theme::{
@@ -181,8 +183,7 @@ pub fn capture_headless_png<V: Render + 'static>(
     }
 
     let (w, h) = (image.width(), image.height());
-    let file =
-        File::create(output_path).map_err(|err| format!("create PNG file failed: {err}"))?;
+    let file = File::create(output_path).map_err(|err| format!("create PNG file failed: {err}"))?;
     let mut encoder = png::Encoder::new(BufWriter::new(file), w, h);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);

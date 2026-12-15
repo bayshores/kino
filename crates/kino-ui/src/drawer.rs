@@ -1,17 +1,19 @@
-//! Slim 3-View Drawer (`Chat`, `Activity`, `Project`) plus quiet `36px` idle edge rail.
+//! The Director notes panel beside the stage, plus its quiet `36px` idle edge rail.
 //!
-//! Consolidates the old 7-tab drawer into three calm surfaces while obeying every design rule:
-//! - Plain agent labels (`"Agent"` / `"Agent 1"`), never invented names.
+//! Three views share one header: notes (the conversation), Activity and Project. The open view's
+//! name is the title; the other two are quiet links beside it.
 //! - Automatic `Crew` control strip inside `Activity` only when 2 or more agents run.
 //! - Strictly omits every empty section inside `Project` (never draws a heading over empty text).
 //! - No duplicate Render button inside `Project`.
 
-use gpui::{AnyElement, App, Div, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, Div, FontWeight, Hsla, SharedString, Stateful, Window, div, prelude::*, px,
+};
 
 use crate::components::{
     ChipTone, CrystalTone, OpticalMaterial, badge_chip, compact_button, crystal_button,
     hairline_divider, liquid_glass_sheet, lock_clamp_mark, machined_well, optical_drop_shadows,
-    optical_surface_backdrop, segment_item, segmented_control, start_shutter_mark,
+    optical_surface_backdrop, start_shutter_mark,
 };
 use crate::input::render_editable_multiline;
 use crate::state::{
@@ -101,10 +103,19 @@ where
         DrawerTab::Project => render_project_view(state, theme, fonts, on_event.clone()),
     };
 
-    let mut shell = liquid_glass_sheet(theme, 22.0)
+    let dark = theme.mode == ThemeMode::Dark;
+    let mut shell = div()
         .w_full()
         .h_full()
         .min_h(px(0.0))
+        .rounded(px(Geometry::RADIUS_PANEL))
+        .bg(if dark { hex(0x080a10) } else { theme.bg1 })
+        .border_1()
+        .border_color(if dark {
+            hexa(0xffffff1e)
+        } else {
+            hexa(0x12161f1f)
+        })
         .flex()
         .flex_col()
         .overflow_hidden()
@@ -185,7 +196,7 @@ where
                                         .rounded(px(999.0))
                                         .relative()
                                         .text_color(theme.redo_ink)
-                                        .font_family(fonts.mono.clone())
+                                        .font_family(fonts.display.clone())
                                         .text_size(px(Geometry::TEXT_MONO_CHIP))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(optical_surface_backdrop(pill_mat, 999.0, theme))
@@ -281,7 +292,7 @@ where
                 )
                 .child(
                     div()
-                        .font_family(fonts.mono.clone())
+                        .font_family(fonts.display.clone())
                         .text_size(px(Geometry::TEXT_MONO_CHIP))
                         .text_color(theme.fg_mid)
                         .child("‹"),
@@ -300,12 +311,48 @@ where
     rail.into_any_element()
 }
 
-fn render_tab_bar<F>(
-    state: &AppState,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    on_event: F,
-) -> Div
+/// Quiet label color used for section labels and inactive view names.
+fn quiet_ink(theme: &KinoTheme) -> Hsla {
+    if theme.mode == ThemeMode::Dark {
+        hex(0x8593a8)
+    } else {
+        theme.fg2
+    }
+}
+
+/// Small pill used in the panel header rows. `tone`: 0 neutral, 1 selected, 2 sea-glass, 3 amber.
+fn note_chip(tone: u8, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
+    let dark = theme.mode == ThemeMode::Dark;
+    let (bg, rim, fg) = match (tone, dark) {
+        (1, true) => (hexa(0xffffff1e), hexa(0xffffff66), hex(0xf4f7fc)),
+        (1, false) => (hexa(0x12161f14), hexa(0x12161f55), theme.fg0),
+        (2, true) => (hexa(0x11372b99), hexa(0x58e4b555), hex(0xc9fdec)),
+        (2, false) => (hexa(0x167a561e), hexa(0x167a5655), hex(0x0f5e42)),
+        (3, true) => (hexa(0x5c3d1a80), hexa(0xf5b87466), hex(0xffe6c7)),
+        (3, false) => (hexa(0xbd64181f), hexa(0xbd641866), hex(0x9a4b0b)),
+        (_, true) => (hexa(0xffffff0a), hexa(0xffffff1c), hex(0xaeb8c8)),
+        (_, false) => (hexa(0x12161f0a), hexa(0x12161f1c), theme.fg_mid),
+    };
+    div()
+        .h(px(26.0))
+        .px(px(10.0))
+        .rounded(px(999.0))
+        .bg(bg)
+        .border_1()
+        .border_color(rim)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .font_family(fonts.ui_sans.clone())
+        .text_size(px(11.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(fg)
+        .whitespace_nowrap()
+}
+
+/// Panel header: the open view's name as the title, the other views as quiet links beside it.
+fn render_tab_bar<F>(state: &AppState, theme: &KinoTheme, fonts: &BundledFonts, on_event: F) -> Div
 where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
@@ -314,123 +361,96 @@ where
         .checks
         .iter()
         .any(|c| c.severity == CheckSeverity::Error);
+    let dark = theme.mode == ThemeMode::Dark;
+    let quiet = quiet_ink(theme);
+    let hover_fg = theme.fg0;
 
-    let mut bar = div()
-        .w_full()
-        .h(px(46.0))
-        .flex_shrink_0()
-        .px(px(12.0))
-        .pt(px(8.0))
-        .pb(px(4.0))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between();
-
-    let mut seg_well = machined_well(theme, 999.0)
-        .w_full()
-        .h(px(34.0))
-        .p(px(3.0))
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(2.0));
-
-    let active_mat = OpticalMaterial::AuroFlow(CrystalTone::Sapphire);
+    let mut others = div().flex().flex_row().items_center().gap(px(16.0));
+    let mut title: Option<Stateful<Div>> = None;
 
     for tab in DrawerTab::ALL {
         let active = state.drawer_tab == tab;
-        let fg = if active { hex(0xffffff) } else { theme.fg1 };
+        let label = match (tab, active) {
+            (DrawerTab::Chat, true) => "Director notes",
+            (DrawerTab::Chat, false) => "Notes",
+            _ => tab.label(),
+        };
         let on_tab = on_event.clone();
-
-        let mut chip = div()
+        let mut item = div()
             .id(SharedString::from(format!("drawer-tab-{}", tab.label())))
-            .flex_1()
-            .h_full()
-            .px(px(10.0))
-            .rounded(px(999.0))
-            .relative()
+            .h(px(28.0))
             .flex()
             .flex_row()
             .items_center()
-            .justify_center()
-            .gap(px(Geometry::GAP))
-            .text_color(fg)
-            .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+            .gap(px(6.0))
+            .font_family(fonts.display.clone())
+            .text_size(px(if active { 16.0 } else { 12.5 }))
             .font_weight(if active {
                 FontWeight::BOLD
             } else {
                 FontWeight::MEDIUM
             })
+            .text_color(if active { theme.fg0 } else { quiet })
             .whitespace_nowrap()
             .cursor_pointer()
-            .when(active, |el| {
-                el.shadow(optical_drop_shadows(active_mat, false, theme))
-                    .child(optical_surface_backdrop(active_mat, 999.0, theme))
-            })
-            .when(!active, |el| {
-                let hover_bg = theme.dock_pill_bg;
-                let hover_fg = theme.fg0;
-                el.hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-            })
+            .when(!active, |el| el.hover(move |s| s.text_color(hover_fg)))
             .on_click(move |_, window, cx| on_tab(DrawerEvent::SelectTab(tab), window, cx))
-            .child(tab.label());
+            .child(label);
 
-        if tab == DrawerTab::Project && open_checks > 0 {
-            if active {
-                chip = chip.child(
-                    div()
-                        .px(px(6.5))
-                        .py(px(1.5))
-                        .rounded(px(999.0))
-                        .bg(hexa(0xffffff2c))
-                        .border_1()
-                        .border_color(hexa(0xffffff55))
-                        .font_family(fonts.mono.clone())
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(hex(0xffffff))
-                        .child(open_checks.to_string()),
-                );
-            } else {
-                let tone = if has_error {
-                    ChipTone::Error
-                } else {
-                    ChipTone::Yellow
-                };
-                chip = chip.child(badge_chip(open_checks.to_string(), tone, theme, fonts));
-            }
+        let count = if tab == DrawerTab::Project && open_checks > 0 {
+            Some((open_checks, if has_error { 2_u8 } else { 1 }))
         } else if tab == DrawerTab::Activity && state.show_crew_bar() {
-            if active {
-                chip = chip.child(
-                    div()
-                        .px(px(6.5))
-                        .py(px(1.5))
-                        .rounded(px(999.0))
-                        .bg(hexa(0xffffff2c))
-                        .border_1()
-                        .border_color(hexa(0xffffff55))
-                        .font_family(fonts.mono.clone())
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(hex(0xffffff))
-                        .child(state.crew.len().to_string()),
-                );
-            } else {
-                chip = chip.child(badge_chip(
-                    state.crew.len().to_string(),
-                    ChipTone::Neutral,
-                    theme,
-                    fonts,
-                ));
-            }
+            Some((state.crew.len(), 0))
+        } else {
+            None
+        };
+        if let Some((n, tone)) = count {
+            let (bg, rim, fg) = match (tone, dark) {
+                (2, _) => (theme.err.opacity(0.16), theme.err.opacity(0.6), theme.err),
+                (1, true) => (hexa(0x5c3d1a80), hexa(0xf5b87466), hex(0xffe6c7)),
+                (1, false) => (hexa(0xbd64181f), hexa(0xbd641866), hex(0x9a4b0b)),
+                (_, true) => (hexa(0xffffff0c), hexa(0xffffff22), hex(0xaeb8c8)),
+                (_, false) => (hexa(0x12161f0a), hexa(0x12161f1c), theme.fg_mid),
+            };
+            item = item.child(
+                div()
+                    .min_w(px(18.0))
+                    .h(px(18.0))
+                    .px(px(5.0))
+                    .rounded(px(999.0))
+                    .bg(bg)
+                    .border_1()
+                    .border_color(rim)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(fg)
+                    .child(n.to_string()),
+            );
         }
 
-        seg_well = seg_well.child(chip);
+        if active {
+            title = Some(item);
+        } else {
+            others = others.child(item);
+        }
     }
 
-    bar = bar.child(seg_well);
-    bar
+    div()
+        .w_full()
+        .flex_shrink_0()
+        .px(px(20.0))
+        .pt(px(16.0))
+        .pb(px(4.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .children(title)
+        .child(others)
 }
 
 // ============================================================================
@@ -448,80 +468,73 @@ fn render_chat_view<F>(
 where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let compact_w = width < 365.0;
+    let _ = width;
     let any_working = state.voice.working || state.crew.iter().any(|c| c.working);
-    let agent_label = format_agent_label(0, state.crew.len().max(1));
 
-    let status_chip = if state.held {
-        badge_chip("Paused", ChipTone::Yellow, theme, fonts)
+    // State of the work, and how many beats are locked.
+    let (status_text, dot) = if state.held {
+        ("Paused", theme.auro_tungsten_rim)
     } else if any_working {
-        badge_chip("Working", ChipTone::Neutral, theme, fonts)
+        ("Working", theme.ok)
     } else {
-        badge_chip("Ready", ChipTone::Ok, theme, fonts)
+        ("Ready", quiet_ink(theme))
     };
-
-    let on_all = on_event.clone();
-    let on_notes = on_event.clone();
-    let notes_label = if compact_w { "Notes" } else { "Frame notes" };
-    let filter = segmented_control(
-        vec![
-            segment_item("chat-filter-all", "All", !state.chat_notes_only, theme).on_click(
-                move |_, window, cx| on_all(DrawerEvent::SetChatNotesOnly(false), window, cx),
-            ),
-            segment_item(
-                "chat-filter-notes",
-                notes_label,
-                state.chat_notes_only,
-                theme,
-            )
-            .on_click(move |_, window, cx| {
-                on_notes(DrawerEvent::SetChatNotesOnly(true), window, cx);
-            }),
-        ],
-        theme,
+    let mut header_left = div().flex().flex_row().items_center().gap(px(4.0)).child(
+        note_chip(0, theme, fonts)
+            .child(div().w(px(6.0)).h(px(6.0)).rounded(px(999.0)).bg(dot))
+            .child(status_text),
     );
+    if !state.locked_beats.is_empty() {
+        let sea_fg = if theme.mode == ThemeMode::Dark {
+            hex(0xc9fdec)
+        } else {
+            hex(0x0f5e42)
+        };
+        header_left = header_left.child(
+            note_chip(2, theme, fonts)
+                .child(lock_clamp_mark(sea_fg, true))
+                .child(format!("{} locked", state.locked_beats.len())),
+        );
+    }
 
-    let mut header_right = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(Geometry::GAP))
-        .child(filter);
+    let on_notes = on_event.clone();
+    let notes_only = state.chat_notes_only;
+    let mut header_right = div().flex().flex_row().items_center().gap(px(4.0)).child(
+        note_chip(if notes_only { 1 } else { 0 }, theme, fonts)
+            .id("chat-filter-notes")
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.86))
+            .on_click(move |_, window, cx| {
+                on_notes(DrawerEvent::SetChatNotesOnly(!notes_only), window, cx);
+            })
+            .child("Frame notes"),
+    );
     if any_working {
         let on_stop = on_event.clone();
         header_right = header_right.child(
-            compact_button("chat-stop-agent", "Stop", false, theme)
-                .on_click(move |_, window, cx| on_stop(DrawerEvent::StopAgent, window, cx)),
+            note_chip(0, theme, fonts)
+                .id("chat-stop-agent")
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.86))
+                .on_click(move |_, window, cx| on_stop(DrawerEvent::StopAgent, window, cx))
+                .child("Stop"),
         );
     }
 
     let header = div()
         .w_full()
         .flex_shrink_0()
-        .px(px(Geometry::INSET))
-        .py(px(6.0))
+        .px(px(20.0))
+        .pt(px(6.0))
+        .pb(px(8.0))
         .flex()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .justify_between()
-        .gap(px(Geometry::GAP))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .text_size(px(Geometry::TEXT_BODY))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.fg0)
-                        .whitespace_nowrap()
-                        .child(agent_label),
-                )
-                .child(status_chip),
-        )
-        .child(header_right);
+        .gap(px(4.0))
+        .child(header_left.flex_shrink_0())
+        .child(header_right.flex_shrink_0());
 
     let visible: Vec<&ChatMessage> = state
         .chat_messages
@@ -535,11 +548,11 @@ where
         .min_h(px(72.0))
         .w_full()
         .overflow_y_scroll()
-        .px(px(Geometry::INSET))
-        .py(px(10.0))
+        .px(px(20.0))
+        .py(px(8.0))
         .flex()
         .flex_col()
-        .gap(px(12.0));
+        .gap(px(10.0));
 
     if visible.is_empty() {
         let empty_copy = if state.chat_notes_only {
@@ -550,7 +563,7 @@ where
         list = list.child(
             div()
                 .py(px(12.0))
-                .text_size(px(Geometry::TEXT_BODY))
+                .text_size(px(13.5))
                 .text_color(theme.fg1)
                 .child(empty_copy),
         );
@@ -564,6 +577,33 @@ where
                 on_event.clone(),
             ));
         }
+    }
+
+    // What the agent is doing now, or what it suggests next, closes the feed.
+    let headline = state.voice.headline.trim();
+    if !state.chat_notes_only && !headline.is_empty() {
+        list = list.child(
+            div()
+                .w_full()
+                .py(px(6.0))
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .child(
+                    div()
+                        .font_family(fonts.display.clone())
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(quiet_ink(theme))
+                        .child(if any_working { "Now" } else { "Next up" }),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(theme.fg_mid)
+                        .child(headline.to_string()),
+                ),
+        );
     }
 
     div()
@@ -587,10 +627,14 @@ fn render_chat_message<F>(
 where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let sender = if msg.is_user {
-        "You".to_string()
+    let _ = crew_total;
+    let sender = if msg.is_user { "You" } else { "kino" };
+    let sender_color = if !msg.is_user {
+        quiet_ink(theme)
+    } else if theme.mode == ThemeMode::Dark {
+        hex(0x80c8ff)
     } else {
-        format_agent_label(0, crew_total.max(1))
+        theme.accent
     };
 
     let mut left_meta = div()
@@ -600,9 +644,10 @@ where
         .gap(px(Geometry::GAP))
         .child(
             div()
-                .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(if msg.is_user { theme.fg0 } else { theme.fg_mid })
+                .font_family(fonts.display.clone())
+                .text_size(px(11.5))
+                .font_weight(FontWeight::BOLD)
+                .text_color(sender_color)
                 .child(sender),
         );
 
@@ -616,7 +661,7 @@ where
                 .bg(theme.sapphire_glow.opacity(0.65))
                 .border_1()
                 .border_color(theme.sapphire_rim)
-                .font_family(fonts.mono.clone())
+                .font_family(fonts.display.clone())
                 .text_size(px(Geometry::TEXT_MONO_CHIP))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if theme.mode == ThemeMode::Dark {
@@ -648,7 +693,7 @@ where
         .child(left_meta)
         .child(
             div()
-                .font_family(fonts.mono.clone())
+                .font_family(fonts.display.clone())
                 .text_size(px(Geometry::TEXT_MONO_CHIP))
                 .text_color(theme.fg2)
                 .child(msg.timestamp_label.clone()),
@@ -664,7 +709,7 @@ where
         .child(meta_row)
         .child(
             div()
-                .text_size(px(Geometry::TEXT_BODY))
+                .text_size(px(13.5))
                 .text_color(if msg.is_user { theme.fg0 } else { theme.fg_mid })
                 .child(msg.text.clone()),
         );
@@ -685,15 +730,15 @@ where
 
         let mut steps_box = div()
             .w_full()
-            .mt(px(4.0))
-            .p(px(12.0))
-            .rounded(px(16.0))
+            .mt(px(6.0))
+            .p(px(14.0))
+            .rounded(px(18.0))
             .relative()
             .shadow(optical_drop_shadows(proof_mat, false, theme))
             .flex()
             .flex_col()
             .gap(px(7.0))
-            .child(optical_surface_backdrop(proof_mat, 16.0, theme))
+            .child(optical_surface_backdrop(proof_mat, 18.0, theme))
             .child(
                 div()
                     .w_full()
@@ -704,8 +749,9 @@ where
                     .gap(px(8.0))
                     .child(
                         div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_family(fonts.display.clone())
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::BOLD)
                             .text_color(theme.fg0)
                             .child("Work steps"),
                     )
@@ -729,7 +775,14 @@ where
                     .flex_row()
                     .items_center()
                     .gap(px(8.0))
-                    .child(div().w(px(10.0)).h(px(2.5)).rounded(px(999.0)).flex_shrink_0().bg(bar_col))
+                    .child(
+                        div()
+                            .w(px(10.0))
+                            .h(px(2.5))
+                            .rounded(px(999.0))
+                            .flex_shrink_0()
+                            .bg(bar_col),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -761,19 +814,14 @@ where
             )
             .child(inner)
     } else {
-        div()
-            .w_full()
-            .py(px(6.0))
-            .flex()
-            .flex_col()
-            .child(inner)
+        div().w_full().py(px(6.0)).flex().flex_col().child(inner)
     }
 }
 
 fn render_chat_composer<F>(
     state: &AppState,
     theme: &KinoTheme,
-    _fonts: &BundledFonts,
+    fonts: &BundledFonts,
     input: DrawerInputState<'_>,
     on_event: F,
 ) -> Div
@@ -790,7 +838,9 @@ where
     let mut composer = div()
         .w_full()
         .flex_shrink_0()
-        .p(px(12.0))
+        .px(px(16.0))
+        .pt(px(8.0))
+        .pb(px(16.0))
         .flex()
         .flex_col()
         .gap(px(8.0));
@@ -799,11 +849,23 @@ where
         const QUICK_TOOLS: [(&str, &str); 8] = [
             ("3D scene", "Add a 3D scene or product hero"),
             ("Hand-drawn", "Add a hand-drawn ink illustration or sketch"),
-            ("Screen rec", "Frame a screen recording with zoom and callouts"),
-            ("Cut-out", "Cut out the subject and put typography behind them"),
-            ("Vector motion", "Add an interactive animated vector graphic (.riv)"),
+            (
+                "Screen rec",
+                "Frame a screen recording with zoom and callouts",
+            ),
+            (
+                "Cut-out",
+                "Cut out the subject and put typography behind them",
+            ),
+            (
+                "Vector motion",
+                "Add an interactive animated vector graphic (.riv)",
+            ),
             ("Color grade", "Apply a film color grade (.cube LUT)"),
-            ("Kinetic text", "Add kinetic typography titles synced to the beat"),
+            (
+                "Kinetic text",
+                "Add kinetic typography titles synced to the beat",
+            ),
             ("Sound bed", "Add a music bed and punchy sound effects"),
         ];
         let mut grid = liquid_glass_sheet(theme, 16.0)
@@ -848,7 +910,11 @@ where
                     .flex_1()
                     .justify_start()
                     .on_click(move |_, window, cx| {
-                        on_pick(DrawerEvent::InsertStudioPrompt(prompt_s.clone()), window, cx);
+                        on_pick(
+                            DrawerEvent::InsertStudioPrompt(prompt_s.clone()),
+                            window,
+                            cx,
+                        );
                     }),
                 );
             }
@@ -857,79 +923,72 @@ where
         composer = composer.child(grid);
     }
 
-    // D5 Sculpted BrushedMetal composer cradle (r=22), sea-glass `At` pill, SoftCapLens Send
-    let at_pill = if input.comment_on_frame {
-        let mat = OpticalMaterial::AuroFlow(CrystalTone::SeaGlass);
-        div()
-            .id("chat-comment-frame")
-            .h(px(30.0))
-            .px(px(11.0))
-            .rounded(px(999.0))
-            .relative()
-            .shadow(optical_drop_shadows(mat, false, theme))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(5.0))
-            .text_size(px(12.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.lock_ink)
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .hover(|s| s.opacity(0.92))
-            .on_click(move |_, window, cx| {
-                on_comment(DrawerEvent::ToggleCommentOnFrame, window, cx);
-            })
-            .child(optical_surface_backdrop(mat, 999.0, theme))
-            .child(lock_clamp_mark(theme.lock_ink, true))
-            .child(format!("At {frame_label}"))
-    } else {
-        let sea_bg = if theme.mode == ThemeMode::Dark {
-            hexa(0x11372bcc)
-        } else {
-            hexa(0x167a561e)
-        };
-        let sea_rim = if theme.mode == ThemeMode::Dark {
-            hexa(0x58e4b566)
-        } else {
-            hexa(0x167a5655)
-        };
-        let sea_fg = if theme.mode == ThemeMode::Dark {
-            hex(0xc4fae7)
-        } else {
-            hex(0x0f5e42)
-        };
-        div()
-            .id("chat-comment-frame")
-            .h(px(30.0))
-            .px(px(11.0))
-            .rounded(px(999.0))
-            .bg(sea_bg)
-            .border_1()
-            .border_color(sea_rim)
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(5.0))
-            .text_size(px(12.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(sea_fg)
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .hover(|s| s.opacity(0.90))
-            .on_click(move |_, window, cx| {
-                on_comment(DrawerEvent::ToggleCommentOnFrame, window, cx);
-            })
-            .child(lock_clamp_mark(sea_fg, false))
-            .child(format!("At {frame_label}"))
+    // One capsule: tools, the frame-time chip, the text, Send.
+    let dark = theme.mode == ThemeMode::Dark;
+    let at_active = input.comment_on_frame;
+    let (at_bg, at_rim, at_fg) = match (at_active, dark) {
+        (true, true) => (hexa(0x11372bcc), hexa(0x58e4b5aa), hex(0xc4fce7)),
+        (true, false) => (hexa(0x167a5626), hexa(0x167a5677), hex(0x0f5e42)),
+        (false, true) => (hexa(0xffffff0c), hexa(0xffffff22), hex(0x8593a8)),
+        (false, false) => (hexa(0x12161f0a), hexa(0x12161f1c), theme.fg2),
     };
+    let at_pill = div()
+        .id("chat-comment-frame")
+        .h(px(28.0))
+        .px(px(10.0))
+        .rounded(px(999.0))
+        .bg(at_bg)
+        .border_1()
+        .border_color(at_rim)
+        .flex()
+        .items_center()
+        .font_family(fonts.display.clone())
+        .text_size(px(11.0))
+        .font_weight(FontWeight::BOLD)
+        .text_color(at_fg)
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.88))
+        .on_click(move |_, window, cx| {
+            on_comment(DrawerEvent::ToggleCommentOnFrame, window, cx);
+        })
+        .child(frame_label);
 
-    let send_mat = OpticalMaterial::SoftCapLens { sapphire: true };
+    let picker_open = state.studio_picker_open;
+    let (plus_bg, plus_rim, plus_fg) = match (picker_open, dark) {
+        (true, true) => (hexa(0xffffff1e), hexa(0xffffff66), hex(0xf4f7fc)),
+        (true, false) => (hexa(0x12161f14), hexa(0x12161f55), theme.fg0),
+        (false, true) => (hexa(0xffffff0c), hexa(0xffffff22), hex(0xaeb8c8)),
+        (false, false) => (hexa(0x12161f0a), hexa(0x12161f1c), theme.fg_mid),
+    };
+    let plus_btn = div()
+        .id("chat-studio-picker")
+        .w(px(28.0))
+        .h(px(28.0))
+        .rounded(px(999.0))
+        .bg(plus_bg)
+        .border_1()
+        .border_color(plus_rim)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(15.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(plus_fg)
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.88))
+        .on_click(move |_, window, cx| {
+            on_toggle_picker(DrawerEvent::ToggleStudioPicker, window, cx);
+        })
+        .child("+");
+
+    let send_mat = OpticalMaterial::AuroFlow(CrystalTone::Sapphire);
     let send_btn = div()
         .id("chat-send")
-        .h(px(36.0))
-        .px(px(16.0))
+        .h(px(46.0))
+        .px(px(18.0))
         .rounded(px(999.0))
+        .flex_shrink_0()
         .relative()
         .shadow(optical_drop_shadows(send_mat, false, theme))
         .flex()
@@ -937,7 +996,8 @@ where
         .items_center()
         .justify_center()
         .gap(px(7.0))
-        .text_size(px(13.0))
+        .font_family(fonts.display.clone())
+        .text_size(px(13.5))
         .font_weight(FontWeight::BOLD)
         .text_color(theme.sapphire_ink)
         .whitespace_nowrap()
@@ -951,20 +1011,46 @@ where
         .child(start_shutter_mark(theme.sapphire_ink))
         .child("Send");
 
+    // The brushed well reads as gray stripes on a light panel: use a clean white field there.
+    let field = if theme.mode == ThemeMode::Dark {
+        machined_well(theme, 32.0)
+    } else {
+        div()
+            .rounded(px(32.0))
+            .relative()
+            .bg(hex(0xffffff))
+            .border_1()
+            .border_color(hexa(0x12161f24))
+    };
     composer.child(
-        machined_well(theme, 22.0)
+        field
             .w_full()
-            .p(px(12.0))
+            .min_h(px(64.0))
+            .pl(px(12.0))
+            .pr(px(9.0))
+            .py(px(9.0))
             .flex()
-            .flex_col()
-            .gap(px(8.0))
+            .flex_row()
+            .items_end()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .h(px(46.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(plus_btn)
+                    .child(at_pill),
+            )
             .child(
                 div()
                     .id("chat-composer-input")
-                    .w_full()
-                    .min_h(px(38.0))
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .min_h(px(46.0))
                     .max_h(px(120.0))
-                    .px(px(4.0))
                     .py(px(2.0))
                     .flex()
                     .flex_col()
@@ -973,44 +1059,14 @@ where
                     .on_click(move |_, window, cx| on_focus(DrawerEvent::FocusComposer, window, cx))
                     .child(render_editable_multiline(
                         input.composer_text,
-                        "Direct the next edit, or tag a beat...",
+                        "Ask kino...",
                         input.composer_focused,
                         theme.fg2,
                         theme.fg0,
                         theme,
                     )),
             )
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(Geometry::GAP))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(Geometry::GAP))
-                            .child(
-                                compact_button(
-                                    "chat-studio-picker",
-                                    "Studio",
-                                    state.studio_picker_open,
-                                    theme,
-                                )
-                                .h(px(30.0))
-                                .px(px(11.0))
-                                .on_click(move |_, window, cx| {
-                                    on_toggle_picker(DrawerEvent::ToggleStudioPicker, window, cx);
-                                }),
-                            )
-                            .child(at_pill),
-                    )
-                    .child(send_btn),
-            ),
+            .child(send_btn),
     )
 }
 
@@ -1046,7 +1102,7 @@ where
         .gap(px(Geometry::GAP))
         .child(
             div()
-                .font_family(fonts.mono.clone())
+                .font_family(fonts.display.clone())
                 .text_size(px(Geometry::TEXT_MONO_META))
                 .text_color(theme.fg1)
                 .child(count_text),
@@ -1123,12 +1179,12 @@ where
     let mut strip = div()
         .w_full()
         .flex_shrink_0()
-        .px(px(12.0))
-        .pt(px(8.0))
+        .px(px(14.0))
+        .pt(px(4.0))
         .pb(px(4.0))
         .flex()
         .flex_col()
-        .gap(px(6.0));
+        .gap(px(8.0));
 
     for member in crew {
         let label = format_agent_label(member.index, total);
@@ -1136,8 +1192,14 @@ where
         let member_id_hold = member.id.clone();
         let on_hold = on_event.clone();
         let hold_btn = if member.held {
-            crystal_button(hold_id, "Paused", CrystalTone::Amber, Geometry::BTN_COMPACT_H, theme)
-                .px(px(10.0))
+            crystal_button(
+                hold_id,
+                "Paused",
+                CrystalTone::Amber,
+                Geometry::BTN_COMPACT_H,
+                theme,
+            )
+            .px(px(10.0))
         } else {
             compact_button(hold_id, "Pause", false, theme)
         }
@@ -1182,20 +1244,26 @@ where
             );
         }
 
-        let row = machined_well(theme, 12.0)
+        // Two lines, so the task is readable in a narrow panel: who and what, then the actions.
+        let (row_bg, row_rim) = if theme.mode.is_dark() {
+            (hexa(0xffffff06), hexa(0xffffff14))
+        } else {
+            (hexa(0x12161f08), hexa(0x12161f1a))
+        };
+        let row = div()
             .w_full()
-            .min_h(px(Geometry::ACTIVITY_ROW_MIN_H))
-            .px(px(10.0))
-            .py(px(6.0))
+            .rounded(px(16.0))
+            .bg(row_bg)
+            .border_1()
+            .border_color(row_rim)
+            .px(px(12.0))
+            .py(px(10.0))
             .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
+            .flex_col()
+            .gap(px(10.0))
             .child(
                 div()
-                    .flex_1()
-                    .min_w(px(0.0))
+                    .w_full()
                     .flex()
                     .flex_row()
                     .items_center()
@@ -1213,8 +1281,8 @@ where
                             .overflow_hidden()
                             .text_ellipsis()
                             .whitespace_nowrap()
-                            .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                            .text_color(theme.fg_mid)
+                            .text_size(px(13.0))
+                            .text_color(theme.fg0)
                             .child(member.status.clone()),
                     ),
             )
@@ -1245,7 +1313,7 @@ where
         .flex_shrink_0()
         .child(
             div()
-                .font_family(fonts.mono.clone())
+                .font_family(fonts.display.clone())
                 .text_size(px(Geometry::TEXT_MONO_CHIP))
                 .text_color(theme.fg2)
                 .child(turn.timestamp_label.clone()),
@@ -1283,7 +1351,8 @@ where
             div()
                 .flex_1()
                 .min_w(px(0.0))
-                .text_size(px(Geometry::TEXT_BODY))
+                .font_family(fonts.display.clone())
+                .text_size(px(14.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.fg0)
                 .child(turn.summary.clone()),
@@ -1367,7 +1436,7 @@ where
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .font_family(fonts.mono.clone())
+                        .font_family(fonts.display.clone())
                         .text_size(px(Geometry::TEXT_MONO_CHIP))
                         .text_color(theme.fg1)
                         .child(call.detail.clone()),
@@ -1375,19 +1444,22 @@ where
         );
     }
 
+    // How long a call took is a detail for the "Raw calls" view only.
     let mut trailing = div()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(Geometry::GAP))
         .flex_shrink_0()
-        .child(
-            div()
-                .font_family(fonts.mono.clone())
-                .text_size(px(Geometry::TEXT_MONO_CHIP))
-                .text_color(theme.fg2)
-                .child(call.duration_label.clone()),
-        );
+        .when(raw_calls, |el| {
+            el.child(
+                div()
+                    .font_family(fonts.display.clone())
+                    .text_size(px(Geometry::TEXT_MONO_CHIP))
+                    .text_color(theme.fg2)
+                    .child(call.duration_label.clone()),
+            )
+        });
 
     if call.can_see {
         let on_see = on_event.clone();
@@ -1427,7 +1499,14 @@ where
         .flex_row()
         .items_center()
         .gap(px(10.0))
-        .child(div().w(px(8.0)).h(px(3.0)).rounded(px(999.0)).flex_shrink_0().bg(dot_color))
+        .child(
+            div()
+                .w(px(8.0))
+                .h(px(3.0))
+                .rounded(px(999.0))
+                .flex_shrink_0()
+                .bg(dot_color),
+        )
         .child(content)
         .child(trailing);
 
@@ -1571,7 +1650,7 @@ where
                 .gap(px(8.0))
                 .child(
                     div()
-                        .font_family(fonts.mono.clone())
+                        .font_family(fonts.display.clone())
                         .text_size(px(Geometry::TEXT_MONO_META))
                         .text_color(theme.fg1)
                         .child(facts_line),
@@ -1633,7 +1712,7 @@ where
                     .gap(px(8.0))
                     .child(
                         div()
-                            .font_family(fonts.mono.clone())
+                            .font_family(fonts.display.clone())
                             .text_size(px(Geometry::TEXT_MONO_META))
                             .text_color(theme.fg1)
                             .child(format!("{}.", idx + 1)),
@@ -1684,7 +1763,7 @@ where
             col = col.child(
                 div()
                     .px(px(4.0))
-                    .font_family(fonts.mono.clone())
+                    .font_family(fonts.display.clone())
                     .text_size(px(Geometry::TEXT_MONO_CHIP))
                     .text_color(theme.fg2)
                     .child(format!(
@@ -1715,10 +1794,12 @@ where
             theme,
             fonts,
         ));
-        let col = state.viewer_comments.iter().fold(
-            div().w_full().flex().flex_col().gap(px(6.0)),
-            |acc, c| acc.child(render_viewer_comment_row(c, theme, fonts, on_event.clone())),
-        );
+        let col = state
+            .viewer_comments
+            .iter()
+            .fold(div().w_full().flex().flex_col().gap(px(6.0)), |acc, c| {
+                acc.child(render_viewer_comment_row(c, theme, fonts, on_event.clone()))
+            });
         scroll = scroll
             .child(hairline_divider(false, true, theme))
             .child(project_section("Viewer comments", count_chip, theme).child(col));
@@ -1861,22 +1942,17 @@ where
 
     if can_fix {
         card = card.child(
-            div()
-                .w_full()
-                .pt(px(2.0))
-                .flex()
-                .justify_end()
-                .child(
-                    compact_button(
-                        SharedString::from(format!("check-fix-{chk_id}")),
-                        "Ask to fix",
-                        false,
-                        theme,
-                    )
-                    .on_click(move |_, window, cx| {
-                        on_fix(DrawerEvent::AskToFixCheck(chk_id.clone()), window, cx);
-                    }),
-                ),
+            div().w_full().pt(px(2.0)).flex().justify_end().child(
+                compact_button(
+                    SharedString::from(format!("check-fix-{chk_id}")),
+                    "Ask to fix",
+                    false,
+                    theme,
+                )
+                .on_click(move |_, window, cx| {
+                    on_fix(DrawerEvent::AskToFixCheck(chk_id.clone()), window, cx);
+                }),
+            ),
         );
     }
 
@@ -1980,7 +2056,12 @@ where
                 .on_click(move |_, window, cx| {
                     on_seek(DrawerEvent::SeekToTime(secs), window, cx);
                 })
-                .child(badge_chip(format_short_time(secs), ChipTone::Yellow, theme, fonts)),
+                .child(badge_chip(
+                    format_short_time(secs),
+                    ChipTone::Yellow,
+                    theme,
+                    fonts,
+                )),
         );
     }
 
@@ -2007,21 +2088,17 @@ where
                 .child(comment.text.clone()),
         )
         .child(
-            div()
-                .w_full()
-                .flex()
-                .justify_end()
-                .child(
-                    compact_button(
-                        SharedString::from(format!("comment-send-{cid}")),
-                        "Send to agent",
-                        false,
-                        theme,
-                    )
-                    .on_click(move |_, window, cx| {
-                        on_send(DrawerEvent::SendCommentToAgent(cid.clone()), window, cx);
-                    }),
-                ),
+            div().w_full().flex().justify_end().child(
+                compact_button(
+                    SharedString::from(format!("comment-send-{cid}")),
+                    "Send to agent",
+                    false,
+                    theme,
+                )
+                .on_click(move |_, window, cx| {
+                    on_send(DrawerEvent::SendCommentToAgent(cid.clone()), window, cx);
+                }),
+            ),
         )
 }
 
@@ -2052,7 +2129,7 @@ fn render_media_row(item: &MediaItem, theme: &KinoTheme, fonts: &BundledFonts) -
         )
         .child(
             div()
-                .font_family(fonts.mono.clone())
+                .font_family(fonts.display.clone())
                 .text_size(px(Geometry::TEXT_MONO_CHIP))
                 .text_color(theme.fg1)
                 .child(meta),
@@ -2115,7 +2192,7 @@ where
                 )
                 .child(
                     div()
-                        .font_family(fonts.mono.clone())
+                        .font_family(fonts.display.clone())
                         .text_size(px(Geometry::TEXT_MONO_CHIP))
                         .text_color(theme.fg1)
                         .child(meta),

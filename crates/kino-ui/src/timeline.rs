@@ -1,11 +1,8 @@
-//! `G10` Monochrome Precision NLE Timeline and compact folded ShotStrip.
+//! The timeline panel under the stage, and the folded shot strip.
 //!
-//! Design contract:
-//! - ZERO squiggly bezier curve lines on motion layers.
-//! - Brushed dark obsidian metal recessed tray with calm monochrome smoked-glass layer clips,
-//!   subtle left/right trim grip notches, and crisp micro diamond keyframe markers.
-//! - High-density razor-fine silver hairline audio waveform drawn via GPUI `canvas()` + `PathBuilder`.
-//! - Sea-glass beat-lock pins for `state.locked_beats` and sculpted convex sapphire playhead cap + needle.
+//! Open: one ruler over three kinds of rows. "Film" holds the shots, "Layers" holds picture
+//! layers packed into as few lanes as fit, "Sound" holds audio as bars around a center line.
+//! Locked beats run through every row as sea-glass guides; the playhead carries a timecode pill.
 
 use std::sync::{Arc, Mutex};
 
@@ -16,8 +13,8 @@ use gpui::{
 };
 
 use crate::components::{
-    CrystalTone, OpticalMaterial, lock_clamp_mark, machined_well, optical_drop_shadows,
-    optical_surface_backdrop, paint_optical_surface,
+    CrystalTone, OpticalMaterial, lock_clamp_mark, machined_well, optical_surface_backdrop,
+    paint_optical_surface,
 };
 use crate::state::{AppState, LayerKind, TimelineLayer, format_short_time, format_timecode};
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
@@ -132,13 +129,130 @@ fn bounds_tracker(slot: Arc<Mutex<Option<Bounds<Pixels>>>>) -> impl IntoElement 
     .inset_0()
 }
 
+// ============================================================================
+// Open timeline: one ruler over the Film, Layers and Sound rows
+// ============================================================================
+
+const RULER_H: f32 = 56.0;
+const ROWS_BOTTOM_PAD: f32 = 16.0;
+
+/// Row sizes for one density step, roomiest first:
+/// `(film, lane, sound, gap between groups, gap between lanes)`.
+const DENSITY: [(f32, f32, f32, f32, f32); 4] = [
+    (72.0, 44.0, 56.0, 16.0, 6.0),
+    (56.0, 36.0, 44.0, 12.0, 5.0),
+    (44.0, 30.0, 36.0, 8.0, 4.0),
+    (40.0, 28.0, 32.0, 6.0, 3.0),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RowPlan {
+    film_h: f32,
+    lane_h: f32,
+    sound_h: f32,
+    group_gap: f32,
+    lane_gap: f32,
+}
+
+impl RowPlan {
+    fn total(&self, has_film: bool, lanes: usize, sound_lanes: usize) -> f32 {
+        let mut groups: Vec<f32> = Vec::new();
+        if has_film {
+            groups.push(self.film_h);
+        }
+        if lanes > 0 {
+            groups.push(lanes as f32 * self.lane_h + (lanes - 1) as f32 * self.lane_gap);
+        }
+        if sound_lanes > 0 {
+            groups
+                .push(sound_lanes as f32 * self.sound_h + (sound_lanes - 1) as f32 * self.lane_gap);
+        }
+        let gaps = groups.len().saturating_sub(1) as f32 * self.group_gap;
+        groups.iter().sum::<f32>() + gaps
+    }
+}
+
+/// Picks the roomiest row sizes that fit `avail_h`; the tightest step when none fits (rows scroll).
+fn plan_rows(avail_h: f32, has_film: bool, lanes: usize, sound_lanes: usize) -> RowPlan {
+    let mut plan = RowPlan {
+        film_h: 0.0,
+        lane_h: 0.0,
+        sound_h: 0.0,
+        group_gap: 0.0,
+        lane_gap: 0.0,
+    };
+    for (film_h, lane_h, sound_h, group_gap, lane_gap) in DENSITY {
+        plan = RowPlan {
+            film_h,
+            lane_h,
+            sound_h,
+            group_gap,
+            lane_gap,
+        };
+        if plan.total(has_film, lanes, sound_lanes) <= avail_h {
+            break;
+        }
+    }
+    plan
+}
+
+/// Packs `(start, end)` spans into as few lanes as possible, keeping the given order.
+/// Returns, per lane, the indexes of the spans it holds.
+fn pack_lanes(spans: &[(f64, f64)]) -> Vec<Vec<usize>> {
+    let mut lanes: Vec<Vec<usize>> = Vec::new();
+    for (idx, &(start, end)) in spans.iter().enumerate() {
+        let free = lanes.iter().position(|lane| {
+            lane.iter().all(|&other| {
+                let (o_start, o_end) = spans[other];
+                end <= o_start + 1e-6 || start >= o_end - 1e-6
+            })
+        });
+        match free {
+            Some(lane_idx) => lanes[lane_idx].push(idx),
+            None => lanes.push(vec![idx]),
+        }
+    }
+    lanes
+}
+
+/// What a click inside a lane lands on.
+#[derive(Clone)]
+enum LaneHit {
+    Layer(String, f64, f64),
+    Shot(usize, f64, f64),
+}
+
+fn panel_fill(theme: &KinoTheme) -> Hsla {
+    if theme.mode == ThemeMode::Dark {
+        hex(0x080a10)
+    } else {
+        theme.bg1
+    }
+}
+
+fn panel_stroke(theme: &KinoTheme) -> Hsla {
+    if theme.mode == ThemeMode::Dark {
+        hexa(0xffffff20)
+    } else {
+        hexa(0x12161f1f)
+    }
+}
+
+fn quiet_label_color(theme: &KinoTheme) -> Hsla {
+    if theme.mode == ThemeMode::Dark {
+        hex(0x8593a8)
+    } else {
+        theme.fg2
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_open_timeline<F>(
     state: &AppState,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     available_w: f32,
-    window_w: f32,
+    _window_w: f32,
     window_h: f32,
     zoom: f32,
     on_event: F,
@@ -147,19 +261,22 @@ where
     F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let total_h = Geometry::timeline_height_for_window(window_h);
+    let compact = available_w < 620.0;
+    let pad = if compact { 12.0_f32 } else { 20.0 };
+    let track_left = if compact { 68.0_f32 } else { 84.0 };
+    let track_w = (available_w - track_left - pad).max(120.0);
+
     let duration = state.project.duration_secs.max(0.1);
     let (view_start, view_dur) = visible_time_window(duration, state.playhead_secs, zoom);
-    let label_w =
-        Geometry::timeline_label_w_for_width(window_w).min((available_w * 0.28).max(112.0));
-    let track_w = (available_w - label_w - 4.0).max(120.0);
+    let view_end = view_start + view_dur;
     let playhead_ratio = ((state.playhead_secs - view_start) / view_dur).clamp(0.0, 1.0) as f32;
     let playhead_x = (playhead_ratio * track_w).clamp(1.0, (track_w - 2.0).max(1.0));
     let decision_span = active_decision_span(state, view_start, view_dur, track_w);
 
-    let header = render_timeline_header(state, label_w, zoom, theme, fonts, on_event.clone());
     let ruler = render_timeline_ruler(
         state,
-        label_w,
+        pad,
+        track_left,
         track_w,
         view_start,
         view_dur,
@@ -171,90 +288,196 @@ where
         on_event.clone(),
     );
 
-    let row_h = 32.0_f32;
-    let row_gap = 3.0_f32;
-    let rows_area_h = (total_h - 30.0 - 28.0 - 4.0).max(72.0);
-    let visible_slots = (rows_area_h / (row_h + row_gap)).ceil() as usize;
-    let filler_rows = visible_slots.saturating_sub(state.layers.len());
+    // Rows: shots, then picture layers packed into lanes, then sound.
+    let visual: Vec<&TimelineLayer> = state
+        .layers
+        .iter()
+        .filter(|l| l.kind != LayerKind::Audio)
+        .collect();
+    let sound: Vec<&TimelineLayer> = state
+        .layers
+        .iter()
+        .filter(|l| l.kind == LayerKind::Audio)
+        .collect();
+    let visual_lanes = pack_lanes(
+        &visual
+            .iter()
+            .map(|l| (l.start_secs, l.end_secs))
+            .collect::<Vec<_>>(),
+    );
+    let sound_lanes = pack_lanes(
+        &sound
+            .iter()
+            .map(|l| (l.start_secs, l.end_secs))
+            .collect::<Vec<_>>(),
+    );
+    let has_film = !state.storyboard.is_empty();
+    let n_visual = visual_lanes.len().max(1);
+    let n_sound = sound_lanes.len().max(1);
+    let avail_h = (total_h - RULER_H - ROWS_BOTTOM_PAD).max(60.0);
+    let plan = plan_rows(avail_h, has_film, n_visual, n_sound);
+    let content_h = plan.total(has_film, n_visual, n_sound);
 
-    let mut rows_scroll = div()
-        .id("timeline-rows-scroll")
-        .size_full()
-        .overflow_y_scroll()
-        .py(px(2.0))
-        .flex()
-        .flex_col()
-        .gap(px(row_gap));
-
-    for (idx, layer) in state.layers.iter().enumerate() {
-        rows_scroll = rows_scroll.child(render_g10_layer_row(
-            idx,
-            layer,
-            label_w,
-            track_w,
-            view_start,
-            view_dur,
-            playhead_x,
-            &state.locked_beats,
-            theme,
-            fonts,
-            on_event.clone(),
-        ));
-    }
-
-    // Quiet empty track slots fill the entire vertical bed so clicking anywhere seeks cleanly.
-    for idx in 0..filler_rows.max(if state.layers.is_empty() { 4 } else { 0 }) {
-        rows_scroll = rows_scroll.child(render_empty_lane_row(
-            idx,
-            label_w,
-            track_w,
-            view_start,
-            view_dur,
-            on_event.clone(),
-        ));
-    }
-
-    // Continuous full-height playhead needle + vertical sea-glass beat-lock guides painted in ONE
-    // non-interactive canvas overlay spanning 100% of the track body (never dashed, never cut short).
-    let view_end = view_start + view_dur;
     let lock_xs: Vec<f32> = state
         .locked_beats
         .iter()
         .filter(|&&bt| bt >= view_start && bt <= view_end)
         .map(|&bt| (((bt - view_start) / view_dur) as f32 * track_w).clamp(1.0, track_w - 1.0))
         .collect();
-    let needle_color = if theme.mode == ThemeMode::Dark {
+
+    // Clicking anywhere in the rows that is not a clip still moves the playhead.
+    let catcher_bounds: Arc<Mutex<Option<Bounds<Pixels>>>> = Arc::new(Mutex::new(None));
+    let catcher_click = Arc::clone(&catcher_bounds);
+    let on_catch = on_event.clone();
+    let mut content = div()
+        .relative()
+        .w_full()
+        .h(px(content_h.max(avail_h)))
+        .child(
+            div()
+                .id("timeline-seek-catcher")
+                .absolute()
+                .left(px(track_left))
+                .top(px(0.0))
+                .bottom(px(0.0))
+                .w(px(track_w))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                    let t =
+                        scrub_time_from_click(ev, &catcher_click, view_start, view_dur, track_w);
+                    on_catch(TimelineEvent::SeekTo(t), window, cx);
+                })
+                .child(bounds_tracker(catcher_bounds)),
+        );
+
+    let mut y = 0.0_f32;
+    if has_film {
+        content = content
+            .child(row_label("Film", y, plan.film_h, pad, theme, fonts))
+            .child(render_film_lane(
+                state,
+                y,
+                plan.film_h,
+                track_left,
+                track_w,
+                view_start,
+                view_dur,
+                theme,
+                fonts,
+                on_event.clone(),
+            ));
+        y += plan.film_h + plan.group_gap;
+    }
+
+    let layers_h = n_visual as f32 * plan.lane_h + (n_visual - 1) as f32 * plan.lane_gap;
+    content = content.child(row_label("Layers", y, layers_h, pad, theme, fonts));
+    for lane_idx in 0..n_visual {
+        let members: Vec<&TimelineLayer> = visual_lanes
+            .get(lane_idx)
+            .map(|lane| lane.iter().map(|&i| visual[i]).collect())
+            .unwrap_or_default();
+        let hits = members
+            .iter()
+            .map(|l| LaneHit::Layer(l.id.clone(), l.start_secs, l.end_secs))
+            .collect();
+        let mut lane = lane_shell(
+            SharedString::from(format!("timeline-lane-{lane_idx}")),
+            y,
+            plan.lane_h,
+            track_left,
+            track_w,
+            view_start,
+            view_dur,
+            hits,
+            on_event.clone(),
+        );
+        for layer in members {
+            if let Some((left, width)) = clip_span(
+                layer.start_secs,
+                layer.end_secs,
+                view_start,
+                view_dur,
+                track_w,
+            ) {
+                lane = lane.child(render_layer_clip(
+                    layer,
+                    left,
+                    width,
+                    plan.lane_h,
+                    theme,
+                    fonts,
+                ));
+            }
+        }
+        content = content.child(lane);
+        y += plan.lane_h + plan.lane_gap;
+    }
+    y += plan.group_gap - plan.lane_gap;
+
+    let sound_h = n_sound as f32 * plan.sound_h + (n_sound - 1) as f32 * plan.lane_gap;
+    content = content.child(row_label("Sound", y, sound_h, pad, theme, fonts));
+    for lane_idx in 0..n_sound {
+        let members: Vec<&TimelineLayer> = sound_lanes
+            .get(lane_idx)
+            .map(|lane| lane.iter().map(|&i| sound[i]).collect())
+            .unwrap_or_default();
+        let hits = members
+            .iter()
+            .map(|l| LaneHit::Layer(l.id.clone(), l.start_secs, l.end_secs))
+            .collect();
+        let mut lane = lane_shell(
+            SharedString::from(format!("timeline-sound-{lane_idx}")),
+            y,
+            plan.sound_h,
+            track_left,
+            track_w,
+            view_start,
+            view_dur,
+            hits,
+            on_event.clone(),
+        );
+        for layer in members {
+            if let Some((left, width)) = clip_span(
+                layer.start_secs,
+                layer.end_secs,
+                view_start,
+                view_dur,
+                track_w,
+            ) {
+                let local_locks: Vec<f32> = lock_xs.iter().map(|&x| x - left).collect();
+                lane = lane.child(render_sound_clip(
+                    layer,
+                    left,
+                    width,
+                    plan.sound_h,
+                    playhead_x - left,
+                    local_locks,
+                    theme,
+                ));
+            }
+        }
+        content = content.child(lane);
+        y += plan.sound_h + plan.lane_gap;
+    }
+
+    // Lock guides and the playhead needle run through every row in one overlay.
+    let dark = theme.mode == ThemeMode::Dark;
+    let needle_color = if dark {
         hexa(0xffffffdd)
     } else {
         hexa(0x1b5698ee)
     };
-    let beat_guide_color = if theme.mode == ThemeMode::Dark {
-        hexa(0x52e0b066)
+    let beat_guide_color = if dark {
+        hexa(0x52e0b077)
     } else {
-        hexa(0x13885c55)
+        hexa(0x13885c66)
     };
-    let divider_color = if theme.mode == ThemeMode::Dark {
-        hexa(0xffffff14)
-    } else {
-        hexa(0x12161f16)
-    };
-
     let overlay_guides = canvas(
         |_bounds, _window, _cx| (),
         move |bounds, (), window, _cx| {
             let top_y = bounds.origin.y;
             let bot_y = bounds.origin.y + bounds.size.height;
-            let base_x = bounds.origin.x + px(label_w);
-
-            // Subtle vertical column separator between track labels and clip lanes
-            let mut sep = PathBuilder::stroke(px(1.0));
-            sep.move_to(point(base_x, top_y));
-            sep.line_to(point(base_x, bot_y));
-            if let Ok(path) = sep.build() {
-                window.paint_path(path, divider_color);
-            }
-
-            // Continuous full-height sea-glass beat-lock guides
+            let base_x = bounds.origin.x + px(track_left);
             if !lock_xs.is_empty() {
                 let mut guides = PathBuilder::stroke(px(1.5));
                 for &bx in &lock_xs {
@@ -266,8 +489,6 @@ where
                     window.paint_path(path, beat_guide_color);
                 }
             }
-
-            // Continuous full-height high-clarity playhead needle
             let mut needle = PathBuilder::stroke(px(1.5));
             let nx = base_x + px(playhead_x);
             needle.move_to(point(nx, top_y));
@@ -286,540 +507,312 @@ where
         .w_full()
         .relative()
         .overflow_hidden()
-        .child(rows_scroll)
+        .child(
+            div()
+                .id("timeline-rows-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .child(content),
+        )
         .child(overlay_guides);
 
-    machined_well(theme, 20.0)
+    div()
         .w_full()
         .h(px(total_h))
         .flex_shrink_0()
+        .rounded(px(Geometry::RADIUS_PANEL))
+        .bg(panel_fill(theme))
+        .border_1()
+        .border_color(panel_stroke(theme))
         .flex()
         .flex_col()
         .overflow_hidden()
-        .child(header)
         .child(ruler)
         .child(rows_container)
         .into_any_element()
 }
 
-fn render_timeline_header<F>(
-    state: &AppState,
-    label_w: f32,
-    zoom: f32,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    on_event: F,
-) -> Div
-where
-    F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let layer_summary = match state.layers.len() {
-        0 => "Tracks".to_string(),
-        1 => "1 track".to_string(),
-        n => format!("{n} tracks"),
-    };
-
-    let on_pan_l = on_event.clone();
-    let on_pan_r = on_event.clone();
-    let on_out = on_event.clone();
-    let on_in = on_event.clone();
-    let on_fit = on_event.clone();
-    let on_seen = on_event;
-    let pan_step = (state.project.duration_secs / (zoom.max(1.0) as f64) * 0.35).max(0.25);
-
-    let mut right_tools = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(4.0));
-
-    if state.unread_changes_count > 0 {
-        let label = format!("{} new", state.unread_changes_count);
-        let mat = OpticalMaterial::AuroFlow(CrystalTone::Sapphire);
-        right_tools = right_tools.child(
-            div()
-                .id("timeline-mark-seen")
-                .h(px(22.0))
-                .px(px(9.0))
-                .rounded(px(999.0))
-                .relative()
-                .text_color(theme.sapphire_ink)
-                .text_size(px(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .on_click(move |_, window, cx| {
-                    on_seen(TimelineEvent::MarkSeen, window, cx);
-                })
-                .child(optical_surface_backdrop(mat, 999.0, theme))
-                .child(label),
-        );
+/// `(left, width)` in track pixels for the part of a span inside the visible window.
+fn clip_span(
+    start: f64,
+    end: f64,
+    view_start: f64,
+    view_dur: f64,
+    track_w: f32,
+) -> Option<(f32, f32)> {
+    if end <= view_start || start >= view_start + view_dur {
+        return None;
     }
-
-    if zoom > 1.05 {
-        right_tools = right_tools
-            .child(
-                zoom_chip("timeline-pan-left", "‹", theme, fonts).on_click(move |_, window, cx| {
-                    on_pan_l(TimelineEvent::PanBy(-pan_step), window, cx);
-                }),
-            )
-            .child(
-                zoom_chip("timeline-pan-right", "›", theme, fonts).on_click(move |_, window, cx| {
-                    on_pan_r(TimelineEvent::PanBy(pan_step), window, cx);
-                }),
-            );
-    }
-
-    right_tools = right_tools
-        .child(
-            zoom_chip("timeline-zoom-out", "-", theme, fonts).on_click(move |_, window, cx| {
-                on_out(TimelineEvent::ZoomOut, window, cx);
-            }),
-        )
-        .child(
-            zoom_chip("timeline-zoom-in", "+", theme, fonts).on_click(move |_, window, cx| {
-                on_in(TimelineEvent::ZoomIn, window, cx);
-            }),
-        )
-        .child(
-            zoom_chip("timeline-zoom-fit", "Fit", theme, fonts).on_click(move |_, window, cx| {
-                on_fit(TimelineEvent::ZoomFit, window, cx);
-            }),
-        );
-
-    let selected_info = state.layers.iter().find(|l| l.selected).map(|l| {
-        format!(
-            "{} ({} - {})",
-            l.name,
-            format_short_time(l.start_secs),
-            format_short_time(l.end_secs)
-        )
-    });
-
-    div()
-        .w_full()
-        .h(px(30.0))
-        .flex_shrink_0()
-        .px(px(12.0))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .w(px((label_w - 12.0).max(80.0)))
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.fg1)
-                        .child(layer_summary),
-                )
-                .children(selected_info.map(|info| {
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(theme.fg_mid)
-                        .child(info)
-                })),
-        )
-        .child(right_tools)
+    let left = (((start - view_start) / view_dur).clamp(0.0, 1.0) as f32) * track_w;
+    let right = (((end - view_start) / view_dur).clamp(0.0, 1.0) as f32) * track_w;
+    Some((left, (right - left).max(28.0).min(track_w - left)))
 }
 
-fn zoom_chip(
-    id: &'static str,
-    label: &'static str,
+fn row_label(
+    text: &'static str,
+    top: f32,
+    height: f32,
+    pad: f32,
     theme: &KinoTheme,
     fonts: &BundledFonts,
-) -> Stateful<Div> {
-    let mat = OpticalMaterial::LiquidGlass {
-        sheet: false,
-        over_stage: false,
-    };
+) -> Div {
     div()
-        .id(id)
-        .h(px(22.0))
-        .min_w(px(24.0))
-        .px(px(7.0))
-        .rounded(px(999.0))
-        .relative()
+        .absolute()
+        .left(px(pad))
+        .top(px(top))
+        .h(px(height))
         .flex()
         .items_center()
-        .justify_center()
-        .font_family(fonts.mono.clone())
-        .text_size(px(10.5))
-        .text_color(theme.fg_mid)
-        .cursor_pointer()
-        .hover(|s| s.opacity(0.88))
-        .child(optical_surface_backdrop(mat, 999.0, theme))
-        .child(label)
+        .font_family(fonts.display.clone())
+        .text_size(px(11.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(quiet_label_color(theme))
+        .child(text)
 }
 
+/// One clickable lane: a click on a clip selects it, any click moves the playhead.
 #[allow(clippy::too_many_arguments)]
-fn render_timeline_ruler<F>(
-    state: &AppState,
-    label_w: f32,
+fn lane_shell<F>(
+    id: SharedString,
+    top: f32,
+    height: f32,
+    track_left: f32,
     track_w: f32,
     view_start: f64,
     view_dur: f64,
-    playhead_x: f32,
-    decision_span: Option<(f32, f32)>,
-    zoom: f32,
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
+    hits: Vec<LaneHit>,
     on_event: F,
-) -> Div
+) -> Stateful<Div>
 where
     F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let step = choose_tick_step(view_dur, track_w);
-    let ruler_bounds: Arc<Mutex<Option<Bounds<Pixels>>>> = Arc::new(Mutex::new(None));
-    let ruler_bounds_click = Arc::clone(&ruler_bounds);
-
-    // Sculpted 58x22 SoftCapLens(Sapphire) playhead timecode pill bounds (computed first so
-    // tick labels and beat-lock pills never collide with it!).
-    let pill_w = 58.0_f32;
-    let pill_left = (playhead_x - pill_w * 0.5).clamp(2.0, (track_w - pill_w - 2.0).max(2.0));
-    let pill_right = pill_left + pill_w;
-
-    let mut lane = div()
-        .id("timeline-ruler-lane")
-        .flex_1()
-        .h_full()
-        .relative()
-        .overflow_hidden()
-        .cursor_pointer()
-        .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
-            let t = scrub_time_from_click(ev, &ruler_bounds_click, view_start, view_dur, track_w);
-            on_event(TimelineEvent::SeekTo(t), window, cx);
-        })
-        .child(bounds_tracker(ruler_bounds));
-
-    // Pre-compute sea-glass beat-lock pill spans so tick text labels never collide with them!
-    let view_end = view_start + view_dur;
-    let mut lock_pill_spans: Vec<(f32, f32)> = Vec::new();
-    let mut lock_items: Vec<(usize, f64, f32, Option<f32>)> = Vec::new();
-    for (bidx, &beat_t) in state.locked_beats.iter().enumerate() {
-        if beat_t >= view_start && beat_t <= view_end {
-            let bx = (((beat_t - view_start) / view_dur) as f32 * track_w)
-                .clamp(4.0, (track_w - 4.0).max(4.0));
-            let lock_w = 56.0_f32;
-            let lock_left = (bx - lock_w * 0.5).clamp(2.0, (track_w - lock_w - 2.0).max(2.0));
-            let lock_right = lock_left + lock_w;
-            let hits_playhead = lock_left < pill_right + 4.0 && lock_right > pill_left - 4.0;
-            let hits_prev_lock = lock_pill_spans
-                .iter()
-                .any(|&(l, r)| lock_left < r + 4.0 && lock_right > l - 4.0);
-            if !hits_playhead && !hits_prev_lock {
-                lock_pill_spans.push((lock_left, lock_right));
-                lock_items.push((bidx, beat_t, bx, Some(lock_left)));
-            } else {
-                lock_items.push((bidx, beat_t, bx, None));
-            }
-        }
-    }
-
-    let first_tick = (view_start / step).ceil() * step;
-    let mut t = first_tick;
-    while t <= view_end + 1e-6 {
-        let x = (((t - view_start) / view_dur) as f32 * track_w).clamp(1.0, track_w - 1.0);
-        let label = if view_dur < 3.0 {
-            format!("{t:.1}s")
-        } else {
-            format_short_time(t)
-        };
-        let label_w_est = 30.0_f32;
-        let label_left = if x > track_w - 36.0 {
-            (x - label_w_est).max(4.0)
-        } else {
-            x + 4.0
-        };
-        let label_right = label_left + label_w_est;
-        let overlaps_playhead_pill =
-            label_left < pill_right + 5.0 && label_right > pill_left - 5.0;
-        let overlaps_lock_pill = lock_pill_spans
-            .iter()
-            .any(|&(l, r)| label_left < r + 5.0 && label_right > l - 5.0);
-
-        lane = lane.child(
-            div()
-                .absolute()
-                .left(px(x))
-                .bottom(px(0.0))
-                .w(px(1.0))
-                .h(px(6.0))
-                .bg(theme.fg2.opacity(0.45)),
-        );
-
-        if !overlaps_playhead_pill && !overlaps_lock_pill {
-            lane = lane.child(
-                div()
-                    .absolute()
-                    .left(px(label_left))
-                    .top(px(7.0))
-                    .font_family(fonts.mono.clone())
-                    .text_size(px(10.0))
-                    .text_color(theme.fg2)
-                    .whitespace_nowrap()
-                    .child(label),
-            );
-        }
-        t += step;
-    }
-
-    // Sea-glass beat-lock pills (`56x20`) or compact diamonds when close to the playhead pill
-    let lock_pill_mat = OpticalMaterial::AuroFlow(CrystalTone::SeaGlass);
-    for (bidx, beat_t, bx, pill_x_opt) in lock_items {
-        if let Some(lock_left) = pill_x_opt {
-            lane = lane.child(
-                div()
-                    .id(("ruler-lock-pill", bidx))
-                    .absolute()
-                    .left(px(lock_left))
-                    .top(px(4.0))
-                    .w(px(56.0))
-                    .h(px(20.0))
-                    .px(px(6.0))
-                    .rounded(px(999.0))
-                    .shadow(optical_drop_shadows(lock_pill_mat, false, theme))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(4.0))
-                    .font_family(fonts.mono.clone())
-                    .text_size(px(9.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.lock_ink)
-                    .child(optical_surface_backdrop(lock_pill_mat, 999.0, theme))
-                    .child(lock_clamp_mark(theme.lock_ink, true))
-                    .child(format_short_time(beat_t)),
-            );
-        } else {
-            let lock_col = theme.ok;
-            lane = lane.child(
-                canvas(
-                    |_b, _w, _cx| (),
-                    move |bounds, (), window, _cx| {
-                        let cx_px = bounds.origin.x + px(bx);
-                        let cy_px = bounds.origin.y + px(22.0);
-                        let r = px(3.5);
-                        let mut pb = PathBuilder::fill();
-                        pb.move_to(point(cx_px, cy_px - r));
-                        pb.line_to(point(cx_px + r, cy_px));
-                        pb.line_to(point(cx_px, cy_px + r));
-                        pb.line_to(point(cx_px - r, cy_px));
-                        pb.close();
-                        if let Ok(path) = pb.build() {
-                            window.paint_path(path, lock_col);
-                        }
-                    },
-                )
-                .absolute()
-                .inset_0(),
-            );
-        }
-    }
-
-    if let Some((span_left, span_w)) = decision_span {
-        lane = lane.child(
-            div()
-                .absolute()
-                .left(px(span_left))
-                .bottom(px(0.0))
-                .w(px(span_w))
-                .h(px(3.0))
-                .rounded(px(2.0))
-                .bg(theme.accent),
-        );
-    }
-
-    // Playhead needle stub inside ruler + sculpted 58x22 SoftCapLens(Sapphire) timecode pill
-    let playhead_mat = OpticalMaterial::SoftCapLens { sapphire: true };
-    let tc_text = format_timecode(state.playhead_secs, state.project.fps);
-    lane = lane
-        .child(playhead_line(playhead_x, theme))
-        .child(
-            div()
-                .absolute()
-                .left(px(pill_left))
-                .top(px(3.0))
-                .w(px(pill_w))
-                .h(px(22.0))
-                .rounded(px(999.0))
-                .shadow(optical_drop_shadows(playhead_mat, false, theme))
-                .flex()
-                .items_center()
-                .justify_center()
-                .font_family(fonts.mono.clone())
-                .text_size(px(10.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(hex(0xffffff))
-                .whitespace_nowrap()
-                .child(optical_surface_backdrop(playhead_mat, 999.0, theme))
-                .child(tc_text),
-        );
-
-    let left_meta = if zoom > 1.05 {
-        format!("{zoom:.1}x")
-    } else {
-        format!("{} fps", state.project.fps)
-    };
-
-    div()
-        .w_full()
-        .h(px(28.0))
-        .flex_shrink_0()
-        .bg(if theme.mode == ThemeMode::Dark {
-            hexa(0x06080e55)
-        } else {
-            hexa(0x12161f0a)
-        })
-        .border_b_1()
-        .border_color(if theme.mode == ThemeMode::Dark {
-            hexa(0xffffff12)
-        } else {
-            hexa(0x12161f14)
-        })
-        .flex()
-        .flex_row()
-        .items_center()
-        .child(
-            div()
-                .w(px(label_w))
-                .h_full()
-                .flex_shrink_0()
-                .px(px(12.0))
-                .flex()
-                .items_center()
-                .font_family(fonts.mono.clone())
-                .text_size(px(10.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg2)
-                .child(left_meta),
-        )
-        .child(lane)
-}
-
-/// Renders one `G10` monochrome smoked-glass NLE track row (`36px` tall, ZERO squiggly curves).
-#[allow(clippy::too_many_arguments)]
-fn render_g10_layer_row<F>(
-    idx: usize,
-    layer: &TimelineLayer,
-    label_w: f32,
-    track_w: f32,
-    view_start: f64,
-    view_dur: f64,
-    playhead_x: f32,
-    locked_beats: &[f64],
-    theme: &KinoTheme,
-    fonts: &BundledFonts,
-    on_event: F,
-) -> Div
-where
-    F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
-{
-    let start_ratio = ((layer.start_secs - view_start) / view_dur).clamp(0.0, 1.0) as f32;
-    let end_ratio =
-        ((layer.end_secs - view_start) / view_dur).clamp(start_ratio as f64, 1.0) as f32;
-    let left_px = start_ratio * track_w;
-    let width_px = ((end_ratio - start_ratio) * track_w).max(28.0);
-
-    let clip_el = if layer.kind == LayerKind::Audio {
-        let local_playhead_x = playhead_x - left_px;
-        let local_locks: Vec<f32> = locked_beats
-            .iter()
-            .filter(|&&bt| bt >= view_start && bt <= view_start + view_dur)
-            .map(|&bt| (((bt - view_start) / view_dur) as f32 * track_w) - left_px)
-            .collect();
-        render_g10_audio_clip(layer, left_px, width_px, local_playhead_x, local_locks, theme)
-    } else {
-        render_g10_glass_clip(layer, left_px, width_px, theme, fonts)
-    };
-
     let lane_bounds: Arc<Mutex<Option<Bounds<Pixels>>>> = Arc::new(Mutex::new(None));
     let lane_bounds_click = Arc::clone(&lane_bounds);
-    let layer_id = layer.id.clone();
-
-    let lane = div()
-        .id(SharedString::from(format!("timeline-lane-{idx}")))
-        .flex_1()
-        .h_full()
-        .relative()
-        .overflow_hidden()
+    div()
+        .id(id)
+        .absolute()
+        .left(px(track_left))
+        .top(px(top))
+        .w(px(track_w))
+        .h(px(height))
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
             let t = scrub_time_from_click(ev, &lane_bounds_click, view_start, view_dur, track_w);
-            on_event(TimelineEvent::SelectLayer(layer_id.clone()), window, cx);
+            for hit in &hits {
+                match hit {
+                    LaneHit::Layer(layer_id, start, end) if t >= *start && t <= *end => {
+                        on_event(TimelineEvent::SelectLayer(layer_id.clone()), window, cx);
+                        on_event(TimelineEvent::SeekTo(t), window, cx);
+                        return;
+                    }
+                    LaneHit::Shot(idx, start, end) if t >= *start && t < *end => {
+                        on_event(TimelineEvent::SelectShot(*idx), window, cx);
+                        on_event(TimelineEvent::SeekTo(*start), window, cx);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
             on_event(TimelineEvent::SeekTo(t), window, cx);
         })
         .child(bounds_tracker(lane_bounds))
-        .child(clip_el);
-
-    let name_fg = if layer.selected {
-        theme.fg0
-    } else {
-        theme.fg1
-    };
-
-    div()
-        .w_full()
-        .h(px(32.0))
-        .flex_shrink_0()
-        .flex()
-        .flex_row()
-        .items_center()
-        .child(
-            div()
-                .w(px(label_w))
-                .h_full()
-                .flex_shrink_0()
-                .px(px(12.0))
-                .flex()
-                .items_center()
-                .text_size(px(12.0))
-                .font_weight(if layer.selected {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .text_color(name_fg)
-                .overflow_hidden()
-                .child(
-                    div()
-                        .w_full()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .child(layer.name.clone()),
-                ),
-        )
-        .child(lane)
 }
 
-/// Calm monochrome `LiquidGlass` clip (`h=32, r=9`) with top specular strip, inset trim grip
-/// notches, right-aligned muted duration, bright sapphire rim when selected, and real rotated
-/// `7x7` diamond keyframe markers drawn via `PathBuilder` (ZERO squiggly curves).
-fn render_g10_glass_clip(
+/// The Film row: one card per shot, in project time.
+#[allow(clippy::too_many_arguments)]
+fn render_film_lane<F>(
+    state: &AppState,
+    top: f32,
+    height: f32,
+    track_left: f32,
+    track_w: f32,
+    view_start: f64,
+    view_dur: f64,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    on_event: F,
+) -> Stateful<Div>
+where
+    F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
+{
+    let dark = theme.mode == ThemeMode::Dark;
+    let duration = state.project.duration_secs.max(0.1);
+    let mut spans: Vec<(usize, f64, f64)> = Vec::new();
+    let mut cursor = 0.0_f64;
+    for (idx, shot) in state.storyboard.iter().enumerate() {
+        let start = cursor.min(duration);
+        cursor += shot.duration_secs.max(0.1);
+        spans.push((idx, start, cursor.min(duration).max(start)));
+    }
+    let hits = spans
+        .iter()
+        .map(|&(idx, start, end)| LaneHit::Shot(idx, start, end))
+        .collect();
+    let mut lane = lane_shell(
+        SharedString::from("timeline-film"),
+        top,
+        height,
+        track_left,
+        track_w,
+        view_start,
+        view_dur,
+        hits,
+        on_event,
+    );
+
+    let tall = height >= 56.0;
+    for (idx, start, end) in spans {
+        let shot = &state.storyboard[idx];
+        let Some((left, width)) = clip_span(start, end, view_start, view_dur, track_w) else {
+            continue;
+        };
+        let card_w = (width - 2.0).max(8.0);
+        let cell_w = (height * 16.0 / 9.0).max(24.0);
+        let cell_line = if dark {
+            hexa(0xffffff0c)
+        } else {
+            hexa(0x12161f10)
+        };
+        let frame_cells = canvas(
+            |_bounds, _window, _cx| (),
+            move |bounds, (), window, _cx| {
+                let w = f32::from(bounds.size.width);
+                let mut x = cell_w;
+                while x < w - 8.0 {
+                    window.paint_quad(PaintQuad {
+                        bounds: Bounds::new(
+                            point(bounds.origin.x + px(x), bounds.origin.y + px(1.0)),
+                            size(px(1.0), bounds.size.height - px(2.0)),
+                        ),
+                        corner_radii: Corners::all(px(0.0)),
+                        background: cell_line.into(),
+                        border_widths: Edges::all(px(0.0)),
+                        border_color: transparent_black(),
+                        border_style: BorderStyle::Solid,
+                    });
+                    x += cell_w;
+                }
+            },
+        )
+        .absolute()
+        .inset_0();
+
+        let mut card = div()
+            .absolute()
+            .left(px(left))
+            .top(px(0.0))
+            .w(px(card_w))
+            .h(px(height))
+            .rounded(px(10.0))
+            .bg(if dark { hex(0x0a0d14) } else { theme.bg0 })
+            .border_1()
+            .border_color(if shot.selected {
+                if dark {
+                    hexa(0x84ccffbb)
+                } else {
+                    theme.sapphire_rim
+                }
+            } else if dark {
+                hexa(0xffffff28)
+            } else {
+                hexa(0x12161f24)
+            })
+            .overflow_hidden()
+            .child(frame_cells);
+
+        if shot.selected && card_w >= 40.0 {
+            let bar = if dark {
+                hexa(0x7cc6ffcc)
+            } else {
+                theme.sapphire_rim
+            };
+            for at_left in [true, false] {
+                let mut end_bar = div()
+                    .absolute()
+                    .top(px(height * 0.22))
+                    .bottom(px(height * 0.22))
+                    .w(px(3.0))
+                    .rounded(px(2.0))
+                    .bg(bar);
+                end_bar = if at_left {
+                    end_bar.left(px(3.0))
+                } else {
+                    end_bar.right(px(3.0))
+                };
+                card = card.child(end_bar);
+            }
+        }
+
+        if card_w >= 52.0 {
+            let tag_top = if tall {
+                7.0
+            } else {
+                (height - 18.0) * 0.5 - 1.0
+            };
+            card = card.child(
+                div()
+                    .absolute()
+                    .left(px(if shot.selected { 11.0 } else { 7.0 }))
+                    .top(px(tag_top))
+                    .h(px(18.0))
+                    .max_w(px((card_w - 16.0).max(24.0)))
+                    .px(px(6.0))
+                    .rounded(px(5.0))
+                    .bg(if dark {
+                        hexa(0x06080dc8)
+                    } else {
+                        hexa(0xffffffd8)
+                    })
+                    .border_1()
+                    .border_color(if dark {
+                        hexa(0xffffff20)
+                    } else {
+                        hexa(0x12161f1c)
+                    })
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .font_family(fonts.display.clone())
+                    .text_size(px(9.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if dark { hex(0xf2f6fc) } else { theme.fg0 })
+                    .child(format!("{:02}  {}", idx + 1, shot.title)),
+            );
+        }
+        if tall && card_w >= 96.0 {
+            card = card.child(
+                div()
+                    .absolute()
+                    .right(px(10.0))
+                    .bottom(px(7.0))
+                    .font_family(fonts.display.clone())
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(quiet_label_color(theme))
+                    .child(format!("{:.1}s", shot.duration_secs)),
+            );
+        }
+        lane = lane.child(card);
+    }
+    lane
+}
+
+/// A picture layer clip: glass body, top highlight, trim grips, name and length.
+fn render_layer_clip(
     layer: &TimelineLayer,
     left_px: f32,
     width_px: f32,
+    height: f32,
     theme: &KinoTheme,
     fonts: &BundledFonts,
 ) -> Div {
     let selected = layer.selected;
     let theme_copy = *theme;
-    let has_keyframes = width_px >= 96.0
-        && matches!(
-            layer.kind,
-            LayerKind::Text | LayerKind::VectorRig | LayerKind::Scene3D | LayerKind::Shape
-        );
+    let dark = theme.mode == ThemeMode::Dark;
     let dur_secs = (layer.end_secs - layer.start_secs).max(0.1);
     let dur_label = format!("{dur_secs:.1}s");
+    let radius = if height >= 36.0 { 9.0_f32 } else { 8.0 };
 
     let clip_canvas = canvas(
         |_bounds, _window, _cx| (),
@@ -829,13 +822,9 @@ fn render_g10_glass_clip(
             if w <= 4.0 || h <= 4.0 {
                 return;
             }
-            let r = 9.0_f32;
-            let corners = Corners::all(px(r));
-
-            // 1. LiquidGlass smoked optical body
             paint_optical_surface(
                 bounds,
-                r,
+                radius,
                 OpticalMaterial::LiquidGlass {
                     sheet: false,
                     over_stage: false,
@@ -844,15 +833,14 @@ fn render_g10_glass_clip(
                 &theme_copy,
                 window,
             );
-
-            // 2. Crisp 1.5px top specular edge strip
+            // Top highlight
             window.paint_quad(PaintQuad {
                 bounds: Bounds::new(
-                    point(bounds.origin.x + px(4.0), bounds.origin.y + px(0.5)),
-                    size(px((w - 8.0).max(2.0)), px(1.5)),
+                    point(bounds.origin.x + px(6.0), bounds.origin.y + px(0.5)),
+                    size(px((w - 12.0).max(2.0)), px(1.5)),
                 ),
                 corner_radii: Corners::all(px(1.0)),
-                background: if theme_copy.mode == ThemeMode::Dark {
+                background: if dark {
                     hexa(0xffffff40)
                 } else {
                     hexa(0xffffffcc)
@@ -862,15 +850,13 @@ fn render_g10_glass_clip(
                 border_color: transparent_black(),
                 border_style: BorderStyle::Solid,
             });
-
-            // 3. Bright sapphire outer rim when selected
             if selected {
                 window.paint_quad(PaintQuad {
                     bounds,
-                    corner_radii: corners,
+                    corner_radii: Corners::all(px(radius)),
                     background: transparent_black().into(),
-                    border_widths: Edges::all(px(1.5)),
-                    border_color: if theme_copy.mode == ThemeMode::Dark {
+                    border_widths: Edges::all(px(1.3)),
+                    border_color: if dark {
                         hexa(0x84ccffcc)
                     } else {
                         theme_copy.sapphire_rim
@@ -878,16 +864,19 @@ fn render_g10_glass_clip(
                     border_style: BorderStyle::Solid,
                 });
             }
-
-            // 4. Inset left/right 1.5x12 trim grip notches (5px from edges)
+            // Trim grips
             let grip_col = if selected {
-                theme_copy.accent
-            } else if theme_copy.mode == ThemeMode::Dark {
-                hexa(0xffffff55)
+                if dark {
+                    hexa(0x9ed0ffcc)
+                } else {
+                    theme_copy.sapphire_rim
+                }
+            } else if dark {
+                hexa(0xffffff34)
             } else {
-                hexa(0x12161f44)
+                hexa(0x12161f3a)
             };
-            let grip_h = 12.0_f32;
+            let grip_h = 12.0_f32.min(h - 10.0);
             let grip_y = bounds.origin.y + px((h - grip_h) * 0.5);
             for gx in [5.0_f32, (w - 6.5).max(5.0)] {
                 window.paint_quad(PaintQuad {
@@ -902,35 +891,6 @@ fn render_g10_glass_clip(
                     border_style: BorderStyle::Solid,
                 });
             }
-
-            // 5. Real 7x7 rotated diamond keyframe markers along the bottom edge
-            if has_keyframes {
-                let kf_col = if theme_copy.mode == ThemeMode::Dark {
-                    if selected {
-                        hex(0xdce6f6)
-                    } else {
-                        hexa(0xdce6f699)
-                    }
-                } else if selected {
-                    hex(0x1b5698)
-                } else {
-                    hexa(0x1b569899)
-                };
-                let cy = bounds.origin.y + px(h - 5.5);
-                let rad = px(3.5);
-                for frac in [0.20_f32, 0.52, 0.82] {
-                    let cx_px = bounds.origin.x + px((w * frac).clamp(16.0, (w - 16.0).max(16.0)));
-                    let mut pb = PathBuilder::fill();
-                    pb.move_to(point(cx_px, cy - rad));
-                    pb.line_to(point(cx_px + rad, cy));
-                    pb.line_to(point(cx_px, cy + rad));
-                    pb.line_to(point(cx_px - rad, cy));
-                    pb.close();
-                    if let Ok(path) = pb.build() {
-                        window.paint_path(path, kf_col);
-                    }
-                }
-            }
         },
     )
     .absolute()
@@ -938,18 +898,18 @@ fn render_g10_glass_clip(
 
     let mut clip = div()
         .absolute()
-        .top(px(1.5))
+        .top(px(0.0))
         .left(px(left_px.max(0.0)))
         .w(px(width_px))
-        .h(px(29.0))
-        .rounded(px(8.0))
-        .pl(px(14.0))
+        .h(px(height))
+        .rounded(px(radius))
+        .pl(px(15.0))
         .pr(px(14.0))
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(6.0))
+        .gap(px(8.0))
         .overflow_hidden()
         .when(layer.muted, |el| el.opacity(0.42))
         .child(clip_canvas)
@@ -957,13 +917,16 @@ fn render_g10_glass_clip(
             div()
                 .flex_1()
                 .min_w(px(0.0))
+                .font_family(fonts.display.clone())
                 .text_size(px(11.5))
-                .font_weight(if selected {
-                    FontWeight::SEMIBOLD
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if selected {
+                    theme.fg0
+                } else if dark {
+                    hex(0xd3dcea)
                 } else {
-                    FontWeight::MEDIUM
+                    theme.fg_mid
                 })
-                .text_color(if selected { theme.fg0 } else { theme.fg_mid })
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
@@ -974,9 +937,10 @@ fn render_g10_glass_clip(
         clip = clip.child(
             div()
                 .flex_shrink_0()
-                .font_family(fonts.mono.clone())
+                .font_family(fonts.display.clone())
                 .text_size(px(10.0))
-                .text_color(theme.fg2)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(quiet_label_color(theme))
                 .whitespace_nowrap()
                 .child(dur_label),
         );
@@ -985,48 +949,56 @@ fn render_g10_glass_clip(
     clip
 }
 
-/// High-density razor-fine vertical hairline audio waveform (`G10`) colored by played, unplayed,
-/// and locked-beat peaks on a subtle baseline.
-fn render_g10_audio_clip(
+/// A sound clip: bars around a center line, colored by played, unplayed and locked beats.
+fn render_sound_clip(
     layer: &TimelineLayer,
     left_px: f32,
     width_px: f32,
+    height: f32,
     local_playhead_x: f32,
     local_lock_xs: Vec<f32>,
     theme: &KinoTheme,
 ) -> Div {
-    let seed: u64 = layer
-        .id
-        .bytes()
-        .fold(0x9e37_79b9_u64, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u64));
+    let seed: u64 = layer.id.bytes().fold(0x9e37_79b9_u64, |acc, b| {
+        acc.wrapping_mul(31).wrapping_add(b as u64)
+    });
     let selected = layer.selected;
-    let theme_copy = *theme;
+    let dark = theme.mode == ThemeMode::Dark;
 
-    let played_col: Hsla = match theme.mode {
-        ThemeMode::Dark => hexa(0xe2eaf6aa),
-        ThemeMode::Light => hexa(0x1e2a3daa),
+    let played_col: Hsla = if dark {
+        hexa(0xe2eaf6aa)
+    } else {
+        hexa(0x1e2a3daa)
     };
-    let unplayed_col: Hsla = match theme.mode {
-        ThemeMode::Dark => hexa(0x6b788e55),
-        ThemeMode::Light => hexa(0x6b788e66),
+    let unplayed_col: Hsla = if dark {
+        hexa(0x6b788e55)
+    } else {
+        hexa(0x6b788e66)
     };
-    let locked_peak_col: Hsla = match theme.mode {
-        ThemeMode::Dark => hexa(0x58e4b5dd),
-        ThemeMode::Light => hexa(0x13885cdd),
+    let locked_peak_col: Hsla = if dark {
+        hexa(0x58e4b5dd)
+    } else {
+        hexa(0x13885cdd)
     };
-    let baseline_col: Hsla = match theme.mode {
-        ThemeMode::Dark => hexa(0xffffff14),
-        ThemeMode::Light => hexa(0x12161f16),
+    let baseline_col: Hsla = if dark {
+        hexa(0xffffff14)
+    } else {
+        hexa(0x12161f16)
+    };
+    let selected_bg: Hsla = if dark {
+        hexa(0x84ccff12)
+    } else {
+        hexa(0x1b569810)
     };
 
     div()
         .absolute()
-        .top(px(1.5))
+        .top(px(0.0))
         .left(px(left_px.max(0.0)))
         .w(px(width_px))
-        .h(px(29.0))
-        .rounded(px(8.0))
-        .overflow_hidden()
+        .h(px(height))
+        .rounded(px(9.0))
+        .when(selected, |el| el.bg(selected_bg))
         .when(layer.muted, |el| el.opacity(0.38))
         .child(
             canvas(
@@ -1034,44 +1006,17 @@ fn render_g10_audio_clip(
                 move |bounds, (), window, _cx| {
                     let w = f32::from(bounds.size.width).max(8.0);
                     let h = f32::from(bounds.size.height).max(8.0);
-
-                    // Smoked glass backing
-                    paint_optical_surface(
-                        bounds,
-                        9.0,
-                        OpticalMaterial::LiquidGlass {
-                            sheet: false,
-                            over_stage: false,
-                        },
-                        false,
-                        &theme_copy,
-                        window,
-                    );
-
-                    if selected {
-                        window.paint_quad(PaintQuad {
-                            bounds,
-                            corner_radii: Corners::all(px(9.0)),
-                            background: transparent_black().into(),
-                            border_widths: Edges::all(px(1.5)),
-                            border_color: theme_copy.sapphire_rim,
-                            border_style: BorderStyle::Solid,
-                        });
-                    }
-
                     let mid_y = bounds.origin.y + px(h * 0.5);
 
-                    // Subtle center baseline
                     let mut base_pb = PathBuilder::stroke(px(1.0));
-                    base_pb.move_to(point(bounds.origin.x + px(4.0), mid_y));
-                    base_pb.line_to(point(bounds.origin.x + px(w - 4.0), mid_y));
+                    base_pb.move_to(point(bounds.origin.x, mid_y));
+                    base_pb.line_to(point(bounds.origin.x + px(w), mid_y));
                     if let Ok(path) = base_pb.build() {
                         window.paint_path(path, baseline_col);
                     }
 
-                    // Three-pass razor-fine 1.8px hairlines: played, unplayed, locked-beat peaks
-                    let step = 3.0_f32;
-                    let count = ((w - 10.0) / step).clamp(8.0, 260.0) as usize;
+                    let step = 5.0_f32;
+                    let count = ((w - 4.0) / step).clamp(4.0, 480.0) as usize;
                     let mut pb_played = PathBuilder::stroke(px(1.8));
                     let mut pb_unplayed = PathBuilder::stroke(px(1.8));
                     let mut pb_locked = PathBuilder::stroke(px(1.8));
@@ -1080,18 +1025,18 @@ fn render_g10_audio_clip(
                     let mut has_locked = false;
 
                     for i in 0..count {
-                        let local_x = 5.0 + i as f32 * step;
+                        let local_x = 2.0 + i as f32 * step;
                         let x = bounds.origin.x + px(local_x);
                         let t = i as f32 / (count.max(1) as f32);
-                        let s = (seed.wrapping_add((i as u64).wrapping_mul(2654435761)) >> 16)
-                            as f32;
+                        let s =
+                            (seed.wrapping_add((i as u64).wrapping_mul(2654435761)) >> 16) as f32;
                         let pseudo = ((s * 0.017).sin() * 0.5 + 0.5)
                             * ((t * 19.0).sin().abs() * 0.65 + 0.35);
-                        let near_lock = local_lock_xs.iter().any(|&lx| (lx - local_x).abs() <= 6.0);
+                        let near_lock = local_lock_xs.iter().any(|&lx| (lx - local_x).abs() <= 5.0);
                         let amp = if near_lock {
-                            ((pseudo * 1.25).min(1.0) * (h * 0.42)).clamp(3.0, h * 0.44)
+                            ((pseudo * 1.25).min(1.0) * (h * 0.44)).clamp(3.0, h * 0.46)
                         } else {
-                            (pseudo * (h * 0.38)).clamp(1.5, h * 0.40)
+                            (pseudo * (h * 0.40)).clamp(1.5, h * 0.42)
                         };
 
                         if near_lock {
@@ -1124,41 +1069,353 @@ fn render_g10_audio_clip(
         )
 }
 
-fn render_empty_lane_row<F>(
-    idx: usize,
-    label_w: f32,
+/// Small round control in the ruler's left corner (zoom and pan).
+fn ruler_button(
+    id: &'static str,
+    label: &'static str,
+    width: f32,
+    theme: &KinoTheme,
+) -> Stateful<Div> {
+    let dark = theme.mode == ThemeMode::Dark;
+    let (bg, bg_hover, stroke) = if dark {
+        (hexa(0xffffff0c), hexa(0xffffff1c), hexa(0xffffff1c))
+    } else {
+        (hexa(0x12161f0a), hexa(0x12161f16), hexa(0x12161f1c))
+    };
+    div()
+        .id(id)
+        .w(px(width))
+        .h(px(20.0))
+        .rounded(px(999.0))
+        .bg(bg)
+        .border_1()
+        .border_color(stroke)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(11.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.fg_mid)
+        .cursor_pointer()
+        .hover(move |s| s.bg(bg_hover))
+        .child(label)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_timeline_ruler<F>(
+    state: &AppState,
+    pad: f32,
+    track_left: f32,
     track_w: f32,
     view_start: f64,
     view_dur: f64,
+    playhead_x: f32,
+    decision_span: Option<(f32, f32)>,
+    zoom: f32,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
     on_event: F,
 ) -> Div
 where
     F: Fn(TimelineEvent, &mut Window, &mut App) + Clone + 'static,
 {
-    let bounds_slot: Arc<Mutex<Option<Bounds<Pixels>>>> = Arc::new(Mutex::new(None));
-    let bounds_click = Arc::clone(&bounds_slot);
+    let dark = theme.mode == ThemeMode::Dark;
+    let step = choose_tick_step(view_dur, track_w);
+    let view_end = view_start + view_dur;
+    let ruler_bounds: Arc<Mutex<Option<Bounds<Pixels>>>> = Arc::new(Mutex::new(None));
+    let ruler_bounds_click = Arc::clone(&ruler_bounds);
+    let on_seek = on_event.clone();
+
+    let pill_w = 64.0_f32;
+    let pill_left = (playhead_x - pill_w * 0.5).clamp(0.0, (track_w - pill_w).max(0.0));
+    let pill_right = pill_left + pill_w;
+
+    let mut lane = div()
+        .id("timeline-ruler-lane")
+        .w(px(track_w))
+        .h_full()
+        .flex_shrink_0()
+        .relative()
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+            let t = scrub_time_from_click(ev, &ruler_bounds_click, view_start, view_dur, track_w);
+            on_seek(TimelineEvent::SeekTo(t), window, cx);
+        })
+        .child(bounds_tracker(ruler_bounds));
+
+    // "N new" sits at the right end; tick labels under it are skipped.
+    let unread = state.unread_changes_count;
+    let new_chip_w = if unread > 0 { 58.0_f32 } else { 0.0 };
+
+    let label_color = if dark { hex(0x7c8aa2) } else { theme.fg2 };
+    let major_tick = if dark {
+        hexa(0xffffff30)
+    } else {
+        hexa(0x12161f38)
+    };
+    let minor_tick = if dark {
+        hexa(0xffffff14)
+    } else {
+        hexa(0x12161f1c)
+    };
+
+    let half = step * 0.5;
+    let mut t = (view_start / half).ceil() * half;
+    while t <= view_end + 1e-6 {
+        let x = (((t - view_start) / view_dur) as f32 * track_w).clamp(0.0, track_w - 1.0);
+        let is_major = ((t / step).round() * step - t).abs() < 1e-6;
+        lane = lane.child(
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(32.0))
+                .w(px(1.0))
+                .h(px(if is_major { 6.0 } else { 3.0 }))
+                .bg(if is_major { major_tick } else { minor_tick }),
+        );
+        if is_major {
+            let label = if view_dur < 3.0 {
+                format!("{t:.1}s")
+            } else {
+                format_short_time(t)
+            };
+            let label_w_est = 28.0_f32;
+            let label_left = if x > track_w - label_w_est {
+                (x - label_w_est).max(0.0)
+            } else {
+                x
+            };
+            let label_right = label_left + label_w_est;
+            let under_pill = label_left < pill_right + 6.0 && label_right > pill_left - 6.0;
+            let under_chip = new_chip_w > 0.0 && label_right > track_w - new_chip_w - 8.0;
+            if !under_pill && !under_chip {
+                lane = lane.child(
+                    div()
+                        .absolute()
+                        .left(px(label_left))
+                        .top(px(9.0))
+                        .font_family(fonts.display.clone())
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(label_color)
+                        .whitespace_nowrap()
+                        .child(label),
+                );
+            }
+        }
+        t += half;
+    }
+
+    // Locked beats: a pill per beat at the foot of the ruler, over its guide line.
+    let lock_w = 54.0_f32;
+    let mut lock_spans: Vec<(f32, f32)> = Vec::new();
+    for (bidx, &beat_t) in state.locked_beats.iter().enumerate() {
+        if beat_t < view_start || beat_t > view_end {
+            continue;
+        }
+        let bx = ((beat_t - view_start) / view_dur) as f32 * track_w;
+        let left = (bx - lock_w * 0.5).clamp(0.0, (track_w - lock_w).max(0.0));
+        if lock_spans
+            .iter()
+            .any(|&(l, r)| left < r + 3.0 && left + lock_w > l - 3.0)
+        {
+            continue;
+        }
+        lock_spans.push((left, left + lock_w));
+        lane = lane.child(
+            div()
+                .id(("ruler-lock-pill", bidx))
+                .absolute()
+                .left(px(left))
+                .top(px(33.0))
+                .w(px(lock_w))
+                .h(px(20.0))
+                .rounded(px(999.0))
+                .bg(if dark {
+                    hexa(0x0e3328e6)
+                } else {
+                    hex(0xd9f5ea)
+                })
+                .border_1()
+                .border_color(if dark {
+                    hexa(0x5ce8b9aa)
+                } else {
+                    hexa(0x13885c88)
+                })
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(3.0))
+                .font_family(fonts.display.clone())
+                .text_size(px(9.5))
+                .font_weight(FontWeight::BOLD)
+                .text_color(if dark { hex(0xebfff8) } else { hex(0x0b5c3e) })
+                .child(lock_clamp_mark(
+                    if dark { hex(0xebfff8) } else { hex(0x0b5c3e) },
+                    true,
+                ))
+                .child(format_short_time(beat_t)),
+        );
+    }
+
+    if let Some((span_left, span_w)) = decision_span {
+        lane = lane.child(
+            div()
+                .absolute()
+                .left(px(span_left))
+                .bottom(px(0.0))
+                .w(px(span_w))
+                .h(px(3.0))
+                .rounded(px(2.0))
+                .bg(theme.accent),
+        );
+    }
+
+    if unread > 0 {
+        let on_seen = on_event.clone();
+        let mat = OpticalMaterial::AuroFlow(CrystalTone::Sapphire);
+        lane = lane.child(
+            div()
+                .id("timeline-mark-seen")
+                .absolute()
+                .right(px(0.0))
+                .top(px(7.0))
+                .h(px(22.0))
+                .px(px(10.0))
+                .rounded(px(999.0))
+                .font_family(fonts.display.clone())
+                .text_color(theme.sapphire_ink)
+                .text_size(px(10.5))
+                .font_weight(FontWeight::BOLD)
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, window, cx| {
+                    on_seen(TimelineEvent::MarkSeen, window, cx);
+                })
+                .child(optical_surface_backdrop(mat, 999.0, theme))
+                .child(format!("{unread} new")),
+        );
+    }
+
+    // Playhead: needle below the pill, timecode pill on top.
+    let needle = if dark {
+        hexa(0xffffffdd)
+    } else {
+        hexa(0x1b5698ee)
+    };
+    let tc_text = format_timecode(state.playhead_secs, state.project.fps);
+    lane = lane
+        .child(
+            div()
+                .absolute()
+                .left(px(playhead_x))
+                .top(px(34.0))
+                .bottom(px(0.0))
+                .w(px(1.5))
+                .bg(needle),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(pill_left))
+                .top(px(11.0))
+                .w(px(pill_w))
+                .h(px(23.0))
+                .rounded(px(999.0))
+                .bg(if dark { hex(0x2458a0) } else { hex(0x1b5698) })
+                .border_1()
+                .border_color(if dark {
+                    hexa(0xc6e6ffee)
+                } else {
+                    hexa(0xffffffaa)
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(fonts.display.clone())
+                .text_size(px(10.5))
+                .font_weight(FontWeight::BOLD)
+                .text_color(hex(0xffffff))
+                .whitespace_nowrap()
+                .child(tc_text),
+        );
+
+    // Left corner: zoom, and pan plus Fit while zoomed in.
+    let on_out = on_event.clone();
+    let on_in = on_event.clone();
+    let zoomed = zoom > 1.05;
+    let mut corner = div()
+        .w(px(track_left))
+        .h_full()
+        .flex_shrink_0()
+        .pl(px((pad - 6.0).max(6.0)))
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap(px(4.0))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(3.0))
+                .child(
+                    ruler_button("timeline-zoom-out", "-", 24.0, theme)
+                        .when(!zoomed, |el| el.opacity(0.45))
+                        .on_click(move |_, window, cx| {
+                            on_out(TimelineEvent::ZoomOut, window, cx);
+                        }),
+                )
+                .child(ruler_button("timeline-zoom-in", "+", 24.0, theme).on_click(
+                    move |_, window, cx| {
+                        on_in(TimelineEvent::ZoomIn, window, cx);
+                    },
+                )),
+        );
+    if zoomed {
+        let on_pan_l = on_event.clone();
+        let on_pan_r = on_event.clone();
+        let on_fit = on_event;
+        let pan_step = (state.project.duration_secs / (zoom.max(1.0) as f64) * 0.35).max(0.25);
+        corner = corner.child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(2.0))
+                .child(
+                    ruler_button("timeline-pan-left", "‹", 18.0, theme).on_click(
+                        move |_, window, cx| {
+                            on_pan_l(TimelineEvent::PanBy(-pan_step), window, cx);
+                        },
+                    ),
+                )
+                .child(
+                    ruler_button("timeline-zoom-fit", "Fit", 26.0, theme).on_click(
+                        move |_, window, cx| {
+                            on_fit(TimelineEvent::ZoomFit, window, cx);
+                        },
+                    ),
+                )
+                .child(
+                    ruler_button("timeline-pan-right", "›", 18.0, theme).on_click(
+                        move |_, window, cx| {
+                            on_pan_r(TimelineEvent::PanBy(pan_step), window, cx);
+                        },
+                    ),
+                ),
+        );
+    }
 
     div()
         .w_full()
-        .h(px(32.0))
+        .h(px(RULER_H))
         .flex_shrink_0()
         .flex()
         .flex_row()
-        .child(div().w(px(label_w)).h_full().flex_shrink_0())
-        .child(
-            div()
-                .id(SharedString::from(format!("timeline-filler-{idx}")))
-                .flex_1()
-                .h_full()
-                .relative()
-                .overflow_hidden()
-                .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
-                    let t = scrub_time_from_click(ev, &bounds_click, view_start, view_dur, track_w);
-                    on_event(TimelineEvent::SeekTo(t), window, cx);
-                })
-                .child(bounds_tracker(bounds_slot)),
-        )
+        .child(corner)
+        .child(lane)
 }
 
 // ============================================================================
@@ -1223,7 +1480,7 @@ where
                 .child(state.project.title.clone())
                 .child(
                     div()
-                        .font_family(fonts.mono.clone())
+                        .font_family(fonts.display.clone())
                         .text_size(px(10.5))
                         .text_color(theme.fg1)
                         .child(format_short_time(state.project.duration_secs)),
@@ -1257,7 +1514,9 @@ where
                     .px(px(8.0))
                     .rounded(px(7.0))
                     .relative()
-                    .when(shot.selected, |el| el.border_1().border_color(theme.sapphire_rim))
+                    .when(shot.selected, |el| {
+                        el.border_1().border_color(theme.sapphire_rim)
+                    })
                     .flex()
                     .items_center()
                     .overflow_hidden()
@@ -1435,6 +1694,13 @@ mod tests {
         let (left, width) = active_decision_span(&state, 0.0, 18.0, 720.0).expect("span present");
         assert!((left - 0.0).abs() < 1e-3);
         assert!((width - 180.0).abs() < 1e-3);
+
+        // Overlapping layers go to separate lanes; a later layer takes the first lane that is free.
+        let lanes = pack_lanes(&[(0.0, 4.5), (2.0, 8.5), (4.0, 14.5), (9.0, 18.0)]);
+        assert_eq!(lanes, vec![vec![0, 3], vec![1], vec![2]]);
+        // Rows shrink a density step at a time until they fit.
+        assert_eq!(plan_rows(216.0, true, 1, 1).lane_h, 44.0);
+        assert_eq!(plan_rows(216.0, false, 4, 1).lane_h, 36.0);
 
         let (start, dur) = visible_time_window(20.0, 10.0, 2.0);
         assert!((start - 5.0).abs() < 1e-6);

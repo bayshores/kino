@@ -196,11 +196,7 @@ pub fn render_reference(
                 .child(meta_chips),
         )
         .child(render_waveform_panel(
-            reference,
-            waveform_w,
-            waveform_h,
-            theme,
-            fonts,
+            reference, waveform_w, waveform_h, theme, fonts,
         ))
         .child(hairline_divider(false, true, theme))
         .child(
@@ -389,20 +385,22 @@ fn render_waveform_panel(
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .font_family(fonts.mono.clone())
+                .font_family(fonts.display.clone())
                 .text_size(px(Geometry::TEXT_MONO_META))
                 .child(
                     div()
                         .text_color(theme.fg0)
                         .child(format_short_time(reference.playhead_secs)),
                 )
-                .child(div().text_color(theme.fg1).child(
-                    if reference.beat_markers.is_empty() {
-                        String::new()
-                    } else {
-                        format!("{} beats marked", reference.beat_markers.len())
-                    },
-                ))
+                .child(
+                    div()
+                        .text_color(theme.fg1)
+                        .child(if reference.beat_markers.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{} beats marked", reference.beat_markers.len())
+                        }),
+                )
                 .child(
                     div()
                         .text_color(theme.fg1)
