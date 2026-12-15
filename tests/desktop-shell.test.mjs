@@ -179,11 +179,13 @@ test("real desktop Electron shell boots isolated, bridges preload copyText and p
 
   try {
     // 1. Wait for runtime.json in the isolated temp profile (never the user's real Application Support).
+    // A cold start on a shared CI Mac measured 6 to over 12 s, so the limit leaves room: a healthy
+    // start returns as soon as the file is there.
     const runtime = await waitFor(async () => {
       assertAlive();
       if (!existsSync(runtimeFile)) return null;
       return JSON.parse(await readFile(runtimeFile, "utf8"));
-    }, { timeout: 12_000, what: "isolated runtime.json" });
+    }, { timeout: 30_000, what: "isolated runtime.json" });
 
     assert.equal(runtime.version, 1, "runtime.json version must be 1");
     assert.match(runtime.origin, /^http:\/\/127\.0\.0\.1:\d+$/, "runtime.json origin must be local loopback");
