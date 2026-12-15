@@ -11,7 +11,7 @@ const clip = (text, size = 200) => (text.length > size ? `${text.slice(0, size -
 
 /** One note as a short line: N5 @12.3s "text". */
 export function noteText(note) {
-  const at = note.time != null ? ` @${Math.round(note.time * 10) / 10}s` : "";
+  const at = note.range ? ` @${note.range[0]}-${note.range[1]}s` : note.time != null ? ` @${Math.round(note.time * 10) / 10}s` : "";
   return `${note.id}${note.urgent ? " (urgent)" : ""}${at} "${clip(String(note.text ?? "").replace(/\s+/g, " ").trim())}"`;
 }
 

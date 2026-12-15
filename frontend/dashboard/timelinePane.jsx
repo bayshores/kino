@@ -3,7 +3,7 @@
 import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Tooltip } from "./tooltip.jsx";
 import { clock, cut } from "./format.js";
-import { dragPoint, pointingLine, pointRange, rangeText, rulerSeconds, stepPoint, timelineRows } from "./state.js";
+import { dragPoint, pointingLine, pointRange, rangeText, rulerGrab, rulerSeconds, slidePoint, stepPoint, timelineRows } from "./state.js";
 import { TimelinePresence } from "./presence.jsx";
 import { buildingIds, serverNow } from "./presence.js";
 import { HoverCard, NewButton, NewMarks, StoryRow, useTimelineChanges } from "./timeline.jsx";
@@ -50,7 +50,7 @@ function layerValues(layer) {
  */
 export const TimelinePane = memo(function TimelinePane({
   data, scene, time, cursor, selectedLayer, onSeek, onSelectLayer, onTurn, viewTurn,
-  playing, timeStore, point = null, onPoint, still, now, needAgent, previewList = null,
+  playing, timeStore, point = null, onPoint, onNoteRange, still, now, needAgent, previewList = null,
   rev = null, strip = false, follow = false, ...pane
 }) {
   const rows = timelineRows(scene);
@@ -115,42 +115,73 @@ export const TimelinePane = memo(function TimelinePane({
     onSeek(Math.max(0, Math.min(duration, ((event.clientX - rect.left) / rect.width) * duration)));
   };
 
-  // Dragging >= 4 px on the ruler points at a time range; shorter presses seek.
+  // A press on the ruler: on the playhead a drag scrubs, inside the pointed range a drag slides
+  // it, anywhere else a drag of >= 4 px points at a new range. Shorter presses seek.
   const press = useRef(null);
   const dragged = useRef(false);
   const [draft, setDraft] = useState(null);
+  const [hold, setHold] = useState(null);
   const pressAt = (event) => {
     const start = press.current;
     const rect = event.currentTarget.getBoundingClientRect();
+    if (start.grab === "range") return slidePoint(start.point, start.x, event.clientX, rect.width, duration) ?? (dragged.current ? start.point : null);
     if (!dragged.current) return dragPoint(start.x, event.clientX, rect.left, rect.width, duration);
     return { anchor: rulerSeconds(start.x, rect.left, rect.width, duration), end: rulerSeconds(event.clientX, rect.left, rect.width, duration) };
   };
+  // Scrubbing: the playhead follows the pointer inside the part of the track on screen; past an
+  // edge of a zoomed timeline the track scrolls under it.
+  const scrubTo = (event) => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const view = element.getBoundingClientRect();
+    const low = view.left + room.label;
+    const high = view.right - room.end;
+    const past = event.clientX < low ? event.clientX - low : event.clientX > high ? event.clientX - high : 0;
+    if (zoom > 1 && past) element.scrollLeft += Math.max(-24, Math.min(24, past));
+    const rect = event.currentTarget.getBoundingClientRect();
+    const next = rulerSeconds(Math.max(low, Math.min(high, event.clientX)), rect.left, rect.width, duration);
+    clicked.current = true;
+    if (next !== press.current.at) { press.current.at = next; onSeek(next); }
+  };
+  const letGo = () => { press.current = null; dragged.current = false; setDraft(null); setHold(null); };
   const rulerPointer = {
     onPointerDown: (event) => {
       dragged.current = false;
       if (event.button !== 0) return;
-      press.current = { x: event.clientX, id: event.pointerId };
+      const rect = event.currentTarget.getBoundingClientRect();
+      const from = playing && timeStore ? timeStore.get() : time;
+      const grab = event.target.closest?.(".playhead") ? "playhead" : rulerGrab(event.clientX, { left: rect.left, width: rect.width, duration, time: from, point });
+      press.current = { x: event.clientX, id: event.pointerId, grab, point, at: null };
+      if (grab !== "playhead") return;
+      dragged.current = true;
+      setHold("playhead");
+      try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* scrubbing still works inside the ruler */ }
     },
     onPointerMove: (event) => {
       if (press.current?.id !== event.pointerId) return;
-      if (!(event.buttons & 1)) { press.current = null; dragged.current = false; setDraft(null); return; }
+      if (!(event.buttons & 1)) { letGo(); return; }
+      if (press.current.grab === "playhead") { scrubTo(event); return; }
       const next = pressAt(event);
       if (!next) return;
       if (!dragged.current) {
         dragged.current = true;
+        if (press.current.grab === "range") setHold("range");
         try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* drag still works inside ruler */ }
       }
       setDraft(next);
     },
     onPointerUp: (event) => {
       if (press.current?.id !== event.pointerId) return;
-      const next = dragged.current ? pressAt(event) : null;
+      const scrubbed = press.current.grab === "playhead";
+      const next = dragged.current && !scrubbed ? pressAt(event) : null;
       press.current = null;
       setDraft(null);
+      setHold(null);
+      if (scrubbed) requestAnimationFrame(() => { clicked.current = false; });
       if (!next) return;
       onPoint?.(pointRange(next) ? next : null);
     },
-    onPointerCancel: () => { press.current = null; dragged.current = false; setDraft(null); },
+    onPointerCancel: letGo,
   };
 
   const shownPoint = draft ?? point;
@@ -247,13 +278,13 @@ export const TimelinePane = memo(function TimelinePane({
         <div className={`tl-scroll${zoom > 1 ? " wide" : ""}${story ? " has-story" : ""}`} ref={scrollRef} style={{ "--tl-head": `${headPx}px` }}>
           <div className="tl-content" style={{ ...(zoom > 1 && trackWidth ? { "--tl-track": `${trackWidth}px` } : {}), gridTemplateRows: headRows.map((value) => `${value}px`).join(" ") }}>
             <span className="tl-label tl-corner" ref={labelRef} aria-hidden="true" />
-            <div className="track ruler" {...rulerPointer} onClick={(event) => { if (dragged.current) { dragged.current = false; return; } seek(event); }}
+            <div className={`track ruler${hold ? ` holds-${hold}` : ""}`} {...rulerPointer} onClick={(event) => { if (dragged.current) { dragged.current = false; return; } seek(event); }}
               role="slider" tabIndex={0} aria-label="Playhead" aria-keyshortcuts="Shift+ArrowRight Shift+ArrowLeft" aria-describedby={line ? "pointing-line" : undefined} aria-valuemin={0} aria-valuemax={duration} aria-valuenow={Math.round(time * 100) / 100}
               aria-valuetext={`${clock(time)} of ${clock(duration)}${playing ? ", playing" : ""}${range ? `, pointing ${rangeText(range)}` : ""}`}
               onKeyDown={(event) => {
                 if (event.key === "Escape" && draft) {
                   event.preventDefault(); event.stopPropagation();
-                  press.current = null; dragged.current = true; setDraft(null);
+                  press.current = null; dragged.current = true; setDraft(null); setHold(null);
                   return;
                 }
                 const from = playing && timeStore ? timeStore.get() : time;
@@ -275,7 +306,7 @@ export const TimelinePane = memo(function TimelinePane({
               {cues.map((cue, index) => <span key={`c${index}`} className="cue" style={{ left: percent(cue.time) }} title={`${cue.name} ${clock(cue.time)}`}>╵</span>)}
               <NewMarks marks={marks} percent={percent} still={still} />
               <NewMarks marks={leavingMarks} leaving percent={percent} still={still} />
-              {rangeStyle ? <span className="tl-range" style={rangeStyle} aria-hidden="true" /> : null}
+              {rangeStyle ? <span className="tl-range" style={rangeStyle} aria-hidden="true" title="Drag to move this range" /> : null}
               {readyRuns(previewList, { projectId: data.projectId, sceneId: scene.id, rev }).map(([start, end]) => (
                 <span key={start} className="tl-cached" style={{ left: percent(start), width: `calc(${percent(end)} - ${percent(start)})` }} aria-hidden="true" />
               ))}
@@ -315,10 +346,16 @@ export const TimelinePane = memo(function TimelinePane({
           </div>
         </div>
       )}
-      {layer || line ? (
+      {layer || line || range ? (
         <div className="tl-foot">
           {layer ? <p className="layer-values" aria-live="polite">{layerValues(layer)}</p> : null}
           {line ? <p className="pointing-line" id="pointing-line">{line}</p> : null}
+          {range && !draft && onNoteRange ? (
+            <span className="tl-range-tools">
+              <button type="button" className="tb tb-box" onClick={() => onNoteRange(range)} aria-label={`Comment on ${rangeText(range)}`}><Icon name="note" /> Comment</button>
+              <button type="button" className="tb tb-box" onClick={() => onPoint?.(null)} aria-label={`Let go of ${rangeText(range)}`}>Let go</button>
+            </span>
+          ) : null}
         </div>
       ) : null}
       {building.size ? <span id="building-note" hidden>building: an agent changed it this turn and has not looked at it since</span> : null}

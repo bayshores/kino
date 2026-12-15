@@ -116,6 +116,13 @@
 .playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--accent); pointer-events: none; z-index: 1; }
 .playhead-marker { position: absolute; top: 0; left: -3.5px; width: 9px; height: 7px; background: var(--accent); clip-path: polygon(0 0, 100% 0, 50% 100%); }
 .dash .ruler:focus-visible { outline-offset: -2px; }
+/* The playhead takes a press 6 px either side of its line, and on its marker and time: a drag there scrubs. */
+.ruler .playhead::after { content: ""; position: absolute; top: 0; bottom: 0; left: -6px; right: -6px; pointer-events: auto; cursor: ew-resize; }
+.ruler .playhead-marker, .ruler .playhead-time { pointer-events: auto; cursor: ew-resize; }
+.ruler.holds-playhead { cursor: ew-resize; }
+/* The pointed range slides when dragged by its ruler part. */
+.ruler .tl-range { pointer-events: auto; cursor: grab; }
+.ruler.holds-range, .ruler.holds-range .tl-range { cursor: grabbing; }
 
 .tl-content .tl-agent { height: 18px; background: none; border: 0; cursor: default; }
 .tl-chips { position: sticky; left: var(--tl-label); height: 18px; }
@@ -134,6 +141,9 @@
 .tl-foot { flex: none; padding: 4px var(--inset); border-top: 1px solid var(--line-soft); max-height: 5lh; overflow: auto; }
 .layer-values { color: var(--fg1); white-space: pre-wrap; }
 .pointing-line { color: var(--fg0); white-space: pre-wrap; }
+.tl-foot:has(.tl-range-tools) { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.tl-range-tools { display: inline-flex; gap: 6px; margin-left: auto; flex: none; }
+.tl-range-tools .tb { display: inline-flex; align-items: center; gap: 5px; }
 .tl-range {
   position: absolute; top: 0; bottom: 0; pointer-events: none;
   background: color-mix(in srgb, var(--fg0) 12%, transparent);

@@ -453,13 +453,14 @@ export function createServiceNotes(ctx) {
     // From the dashboard: the scene, an area of it in scene pixels, and an urgent flag.
     const sceneId = input.scene ? ctx.sceneFor(record.document, codes, input.scene).id : null;
     const area = noteArea(input.area);
+    const range = noteRange(input.range);
     const urgent = input.urgent === true;
-    const where = `${urgent ? " URGENT" : ""}${sceneId && record.document.scenes.length > 1 ? ` ${refName(sceneId, codes)}` : ""}${time != null ? ` @${time}` : ""}${layerId ? ` ${refName(layerId, codes)}` : ""}${area ? ` area ${area.x},${area.y} ${area.width}×${area.height}` : ""}`;
+    const where = `${urgent ? " URGENT" : ""}${sceneId && record.document.scenes.length > 1 ? ` ${refName(sceneId, codes)}` : ""}${range ? ` @${range[0]}-${range[1]}` : time != null ? ` @${time}` : ""}${layerId ? ` ${refName(layerId, codes)}` : ""}${area ? ` area ${area.x},${area.y} ${area.width}×${area.height}` : ""}`;
     const result = await agentState.update(projectId, (state) => {
       // typed: the person wrote it in the app (only the dashboard's call is marked reviewed; an
       // agent's `kino notes add --you` is not), so a brief quote may come from it.
       const note = { id: `N${state.nextNote++}`, text, layerId, time, from: "you", status: "new", replies: [], createdAt: new Date(now()).toISOString(), ...(meta.by === "you" && meta.reviewed === true ? { typed: true } : {}),
-        ...(sceneId ? { sceneId } : {}), ...(area ? { area } : {}), ...(urgent ? { urgent } : {}) };
+        ...(sceneId ? { sceneId } : {}), ...(area ? { area } : {}), ...(range ? { range } : {}), ...(urgent ? { urgent } : {}) };
       state.notes.push(note);
       state.turnBreak = true;
       // A share-link comment the person sends on as a note (the dashboard's "send to agent",
@@ -508,7 +509,7 @@ export function createServiceNotes(ctx) {
     const action = input.action ?? "list";
     const codes = await ctx.syncCodes(projectId, record.document);
     const resolver = createResolver(record.document, codes);
-    const describe = (note) => `${note.id} ${note.status}${note.always ? " always" : ""}${note.time != null ? ` @${note.time}` : ""}${note.layerId ? ` ${refName(note.layerId, codes)}` : ""} "${note.text}"${note.replies.length ? ` · reply: "${note.replies.at(-1).text}"` : ""}`;
+    const describe = (note) => `${note.id} ${note.status}${note.always ? " always" : ""}${note.range ? ` @${note.range[0]}-${note.range[1]}` : note.time != null ? ` @${note.time}` : ""}${note.layerId ? ` ${refName(note.layerId, codes)}` : ""} "${note.text}"${note.replies.length ? ` · reply: "${note.replies.at(-1).text}"` : ""}`;
     const alwaysHandler = () => notesAlways(projectId, input, meta, action, resolver, codes, record.document);
     const replyOrResolve = () => (action === "resolve" && input.id === "reactions"
       ? notesReactions(record, { read: true }, { ...meta, by: "agent" }, codes)
@@ -676,6 +677,15 @@ export function createServiceNotes(ctx) {
     const data = { helper: helper.id, name: helper.name, kind: helper.kind, may: helper.may, budget: helper.budget,
       next: `${helper.name} works on its own; its final message arrives in your inbox ("handed back"). Keep working on other parts.` };
     return ctx.done(projectId, { text: `${helper.name} (${helper.id}, ${helper.kindWords}) started: "${helper.task.slice(0, 120)}" · may ${helper.mayWords} · budget ${helper.budget.calls} calls, ${helper.budget.minutes} min\n${data.next}`, data });
+  }
+
+  // A note's time range: [start, end] in seconds, start before end.
+  function noteRange(value) {
+    if (value == null) return null;
+    const range = Array.isArray(value) && value.length === 2 ? value.map((entry) => sec(Number(entry))) : [];
+    if (range.length !== 2 || range.some((entry) => !Number.isFinite(entry) || entry < 0) || !(range[1] > range[0]))
+      throw new AgentError("bad_input", "range is [start, end] in seconds, start before end.");
+    return range;
   }
 
   // A note's area: {x, y, width, height} in scene pixels, whole numbers.

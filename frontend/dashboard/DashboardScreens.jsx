@@ -3,7 +3,7 @@ import React from "react";
 import { Tooltip } from "./tooltip.jsx";
 import { ToolIcon } from "./voice.jsx";
 import { clock, cut } from "./format.js";
-import { otherStops } from "./state.js";
+import { otherStops, rangeText } from "./state.js";
 import { theAgent } from "./agentLabels.js";
 import { noteReader, readerLine } from "./noteSpot.js";
 import { askForNotifications } from "./notify.js";
@@ -51,18 +51,20 @@ export function PhoneNoteComposer({ draft, sceneLayers, noteRef, onChange, onSub
 export function StageNoteField({ draft, sceneLayers, noteRef, onChangeText, onSubmit, onDiscard }) {
   const layerName = (id) => sceneLayers.find((layer) => layer.id === id)?.name || id;
   const about = draft.layer ? layerName(draft.layer) : draft.area ? "this spot" : "the whole frame";
+  const when = draft.range ? rangeText(draft.range) : clock(draft.time);
   return (
     <form className="note-field" aria-label="New note" onSubmit={(event) => { event.preventDefault(); onSubmit(); }}>
       <div className="note-field-box">
         <ToolIcon name="notes" />
-        <textarea id="note-text" ref={noteRef} rows={1} value={draft.text} maxLength={2000} aria-label={`Note at ${clock(draft.time)} about ${about}`}
+        <textarea id="note-text" ref={noteRef} rows={1} value={draft.text} maxLength={2000} aria-label={`Note at ${when} about ${about}`} aria-describedby={draft.layer || draft.area ? undefined : "note-field-hint"}
           placeholder={draft.layer ? `What should change in ${about}?` : "What should change here?"}
           onChange={(event) => onChangeText(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); onSubmit(event.metaKey || event.ctrlKey); }
             if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onDiscard(); }
           }} />
-        <span className="note-field-at"><ToolIcon name="pin" />{clock(draft.time)}{draft.layer ? <span className="note-field-layer">{cut(about, 18)}</span> : null}</span>
+        {draft.layer || draft.area ? null : <span className="note-field-hint" id="note-field-hint">Drag on the frame to mark a spot</span>}
+        <span className="note-field-at"><ToolIcon name="pin" />{when}{draft.layer ? <span className="note-field-layer">{cut(about, 18)}</span> : null}</span>
         <Tooltip label="Drop this note" shortcut="Esc">
           <button type="button" className="voice-icon" onClick={onDiscard} aria-keyshortcuts="Escape" aria-label="Drop this note"><ToolIcon name="x" /></button>
         </Tooltip>

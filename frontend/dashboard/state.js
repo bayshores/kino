@@ -844,6 +844,34 @@ export function dragPoint(from, to, left, width, duration) {
   return { anchor: rulerSeconds(from, left, width, duration), end: rulerSeconds(to, left, width, duration) };
 }
 
+/** How near (px) a press on the ruler must be to the playhead's line to take hold of it. */
+export const GRAB_PX = 6;
+
+/**
+ * What a press at x on the ruler takes hold of: "playhead" within GRAB_PX of the playhead's line
+ * (a drag then scrubs), "range" inside the pointed range (a drag then slides it), or null (a drag
+ * there points at a new range).
+ */
+export function rulerGrab(x, { left, width, duration, time, point = null }) {
+  if (!(width > 0) || !(duration > 0)) return null;
+  if (Math.abs(x - (left + (time / duration) * width)) <= GRAB_PX) return "playhead";
+  const range = pointRange(point);
+  const at = ((x - left) / width) * duration;
+  return range && at >= range[0] && at <= range[1] ? "range" : null;
+}
+
+/**
+ * The pointed range slid by a drag from x `from` to x `to`: the same length, kept inside the
+ * scene. Null under DRAG_PX (a click) or with no range.
+ */
+export function slidePoint(point, from, to, width, duration) {
+  const range = pointRange(point);
+  if (!range || !(width > 0) || Math.abs(to - from) < DRAG_PX) return null;
+  const length = range[1] - range[0];
+  const start = Math.round(Math.max(0, Math.min(duration - length, range[0] + ((to - from) / width) * duration)) * 100) / 100;
+  return { anchor: start, end: Math.round((start + length) * 100) / 100 };
+}
+
 /**
  * Shift+→ (step 0.1) and Shift+← (−0.1): the range's end moves; with no range it starts at the
  * playhead. The end stays in [0, duration].
