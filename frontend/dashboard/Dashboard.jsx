@@ -324,11 +324,13 @@ export function Dashboard() {
     if (!scene) { say("Open a project first.", true); return; }
     const at = stopPlaying() ?? time;
     const layer = extra.layer !== undefined ? extra.layer : area ? null : selectedLayer ?? null;
-    setDraft((value) => ({ text: value?.text ?? "", urgent: false, layer, sceneId: scene.id, time: Math.round(at * 100) / 100, area, point: extra.point ?? null, onStage: !phone }));
+    // A note started while a time range is pointed at is about that range.
+    const held = point && point.sceneId === scene.id ? pointRange(point) : null;
+    setDraft((value) => ({ text: value?.text ?? "", urgent: false, layer, sceneId: scene.id, time: Math.round(at * 100) / 100, area, point: extra.point ?? null, range: extra.range ?? held, onStage: !phone }));
     if (phone) { setAgentView("notes"); setPane(4); }
     setScreen({ name: "main" });
     if (focus) requestAnimationFrame(() => noteRef.current?.focus());
-  }, [scene, selectedLayer, time, say, stopPlaying, phone, setAgentView]);
+  }, [scene, selectedLayer, time, point, say, stopPlaying, phone, setAgentView]);
 
   const noteAct = useCallback(async (payload, words) => {
     try {
@@ -348,7 +350,7 @@ export function Dashboard() {
     if (!draft?.text.trim()) { say("A note needs text.", true); return; }
     try {
       const res = await session.actions.sendNoteGuarded(projectId, draft.text.trim(), {
-        t: draft.time, scene: draft.sceneId, ...(draft.area ? { area: draft.area } : {}), ...(draft.layer ? { layer: draft.layer } : {}), ...(urgent || draft.urgent ? { urgent: true } : {}),
+        t: draft.time, scene: draft.sceneId, ...(draft.area ? { area: draft.area } : {}), ...(draft.range ? { range: draft.range } : {}), ...(draft.layer ? { layer: draft.layer } : {}), ...(urgent || draft.urgent ? { urgent: true } : {}),
       });
       if (res.skipped) return;
       setDraft(null);
@@ -743,7 +745,7 @@ export function Dashboard() {
       <PaneBoundary name="Timeline">
         <TimelinePane {...paneProps(3)} data={data} scene={visualScene ? scene : null} time={time} cursor={list === 5 ? cursors[5] : -1} selectedLayer={selectedLayer}
           onSeek={(value) => { stopPlaying(); setView((current) => ({ ...current, time: value })); }} onSelectLayer={selectLayer} onTurn={selectTurn} viewTurn={checkpoint?.turn ?? null}
-          playing={playing} timeStore={timeStore} point={pointedRange ? point : null} onPoint={pointAt} still={still} now={now}
+          playing={playing} timeStore={timeStore} point={pointedRange ? point : null} onPoint={pointAt} onNoteRange={(range) => startNote(null, true, { range })} still={still} now={now}
           needAgent={need?.watch && need.key === "allow" ? need.agentId ?? null : undefined} previewList={previewList} rev={stageRev}
           strip={!stripOpen} follow={follow} />
       </PaneBoundary>

@@ -715,6 +715,9 @@
 .dash .note-field-box textarea:focus-visible { outline: none; }
 .note-field-at { display: inline-flex; align-items: center; gap: 6px; flex: none; color: var(--fg1); font-family: var(--mono-ui); font-size: 12px; white-space: nowrap; }
 .note-field-layer { font-family: var(--sans); color: var(--fg1); }
+/* Until a spot is marked: the frame takes a click or a dragged box, and the note is then about it. */
+.note-field-hint { flex: none; padding: 2px 8px; border: 1px dashed var(--line); color: var(--fg1); font-size: 12px; white-space: nowrap; }
+@media (max-width: 900px) { .note-field-hint { display: none; } }
 .note-field-send {
   all: unset; box-sizing: border-box; display: inline-grid; place-items: center; width: 40px; height: 40px; flex: none; cursor: pointer;
   background: var(--solid); color: var(--on-solid); transition: transform var(--t-fast) var(--ease-enter), background-color var(--t-fast) var(--ease-enter);

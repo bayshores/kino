@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  activeAgents, activeAgentsText, agentRows, applyEvent, dragPoint, fromSnapshot, pointingLine, pointRange,
+  activeAgents, activeAgentsText, agentRows, applyEvent, dragPoint, fromSnapshot, pointingLine, pointRange, rulerGrab, slidePoint,
   quietAgents, quietToTell, rangeText, rulerSeconds, stepPoint, timeText, WORKING_MS,
 } from "./dashboard/state.js";
 
@@ -252,4 +252,22 @@ test("the ruler: a drag of 4 px or more points at a range, in seconds inside the
   assert.deepEqual(pointRange(point), [2, 2.2], "the end moves; the playhead only starts a range");
   assert.deepEqual(stepPoint({ anchor: 5.95, end: 5.95 }, { time: 0, duration: 6, step: 0.1 }), { anchor: 5.95, end: 6 }, "never past the end");
   assert.deepEqual(stepPoint(null, { time: 0, duration: 6, step: -0.1 }), { anchor: 0, end: 0 }, "never before 0");
+});
+
+test("the ruler: a press on the playhead scrubs it, a press inside the pointed range slides the range", () => {
+  // The same ruler: 100 px a second from x 100. The playhead is at 2 s (x 300), the range is 3 to 4 s.
+  const ruler = { left: 100, width: 600, duration: 6, time: 2, point: { anchor: 4, end: 3 } };
+  assert.equal(rulerGrab(306, ruler), "playhead", "within 6 px of its line");
+  assert.equal(rulerGrab(294, ruler), "playhead");
+  assert.equal(rulerGrab(307, ruler), null, "7 px away starts a new range");
+  assert.equal(rulerGrab(450, ruler), "range");
+  assert.equal(rulerGrab(400, { ...ruler, time: 3 }), "playhead", "the playhead wins where both are");
+  assert.equal(rulerGrab(450, { ...ruler, point: null }), null);
+  assert.equal(rulerGrab(300, { ...ruler, width: 0 }), null, "a ruler not laid out yet");
+  // Sliding keeps the length and stays inside the scene.
+  assert.equal(slidePoint(ruler.point, 450, 453, 600, 6), null, "3 px is a click");
+  assert.deepEqual(slidePoint(ruler.point, 450, 350, 600, 6), { anchor: 2, end: 3 });
+  assert.deepEqual(slidePoint(ruler.point, 450, 1200, 600, 6), { anchor: 5, end: 6 }, "stops at the scene's end");
+  assert.deepEqual(slidePoint(ruler.point, 450, -400, 600, 6), { anchor: 0, end: 1 }, "and at its start");
+  assert.equal(slidePoint(null, 450, 350, 600, 6), null);
 });

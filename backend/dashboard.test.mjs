@@ -230,6 +230,13 @@ test("a note goes queued → delivered → addressed, and the agent gets it in i
   const { found } = await listening;
   assert.deepEqual(found.map((event) => event.note.status), ["new", "seen", "resolved"]);
   assert.equal(found[2].note.replies.at(-1).text, "Card is now 280 wide");
+  // A note about a pointed time range reads @start-end in the inbox.
+  const ranged = (await dashboard("act/notes", { body: { project: "dash", action: "add", text: "Slow this part", t: 0.4, range: [0.2, 0.9] } })).body.data.note;
+  assert.deepEqual(ranged.range, [0.2, 0.9]);
+  assert.match(inboxText(await agent("status")), new RegExp(`${ranged.id} note @0.2-0.9 "Slow this part"`));
+  await agent("notes", { action: "resolve", id: ranged.id, text: "Slowed" });
+  const backwards = await dashboard("act/notes", { body: { project: "dash", action: "add", text: "x", range: [0.9, 0.2] } });
+  assert.match(JSON.stringify(backwards.body), /start before end/);
 });
 
 test("approvals (D3) never block: the agent gets awaiting_approval at once, and the answer reaches its inbox", async () => {

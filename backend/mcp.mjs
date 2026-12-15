@@ -69,7 +69,7 @@ export async function forwardNotesToChannel(server, client, { signal } = {}) {
         if (event.type !== "note" || !note || note.status !== "new" || note.channelAt || sent.has(`${event.projectId}/${note.id}`)) return;
         const key = `${event.projectId}/${note.id}`;
         sent.add(key);
-        const where = [note.urgent ? "urgent" : "", note.time != null ? `at ${note.time}s` : "", note.layerId ? `layer ${note.layerId}` : ""].filter(Boolean).join(", ");
+        const where = [note.urgent ? "urgent" : "", note.range ? `at ${note.range[0]}-${note.range[1]}s` : note.time != null ? `at ${note.time}s` : "", note.layerId ? `layer ${note.layerId}` : ""].filter(Boolean).join(", ");
         // The stream does not wait for this, so a send that fails (the session's transport closed)
         // is caught here: otherwise it would be an unhandled rejection that ends this process.
         // It is forgotten, so the note is sent again with its next event.
