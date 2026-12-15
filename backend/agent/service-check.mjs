@@ -248,8 +248,10 @@ export function createServiceCheck(ctx) {
     if (!projects.length)
       return { text: "No projects yet. project create {id, name, width, height, duration} makes one.", data: { projects: [] } };
     const lines = [`${plural(projects.length, "project")} (none open; project open {id} or status {project})`];
+    // A video in a folder says so: the folder is the job it belongs to (project create {folder}).
+    const folders = projects.some((project) => project.folderId) ? new Map((await store.listFolders()).map((folder) => [folder.id, folder.name])) : new Map();
     for (const project of projects.slice(0, 30))
-      lines.push(`  ${project.id} '${project.name}' ${plural(project.sceneCount, "scene")} updated ${project.updatedAt.slice(0, 16).replace("T", " ")}`);
+      lines.push(`  ${project.id} '${project.name}'${folders.has(project.folderId) ? ` in '${folders.get(project.folderId)}'` : ""} ${plural(project.sceneCount, "scene")} updated ${project.updatedAt.slice(0, 16).replace("T", " ")}`);
     if (projects.length > 30) lines.push(`  +${projects.length - 30} more`);
     return { text: lines.join("\n"), data: { projects: projects.map(({ id, name, sceneCount, updatedAt }) => ({ id, name, sceneCount, updatedAt })) } };
   }

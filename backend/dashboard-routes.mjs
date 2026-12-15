@@ -132,7 +132,7 @@ export function createDashboardRoutes(deps) {
     const chosen = [projectId, current, projects[0]?.id].find((id) => id && projects.some((project) => project.id === id)) ?? null;
     const record = chosen ? await store.getProject(chosen) : null;
     return {
-      boot: dashboard.boot, seq: dashboard.seq(), now: new Date(now()).toISOString(), projects, current, projectId: chosen,
+      boot: dashboard.boot, seq: dashboard.seq(), now: new Date(now()).toISOString(), projects, folders: await store.listFolders(), current, projectId: chosen,
       record: record ? { revision: record.revision, document: record.document, updatedAt: record.updatedAt } : null,
       comments: record?.comments ?? [],
       agent: chosen ? await agentSlice(chosen) : null,

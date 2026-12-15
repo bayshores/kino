@@ -90,6 +90,8 @@ export function fromSnapshot(snapshot, previous = null, clientNow = Date.now()) 
     boot: snapshot.boot,
     seq: snapshot.seq ?? 0,
     projects: snapshot.projects ?? [],
+    // The folders videos are grouped in on the Projects screen: [{id, name}].
+    folders: snapshot.folders ?? [],
     current: snapshot.current ?? null,
     projectId: snapshot.projectId ?? null,
     record: snapshot.record ?? null,

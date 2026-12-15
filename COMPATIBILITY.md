@@ -2403,6 +2403,7 @@ edit by hand. Dark and light, no purple. Main tests: `backend/dashboard.test.mjs
   `backend/agent-labels.test.mjs`, `frontend/dashboardPresence.test.js`, `frontend/dashboardBot.test.js`,
   `tests/dashboard-presence-browser.test.mjs`.
 - **One activity panel**: Verified (browser tests). The side panel is one feed, "Last activity"; Checks and Session are two chips on its title row, and the panel is 340 to 400 px wide. Evidence: `frontend/dashboardChat.test.js`, `tests/dashboard-browser.test.mjs`.
+- **Videos in folders**: Verified (tests). `project create {folder}` puts a video in a folder (made by name when new), `project list` says each video's folder, and the Projects screen shows a folder's videos together under its name. Evidence: `backend/agent-reach-workspace.test.mjs`, `frontend/dashboardModules.test.js`.
 - **Real app before drawn UI**: Verified (tests). A brief about software with no picture of it in the project gets the material step with the real screen as the need: recording it is recommended, drawing an interface is an option the person picks. Evidence: `backend/agent-brief.test.mjs`, `backend/agent-review.test.mjs`.
 - **Playhead drag and range comments**: Verified (tests, desktop window). Dragging the timeline's playhead scrubs; a pointed range slides when dragged and takes a note (`@start-end` in the inbox); the note field says a spot on the frame can be marked. Evidence: `frontend/dashboardLive.test.js`, `backend/dashboard.test.mjs`.
 - **Playback with sound**: Verified. Frames from the export renderer, a Web Audio clock and the

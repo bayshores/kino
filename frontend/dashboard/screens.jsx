@@ -10,7 +10,7 @@ import { ago, callSummary, clock, cut, tokens } from "./format.js";
 import { KEY_HELP, parseCommand } from "./keys.js";
 import { APPROVAL_WORDS } from "./words.js";
 import { Btn, Icon, Segmented, TitledBox } from "./controls.jsx";
-import { POSTER_MOMENTS, isFlat, mainScene, projectGroups } from "./projectRows.js";
+import { POSTER_MOMENTS, folderSections, isFlat, mainScene, projectGroups } from "./projectRows.js";
 
 /** A screen takes the focus when it opens (see Screen); returns the ref for its section. */
 function useScreenFocus() {
@@ -114,7 +114,9 @@ export function ProjectsScreen({ data, cursor, onCursor, onOpen, onNewVideo = nu
     return () => { active = false; };
   }, [known]);
   const groups = projectGroups(projects, filter);
-  const shown = view === "tests" ? groups.tests : groups.mine;
+  // Videos of one folder sit together under its name: one job, several videos.
+  const laid = folderSections(view === "tests" ? groups.tests : groups.mine, data.folders);
+  const shown = laid.rows;
   const visibleItems = view === "trash" ? (trash ?? []) : shown.map((entry) => entry.project);
   if (visibleRef) visibleRef.current = { view, items: visibleItems };
   useEffect(() => () => { if (visibleRef) visibleRef.current = null; }, [visibleRef]);
@@ -174,8 +176,16 @@ export function ProjectsScreen({ data, cursor, onCursor, onOpen, onNewVideo = nu
             ) : <>
               {shown.length === 0 && (filter || view === "tests") ? <p className="faint">{filter ? "Nothing matches." : "No test projects."}</p> : null}
               <ul className="proj-list" aria-label={view === "tests" ? "Test projects" : "Projects"}>
-                {shown.map(row)}
-                {view === "mine" && !filter ? <li className="proj-new"><button type="button" disabled={creating} onClick={create}><Icon name="plus" /><span>New video</span></button></li> : null}
+                {laid.sections.map((section, at) => {
+                  const first = laid.sections.slice(0, at).reduce((sum, each) => sum + each.rows.length, 0);
+                  return (
+                    <React.Fragment key={section.folder?.id ?? "no-folder"}>
+                      {section.folder ? <li className="proj-folder"><h3>{cut(section.folder.name, 60)}</h3><span className="proj-folder-count">{section.rows.length === 1 ? "1 video" : `${section.rows.length} videos`}</span></li> : null}
+                      {section.rows.map((entry, index) => row(entry, first + index))}
+                      {!section.folder && view === "mine" && !filter ? <li className="proj-new"><button type="button" disabled={creating} onClick={create}><Icon name="plus" /><span>New video</span></button></li> : null}
+                    </React.Fragment>
+                  );
+                })}
               </ul>
             </>}
           </>
