@@ -28,6 +28,7 @@ pub struct MotionSpec;
 impl MotionSpec {
     /// Page / screen swap arrival (`180ms` ease-out, `8px` rise).
     pub const PAGE_ENTER: Duration = Duration::from_millis(180);
+    pub const SCREEN_FADE: Duration = Self::PAGE_ENTER;
     pub const PAGE_RISE_PX: f32 = 8.0;
 
     /// Sub-view / tab / section switch arrival (`160ms` ease-out, `5px` rise).
@@ -40,6 +41,8 @@ impl MotionSpec {
     /// Popover (`Share`, `ProjectSwitcher`, `RenderMenu`, `NewVideoPopover`) enter/leave.
     pub const POP_ENTER: Duration = Duration::from_millis(160);
     pub const POP_LEAVE: Duration = Duration::from_millis(110);
+    pub const POPOVER_ENTER: Duration = Self::POP_ENTER;
+    pub const POPOVER_EXIT: Duration = Self::POP_LEAVE;
     pub const POP_TRAVEL_PX: f32 = 6.0;
 
     /// Centered modal dialog (`Palette`, `Shortcuts`, `Confirm`, `DropTarget`) enter/leave.
@@ -166,7 +169,7 @@ pub fn sample_progress(
     (curve.sample(raw), true)
 }
 
-/// Interruptible animated scalar for smooth panel width/height glides.
+/// Interruptible animated scalar for smooth panel width/height glides and open/close states.
 /// Starts settled so initial mount and headless snapshots render at their exact rest state.
 #[derive(Clone, Copy, Debug)]
 pub struct AnimatedFloat {
@@ -174,6 +177,7 @@ pub struct AnimatedFloat {
     to: f32,
     started_at: Option<Instant>,
     duration: Duration,
+    curve: CubicBezier,
 }
 
 impl AnimatedFloat {
@@ -183,6 +187,7 @@ impl AnimatedFloat {
             to: value,
             started_at: None,
             duration,
+            curve: EASE_OUT,
         }
     }
 
@@ -193,11 +198,46 @@ impl AnimatedFloat {
         self.started_at = None;
     }
 
+    /// Returns the current target scalar.
+    pub fn target(&self) -> f32 {
+        self.to
+    }
+
+    /// Returns `true` when an animation is currently in flight.
+    pub fn is_running(&self) -> bool {
+        self.started_at.is_some()
+    }
+
     /// Retargets smoothly from the current in-flight value without jumping.
     pub fn animate_to(&mut self, target: f32, now: Instant, reduce_motion: bool) {
+        self.animate_to_with_curve(target, self.duration, EASE_OUT, now, reduce_motion);
+    }
+
+    /// Retargets smoothly using a custom duration (`EASE_OUT`).
+    pub fn animate_to_with_duration(
+        &mut self,
+        target: f32,
+        duration: Duration,
+        now: Instant,
+        reduce_motion: bool,
+    ) {
+        self.animate_to_with_curve(target, duration, EASE_OUT, now, reduce_motion);
+    }
+
+    /// Retargets smoothly using an explicit duration and cubic-bezier curve.
+    pub fn animate_to_with_curve(
+        &mut self,
+        target: f32,
+        duration: Duration,
+        curve: CubicBezier,
+        now: Instant,
+        reduce_motion: bool,
+    ) {
         if (self.to - target).abs() < 0.01 {
             return;
         }
+        self.duration = duration;
+        self.curve = curve;
         if reduce_motion {
             self.snap(target);
             return;
@@ -208,6 +248,45 @@ impl AnimatedFloat {
         self.started_at = Some(now);
     }
 
+    /// Animates a binary open/closed state with asymmetric enter (`EASE_OUT`) and exit (`EASE_IN`)
+    /// durations.
+    pub fn animate_toggle(
+        &mut self,
+        open: bool,
+        enter_duration: Duration,
+        exit_duration: Duration,
+        now: Instant,
+        reduce_motion: bool,
+    ) {
+        if open {
+            self.animate_to_with_curve(1.0, enter_duration, EASE_OUT, now, reduce_motion);
+        } else {
+            self.animate_to_with_curve(0.0, exit_duration, EASE_IN, now, reduce_motion);
+        }
+    }
+
+    /// Animates the Home Pull-Up Vault sheet using `VAULT_ENTER` (`240ms`) and `VAULT_EXIT` (`150ms`).
+    pub fn animate_vault(&mut self, open: bool, now: Instant, reduce_motion: bool) {
+        self.animate_toggle(
+            open,
+            MotionSpec::VAULT_ENTER,
+            MotionSpec::VAULT_EXIT,
+            now,
+            reduce_motion,
+        );
+    }
+
+    /// Animates an anchored popover using `POPOVER_ENTER` (`160ms`) and `POPOVER_EXIT` (`110ms`).
+    pub fn animate_popover(&mut self, open: bool, now: Instant, reduce_motion: bool) {
+        self.animate_toggle(
+            open,
+            MotionSpec::POPOVER_ENTER,
+            MotionSpec::POPOVER_EXIT,
+            now,
+            reduce_motion,
+        );
+    }
+
     pub fn value_at(&self, now: Instant, reduce_motion: bool) -> (f32, bool) {
         let Some(start) = self.started_at else {
             return (self.to, false);
@@ -216,7 +295,7 @@ impl AnimatedFloat {
         let (t, running) = sample_progress(
             elapsed,
             self.duration,
-            EASE_OUT,
+            self.curve,
             MotionTravel::Place,
             reduce_motion,
         );
@@ -254,6 +333,16 @@ impl SurfaceReveal {
             duration,
             rise_px,
         }
+    }
+
+    /// Convenience constructor for screen-level cross-fade + subtle rise (`SCREEN_FADE`).
+    pub const fn screen_fade() -> Self {
+        Self::settled(MotionSpec::SCREEN_FADE, MotionSpec::PAGE_RISE_PX)
+    }
+
+    /// Convenience constructor for drawer/settings tab switch reveals (`TAB_ENTER`).
+    pub const fn tab_switch() -> Self {
+        Self::settled(MotionSpec::TAB_ENTER, MotionSpec::TAB_RISE_PX)
     }
 
     /// Triggers a fresh entrance reveal from now.
@@ -411,6 +500,7 @@ pub fn sample_overlay_motion(
 pub struct AnimatedChannelMap {
     channels: HashMap<String, AnimatedFloat>,
     default_duration: Duration,
+    default_start: f32,
 }
 
 impl AnimatedChannelMap {
@@ -418,19 +508,79 @@ impl AnimatedChannelMap {
         Self {
             channels: HashMap::new(),
             default_duration,
+            default_start: 0.0,
+        }
+    }
+
+    /// Creates a channel map whose unseen keys start at `default_start` before animating.
+    pub fn with_default_start(default_duration: Duration, default_start: f32) -> Self {
+        Self {
+            channels: HashMap::new(),
+            default_duration,
+            default_start,
         }
     }
 
     /// Retargets a named channel smoothly toward `target` (e.g., `0.0` or `1.0`).
+    /// Unseen keys start from `self.default_start` (`0.0` by default) so the very first hover
+    /// or open animates smoothly instead of snapping straight to `target`.
     pub fn set_target(&mut self, key: impl Into<String>, target: f32, reduce_motion: bool) {
+        self.set_target_from(key, self.default_start, target, reduce_motion);
+    }
+
+    /// Retargets a named channel, seeding unseen keys at `default_start` before animating to `target`.
+    pub fn set_target_from(
+        &mut self,
+        key: impl Into<String>,
+        default_start: f32,
+        target: f32,
+        reduce_motion: bool,
+    ) {
         let key = key.into();
         let dur = self.default_duration;
         let now = Instant::now();
         let entry = self
             .channels
             .entry(key)
-            .or_insert_with(|| AnimatedFloat::settled(target, dur));
+            .or_insert_with(|| AnimatedFloat::settled(default_start, dur));
         entry.animate_to(target, now, reduce_motion);
+    }
+
+    /// Retargets a named channel with an explicit duration (seeding unseen keys at `default_start`).
+    pub fn set_target_with_duration(
+        &mut self,
+        key: impl Into<String>,
+        target: f32,
+        duration: Duration,
+        reduce_motion: bool,
+    ) {
+        let key = key.into();
+        let start = self.default_start;
+        let now = Instant::now();
+        let entry = self
+            .channels
+            .entry(key)
+            .or_insert_with(|| AnimatedFloat::settled(start, duration));
+        entry.animate_to_with_duration(target, duration, now, reduce_motion);
+    }
+
+    /// Animates a named open/close channel with asymmetric enter/exit durations.
+    pub fn set_toggle(
+        &mut self,
+        key: impl Into<String>,
+        open: bool,
+        enter_duration: Duration,
+        exit_duration: Duration,
+        reduce_motion: bool,
+    ) {
+        let key = key.into();
+        let start = self.default_start;
+        let now = Instant::now();
+        let entry = self
+            .channels
+            .entry(key)
+            .or_insert_with(|| AnimatedFloat::settled(start, enter_duration));
+        entry.animate_toggle(open, enter_duration, exit_duration, now, reduce_motion);
     }
 
     /// Ensures a channel exists with an initial settled value, then smoothly retargets to `target`.
@@ -554,7 +704,7 @@ mod tests {
     #[test]
     fn animated_channel_map_morphs_and_respects_reduce_motion() {
         let mut map = AnimatedChannelMap::new(MotionSpec::HOVER_MORPH);
-        map.sync_target("pause", 0.0, false);
+        // Unseen key must start from 0.0 and smoothly animate on its very first hover.
         map.set_target("pause", 1.0, false);
         let (mid, running) = map.value_at(
             "pause",
@@ -573,5 +723,25 @@ mod tests {
         );
         assert_eq!(reduced, 1.0);
         assert!(!reduced_running);
+    }
+
+    #[test]
+    fn animated_vault_uses_asymmetric_enter_and_exit_durations() {
+        let t0 = Instant::now();
+        let mut vault = AnimatedFloat::settled(0.0, MotionSpec::VAULT_ENTER);
+        vault.animate_vault(true, t0, false);
+        let (mid_open, open_run) = vault.value_at(t0 + Duration::from_millis(120), false);
+        assert!(open_run);
+        assert!(mid_open > 0.5 && mid_open < 1.0);
+
+        // Settle open, then dismiss with faster VAULT_EXIT (150ms EASE_IN).
+        let t1 = t0 + Duration::from_millis(300);
+        vault.animate_vault(false, t1, false);
+        let (mid_close, close_run) = vault.value_at(t1 + Duration::from_millis(75), false);
+        assert!(close_run);
+        assert!(mid_close > 0.1 && mid_close < 0.95);
+        let (done_close, done_run) = vault.value_at(t1 + MotionSpec::VAULT_EXIT + Duration::from_millis(10), false);
+        assert!(!done_run);
+        assert!(done_close.abs() < 1e-4);
     }
 }

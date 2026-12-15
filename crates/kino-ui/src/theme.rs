@@ -252,18 +252,23 @@ pub struct KinoTheme {
 
     // Five dimensional optical CTA button palettes (zero yellow, zero flat white on New Video)
     pub cta_sapphire_bg: Hsla,
+    pub cta_sapphire_bottom: Hsla,
     pub cta_sapphire_border: Hsla,
     pub cta_sapphire_fg: Hsla,
     pub cta_mercury_bg: Hsla,
+    pub cta_mercury_bottom: Hsla,
     pub cta_mercury_border: Hsla,
     pub cta_mercury_fg: Hsla,
     pub cta_cobalt_bg: Hsla,
+    pub cta_cobalt_bottom: Hsla,
     pub cta_cobalt_border: Hsla,
     pub cta_cobalt_fg: Hsla,
     pub cta_obsidian_bg: Hsla,
+    pub cta_obsidian_bottom: Hsla,
     pub cta_obsidian_border: Hsla,
     pub cta_obsidian_fg: Hsla,
     pub cta_slate_bg: Hsla,
+    pub cta_slate_bottom: Hsla,
     pub cta_slate_border: Hsla,
     pub cta_slate_fg: Hsla,
 
@@ -278,6 +283,12 @@ pub struct KinoTheme {
     pub glass_rim: Hsla,
     pub glass_specular: Hsla,
     pub glass_shadow: Hsla,
+    // Dark-backdrop-aware smoked frosted crystal (for Home pods over dark stage footage)
+    pub stage_glass_top: Hsla,
+    pub stage_glass_bottom: Hsla,
+    pub stage_glass_rim: Hsla,
+    pub stage_glass_specular: Hsla,
+    pub stage_glass_shadow: Hsla,
     pub metal_top: Hsla,
     pub metal_bottom: Hsla,
     pub metal_rim: Hsla,
@@ -297,6 +308,37 @@ pub struct KinoTheme {
     pub redo_rim: Hsla,
     pub redo_glow: Hsla,
     pub redo_ink: Hsla,
+
+    // AuroFlow backlit luminous optical material tokens (Sapphire, SeaGlass, Tungsten)
+    pub auro_sapphire_top: Hsla,
+    pub auro_sapphire_bottom: Hsla,
+    pub auro_sapphire_pool: Hsla,
+    pub auro_sapphire_sheen: Hsla,
+    pub auro_sapphire_rim: Hsla,
+    pub auro_sapphire_shadow: Hsla,
+    pub auro_seaglass_top: Hsla,
+    pub auro_seaglass_bottom: Hsla,
+    pub auro_seaglass_pool: Hsla,
+    pub auro_seaglass_sheen: Hsla,
+    pub auro_seaglass_rim: Hsla,
+    pub auro_seaglass_shadow: Hsla,
+    pub auro_tungsten_top: Hsla,
+    pub auro_tungsten_bottom: Hsla,
+    pub auro_tungsten_pool: Hsla,
+    pub auro_tungsten_sheen: Hsla,
+    pub auro_tungsten_rim: Hsla,
+    pub auro_tungsten_shadow: Hsla,
+
+    // SoftCapLens convex crystal jewel tokens (White and Sapphire)
+    pub lens_white_top: Hsla,
+    pub lens_white_bottom: Hsla,
+    pub lens_white_caustic: Hsla,
+    pub lens_white_rim: Hsla,
+    pub lens_sapphire_top: Hsla,
+    pub lens_sapphire_bottom: Hsla,
+    pub lens_sapphire_caustic: Hsla,
+    pub lens_sapphire_rim: Hsla,
+    pub lens_shadow: Hsla,
 }
 
 impl KinoTheme {
@@ -324,7 +366,6 @@ impl KinoTheme {
         let yellow = hex(Self::YELLOW_HEX);
         let rec = hex(0xf0281c);
         let on_rec = hex(0xffffff);
-        let bar_active = hex(0x8d96a3);
         let agent_palette = [
             hex(0xf7d417), // Agent 1: kino yellow
             hex(0x6fd3a0), // Agent 2: mint green
@@ -393,8 +434,8 @@ impl KinoTheme {
                     err: hex(0xff5b4f),
                     rec,
                     on_rec,
-                    bar: hex(0x475063),
-                    bar_active,
+                    bar: hex(0x4b5569),
+                    bar_active: hex(0x98a6ba),
                     on_yellow,
                     on_who,
                     agent_palette,
@@ -411,20 +452,25 @@ impl KinoTheme {
                     dock_ink: hex(0xf3f5f9),
                     dock_ink_mid: hexa(0xeef2f8cc),
                     dock_ink_muted: hexa(0xd6deeb8c),
-                    cta_sapphire_bg: hex(0x1c3f6b),
-                    cta_sapphire_border: hexa(0x7ac0ff73),
+                    cta_sapphire_bg: hex(0x0c1d38),
+                    cta_sapphire_bottom: hex(0x071120),
+                    cta_sapphire_border: hexa(0x90ceff99),
                     cta_sapphire_fg: hex(0xf6f9fe),
-                    cta_mercury_bg: hex(0x232934),
-                    cta_mercury_border: hexa(0xd2dce852),
+                    cta_mercury_bg: hex(0x28303d),
+                    cta_mercury_bottom: hex(0x141822),
+                    cta_mercury_border: hexa(0xd6e1ee66),
                     cta_mercury_fg: hex(0xf4f6fa),
-                    cta_cobalt_bg: hex(0x193860),
-                    cta_cobalt_border: hexa(0x8bb6ea66),
+                    cta_cobalt_bg: hex(0x16345c),
+                    cta_cobalt_bottom: hex(0x0b1c36),
+                    cta_cobalt_border: hexa(0x8bb6ea78),
                     cta_cobalt_fg: hex(0xf5f8fd),
-                    cta_obsidian_bg: hex(0x191d25),
-                    cta_obsidian_border: hexa(0xffffff33),
+                    cta_obsidian_bg: hex(0x1a1f2a),
+                    cta_obsidian_bottom: hex(0x0d1018),
+                    cta_obsidian_border: hexa(0xffffff3d),
                     cta_obsidian_fg: hex(0xf2f4f8),
-                    cta_slate_bg: hex(0x232e3f),
-                    cta_slate_border: hexa(0xa8bdd854),
+                    cta_slate_bg: hex(0x212d3f),
+                    cta_slate_bottom: hex(0x111926),
+                    cta_slate_border: hexa(0xa8bdd866),
                     cta_slate_fg: hex(0xf4f7fb),
                     stage_plain_bg: hex(0x06070b),
                     needs_orange: hex(0xf2a149),
@@ -432,43 +478,91 @@ impl KinoTheme {
                     glass_top: if reduce_transparency {
                         hex(0x151923)
                     } else {
-                        hexa(0x1b2130cc)
+                        hexa(0x0d121dd4)
                     },
                     glass_bottom: if reduce_transparency {
                         hex(0x0f121a)
                     } else {
-                        hexa(0x0c1018e6)
+                        hexa(0x070a11eb)
                     },
                     glass_rim: if reduce_transparency {
                         hex(0x2b3344)
                     } else {
-                        hexa(0xffffff2b)
+                        hexa(0xffffff38)
                     },
                     glass_specular: if reduce_transparency {
                         hsla(0.0, 0.0, 0.0, 0.0)
                     } else {
+                        hexa(0xffffff5e)
+                    },
+                    glass_shadow: hexa(0x000000b0),
+                    stage_glass_top: if reduce_transparency {
+                        hex(0x111520)
+                    } else {
+                        hexa(0x090e18b8)
+                    },
+                    stage_glass_bottom: if reduce_transparency {
+                        hex(0x0b0e16)
+                    } else {
+                        hexa(0x060910d6)
+                    },
+                    stage_glass_rim: if reduce_transparency {
+                        hex(0x2b3344)
+                    } else {
                         hexa(0xffffff38)
                     },
-                    glass_shadow: hexa(0x00000099),
-                    metal_top: hex(0x141822),
-                    metal_bottom: hex(0x0c0f16),
-                    metal_rim: hexa(0xffffff1a),
-                    metal_inset: hexa(0x00000080),
-                    sapphire_top: hex(0x1d3b61),
-                    sapphire_bottom: hex(0x132744),
-                    sapphire_rim: hexa(0x7ac3ff80),
-                    sapphire_glow: hexa(0x58b2ff52),
-                    sapphire_ink: hex(0xf4f9ff),
-                    lock_top: hex(0x14362e),
-                    lock_bottom: hex(0x0d231e),
-                    lock_rim: hexa(0x48dca878),
-                    lock_glow: hexa(0x48dca848),
-                    lock_ink: hex(0xbcf7e0),
-                    redo_top: hex(0x3a2815),
-                    redo_bottom: hex(0x24180c),
-                    redo_rim: hexa(0xf2a14975),
-                    redo_glow: hexa(0xf2a14942),
-                    redo_ink: hex(0xffdfba),
+                    stage_glass_specular: if reduce_transparency {
+                        hsla(0.0, 0.0, 0.0, 0.0)
+                    } else {
+                        hexa(0xffffff42)
+                    },
+                    stage_glass_shadow: hexa(0x000000c4),
+                    metal_top: hex(0x121620),
+                    metal_bottom: hex(0x0a0d14),
+                    metal_rim: hexa(0xffffff22),
+                    metal_inset: hexa(0x000000cc),
+                    sapphire_top: hex(0x0c1d38),
+                    sapphire_bottom: hex(0x071120),
+                    sapphire_rim: hexa(0x90ceff99),
+                    sapphire_glow: hexa(0x58b2ff99),
+                    sapphire_ink: hex(0xf7fbff),
+                    lock_top: hex(0x0b261e),
+                    lock_bottom: hex(0x071611),
+                    lock_rim: hexa(0x6eecc294),
+                    lock_glow: hexa(0x48dca88c),
+                    lock_ink: hex(0xd4fcee),
+                    redo_top: hex(0x2b1a0b),
+                    redo_bottom: hex(0x170d05),
+                    redo_rim: hexa(0xf5b87494),
+                    redo_glow: hexa(0xf2a14988),
+                    redo_ink: hex(0xffe6c7),
+                    auro_sapphire_top: hex(0x0c1d38),
+                    auro_sapphire_bottom: hex(0x071120),
+                    auro_sapphire_pool: hexa(0x58b2ff99),
+                    auro_sapphire_sheen: hexa(0xc8e8ff5c),
+                    auro_sapphire_rim: hexa(0x90ceff99),
+                    auro_sapphire_shadow: hexa(0x030d20cc),
+                    auro_seaglass_top: hex(0x0b261e),
+                    auro_seaglass_bottom: hex(0x071611),
+                    auro_seaglass_pool: hexa(0x48dca88c),
+                    auro_seaglass_sheen: hexa(0xa6f7dc5c),
+                    auro_seaglass_rim: hexa(0x6eecc294),
+                    auro_seaglass_shadow: hexa(0x031810b8),
+                    auro_tungsten_top: hex(0x2b1a0b),
+                    auro_tungsten_bottom: hex(0x170d05),
+                    auro_tungsten_pool: hexa(0xf2a14988),
+                    auro_tungsten_sheen: hexa(0xffe0ba5c),
+                    auro_tungsten_rim: hexa(0xf5b87494),
+                    auro_tungsten_shadow: hexa(0x1f1003b8),
+                    lens_white_top: hexa(0xfffffff2),
+                    lens_white_bottom: hexa(0xdce6f5eb),
+                    lens_white_caustic: hexa(0xdceeff88),
+                    lens_white_rim: hexa(0xffffffee),
+                    lens_sapphire_top: hexa(0x347ce8d8),
+                    lens_sapphire_bottom: hexa(0x164bb8e6),
+                    lens_sapphire_caustic: hexa(0x84ceff99),
+                    lens_sapphire_rim: hexa(0xa4d6ffcc),
+                    lens_shadow: hexa(0x000000b0),
                 }
             }
             ThemeMode::Light => {
@@ -531,8 +625,8 @@ impl KinoTheme {
                     err: hex(0xb8140a),
                     rec,
                     on_rec,
-                    bar: hex(0xa3a6b0),
-                    bar_active,
+                    bar: hex(0x697488),
+                    bar_active: hex(0x28568f),
                     on_yellow,
                     on_who,
                     agent_palette,
@@ -549,20 +643,25 @@ impl KinoTheme {
                     dock_ink: hex(0x12161f),
                     dock_ink_mid: hexa(0x12161fcc),
                     dock_ink_muted: hexa(0x12161f8a),
-                    cta_sapphire_bg: hex(0x1b4e87),
-                    cta_sapphire_border: hexa(0x12335985),
+                    cta_sapphire_bg: hex(0x1f5ea8),
+                    cta_sapphire_bottom: hex(0x143f78),
+                    cta_sapphire_border: hexa(0x88c8ffaa),
                     cta_sapphire_fg: hex(0xf7fafe),
-                    cta_mercury_bg: hex(0x28303b),
-                    cta_mercury_border: hexa(0x14181f4d),
+                    cta_mercury_bg: hex(0x313a48),
+                    cta_mercury_bottom: hex(0x1e242e),
+                    cta_mercury_border: hexa(0x14181f5c),
                     cta_mercury_fg: hex(0xf6f8fb),
-                    cta_cobalt_bg: hex(0x1a3e6b),
-                    cta_cobalt_border: hexa(0x112a4a7a),
+                    cta_cobalt_bg: hex(0x1d477a),
+                    cta_cobalt_bottom: hex(0x122f54),
+                    cta_cobalt_border: hexa(0x112a4a85),
                     cta_cobalt_fg: hex(0xf6f9fe),
-                    cta_obsidian_bg: hex(0x1c2028),
-                    cta_obsidian_border: hexa(0x0c0e127a),
+                    cta_obsidian_bg: hex(0x222731),
+                    cta_obsidian_bottom: hex(0x13161d),
+                    cta_obsidian_border: hexa(0x0c0e1285),
                     cta_obsidian_fg: hex(0xf6f7fa),
-                    cta_slate_bg: hex(0x29384d),
-                    cta_slate_border: hexa(0x1722307a),
+                    cta_slate_bg: hex(0x2c3d54),
+                    cta_slate_bottom: hex(0x1a2638),
+                    cta_slate_border: hexa(0x17223085),
                     cta_slate_fg: hex(0xf6f8fc),
                     stage_plain_bg: hex(0xf1f2f6),
                     needs_orange: hex(0xc75b16),
@@ -570,43 +669,91 @@ impl KinoTheme {
                     glass_top: if reduce_transparency {
                         hex(0xfafafd)
                     } else {
-                        hexa(0xfffffff2)
+                        hexa(0xffffffeb)
                     },
                     glass_bottom: if reduce_transparency {
                         hex(0xededf2)
                     } else {
-                        hexa(0xf1f3f9e8)
+                        hexa(0xf2f5fbe0)
                     },
                     glass_rim: if reduce_transparency {
                         hex(0xc4c7d0)
                     } else {
-                        hexa(0x12161f26)
+                        hexa(0x12161f22)
                     },
                     glass_specular: if reduce_transparency {
                         hsla(0.0, 0.0, 0.0, 0.0)
                     } else {
-                        hexa(0xffffffcc)
+                        hexa(0xfffffff2)
                     },
-                    glass_shadow: hexa(0x12161f22),
-                    metal_top: hex(0xe8eaf0),
-                    metal_bottom: hex(0xdde0e8),
-                    metal_rim: hexa(0x12161f1f),
-                    metal_inset: hexa(0x12161f16),
-                    sapphire_top: hex(0x2562a8),
-                    sapphire_bottom: hex(0x1a487f),
-                    sapphire_rim: hexa(0x5aa6f880),
-                    sapphire_glow: hexa(0x58b2ff48),
-                    sapphire_ink: hex(0xf7fbff),
-                    lock_top: hex(0x187c58),
-                    lock_bottom: hex(0x116044),
-                    lock_rim: hexa(0x48dca878),
-                    lock_glow: hexa(0x48dca840),
+                    glass_shadow: hexa(0x12161f2a),
+                    stage_glass_top: if reduce_transparency {
+                        hex(0x181e2c)
+                    } else {
+                        hexa(0x101622b8)
+                    },
+                    stage_glass_bottom: if reduce_transparency {
+                        hex(0x101520)
+                    } else {
+                        hexa(0x090d16d4)
+                    },
+                    stage_glass_rim: if reduce_transparency {
+                        hex(0x3a4354)
+                    } else {
+                        hexa(0xffffff42)
+                    },
+                    stage_glass_specular: if reduce_transparency {
+                        hsla(0.0, 0.0, 0.0, 0.0)
+                    } else {
+                        hexa(0xffffff38)
+                    },
+                    stage_glass_shadow: hexa(0x00000099),
+                    metal_top: hex(0xe6eaf2),
+                    metal_bottom: hex(0xd9dee9),
+                    metal_rim: hexa(0x12161f20),
+                    metal_inset: hexa(0x12161f28),
+                    sapphire_top: hex(0x1f5ea8),
+                    sapphire_bottom: hex(0x143f78),
+                    sapphire_rim: hexa(0x88c8ffaa),
+                    sapphire_glow: hexa(0x58b2ff88),
+                    sapphire_ink: hex(0xffffff),
+                    lock_top: hex(0x167a56),
+                    lock_bottom: hex(0x0e573d),
+                    lock_rim: hexa(0x70f0c6aa),
+                    lock_glow: hexa(0x48dca878),
                     lock_ink: hex(0xf2fff9),
-                    redo_top: hex(0xb86619),
-                    redo_bottom: hex(0x944e10),
-                    redo_rim: hexa(0xf2a14980),
-                    redo_glow: hexa(0xf2a14940),
+                    redo_top: hex(0xbd6418),
+                    redo_bottom: hex(0x8f470c),
+                    redo_rim: hexa(0xf7c082aa),
+                    redo_glow: hexa(0xf2a14978),
                     redo_ink: hex(0xfff9f2),
+                    auro_sapphire_top: hex(0x1f5ea8),
+                    auro_sapphire_bottom: hex(0x143f78),
+                    auro_sapphire_pool: hexa(0x66beff99),
+                    auro_sapphire_sheen: hexa(0xd4eeff66),
+                    auro_sapphire_rim: hexa(0x88c8ffaa),
+                    auro_sapphire_shadow: hexa(0x0d2b5448),
+                    auro_seaglass_top: hex(0x167a56),
+                    auro_seaglass_bottom: hex(0x0e573d),
+                    auro_seaglass_pool: hexa(0x5be6b694),
+                    auro_seaglass_sheen: hexa(0xc2fce866),
+                    auro_seaglass_rim: hexa(0x70f0c6aa),
+                    auro_seaglass_shadow: hexa(0x0b422d40),
+                    auro_tungsten_top: hex(0xbd6418),
+                    auro_tungsten_bottom: hex(0x8f470c),
+                    auro_tungsten_pool: hexa(0xffb5638c),
+                    auro_tungsten_sheen: hexa(0xffe8cc66),
+                    auro_tungsten_rim: hexa(0xf7c082aa),
+                    auro_tungsten_shadow: hexa(0x66300840),
+                    lens_white_top: hexa(0xfffffff2),
+                    lens_white_bottom: hexa(0xdce6f5eb),
+                    lens_white_caustic: hexa(0xdceeff88),
+                    lens_white_rim: hexa(0xffffffee),
+                    lens_sapphire_top: hexa(0x347ce8d8),
+                    lens_sapphire_bottom: hexa(0x164bb8e6),
+                    lens_sapphire_caustic: hexa(0x84ceff99),
+                    lens_sapphire_rim: hexa(0xa4d6ffcc),
+                    lens_shadow: hexa(0x12161f42),
                 }
             }
         }
@@ -714,9 +861,9 @@ impl Geometry {
     pub const TEXT_BRAND: f32 = 20.0;
     pub const TEXT_HEADLINE_MIN: f32 = 26.0;
     pub const TEXT_HEADLINE_MAX: f32 = 36.0;
-    pub const TEXT_VOICE_WORKING: f32 = 22.0;
-    pub const TEXT_VOICE_WORKING_COMPACT: f32 = 18.0;
-    pub const TEXT_VOICE_IDLE: f32 = 16.0;
+    pub const TEXT_VOICE_WORKING: f32 = 17.0;
+    pub const TEXT_VOICE_WORKING_COMPACT: f32 = 15.0;
+    pub const TEXT_VOICE_IDLE: f32 = 13.0;
     pub const TEXT_SECTION: f32 = 22.0;
     pub const TEXT_CHOICE_TITLE: f32 = 18.0;
     pub const TEXT_ROW_TITLE: f32 = 15.0;
@@ -799,10 +946,12 @@ impl Geometry {
         (w * 0.014 + 14.0).clamp(Self::TEXT_HEADLINE_MIN, Self::TEXT_HEADLINE_MAX)
     }
 
-    /// Working voice line size (`22px` wide, `18px` at `<= 1339px`).
+    /// Working voice line size (`17px` wide, `16px` medium, `15px` narrow).
     pub fn voice_working_size_for_width(w: f32) -> f32 {
-        if w <= 1339.0 {
+        if w < Self::BREAKPOINT_COMPACT_TOPBAR {
             Self::TEXT_VOICE_WORKING_COMPACT
+        } else if w < 1340.0 {
+            16.0
         } else {
             Self::TEXT_VOICE_WORKING
         }
@@ -830,127 +979,28 @@ impl Geometry {
     }
 }
 
-/// Exact closed-form damped harmonic oscillator spring for UI transitions.
-///
-/// Supports underdamped, critically damped, and overdamped motion with zero integration
-/// drift. When `reduce_motion` is `true`, every query snaps instantaneously to `to`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SpringAnim {
-    pub from: f32,
-    pub to: f32,
-    pub initial_velocity: f32,
-    pub stiffness: f32,
-    pub damping: f32,
-    pub mass: f32,
-    pub reduce_motion: bool,
-}
-
-impl SpringAnim {
-    /// Creates a spring with explicit stiffness and damping.
-    pub fn new(from: f32, to: f32, stiffness: f32, damping: f32, reduce_motion: bool) -> Self {
-        Self {
-            from,
-            to,
-            initial_velocity: 0.0,
-            stiffness: stiffness.max(1e-4),
-            damping: damping.max(0.0),
-            mass: 1.0,
-            reduce_motion,
-        }
-    }
-
-    /// Critically damped spring (zero overshoot) tuned to `stiffness`.
-    pub fn critically_damped(from: f32, to: f32, stiffness: f32, reduce_motion: bool) -> Self {
-        let k = stiffness.max(1e-4);
-        let c = 2.0 * k.sqrt();
-        Self::new(from, to, k, c, reduce_motion)
-    }
-
-    /// Fast tactile spring for chips, toggles, and focus moves (`~180ms` settle).
-    pub fn snappy(from: f32, to: f32, reduce_motion: bool) -> Self {
-        Self::new(from, to, 360.0, 32.0, reduce_motion)
-    }
-
-    /// Calm panel spring for drawer / stage morphs (`~260ms` settle).
-    pub fn panel(from: f32, to: f32, reduce_motion: bool) -> Self {
-        Self::critically_damped(from, to, 220.0, reduce_motion)
-    }
-
-    /// Attaches an initial velocity (units per second) for interruptible handoffs.
-    pub fn with_velocity(mut self, velocity: f32) -> Self {
-        self.initial_velocity = velocity;
-        self
-    }
-
-    /// Samples `(position, velocity)` at `t` seconds after launch.
-    pub fn sample(&self, t: f32) -> (f32, f32) {
-        if self.reduce_motion {
-            return (self.to, 0.0);
-        }
-        if t <= 0.0 {
-            return (self.from, self.initial_velocity);
-        }
-
-        let x0 = self.from - self.to;
-        let v0 = self.initial_velocity;
-        let omega0 = (self.stiffness / self.mass).sqrt();
-        let zeta = self.damping / (2.0 * (self.stiffness * self.mass).sqrt());
-
-        let (x, v) = if zeta < 1.0 - 1e-5 {
-            // Underdamped
-            let omega_d = omega0 * (1.0 - zeta * zeta).sqrt();
-            let decay = (-zeta * omega0 * t).exp();
-            let a = x0;
-            let b = (v0 + zeta * omega0 * x0) / omega_d;
-            let (s, c) = (omega_d * t).sin_cos();
-            let pos = decay * (a * c + b * s);
-            let vel = decay
-                * ((-zeta * omega0 * a + omega_d * b) * c
-                    + (-zeta * omega0 * b - omega_d * a) * s);
-            (pos, vel)
-        } else if (zeta - 1.0).abs() <= 1e-5 {
-            // Critically damped
-            let decay = (-omega0 * t).exp();
-            let a = x0;
-            let b = v0 + omega0 * x0;
-            let pos = decay * (a + b * t);
-            let vel = decay * (b - omega0 * (a + b * t));
-            (pos, vel)
-        } else {
-            // Overdamped
-            let root = (zeta * zeta - 1.0).sqrt();
-            let r1 = -omega0 * (zeta - root);
-            let r2 = -omega0 * (zeta + root);
-            let c1 = (v0 - r2 * x0) / (r1 - r2);
-            let c2 = x0 - c1;
-            let e1 = (r1 * t).exp();
-            let e2 = (r2 * t).exp();
-            let pos = c1 * e1 + c2 * e2;
-            let vel = c1 * r1 * e1 + c2 * r2 * e2;
-            (pos, vel)
-        };
-
-        (self.to + x, v)
-    }
-
-    /// Convenience helper returning only the interpolated position at time `t`.
-    pub fn value(&self, t: f32) -> f32 {
-        self.sample(t).0
-    }
-
-    /// Returns `true` once position and velocity have converged within tolerance.
-    pub fn is_settled(&self, t: f32) -> bool {
-        if self.reduce_motion {
-            return true;
-        }
-        let (pos, vel) = self.sample(t);
-        (pos - self.to).abs() < 1e-3 && vel.abs() < 1e-3
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn relative_luminance(c: Hsla) -> f32 {
+        let rgba = c.to_rgb();
+        let lin = |ch: f32| {
+            if ch <= 0.03928 {
+                ch / 12.92
+            } else {
+                ((ch + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(rgba.r) + 0.7152 * lin(rgba.g) + 0.0722 * lin(rgba.b)
+    }
+
+    fn contrast_ratio(a: Hsla, b: Hsla) -> f32 {
+        let la = relative_luminance(a);
+        let lb = relative_luminance(b);
+        let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
+    }
 
     #[test]
     fn fixed_ink_tokens_never_flip_across_themes() {
@@ -978,9 +1028,31 @@ mod tests {
         assert_eq!(dark_rt.glass_surface, dark_rt.well);
         assert_eq!(dark_rt.glass_surface_strong, dark_rt.bg1);
         assert_eq!(dark_rt.glass_border, dark_rt.line);
+        assert_eq!(dark_rt.glass_top.a, 1.0);
+        assert_eq!(dark_rt.stage_glass_top.a, 1.0);
         assert_eq!(light_rt.glass_surface, light_rt.well);
         assert_eq!(light_rt.glass_surface_strong, light_rt.bg1);
         assert_eq!(light_rt.glass_border, light_rt.line);
+        assert_eq!(light_rt.glass_top.a, 1.0);
+        assert_eq!(light_rt.stage_glass_top.a, 1.0);
+    }
+
+    #[test]
+    fn light_timeline_bars_and_stage_glass_have_strong_contrast() {
+        let light = KinoTheme::light();
+        let bar_ratio = contrast_ratio(light.bar, light.well);
+        let active_ratio = contrast_ratio(light.bar_active, light.well);
+        assert!(
+            bar_ratio >= 3.5,
+            "light bar contrast on well should be >= 3.5, got {bar_ratio:.2}"
+        );
+        assert!(
+            active_ratio >= 5.0,
+            "light bar_active contrast on well should be >= 5.0, got {active_ratio:.2}"
+        );
+        // Light mode over dark stage footage stays smoked dark crystal, not opaque white.
+        assert!(light.stage_glass_top.l < 0.25);
+        assert!(light.stage_glass_bottom.l < 0.20);
     }
 
     #[test]
@@ -1004,22 +1076,9 @@ mod tests {
 
         assert_eq!(Geometry::motion_ms(Geometry::THEME_REVEAL_MS, false), 600);
         assert_eq!(Geometry::motion_ms(Geometry::THEME_REVEAL_MS, true), 0);
-    }
 
-    #[test]
-    fn spring_anim_converges_and_respects_reduce_motion() {
-        let under = SpringAnim::snappy(0.0, 1.0, false);
-        let crit = SpringAnim::panel(0.0, 1.0, false);
-        let over = SpringAnim::new(0.0, 1.0, 100.0, 30.0, false);
-
-        for s in [under, crit, over] {
-            assert!((s.value(0.0) - 0.0).abs() < 1e-5);
-            assert!((s.value(2.0) - 1.0).abs() < 1e-2);
-            assert!(s.is_settled(3.0));
-        }
-
-        let reduced = SpringAnim::snappy(0.0, 1.0, true);
-        assert_eq!(reduced.sample(0.0), (1.0, 0.0));
-        assert!(reduced.is_settled(0.0));
+        // Working voice headline is always larger than quiet idle voice line.
+        assert!(Geometry::voice_working_size_for_width(800.0) > Geometry::TEXT_VOICE_IDLE);
+        assert!(Geometry::voice_working_size_for_width(1440.0) > Geometry::voice_working_size_for_width(800.0));
     }
 }

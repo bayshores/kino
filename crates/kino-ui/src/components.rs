@@ -3,16 +3,19 @@
 //! Screen modules should compose these helpers instead of inventing ad-hoc pixel heights,
 //! border weights, or theme-dependent ink colors.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{
-    AnyElement, BoxShadow, Div, ElementId, FontWeight, Hsla, PathBuilder, Pixels, Point,
-    SharedString, Stateful, canvas, div, hsla, linear_color_stop, linear_gradient, point,
-    prelude::*, px,
+    AnyElement, BorderStyle, Bounds, BoxShadow, Corners, Div, Edges, ElementId, FontWeight, Hsla,
+    MouseButton, PaintQuad, PathBuilder, Pixels, Point, SharedString, Stateful, Window, canvas, div,
+    hsla, linear_color_stop, linear_gradient, point, prelude::*, px, size, transparent_black,
 };
 
 use crate::state::{DockLayout, VoiceState};
-use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hexa};
+use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 
-/// Optical glass backlight tone used on crystal buttons and floating pods.
+/// Optical glass backlight tone used on crystal buttons, AuroFlow surfaces, and floating pods.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CrystalTone {
     Neutral,
@@ -20,6 +23,835 @@ pub enum CrystalTone {
     SeaGlass,
     Amber,
     Crimson,
+}
+
+/// Four physical optical materials rendered by `optical_surface_backdrop` and `paint_optical_surface`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpticalMaterial {
+    /// Smoked frosted Tahoe Liquid Glass (`sheet`: elevated sheet/dock shadow, `over_stage`:
+    /// dark-backdrop-aware smoked crystal for floating controls over dark stage footage).
+    LiquidGlass { sheet: bool, over_stage: bool },
+    /// Deep obsidian-tinted backlit luminous crystal with internal glow pool and diagonal cool sheen.
+    AuroFlow(CrystalTone),
+    /// Recessed anodized brushed metal with anisotropic sheen at `x = 0.35 * w` and micro-striations.
+    BrushedMetal,
+    /// Domed convex crystal lens (`sapphire = false`: white jewel, `sapphire = true`: sapphire jewel).
+    SoftCapLens { sapphire: bool },
+}
+
+fn auro_palette(tone: CrystalTone, theme: &KinoTheme) -> (Hsla, Hsla, Hsla, Hsla, Hsla, Hsla) {
+    match tone {
+        CrystalTone::Sapphire => (
+            theme.auro_sapphire_top,
+            theme.auro_sapphire_bottom,
+            theme.auro_sapphire_pool,
+            theme.auro_sapphire_sheen,
+            theme.auro_sapphire_rim,
+            theme.auro_sapphire_shadow,
+        ),
+        CrystalTone::SeaGlass => (
+            theme.auro_seaglass_top,
+            theme.auro_seaglass_bottom,
+            theme.auro_seaglass_pool,
+            theme.auro_seaglass_sheen,
+            theme.auro_seaglass_rim,
+            theme.auro_seaglass_shadow,
+        ),
+        CrystalTone::Amber => (
+            theme.auro_tungsten_top,
+            theme.auro_tungsten_bottom,
+            theme.auro_tungsten_pool,
+            theme.auro_tungsten_sheen,
+            theme.auro_tungsten_rim,
+            theme.auro_tungsten_shadow,
+        ),
+        CrystalTone::Crimson => match theme.mode {
+            ThemeMode::Dark => (
+                hex(0x380c10),
+                hex(0x200709),
+                hexa(0xff5b4f99),
+                hexa(0xffc8c45c),
+                hexa(0xff8a8099),
+                hexa(0x280508b8),
+            ),
+            ThemeMode::Light => (
+                hex(0xc9251c),
+                hex(0x991812),
+                hexa(0xff6e6394),
+                hexa(0xffdad666),
+                hexa(0xff9e96aa),
+                hexa(0x6e120d44),
+            ),
+        },
+        CrystalTone::Neutral => (
+            theme.glass_top,
+            theme.glass_bottom,
+            theme.glass_specular,
+            theme.glass_specular,
+            theme.glass_rim,
+            theme.glass_shadow,
+        ),
+    }
+}
+
+/// Multi-stop cast drop shadows matching each physical `OpticalMaterial`.
+/// Attach to an outer `Div` (with `.shadow(...)`) when the container uses `.overflow_hidden()`,
+/// or let `optical_surface_backdrop` paint them directly on non-clipped containers.
+pub fn optical_drop_shadows(
+    material: OpticalMaterial,
+    tall: bool,
+    theme: &KinoTheme,
+) -> Vec<BoxShadow> {
+    if theme.reduce_transparency {
+        return match material {
+            OpticalMaterial::BrushedMetal => Vec::new(),
+            OpticalMaterial::LiquidGlass { sheet: true, .. } => vec![BoxShadow {
+                color: theme.glass_shadow,
+                offset: point(px(0.0), px(8.0)),
+                blur_radius: px(18.0),
+                spread_radius: px(-3.0),
+                inset: false,
+            }],
+            _ => vec![BoxShadow {
+                color: theme.glass_shadow,
+                offset: point(px(0.0), px(3.0)),
+                blur_radius: px(8.0),
+                spread_radius: px(-2.0),
+                inset: false,
+            }],
+        };
+    }
+
+    match material {
+        OpticalMaterial::LiquidGlass { sheet, over_stage } => {
+            let dark_style = theme.mode == ThemeMode::Dark || over_stage;
+            if sheet {
+                vec![
+                    BoxShadow {
+                        color: if dark_style {
+                            hexa(0x000000c4)
+                        } else {
+                            hexa(0x12161f2e)
+                        },
+                        offset: point(px(0.0), px(22.0)),
+                        blur_radius: px(44.0),
+                        spread_radius: px(-8.0),
+                        inset: false,
+                    },
+                    BoxShadow {
+                        color: if dark_style {
+                            hexa(0x00000070)
+                        } else {
+                            hexa(0x12161f1a)
+                        },
+                        offset: point(px(0.0), px(4.0)),
+                        blur_radius: px(10.0),
+                        spread_radius: px(0.0),
+                        inset: false,
+                    },
+                ]
+            } else {
+                vec![
+                    BoxShadow {
+                        color: if dark_style {
+                            hexa(0x000000b0)
+                        } else {
+                            hexa(0x12161f2a)
+                        },
+                        offset: point(px(0.0), px(12.0)),
+                        blur_radius: px(26.0),
+                        spread_radius: px(-4.0),
+                        inset: false,
+                    },
+                    BoxShadow {
+                        color: if dark_style {
+                            hexa(0x00000066)
+                        } else {
+                            hexa(0x12161f18)
+                        },
+                        offset: point(px(0.0), px(2.0)),
+                        blur_radius: px(6.0),
+                        spread_radius: px(0.0),
+                        inset: false,
+                    },
+                ]
+            }
+        }
+        OpticalMaterial::AuroFlow(tone) => {
+            if matches!(tone, CrystalTone::Neutral) {
+                return optical_drop_shadows(
+                    OpticalMaterial::LiquidGlass {
+                        sheet: false,
+                        over_stage: false,
+                    },
+                    tall,
+                    theme,
+                );
+            }
+            let (_, _, _, _, _, shadow_color) = auro_palette(tone, theme);
+            if tall {
+                vec![
+                    BoxShadow {
+                        color: shadow_color,
+                        offset: point(px(0.0), px(14.0)),
+                        blur_radius: px(28.0),
+                        spread_radius: px(-4.0),
+                        inset: false,
+                    },
+                    BoxShadow {
+                        color: if theme.mode == ThemeMode::Dark {
+                            hexa(0x00000066)
+                        } else {
+                            hexa(0x12161f1c)
+                        },
+                        offset: point(px(0.0), px(2.0)),
+                        blur_radius: px(6.0),
+                        spread_radius: px(0.0),
+                        inset: false,
+                    },
+                ]
+            } else {
+                vec![BoxShadow {
+                    color: if theme.mode == ThemeMode::Dark {
+                        hexa(0x00000088)
+                    } else {
+                        hexa(0x12161f28)
+                    },
+                    offset: point(px(0.0), px(6.0)),
+                    blur_radius: px(16.0),
+                    spread_radius: px(-2.0),
+                    inset: false,
+                }]
+            }
+        }
+        OpticalMaterial::BrushedMetal => Vec::new(),
+        OpticalMaterial::SoftCapLens { .. } => vec![
+            BoxShadow {
+                color: theme.lens_shadow,
+                offset: point(px(0.0), px(6.0)),
+                blur_radius: px(14.0),
+                spread_radius: px(-2.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: if theme.mode == ThemeMode::Dark {
+                    hexa(0x00000055)
+                } else {
+                    hexa(0x12161f1e)
+                },
+                offset: point(px(0.0), px(1.5)),
+                blur_radius: px(3.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+        ],
+    }
+}
+
+/// Paints a single rounded outline quad using `window.paint_quad`.
+#[inline]
+fn paint_rounded_rim(
+    bounds: Bounds<Pixels>,
+    corners: Corners<Pixels>,
+    color: Hsla,
+    window: &mut Window,
+) {
+    window.paint_quad(PaintQuad {
+        bounds,
+        corner_radii: corners,
+        background: transparent_black().into(),
+        border_widths: Edges::all(px(1.0)),
+        border_color: color,
+        border_style: BorderStyle::Solid,
+    });
+}
+
+/// Paints the full multi-layer optical material stack directly into `window` at `bounds`.
+/// Reusable both via `optical_surface_backdrop` and inside custom canvas primitives (sliders,
+/// timeline clips, playhead pills).
+pub fn paint_optical_surface(
+    bounds: Bounds<Pixels>,
+    radius: f32,
+    material: OpticalMaterial,
+    paint_drop_shadow: bool,
+    theme: &KinoTheme,
+    window: &mut Window,
+) {
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    if w <= 0.5 || h <= 0.5 {
+        return;
+    }
+
+    let r = radius.min(w * 0.5).min(h * 0.5).max(0.0);
+    let corners = Corners::all(px(r));
+    let tall = h >= 36.0;
+
+    if paint_drop_shadow {
+        let drops = optical_drop_shadows(material, tall, theme);
+        if !drops.is_empty() {
+            window.paint_drop_shadows(bounds, corners, &drops);
+        }
+    }
+
+    // Reduce Transparency mode renders clean opaque surfaces with crisp 1px borders.
+    if theme.reduce_transparency {
+        let (top, bottom, rim) = match material {
+            OpticalMaterial::LiquidGlass { over_stage, .. } => {
+                if over_stage {
+                    (
+                        theme.stage_glass_top,
+                        theme.stage_glass_bottom,
+                        theme.stage_glass_rim,
+                    )
+                } else {
+                    (theme.glass_top, theme.glass_bottom, theme.glass_rim)
+                }
+            }
+            OpticalMaterial::AuroFlow(tone) => {
+                let (top, bottom, _, _, rim, _) = auro_palette(tone, theme);
+                (top, bottom, rim)
+            }
+            OpticalMaterial::BrushedMetal => (theme.metal_top, theme.metal_bottom, theme.metal_rim),
+            OpticalMaterial::SoftCapLens { sapphire } => {
+                if sapphire {
+                    (theme.sapphire_top, theme.sapphire_bottom, theme.sapphire_rim)
+                } else {
+                    (hex(0xf4f7fc), hex(0xdce4f0), hex(0xb8c4d6))
+                }
+            }
+        };
+        window.paint_quad(PaintQuad {
+            bounds,
+            corner_radii: corners,
+            background: linear_gradient(
+                180.0,
+                linear_color_stop(top, 0.0),
+                linear_color_stop(bottom, 1.0),
+            ),
+            border_widths: Edges::all(px(1.0)),
+            border_color: rim,
+            border_style: BorderStyle::Solid,
+        });
+        return;
+    }
+
+    match material {
+        OpticalMaterial::LiquidGlass { sheet, over_stage } => {
+            let dark_style = theme.mode == ThemeMode::Dark || over_stage;
+            let (base_top, base_bottom) = if over_stage {
+                (theme.stage_glass_top, theme.stage_glass_bottom)
+            } else {
+                (theme.glass_top, theme.glass_bottom)
+            };
+
+            // 1. Base vertical smoked/frosted body
+            window.paint_quad(PaintQuad {
+                bounds,
+                corner_radii: corners,
+                background: linear_gradient(
+                    180.0,
+                    linear_color_stop(base_top, 0.0),
+                    linear_color_stop(base_bottom, 1.0),
+                ),
+                border_widths: Edges::all(px(0.0)),
+                border_color: transparent_black(),
+                border_style: BorderStyle::Solid,
+            });
+
+            // 2. Top specular shoulder (top 44%, capped at 20px)
+            if w > 4.0 && h > 4.0 {
+                let shoulder_h = (h * 0.44).clamp(1.0, 20.0);
+                let top_r = ((r - 1.0).max(0.0)).min(shoulder_h);
+                let shoulder_bounds = Bounds::new(
+                    point(bounds.origin.x + px(1.0), bounds.origin.y + px(1.0)),
+                    size(px((w - 2.0).max(1.0)), px(shoulder_h)),
+                );
+                let shoulder_hi = if dark_style {
+                    hexa(0xffffff26)
+                } else {
+                    hexa(0xffffffb8)
+                };
+                window.paint_quad(PaintQuad {
+                    bounds: shoulder_bounds,
+                    corner_radii: Corners {
+                        top_left: px(top_r),
+                        top_right: px(top_r),
+                        bottom_left: px(0.0),
+                        bottom_right: px(0.0),
+                    },
+                    background: linear_gradient(
+                        180.0,
+                        linear_color_stop(shoulder_hi, 0.0),
+                        linear_color_stop(hexa(0xffffff00), 1.0),
+                    ),
+                    border_widths: Edges::all(px(0.0)),
+                    border_color: transparent_black(),
+                    border_style: BorderStyle::Solid,
+                });
+
+                // 3. Bottom internal refraction bounce (bottom 30%, capped at 12px)
+                let bounce_h = (h * 0.30).clamp(1.0, 12.0);
+                let bot_r = ((r - 1.0).max(0.0)).min(bounce_h);
+                let bounce_bounds = Bounds::new(
+                    point(
+                        bounds.origin.x + px(1.0),
+                        bounds.origin.y + px((h - bounce_h - 1.0).max(1.0)),
+                    ),
+                    size(px((w - 2.0).max(1.0)), px(bounce_h)),
+                );
+                let bounce_hi = if dark_style {
+                    hexa(0xffffff14)
+                } else {
+                    hexa(0xffffff4c)
+                };
+                window.paint_quad(PaintQuad {
+                    bounds: bounce_bounds,
+                    corner_radii: Corners {
+                        top_left: px(0.0),
+                        top_right: px(0.0),
+                        bottom_left: px(bot_r),
+                        bottom_right: px(bot_r),
+                    },
+                    background: linear_gradient(
+                        0.0,
+                        linear_color_stop(bounce_hi, 0.0),
+                        linear_color_stop(hexa(0xffffff00), 1.0),
+                    ),
+                    border_widths: Edges::all(px(0.0)),
+                    border_color: transparent_black(),
+                    border_style: BorderStyle::Solid,
+                });
+            }
+
+            // 4. Multi-stop inset specular & refraction shadows
+            let insets = if dark_style {
+                [
+                    BoxShadow {
+                        color: hexa(0xffffff5e),
+                        offset: point(px(0.0), px(1.2)),
+                        blur_radius: px(1.8),
+                        spread_radius: px(0.0),
+                        inset: true,
+                    },
+                    BoxShadow {
+                        color: hexa(0xffffff14),
+                        offset: point(px(0.0), px(4.0)),
+                        blur_radius: px(10.0),
+                        spread_radius: px(0.0),
+                        inset: true,
+                    },
+                    BoxShadow {
+                        color: hexa(0x00000055),
+                        offset: point(px(0.0), px(-1.0)),
+                        blur_radius: px(2.0),
+                        spread_radius: px(0.0),
+                        inset: true,
+                    },
+                ]
+            } else {
+                [
+                    BoxShadow {
+                        color: hexa(0xfffffff2),
+                        offset: point(px(0.0), px(1.2)),
+                        blur_radius: px(1.8),
+                        spread_radius: px(0.0),
+                        inset: true,
+                    },
+                    BoxShadow {
+                        color: hexa(0xffffff55),
+                        offset: point(px(0.0), px(4.0)),
+                        blur_radius: px(10.0),
+                        spread_radius: px(0.0),
+                        inset: true,
+                    },
+                    BoxShadow {
+                        color: hexa(0x12161f18),
+                        offset: point(px(0.0), px(-1.0)),
+                        blur_radius: px(2.0),
+                        spread_radius: px(0.0),
+                        inset: true,
+                    },
+                ]
+            };
+            window.paint_inset_shadows(bounds, corners, &insets);
+
+            // 5. Crisp 1px outer rim (+ inner light catchlight rim in Light mode)
+            if dark_style {
+                let rim = if sheet {
+                    hexa(0xffffff42)
+                } else {
+                    hexa(0xffffff38)
+                };
+                paint_rounded_rim(bounds, corners, rim, window);
+            } else {
+                if w > 4.0 && h > 4.0 {
+                    let inner_bounds = Bounds::new(
+                        point(bounds.origin.x + px(1.0), bounds.origin.y + px(1.0)),
+                        size(px(w - 2.0), px(h - 2.0)),
+                    );
+                    paint_rounded_rim(
+                        inner_bounds,
+                        Corners::all(px((r - 1.0).max(0.0))),
+                        hexa(0xffffffcc),
+                        window,
+                    );
+                }
+                paint_rounded_rim(bounds, corners, hexa(0x12161f22), window);
+            }
+        }
+        OpticalMaterial::AuroFlow(tone) => {
+            if matches!(tone, CrystalTone::Neutral) {
+                paint_optical_surface(
+                    bounds,
+                    radius,
+                    OpticalMaterial::LiquidGlass {
+                        sheet: false,
+                        over_stage: false,
+                    },
+                    false,
+                    theme,
+                    window,
+                );
+                return;
+            }
+            let (top, bottom, pool, sheen, rim, _) = auro_palette(tone, theme);
+
+            // 1. Deep obsidian-tinted vertical base gradient
+            window.paint_quad(PaintQuad {
+                bounds,
+                corner_radii: corners,
+                background: linear_gradient(
+                    180.0,
+                    linear_color_stop(top, 0.0),
+                    linear_color_stop(bottom, 1.0),
+                ),
+                border_widths: Edges::all(px(0.0)),
+                border_color: transparent_black(),
+                border_style: BorderStyle::Solid,
+            });
+
+            // 2. Internal diagonal luminous pool (135 deg)
+            let pool_transparent = Hsla { a: 0.0, ..pool };
+            window.paint_quad(PaintQuad {
+                bounds,
+                corner_radii: corners,
+                background: linear_gradient(
+                    135.0,
+                    linear_color_stop(pool.opacity(0.55), 0.0),
+                    linear_color_stop(pool_transparent, 1.0),
+                ),
+                border_widths: Edges::all(px(0.0)),
+                border_color: transparent_black(),
+                border_style: BorderStyle::Solid,
+            });
+
+            // 3. Upper-right diagonal cool specular sheen (215 deg, upper-right to lower-left)
+            let sheen_transparent = Hsla { a: 0.0, ..sheen };
+            window.paint_quad(PaintQuad {
+                bounds,
+                corner_radii: corners,
+                background: linear_gradient(
+                    215.0,
+                    linear_color_stop(sheen, 0.0),
+                    linear_color_stop(sheen_transparent, 0.72),
+                ),
+                border_widths: Edges::all(px(0.0)),
+                border_color: transparent_black(),
+                border_style: BorderStyle::Solid,
+            });
+
+            // 4. Bottom luminous internal bloom + top 1px specular catchlight
+            let insets = [
+                BoxShadow {
+                    color: pool,
+                    offset: point(px(0.0), px(-6.0)),
+                    blur_radius: px(16.0),
+                    spread_radius: px(1.0),
+                    inset: true,
+                },
+                BoxShadow {
+                    color: hexa(0xffffff85),
+                    offset: point(px(0.0), px(1.2)),
+                    blur_radius: px(1.5),
+                    spread_radius: px(0.0),
+                    inset: true,
+                },
+            ];
+            window.paint_inset_shadows(bounds, corners, &insets);
+
+            // 5. Crisp 1px luminous outer rim
+            paint_rounded_rim(bounds, corners, rim, window);
+        }
+        OpticalMaterial::BrushedMetal => {
+            // 1. Base anodized vertical gradient
+            window.paint_quad(PaintQuad {
+                bounds,
+                corner_radii: corners,
+                background: linear_gradient(
+                    180.0,
+                    linear_color_stop(theme.metal_top, 0.0),
+                    linear_color_stop(theme.metal_bottom, 1.0),
+                ),
+                border_widths: Edges::all(px(0.0)),
+                border_color: transparent_black(),
+                border_style: BorderStyle::Solid,
+            });
+
+            // 2. Anisotropic sheen band peaking at x = 0.35 * w
+            let split_w = (w * 0.35).clamp(1.0, (w - 1.0).max(1.0));
+            let right_w = (w - split_w).max(1.0);
+            let peak = if theme.mode == ThemeMode::Dark {
+                hexa(0xffffff16)
+            } else {
+                hexa(0xffffff66)
+            };
+            let clear = hexa(0xffffff00);
+            let left_r = r.min(split_w);
+            let right_r = r.min(right_w);
+
+            window.paint_quad(PaintQuad {
+                bounds: Bounds::new(bounds.origin, size(px(split_w), bounds.size.height)),
+                corner_radii: Corners {
+                    top_left: px(left_r),
+                    bottom_left: px(left_r),
+                    top_right: px(0.0),
+                    bottom_right: px(0.0),
+                },
+                background: linear_gradient(
+                    90.0,
+                    linear_color_stop(clear, 0.0),
+                    linear_color_stop(peak, 1.0),
+                ),
+                border_widths: Edges::all(px(0.0)),
+                border_color: transparent_black(),
+                border_style: BorderStyle::Solid,
+            });
+            window.paint_quad(PaintQuad {
+                bounds: Bounds::new(
+                    point(bounds.origin.x + px(split_w), bounds.origin.y),
+                    size(px(right_w), bounds.size.height),
+                ),
+                corner_radii: Corners {
+                    top_left: px(0.0),
+                    bottom_left: px(0.0),
+                    top_right: px(right_r),
+                    bottom_right: px(right_r),
+                },
+                background: linear_gradient(
+                    90.0,
+                    linear_color_stop(peak, 0.0),
+                    linear_color_stop(clear, 1.0),
+                ),
+                border_widths: Edges::all(px(0.0)),
+                border_color: transparent_black(),
+                border_style: BorderStyle::Solid,
+            });
+
+            // 3. Subtle 1px horizontal micro-striations (<= 18 lines, clipped inside rounded corners)
+            if h >= 8.0 && w >= 12.0 {
+                let count = ((h / 4.5).floor() as usize).clamp(2, 18);
+                let striation_color = if theme.mode == ThemeMode::Dark {
+                    hexa(0xffffff06)
+                } else {
+                    hexa(0x12161f08)
+                };
+                let mut pb = PathBuilder::stroke(px(1.0));
+                let usable_h = (h - 4.0).max(1.0);
+                let step = usable_h / count as f32;
+                let mut any_line = false;
+                for idx in 0..count {
+                    let ly = 2.0 + (idx as f32 + 0.5) * step;
+                    let dist_edge = ly.min(h - ly);
+                    let corner_inset = if dist_edge < r {
+                        let dy = r - dist_edge;
+                        (r - (r * r - dy * dy).max(0.0).sqrt()) + 1.5
+                    } else {
+                        1.5
+                    };
+                    let x0 = corner_inset;
+                    let x1 = w - corner_inset;
+                    if x1 - x0 > 3.0 {
+                        pb.move_to(point(bounds.origin.x + px(x0), bounds.origin.y + px(ly)));
+                        pb.line_to(point(bounds.origin.x + px(x1), bounds.origin.y + px(ly)));
+                        any_line = true;
+                    }
+                }
+                if any_line && let Ok(path) = pb.build() {
+                    window.paint_path(path, striation_color);
+                }
+            }
+
+            // 4. Deep top inset carve + crisp bottom catchlight
+            let insets = if theme.mode == ThemeMode::Dark {
+                [
+                    BoxShadow {
+                        color: hexa(0x000000cc),
+                        offset: point(px(0.0), px(2.5)),
+                        blur_radius: px(7.0),
+                        spread_radius: px(0.0),
+                        inset: true,
+                    },
+                    BoxShadow {
+                        color: hexa(0xffffff24),
+                        offset: point(px(0.0), px(-1.0)),
+                        blur_radius: px(0.8),
+                        spread_radius: px(0.0),
+                        inset: true,
+                    },
+                ]
+            } else {
+                [
+                    BoxShadow {
+                        color: hexa(0x12161f28),
+                        offset: point(px(0.0), px(2.0)),
+                        blur_radius: px(5.0),
+                        spread_radius: px(0.0),
+                        inset: true,
+                    },
+                    BoxShadow {
+                        color: hexa(0xffffffcc),
+                        offset: point(px(0.0), px(-1.0)),
+                        blur_radius: px(0.8),
+                        spread_radius: px(0.0),
+                        inset: true,
+                    },
+                ]
+            };
+            window.paint_inset_shadows(bounds, corners, &insets);
+
+            // 5. Outer rim
+            paint_rounded_rim(bounds, corners, theme.metal_rim, window);
+        }
+        OpticalMaterial::SoftCapLens { sapphire } => {
+            let (base_top, base_bottom, caustic, rim, crescent_hi) = if sapphire {
+                (
+                    theme.lens_sapphire_top,
+                    theme.lens_sapphire_bottom,
+                    theme.lens_sapphire_caustic,
+                    theme.lens_sapphire_rim,
+                    hexa(0xffffffa8),
+                )
+            } else {
+                (
+                    theme.lens_white_top,
+                    theme.lens_white_bottom,
+                    theme.lens_white_caustic,
+                    theme.lens_white_rim,
+                    hexa(0xffffffb8),
+                )
+            };
+
+            // 1. Convex lens base gradient
+            window.paint_quad(PaintQuad {
+                bounds,
+                corner_radii: corners,
+                background: linear_gradient(
+                    180.0,
+                    linear_color_stop(base_top, 0.0),
+                    linear_color_stop(base_bottom, 1.0),
+                ),
+                border_widths: Edges::all(px(0.0)),
+                border_color: transparent_black(),
+                border_style: BorderStyle::Solid,
+            });
+
+            // 2. Upper-left specular crescent (inset 1.5px, top 46% height)
+            if w > 5.0 && h > 5.0 {
+                let cap_h = ((h - 3.0) * 0.46).max(2.0);
+                let cap_w = (w - 3.0).max(2.0);
+                let cap_top_r = ((r - 1.5).max(0.0)).min(cap_h).min(cap_w * 0.5);
+                let cap_bot_r = (r * 0.35).min(cap_h * 0.5).min(cap_w * 0.5);
+                let cap_bounds = Bounds::new(
+                    point(bounds.origin.x + px(1.5), bounds.origin.y + px(1.5)),
+                    size(px(cap_w), px(cap_h)),
+                );
+                window.paint_quad(PaintQuad {
+                    bounds: cap_bounds,
+                    corner_radii: Corners {
+                        top_left: px(cap_top_r),
+                        top_right: px(cap_top_r),
+                        bottom_left: px(cap_bot_r),
+                        bottom_right: px(cap_bot_r),
+                    },
+                    background: linear_gradient(
+                        170.0,
+                        linear_color_stop(crescent_hi, 0.0),
+                        linear_color_stop(hexa(0xffffff00), 1.0),
+                    ),
+                    border_widths: Edges::all(px(0.0)),
+                    border_color: transparent_black(),
+                    border_style: BorderStyle::Solid,
+                });
+            }
+
+            // 3. Lower-right caustic inset bounce + top catchlight
+            let insets = [
+                BoxShadow {
+                    color: caustic,
+                    offset: point(px(-1.5), px(-2.5)),
+                    blur_radius: px(5.0),
+                    spread_radius: px(0.0),
+                    inset: true,
+                },
+                BoxShadow {
+                    color: if sapphire {
+                        hexa(0xffffff99)
+                    } else {
+                        hexa(0xffffffcc)
+                    },
+                    offset: point(px(0.0), px(1.0)),
+                    blur_radius: px(1.5),
+                    spread_radius: px(0.0),
+                    inset: true,
+                },
+            ];
+            window.paint_inset_shadows(bounds, corners, &insets);
+
+            // 4. Crisp lens rim
+            paint_rounded_rim(bounds, corners, rim, window);
+        }
+    }
+}
+
+/// Reusable `.absolute().inset_0()` canvas backdrop implementing all 4 Tahoe optical materials
+/// (`LiquidGlass`, `AuroFlow`, `BrushedMetal`, `SoftCapLens`), respecting `theme.reduce_transparency`.
+///
+/// Place as the first child of a `.relative()` container so foreground content renders cleanly on top.
+pub fn optical_surface_backdrop(
+    material: OpticalMaterial,
+    radius: f32,
+    theme: &KinoTheme,
+) -> AnyElement {
+    let theme_copy = *theme;
+    canvas(
+        |_bounds, _window, _cx| (),
+        move |bounds, (), window, _cx| {
+            paint_optical_surface(bounds, radius, material, true, &theme_copy, window);
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
+/// Internal variant that skips outer drop shadows because the wrapping `Div` applies
+/// `optical_drop_shadows(...)` directly (so shadows survive `.overflow_hidden()` on the outer `Div`).
+fn optical_surface_backdrop_inner(
+    material: OpticalMaterial,
+    radius: f32,
+    theme: &KinoTheme,
+) -> AnyElement {
+    let theme_copy = *theme;
+    canvas(
+        |_bounds, _window, _cx| (),
+        move |bounds, (), window, _cx| {
+            paint_optical_surface(bounds, radius, material, false, &theme_copy, window);
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
 }
 
 /// Builds a multi-layer Tahoe Liquid Glass shadow stack:
@@ -36,28 +868,27 @@ pub fn glass_shadows(glow: Option<Hsla>, deep: bool, theme: &KinoTheme) -> Vec<B
             inset: false,
         }];
     }
-    let mut shadows = vec![
-        BoxShadow {
-            color: theme.glass_specular,
-            offset: point(px(0.0), px(1.0)),
-            blur_radius: px(1.0),
-            spread_radius: px(0.0),
-            inset: true,
+    let mut shadows = optical_drop_shadows(
+        OpticalMaterial::LiquidGlass {
+            sheet: deep,
+            over_stage: false,
         },
-        BoxShadow {
-            color: theme.glass_shadow,
-            offset: point(px(0.0), px(if deep { 14.0 } else { 6.0 })),
-            blur_radius: px(if deep { 30.0 } else { 14.0 }),
-            spread_radius: px(if deep { -6.0 } else { -3.0 }),
-            inset: false,
-        },
-    ];
+        deep,
+        theme,
+    );
+    shadows.push(BoxShadow {
+        color: theme.glass_specular,
+        offset: point(px(0.0), px(1.2)),
+        blur_radius: px(1.8),
+        spread_radius: px(0.0),
+        inset: true,
+    });
     if let Some(glow_color) = glow {
         shadows.push(BoxShadow {
             color: glow_color,
-            offset: point(px(0.0), px(-3.0)),
-            blur_radius: px(10.0),
-            spread_radius: px(0.0),
+            offset: point(px(0.0), px(-5.0)),
+            blur_radius: px(14.0),
+            spread_radius: px(0.5),
             inset: true,
         });
     }
@@ -66,74 +897,66 @@ pub fn glass_shadows(glow: Option<Hsla>, deep: bool, theme: &KinoTheme) -> Vec<B
 
 /// Floating smoked Tahoe Liquid Glass pod (partitioned topbar capsules, floating bars).
 pub fn liquid_glass_pod(theme: &KinoTheme, radius: f32) -> Div {
-    let mut pod = div()
+    let mat = OpticalMaterial::LiquidGlass {
+        sheet: false,
+        over_stage: false,
+    };
+    div()
         .h(px(Geometry::BTN_H))
         .rounded(px(radius))
-        .bg(linear_gradient(
-            180.0,
-            linear_color_stop(theme.glass_top, 0.0),
-            linear_color_stop(theme.glass_bottom, 1.0),
-        ))
-        .border_1()
-        .border_color(theme.glass_rim)
-        .shadow(glass_shadows(None, false, theme))
+        .relative()
+        .shadow(optical_drop_shadows(mat, false, theme))
         .flex()
         .flex_row()
         .items_center()
         .gap(px(4.0))
-        .px(px(6.0));
-    if !theme.reduce_transparency {
-        pod = pod.relative();
-    }
-    pod
+        .px(px(6.0))
+        .child(optical_surface_backdrop_inner(mat, radius, theme))
+}
+
+/// Floating smoked Tahoe Liquid Glass pod tailored for dark stage backdrops (Home over dark video
+/// stays smoked translucent crystal in both Dark and Light modes).
+pub fn liquid_glass_stage_pod(theme: &KinoTheme, radius: f32) -> Div {
+    let mat = OpticalMaterial::LiquidGlass {
+        sheet: false,
+        over_stage: true,
+    };
+    div()
+        .h(px(Geometry::BTN_H))
+        .rounded(px(radius))
+        .relative()
+        .shadow(optical_drop_shadows(mat, false, theme))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .px(px(6.0))
+        .child(optical_surface_backdrop_inner(mat, radius, theme))
 }
 
 /// Elevated Tahoe Liquid Glass sheet (Pull-Up Videos Vault, Redo Popover, Inspector surfaces).
 pub fn liquid_glass_sheet(theme: &KinoTheme, radius: f32) -> Div {
+    let mat = OpticalMaterial::LiquidGlass {
+        sheet: true,
+        over_stage: false,
+    };
     div()
         .rounded(px(radius))
-        .bg(linear_gradient(
-            180.0,
-            linear_color_stop(theme.glass_top, 0.0),
-            linear_color_stop(theme.glass_bottom, 1.0),
-        ))
-        .border_1()
-        .border_color(theme.glass_rim)
-        .shadow(glass_shadows(None, true, theme))
+        .relative()
+        .shadow(optical_drop_shadows(mat, true, theme))
+        .child(optical_surface_backdrop_inner(mat, radius, theme))
 }
 
-/// Brushed dark obsidian metal recessed well (segmented tracks, machined composers, timeline tray).
+/// Brushed obsidian/anodized metal recessed well (segmented tracks, machined composers, timeline tray).
 pub fn machined_well(theme: &KinoTheme, radius: f32) -> Div {
-    let shadows = vec![
-        BoxShadow {
-            color: theme.metal_inset,
-            offset: point(px(0.0), px(2.0)),
-            blur_radius: px(5.0),
-            spread_radius: px(0.0),
-            inset: true,
-        },
-        BoxShadow {
-            color: theme.glass_specular.opacity(0.32),
-            offset: point(px(0.0), px(-1.0)),
-            blur_radius: px(0.5),
-            spread_radius: px(0.0),
-            inset: true,
-        },
-    ];
+    let mat = OpticalMaterial::BrushedMetal;
     div()
         .rounded(px(radius))
-        .bg(linear_gradient(
-            180.0,
-            linear_color_stop(theme.metal_top, 0.0),
-            linear_color_stop(theme.metal_bottom, 1.0),
-        ))
-        .border_1()
-        .border_color(theme.metal_rim)
-        .shadow(shadows)
+        .relative()
+        .child(optical_surface_backdrop_inner(mat, radius, theme))
 }
 
-/// Dimensional optical crystal button with vertical gradient, top specular catchlight,
-/// and optional bottom internal backlight glow (`Sapphire`, `SeaGlass`, `Amber`, `Neutral`).
+/// Dimensional optical crystal button rendered with `AuroFlow` (or `LiquidGlass` for `Neutral`).
 pub fn crystal_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -141,57 +964,28 @@ pub fn crystal_button(
     height: f32,
     theme: &KinoTheme,
 ) -> Stateful<Div> {
-    let (top, bottom, rim, glow, fg) = match tone {
+    let (mat, fg) = match tone {
         CrystalTone::Neutral => (
-            theme.glass_top,
-            theme.glass_bottom,
-            theme.glass_rim,
-            None,
+            OpticalMaterial::LiquidGlass {
+                sheet: false,
+                over_stage: false,
+            },
             theme.fg0,
         ),
-        CrystalTone::Sapphire => (
-            theme.sapphire_top,
-            theme.sapphire_bottom,
-            theme.sapphire_rim,
-            Some(theme.sapphire_glow),
-            theme.sapphire_ink,
-        ),
-        CrystalTone::SeaGlass => (
-            theme.lock_top,
-            theme.lock_bottom,
-            theme.lock_rim,
-            Some(theme.lock_glow),
-            theme.lock_ink,
-        ),
-        CrystalTone::Amber => (
-            theme.redo_top,
-            theme.redo_bottom,
-            theme.redo_rim,
-            Some(theme.redo_glow),
-            theme.redo_ink,
-        ),
-        CrystalTone::Crimson => (
-            theme.rec.opacity(0.85),
-            theme.rec,
-            theme.rec,
-            Some(theme.rec.opacity(0.45)),
-            theme.on_rec,
-        ),
+        CrystalTone::Sapphire => (OpticalMaterial::AuroFlow(tone), theme.sapphire_ink),
+        CrystalTone::SeaGlass => (OpticalMaterial::AuroFlow(tone), theme.lock_ink),
+        CrystalTone::Amber => (OpticalMaterial::AuroFlow(tone), theme.redo_ink),
+        CrystalTone::Crimson => (OpticalMaterial::AuroFlow(tone), theme.on_rec),
     };
+    let tall = height >= Geometry::BTN_PRIMARY_H;
 
     div()
         .id(id)
         .h(px(height))
         .px(px(14.0))
         .rounded(px(999.0))
-        .bg(linear_gradient(
-            180.0,
-            linear_color_stop(top, 0.0),
-            linear_color_stop(bottom, 1.0),
-        ))
-        .border_1()
-        .border_color(rim)
-        .shadow(glass_shadows(glow, false, theme))
+        .relative()
+        .shadow(optical_drop_shadows(mat, tall, theme))
         .text_color(fg)
         .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
         .font_weight(FontWeight::SEMIBOLD)
@@ -203,7 +997,8 @@ pub fn crystal_button(
         .gap(px(7.0))
         .cursor_pointer()
         .hover(|s| s.opacity(0.94))
-        .active(|s| s.opacity(0.82))
+        .active(|s| s.opacity(0.84))
+        .child(optical_surface_backdrop_inner(mat, 999.0, theme))
         .child(label.into())
 }
 
@@ -227,53 +1022,39 @@ pub fn morphing_glass_control(
     let label_w = (expanded_label_w * t).max(0.0);
     let show_label = t > 0.04;
 
-    let (top, bottom, rim, glow, fg) = if active {
+    let (backdrop_mat, fg) = if active {
         match tone {
             CrystalTone::Sapphire => (
-                theme.sapphire_top,
-                theme.sapphire_bottom,
-                theme.sapphire_rim,
-                Some(theme.sapphire_glow),
+                Some(OpticalMaterial::AuroFlow(CrystalTone::Sapphire)),
                 theme.sapphire_ink,
             ),
             CrystalTone::SeaGlass => (
-                theme.lock_top,
-                theme.lock_bottom,
-                theme.lock_rim,
-                Some(theme.lock_glow),
+                Some(OpticalMaterial::AuroFlow(CrystalTone::SeaGlass)),
                 theme.lock_ink,
             ),
             CrystalTone::Amber => (
-                theme.redo_top,
-                theme.redo_bottom,
-                theme.redo_rim,
-                Some(theme.redo_glow),
+                Some(OpticalMaterial::AuroFlow(CrystalTone::Amber)),
                 theme.redo_ink,
             ),
-            _ => (
-                theme.dock_pill_active,
-                theme.glass_bottom,
-                theme.sapphire_rim,
-                Some(theme.sapphire_glow),
-                theme.fg0,
+            CrystalTone::Crimson => (
+                Some(OpticalMaterial::AuroFlow(CrystalTone::Crimson)),
+                theme.on_rec,
+            ),
+            CrystalTone::Neutral => (
+                Some(OpticalMaterial::AuroFlow(CrystalTone::Sapphire)),
+                theme.sapphire_ink,
             ),
         }
     } else if t > 0.05 {
         (
-            theme.glass_top,
-            theme.glass_bottom,
-            theme.glass_rim,
-            None,
+            Some(OpticalMaterial::LiquidGlass {
+                sheet: false,
+                over_stage: false,
+            }),
             theme.fg0,
         )
     } else {
-        (
-            hsla(0.0, 0.0, 0.0, 0.0),
-            hsla(0.0, 0.0, 0.0, 0.0),
-            hsla(0.0, 0.0, 0.0, 0.0),
-            None,
-            theme.fg_mid,
-        )
+        (None, theme.fg_mid)
     };
 
     let mut btn = div()
@@ -281,14 +1062,7 @@ pub fn morphing_glass_control(
         .h(px(28.0))
         .px(px(8.0 + 4.0 * t))
         .rounded(px(999.0))
-        .bg(linear_gradient(
-            180.0,
-            linear_color_stop(top, 0.0),
-            linear_color_stop(bottom, 1.0),
-        ))
-        .border_1()
-        .border_color(rim)
-        .when(active || t > 0.12, |el| el.shadow(glass_shadows(glow, false, theme)))
+        .relative()
         .flex()
         .flex_row()
         .items_center()
@@ -296,9 +1070,20 @@ pub fn morphing_glass_control(
         .gap(px(if show_label { 6.0 * t } else { 0.0 }))
         .text_color(fg)
         .text_size(px(12.0))
-        .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
-        .child(icon);
+        .font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .cursor_pointer();
+
+    if let Some(mat) = backdrop_mat {
+        btn = btn
+            .shadow(optical_drop_shadows(mat, false, theme))
+            .child(optical_surface_backdrop_inner(mat, 999.0, theme));
+    }
+
+    btn = btn.child(icon);
 
     if show_label {
         btn = btn.child(
@@ -314,7 +1099,8 @@ pub fn morphing_glass_control(
     btn
 }
 
-/// Optical Liquid Glass switch (`S1`) with smooth animated thumb slide (`slide_t in [0.0, 1.0]`).
+/// Optical Liquid Glass switch (`Pen S1`: `56x30`, `r=999`, `pad=3`, ON = `AuroFlow(SeaGlass)`,
+/// OFF = `BrushedMetal`, thumb = `24x24` `SoftCapLens` white crystal lens).
 pub fn optical_glass_switch(
     id: impl Into<ElementId>,
     checked: bool,
@@ -322,136 +1108,209 @@ pub fn optical_glass_switch(
     theme: &KinoTheme,
 ) -> Stateful<Div> {
     let t = slide_t.clamp(0.0, 1.0);
-    let track_bg = if checked {
-        linear_gradient(
-            180.0,
-            linear_color_stop(theme.lock_top, 0.0),
-            linear_color_stop(theme.lock_bottom, 1.0),
-        )
+    let track_mat = if checked {
+        OpticalMaterial::AuroFlow(CrystalTone::SeaGlass)
     } else {
-        linear_gradient(
-            180.0,
-            linear_color_stop(theme.metal_top, 0.0),
-            linear_color_stop(theme.metal_bottom, 1.0),
-        )
+        OpticalMaterial::BrushedMetal
     };
-    let track_rim = if checked {
-        theme.lock_rim
-    } else {
-        theme.metal_rim
-    };
-    let knob_left = 2.0 + 18.0 * t;
+    let thumb_mat = OpticalMaterial::SoftCapLens { sapphire: false };
+    let knob_left = 3.0 + 26.0 * t;
 
     div()
         .id(id)
-        .w(px(42.0))
-        .h(px(24.0))
+        .w(px(56.0))
+        .h(px(30.0))
         .rounded(px(999.0))
         .relative()
-        .bg(track_bg)
-        .border_1()
-        .border_color(track_rim)
-        .shadow(vec![
-            BoxShadow {
-                color: theme.metal_inset,
-                offset: point(px(0.0), px(1.5)),
-                blur_radius: px(4.0),
-                spread_radius: px(0.0),
-                inset: true,
-            },
-            BoxShadow {
-                color: if checked {
-                    theme.lock_glow
-                } else {
-                    hsla(0.0, 0.0, 0.0, 0.0)
-                },
-                offset: point(px(0.0), px(-2.0)),
-                blur_radius: px(6.0),
-                spread_radius: px(0.0),
-                inset: true,
-            },
-        ])
+        .shadow(optical_drop_shadows(track_mat, false, theme))
         .cursor_pointer()
+        .child(optical_surface_backdrop_inner(track_mat, 999.0, theme))
         .child(
             div()
                 .absolute()
-                .top(px(2.0))
+                .top(px(3.0))
                 .left(px(knob_left))
-                .w(px(18.0))
-                .h(px(18.0))
+                .w(px(24.0))
+                .h(px(24.0))
                 .rounded(px(999.0))
-                .bg(linear_gradient(
-                    180.0,
-                    linear_color_stop(hexa(0xffffffff), 0.0),
-                    linear_color_stop(hexa(0xdce5f2ff), 1.0),
-                ))
-                .shadow(vec![BoxShadow {
-                    color: hexa(0x00000055),
-                    offset: point(px(0.0), px(2.0)),
-                    blur_radius: px(5.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                }]),
+                .shadow(optical_drop_shadows(thumb_mat, false, theme))
+                .child(optical_surface_backdrop_inner(thumb_mat, 999.0, theme)),
         )
 }
 
-/// Optical recessed brushed-metal slider with sapphire light rail and crystal lens thumb.
-pub fn optical_glass_slider(
-    value_fraction: f32,
-    width: f32,
+/// Paints Pen S2 continuous recessed brushed-metal slider groove (`10px`), luminous sapphire rail
+/// (`0.0` width when `frac == 0.0`), and `34x24` domed `SoftCapLens` crystal thumb.
+fn paint_optical_slider_track(
+    bounds: Bounds<Pixels>,
+    frac: f32,
     theme: &KinoTheme,
-) -> Div {
-    let frac = value_fraction.clamp(0.0, 1.0);
-    let track_w = width.max(60.0);
-    let fill_w = (track_w * frac).clamp(6.0, track_w);
-    let thumb_left = (track_w * frac - 7.0).clamp(0.0, (track_w - 14.0).max(0.0));
+    window: &mut Window,
+) {
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    if w <= 12.0 || h <= 4.0 {
+        return;
+    }
 
-    div()
-        .w(px(track_w))
-        .h(px(18.0))
+    let frac = frac.clamp(0.0, 1.0);
+    let groove_h = 10.0_f32;
+    let groove_y = (h - groove_h) * 0.5;
+    let groove_bounds = Bounds::new(
+        point(bounds.origin.x, bounds.origin.y + px(groove_y)),
+        size(px(w), px(groove_h)),
+    );
+
+    // 1. 10px BrushedMetal recessed groove
+    paint_optical_surface(
+        groove_bounds,
+        999.0,
+        OpticalMaterial::BrushedMetal,
+        false,
+        theme,
+        window,
+    );
+
+    // 2. Luminous sapphire continuous rail (exact 0.0 width when frac == 0, zero phantom fill)
+    if frac > 0.001 {
+        let thumb_w = 34.0_f32.min(w * 0.45);
+        let travel = (w - thumb_w).max(0.0);
+        let thumb_center_x = thumb_w * 0.5 + travel * frac;
+        let fill_w = (thumb_center_x - 1.0).clamp(4.0, (w - 2.0).max(4.0));
+        let rail_h = 8.0_f32;
+        let rail_bounds = Bounds::new(
+            point(bounds.origin.x + px(1.0), bounds.origin.y + px(groove_y + 1.0)),
+            size(px(fill_w), px(rail_h)),
+        );
+        let rail_bg = if theme.reduce_transparency {
+            linear_gradient(
+                90.0,
+                linear_color_stop(theme.sapphire_top, 0.0),
+                linear_color_stop(theme.accent, 1.0),
+            )
+        } else {
+            linear_gradient(
+                90.0,
+                linear_color_stop(hex(0x286ce0), 0.0),
+                linear_color_stop(hex(0x76c8ff), 1.0),
+            )
+        };
+        window.paint_quad(PaintQuad {
+            bounds: rail_bounds,
+            corner_radii: Corners::all(px(rail_h * 0.5)),
+            background: rail_bg,
+            border_widths: Edges::all(px(0.0)),
+            border_color: transparent_black(),
+            border_style: BorderStyle::Solid,
+        });
+    }
+
+    // 3. 34x24 domed SoftCapLens crystal thumb
+    let thumb_w = 34.0_f32.min(w * 0.45);
+    let thumb_h = 24.0_f32.min(h);
+    let thumb_left = (w - thumb_w).max(0.0) * frac;
+    let thumb_top = (h - thumb_h) * 0.5;
+    let thumb_bounds = Bounds::new(
+        point(
+            bounds.origin.x + px(thumb_left),
+            bounds.origin.y + px(thumb_top),
+        ),
+        size(px(thumb_w), px(thumb_h)),
+    );
+    paint_optical_surface(
+        thumb_bounds,
+        999.0,
+        OpticalMaterial::SoftCapLens { sapphire: false },
+        true,
+        theme,
+        window,
+    );
+}
+
+/// Computes normalized `[0.0, 1.0]` slider fraction from a pointer x coordinate inside `bounds`.
+#[inline]
+fn slider_fraction_for_pointer(bounds: Bounds<Pixels>, pointer_x: Pixels) -> f32 {
+    let w = f32::from(bounds.size.width);
+    let thumb_w = 34.0_f32.min(w * 0.45);
+    let travel = (w - thumb_w).max(1.0);
+    let rel_x = f32::from(pointer_x) - f32::from(bounds.origin.x) - thumb_w * 0.5;
+    (rel_x / travel).clamp(0.0, 1.0)
+}
+
+/// Optical recessed brushed-metal slider (`Pen S2`: `h=28`, `10px` `BrushedMetal` groove,
+/// sapphire gradient rail with `0.0` width at `0%`, and `34x24` `SoftCapLens` crystal thumb).
+pub fn optical_glass_slider(value_fraction: f32, width: f32, theme: &KinoTheme) -> Div {
+    let frac = value_fraction.clamp(0.0, 1.0);
+    let track_w = width.max(72.0);
+    let theme_copy = *theme;
+
+    div().w(px(track_w)).h(px(28.0)).relative().child(
+        canvas(
+            |_bounds, _window, _cx| (),
+            move |bounds, (), window, _cx| {
+                paint_optical_slider_track(bounds, frac, &theme_copy, window);
+            },
+        )
+        .size_full(),
+    )
+}
+
+/// Interactive `Pen S2` optical glass slider supporting both instant click-to-seek and smooth
+/// pointer drag scrubbing. Pass `width: None` to stretch responsively to `w_full()`.
+pub fn optical_glass_slider_interactive(
+    id: impl Into<ElementId>,
+    value_fraction: f32,
+    width: Option<f32>,
+    theme: &KinoTheme,
+    on_change: impl Fn(f32, &mut Window, &mut gpui::App) + 'static,
+) -> Stateful<Div> {
+    let frac = value_fraction.clamp(0.0, 1.0);
+    let theme_copy = *theme;
+    let last_bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
+    let on_change = Rc::new(on_change);
+
+    let paint_bounds = Rc::clone(&last_bounds);
+    let down_bounds = Rc::clone(&last_bounds);
+    let move_bounds = Rc::clone(&last_bounds);
+    let down_cb = Rc::clone(&on_change);
+    let move_cb = Rc::clone(&on_change);
+
+    let mut container = div()
+        .id(id)
+        .h(px(28.0))
         .relative()
-        .flex()
-        .items_center()
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+            if let Some(bounds) = down_bounds.get() {
+                let next = slider_fraction_for_pointer(bounds, event.position.x);
+                down_cb(next, window, cx);
+            }
+        })
+        .on_mouse_move(move |event, window, cx| {
+            if event.dragging()
+                && let Some(bounds) = move_bounds.get()
+            {
+                let next = slider_fraction_for_pointer(bounds, event.position.x);
+                move_cb(next, window, cx);
+            }
+        })
         .child(
-            machined_well(theme, 999.0)
-                .w_full()
-                .h(px(6.0))
-                .overflow_hidden()
-                .child(
-                    div()
-                        .w(px(fill_w))
-                        .h_full()
-                        .rounded(px(999.0))
-                        .bg(linear_gradient(
-                            90.0,
-                            linear_color_stop(theme.sapphire_top, 0.0),
-                            linear_color_stop(theme.accent, 1.0),
-                        )),
-                ),
-        )
-        .child(
-            div()
-                .absolute()
-                .top(px(2.0))
-                .left(px(thumb_left))
-                .w(px(14.0))
-                .h(px(14.0))
-                .rounded(px(999.0))
-                .bg(linear_gradient(
-                    180.0,
-                    linear_color_stop(hexa(0xffffffff), 0.0),
-                    linear_color_stop(hexa(0xd8e4f5ff), 1.0),
-                ))
-                .border_1()
-                .border_color(theme.sapphire_rim)
-                .shadow(vec![BoxShadow {
-                    color: hexa(0x00000066),
-                    offset: point(px(0.0), px(2.0)),
-                    blur_radius: px(6.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                }]),
-        )
+            canvas(
+                move |bounds, _window, _cx| {
+                    paint_bounds.set(Some(bounds));
+                },
+                move |bounds, (), window, _cx| {
+                    paint_optical_slider_track(bounds, frac, &theme_copy, window);
+                },
+            )
+            .size_full(),
+        );
+
+    container = match width {
+        Some(w) => container.w(px(w.max(72.0))),
+        None => container.w_full().min_w(px(96.0)),
+    };
+
+    container
 }
 
 /// Semantic chip tone for `badge_chip`.
@@ -483,30 +1342,20 @@ pub fn top_button(
     crystal_button(id, label, tone, Geometry::BTN_H, theme)
 }
 
-/// Compact worded button for inline actions (`BTN_COMPACT_H = 32px`, Liquid Glass pill).
+/// Compact worded button for inline actions (`BTN_COMPACT_H = 32px`, Liquid Glass / AuroFlow pill).
 pub fn compact_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     active: bool,
     theme: &KinoTheme,
 ) -> Stateful<Div> {
-    let border = if active {
-        theme.sapphire_rim
+    let mat = if active {
+        OpticalMaterial::AuroFlow(CrystalTone::Sapphire)
     } else {
-        theme.glass_rim
-    };
-    let bg = if active {
-        linear_gradient(
-            180.0,
-            linear_color_stop(theme.sapphire_top, 0.0),
-            linear_color_stop(theme.sapphire_bottom, 1.0),
-        )
-    } else {
-        linear_gradient(
-            180.0,
-            linear_color_stop(theme.glass_top, 0.0),
-            linear_color_stop(theme.glass_bottom, 1.0),
-        )
+        OpticalMaterial::LiquidGlass {
+            sheet: false,
+            over_stage: false,
+        }
     };
     let fg = if active { theme.sapphire_ink } else { theme.fg0 };
 
@@ -515,19 +1364,13 @@ pub fn compact_button(
         .h(px(Geometry::BTN_COMPACT_H))
         .px(px(12.0))
         .rounded(px(999.0))
+        .relative()
+        .shadow(optical_drop_shadows(mat, false, theme))
         .flex()
         .flex_row()
         .items_center()
         .justify_center()
         .gap(px(Geometry::GAP))
-        .bg(bg)
-        .border_1()
-        .border_color(border)
-        .shadow(glass_shadows(
-            active.then_some(theme.sapphire_glow),
-            false,
-            theme,
-        ))
         .text_color(fg)
         .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
         .font_weight(if active {
@@ -538,7 +1381,8 @@ pub fn compact_button(
         .whitespace_nowrap()
         .cursor_pointer()
         .hover(|s| s.opacity(0.92))
-        .active(|s| s.opacity(0.82))
+        .active(|s| s.opacity(0.84))
+        .child(optical_surface_backdrop_inner(mat, 999.0, theme))
         .child(label.into())
 }
 
@@ -558,7 +1402,8 @@ pub fn solid_button(
     crystal_button(id, label, CrystalTone::Sapphire, height, theme)
 }
 
-/// Brand yellow CTA button (`Pick A`, highlighted confirm). Always pairs `#f7d417` with fixed `#121212` ink.
+/// Highlighted primary action crystal pill (`Pick 1`, `Pick 2`, decision confirm).
+/// Uses `AuroFlow(CrystalTone::Sapphire)` rounded crystal pill instead of flat yellow rectangles.
 pub fn yellow_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -570,28 +1415,9 @@ pub fn yellow_button(
     } else {
         Geometry::BTN_H
     };
-
-    div()
-        .id(id)
-        .h(px(height))
-        .px(px(15.0))
-        .rounded(px(Geometry::RADIUS_CHROME))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .gap(px(Geometry::GAP))
-        .bg(theme.yellow)
-        .border_1()
-        .border_color(theme.yellow)
-        .text_color(theme.on_yellow)
+    crystal_button(id, label, CrystalTone::Sapphire, height, theme)
+        .px(px(16.0))
         .text_size(px(Geometry::TEXT_BODY))
-        .font_weight(FontWeight::SEMIBOLD)
-        .whitespace_nowrap()
-        .cursor_pointer()
-        .hover(|s| s.opacity(0.92))
-        .active(|s| s.opacity(0.82))
-        .child(label.into())
 }
 
 /// Topbar icon-only glass button (`ICON_BTN_W` responsive width x `BTN_H = 34px`).
@@ -637,50 +1463,47 @@ pub fn icon_button(
         .child(glyph.into())
 }
 
-/// Single option inside `segmented_control`. Uses calm smoked optical crystal pill (never flat white).
+/// Single option inside `segmented_control`. Active segment uses `AuroFlow(Sapphire)` with crisp
+/// white bold text in both Dark and Light modes.
 pub fn segment_item(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     active: bool,
     theme: &KinoTheme,
 ) -> Stateful<Div> {
-    let fg = if active { theme.fg0 } else { theme.fg1 };
+    let fg = if active { hex(0xffffff) } else { theme.fg1 };
 
     let mut el = div()
         .id(id)
         .h_full()
         .px(px(12.0))
         .rounded(px(999.0))
+        .relative()
         .flex()
         .items_center()
         .justify_center()
         .text_color(fg)
         .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
         .font_weight(if active {
-            FontWeight::SEMIBOLD
+            FontWeight::BOLD
         } else {
             FontWeight::MEDIUM
         })
         .whitespace_nowrap()
-        .cursor_pointer()
-        .child(label.into());
+        .cursor_pointer();
 
     if active {
+        let mat = OpticalMaterial::AuroFlow(CrystalTone::Sapphire);
         el = el
-            .bg(linear_gradient(
-                180.0,
-                linear_color_stop(theme.glass_top, 0.0),
-                linear_color_stop(theme.glass_bottom, 1.0),
-            ))
-            .border_1()
-            .border_color(theme.glass_rim)
-            .shadow(glass_shadows(Some(theme.sapphire_glow.opacity(0.45)), false, theme));
+            .shadow(optical_drop_shadows(mat, false, theme))
+            .child(optical_surface_backdrop_inner(mat, 999.0, theme));
     } else {
         let hover_bg = theme.dock_pill_bg;
-        el = el.hover(move |s| s.bg(hover_bg));
+        let hover_fg = theme.fg0;
+        el = el.hover(move |s| s.bg(hover_bg).text_color(hover_fg));
     }
 
-    el
+    el.child(label.into())
 }
 
 /// Recessed brushed-obsidian metal segmented switcher (`Mine | Tests | Trash`, `Library | References`).
@@ -757,12 +1580,21 @@ pub fn badge_chip(
     let (bg, fg, border, agent_bar) = match tone {
         ChipTone::Neutral => (theme.bg1, theme.fg1, theme.line_soft, None),
         ChipTone::Yellow => {
-            let fg = if theme.mode == ThemeMode::Dark {
-                theme.redo_ink
+            if theme.mode == ThemeMode::Dark {
+                (
+                    theme.auro_tungsten_pool.opacity(0.26),
+                    theme.redo_ink,
+                    theme.auro_tungsten_rim.opacity(0.65),
+                    None,
+                )
             } else {
-                theme.needs_orange
-            };
-            (theme.redo_glow, fg, theme.redo_rim, None)
+                (
+                    hexa(0xbd64181f),
+                    hex(0x9a4b0b),
+                    hexa(0xbd641866),
+                    None,
+                )
+            }
         }
         ChipTone::Ok => (theme.lock_glow.opacity(0.45), theme.ok, theme.lock_rim, None),
         ChipTone::Error => (theme.bg1, theme.err, theme.err, None),
@@ -837,11 +1669,12 @@ pub fn card_panel(theme: &KinoTheme, glass: bool) -> Div {
 
 /// Under-stage agent voice line locked strictly to the video frame's left and right edges.
 ///
-/// Working state: yellow text in dark mode, `#121212` black text on `#f7d417` yellow fill in light mode.
-/// Idle state: small, quiet `fg_mid` text with no yellow highlight box.
+/// Working state: clearer responsive headline (`15-17px` semibold/bold via `window_w`) with a
+/// sapphire accent bar.
+/// Idle state: quiet and smaller (`13px`) `fg1` text with no highlight bar.
 pub fn voice_banner(
     voice: &VoiceState,
-    _window_w: f32,
+    window_w: f32,
     compact: bool,
     trailing: Option<AnyElement>,
     theme: &KinoTheme,
@@ -865,17 +1698,23 @@ pub fn voice_banner(
         voice.working || voice.active_render.is_some() || voice.inline_confirm_prompt.is_some();
 
     let message_el = if is_highlighted {
+        let base_size = Geometry::voice_working_size_for_width(window_w);
+        let working_size = if compact {
+            (base_size - 1.0).max(15.0)
+        } else {
+            base_size
+        };
         div()
             .max_w_full()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(9.0))
             .overflow_hidden()
             .child(
                 div()
-                    .w(px(2.5))
-                    .h(px(14.0))
+                    .w(px(3.0))
+                    .h(px(working_size))
                     .flex_shrink_0()
                     .rounded(px(999.0))
                     .bg(theme.accent),
@@ -888,8 +1727,8 @@ pub fn voice_banner(
                     .text_ellipsis()
                     .whitespace_nowrap()
                     .font_family(fonts.display.clone())
-                    .text_size(px(14.0))
-                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(working_size))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.fg0)
                     .child(active_text),
             )
@@ -902,7 +1741,7 @@ pub fn voice_banner(
             .font_family(fonts.display.clone())
             .text_size(px(Geometry::TEXT_VOICE_IDLE))
             .font_weight(FontWeight::NORMAL)
-            .text_color(theme.fg_mid)
+            .text_color(theme.fg1)
             .child(active_text)
     };
 
@@ -1186,17 +2025,27 @@ pub fn chevron_up_mark(color: Hsla) -> Div {
     })
 }
 
-/// Bespoke chamfered diamond shutter aperture for Start / Roll triggers (zero arrows).
+/// Bespoke hollow double-diamond shutter aperture for Start / Roll triggers (zero arrows).
 pub fn start_shutter_mark(color: Hsla) -> Div {
-    vector_mark(12.0, 12.0, move |origin, window| {
-        let mut pb = PathBuilder::fill();
-        pb.move_to(point(origin.x + px(6.0), origin.y + px(1.2)));
-        pb.line_to(point(origin.x + px(10.8), origin.y + px(6.0)));
-        pb.line_to(point(origin.x + px(6.0), origin.y + px(10.8)));
-        pb.line_to(point(origin.x + px(1.2), origin.y + px(6.0)));
-        pb.close();
-        if let Ok(path) = pb.build() {
+    vector_mark(14.0, 14.0, move |origin, window| {
+        let mut outer = PathBuilder::stroke(px(1.5));
+        outer.move_to(point(origin.x + px(7.0), origin.y + px(1.3)));
+        outer.line_to(point(origin.x + px(12.7), origin.y + px(7.0)));
+        outer.line_to(point(origin.x + px(7.0), origin.y + px(12.7)));
+        outer.line_to(point(origin.x + px(1.3), origin.y + px(7.0)));
+        outer.close();
+        if let Ok(path) = outer.build() {
             window.paint_path(path, color);
+        }
+
+        let mut inner = PathBuilder::stroke(px(1.2));
+        inner.move_to(point(origin.x + px(7.0), origin.y + px(4.3)));
+        inner.line_to(point(origin.x + px(9.7), origin.y + px(7.0)));
+        inner.line_to(point(origin.x + px(7.0), origin.y + px(9.7)));
+        inner.line_to(point(origin.x + px(4.3), origin.y + px(7.0)));
+        inner.close();
+        if let Ok(path) = inner.build() {
+            window.paint_path(path, color.opacity(0.88));
         }
     })
 }
@@ -1316,43 +2165,57 @@ pub fn director_notes_mark(color: Hsla) -> Div {
     })
 }
 
-/// Bespoke faceted diamond beat-lock clamp mark for `Lock <time>`.
+/// Bespoke faceted diamond + twin vertical clamp bars mark for `Lock <time>`.
 pub fn lock_clamp_mark(color: Hsla, locked: bool) -> Div {
-    vector_mark(13.0, 13.0, move |origin, window| {
-        let mut pb = if locked {
+    vector_mark(14.0, 14.0, move |origin, window| {
+        let mut diamond = if locked {
             PathBuilder::fill()
         } else {
-            PathBuilder::stroke(px(1.5))
+            PathBuilder::stroke(px(1.4))
         };
-        pb.move_to(point(origin.x + px(6.5), origin.y + px(1.5)));
-        pb.line_to(point(origin.x + px(11.5), origin.y + px(6.5)));
-        pb.line_to(point(origin.x + px(6.5), origin.y + px(11.5)));
-        pb.line_to(point(origin.x + px(1.5), origin.y + px(6.5)));
-        pb.close();
-        if let Ok(path) = pb.build() {
+        diamond.move_to(point(origin.x + px(7.0), origin.y + px(1.8)));
+        diamond.line_to(point(origin.x + px(10.5), origin.y + px(7.0)));
+        diamond.line_to(point(origin.x + px(7.0), origin.y + px(12.2)));
+        diamond.line_to(point(origin.x + px(3.5), origin.y + px(7.0)));
+        diamond.close();
+        if let Ok(path) = diamond.build() {
+            window.paint_path(path, color);
+        }
+
+        // Twin vertical clamp ticks at left and right flanks
+        let mut clamps = PathBuilder::stroke(px(1.4));
+        clamps.move_to(point(origin.x + px(1.8), origin.y + px(4.2)));
+        clamps.line_to(point(origin.x + px(1.8), origin.y + px(9.8)));
+        clamps.move_to(point(origin.x + px(12.2), origin.y + px(4.2)));
+        clamps.line_to(point(origin.x + px(12.2), origin.y + px(9.8)));
+        if let Ok(path) = clamps.build() {
             window.paint_path(path, color);
         }
     })
 }
 
-/// Bespoke twin stepped rewind prism mark for `Redo beat` (zero cliché circular arrows).
+/// Bespoke twin notched chevron rewind mark for `Redo beat` (zero cliche circular arrows).
 pub fn redo_prism_mark(color: Hsla) -> Div {
-    vector_mark(14.0, 13.0, move |origin, window| {
-        let mut p1 = PathBuilder::fill();
-        p1.move_to(point(origin.x + px(2.0), origin.y + px(6.5)));
-        p1.line_to(point(origin.x + px(7.0), origin.y + px(2.6)));
-        p1.line_to(point(origin.x + px(7.0), origin.y + px(10.4)));
-        p1.close();
-        if let Ok(path) = p1.build() {
+    vector_mark(14.0, 14.0, move |origin, window| {
+        let mut chevrons = PathBuilder::stroke(px(1.6));
+        // Left notched chevron
+        chevrons.move_to(point(origin.x + px(6.8), origin.y + px(3.0)));
+        chevrons.line_to(point(origin.x + px(2.4), origin.y + px(7.0)));
+        chevrons.line_to(point(origin.x + px(6.8), origin.y + px(11.0)));
+        // Right notched chevron
+        chevrons.move_to(point(origin.x + px(11.6), origin.y + px(3.0)));
+        chevrons.line_to(point(origin.x + px(7.2), origin.y + px(7.0)));
+        chevrons.line_to(point(origin.x + px(11.6), origin.y + px(11.0)));
+        if let Ok(path) = chevrons.build() {
             window.paint_path(path, color);
         }
-        let mut p2 = PathBuilder::fill();
-        p2.move_to(point(origin.x + px(7.0), origin.y + px(6.5)));
-        p2.line_to(point(origin.x + px(12.0), origin.y + px(2.6)));
-        p2.line_to(point(origin.x + px(12.0), origin.y + px(10.4)));
-        p2.close();
-        if let Ok(path) = p2.build() {
-            window.paint_path(path, color);
+
+        // Subtle stepped notch tick on right shoulder
+        let mut notch = PathBuilder::stroke(px(1.3));
+        notch.move_to(point(origin.x + px(11.8), origin.y + px(5.6)));
+        notch.line_to(point(origin.x + px(11.8), origin.y + px(8.4)));
+        if let Ok(path) = notch.build() {
+            window.paint_path(path, color.opacity(0.75));
         }
     })
 }
@@ -1362,21 +2225,35 @@ pub fn play_prism_mark(color: Hsla, playing: bool) -> Div {
     pause_blades_mark(color, !playing)
 }
 
-/// Bespoke cinema aperture export gate mark (zero generic download arrows).
+/// Bespoke cinema frame + upward beam export gate mark (zero generic download arrows).
 pub fn export_gate_mark(color: Hsla) -> Div {
-    vector_mark(13.0, 13.0, move |origin, window| {
+    vector_mark(14.0, 14.0, move |origin, window| {
+        // Cinema frame gate
         let mut gate = PathBuilder::stroke(px(1.4));
-        gate.move_to(point(origin.x + px(2.0), origin.y + px(7.5)));
-        gate.line_to(point(origin.x + px(2.0), origin.y + px(11.0)));
-        gate.line_to(point(origin.x + px(11.0), origin.y + px(11.0)));
-        gate.line_to(point(origin.x + px(11.0), origin.y + px(7.5)));
+        gate.move_to(point(origin.x + px(2.0), origin.y + px(7.2)));
+        gate.line_to(point(origin.x + px(2.0), origin.y + px(11.6)));
+        gate.line_to(point(origin.x + px(12.0), origin.y + px(11.6)));
+        gate.line_to(point(origin.x + px(12.0), origin.y + px(7.2)));
+        // Top frame corner lips
+        gate.move_to(point(origin.x + px(2.0), origin.y + px(4.6)));
+        gate.line_to(point(origin.x + px(2.0), origin.y + px(2.6)));
+        gate.line_to(point(origin.x + px(4.2), origin.y + px(2.6)));
+        gate.move_to(point(origin.x + px(9.8), origin.y + px(2.6)));
+        gate.line_to(point(origin.x + px(12.0), origin.y + px(2.6)));
+        gate.line_to(point(origin.x + px(12.0), origin.y + px(4.6)));
         if let Ok(path) = gate.build() {
             window.paint_path(path, color);
         }
+
+        // Cinema projector upward beam prism
         let mut beam = PathBuilder::fill();
-        beam.move_to(point(origin.x + px(6.5), origin.y + px(1.5)));
-        beam.line_to(point(origin.x + px(9.8), origin.y + px(5.8)));
-        beam.line_to(point(origin.x + px(3.2), origin.y + px(5.8)));
+        beam.move_to(point(origin.x + px(7.0), origin.y + px(1.8)));
+        beam.line_to(point(origin.x + px(10.0), origin.y + px(6.4)));
+        beam.line_to(point(origin.x + px(8.0), origin.y + px(6.4)));
+        beam.line_to(point(origin.x + px(8.0), origin.y + px(9.2)));
+        beam.line_to(point(origin.x + px(6.0), origin.y + px(9.2)));
+        beam.line_to(point(origin.x + px(6.0), origin.y + px(6.4)));
+        beam.line_to(point(origin.x + px(4.0), origin.y + px(6.4)));
         beam.close();
         if let Ok(path) = beam.build() {
             window.paint_path(path, color);
@@ -1463,7 +2340,7 @@ pub fn theme_half_mark(color: Hsla) -> Div {
         .child(div().w(px(6.0)).h_full().bg(color))
 }
 
-/// Custom two-track settings sliders mark.
+/// Custom two-track settings sliders mark with vertically centered `3.5px` thumb dots.
 pub fn settings_sliders_mark(color: Hsla) -> Div {
     div()
         .w(px(13.0))
@@ -1471,18 +2348,19 @@ pub fn settings_sliders_mark(color: Hsla) -> Div {
         .flex()
         .flex_col()
         .justify_center()
-        .gap(px(3.0))
+        .gap(px(2.5))
         .child(
             div()
                 .w_full()
-                .h(px(2.0))
+                .h(px(4.0))
                 .relative()
                 .flex()
                 .items_center()
-                .child(div().w_full().h(px(1.2)).bg(color).opacity(0.6))
+                .child(div().w_full().h(px(1.2)).rounded(px(999.0)).bg(color).opacity(0.6))
                 .child(
                     div()
                         .absolute()
+                        .top(px(0.25))
                         .left(px(2.5))
                         .w(px(3.5))
                         .h(px(3.5))
@@ -1493,14 +2371,15 @@ pub fn settings_sliders_mark(color: Hsla) -> Div {
         .child(
             div()
                 .w_full()
-                .h(px(2.0))
+                .h(px(4.0))
                 .relative()
                 .flex()
                 .items_center()
-                .child(div().w_full().h(px(1.2)).bg(color).opacity(0.6))
+                .child(div().w_full().h(px(1.2)).rounded(px(999.0)).bg(color).opacity(0.6))
                 .child(
                     div()
                         .absolute()
+                        .top(px(0.25))
                         .right(px(2.5))
                         .w(px(3.5))
                         .h(px(3.5))
@@ -1508,6 +2387,97 @@ pub fn settings_sliders_mark(color: Hsla) -> Div {
                         .bg(color),
                 ),
         )
+}
+
+/// Paints a layout-specific optical crystal surface for non-TahoeGlass dock CTAs
+/// (`SplitIslands` mercury, `TwoTierConsole` cobalt, `SculptedCradle` obsidian, `WhisperRail` slate).
+fn custom_cta_optical_backdrop(
+    top: Hsla,
+    bottom: Hsla,
+    border: Hsla,
+    glow: Hsla,
+    radius: f32,
+    theme: &KinoTheme,
+) -> AnyElement {
+    let reduce = theme.reduce_transparency;
+    canvas(
+        |_bounds, _window, _cx| (),
+        move |bounds, (), window, _cx| {
+            let w = f32::from(bounds.size.width);
+            let h = f32::from(bounds.size.height);
+            if w <= 0.5 || h <= 0.5 {
+                return;
+            }
+            let r = radius.min(w * 0.5).min(h * 0.5).max(0.0);
+            let corners = Corners::all(px(r));
+
+            // Base layout-matched vertical gradient
+            window.paint_quad(PaintQuad {
+                bounds,
+                corner_radii: corners,
+                background: linear_gradient(
+                    180.0,
+                    linear_color_stop(top, 0.0),
+                    linear_color_stop(bottom, 1.0),
+                ),
+                border_widths: Edges::all(px(0.0)),
+                border_color: transparent_black(),
+                border_style: BorderStyle::Solid,
+            });
+
+            if !reduce {
+                // Top specular shoulder
+                if w > 4.0 && h > 4.0 {
+                    let sh_h = (h * 0.44).clamp(1.0, 18.0);
+                    let top_r = ((r - 1.0).max(0.0)).min(sh_h);
+                    window.paint_quad(PaintQuad {
+                        bounds: Bounds::new(
+                            point(bounds.origin.x + px(1.0), bounds.origin.y + px(1.0)),
+                            size(px((w - 2.0).max(1.0)), px(sh_h)),
+                        ),
+                        corner_radii: Corners {
+                            top_left: px(top_r),
+                            top_right: px(top_r),
+                            bottom_left: px(0.0),
+                            bottom_right: px(0.0),
+                        },
+                        background: linear_gradient(
+                            180.0,
+                            linear_color_stop(hexa(0xffffff30), 0.0),
+                            linear_color_stop(hexa(0xffffff00), 1.0),
+                        ),
+                        border_widths: Edges::all(px(0.0)),
+                        border_color: transparent_black(),
+                        border_style: BorderStyle::Solid,
+                    });
+                }
+
+                // Bottom layout-matched luminescence + top catchlight
+                let insets = [
+                    BoxShadow {
+                        color: glow,
+                        offset: point(px(0.0), px(-5.0)),
+                        blur_radius: px(14.0),
+                        spread_radius: px(0.5),
+                        inset: true,
+                    },
+                    BoxShadow {
+                        color: hexa(0xffffff7a),
+                        offset: point(px(0.0), px(1.2)),
+                        blur_radius: px(1.5),
+                        spread_radius: px(0.0),
+                        inset: true,
+                    },
+                ];
+                window.paint_inset_shadows(bounds, corners, &insets);
+            }
+
+            paint_rounded_rim(bounds, corners, border, window);
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
 }
 
 /// Five distinct dimensional optical launch CTA buttons for New Video docks.
@@ -1519,47 +2489,86 @@ pub fn optical_cta_button(
     enabled: bool,
     theme: &KinoTheme,
 ) -> Stateful<Div> {
-    let (bg, border, fg, radius, show_slit, show_keycap) = match layout {
-        DockLayout::TahoeGlass => (
-            theme.cta_sapphire_bg,
-            theme.cta_sapphire_border,
-            theme.cta_sapphire_fg,
-            999.0,
-            false,
-            false,
-        ),
-        DockLayout::SplitIslands => (
-            theme.cta_mercury_bg,
-            theme.cta_mercury_border,
-            theme.cta_mercury_fg,
-            999.0,
+    let (top, bottom, border, glow, fg, radius, show_slit, show_keycap, use_auro_sapphire) =
+        match layout {
+            DockLayout::TahoeGlass => (
+                theme.cta_sapphire_bg,
+                theme.cta_sapphire_bottom,
+                theme.cta_sapphire_border,
+                theme.auro_sapphire_pool,
+                theme.cta_sapphire_fg,
+                999.0,
+                false,
+                false,
+                true,
+            ),
+            DockLayout::SplitIslands => (
+                theme.cta_mercury_bg,
+                theme.cta_mercury_bottom,
+                theme.cta_mercury_border,
+                hexa(0xd2dce866),
+                theme.cta_mercury_fg,
+                999.0,
+                true,
+                false,
+                false,
+            ),
+            DockLayout::TwoTierConsole => (
+                theme.cta_cobalt_bg,
+                theme.cta_cobalt_bottom,
+                theme.cta_cobalt_border,
+                hexa(0x6ea8f078),
+                theme.cta_cobalt_fg,
+                12.0,
+                false,
+                false,
+                false,
+            ),
+            DockLayout::SculptedCradle => (
+                theme.cta_obsidian_bg,
+                theme.cta_obsidian_bottom,
+                theme.cta_obsidian_border,
+                hexa(0xffffff38),
+                theme.cta_obsidian_fg,
+                12.0,
+                false,
+                true,
+                false,
+            ),
+            DockLayout::WhisperRail => (
+                theme.cta_slate_bg,
+                theme.cta_slate_bottom,
+                theme.cta_slate_border,
+                hexa(0x9ab4d45c),
+                theme.cta_slate_fg,
+                999.0,
+                false,
+                true,
+                false,
+            ),
+        };
+
+    let shadows = if use_auro_sapphire {
+        optical_drop_shadows(OpticalMaterial::AuroFlow(CrystalTone::Sapphire), true, theme)
+    } else {
+        optical_drop_shadows(
+            OpticalMaterial::LiquidGlass {
+                sheet: false,
+                over_stage: false,
+            },
             true,
-            false,
-        ),
-        DockLayout::TwoTierConsole => (
-            theme.cta_cobalt_bg,
-            theme.cta_cobalt_border,
-            theme.cta_cobalt_fg,
-            12.0,
-            false,
-            false,
-        ),
-        DockLayout::SculptedCradle => (
-            theme.cta_obsidian_bg,
-            theme.cta_obsidian_border,
-            theme.cta_obsidian_fg,
-            12.0,
-            false,
-            true,
-        ),
-        DockLayout::WhisperRail => (
-            theme.cta_slate_bg,
-            theme.cta_slate_border,
-            theme.cta_slate_fg,
-            999.0,
-            false,
-            true,
-        ),
+            theme,
+        )
+    };
+
+    let backdrop = if use_auro_sapphire {
+        optical_surface_backdrop_inner(
+            OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
+            radius,
+            theme,
+        )
+    } else {
+        custom_cta_optical_backdrop(top, bottom, border, glow, radius, theme)
     };
 
     let mut btn = div()
@@ -1567,14 +2576,8 @@ pub fn optical_cta_button(
         .h(px(Geometry::BTN_PRIMARY_H))
         .px(px(18.0))
         .rounded(px(radius))
-        .bg(linear_gradient(
-            180.0,
-            linear_color_stop(bg, 0.0),
-            linear_color_stop(theme.sapphire_bottom, 1.0),
-        ))
-        .border_1()
-        .border_color(border)
-        .shadow(glass_shadows(Some(theme.sapphire_glow), false, theme))
+        .relative()
+        .shadow(shadows)
         .text_color(fg)
         .text_size(px(Geometry::TEXT_BODY))
         .font_weight(FontWeight::SEMIBOLD)
@@ -1584,16 +2587,28 @@ pub fn optical_cta_button(
         .items_center()
         .justify_center()
         .gap(px(8.0))
-        .cursor_pointer();
+        .child(backdrop);
 
-    if !enabled {
-        btn = btn.opacity(0.76);
+    if enabled {
+        btn = btn
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.94))
+            .active(|s| s.opacity(0.84));
     } else {
-        btn = btn.hover(|s| s.opacity(0.94));
+        btn = btn.cursor_default().opacity(0.62);
     }
 
-    let _ = show_slit;
     btn = btn.child(start_shutter_mark(fg));
+
+    if show_slit {
+        btn = btn.child(
+            div()
+                .w(px(1.5))
+                .h(px(13.0))
+                .rounded(px(999.0))
+                .bg(fg.opacity(0.42)),
+        );
+    }
 
     btn = btn.child(label.into());
 
@@ -1614,4 +2629,50 @@ pub fn optical_cta_button(
     }
 
     btn
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slider_fraction_clamps_cleanly_at_endpoints() {
+        let b = Bounds::new(point(px(100.0), px(20.0)), size(px(234.0), px(28.0)));
+        assert_eq!(slider_fraction_for_pointer(b, px(0.0)), 0.0);
+        assert_eq!(slider_fraction_for_pointer(b, px(117.0)), 0.0);
+        assert!((slider_fraction_for_pointer(b, px(217.0)) - 0.5).abs() < 1e-4);
+        assert_eq!(slider_fraction_for_pointer(b, px(317.0)), 1.0);
+        assert_eq!(slider_fraction_for_pointer(b, px(500.0)), 1.0);
+    }
+
+    #[test]
+    fn optical_drop_shadows_respect_reduce_transparency_and_material() {
+        let dark = KinoTheme::dark();
+        let dark_rt = KinoTheme::for_mode(ThemeMode::Dark, true);
+        assert!(optical_drop_shadows(OpticalMaterial::BrushedMetal, false, &dark).is_empty());
+        assert_eq!(
+            optical_drop_shadows(
+                OpticalMaterial::LiquidGlass {
+                    sheet: true,
+                    over_stage: false
+                },
+                true,
+                &dark
+            )
+            .len(),
+            2
+        );
+        assert_eq!(
+            optical_drop_shadows(
+                OpticalMaterial::LiquidGlass {
+                    sheet: true,
+                    over_stage: false
+                },
+                true,
+                &dark_rt
+            )
+            .len(),
+            1
+        );
+    }
 }

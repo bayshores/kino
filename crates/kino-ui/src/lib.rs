@@ -33,15 +33,17 @@ use gpui::{App, AppContext, HeadlessAppContext, Render, px, size};
 use thiserror::Error;
 
 pub use components::{
-    ChipTone, CrystalTone, agent_signal_mark, aspect_icon_mark, badge_chip, card_panel,
-    chevron_down_mark, chevron_up_mark, compact_button, crystal_button, director_notes_mark,
-    easing_curve_canvas, export_gate_mark, follow_reticle_mark, glass_shadows, hairline_divider,
-    icon_button, liquid_glass_pod, liquid_glass_sheet, lock_clamp_mark, machined_well,
-    morphing_glass_control, optical_cta_button, optical_glass_slider, optical_glass_switch,
-    pause_blades_mark, play_prism_mark, redo_prism_mark, segment_item, segmented_control,
-    setting_row, settings_sliders_mark, solid_button, stage_edition_mark, start_shutter_mark,
-    starter_icon_mark, tahoe_glass_capsule, theme_half_mark, timeline_bar, timeline_row_shell,
-    timeline_tracks_mark, top_button, voice_banner, yellow_button,
+    ChipTone, CrystalTone, OpticalMaterial, agent_signal_mark, aspect_icon_mark, badge_chip,
+    card_panel, chevron_down_mark, chevron_up_mark, compact_button, crystal_button,
+    director_notes_mark, easing_curve_canvas, export_gate_mark, follow_reticle_mark, glass_shadows,
+    hairline_divider, icon_button, liquid_glass_pod, liquid_glass_sheet, liquid_glass_stage_pod,
+    lock_clamp_mark, machined_well, morphing_glass_control, optical_cta_button,
+    optical_drop_shadows, optical_glass_slider, optical_glass_slider_interactive,
+    optical_glass_switch, optical_surface_backdrop, paint_optical_surface, pause_blades_mark,
+    play_prism_mark, redo_prism_mark, segment_item, segmented_control, setting_row,
+    settings_sliders_mark, solid_button, stage_edition_mark, start_shutter_mark, starter_icon_mark,
+    tahoe_glass_capsule, theme_half_mark, timeline_bar, timeline_row_shell, timeline_tracks_mark,
+    top_button, voice_banner, yellow_button,
 };
 pub use decision::{render_decision, render_decision_with_focus};
 pub use drawer::{DrawerEvent, DrawerInputState, render_drawer, render_drawer_rail, render_drawer_with};
@@ -93,7 +95,7 @@ pub use storyboard::{render_storyboard, render_storyboard_with_draft};
 pub use studio::{StudioEvent, render_studio, render_studio_with};
 pub use theme::{
     Breakpoint, BundledFonts, FONT_CODE_MONO, FONT_DISPLAY, FONT_MONO, FONT_UI_SANS, Geometry,
-    KinoTheme, SpringAnim, ThemeMode, ThemePreference, hex, hexa, register_bundled_fonts,
+    KinoTheme, ThemeMode, ThemePreference, hex, hexa, register_bundled_fonts,
 };
 pub use timeline::{TimelineEvent, render_timeline, render_timeline_with, visible_time_window};
 pub use topbar::{
