@@ -850,6 +850,9 @@ test("the reference step: before the plan, until 2 references are saved; not whe
   // With web search on (directionFacts sets needs.search), finding that footage is an option.
   const searched = nextMove({ ...state, brief: { ...state.brief, treatments }, plan: { steps: [{ text: "Build" }] } }, { seconds: 24, layers: 3, references: 2, needs: { checked: false, search: true }, treatmentsWaived: true });
   assert.match(searched.call.input.items[0].options[1].do, /^library \{topic:"footage"/);
+  // A video about software with no picture of it (directionFacts sets needs.app): the real screen is asked for.
+  const forApp = nextMove({ ...state, brief: { ...state.brief, treatments } }, { seconds: 24, layers: 0, references: 2, needs: { checked: false, app: true }, treatmentsWaived: true });
+  assert.deepEqual([forApp.step, forApp.call.input.items[0].what], ["check material: notes needs", "the real app on screen (a recording or screenshots of it)"]);
   assert.equal(step({ references: 2, needs: { checked: true } }), "notes set_plan, then build");
   // Past a rough first pass (30 layers), the direction is locked first. With no idea, the lock
   // asks for the idea and its signature from the material: no template spine stands in for it.

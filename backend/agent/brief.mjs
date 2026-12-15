@@ -713,7 +713,7 @@ export function nextMove(state, video = {}, stop = null) {
   // footage or speech (the service's directionFacts; left out otherwise, which skips this step).
   // The call is drafted from the pick (needs.mjs needsCall): footage of its who, for its tension;
   // with video.needs.search (web search on) finding that footage is one of its options.
-  if (video.needs && !video.needs.checked) return { step: "check material: notes needs", call: needsCall(brief.treatments, { search: video.needs.search === true, subject: isSubjectEdit(state, video) }) };
+  if (video.needs && !video.needs.checked) return { step: "check material: notes needs", call: needsCall(brief.treatments, { search: video.needs.search === true, subject: isSubjectEdit(state, video), app: video.needs.app === true }) };
   // No song chosen (none in the project, named or in a picked sketch: the service's songNeeded):
   // search Creative Commons music first, before the plan. library {topic:"music"} stays.
   // Candidates found and still no song in the project ("pick"): list them ranked; that answer's own

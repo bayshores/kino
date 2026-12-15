@@ -15,6 +15,7 @@ import { captionSpoilers, captionWindows, directionMiss, heardLines, heardText, 
 import { buildMusicMap, songJoins } from "../engine/musicMap.js";
 import { addNeeds, answerNeed, emptyNeeds, finishNeed, needsCall, needsLine, openNeeds, parseNeedItems, splitImported } from "./agent/needs.mjs";
 import { unfilledSlot } from "./agent/next-call.mjs";
+import { showsSoftware } from "./agent/subject-edit.mjs";
 import { addVerdict, anchorLines, barOf, barPairs, barTimeAt, parseVerdict } from "./agent/bar.mjs";
 import { CRITIQUE_PROTOCOL, critiqueProtocol, barGap, blocksRender, critiqueDirectionKey, critiqueOf, critiqueQuestions, critiqueSpine, critiqueTimes, lineText, openCritique, parseCritique, staleCritique, upLines } from "./agent/critique.mjs";
 import { VIEWER_WAIVERS } from "./agent/translate.mjs";
@@ -386,6 +387,13 @@ test("needs: a question with 1 to 3 options and one recommended; only the person
   assert.doesNotMatch(JSON.stringify(subjectItem), /phone|screen recording|you, the viewer/);
   assert.equal(parseNeedItems([{ ...subjectItem, options: [{ ...subjectItem.options[0], do: "freeze on the shot where he stands" }, subjectItem.options[2]] }]).length, 1);
   assert.equal(needsCall(viewer, { subject: false }).input.items[0].ask, "Do you have footage of you, the viewer, even from a phone?");
+  // A video about software with no picture of it: the real screen first, recording it is the
+  // recommended option, drawing an interface is the costly one. No slot: it is sent as it is.
+  const appItem = needsCall(pick, { app: true }).input;
+  assert.equal(unfilledSlot(appItem), null);
+  assert.equal(parseNeedItems(appItem.items).length, 1);
+  assert.match(appItem.items[0].options.find((option) => option.recommended).do, /project \{action:"record"/);
+  assert.deepEqual([showsSoftware({ brief: { fields: { message: { text: "GIF loops for the app" } } } }), showsSoftware({ brief: { fields: { message: { text: "a wedding film" } } } })], [true, false]);
 });
 
 test("viewer packet text: heard lines by voice and pause, a caption's words over a misheard line, the song muffled then full; a report's open story bugs", () => {
