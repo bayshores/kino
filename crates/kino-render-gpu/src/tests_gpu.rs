@@ -21,7 +21,10 @@ use crate::lut::CubeLut;
 use crate::quality_bridge::GpuFrameProvider;
 use crate::surface_bridge::supports_zero_copy_nv12;
 
-const CAPTURE_DIR: &str = "/Users/seane/.gemini/antigravity-cli/brain/ce529e0d-ffe8-4a2c-9575-b0a5c961a970/scratch/phase4-render";
+/// Test frames go to the system temp folder: three fixed file names, overwritten on every run.
+fn capture_dir() -> PathBuf {
+    std::env::temp_dir().join("kino-render-gpu-tests")
+}
 
 fn register_system_font(comp: &mut GpuCompositor) -> Option<String> {
     let candidates = [
@@ -45,8 +48,8 @@ fn register_system_font(comp: &mut GpuCompositor) -> Option<String> {
 }
 
 fn save_rgba_png(filename: &str, width: u32, height: u32, rgba: &[u8]) -> PathBuf {
-    let dir = Path::new(CAPTURE_DIR);
-    fs::create_dir_all(dir).expect("create phase4-render scratch dir");
+    let dir = capture_dir();
+    fs::create_dir_all(&dir).expect("create the test frame folder");
     let path = dir.join(filename);
     let file = File::create(&path).expect("create png file");
     let mut encoder = png::Encoder::new(BufWriter::new(file), width, height);

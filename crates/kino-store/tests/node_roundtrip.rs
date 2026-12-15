@@ -35,7 +35,13 @@ impl Drop for TempDir {
     }
 }
 
+/// Runs a Node script; `KINO_ROOT` in it stands for this repository's folder.
 fn run_node_script(script: &str, data_root: &Path) -> Value {
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("repository root");
+    let script = script.replace("KINO_ROOT", &repo_root.to_string_lossy());
     let output = Command::new("node")
         .arg("--input-type=module")
         .arg("-e")
@@ -63,8 +69,8 @@ async fn bidirectional_node_rust_store_roundtrip() {
 
     // ---- Phase 1: Node writes store.json + project-history ----
     let node_seed_script = r#"
-import { openStore } from "/Users/seane/Code/kino/backend/store.mjs";
-import { createDocument, createScene, createLayer } from "/Users/seane/Code/kino/engine/model.js";
+import { openStore } from "KINO_ROOT/backend/store.mjs";
+import { createDocument, createScene, createLayer } from "KINO_ROOT/engine/model.js";
 
 const root = process.env.TEST_DATA_ROOT;
 const store = await openStore(root);
@@ -245,7 +251,7 @@ console.log(JSON.stringify({
     // ---- Phase 3: Node re-opens store.json written by Rust and validates everything ----
     let node_verify_script = r#"
 import assert from "node:assert/strict";
-import { openStore } from "/Users/seane/Code/kino/backend/store.mjs";
+import { openStore } from "KINO_ROOT/backend/store.mjs";
 
 const root = process.env.TEST_DATA_ROOT;
 const store = await openStore(root);
@@ -384,8 +390,8 @@ async fn rust_created_store_with_receipts_and_comments_loads_in_node() {
 
     let node_check = r#"
 import assert from "node:assert/strict";
-import { openStore } from "/Users/seane/Code/kino/backend/store.mjs";
-import { createOperationRequest } from "/Users/seane/Code/kino/backend/operation-request.mjs";
+import { openStore } from "KINO_ROOT/backend/store.mjs";
+import { createOperationRequest } from "KINO_ROOT/backend/operation-request.mjs";
 
 const store = await openStore(process.env.TEST_DATA_ROOT);
 const proj = await store.getProject("fresh-rust");

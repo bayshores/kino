@@ -13,7 +13,7 @@ use serde_json::json;
 
 use crate::*;
 
-const INTER_400: &str = "/Users/seane/Code/kino/assets/fonts/Inter-400.ttf";
+const INTER_400: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/Inter-400.ttf");
 
 fn test_fonts() -> FontRegistry {
     let mut reg = FontRegistry::new();

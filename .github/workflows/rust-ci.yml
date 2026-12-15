@@ -78,6 +78,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+
+      # The parity tests run kino's JavaScript engine as the reference, and it imports
+      # installed packages. The Electron download is skipped: no test here opens a window.
+      - name: Install JavaScript packages
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+        run: for try in 1 2 3; do npm ci && exit 0; echo "npm ci failed (try $try), retrying in 20 s"; sleep 20; done; exit 1
 
       - uses: dtolnay/rust-toolchain@stable
 

@@ -1,11 +1,13 @@
 //! Phase 8 Full Golden-Scene Metal GPU Parity Suite.
 //!
-//! Loads all golden fixtures from `/Users/seane/Code/kino/tests/golden/scenes.mjs` via an inline
+//! Loads all golden fixtures from `tests/golden/scenes.mjs` via an inline
 //! Node ESM dump, parses every document into `kino_schema::Document`, renders every sampled frame
 //! through a single reused `kino_render_gpu::GpuCompositor` on Metal, validates buffer integrity
 //! and visible contrast, computes exact pixel diff stats against reference PNGs under
 //! `tests/golden/frames/`, and runs `kino_quality::check_scene` with `GpuFrameProvider` on a
 //! representative set of golden scenes so all 13 pixel rules execute end-to-end on real fixtures.
+
+#![cfg(target_os = "macos")]
 
 use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;

@@ -219,7 +219,7 @@ async fn run_call_costs(project_count: usize) -> BTreeMap<String, PerfSnapshot> 
 
 #[tokio::test]
 async fn perf_budget_o1_one_vs_twenty_projects() {
-    let budget_path = PathBuf::from("/Users/seane/Code/kino/tests/perf-budget.json");
+    let budget_path = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/perf-budget.json"));
     let budget_text = fs::read_to_string(&budget_path).expect("read kino perf-budget.json");
     let budgets: BudgetFile = serde_json::from_str(&budget_text).expect("parse perf-budget.json");
 

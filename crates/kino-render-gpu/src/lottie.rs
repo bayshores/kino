@@ -2227,7 +2227,7 @@ mod tests {
 
     #[test]
     fn outlines_real_text_with_font_registry_when_available() {
-        let font_path = Path::new("/Users/seane/Code/kino/assets/fonts/Inter-400.ttf");
+        let font_path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/Inter-400.ttf"));
         if !font_path.exists() {
             return;
         }

@@ -550,11 +550,6 @@ mod tests {
     use crate::embeddings::{encode_vector, CLAP_DIM, CLAP_MODEL, SIGLIP_DIM, SIGLIP_MODEL};
 
     fn kino_repo_root() -> PathBuf {
-        let primary = PathBuf::from("/Users/seane/Code/kino");
-        if primary.join("assets").is_dir() {
-            return primary;
-        }
-        // Fallback to kino-rust workspace root which also carries bundled assets/.
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .and_then(|p| p.parent())

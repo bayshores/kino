@@ -398,8 +398,8 @@ mod tests {
     use flate2::write::GzEncoder;
     use std::io::Write;
 
-    const INTER_400: &str = "/Users/seane/Code/kino/assets/fonts/Inter-400.ttf";
-    const INTER_700: &str = "/Users/seane/Code/kino/assets/fonts/Inter-700.ttf";
+    const INTER_400: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/Inter-400.ttf");
+    const INTER_700: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/Inter-700.ttf");
 
     fn test_registry() -> FontRegistry {
         let mut reg = FontRegistry::new();

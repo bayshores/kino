@@ -18,7 +18,11 @@ kino-store = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-kino-agent = { workspace = true }
-kino-render-gpu = { workspace = true }
 tokio = { workspace = true }
 uuid = { workspace = true }
+
+# The agent service and the Metal renderer build only on macOS, so the two test files that use
+# them (golden_gpu_parity, perf_cutover_bench) are macOS-only and the rest runs on Linux too.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+kino-agent = { workspace = true }
+kino-render-gpu = { workspace = true }

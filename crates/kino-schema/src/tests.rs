@@ -1086,12 +1086,13 @@ fn piece_settings_and_store_schemas() {
 
 #[test]
 fn parse_real_kino_golden_scenes_when_present() {
-    let golden_path = std::path::Path::new("/Users/seane/Code/kino/tests/golden/scenes.mjs");
+    let repo_root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    let golden_path = repo_root.join("tests/golden/scenes.mjs");
     if !golden_path.exists() {
         return;
     }
     let output = std::process::Command::new("node")
-        .current_dir("/Users/seane/Code/kino")
+        .current_dir(repo_root)
         .args([
             "-e",
             "import('./tests/golden/scenes.mjs').then(({scenes}) => { const docs = scenes.filter(s => s && s.document).map(s => ({ name: s.name, document: s.document })); process.stdout.write(JSON.stringify(docs)); })",

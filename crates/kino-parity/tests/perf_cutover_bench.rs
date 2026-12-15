@@ -7,6 +7,8 @@
 //! Run in release mode:
 //!   CARGO_BUILD_JOBS=4 nice -n 10 cargo test --release -p kino-parity --test perf_cutover_bench -- --ignored --nocapture
 
+#![cfg(target_os = "macos")]
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
