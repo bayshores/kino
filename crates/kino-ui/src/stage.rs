@@ -22,7 +22,7 @@ use crate::components::{
     voice_banner,
 };
 use crate::decision::render_decision_with_focus;
-use crate::new_video::render_new_video_with_surface;
+use crate::new_video::render_new_video_with_motion;
 use crate::reference::render_reference;
 use crate::state::{
     AppState, DockLayout, LayerKind, NewVideoPopover, ReactionKind, StageMode, StepBack,
@@ -121,6 +121,7 @@ pub struct StageOptions {
     pub shot_note_focused: bool,
     pub decision_note_focused: bool,
     pub redo_popover_t: f32,
+    pub new_video_popover_t: f32,
     pub ambient_surface: Option<AnyElement>,
     pub on_event: Option<StageEventHandler>,
 }
@@ -187,15 +188,27 @@ pub fn render_stage_with_options(
     };
 
     match state.stage_mode {
-        StageMode::NewVideo => render_new_video_with_surface(
-            state,
-            theme,
-            fonts,
-            stage_w,
-            stage_h,
-            options.ambient_surface,
-            options.on_event.as_ref(),
-        ),
+        StageMode::NewVideo => {
+            let popover_t = if options.new_video_popover_t > 0.0 {
+                options.new_video_popover_t
+            } else if state.new_video_popover != NewVideoPopover::None {
+                1.0
+            } else {
+                0.0
+            };
+            render_new_video_with_motion(
+                state,
+                theme,
+                fonts,
+                stage_w,
+                stage_h,
+                options.ambient_surface,
+                false,
+                popover_t,
+                None,
+                options.on_event.as_ref(),
+            )
+        }
         StageMode::Live => render_live_stage(
             state,
             theme,

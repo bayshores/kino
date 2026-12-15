@@ -35,10 +35,12 @@ use crate::motion::{
     AnimatedChannelMap, AnimatedFloat, MotionSpec, SurfaceReveal, sample_overlay_motion,
 };
 use crate::new_video::{
-    PromptFocusHandler, locate_stage_theme_loop_path, render_new_video_interactive,
+    PromptFocusHandler, locate_stage_theme_loop_path, render_new_video_with_motion,
 };
-use crate::overlays::{OverlayEvent, filter_palette_commands, render_overlay_interactive};
-use crate::projects::{ProjectsEvent, render_home_vault_sheet, render_projects_with};
+use crate::overlays::{OverlayEvent, filter_palette_commands, render_overlay_with_fullscreen};
+use crate::projects::{
+    ProjectsEvent, render_home_vault_sheet_with_focus, render_projects_with_focus,
+};
 use crate::settings::{SettingsEvent, render_settings_with};
 use crate::stage::{
     StageEvent, StageEventHandler, StageOptions, compute_video_frame_size, live_under_stage_h,
@@ -151,6 +153,8 @@ pub struct KinoWorkspaceView {
     timeline_height_anim: AnimatedFloat,
     vault_anim: AnimatedFloat,
     redo_popover_anim: AnimatedFloat,
+    new_video_popover_anim: AnimatedFloat,
+    last_new_video_popover: NewVideoPopover,
     hover_morphs: AnimatedChannelMap,
     overlay_enter_at: Option<Instant>,
     closing_overlay: Option<(OverlayState, Instant)>,
@@ -206,6 +210,7 @@ impl KinoWorkspaceView {
 
         let initial_home_vault = state.home_vault_open;
         let initial_redo_open = state.redo_popover_open;
+        let initial_new_video_popover = state.new_video_popover;
 
         Self {
             state,
@@ -269,6 +274,15 @@ impl KinoWorkspaceView {
                 if initial_redo_open { 1.0 } else { 0.0 },
                 MotionSpec::POPOVER_ENTER,
             ),
+            new_video_popover_anim: AnimatedFloat::settled(
+                if initial_new_video_popover != NewVideoPopover::None {
+                    1.0
+                } else {
+                    0.0
+                },
+                MotionSpec::POPOVER_ENTER,
+            ),
+            last_new_video_popover: initial_new_video_popover,
             hover_morphs: AnimatedChannelMap::new(MotionSpec::HOVER_MORPH),
             overlay_enter_at: None,
             closing_overlay: None,
@@ -337,6 +351,18 @@ impl KinoWorkspaceView {
         });
     }
 
+    fn set_new_video_popover(&mut self, pop: NewVideoPopover) {
+        if pop != NewVideoPopover::None {
+            self.last_new_video_popover = pop;
+        }
+        self.state.new_video_popover = pop;
+        self.new_video_popover_anim.animate_popover(
+            pop != NewVideoPopover::None,
+            Instant::now(),
+            self.state.settings.reduce_motion,
+        );
+    }
+
     fn enter_new_video(&mut self, cx: &mut Context<Self>) {
         if self.state.settings.stage_mode == StageBackgroundMode::Rotate {
             let themes = kino_schema::builtin_stage_themes();
@@ -358,7 +384,7 @@ impl KinoWorkspaceView {
             .animate_vault(false, Instant::now(), self.state.settings.reduce_motion);
         self.redo_popover_anim
             .animate_popover(false, Instant::now(), self.state.settings.reduce_motion);
-        self.state.new_video_popover = NewVideoPopover::None;
+        self.set_new_video_popover(NewVideoPopover::None);
         self.state.drawer_open = false;
         self.state.timeline_open = false;
         self.state.playing = false;
@@ -1153,7 +1179,7 @@ impl KinoWorkspaceView {
         let starter = self.selected_starter.take();
         self.state.new_video_selected_starter = None;
         let attachments = std::mem::take(&mut self.state.new_video_attachments);
-        self.state.new_video_popover = NewVideoPopover::None;
+        self.set_new_video_popover(NewVideoPopover::None);
 
         self.state.screen = AppScreen::YourVideo;
         self.state.stage_mode = StageMode::Live;
@@ -1922,7 +1948,7 @@ impl KinoWorkspaceView {
                 self.state.new_video_selected_starter = idx;
                 self.state.new_video_prompt =
                     crate::new_video::starter_prompt_text(&starter).to_string();
-                self.state.new_video_popover = NewVideoPopover::None;
+                self.set_new_video_popover(NewVideoPopover::None);
                 self.active_field = ActiveTextField::NewVideoPrompt;
                 self.pending_focus_window = true;
             }
@@ -1943,7 +1969,7 @@ impl KinoWorkspaceView {
                 self.send_settings_sync();
             }
             StageEvent::AttachFile => {
-                self.state.new_video_popover = NewVideoPopover::None;
+                self.set_new_video_popover(NewVideoPopover::None);
                 self.open_native_attach_dialog(cx);
             }
             StageEvent::RemoveAttachment(idx) => {
@@ -1952,11 +1978,12 @@ impl KinoWorkspaceView {
                 }
             }
             StageEvent::ToggleNewVideoPopover(pop) => {
-                self.state.new_video_popover = if self.state.new_video_popover == pop {
+                let next = if self.state.new_video_popover == pop {
                     NewVideoPopover::None
                 } else {
                     pop
                 };
+                self.set_new_video_popover(next);
             }
             StageEvent::SelectAspect(aspect) => {
                 self.state.new_video_aspect = aspect;
@@ -1971,19 +1998,19 @@ impl KinoWorkspaceView {
                     "{} {}",
                     self.state.new_video_aspect, self.state.new_video_resolution
                 );
-                self.state.new_video_popover = NewVideoPopover::None;
+                self.set_new_video_popover(NewVideoPopover::None);
             }
             StageEvent::SelectFps(fps) => {
                 self.state.new_video_fps = fps;
-                self.state.new_video_popover = NewVideoPopover::None;
+                self.set_new_video_popover(NewVideoPopover::None);
             }
             StageEvent::SelectNewVideoAgent(agent) => {
                 self.state.settings.selected_agent_app = agent;
-                self.state.new_video_popover = NewVideoPopover::None;
+                self.set_new_video_popover(NewVideoPopover::None);
                 self.send_settings_sync();
             }
             StageEvent::OpenMcpSettings => {
-                self.state.new_video_popover = NewVideoPopover::None;
+                self.set_new_video_popover(NewVideoPopover::None);
                 self.state.screen = AppScreen::Settings(SettingsSection::Agents);
                 self.sync_ambient_player(cx);
             }
@@ -3183,7 +3210,7 @@ impl KinoWorkspaceView {
             }
             cx.notify();
         } else if self.state.new_video_popover != NewVideoPopover::None {
-            self.state.new_video_popover = NewVideoPopover::None;
+            self.set_new_video_popover(NewVideoPopover::None);
             cx.notify();
         } else if self.state.redo_popover_open {
             self.state.redo_popover_open = false;
@@ -3285,11 +3312,12 @@ impl KinoWorkspaceView {
         match self.state.screen {
             AppScreen::Projects => {
                 let entity = cx.entity().clone();
-                render_projects_with(
+                render_projects_with_focus(
                     &self.state,
                     theme,
                     &self.fonts,
                     viewport_w,
+                    self.active_field == ActiveTextField::ProjectsSearch,
                     move |event, _window, cx| {
                         entity.update(cx, |view, cx| {
                             view.handle_projects_event(event, cx);
@@ -3336,34 +3364,68 @@ impl KinoWorkspaceView {
                 if self.state.stage_mode == StageMode::NewVideo {
                     let focus_handler = self.prompt_focus_handler();
                     let stage_handler = self.stage_event_handler();
-                    let home_el = render_new_video_interactive(
-                        &self.state,
-                        theme,
-                        &self.fonts,
-                        viewport_w,
-                        viewport_h,
-                        self.current_ambient_surface(),
-                        self.active_field == ActiveTextField::NewVideoPrompt,
-                        Some(&focus_handler),
-                        Some(&stage_handler),
+                    let reduce_motion = self.state.settings.reduce_motion;
+                    if self.state.new_video_popover != NewVideoPopover::None {
+                        self.last_new_video_popover = self.state.new_video_popover;
+                    }
+                    let pop_open = self.state.new_video_popover != NewVideoPopover::None;
+                    self.new_video_popover_anim.animate_popover(
+                        pop_open,
+                        Instant::now(),
+                        reduce_motion,
                     );
+                    let popover_t = self.new_video_popover_anim.sample(window, reduce_motion);
+                    let home_el = if !pop_open
+                        && popover_t > 0.02
+                        && self.last_new_video_popover != NewVideoPopover::None
+                    {
+                        let mut closing_state = self.state.clone();
+                        closing_state.new_video_popover = self.last_new_video_popover;
+                        render_new_video_with_motion(
+                            &closing_state,
+                            theme,
+                            &self.fonts,
+                            viewport_w,
+                            viewport_h,
+                            self.current_ambient_surface(),
+                            self.active_field == ActiveTextField::NewVideoPrompt,
+                            popover_t,
+                            Some(&focus_handler),
+                            Some(&stage_handler),
+                        )
+                    } else {
+                        if !pop_open && popover_t <= 0.02 {
+                            self.last_new_video_popover = NewVideoPopover::None;
+                        }
+                        render_new_video_with_motion(
+                            &self.state,
+                            theme,
+                            &self.fonts,
+                            viewport_w,
+                            viewport_h,
+                            self.current_ambient_surface(),
+                            self.active_field == ActiveTextField::NewVideoPrompt,
+                            popover_t,
+                            Some(&focus_handler),
+                            Some(&stage_handler),
+                        )
+                    };
                     self.vault_anim.animate_vault(
                         self.state.home_vault_open,
                         Instant::now(),
-                        self.state.settings.reduce_motion,
+                        reduce_motion,
                     );
-                    let vault_t = self
-                        .vault_anim
-                        .sample(window, self.state.settings.reduce_motion);
+                    let vault_t = self.vault_anim.sample(window, reduce_motion);
                     if self.state.home_vault_open || vault_t > 0.01 {
                         let entity = cx.entity().clone();
-                        let sheet = render_home_vault_sheet(
+                        let sheet = render_home_vault_sheet_with_focus(
                             &self.state,
                             theme,
                             &self.fonts,
                             viewport_w,
                             viewport_h,
                             vault_t.max(if self.state.home_vault_open { 0.05 } else { 0.0 }),
+                            self.active_field == ActiveTextField::ProjectsSearch,
                             move |event, _window, cx| {
                                 entity.update(cx, |view, cx| {
                                     view.handle_projects_event(event, cx);
@@ -3529,6 +3591,7 @@ impl KinoWorkspaceView {
                 shot_note_focused: self.active_field == ActiveTextField::ShotNote,
                 decision_note_focused: self.active_field == ActiveTextField::DecisionNote,
                 redo_popover_t,
+                new_video_popover_t: 0.0,
                 ambient_surface: None,
                 on_event: Some(self.stage_event_handler()),
             },
@@ -3721,6 +3784,7 @@ impl KinoWorkspaceView {
                     shot_note_focused: self.active_field == ActiveTextField::ShotNote,
                     decision_note_focused: self.active_field == ActiveTextField::DecisionNote,
                     redo_popover_t,
+                    new_video_popover_t: 0.0,
                     ambient_surface: None,
                     on_event: Some(self.stage_event_handler()),
                 },
@@ -3836,6 +3900,7 @@ impl KinoWorkspaceView {
                 shot_note_focused: self.active_field == ActiveTextField::ShotNote,
                 decision_note_focused: self.active_field == ActiveTextField::DecisionNote,
                 redo_popover_t,
+                new_video_popover_t: 0.0,
                 ambient_surface: None,
                 on_event: Some(self.stage_event_handler()),
             },
@@ -3948,6 +4013,7 @@ impl KinoWorkspaceView {
                 shot_note_focused: self.active_field == ActiveTextField::ShotNote,
                 decision_note_focused: self.active_field == ActiveTextField::DecisionNote,
                 redo_popover_t,
+                new_video_popover_t: 0.0,
                 ambient_surface: None,
                 on_event: Some(self.stage_event_handler()),
             },
@@ -4160,12 +4226,13 @@ impl Render for KinoWorkspaceView {
                 window,
                 reduce_motion,
             );
-            let rendered = render_overlay_interactive(
+            let rendered = render_overlay_with_fullscreen(
                 &self.state,
                 &theme,
                 &self.fonts,
                 viewport_w,
                 viewport_h,
+                self.fullscreen,
                 &self.share_label_draft,
                 self.active_field == ActiveTextField::ShareLabel,
                 self.palette_selected_index,
@@ -4206,12 +4273,13 @@ impl Render for KinoWorkspaceView {
             } else {
                 let mut temp_state = self.state.clone();
                 temp_state.overlay = closing_state;
-                let rendered = render_overlay_interactive(
+                let rendered = render_overlay_with_fullscreen(
                     &temp_state,
                     &theme,
                     &self.fonts,
                     viewport_w,
                     viewport_h,
+                    self.fullscreen,
                     &self.share_label_draft,
                     false,
                     self.palette_selected_index,
