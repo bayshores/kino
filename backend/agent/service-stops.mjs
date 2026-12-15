@@ -3,7 +3,7 @@ import path from "node:path";
 import { NEEDS_WAIVER } from "./needs.mjs";
 import { isFoundClip } from "../footage-finder/actions.mjs";
 import { FOOTAGE_WAIVER, footageLed, footageStepOn } from "../footage-finder/step.mjs";
-import { isSubjectEdit } from "./subject-edit.mjs";
+import { isSubjectEdit, showsSoftware } from "./subject-edit.mjs";
 import { parseDocument } from "../../engine/model.js";
 import { documentChanges } from "../../engine/documentChanges.js";
 import { mediaAllowedIn } from "../media-use.mjs";
@@ -192,8 +192,9 @@ export function createServiceStops(ctx) {
 
   // videoFacts plus what the direction step needs about references: how many the project saved
   // (left out when kino has no inspire, so the step is skipped) and whether the check is waived;
-  // and about the material: needs {checked} when the video has footage or speech (left out
-  // otherwise, or when waived, so the step is skipped).
+  // and about the material: needs {checked} when the video has footage or speech, or {app} when
+  // it is about software and has no picture of it yet (left out otherwise, or when waived, so the
+  // step is skipped).
   async function directionFacts(document) {
     const references = deps.inspire ? await savedReferences(document.id) : undefined;
     const waivers = document.checkWaivers ?? [];
@@ -248,7 +249,15 @@ export function createServiceStops(ctx) {
     }
     if (waivers.some((waiver) => waiver.code === NEEDS_WAIVER)) return facts;
     const storied = facts.footage || (await someAsync(document.scenes.filter((scene) => !scene.isComponent), (scene) => ctx.hasFootageOrSpeech(scene, document)));
-    if (!storied) return facts;
+    if (!storied) {
+      // A video about software (subject-edit.mjs showsSoftware) with nothing built and no picture
+      // or clip of it in the project: the material step asks for the real screen first (needs.mjs
+      // APP_NEED), so its interface is recorded, not invented.
+      const state = await agentState.read(document.id);
+      if (state.needs?.checked || !notBuilt(document) || !showsSoftware(state)) return facts;
+      const pictured = ((await deps.listMedia?.().catch(() => [])) ?? []).some((item) => item?.projectId === document.id && /^(video|image)\//.test(item.mime ?? ""));
+      return pictured ? facts : { ...facts, needs: { checked: false, app: true } };
+    }
     const checked = Boolean((await agentState.read(document.id)).needs?.checked);
     return { ...facts, needs: { checked, ...(ctx.footageSearchOn() ? { search: true } : {}) } };
   }
