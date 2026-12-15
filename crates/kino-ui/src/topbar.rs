@@ -40,10 +40,11 @@ const UTILITY_POD_W: f32 = 70.0;
 #[derive(Clone, Copy)]
 struct PodPalette {
     over_stage: bool,
+    /// The pods sit on a dark surface (dark theme, or glass over the stage in any theme).
+    dark_surface: bool,
     fg0: Hsla,
     fg_mid: Hsla,
     fg1: Hsla,
-    hover_bg: Hsla,
     active_bg: Hsla,
 }
 
@@ -52,19 +53,19 @@ impl PodPalette {
         if over_stage {
             Self {
                 over_stage: true,
+                dark_surface: true,
                 fg0: hex(0xf3f5f9),
                 fg_mid: hexa(0xeef2f8d8),
                 fg1: hexa(0xd0d8e8a8),
-                hover_bg: hexa(0xffffff1c),
                 active_bg: hexa(0x58b2ff42),
             }
         } else {
             Self {
                 over_stage: false,
+                dark_surface: theme.mode == crate::theme::ThemeMode::Dark,
                 fg0: theme.fg0,
                 fg_mid: theme.fg_mid,
                 fg1: theme.fg1,
-                hover_bg: theme.dock_pill_hover,
                 active_bg: theme.dock_pill_active,
             }
         }
@@ -76,6 +77,11 @@ impl PodPalette {
         } else {
             liquid_glass_pod(theme, 999.0).h(px(POD_H))
         }
+    }
+
+    /// Animated hover and press layer in the right tone for this surface.
+    fn wash(&self, radius: f32) -> crate::motion::HoverWash {
+        crate::motion::hover_wash("wash", radius, crate::motion::WashTone::neutral(self.dark_surface))
     }
 }
 
@@ -343,7 +349,7 @@ where
                 .text_color(palette.fg0)
                 .whitespace_nowrap()
                 .cursor_pointer()
-                .hover(|s| s.opacity(0.84))
+                .child(palette.wash(999.0))
                 .on_click(move |_, window, cx| on_brand(TopbarEvent::GoProjects, window, cx))
                 .child("kino"),
         )
@@ -371,7 +377,6 @@ where
     } else {
         hsla(0.0, 0.0, 0.0, 0.0)
     };
-    let hover_bg = palette.hover_bg;
 
     div()
         .id("topbar-project-switcher")
@@ -388,7 +393,7 @@ where
         .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
+        .child(palette.wash(999.0))
         .on_click(move |_, window, cx| on_event(TopbarEvent::ToggleProjectSwitcher, window, cx))
         .child(
             div()
@@ -583,7 +588,6 @@ where
 {
     let on_theme = on_event.clone();
     let on_settings = on_event;
-    let hover_bg = palette.hover_bg;
 
     let mut settings_btn = div()
         .id("topbar-settings")
@@ -595,7 +599,6 @@ where
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .active(|s| s.opacity(0.76))
         .on_click(move |_, window, cx| on_settings(TopbarEvent::OpenSettings, window, cx));
 
     if settings_active {
@@ -605,7 +608,7 @@ where
             .child(settings_sliders_mark(theme.sapphire_ink));
     } else {
         settings_btn = settings_btn
-            .hover(move |s| s.bg(hover_bg))
+            .child(palette.wash(999.0))
             .child(settings_sliders_mark(palette.fg0));
     }
 
@@ -626,8 +629,7 @@ where
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .active(|s| s.opacity(0.76))
+                .child(palette.wash(999.0))
                 .on_click(move |_, window, cx| on_theme(TopbarEvent::ToggleTheme, window, cx))
                 .child(theme_half_mark(palette.fg0)),
         )
@@ -668,8 +670,7 @@ where
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap()
             .cursor_pointer()
-            .hover(|s| s.opacity(0.92))
-            .active(|s| s.opacity(0.82))
+            .child(palette.wash(999.0))
             .on_click(move |_, window, cx| on_studio(TopbarEvent::OpenStudio, window, cx))
             .child("Studio"),
     );
@@ -689,8 +690,7 @@ where
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap()
             .cursor_pointer()
-            .hover(|s| s.opacity(0.92))
-            .active(|s| s.opacity(0.8))
+            .child(palette.wash(999.0))
             .on_mouse_down(MouseButton::Right, move |_, window, cx| {
                 on_right_click(TopbarEvent::OpenAppearanceSettings, window, cx);
             })
@@ -768,8 +768,7 @@ where
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap()
             .cursor_pointer()
-            .hover(|s| s.opacity(0.92))
-            .active(|s| s.opacity(0.82))
+            .child(palette.wash(999.0))
             .child(back_label)
             .on_click(move |_, window, cx| on_back(TopbarEvent::GoYourVideo, window, cx)),
     );
@@ -901,10 +900,9 @@ where
             .whitespace_nowrap()
             .overflow_hidden()
             .cursor_pointer()
-            .hover(|s| s.opacity(0.92))
-            .active(|s| s.opacity(0.82))
             .on_click(move |_, window, cx| on_event(TopbarEvent::OpenRenders, window, cx))
             .child(optical_surface_backdrop(mat, 999.0, theme))
+            .child(crate::components::control_wash(999.0, true, theme))
             .child(label)
             .child(
                 div()
@@ -933,10 +931,9 @@ where
             .justify_center()
             .gap(px(7.0))
             .cursor_pointer()
-            .hover(|s| s.opacity(0.94))
-            .active(|s| s.opacity(0.82))
             .on_click(move |_, window, cx| on_event(TopbarEvent::ToggleRenderMenu, window, cx))
             .child(optical_surface_backdrop(idle_mat, 999.0, theme))
+            .child(crate::components::control_wash(999.0, false, theme))
             .child(export_gate_mark(theme.fg_mid))
             .child("Export")
     }

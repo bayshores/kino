@@ -95,6 +95,10 @@ Inside `kino.app/Contents/MacOS/kino` (built by `kino-app`), a single dispatcher
 4. **Headless Metal snapshot mode** (`kino --snapshot <path> [--theme dark|light|both] [--matrix]`):
    Renders Retina PNG screenshots offscreen through Metal without opening a window or stealing
    focus, used to verify layout alignment in CI and local checks.
+   Add `--drive <script>` to interact offscreen: one step per line (`move x y`, `click x y`,
+   `scroll x y dx dy`, `keys cmd-k`, `type text`, `wait ms`, `shot name`,
+   `strip name frames every_ms`), coordinates in points. `strip` saves timed frames, which is
+   how hover, press and transition motion is checked.
 
 ## Consolidated 1 + 1 + 3 desktop UX
 

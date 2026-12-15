@@ -5,7 +5,10 @@
 //! workspace switches its GPUI key context away from single-letter transport shortcuts so typing
 //! characters such as `space`, `r`, `f`, `u`, `2`, `3`, `:`, or `?` enters text cleanly.
 
-use gpui::{Div, Hsla, KeyDownEvent, div, prelude::*, px};
+use gpui::{
+    App, Bounds, Div, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, KeyDownEvent,
+    LayoutId, Pixels, Position, StyledText, TextLayout, Window, div, prelude::*, px,
+};
 
 use crate::theme::{Geometry, KinoTheme};
 
@@ -155,10 +158,7 @@ pub fn apply_key_down(
     }
 
     if let Some(key_char) = &ks.key_char {
-        let filtered: String = key_char
-            .chars()
-            .filter(|ch| !ch.is_control())
-            .collect();
+        let filtered: String = key_char.chars().filter(|ch| !ch.is_control()).collect();
         if !filtered.is_empty() {
             buffer.push_str(&filtered);
             return TextKeyOutcome::Changed;
@@ -201,6 +201,74 @@ pub fn text_caret(theme: &KinoTheme) -> Div {
         .h(px(16.0))
         .flex_shrink_0()
         .bg(theme.accent)
+}
+
+/// Caret drawn right after a byte position of a text that may wrap over several lines. Add it
+/// to the same parent as the text, after it.
+struct CaretAfterText {
+    layout: TextLayout,
+    index: usize,
+    color: Hsla,
+}
+
+impl Element for CaretAfterText {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = gpui::Style::default();
+        style.position = Position::Absolute;
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut (),
+        _window: &mut Window,
+        _cx: &mut App,
+    ) {
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut (),
+        _prepaint: &mut (),
+        window: &mut Window,
+        _cx: &mut App,
+    ) {
+        let Some(end) = self.layout.position_for_index(self.index) else {
+            return;
+        };
+        let caret_h = px(16.0);
+        let line_h = self.layout.line_height();
+        window.paint_quad(gpui::fill(
+            Bounds {
+                origin: gpui::point(end.x + px(1.0), end.y + (line_h - caret_h) * 0.5),
+                size: gpui::size(px(1.5), caret_h),
+            },
+            self.color,
+        ));
+    }
 }
 
 /// Renders editable single-line text (or placeholder when empty) with an optional focused caret.
@@ -264,12 +332,7 @@ pub fn render_editable_multiline(
     text_color: Hsla,
     theme: &KinoTheme,
 ) -> Div {
-    let mut col = div()
-        .w_full()
-        .min_w(px(0.0))
-        .flex()
-        .flex_col()
-        .gap(px(2.0));
+    let mut col = div().w_full().min_w(px(0.0)).flex().flex_col().gap(px(2.0));
 
     if value.is_empty() {
         let mut row = div().flex().flex_row().items_center().gap(px(1.0));
@@ -298,17 +361,30 @@ pub fn render_editable_multiline(
             .flex_wrap()
             .items_center()
             .gap(px(1.0));
-        if !line.is_empty() {
+        let caret_here = focused && idx == last_idx;
+        if line.is_empty() {
+            if caret_here {
+                row = row.child(text_caret(theme));
+            }
+        } else {
+            let text = StyledText::new(line.to_string());
+            let layout = text.layout().clone();
             row = row.child(
                 div()
+                    .w_full()
                     .min_w(px(0.0))
                     .text_size(px(Geometry::TEXT_BODY))
                     .text_color(text_color)
-                    .child(line.to_string()),
+                    .child(text),
             );
-        }
-        if focused && idx == last_idx {
-            row = row.child(text_caret(theme));
+            if caret_here {
+                // The line may wrap, so the caret is drawn where the laid-out text ends.
+                row = row.child(CaretAfterText {
+                    layout,
+                    index: line.len(),
+                    color: theme.accent,
+                });
+            }
         }
         col = col.child(row);
     }

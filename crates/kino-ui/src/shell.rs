@@ -149,6 +149,9 @@ pub struct KinoWorkspaceView {
     last_timeline_open: bool,
     last_overlay: OverlayState,
     page_reveal: SurfaceReveal,
+    /// Fades the page in again when the theme flips, so dark to light is not a hard cut.
+    theme_reveal: SurfaceReveal,
+    last_theme_mode: Option<ThemeMode>,
     drawer_reveal: SurfaceReveal,
     drawer_width_anim: AnimatedFloat,
     timeline_height_anim: AnimatedFloat,
@@ -198,7 +201,7 @@ impl KinoWorkspaceView {
             }
         });
 
-        let initial_page_key = (state.screen, state.stage_mode);
+        let initial_page_key = (page_of(state.screen), state.stage_mode);
         let initial_subview_key = (
             state.drawer_tab,
             state.projects_filter,
@@ -265,6 +268,8 @@ impl KinoWorkspaceView {
             last_timeline_open: initial_timeline_open,
             last_overlay: initial_overlay,
             page_reveal: SurfaceReveal::screen_fade(),
+            theme_reveal: SurfaceReveal::settled(MotionSpec::PAGE_ENTER, 0.0),
+            last_theme_mode: None,
             drawer_reveal: SurfaceReveal::tab_switch(),
             drawer_width_anim: AnimatedFloat::settled(0.0, MotionSpec::PANEL_GLIDE),
             timeline_height_anim: AnimatedFloat::settled(
@@ -1966,7 +1971,7 @@ impl KinoWorkspaceView {
                 self.selected_starter = Some(starter.clone());
                 self.state.new_video_selected_starter = idx;
                 self.state.new_video_prompt =
-                    crate::new_video::starter_prompt_text(&starter).to_string();
+                    crate::new_video::prompt_with_starter(&self.state.new_video_prompt, &starter);
                 self.set_new_video_popover(NewVideoPopover::None);
                 self.active_field = ActiveTextField::NewVideoPrompt;
                 self.pending_focus_window = true;
@@ -3303,6 +3308,17 @@ impl KinoWorkspaceView {
     }
 
     fn on_close_overlay(&mut self, _: &CloseOverlay, _: &mut Window, cx: &mut Context<Self>) {
+        // A text field of the stage keeps no hold on Escape once another screen is showing.
+        let stale_stage_field = self.state.screen != AppScreen::YourVideo
+            && matches!(
+                self.active_field,
+                ActiveTextField::NewVideoPrompt
+                    | ActiveTextField::ChatComposer
+                    | ActiveTextField::StageNote
+            );
+        if stale_stage_field {
+            self.active_field = ActiveTextField::None;
+        }
         if self.active_field.is_active() {
             self.active_field = ActiveTextField::None;
             if matches!(self.state.overlay, OverlayState::Palette { .. }) {
@@ -3327,6 +3343,11 @@ impl KinoWorkspaceView {
             cx.notify();
         } else if self.state.overlay != OverlayState::None {
             self.state.overlay = OverlayState::None;
+            cx.notify();
+        } else if !matches!(self.state.screen, AppScreen::YourVideo) {
+            // Nothing is open on top: Escape leaves Settings, Studio or the videos screen.
+            self.state.screen = AppScreen::YourVideo;
+            self.sync_ambient_player(cx);
             cx.notify();
         }
     }
@@ -4198,6 +4219,16 @@ impl Focusable for KinoWorkspaceView {
     }
 }
 
+/// The screen without its section or tab: moving between Settings sections or Studio tabs
+/// animates only the changed pane (`motion::entrance`), not the whole page.
+fn page_of(screen: AppScreen) -> AppScreen {
+    match screen {
+        AppScreen::Settings(_) => AppScreen::Settings(SettingsSection::Appearance),
+        AppScreen::Studio(_) => AppScreen::Studio(crate::state::StudioTab::Library),
+        other => other,
+    }
+}
+
 impl Render for KinoWorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.pending_focus_window {
@@ -4221,7 +4252,17 @@ impl Render for KinoWorkspaceView {
 
         // Trigger smooth page & sub-view transitions automatically whenever screen, stage mode,
         // section, filter, drawer tab, or stage edition changes.
-        let page_key = (self.state.screen, self.state.stage_mode);
+        let page_key = (page_of(self.state.screen), self.state.stage_mode);
+        let motion_prefs = crate::motion::MotionPrefs {
+            reduce: reduce_motion,
+        };
+        if cx
+            .try_global::<crate::motion::MotionPrefs>()
+            .map(|prefs| prefs.reduce)
+            != Some(reduce_motion)
+        {
+            cx.set_global(motion_prefs);
+        }
         if page_key != self.last_page_key {
             self.last_page_key = page_key;
             self.page_reveal.trigger();
@@ -4265,6 +4306,13 @@ impl Render for KinoWorkspaceView {
         }
 
         let (page_alpha, page_offset_y) = self.page_reveal.sample(window, reduce_motion);
+        let theme_mode = self.state.settings.theme_mode;
+        if self.last_theme_mode.is_some_and(|last| last != theme_mode) {
+            self.theme_reveal.trigger();
+        }
+        self.last_theme_mode = Some(theme_mode);
+        let (theme_alpha, _) = self.theme_reveal.sample(window, reduce_motion);
+        let page_alpha = page_alpha * theme_alpha;
 
         let theme = self.theme();
         let is_new_video = self.state.screen == AppScreen::YourVideo

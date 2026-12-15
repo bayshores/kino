@@ -863,6 +863,7 @@ fn render_stage_render_dock(
             div()
                 .id("stage-render-dock-open")
                 .cursor_pointer()
+                .child(crate::components::control_wash(999.0, false, theme))
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
@@ -1123,8 +1124,6 @@ pub fn render_stage_transport_with_options(
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .hover(|s| s.opacity(0.94))
-        .active(|s| s.opacity(0.84))
         .on_click(move |_ev, window, cx| {
             if let Some(cb) = &play_cb {
                 cb(StageEvent::TogglePlay);
@@ -1133,6 +1132,7 @@ pub fn render_stage_transport_with_options(
             }
         })
         .child(optical_surface_backdrop(play_mat, 999.0, theme))
+        .child(crate::components::control_wash(999.0, true, theme))
         .child(play_prism_mark(theme.sapphire_ink, state.playing));
 
     // The current time has a fixed width so the scrub rail does not shift while playing.
@@ -1194,14 +1194,13 @@ pub fn render_stage_transport_with_options(
         .items_center()
         .gap(px(6.0))
         .cursor_pointer()
-        .hover(|s| s.opacity(0.94))
-        .active(|s| s.opacity(0.84))
         .on_click(move |_ev, _window, _cx| {
             if let Some(cb) = &lock_cb {
                 cb(StageEvent::ToggleLockBeat);
             }
         })
         .child(optical_surface_backdrop(lock_mat, 999.0, theme))
+        .child(crate::components::control_wash(999.0, true, theme))
         .child(lock_clamp_mark(hex(0xf4fffb), beat_locked))
         .child(lock_label);
 
@@ -1225,14 +1224,13 @@ pub fn render_stage_transport_with_options(
         .items_center()
         .gap(px(6.0))
         .cursor_pointer()
-        .hover(|s| s.opacity(0.94))
-        .active(|s| s.opacity(0.84))
         .on_click(move |_ev, _window, _cx| {
             if let Some(cb) = &redo_cb {
                 cb(StageEvent::ToggleRedoPopover);
             }
         })
         .child(optical_surface_backdrop(redo_mat, 999.0, theme))
+        .child(crate::components::control_wash(999.0, true, theme))
         .child(redo_prism_mark(hex(0xfff8ef)))
         .child(redo_label);
 

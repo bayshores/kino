@@ -7,21 +7,20 @@ use std::time::Instant;
 
 use gpui::{
     App, Div, ElementId, FontWeight, ObjectFit, SharedString, Stateful, Window, canvas, div, img,
-    linear_color_stop, linear_gradient,
-    prelude::*, px,
+    linear_color_stop, linear_gradient, prelude::*, px,
 };
 use kino_schema::CURATED_STAGE_PACKS;
 
 use crate::components::{
-    ChipTone, CrystalTone, OpticalMaterial, badge_chip, compact_button, liquid_glass_stage_pod,
-    machined_well, optical_drop_shadows, optical_glass_slider_interactive, optical_glass_switch,
+    ChipTone, OpticalMaterial, badge_chip, compact_button, liquid_glass_stage_pod, machined_well,
+    optical_drop_shadows, optical_glass_slider_interactive, optical_glass_switch,
     optical_surface_backdrop, segment_item, segmented_control, setting_row,
 };
 use crate::motion::{AnimatedChannelMap, MotionSpec};
 use crate::new_video::load_stage_theme_assets_by_id;
 use crate::state::{
-    AppScreen, AppState, GoStudioLibrary, STAGE_THEMES, SettingsSection,
-    StageBackgroundMode, StageMotionMode, ToggleShortcuts, ToggleTheme,
+    AppScreen, AppState, GoStudioLibrary, STAGE_THEMES, SettingsSection, StageBackgroundMode,
+    StageMotionMode, ToggleShortcuts, ToggleTheme,
 };
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemePreference, hex, hexa};
 
@@ -186,7 +185,8 @@ where
         .min_h(px(0.0))
         .h_full()
         .overflow_y_scroll()
-        .child(
+        .child(crate::motion::entrance(
+            ("settings-section", active_section as usize),
             div()
                 .w_full()
                 .max_w(px(content_max_w))
@@ -201,7 +201,7 @@ where
                 .flex_col()
                 .gap(px(20.0))
                 .child(section_body),
-        );
+        ));
 
     let root = div()
         .size_full()
@@ -257,13 +257,17 @@ where
         .flex_col()
         .justify_between();
 
-    let active_mat = OpticalMaterial::AuroFlow(CrystalTone::Sapphire);
-    let mut items = div().flex().flex_col().gap(px(6.0));
+    let (nav_thumb, nav_collector) = crate::components::sliding_selection(14.0, theme);
+    let mut items = div()
+        .relative()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(nav_thumb);
     for section in SettingsSection::ALL {
         let is_active = section == active;
         let on_pick = on_event.clone();
         let fg = if is_active { hex(0xffffff) } else { theme.fg1 };
-        let hover_bg = theme.dock_pill_bg;
         let hover_fg = theme.fg0;
 
         let mut row = div()
@@ -286,20 +290,24 @@ where
             })
             .text_color(fg)
             .cursor_pointer()
+            .child(crate::components::control_wash(14.0, false, theme))
             .on_click(move |_, window, cx| {
                 on_pick(SettingsEvent::SelectSection(section), window, cx);
             });
 
         if is_active {
-            row = row
-                .shadow(optical_drop_shadows(active_mat, false, theme))
-                .child(optical_surface_backdrop(active_mat, 14.0, theme));
+            row = row.child(crate::motion::slide_probe(
+                crate::components::selection_pill(14.0, theme)
+                    .absolute()
+                    .inset_0(),
+            ));
         } else {
-            row = row.hover(move |s| s.bg(hover_bg).text_color(hover_fg));
+            row = row.hover(move |s| s.text_color(hover_fg));
         }
 
         items = items.child(row.child(section.label()));
     }
+    items = items.child(nav_collector);
 
     let on_shortcuts = on_event;
     let footer = div().pt(px(14.0)).child(
@@ -462,6 +470,8 @@ where
         .flex_row()
         .items_center()
         .gap(px(3.0));
+    let (theme_seg_thumb, theme_seg_collector) = crate::components::sliding_selection(999.0, theme);
+    theme_seg = theme_seg.child(theme_seg_thumb);
     for pref in [
         ThemePreference::Dark,
         ThemePreference::Light,
@@ -486,6 +496,8 @@ where
         );
     }
 
+    let theme_seg = theme_seg.child(theme_seg_collector);
+
     let theme_card = apr_card(theme)
         .child(
             div()
@@ -507,6 +519,8 @@ where
         .flex_row()
         .items_center()
         .gap(px(3.0));
+    let (mode_seg_thumb, mode_seg_collector) = crate::components::sliding_selection(999.0, theme);
+    mode_seg = mode_seg.child(mode_seg_thumb);
     for (mode, label) in [
         (StageBackgroundMode::Rotate, "Rotate on return"),
         (StageBackgroundMode::Pinned, "Pinned"),
@@ -527,6 +541,8 @@ where
             }),
         );
     }
+
+    let mode_seg = mode_seg.child(mode_seg_collector);
 
     // Continuous interactive Pen S2 Dark layer slider across 0..=70%
     let scrim_pct = state.settings.scrim_pct.min(70);
@@ -931,10 +947,7 @@ where
                             div()
                                 .text_size(px(12.0))
                                 .text_color(theme.fg1)
-                                .child(format!(
-                                    "{}% dark layer",
-                                    state.settings.scrim_pct
-                                )),
+                                .child(format!("{}% dark layer", state.settings.scrim_pct)),
                         ),
                 )
                 .child(

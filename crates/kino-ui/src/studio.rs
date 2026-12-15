@@ -271,14 +271,23 @@ where
             .flex()
             .flex_col()
             .overflow_hidden()
-            .child(render_library_tab(
-                state,
-                &query,
-                window_w,
-                margin,
-                theme,
-                fonts,
-                on_event.clone(),
+            .child(crate::motion::entrance(
+                "studio-library",
+                div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(render_library_tab(
+                        state,
+                        &query,
+                        window_w,
+                        margin,
+                        theme,
+                        fonts,
+                        on_event.clone(),
+                    )),
             ))
             .into_any_element()
     } else {
@@ -309,7 +318,10 @@ where
             .overflow_y_scroll()
             .px(px(margin))
             .pb(px(24.0))
-            .child(content)
+            .child(crate::motion::entrance(
+                ("studio-tab", active_tab as usize),
+                div().w_full().child(content),
+            ))
             .into_any_element()
     };
 
@@ -389,7 +401,11 @@ fn studio_panel(theme: &KinoTheme, radius: f32) -> Div {
     } else {
         (hex(0xf7f9fc), hexa(0x12161f1f))
     };
-    div().rounded(px(radius)).bg(bg).border_1().border_color(rim)
+    div()
+        .rounded(px(radius))
+        .bg(bg)
+        .border_1()
+        .border_color(rim)
 }
 
 fn render_search_bar<F>(
@@ -553,6 +569,8 @@ where
     if !compact_rail {
         rail = rail.h(px(46.0));
     }
+    let (rail_thumb, rail_collector) = crate::components::sliding_selection(999.0, theme);
+    rail = rail.child(rail_thumb);
 
     for cat in categories {
         let active = active_cat.eq_ignore_ascii_case(&cat);
@@ -580,7 +598,7 @@ where
         .flex()
         .flex_row()
         .items_center()
-        .child(rail);
+        .child(rail.child(rail_collector));
 
     if filtered.is_empty() {
         return div()
@@ -607,12 +625,7 @@ where
         .unwrap_or(filtered[0]);
 
     let dark = theme.mode.is_dark();
-    let mut specimen_list = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(14.0))
-        .pb(px(8.0));
+    let mut specimen_list = div().w_full().flex().flex_col().gap(px(14.0)).pb(px(8.0));
     for (idx, item) in filtered.iter().enumerate() {
         let is_selected = item.id == selected_item.id;
         let picked = state.studio_picks.iter().any(|p| p == &item.id);
@@ -627,7 +640,11 @@ where
             theme.fg0.opacity(0.84)
         };
         let meta_color = if is_selected {
-            if dark { hex(0x9ed0ff) } else { theme.sapphire_ink.opacity(0.86) }
+            if dark {
+                hex(0x9ed0ff)
+            } else {
+                theme.sapphire_ink.opacity(0.86)
+            }
         } else {
             theme.fg2
         };
@@ -641,10 +658,10 @@ where
         } else {
             hexa(0xffffff1a)
         };
-        let (rest_bg, rest_rim, hover_bg) = if dark {
-            (hexa(0xffffff06), hexa(0xffffff14), hexa(0xffffff0d))
+        let (rest_bg, rest_rim) = if dark {
+            (hexa(0xffffff06), hexa(0xffffff14))
         } else {
-            (hexa(0x12161f08), hexa(0x12161f1a), hexa(0x12161f10))
+            (hexa(0x12161f08), hexa(0x12161f1a))
         };
 
         let mut row = div()
@@ -668,11 +685,12 @@ where
         row = if is_selected {
             row.shadow(optical_drop_shadows(row_mat, false, theme))
                 .child(optical_surface_backdrop(row_mat, 20.0, theme))
+                .child(crate::components::control_wash(20.0, true, theme))
         } else {
             row.bg(rest_bg)
                 .border_1()
                 .border_color(rest_rim)
-                .hover(move |s| s.bg(hover_bg))
+                .child(crate::components::surface_wash(20.0, theme))
         };
 
         let mut right_meta = div()
@@ -871,8 +889,7 @@ where
         .pr(px(18.0))
         .gap(px(11.0))
         .cursor_pointer()
-        .hover(|s| s.opacity(0.94))
-        .active(|s| s.opacity(0.84))
+        .child(crate::components::control_wash(999.0, false, theme))
         .on_click(move |_, window, cx| {
             trigger_specimen_replay(&replay_id);
             on_replay(StudioEvent::SelectSpecimen(replay_id.clone()), window, cx);
@@ -1109,11 +1126,11 @@ where
             .child(actions)
     };
 
-    let mut column = div().w_full().flex().flex_col().gap(px(if fill {
-        26.0
-    } else {
-        16.0
-    }));
+    let mut column = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(if fill { 26.0 } else { 16.0 }));
     if fill {
         column = column.flex_1().min_h(px(0.0));
     }
@@ -1147,9 +1164,8 @@ fn render_use_in_project_cta(
         .justify_center()
         .gap(px(10.0))
         .cursor_pointer()
-        .hover(|s| s.opacity(0.94))
-        .active(|s| s.opacity(0.84))
         .child(optical_surface_backdrop(mat, 999.0, theme))
+        .child(crate::components::control_wash(999.0, false, theme))
         .child(start_diamond_mark(11.0, theme.sapphire_ink))
         .child(
             div()

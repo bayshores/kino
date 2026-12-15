@@ -1077,10 +1077,10 @@ fn ruler_button(
     theme: &KinoTheme,
 ) -> Stateful<Div> {
     let dark = theme.mode == ThemeMode::Dark;
-    let (bg, bg_hover, stroke) = if dark {
-        (hexa(0xffffff0c), hexa(0xffffff1c), hexa(0xffffff1c))
+    let (bg, stroke) = if dark {
+        (hexa(0xffffff0c), hexa(0xffffff1c))
     } else {
-        (hexa(0x12161f0a), hexa(0x12161f16), hexa(0x12161f1c))
+        (hexa(0x12161f0a), hexa(0x12161f1c))
     };
     div()
         .id(id)
@@ -1097,7 +1097,7 @@ fn ruler_button(
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.fg_mid)
         .cursor_pointer()
-        .hover(move |s| s.bg(bg_hover))
+        .child(crate::components::control_wash(999.0, false, theme))
         .child(label)
 }
 
@@ -1296,6 +1296,7 @@ where
                     on_seen(TimelineEvent::MarkSeen, window, cx);
                 })
                 .child(optical_surface_backdrop(mat, 999.0, theme))
+                .child(crate::components::control_wash(999.0, true, theme))
                 .child(format!("{unread} new")),
         );
     }
@@ -1526,6 +1527,7 @@ where
                         on_shot(TimelineEvent::SeekTo(shot_start.min(duration)), window, cx);
                     })
                     .child(optical_surface_backdrop(clip_mat, 7.0, theme))
+                    .child(crate::components::control_wash(7.0, true, theme))
                     .child(
                         div()
                             .w_full()

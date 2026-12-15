@@ -38,6 +38,23 @@ pub const NEW_VIDEO_STARTERS: [&str; 5] = [
     "Vector motion",
 ];
 
+/// The prompt after a starter chip is clicked. A starter fills an empty prompt or swaps another
+/// starter's text; words the person typed themselves are kept, with the starter added after.
+pub fn prompt_with_starter(prompt: &str, starter: &str) -> String {
+    let starter_text = starter_prompt_text(starter);
+    let typed = prompt.trim();
+    let typed_is_starter = NEW_VIDEO_STARTERS
+        .iter()
+        .any(|s| starter_prompt_text(s) == typed);
+    if typed.is_empty() || typed_is_starter {
+        starter_text.to_string()
+    } else if typed.contains(starter_text) {
+        typed.to_string()
+    } else {
+        format!("{typed} {starter_text}")
+    }
+}
+
 /// Crafted prompt starters applied when clicking a starter chip (preserving user draft text).
 pub fn starter_prompt_text(label: &str) -> &'static str {
     match label {
@@ -70,6 +87,8 @@ const COMPOSER_GAP: f32 = 14.0;
 #[derive(Clone, Copy)]
 struct DockPalette {
     over_stage: bool,
+    /// The dock sits on a dark surface (dark theme, or glass over the stage in any theme).
+    dark_surface: bool,
     ink: Hsla,
     ink_mid: Hsla,
     ink_muted: Hsla,
@@ -83,6 +102,7 @@ impl DockPalette {
         if over_stage {
             Self {
                 over_stage: true,
+                dark_surface: true,
                 ink: hex(0xf3f5f9),
                 ink_mid: hexa(0xeef2f8d4),
                 ink_muted: hexa(0xd6deeb99),
@@ -93,6 +113,7 @@ impl DockPalette {
         } else {
             Self {
                 over_stage: false,
+                dark_surface: theme.mode == crate::theme::ThemeMode::Dark,
                 ink: theme.dock_ink,
                 ink_mid: theme.dock_ink_mid,
                 ink_muted: theme.dock_ink_muted,
@@ -101,6 +122,15 @@ impl DockPalette {
                 pill_border: theme.glass_border,
             }
         }
+    }
+
+    /// Animated hover and press layer in the right tone for this surface.
+    fn wash(&self, radius: f32) -> crate::motion::HoverWash {
+        crate::motion::hover_wash(
+            "wash",
+            radius,
+            crate::motion::WashTone::neutral(self.dark_surface),
+        )
     }
 }
 
@@ -598,6 +628,7 @@ pub fn render_new_video_with_motion(
                             }
                         })
                         .child(optical_surface_backdrop(chip_mat, 999.0, theme))
+                        .child(crate::components::control_wash(999.0, true, theme))
                         .child(banner.clone()),
                 ),
         );
@@ -625,11 +656,26 @@ pub fn render_new_video_with_motion(
         );
     }
 
-    // Format, frame rate and agent pickers float just above the prompt card.
+    // Format, frame rate and agent pickers drop from the prompt card's control row, under the
+    // control that opened them. On a window too short for that they open above the card.
+    let row_w = card_w
+        + if side_by_side {
+            COMPOSER_GAP + START_W
+        } else {
+            0.0
+        };
+    let card_left = ((width - row_w) * 0.5).max(pad_x);
+    let menu_top = composer_top + card_h + 8.0;
+    let place = if menu_top + 190.0 <= height {
+        PopoverPlace::Below(menu_top)
+    } else {
+        PopoverPlace::Above((height - composer_top + 12.0).max(16.0))
+    };
     if let Some(popover_layer) = render_floating_popover_layer(
         state,
         width,
-        (height - composer_top + 12.0).max(16.0),
+        place,
+        (card_left, card_left + card_w),
         popover_t,
         palette,
         theme,
@@ -756,14 +802,13 @@ fn render_vault_pull_pill(
         .justify_between()
         .gap(px(12.0))
         .cursor_pointer()
-        .hover(|s| s.opacity(0.95))
-        .active(|s| s.opacity(0.84))
         .on_click(move |_, _, _| {
             if let Some(handler) = &cb {
                 handler(StageEvent::ToggleHomeVault);
             }
         })
         .child(optical_surface_backdrop(mat, 999.0, theme))
+        .child(palette.wash(999.0))
         .child(stepped_frames)
         .child(
             div()
@@ -800,6 +845,17 @@ fn glass_shell(theme: &KinoTheme, sheet: bool, over_stage: bool, radius: f32) ->
         .child(optical_surface_backdrop(mat, effective_radius, theme))
 }
 
+/// Glass panel for a menu. A menu opens over other controls, so it gets a nearly solid base:
+/// what is under it must not read through its rows.
+fn menu_shell(theme: &KinoTheme, palette: DockPalette, radius: f32) -> Div {
+    let base = if palette.dark_surface {
+        hexa(0x0a0d14f2)
+    } else {
+        theme.bg1.opacity(0.97)
+    };
+    glass_shell(theme, true, palette.over_stage, radius).bg(base)
+}
+
 /// Starter chips under the prompt card. Clicking one fills the prompt with a starting idea.
 fn render_starters_rail(
     state: &AppState,
@@ -827,11 +883,6 @@ fn render_starters_rail(
             (false, true) => (palette.pill_hover, theme.fg2, theme.fg0),
             (false, false) => (palette.pill_bg, palette.pill_border, palette.ink_mid),
         };
-        let hover_fill = if palette.over_stage {
-            hexa(0xffffff16)
-        } else {
-            palette.pill_hover
-        };
 
         rail = rail.child(
             div()
@@ -856,8 +907,7 @@ fn render_starters_rail(
                 .flex()
                 .items_center()
                 .cursor_pointer()
-                .hover(move |s| s.bg(hover_fill))
-                .active(|s| s.opacity(0.82))
+                .child(palette.wash(999.0))
                 .on_click(move |_, _, _| {
                     if let Some(handler) = &cb {
                         handler(StageEvent::SelectStarter(chosen.clone()));
@@ -918,7 +968,6 @@ fn card_chip(
     palette: DockPalette,
     theme: &KinoTheme,
 ) -> Stateful<Div> {
-    let hover_bg = palette.pill_hover;
     let mut chip = div()
         .id(id)
         .relative()
@@ -954,7 +1003,7 @@ fn card_chip(
             .bg(palette.pill_bg)
             .border_1()
             .border_color(palette.pill_border)
-            .hover(move |s| s.bg(hover_bg));
+            .child(palette.wash(999.0));
     }
     chip
 }
@@ -1166,8 +1215,7 @@ fn start_video_button(
     if enabled {
         btn = btn
             .cursor_pointer()
-            .hover(|s| s.opacity(0.94))
-            .active(|s| s.opacity(0.84));
+            .child(crate::components::control_wash(radius, true, theme));
     } else {
         btn = btn.opacity(0.62);
     }
@@ -1197,7 +1245,6 @@ fn attachments_row(
 
     for (idx, name) in state.new_video_attachments.iter().enumerate() {
         let cb = on_event.cloned();
-        let hover_bg = palette.pill_hover;
         row = row.child(
             div()
                 .id(ElementId::Name(SharedString::from(format!("nv-att-{idx}"))))
@@ -1214,7 +1261,7 @@ fn attachments_row(
                 .items_center()
                 .gap(px(6.0))
                 .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
+                .child(palette.wash(999.0))
                 .on_click(move |_, _, _| {
                     if let Some(h) = &cb {
                         h(StageEvent::RemoveAttachment(idx));
@@ -1227,6 +1274,14 @@ fn attachments_row(
     Some(row)
 }
 
+/// Where a prompt-card menu opens: under the card (distance from the top of the stage) or, on a
+/// short window, above it (distance from the bottom).
+#[derive(Clone, Copy)]
+enum PopoverPlace {
+    Below(f32),
+    Above(f32),
+}
+
 /// Renders the floating anchored Liquid Glass popover (`Format` / `FPS` / `Agent`) inside an
 /// `.absolute().inset_0()` layer with full click-outside dismissal so opening a popover never
 /// shifts the hero or dock inline.
@@ -1234,7 +1289,8 @@ fn attachments_row(
 fn render_floating_popover_layer(
     state: &AppState,
     window_w: f32,
-    anchor_bottom: f32,
+    place: PopoverPlace,
+    (card_left, card_right): (f32, f32),
     popover_t: f32,
     palette: DockPalette,
     theme: &KinoTheme,
@@ -1246,7 +1302,7 @@ fn render_floating_popover_layer(
     }
 
     let t = popover_t.clamp(0.0, 1.0);
-    let rise_px = (1.0 - t) * 10.0;
+    let rise_px = (1.0 - t) * 8.0;
     let sheet_el = render_active_popover(state, palette, theme, fonts, on_event)?;
 
     let max_pop_w = (window_w - 32.0).max(240.0);
@@ -1265,12 +1321,21 @@ fn render_floating_popover_layer(
             .child(
                 div()
                     .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom(px(anchor_bottom - rise_px))
-                    .px(px(16.0))
+                    .left(px(card_left))
+                    .right(px((window_w - card_right).max(0.0)))
+                    .map(|el| match place {
+                        PopoverPlace::Below(top) => el.top(px(top - rise_px)),
+                        PopoverPlace::Above(bottom) => el.bottom(px(bottom - rise_px)),
+                    })
                     .flex()
-                    .justify_center()
+                    .map(|el| {
+                        // The agent picker sits at the right end of the control row.
+                        if state.new_video_popover == NewVideoPopover::Agent {
+                            el.justify_end()
+                        } else {
+                            el.justify_start()
+                        }
+                    })
                     .opacity(t)
                     .child(
                         div()
@@ -1300,7 +1365,6 @@ fn render_active_popover(
                 let active = state.new_video_aspect == asp;
                 let cb = on_event.cloned();
                 let val = asp.to_string();
-                let hover_bg = palette.pill_hover;
                 let fg = if active {
                     theme.sapphire_ink
                 } else {
@@ -1330,6 +1394,7 @@ fn render_active_popover(
                     .items_center()
                     .gap(px(5.0))
                     .cursor_pointer()
+                    .child(crate::components::control_wash(10.0, false, theme))
                     .on_click(move |_, _, _| {
                         if let Some(h) = &cb {
                             h(StageEvent::SelectAspect(val.clone()));
@@ -1346,7 +1411,7 @@ fn render_active_popover(
                         .bg(palette.pill_bg)
                         .border_1()
                         .border_color(palette.pill_border)
-                        .hover(move |s| s.bg(hover_bg));
+                        .child(palette.wash(10.0));
                 }
                 aspect_row =
                     aspect_row.child(item.child(aspect_icon_mark(asp, icon_fg)).child(asp));
@@ -1357,7 +1422,6 @@ fn render_active_popover(
                 let active = state.new_video_resolution.eq_ignore_ascii_case(res);
                 let cb = on_event.cloned();
                 let val = res.to_string();
-                let hover_bg = palette.pill_hover;
                 let fg = if active {
                     theme.sapphire_ink
                 } else {
@@ -1380,6 +1444,7 @@ fn render_active_popover(
                     .flex()
                     .items_center()
                     .cursor_pointer()
+                    .child(crate::components::control_wash(10.0, false, theme))
                     .on_click(move |_, _, _| {
                         if let Some(h) = &cb {
                             h(StageEvent::SelectResolution(val.clone()));
@@ -1396,13 +1461,13 @@ fn render_active_popover(
                         .bg(palette.pill_bg)
                         .border_1()
                         .border_color(palette.pill_border)
-                        .hover(move |s| s.bg(hover_bg));
+                        .child(palette.wash(10.0));
                 }
                 res_row = res_row.child(item.child(res));
             }
 
             Some(
-                glass_shell(theme, true, palette.over_stage, 18.0)
+                menu_shell(theme, palette, 18.0)
                     .p(px(14.0))
                     .flex()
                     .flex_col()
@@ -1442,7 +1507,6 @@ fn render_active_popover(
             for fps in rates {
                 let active = state.new_video_fps == fps;
                 let cb = on_event.cloned();
-                let hover_bg = palette.pill_hover;
                 let fg = if active {
                     theme.sapphire_ink
                 } else {
@@ -1465,6 +1529,7 @@ fn render_active_popover(
                     .flex()
                     .items_center()
                     .cursor_pointer()
+                    .child(crate::components::control_wash(10.0, false, theme))
                     .on_click(move |_, _, _| {
                         if let Some(h) = &cb {
                             h(StageEvent::SelectFps(fps));
@@ -1481,15 +1546,11 @@ fn render_active_popover(
                         .bg(palette.pill_bg)
                         .border_1()
                         .border_color(palette.pill_border)
-                        .hover(move |s| s.bg(hover_bg));
+                        .child(palette.wash(10.0));
                 }
                 row = row.child(item.child(format!("{fps} fps")));
             }
-            Some(
-                glass_shell(theme, true, palette.over_stage, 18.0)
-                    .p(px(12.0))
-                    .child(row),
-            )
+            Some(menu_shell(theme, palette, 18.0).p(px(12.0)).child(row))
         }
         NewVideoPopover::Agent => {
             let apps = ["Auto", "Claude Code", "Codex", "Antigravity"];
@@ -1498,7 +1559,6 @@ fn render_active_popover(
                 let active = state.settings.selected_agent_app.eq_ignore_ascii_case(app);
                 let cb = on_event.cloned();
                 let val = app.to_string();
-                let hover_bg = palette.pill_hover;
                 let fg = if active {
                     theme.sapphire_ink
                 } else {
@@ -1523,6 +1583,7 @@ fn render_active_popover(
                     .items_center()
                     .justify_between()
                     .cursor_pointer()
+                    .child(crate::components::control_wash(10.0, false, theme))
                     .on_click(move |_, _, _| {
                         if let Some(h) = &cb {
                             h(StageEvent::SelectNewVideoAgent(val.clone()));
@@ -1536,7 +1597,7 @@ fn render_active_popover(
                         theme,
                     ));
                 } else {
-                    row = row.hover(move |s| s.bg(hover_bg));
+                    row = row.child(palette.wash(10.0));
                 }
 
                 list = list.child(
@@ -1567,7 +1628,6 @@ fn render_active_popover(
             }
 
             let cb_mcp = on_event.cloned();
-            let hover_bg = palette.pill_hover;
             list = list.child(
                 div()
                     .id("nv-ag-mcp")
@@ -1584,7 +1644,7 @@ fn render_active_popover(
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
+                    .child(palette.wash(10.0))
                     .on_click(move |_, _, _| {
                         if let Some(h) = &cb_mcp {
                             h(StageEvent::OpenMcpSettings);
@@ -1593,11 +1653,26 @@ fn render_active_popover(
                     .child("Connect external agent (MCP)"),
             );
 
-            Some(
-                glass_shell(theme, true, palette.over_stage, 18.0)
-                    .p(px(10.0))
-                    .child(list),
-            )
+            Some(menu_shell(theme, palette, 18.0).p(px(10.0)).child(list))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_starter_keeps_typed_words_and_swaps_another_starter() {
+        let (first, second) = (NEW_VIDEO_STARTERS[0], NEW_VIDEO_STARTERS[1]);
+        let first_text = starter_prompt_text(first);
+        assert_eq!(prompt_with_starter("", first), first_text);
+        assert_eq!(
+            prompt_with_starter(first_text, second),
+            starter_prompt_text(second)
+        );
+        let mixed = prompt_with_starter("moody night drive ", first);
+        assert_eq!(mixed, format!("moody night drive {first_text}"));
+        assert_eq!(prompt_with_starter(&mixed, first), mixed);
     }
 }

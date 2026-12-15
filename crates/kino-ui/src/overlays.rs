@@ -462,7 +462,6 @@ where
             let cmd_id = cmd.id.to_string();
             let on_run = on_event.clone();
             let selected = idx == active_idx;
-            let hover_bg = theme.dock_pill_hover;
             let title_fg = if selected {
                 theme.sapphire_ink
             } else {
@@ -488,6 +487,7 @@ where
                 .justify_between()
                 .gap(px(12.0))
                 .cursor_pointer()
+                .child(crate::components::surface_wash(10.0, theme))
                 .on_click(move |_, window, cx| {
                     on_run(OverlayEvent::RunCommand(cmd_id.clone()), window, cx);
                 });
@@ -499,7 +499,7 @@ where
                     theme,
                 ));
             } else {
-                row = row.hover(move |s| s.bg(hover_bg));
+                row = row.child(crate::components::control_wash(10.0, false, theme));
             }
 
             row = row.child(
@@ -842,7 +842,7 @@ fn render_shortcut_group(
                 .items_center()
                 .justify_between()
                 .gap(px(12.0))
-                .hover(|s| s.bg(theme.dock_pill_bg))
+                .child(crate::components::control_wash(8.0, false, theme))
                 .child(
                     div()
                         .flex_1()
@@ -1213,7 +1213,6 @@ where
 
     for project in recent {
         let is_current = project.id == state.project.id;
-        let hover_bg = theme.dock_pill_hover;
         let proj_id = project.id.clone();
         let on_pick = on_event.clone();
         let title_fg = if is_current {
@@ -1241,6 +1240,7 @@ where
             .justify_between()
             .gap(px(10.0))
             .cursor_pointer()
+            .child(crate::components::surface_wash(10.0, theme))
             .on_click(move |_, window, cx| {
                 on_pick(OverlayEvent::SwitchProject(proj_id.clone()), window, cx);
             });
@@ -1252,7 +1252,7 @@ where
                 theme,
             ));
         } else {
-            row = row.hover(move |s| s.bg(hover_bg));
+            row = row.child(crate::components::control_wash(10.0, false, theme));
         }
 
         list = list.child(
@@ -1359,7 +1359,6 @@ fn switcher_action_row<F>(
 where
     F: Fn(&mut Window, &mut App) + 'static,
 {
-    let hover_bg = theme.dock_pill_hover;
     let mut row = div()
         .id(id)
         .w_full()
@@ -1374,7 +1373,7 @@ where
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.fg0)
         .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
+        .child(crate::components::control_wash(10.0, false, theme))
         .on_click(move |_, window, cx| on_click(window, cx))
         .child(label);
 
@@ -1410,7 +1409,6 @@ where
     let mut list = div().w_full().p(px(6.0)).flex().flex_col().gap(px(2.0));
     for (id, label, detail) in options {
         let on_pick = on_event.clone();
-        let hover_bg = theme.dock_pill_hover;
         list = list.child(
             div()
                 .id(SharedString::from(format!("render-opt-{id}")))
@@ -1424,7 +1422,7 @@ where
                 .justify_center()
                 .gap(px(2.0))
                 .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
+                .child(crate::components::control_wash(10.0, false, theme))
                 .on_click(move |_, window, cx| {
                     on_pick(OverlayEvent::StartExport(id.to_string()), window, cx);
                 })

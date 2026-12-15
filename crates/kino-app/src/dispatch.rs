@@ -57,6 +57,8 @@ pub struct SnapshotOptions {
     pub width: f32,
     pub height: f32,
     pub fixture: Option<String>,
+    /// Interaction script to play before saving frames (`--drive <file>`).
+    pub drive: Option<PathBuf>,
 }
 
 /// Options parsed for interactive GUI desktop launch.
@@ -198,6 +200,7 @@ fn parse_snapshot_args(args: &[String]) -> Result<SnapshotOptions, String> {
     let mut width = 1280.0_f32;
     let mut height = 800.0_f32;
     let mut fixture: Option<String> = None;
+    let mut drive: Option<PathBuf> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -256,6 +259,12 @@ fn parse_snapshot_args(args: &[String]) -> Result<SnapshotOptions, String> {
                 .ok_or_else(|| "Missing value after --fixture".to_string())?;
             fixture = Some(val.clone());
             i += 2;
+        } else if arg == "--drive" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "Missing file after --drive".to_string())?;
+            drive = Some(PathBuf::from(val));
+            i += 2;
         } else {
             return Err(format!("Unknown snapshot option \"{arg}\""));
         }
@@ -269,6 +278,7 @@ fn parse_snapshot_args(args: &[String]) -> Result<SnapshotOptions, String> {
         width,
         height,
         fixture,
+        drive,
     })
 }
 
@@ -343,6 +353,7 @@ mod tests {
                 width: 1280.0,
                 height: 800.0,
                 fixture: None,
+                drive: None,
             })
         );
     }

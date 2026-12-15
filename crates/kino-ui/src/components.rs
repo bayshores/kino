@@ -12,6 +12,7 @@ use gpui::{
     div, hsla, linear_color_stop, linear_gradient, point, prelude::*, px, size, transparent_black,
 };
 
+use crate::motion::{HoverWash, WashTone, hover_wash};
 use crate::state::{DockLayout, VoiceState};
 use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 
@@ -977,6 +978,26 @@ pub fn machined_well(theme: &KinoTheme, radius: f32) -> Div {
         .child(optical_surface_backdrop_inner(mat, radius, theme))
 }
 
+/// Animated hover and press layer for a button or chip. Add it as a child of the clickable
+/// element, after its backdrop and before its label. `tinted` is for filled colored controls.
+pub fn control_wash(radius: f32, tinted: bool, theme: &KinoTheme) -> HoverWash {
+    let tone = if tinted {
+        WashTone::tinted()
+    } else {
+        WashTone::neutral(theme.mode == ThemeMode::Dark)
+    };
+    hover_wash("wash", radius, tone)
+}
+
+/// Quieter animated hover layer for a card or a list row.
+pub fn surface_wash(radius: f32, theme: &KinoTheme) -> HoverWash {
+    hover_wash(
+        "wash",
+        radius,
+        WashTone::surface(theme.mode == ThemeMode::Dark),
+    )
+}
+
 /// Dimensional optical crystal button rendered with `AuroFlow` (or `LiquidGlass` for `Neutral`).
 pub fn crystal_button(
     id: impl Into<ElementId>,
@@ -1017,9 +1038,8 @@ pub fn crystal_button(
         .justify_center()
         .gap(px(7.0))
         .cursor_pointer()
-        .hover(|s| s.opacity(0.94))
-        .active(|s| s.opacity(0.84))
         .child(optical_surface_backdrop_inner(mat, 999.0, theme))
+        .child(control_wash(999.0, tone != CrystalTone::Neutral, theme))
         .child(label.into())
 }
 
@@ -1107,7 +1127,7 @@ pub fn morphing_glass_control(
             .child(optical_surface_backdrop_inner(mat, 999.0, theme));
     }
 
-    btn = btn.child(icon);
+    btn = btn.child(control_wash(999.0, false, theme)).child(icon);
 
     if show_label {
         btn = btn.child(
@@ -1149,6 +1169,7 @@ pub fn optical_glass_switch(
         .shadow(optical_drop_shadows(track_mat, false, theme))
         .cursor_pointer()
         .child(optical_surface_backdrop_inner(track_mat, 999.0, theme))
+        .child(control_wash(999.0, checked, theme))
         .child(
             div()
                 .absolute()
@@ -1306,6 +1327,7 @@ pub fn optical_glass_slider_interactive(
         .h(px(28.0))
         .relative()
         .cursor_pointer()
+        .child(crate::components::control_wash(8.0, false, theme))
         .on_mouse_down(MouseButton::Left, move |event, window, cx| {
             if let Some(bounds) = down_bounds.get() {
                 let next = slider_fraction_for_pointer(bounds, event.position.x);
@@ -1411,9 +1433,8 @@ pub fn compact_button(
         })
         .whitespace_nowrap()
         .cursor_pointer()
-        .hover(|s| s.opacity(0.92))
-        .active(|s| s.opacity(0.84))
         .child(optical_surface_backdrop_inner(mat, 999.0, theme))
+        .child(control_wash(999.0, active, theme))
         .child(label.into())
 }
 
@@ -1490,7 +1511,7 @@ pub fn icon_button(
         .text_size(px(Geometry::TEXT_BODY))
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
-        .active(|s| s.opacity(0.82))
+        .child(control_wash(Geometry::RADIUS_PILL, false, theme))
         .child(glyph.into())
 }
 
@@ -1524,14 +1545,15 @@ pub fn segment_item(
         .cursor_pointer();
 
     if active {
-        let mat = OpticalMaterial::AuroFlow(CrystalTone::Sapphire);
-        el = el
-            .shadow(optical_drop_shadows(mat, false, theme))
-            .child(optical_surface_backdrop_inner(mat, 999.0, theme));
+        // Inside `segmented_control` the control's sliding pill is drawn instead of this one.
+        el = el.child(crate::motion::slide_probe(
+            selection_pill(999.0, theme).absolute().inset_0(),
+        ));
     } else {
-        let hover_bg = theme.dock_pill_bg;
         let hover_fg = theme.fg0;
-        el = el.hover(move |s| s.bg(hover_bg).text_color(hover_fg));
+        el = el
+            .hover(move |s| s.text_color(hover_fg))
+            .child(control_wash(999.0, false, theme));
     }
 
     el.child(label.into())
@@ -1548,11 +1570,38 @@ pub fn segmented_control(items: Vec<Stateful<Div>>, theme: &KinoTheme) -> Div {
         .flex_row()
         .items_center();
 
+    let (thumb, collector) = sliding_selection(999.0, theme);
+    container = container.child(thumb);
     for item in items {
         container = container.child(item);
     }
 
-    container
+    container.child(collector)
+}
+
+/// The two ends of a sliding selection pill for a hand-built group of `segment_item`s: add the
+/// first as the group's first child (after its backdrop) and the second as its last child.
+pub fn sliding_selection(
+    radius: f32,
+    theme: &KinoTheme,
+) -> (crate::motion::SlideThumb, crate::motion::SlideCollector) {
+    let pill_theme = *theme;
+    crate::motion::sliding_thumb("selection-thumb", move |size| {
+        selection_pill(radius, &pill_theme)
+            .w(size.width)
+            .h(size.height)
+            .into_any_element()
+    })
+}
+
+/// The sapphire pill behind the picked option of a segmented control or a sidebar list.
+pub fn selection_pill(radius: f32, theme: &KinoTheme) -> Div {
+    let mat = OpticalMaterial::AuroFlow(CrystalTone::Sapphire);
+    div()
+        .relative()
+        .rounded(px(radius))
+        .shadow(optical_drop_shadows(mat, false, theme))
+        .child(optical_surface_backdrop_inner(mat, radius, theme))
 }
 
 /// Standard open Settings row (`SETTINGS_ROW_MIN_H = 48px`, label left, control right, zero 1px divider).
@@ -2649,8 +2698,7 @@ pub fn optical_cta_button(
     if enabled {
         btn = btn
             .cursor_pointer()
-            .hover(|s| s.opacity(0.94))
-            .active(|s| s.opacity(0.84));
+            .child(control_wash(radius, true, theme));
     } else {
         btn = btn.cursor_default().opacity(0.62);
     }

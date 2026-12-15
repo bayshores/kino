@@ -271,7 +271,7 @@ where
         .items_center()
         .justify_between()
         .cursor_pointer()
-        .hover(|s| s.opacity(0.92))
+        .child(crate::components::control_wash(999.0, false, theme))
         .on_click(move |_, window, cx| on_event(DrawerEvent::ExpandRail, window, cx))
         .child(
             div()
@@ -393,6 +393,7 @@ where
             .text_color(if active { theme.fg0 } else { quiet })
             .whitespace_nowrap()
             .cursor_pointer()
+            .child(crate::components::control_wash(8.0, false, theme))
             .when(!active, |el| el.hover(move |s| s.text_color(hover_fg)))
             .on_click(move |_, window, cx| on_tab(DrawerEvent::SelectTab(tab), window, cx))
             .child(label);
@@ -503,7 +504,7 @@ where
         note_chip(if notes_only { 1 } else { 0 }, theme, fonts)
             .id("chat-filter-notes")
             .cursor_pointer()
-            .hover(|s| s.opacity(0.86))
+            .child(crate::components::control_wash(999.0, false, theme))
             .on_click(move |_, window, cx| {
                 on_notes(DrawerEvent::SetChatNotesOnly(!notes_only), window, cx);
             })
@@ -515,7 +516,7 @@ where
             note_chip(0, theme, fonts)
                 .id("chat-stop-agent")
                 .cursor_pointer()
-                .hover(|s| s.opacity(0.86))
+                .child(crate::components::control_wash(999.0, false, theme))
                 .on_click(move |_, window, cx| on_stop(DrawerEvent::StopAgent, window, cx))
                 .child("Stop"),
         );
@@ -614,7 +615,9 @@ where
         .flex_col()
         .child(header)
         .child(list)
-        .child(render_chat_composer(state, theme, fonts, input, on_event))
+        .child(render_chat_composer(
+            state, theme, fonts, width, input, on_event,
+        ))
 }
 
 fn render_chat_message<F>(
@@ -678,6 +681,7 @@ where
             div()
                 .id(SharedString::from(format!("chat-time-{}", msg.id)))
                 .cursor_pointer()
+                .child(crate::components::control_wash(8.0, false, theme))
                 .on_click(move |_, window, cx| on_seek(DrawerEvent::SeekToTime(secs), window, cx))
                 .child(chip),
         );
@@ -822,6 +826,7 @@ fn render_chat_composer<F>(
     state: &AppState,
     theme: &KinoTheme,
     fonts: &BundledFonts,
+    width: f32,
     input: DrawerInputState<'_>,
     on_event: F,
 ) -> Div
@@ -948,7 +953,7 @@ where
         .text_color(at_fg)
         .whitespace_nowrap()
         .cursor_pointer()
-        .hover(|s| s.opacity(0.88))
+        .child(crate::components::control_wash(999.0, false, theme))
         .on_click(move |_, window, cx| {
             on_comment(DrawerEvent::ToggleCommentOnFrame, window, cx);
         })
@@ -976,7 +981,7 @@ where
         .font_weight(FontWeight::MEDIUM)
         .text_color(plus_fg)
         .cursor_pointer()
-        .hover(|s| s.opacity(0.88))
+        .child(crate::components::control_wash(999.0, false, theme))
         .on_click(move |_, window, cx| {
             on_toggle_picker(DrawerEvent::ToggleStudioPicker, window, cx);
         })
@@ -1002,12 +1007,11 @@ where
         .text_color(theme.sapphire_ink)
         .whitespace_nowrap()
         .cursor_pointer()
-        .hover(|s| s.opacity(0.94))
-        .active(|s| s.opacity(0.84))
         .on_click(move |_, window, cx| {
             on_send(DrawerEvent::SendChat, window, cx);
         })
         .child(optical_surface_backdrop(send_mat, 999.0, theme))
+        .child(crate::components::control_wash(999.0, true, theme))
         .child(start_shutter_mark(theme.sapphire_ink))
         .child("Send");
 
@@ -1022,6 +1026,65 @@ where
             .border_1()
             .border_color(hexa(0x12161f24))
     };
+    let tools = div()
+        .h(px(46.0))
+        .flex_shrink_0()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .child(plus_btn)
+        .child(at_pill);
+    let text_input = div()
+        .id("chat-composer-input")
+        .min_w(px(0.0))
+        .max_h(px(120.0))
+        .py(px(2.0))
+        .flex()
+        .flex_col()
+        .justify_center()
+        .cursor_text()
+        .on_click(move |_, window, cx| on_focus(DrawerEvent::FocusComposer, window, cx))
+        .child(render_editable_multiline(
+            input.composer_text,
+            "Ask kino...",
+            input.composer_focused,
+            theme.fg2,
+            theme.fg0,
+            theme,
+        ));
+
+    // A short note sits on one row between the tools and Send. A note too long for that
+    // narrow gap gets the full width, with the tools and Send on a row under it.
+    let one_row_text_w = (width - COMPOSER_ROW_CHROME_W).max(40.0);
+    let note = input.composer_text;
+    let stacked =
+        note.contains('\n') || note.chars().count() as f32 * COMPOSER_CHAR_W > one_row_text_w;
+    if stacked {
+        return composer.child(
+            field
+                .w_full()
+                .rounded(px(26.0))
+                .pl(px(12.0))
+                .pr(px(9.0))
+                .pt(px(12.0))
+                .pb(px(9.0))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(text_input.w_full().px(px(6.0)))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(tools)
+                        .child(send_btn),
+                ),
+        );
+    }
     composer.child(
         field
             .w_full()
@@ -1033,42 +1096,17 @@ where
             .flex_row()
             .items_end()
             .gap(px(10.0))
-            .child(
-                div()
-                    .h(px(46.0))
-                    .flex_shrink_0()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(plus_btn)
-                    .child(at_pill),
-            )
-            .child(
-                div()
-                    .id("chat-composer-input")
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .min_h(px(46.0))
-                    .max_h(px(120.0))
-                    .py(px(2.0))
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .cursor_text()
-                    .on_click(move |_, window, cx| on_focus(DrawerEvent::FocusComposer, window, cx))
-                    .child(render_editable_multiline(
-                        input.composer_text,
-                        "Ask kino...",
-                        input.composer_focused,
-                        theme.fg2,
-                        theme.fg0,
-                        theme,
-                    )),
-            )
+            .child(tools)
+            .child(text_input.flex_1().min_h(px(46.0)))
             .child(send_btn),
     )
 }
+
+/// Width the one-row composer spends on everything but the note: side padding, the tools,
+/// Send and the gaps between them.
+const COMPOSER_ROW_CHROME_W: f32 = 250.0;
+/// Rough width of one typed character in the composer, to tell when a note needs more room.
+const COMPOSER_CHAR_W: f32 = 7.4;
 
 // ============================================================================
 // View 2: Activity (automatic multi-agent Crew strip + turns + inline diff)
@@ -1566,9 +1604,9 @@ where
                 .flex_col()
                 .gap(px(4.0))
                 .cursor_pointer()
-                .hover(|s| s.opacity(0.90))
                 .on_click(move |_, window, cx| on_seek(DrawerEvent::SeekToTime(secs), window, cx))
                 .child(optical_surface_backdrop(tile_mat, 12.0, theme))
+                .child(crate::components::control_wash(12.0, false, theme))
                 .child(
                     div()
                         .w_full()
@@ -1922,6 +1960,7 @@ where
                     div()
                         .id(SharedString::from(format!("check-time-{}", chk.id)))
                         .cursor_pointer()
+                        .child(crate::components::control_wash(8.0, false, theme))
                         .on_click(move |_, window, cx| {
                             on_seek(DrawerEvent::SeekToTime(secs), window, cx);
                         })
@@ -2053,6 +2092,7 @@ where
             div()
                 .id(SharedString::from(format!("comment-time-{}", comment.id)))
                 .cursor_pointer()
+                .child(crate::components::control_wash(8.0, false, theme))
                 .on_click(move |_, window, cx| {
                     on_seek(DrawerEvent::SeekToTime(secs), window, cx);
                 })

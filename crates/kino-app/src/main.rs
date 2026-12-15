@@ -75,6 +75,9 @@ fn run_cli(args: &[String]) {
 }
 
 fn run_snapshot(opts: SnapshotOptions) {
+    if let Some(script_path) = &opts.drive {
+        return run_drive(&opts, script_path);
+    }
     let is_single_png = !opts.matrix
         && opts
             .output
@@ -127,6 +130,27 @@ fn run_snapshot(opts: SnapshotOptions) {
             std::process::exit(1);
         }
         println!("snapshot saved: {} ({w}x{h})", path.display());
+    }
+}
+
+/// Plays an interaction script offscreen and saves its frames into the snapshot folder.
+fn run_drive(opts: &SnapshotOptions, script_path: &std::path::Path) {
+    let fail = |message: String| -> ! {
+        eprintln!("drive failed: {message}");
+        std::process::exit(1);
+    };
+    let source = fs::read_to_string(script_path).unwrap_or_else(|err| fail(err.to_string()));
+    let steps = kino_ui::parse_drive_script(&source).unwrap_or_else(|err| fail(err));
+    let theme_mode = opts.theme.modes().into_iter().next().unwrap_or(ThemeMode::Dark);
+    let mut state = build_fixture(opts.fixture.as_deref().unwrap_or("populated"));
+    state.settings.theme_mode = theme_mode;
+    state.settings.theme_preference = match theme_mode {
+        ThemeMode::Dark => ThemePreference::Dark,
+        ThemeMode::Light => ThemePreference::Light,
+    };
+    match kino_ui::drive_workspace(state, opts.width, opts.height, &steps, &opts.output) {
+        Ok(files) => println!("drive saved {} frames in {}", files.len(), opts.output.display()),
+        Err(err) => fail(err),
     }
 }
 

@@ -288,6 +288,7 @@ fn render_shot_card(
             .flex_col()
             .overflow_hidden()
             .cursor_pointer()
+            .child(crate::components::surface_wash(14.0, theme))
             .hover({
                 let hover_border = theme.sapphire_rim;
                 move |s| s.border_color(hover_border)

@@ -684,6 +684,7 @@ fn render_sketch_round(
                         })
                         .overflow_hidden()
                         .cursor_pointer()
+                        .child(crate::components::control_wash(10.0, false, theme))
                         .hover({
                             let border = theme.accent;
                             move |s| s.border_color(border)
@@ -1226,6 +1227,7 @@ fn render_blind_compare(
             .items_center()
             .justify_center()
             .cursor_pointer()
+            .child(crate::components::control_wash(16.0, false, theme))
             .hover({
                 let hover_rim = theme.sapphire_rim;
                 move |s| s.border_color(hover_rim)

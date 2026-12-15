@@ -449,7 +449,6 @@ where
             ThemeMode::Dark => (hexa(0xffffff0e), hexa(0xffffff22), hex(0xd0dcef)),
             ThemeMode::Light => (theme.dock_pill_bg, theme.glass_border, theme.fg1),
         };
-        let chip_hover = theme.dock_pill_hover;
         heading_group = heading_group.child(
             div()
                 .id("projects-close-vault")
@@ -469,7 +468,7 @@ where
                 .text_color(chip_ink)
                 .whitespace_nowrap()
                 .cursor_pointer()
-                .hover(move |s| s.bg(chip_hover))
+                .child(crate::components::control_wash(999.0, false, theme))
                 .on_click(move |_, window, cx| {
                     on_close(ProjectsEvent::CloseVault, window, cx);
                 })
@@ -712,7 +711,7 @@ where
         .justify_center()
         .when(can_click_open, |el| {
             el.cursor_pointer()
-                .hover(|s| s.opacity(0.95))
+                .child(crate::components::surface_wash(19.0, theme).square_bottom())
                 .on_click(move |_, window, cx| {
                     on_poster_open(
                         ProjectsEvent::OpenProject(open_poster_id.clone()),

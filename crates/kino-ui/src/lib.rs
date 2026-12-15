@@ -6,6 +6,7 @@
 pub mod components;
 pub mod decision;
 pub mod drawer;
+pub mod drive;
 pub mod input;
 pub mod live_bridge;
 pub mod motion;
@@ -34,7 +35,7 @@ use thiserror::Error;
 
 pub use components::{
     ChipTone, CrystalTone, OpticalMaterial, agent_signal_mark, aspect_icon_mark, badge_chip,
-    card_panel, chevron_down_mark, chevron_up_mark, compact_button, crystal_button,
+    card_panel, chevron_down_mark, control_wash, surface_wash, chevron_up_mark, compact_button, crystal_button,
     director_notes_mark, easing_curve_canvas, export_gate_mark, follow_reticle_mark, glass_shadows,
     hairline_divider, icon_button, liquid_glass_pod, liquid_glass_sheet, liquid_glass_stage_pod,
     lock_clamp_mark, machined_well, morphing_glass_control, optical_cta_button,
@@ -46,6 +47,7 @@ pub use components::{
     top_button, voice_banner, yellow_button,
 };
 pub use decision::{render_decision, render_decision_with_focus};
+pub use drive::{DriveStep, drive_workspace, parse_drive_script};
 pub use drawer::{
     DrawerEvent, DrawerInputState, render_drawer, render_drawer_rail, render_drawer_with,
 };
@@ -158,6 +160,9 @@ pub fn capture_headless_png<V: Render + 'static>(
     let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || {
         gpui_platform::current_headless_renderer()
     });
+
+    // A still picture shows every surface settled, not the first frame of its entrance.
+    cx.update(|cx| cx.set_reduce_motion(true));
 
     let window = cx
         .open_window(size(px(width), px(height)), move |_, cx: &mut App| {

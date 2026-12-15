@@ -816,7 +816,8 @@ impl Geometry {
     /// Left edge of the first topbar pod: page margin + traffic-light capsule + gap.
     pub const MAC_LEFT_PAD: f32 = Self::PAGE_MARGIN + Self::TRAFFIC_POD_W + 10.0;
     pub const MAC_LEFT_PAD_COMPACT: f32 = Self::PAGE_MARGIN_COMPACT + Self::TRAFFIC_POD_W + 8.0;
-    pub const TRAFFIC_POD_W: f32 = 68.0;
+    /// Three 14 pt window buttons from x 28 to 88, with the same 8 pt on each side.
+    pub const TRAFFIC_POD_W: f32 = 76.0;
 
     // Page frame: every screen keeps the same outer margin, and panels sit one gap apart.
     pub const PAGE_MARGIN: f32 = 20.0;
