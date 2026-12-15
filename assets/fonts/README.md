@@ -9,10 +9,6 @@ outlines and do not require installed fonts.
 
 - Inter: [Fontsource](https://fontsource.org/fonts/inter), SIL Open Font License
   in [OFL.txt](OFL.txt).
-- Plus Jakarta Sans: [Google Fonts](https://github.com/google/fonts/tree/main/ofl/plusjakartasans),
-  SIL Open Font License in [PlusJakartaSans-OFL.txt](PlusJakartaSans-OFL.txt). The Medium,
-  SemiBold, Bold and ExtraBold files are fixed-weight instances cut from the variable font with
-  fontTools (`varLib.instancer wght=<weight> --update-name-table`), outlines unchanged.
 - Montserrat: [Fontsource](https://fontsource.org/fonts/montserrat), SIL Open Font
   License in [Montserrat-OFL.txt](Montserrat-OFL.txt).
 - Noto Serif: [Fontsource](https://fontsource.org/fonts/noto-serif), SIL Open Font

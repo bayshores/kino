@@ -117,6 +117,7 @@ MCPB_SRC="${REPO_ROOT}/packaging/mcpb-manifest.json"
 NOTICES_SRC="${REPO_ROOT}/THIRD_PARTY_NOTICES.md"
 ICON_SRC="${REPO_ROOT}/assets/kino-icon.icns"
 FONTS_SRC="${REPO_ROOT}/assets/fonts"
+UI_FONTS_SRC="${REPO_ROOT}/crates/kino-ui/fonts"
 THEMES_SRC="${REPO_ROOT}/assets/stage-themes"
 SCRIPT_HOST_SRC="${REPO_ROOT}/crates/kino-platform/swift/kino-script-host.swift"
 
@@ -178,6 +179,7 @@ cp "${ICON_SRC}" "${RESOURCES_DIR}/kino-icon.icns"
 if [[ -d "${FONTS_SRC}" ]]; then
   mkdir -p "${RESOURCES_DIR}/fonts"
   cp -R "${FONTS_SRC}/." "${RESOURCES_DIR}/fonts/"
+  cp -R "${UI_FONTS_SRC}/." "${RESOURCES_DIR}/fonts/"
 fi
 
 if [[ -d "${THEMES_SRC}" ]]; then

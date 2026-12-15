@@ -16,24 +16,18 @@ pub const FONT_CODE_MONO: &str = "JetBrains Mono";
 pub const FONT_UI_SANS: &str = "Inter";
 
 // Fixed-weight faces: the text system does not pick a weight out of a variable font.
-const PLUS_JAKARTA_500_TTF: &[u8] =
-    include_bytes!("../../../assets/fonts/PlusJakartaSans-Medium.ttf");
-const PLUS_JAKARTA_600_TTF: &[u8] =
-    include_bytes!("../../../assets/fonts/PlusJakartaSans-SemiBold.ttf");
-const PLUS_JAKARTA_700_TTF: &[u8] =
-    include_bytes!("../../../assets/fonts/PlusJakartaSans-Bold.ttf");
-const PLUS_JAKARTA_800_TTF: &[u8] =
-    include_bytes!("../../../assets/fonts/PlusJakartaSans-ExtraBold.ttf");
+const PLUS_JAKARTA_500_TTF: &[u8] = include_bytes!("../fonts/PlusJakartaSans-Medium.ttf");
+const PLUS_JAKARTA_600_TTF: &[u8] = include_bytes!("../fonts/PlusJakartaSans-SemiBold.ttf");
+const PLUS_JAKARTA_700_TTF: &[u8] = include_bytes!("../fonts/PlusJakartaSans-Bold.ttf");
+const PLUS_JAKARTA_800_TTF: &[u8] = include_bytes!("../fonts/PlusJakartaSans-ExtraBold.ttf");
 const INTER_400_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-400.ttf");
 const INTER_500_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-500.ttf");
 const INTER_600_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-600.ttf");
 const INTER_700_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-700.ttf");
-const DM_MONO_REGULAR_TTF: &[u8] = include_bytes!("../../../assets/fonts/DMMono-Regular.ttf");
-const DM_MONO_MEDIUM_TTF: &[u8] = include_bytes!("../../../assets/fonts/DMMono-Medium.ttf");
-const JETBRAINS_MONO_REGULAR_TTF: &[u8] =
-    include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf");
-const JETBRAINS_MONO_BOLD_TTF: &[u8] =
-    include_bytes!("../../../assets/fonts/JetBrainsMono-Bold.ttf");
+const DM_MONO_REGULAR_TTF: &[u8] = include_bytes!("../fonts/DMMono-Regular.ttf");
+const DM_MONO_MEDIUM_TTF: &[u8] = include_bytes!("../fonts/DMMono-Medium.ttf");
+const JETBRAINS_MONO_REGULAR_TTF: &[u8] = include_bytes!("../fonts/JetBrainsMono-Regular.ttf");
+const JETBRAINS_MONO_BOLD_TTF: &[u8] = include_bytes!("../fonts/JetBrainsMono-Bold.ttf");
 
 /// Resolved font family names after registering bundled TrueType files into GPUI CoreText.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -265,7 +265,8 @@ fn register_golden_fonts(reg: &mut FontRegistry) {
         ("JetBrainsMono-Regular.ttf", "JetBrains Mono", 400.0),
         ("JetBrainsMono-Bold.ttf", "JetBrains Mono", 700.0),
     ] {
-        let path = fonts_dir.join(file);
+        // The interface faces live with the UI crate, not with the fonts offered for videos.
+        let path = repo_root().join("crates/kino-ui/fonts").join(file);
         if path.exists() {
             let _ = reg.register_file(
                 &path,

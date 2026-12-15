@@ -61,7 +61,7 @@ pub fn is_valid_sfnt_font(bytes: &[u8]) -> bool {
 /// Default search directories for bundled `.ttf`/`.otf` dashboard fonts.
 ///
 /// Checks the macOS `.app` bundle's `Contents/Resources/fonts` directory (derived from
-/// `current_exe`), plus optional workspace root locations (`assets/fonts`,
+/// `current_exe`), plus optional workspace root locations (`assets/fonts`, `crates/kino-ui/fonts`,
 /// `frontend/dashboard/fonts`, `crates/spike-gpui-video/fonts`).
 pub fn default_font_search_dirs(workspace_root: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
@@ -77,6 +77,7 @@ pub fn default_font_search_dirs(workspace_root: Option<&Path>) -> Vec<PathBuf> {
     if let Some(root) = workspace_root {
         for rel in [
             "assets/fonts",
+            "crates/kino-ui/fonts",
             "frontend/dashboard/fonts",
             "crates/spike-gpui-video/fonts",
         ] {

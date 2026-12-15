@@ -63,13 +63,13 @@ All bundled and built-in catalog fonts are licensed under the **SIL Open Font Li
 (OFL-1.1)**:
 
 - **Bricolage Grotesque** (SIL OFL-1.1): bundled UI display typeface; full license text in
-  `assets/fonts/BricolageGrotesque-OFL.txt` and `frontend/dashboard/fonts/BricolageGrotesque-OFL.txt`.
+  `crates/kino-ui/fonts/BricolageGrotesque-OFL.txt` and `frontend/dashboard/fonts/BricolageGrotesque-OFL.txt`.
 - **Plus Jakarta Sans** (SIL OFL-1.1, Copyright 2020 The Plus Jakarta Sans Project Authors): bundled
-  display typeface of the native app; full license text in `assets/fonts/PlusJakartaSans-OFL.txt`.
+  display typeface of the native app; full license text in `crates/kino-ui/fonts/PlusJakartaSans-OFL.txt`.
 - **DM Mono** (SIL OFL-1.1): bundled UI monospace typeface; full license text in
-  `assets/fonts/DMMono-OFL.txt` and `frontend/dashboard/fonts/DMMono-OFL.txt`.
+  `crates/kino-ui/fonts/DMMono-OFL.txt` and `frontend/dashboard/fonts/DMMono-OFL.txt`.
 - **JetBrains Mono** (SIL OFL-1.1): bundled UI code and timecode typeface; full license text in
-  `assets/fonts/JetBrainsMono-OFL.txt` and `frontend/dashboard/fonts/JetBrainsMono-OFL.txt`.
+  `crates/kino-ui/fonts/JetBrainsMono-OFL.txt` and `frontend/dashboard/fonts/JetBrainsMono-OFL.txt`.
 - **Inter**, **Montserrat**, and **Noto Serif** (SIL OFL-1.1): bundled project fonts; full license
   texts in [assets/fonts/README.md](assets/fonts/README.md), `assets/fonts/OFL.txt`,
   `assets/fonts/Montserrat-OFL.txt`, and `assets/fonts/NotoSerif-OFL.txt`.
