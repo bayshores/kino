@@ -115,11 +115,17 @@ fn vault_margin(window_w: f32) -> f32 {
 /// The rounded panel behind the videos grid.
 fn vault_panel(theme: &KinoTheme) -> Div {
     let (fill, rim) = match theme.mode {
+        // Matte look: the videos sit on the page itself, with no box around the grid.
+        _ if crate::theme::matte_look() => (theme.bg0, theme.bg0),
         ThemeMode::Dark => (hex(0x080b13), hexa(0xffffff30)),
         ThemeMode::Light => (hex(0xf7f9fc), hexa(0x12161f24)),
     };
     div()
-        .rounded(px(30.0))
+        .rounded(px(if crate::theme::matte_look() {
+            12.0
+        } else {
+            30.0
+        }))
         .bg(fill)
         .border_1()
         .border_color(rim)
@@ -379,30 +385,37 @@ where
 
     // Plain name filter well (zero magnifying-glass icon, crisp focus rim & live caret).
     let has_query = !state.projects_query.trim().is_empty();
-    let mut search_box = machined_well(theme, 999.0)
-        .id("projects-search-box")
-        .w(px(if narrow { 170.0 } else { 240.0 }))
-        .h(px(38.0))
-        .px(px(14.0))
-        .when(search_focused, |el| {
-            el.border_1().border_color(theme.auro_sapphire_rim)
-        })
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(6.0))
-        .cursor_text()
-        .on_click(move |_, window, cx| {
-            on_search(ProjectsEvent::FocusSearch, window, cx);
-        })
-        .child(render_editable_line(
-            &state.projects_query,
-            "Filter by name...",
-            search_focused,
-            theme.fg2,
-            theme,
-        ));
+    let mut search_box = machined_well(
+        theme,
+        if crate::theme::matte_look() {
+            8.0
+        } else {
+            999.0
+        },
+    )
+    .id("projects-search-box")
+    .w(px(if narrow { 170.0 } else { 240.0 }))
+    .h(px(38.0))
+    .px(px(14.0))
+    .when(search_focused, |el| {
+        el.border_1().border_color(theme.auro_sapphire_rim)
+    })
+    .flex()
+    .flex_row()
+    .items_center()
+    .justify_between()
+    .gap(px(6.0))
+    .cursor_text()
+    .on_click(move |_, window, cx| {
+        on_search(ProjectsEvent::FocusSearch, window, cx);
+    })
+    .child(render_editable_line(
+        &state.projects_query,
+        "Filter by name...",
+        search_focused,
+        theme.fg2,
+        theme,
+    ));
     if has_query {
         search_box = search_box.child(
             compact_button("projects-search-clear", "Clear", false, theme)
@@ -446,6 +459,10 @@ where
     );
     if is_sheet {
         let (chip_fill, chip_rim, chip_ink) = match theme.mode {
+            _ if crate::theme::matte_look() => {
+                let clear = gpui::transparent_black();
+                (clear, clear, theme.fg1)
+            }
             ThemeMode::Dark => (hexa(0xffffff0e), hexa(0xffffff22), hex(0xd0dcef)),
             ThemeMode::Light => (theme.dock_pill_bg, theme.glass_border, theme.fg1),
         };
@@ -639,6 +656,15 @@ where
 /// Deterministic atmospheric cinema poster gradient (zero wireframe skeleton bars, zero purple,
 /// zero yellow) so every video card displays rich film-grade art even before a frame is cached.
 fn cinema_poster_palette(id: &str, is_current: bool) -> (Hsla, Hsla, Hsla) {
+    if crate::theme::matte_look() {
+        // Matte look: every poster is the same quiet neutral block; the open one is a step lighter.
+        let clear = gpui::transparent_black();
+        return if is_current {
+            (hex(0x2c2c30), hex(0x242427), clear)
+        } else {
+            (hex(0x1d1d20), hex(0x19191b), clear)
+        };
+    }
     if is_current {
         return (hex(0x132642), hex(0x09101d), hexa(0x58b2ff38));
     }
@@ -685,17 +711,23 @@ where
         sheet: false,
         over_stage: false,
     };
+    let matte = crate::theme::matte_look();
+    let clear = gpui::transparent_black();
+    let poster_r = if matte { 9.0 } else { 19.0 };
     let card_bg = match theme.mode {
+        _ if matte => clear,
         ThemeMode::Dark => hexa(0x090d16eb),
         ThemeMode::Light => hexa(0xffffffeb),
     };
     let card_border = match (is_current, theme.mode) {
+        _ if matte => clear,
         (true, ThemeMode::Dark) => hexa(0x84ccffaa),
         (true, ThemeMode::Light) => theme.auro_sapphire_rim,
         (false, ThemeMode::Dark) => hexa(0xffffff24),
         (false, ThemeMode::Light) => hexa(0x12161f24),
     };
     let poster_fade_bottom = match theme.mode {
+        _ if matte => clear,
         ThemeMode::Dark => hexa(0x090d16f0),
         ThemeMode::Light => hexa(0x090d1699),
     };
@@ -708,7 +740,8 @@ where
         .id(SharedString::from(format!("proj-poster-{}", project.id)))
         .w_full()
         .h(px(poster_h))
-        .rounded_t(px(19.0))
+        .rounded_t(px(poster_r))
+        .when(matte, |el| el.rounded(px(poster_r)))
         .relative()
         .overflow_hidden()
         .bg(linear_gradient(
@@ -721,7 +754,11 @@ where
         .justify_center()
         .when(can_click_open, |el| {
             el.cursor_pointer()
-                .child(crate::components::surface_wash(19.0, theme).square_bottom())
+                .child(if matte {
+                    crate::components::surface_wash(poster_r, theme)
+                } else {
+                    crate::components::surface_wash(19.0, theme).square_bottom()
+                })
                 .on_click(move |_, window, cx| {
                     on_poster_open(
                         ProjectsEvent::OpenProject(open_poster_id.clone()),
@@ -735,7 +772,7 @@ where
             div()
                 .absolute()
                 .inset_0()
-                .rounded_t(px(19.0))
+                .rounded_t(px(poster_r))
                 .bg(linear_gradient(
                     135.0,
                     linear_color_stop(aura_tint, 0.0),
@@ -747,17 +784,24 @@ where
             div()
                 .w(px(frame_w))
                 .h(px(frame_h))
-                .rounded(px(10.0))
+                .rounded(px(if matte { 4.0 } else { 10.0 }))
                 .bg(linear_gradient(
                     180.0,
                     linear_color_stop(hexa(0xffffff10), 0.0),
-                    linear_color_stop(hexa(0x04070d66), 1.0),
+                    linear_color_stop(
+                        if matte {
+                            hexa(0xffffff10)
+                        } else {
+                            hexa(0x04070d66)
+                        },
+                        1.0,
+                    ),
                 ))
                 .border_1()
-                .border_color(if is_current {
-                    hexa(0x90ceff88)
-                } else {
-                    hexa(0xffffff28)
+                .border_color(match (matte, is_current) {
+                    (true, _) => clear,
+                    (false, true) => hexa(0x90ceff88),
+                    (false, false) => hexa(0xffffff28),
                 }),
         )
         // Bottom gradient fade grounding the poster cleanly into the glass footer
@@ -779,19 +823,31 @@ where
             div()
                 .absolute()
                 .right(px(12.0))
-                .top(px(12.0))
+                // Matte look: the length is plain text in the poster's corner, not a pill.
+                .when(matte, |el| el.bottom(px(8.0)))
+                .when(!matte, |el| {
+                    el.top(px(12.0))
+                        .px(px(9.0))
+                        .rounded(px(999.0))
+                        .bg(hexa(0x06080dd8))
+                        .border_1()
+                        .border_color(hexa(0xffffff2e))
+                })
                 .h(px(24.0))
-                .px(px(9.0))
-                .rounded(px(999.0))
-                .bg(hexa(0x06080dd8))
-                .border_1()
-                .border_color(hexa(0xffffff2e))
                 .flex()
                 .items_center()
                 .font_family(fonts.display.clone())
                 .text_size(px(11.5))
-                .font_weight(FontWeight::BOLD)
-                .text_color(hex(0xf4f7fc))
+                .font_weight(if matte {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::BOLD
+                })
+                .text_color(if matte {
+                    hexa(0xffffffb0)
+                } else {
+                    hex(0xf4f7fc)
+                })
                 .child(duration_text),
         );
 
@@ -856,7 +912,7 @@ where
                 .id(SharedString::from(link_id))
                 .h(px(Geometry::BTN_COMPACT_H))
                 .px(px(10.0))
-                .rounded(px(999.0))
+                .rounded(px(if matte { 6.0 } else { 999.0 }))
                 .flex()
                 .items_center()
                 .text_size(px(12.0))
@@ -869,6 +925,7 @@ where
         // The actions sit on the footer's own color, and the title fades out under their
         // left edge, so a long title is never cut mid-letter or drawn under a label.
         let footer_solid = match theme.mode {
+            _ if matte => theme.bg0,
             ThemeMode::Dark => hex(0x080c15),
             ThemeMode::Light => hex(0xfafafb),
         };
@@ -930,7 +987,7 @@ where
             .absolute()
             .top_0()
             .bottom_0()
-            .right(px(14.0))
+            .right(px(if matte { 0.0 } else { 14.0 }))
             .flex()
             .flex_row()
             .items_center()
@@ -944,11 +1001,13 @@ where
         .flex_1()
         .min_w(px(0.0))
         .relative()
-        .rounded(px(20.0))
+        .rounded(px(if matte { poster_r } else { 20.0 }))
         .bg(card_bg)
         .border_1()
         .border_color(card_border)
-        .shadow(optical_drop_shadows(card_mat, is_current, theme))
+        .when(!matte, |el| {
+            el.shadow(optical_drop_shadows(card_mat, is_current, theme))
+        })
         .overflow_hidden()
         .flex()
         .flex_col()
@@ -957,9 +1016,9 @@ where
             div()
                 .w_full()
                 .relative()
-                .pl(px(18.0))
-                .pr(px(14.0))
-                .pt(px(14.0))
+                .pl(px(if matte { 2.0 } else { 18.0 }))
+                .pr(px(if matte { 0.0 } else { 14.0 }))
+                .pt(px(if matte { 11.0 } else { 14.0 }))
                 .pb(px(18.0))
                 .flex()
                 .flex_row()

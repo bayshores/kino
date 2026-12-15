@@ -18,13 +18,22 @@ use gpui::{
 
 use crate::components::{
     ChipTone, CrystalTone, OpticalMaterial, badge_chip, compact_button, crystal_button,
-    hairline_divider, liquid_glass_sheet, machined_well, optical_drop_shadows,
-    optical_surface_backdrop, paint_optical_surface,
+    hairline_divider, machined_well, optical_drop_shadows, optical_surface_backdrop, page_card,
+    paint_optical_surface,
 };
 use crate::input::{input_border_color, render_editable_line};
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{AppState, DecisionKind, DecisionOption, DecisionPayload, format_short_time};
-use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
+use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode};
+/// Matte look: the fixed sketch colors on this screen lose their blue tint.
+fn hex(color: u32) -> gpui::Hsla {
+    crate::theme::matte_neutral(crate::theme::hex(color))
+}
+
+/// Same as `hex`, for a color with transparency.
+fn hexa(color: u32) -> gpui::Hsla {
+    crate::theme::matte_neutral(crate::theme::hexa(color))
+}
 
 /// Formats a span or shot timestamp, preserving tenths when non-integer so `4.5s`
 /// displays as `0:04.5` instead of rounding up to `0:05`.
@@ -172,7 +181,7 @@ fn render_empty_decision_fallback(
         .items_center()
         .justify_center()
         .child(
-            liquid_glass_sheet(theme, 18.0)
+            page_card(theme, 18.0)
                 .p(px(20.0))
                 .flex()
                 .flex_col()
@@ -583,11 +592,12 @@ fn render_sketch_round(
     };
 
     // Watched option in a crisp LiquidGlass choice card with sapphire active rim.
-    let watched_col = liquid_glass_sheet(theme, 18.0)
+    let watched_col = page_card(theme, 18.0)
         .w(px(left_w))
         .p(px(12.0))
-        .border_1()
-        .border_color(theme.sapphire_rim)
+        .when(!crate::theme::matte_look(), |el| {
+            el.border_1().border_color(theme.sapphire_rim)
+        })
         .flex()
         .flex_col()
         .gap(px(10.0))
@@ -597,7 +607,9 @@ fn render_sketch_round(
                 .h(px(main_preview_h))
                 .rounded(px(12.0))
                 .border_1()
-                .border_color(if theme.mode == ThemeMode::Dark {
+                .border_color(if crate::theme::matte_look() {
+                    gpui::transparent_black()
+                } else if theme.mode == ThemeMode::Dark {
                     hexa(0xffffff22)
                 } else {
                     hexa(0x12161f1e)
@@ -661,7 +673,7 @@ fn render_sketch_round(
         .children(others.into_iter().map(|(idx, opt)| {
             let watch_cb = on_event.cloned();
             let preview_id = ElementId::Name(SharedString::from(format!("decision-watch-{idx}")));
-            liquid_glass_sheet(theme, 16.0)
+            page_card(theme, 16.0)
                 .w_full()
                 .p(px(9.0))
                 .flex()
@@ -676,7 +688,9 @@ fn render_sketch_round(
                         .flex_shrink_0()
                         .rounded(px(10.0))
                         .border_1()
-                        .border_color(if theme.mode == ThemeMode::Dark {
+                        .border_color(if crate::theme::matte_look() {
+                            gpui::transparent_black()
+                        } else if theme.mode == ThemeMode::Dark {
                             hexa(0xffffff1e)
                         } else {
                             hexa(0x12161f1e)
@@ -821,13 +835,16 @@ fn render_question_round(
 ) -> Div {
     let mut list = div().w_full().flex().flex_col().gap(px(10.0)).children(
         decision.options.iter().enumerate().map(|(idx, opt)| {
-            liquid_glass_sheet(theme, 16.0)
+            page_card(theme, 16.0)
                 .w_full()
                 .min_h(px(Geometry::DECISION_CHOICE_MIN_H))
                 .px(px(16.0))
                 .py(px(12.0))
-                .when(opt.recommended, |el| {
+                .when(opt.recommended && !crate::theme::matte_look(), |el| {
                     el.border_1().border_color(theme.sapphire_rim)
+                })
+                .when(opt.recommended && crate::theme::matte_look(), |el| {
+                    el.bg(theme.fg0.opacity(0.09))
                 })
                 .flex()
                 .flex_row()
@@ -976,7 +993,7 @@ fn render_stop_or_approval(
             }
         });
 
-    let mut context = liquid_glass_sheet(theme, 18.0)
+    let mut context = page_card(theme, 18.0)
         .w_full()
         .p(px(16.0))
         .flex()

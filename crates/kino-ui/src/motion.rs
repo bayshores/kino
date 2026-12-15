@@ -46,11 +46,11 @@ impl MotionSpec {
     pub const PANEL_GLIDE: Duration = Duration::from_millis(220);
 
     /// Popover (`Share`, `ProjectSwitcher`, `RenderMenu`, `NewVideoPopover`) enter/leave.
-    pub const POP_ENTER: Duration = Duration::from_millis(160);
-    pub const POP_LEAVE: Duration = Duration::from_millis(110);
+    pub const POP_ENTER: Duration = Duration::from_millis(210);
+    pub const POP_LEAVE: Duration = Duration::from_millis(130);
     pub const POPOVER_ENTER: Duration = Self::POP_ENTER;
     pub const POPOVER_EXIT: Duration = Self::POP_LEAVE;
-    pub const POP_TRAVEL_PX: f32 = 6.0;
+    pub const POP_TRAVEL_PX: f32 = 10.0;
 
     /// Centered modal dialog (`Palette`, `Shortcuts`, `Confirm`, `DropTarget`) enter/leave.
     pub const DIALOG_ENTER: Duration = Duration::from_millis(220);
@@ -691,6 +691,14 @@ impl WashTone {
 
     /// Brighter wash for filled (sapphire, sea glass, amber) controls in either theme.
     pub fn tinted() -> Self {
+        if crate::theme::matte_look() {
+            // Filled controls are light in the matte look, so they darken under the pointer.
+            return Self {
+                hover: gpui::hsla(0.0, 0.0, 0.0, 0.14),
+                rim: gpui::transparent_black(),
+                press: gpui::hsla(0.0, 0.0, 0.0, 0.24),
+            };
+        }
         Self {
             hover: gpui::hsla(0.0, 0.0, 1.0, 0.22),
             rim: gpui::hsla(0.0, 0.0, 1.0, 0.44),
@@ -868,7 +876,15 @@ impl Element for HoverWash {
             cells.insert(key, cell);
         }
 
-        let radius = gpui::px(self.radius.min(f32::from(bounds.size.height) * 0.5));
+        let wash_h = f32::from(bounds.size.height);
+        let wash_r = self.radius.min(wash_h * 0.5);
+        // Matte look: every control, icon buttons included, hovers as a soft-cornered block.
+        let wash_r = if crate::theme::matte_look() {
+            crate::theme::matte_radius(wash_r, wash_h)
+        } else {
+            wash_r
+        };
+        let radius = gpui::px(wash_r);
         let radius = if self.square_bottom {
             gpui::Corners {
                 top_left: radius,
@@ -879,7 +895,17 @@ impl Element for HoverWash {
         } else {
             gpui::Corners::all(radius)
         };
-        if hover_t > 0.004 {
+        if hover_t > 0.004 && crate::theme::matte_look() {
+            // Matte look: a flat fill shows the control's shape, with no rim or gradient.
+            window.paint_quad(gpui::quad(
+                bounds,
+                radius,
+                self.tone.hover.opacity(hover_t * 0.8),
+                gpui::px(0.0),
+                gpui::transparent_black(),
+                BorderStyle::default(),
+            ));
+        } else if hover_t > 0.004 {
             let top = self.tone.hover.opacity(hover_t);
             let bottom = self.tone.hover.opacity(hover_t * 0.4);
             window.paint_quad(gpui::quad(
@@ -942,6 +968,98 @@ impl Element for HoverWash {
                 }
             }
         });
+    }
+}
+
+/// A drawing whose shape glides to a target value. The element keeps the animation between
+/// frames: change `target` (for example 0 for play, 1 for pause) and the drawing eases there.
+/// It asks for frames only while it moves, and snaps under Reduce Motion.
+pub struct GlideCanvas {
+    id: ElementId,
+    target: f32,
+    duration: Duration,
+    draw: GlideDraw,
+}
+
+/// Draws a `GlideCanvas`: the area to draw in, the eased value, and the window.
+type GlideDraw = Box<dyn Fn(Bounds<Pixels>, f32, &mut Window)>;
+
+/// Builds a drawing that eases to `target` over `duration`; `draw` gets the eased value.
+pub fn glide_canvas(
+    id: impl Into<ElementId>,
+    target: f32,
+    duration: Duration,
+    draw: impl Fn(Bounds<Pixels>, f32, &mut Window) + 'static,
+) -> GlideCanvas {
+    GlideCanvas {
+        id: id.into(),
+        target,
+        duration,
+        draw: Box::new(draw),
+    }
+}
+
+impl Element for GlideCanvas {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        (window.request_layout(fill_parent_style(), [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(id) = id else { return };
+        let target = self.target;
+        let duration = self.duration;
+        let now = Instant::now();
+        let reduce_motion = motion_reduced(cx);
+        let (value, running) = window.with_element_state(id, |state: Option<AnimatedFloat>, _| {
+            let mut anim = state.unwrap_or_else(|| AnimatedFloat::settled(target, duration));
+            anim.animate_to_with_duration(target, duration, now, reduce_motion);
+            let (value, running) = anim.value_at(now, reduce_motion);
+            if !running {
+                anim.snap(target);
+            }
+            ((value, running), anim)
+        });
+        if running {
+            window.request_animation_frame();
+        }
+        (self.draw)(bounds, value, window);
     }
 }
 

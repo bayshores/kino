@@ -37,7 +37,9 @@ pub const STAGE_SCRUB_H: f32 = 14.0;
 pub const TRANSPORT_BELOW_H: f32 = 64.0;
 
 /// Corner radius of the stage panel.
-const STAGE_PANEL_RADIUS: f32 = Geometry::RADIUS_PANEL;
+fn stage_panel_radius() -> f32 {
+    crate::theme::panel_radius()
+}
 
 /// Interactive events emitted by controls inside the Morphing Stage.
 #[derive(Clone, Debug, PartialEq)]
@@ -317,14 +319,15 @@ fn mode_panel(theme: &KinoTheme, stage_w: f32, stage_h: f32, pad: f32) -> Div {
         .w(px(stage_w))
         .h(px(stage_h))
         .flex_shrink_0()
-        .rounded(px(STAGE_PANEL_RADIUS))
-        .bg(if dark { hex(0x080a10) } else { theme.bg1 })
+        .rounded(px(stage_panel_radius()))
+        .bg(crate::theme::panel_base(theme))
         .border_1()
         .border_color(if dark {
             hexa(0xffffff1e)
         } else {
             hexa(0x12161f1f)
         })
+        .when(crate::theme::matte_look(), |d| d.border_0())
         .p(px(pad))
 }
 
@@ -342,8 +345,9 @@ pub fn render_live_stage(
     video_image: Option<Arc<RenderImage>>,
     options: &StageOptions,
 ) -> AnyElement {
-    let compact = options.compact_under_stage;
-    let below = options.transport_below_video;
+    let matte = crate::theme::matte_look();
+    let compact = options.compact_under_stage || matte;
+    let below = options.transport_below_video || matte;
     let inset = if compact { 10.0 } else { 18.0 };
     let bar_h = if compact { 44.0 } else { 52.0 };
     let video_area_h = if below {
@@ -357,10 +361,16 @@ pub fn render_live_stage(
         state.project.width,
         state.project.height,
     );
-    let bar_w = (stage_w - 2.0 * inset).max(200.0);
+    let bar_w = if matte {
+        stage_w.max(200.0)
+    } else {
+        (stage_w - 2.0 * inset).max(200.0)
+    };
 
-    // Controls over footage stay dark glass with light ink in both app themes.
-    let bar_theme = KinoTheme::for_mode(ThemeMode::Dark, theme.reduce_transparency);
+    // Controls over footage stay dark with light ink in both app themes. Under the picture
+    // (matte look) the bar sits on the window, so it follows the app theme.
+    let dark_theme = KinoTheme::for_mode(ThemeMode::Dark, theme.reduce_transparency);
+    let bar_theme = if matte { *theme } else { dark_theme };
 
     let redo_open_or_animating = state.redo_popover_open || options.redo_popover_t > 0.02;
     let redo_t = if options.redo_popover_t > 0.0 {
@@ -385,11 +395,13 @@ pub fn render_live_stage(
         .h(px(stage_h))
         .flex_shrink_0()
         .relative()
-        .rounded(px(STAGE_PANEL_RADIUS))
-        .bg(hex(0x040508))
-        .border_1()
-        .border_color(rim_color)
-        .overflow_hidden()
+        .rounded(px(stage_panel_radius()))
+        .when(!matte, |d| {
+            d.bg(hex(0x040508))
+                .border_1()
+                .border_color(rim_color)
+                .overflow_hidden()
+        })
         .child(
             div()
                 .absolute()
@@ -397,17 +409,20 @@ pub fn render_live_stage(
                 .left_0()
                 .w(px(stage_w))
                 .h(px(video_area_h))
+                .when(matte, |d| {
+                    d.bg(hex(0x050506)).rounded(px(8.0)).overflow_hidden()
+                })
                 .flex()
                 .items_center()
                 .justify_center()
                 .child(render_video_canvas(
                     state,
-                    &bar_theme,
+                    &dark_theme,
                     fonts,
                     frame_w,
                     frame_h,
                     if fills_panel {
-                        STAGE_PANEL_RADIUS - 1.0
+                        stage_panel_radius() - 1.0
                     } else {
                         0.0
                     },
@@ -425,7 +440,7 @@ pub fn render_live_stage(
                 .bottom_0()
                 .w(px(stage_w))
                 .h(px((bar_h + inset * 2.0 + 14.0).min(stage_h)))
-                .rounded_b(px(STAGE_PANEL_RADIUS))
+                .rounded_b(px(stage_panel_radius()))
                 .bg(linear_gradient(
                     180.0,
                     linear_color_stop(hexa(0x00000000), 0.0),
@@ -435,7 +450,7 @@ pub fn render_live_stage(
     }
 
     if options.show_voice_caption && !state.voice.headline.is_empty() {
-        panel = panel.child(render_voice_caption(state, &bar_theme, stage_w, inset));
+        panel = panel.child(render_voice_caption(state, &dark_theme, stage_w, inset));
     }
 
     if state.redo_popover_open {
@@ -455,8 +470,12 @@ pub fn render_live_stage(
 
     let mut bar_slot = div()
         .absolute()
-        .left(px(inset))
-        .bottom(px(inset))
+        .left(px(if matte { 0.0 } else { inset }))
+        .bottom(px(if matte {
+            (TRANSPORT_BELOW_H - bar_h) * 0.5 - 4.0
+        } else {
+            inset
+        }))
         .w(px(bar_w))
         .h(px(bar_h))
         .child(render_stage_transport_with_options(
@@ -994,7 +1013,7 @@ fn render_stage_scrub_bar(
                         w,
                         groove_h,
                         groove_h * 0.5,
-                        hexa(0xffffff24),
+                        theme_copy.fg0.opacity(0.14),
                     ));
 
                     // 2. Played part (nothing painted at 0%)
@@ -1006,7 +1025,7 @@ fn render_stage_scrub_bar(
                             fill_w,
                             groove_h,
                             groove_h * 0.5,
-                            hexa(0xe8eef8e6),
+                            theme_copy.fg0.opacity(0.9),
                         ));
                     }
 
@@ -1110,6 +1129,9 @@ pub fn render_stage_transport_with_options(
     let beat_time_short = format_short_time(state.playhead_secs);
     let beat_locked = state.is_beat_locked_near(state.playhead_secs);
 
+    let matte = crate::theme::matte_look();
+    let ink = if matte { theme.fg0 } else { hex(0xffffff) };
+    let ink_quiet = if matte { theme.fg1 } else { hex(0x8c9bb4) };
     let play_cb = on_event.cloned();
     let play_mat = OpticalMaterial::SoftCapLens { sapphire: true };
     let play_btn = div()
@@ -1119,7 +1141,6 @@ pub fn render_stage_transport_with_options(
         .flex_shrink_0()
         .rounded(px(999.0))
         .relative()
-        .shadow(optical_drop_shadows(play_mat, false, theme))
         .flex()
         .items_center()
         .justify_center()
@@ -1130,10 +1151,24 @@ pub fn render_stage_transport_with_options(
             } else {
                 window.dispatch_action(Box::new(TogglePlay), cx);
             }
-        })
-        .child(optical_surface_backdrop(play_mat, 999.0, theme))
-        .child(crate::components::control_wash(999.0, true, theme))
-        .child(play_prism_mark(theme.sapphire_ink, state.playing));
+        });
+    // Matte look: no disc. The mark itself is the button, and it folds between play and pause.
+    let play_btn = if matte {
+        play_btn
+            .child(crate::components::control_wash(999.0, false, theme))
+            .child(crate::components::play_morph_mark(
+                "stage-play-mark",
+                ink,
+                state.playing,
+                16.0,
+            ))
+    } else {
+        play_btn
+            .shadow(optical_drop_shadows(play_mat, false, theme))
+            .child(optical_surface_backdrop(play_mat, 999.0, theme))
+            .child(crate::components::control_wash(999.0, true, theme))
+            .child(play_prism_mark(theme.sapphire_ink, state.playing))
+    };
 
     // The current time has a fixed width so the scrub rail does not shift while playing.
     let tc_size = if compact { 13.5 } else { 15.0 };
@@ -1150,7 +1185,7 @@ pub fn render_stage_transport_with_options(
                 .w(px(current_tc.chars().count() as f32 * tc_size * 0.6))
                 .text_size(px(tc_size))
                 .font_weight(FontWeight::BOLD)
-                .text_color(hex(0xffffff))
+                .text_color(ink)
                 .child(current_tc),
         );
     if !very_tight {
@@ -1159,7 +1194,7 @@ pub fn render_stage_transport_with_options(
                 .pb(px(1.0))
                 .text_size(px(tc_size - 2.0))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(hex(0x8c9bb4))
+                .text_color(ink_quiet)
                 .child(format!("/ {total_tc}")),
         );
     }
@@ -1177,6 +1212,12 @@ pub fn render_stage_transport_with_options(
         format!("Lock {beat_time_short}")
     };
     let lock_mat = OpticalMaterial::AuroFlow(CrystalTone::SeaGlass);
+    let lock_ink = match (matte, beat_locked) {
+        (true, true) => theme.ok,
+        (true, false) => theme.fg_mid,
+        _ => hex(0xf4fffb),
+    };
+    let redo_ink = if matte { theme.fg_mid } else { hex(0xfff8ef) };
     let lock_btn = div()
         .id("stage-lock-beat")
         .h(px(pill_h))
@@ -1184,7 +1225,7 @@ pub fn render_stage_transport_with_options(
         .flex_shrink_0()
         .rounded(px(999.0))
         .relative()
-        .text_color(hex(0xf4fffb))
+        .text_color(lock_ink)
         .font_family(fonts.display.clone())
         .text_size(px(12.5))
         .font_weight(FontWeight::SEMIBOLD)
@@ -1201,7 +1242,7 @@ pub fn render_stage_transport_with_options(
         })
         .child(optical_surface_backdrop(lock_mat, 999.0, theme))
         .child(crate::components::control_wash(999.0, true, theme))
-        .child(lock_clamp_mark(hex(0xf4fffb), beat_locked))
+        .child(lock_clamp_mark(lock_ink, beat_locked))
         .child(lock_label);
 
     let redo_cb = on_event.cloned();
@@ -1214,7 +1255,7 @@ pub fn render_stage_transport_with_options(
         .flex_shrink_0()
         .rounded(px(999.0))
         .relative()
-        .text_color(hex(0xfff8ef))
+        .text_color(redo_ink)
         .font_family(fonts.display.clone())
         .text_size(px(12.5))
         .font_weight(FontWeight::SEMIBOLD)
@@ -1231,7 +1272,7 @@ pub fn render_stage_transport_with_options(
         })
         .child(optical_surface_backdrop(redo_mat, 999.0, theme))
         .child(crate::components::control_wash(999.0, true, theme))
-        .child(redo_prism_mark(hex(0xfff8ef)))
+        .child(redo_prism_mark(redo_ink))
         .child(redo_label);
 
     // While an undo confirmation is open, its question takes the scrub rail's place.
@@ -1244,7 +1285,7 @@ pub fn render_stage_transport_with_options(
             .whitespace_nowrap()
             .text_size(px(13.0))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(hex(0xe5ecf6))
+            .text_color(if matte { theme.fg0 } else { hex(0xe5ecf6) })
             .child(prompt.clone())
             .into_any_element()
     } else {
@@ -1260,14 +1301,16 @@ pub fn render_stage_transport_with_options(
         .h(px(bar_h))
         .rounded(px(999.0))
         .relative()
-        .shadow(optical_drop_shadows(bar_mat, false, theme))
-        .pl(px((bar_h - play_size) * 0.5))
-        .pr(px((bar_h - pill_h) * 0.5))
+        .when(!matte, |d| {
+            d.shadow(optical_drop_shadows(bar_mat, false, theme))
+                .pl(px((bar_h - play_size) * 0.5))
+                .pr(px((bar_h - pill_h) * 0.5))
+                .child(optical_surface_backdrop(bar_mat, 999.0, theme))
+        })
         .flex()
         .flex_row()
         .items_center()
         .gap(px(if tight { 8.0 } else { 12.0 }))
-        .child(optical_surface_backdrop(bar_mat, 999.0, theme))
         .child(play_btn)
         .child(timecode)
         .child(

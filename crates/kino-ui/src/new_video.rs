@@ -571,7 +571,7 @@ pub fn render_new_video_with_motion(
             .gap(px(COMPOSER_GAP))
             .child(card)
             .child(start_video_button(
-                state, START_W, card_h, false, theme, fonts, on_event,
+                state, START_W, card_h, false, palette, theme, fonts, on_event,
             ))
     } else {
         div()
@@ -580,7 +580,7 @@ pub fn render_new_video_with_motion(
             .gap(px(12.0))
             .child(card)
             .child(start_video_button(
-                state, card_w, 54.0, true, theme, fonts, on_event,
+                state, card_w, 54.0, true, palette, theme, fonts, on_event,
             ))
     };
     group = group.child(composer);
@@ -737,7 +737,15 @@ fn render_vault_pull_pill(
         over_stage: palette.over_stage,
     };
 
-    let (back_fill, mid_fill, front_top, front_bot) = if palette.over_stage {
+    let matte = crate::theme::matte_look();
+    let (back_fill, mid_fill, front_top, front_bot) = if matte {
+        (
+            palette.ink.opacity(0.10),
+            palette.ink.opacity(0.18),
+            palette.ink.opacity(0.34),
+            palette.ink.opacity(0.34),
+        )
+    } else if palette.over_stage {
         (
             hexa(0x131926e0),
             hexa(0x1b2436eb),
@@ -752,7 +760,10 @@ fn render_vault_pull_pill(
             theme.auro_sapphire_bottom,
         )
     };
-    let (rim_back, rim_mid, rim_front) = if palette.over_stage {
+    let (rim_back, rim_mid, rim_front) = if matte {
+        let clear = gpui::transparent_black();
+        (clear, clear, clear)
+    } else if palette.over_stage {
         (hexa(0xffffff44), hexa(0xffffff66), hexa(0xffffff99))
     } else {
         (
@@ -770,7 +781,7 @@ fn render_vault_pull_pill(
             .top(px(inset))
             .w(px((fh - inset * 2.0) * 1.5))
             .h(px(fh - inset * 2.0))
-            .rounded(px(7.0))
+            .rounded(px(if matte { 4.0 } else { 7.0 }))
             .bg(fill)
             .border_1()
             .border_color(rim)
@@ -871,13 +882,23 @@ fn render_starters_rail(
         .flex_wrap()
         .items_center()
         .justify_center()
-        .gap(px(8.0));
+        .gap(px(if crate::theme::matte_look() { 4.0 } else { 8.0 }));
 
     for (idx, label) in NEW_VIDEO_STARTERS.iter().enumerate() {
         let active = state.new_video_selected_starter == Some(idx);
         let cb = on_event.cloned();
         let chosen = (*label).to_string();
+        let matte = crate::theme::matte_look();
         let (fill, rim, fg) = match (palette.over_stage, active) {
+            _ if matte => (
+                if active {
+                    palette.ink.opacity(0.14)
+                } else {
+                    gpui::transparent_black()
+                },
+                gpui::transparent_black(),
+                if active { palette.ink } else { palette.ink_mid },
+            ),
             (true, true) => (hexa(0xffffff1e), hexa(0xffffff66), hex(0xffffff)),
             (true, false) => (hexa(0x090d1678), hexa(0xffffff24), hex(0xc5d2e6)),
             (false, true) => (palette.pill_hover, theme.fg2, theme.fg0),
@@ -889,9 +910,9 @@ fn render_starters_rail(
                 .id(ElementId::Name(SharedString::from(format!(
                     "nv-starter-{idx}"
                 ))))
-                .h(px(34.0))
-                .px(px(15.0))
-                .rounded(px(999.0))
+                .h(px(if matte { 30.0 } else { 34.0 }))
+                .px(px(if matte { 11.0 } else { 15.0 }))
+                .rounded(px(if matte { 7.0 } else { 999.0 }))
                 .bg(fill)
                 .border_1()
                 .border_color(rim)
@@ -968,6 +989,28 @@ fn card_chip(
     palette: DockPalette,
     theme: &KinoTheme,
 ) -> Stateful<Div> {
+    let matte = crate::theme::matte_look();
+    if matte {
+        // No pill: the words are the control. An open picker's chip gets a quiet fill.
+        return div()
+            .id(id)
+            .relative()
+            .h(px(DOCK_CTRL_H))
+            .px(px(9.0))
+            .rounded(px(7.0))
+            .when(active, |d| d.bg(palette.ink.opacity(0.14)))
+            .text_color(if active { palette.ink } else { palette.ink_mid })
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .flex_shrink_0()
+            .cursor_pointer()
+            .child(palette.wash(7.0));
+    }
     let mut chip = div()
         .id(id)
         .relative()
@@ -1168,11 +1211,13 @@ fn render_prompt_card(
 }
 
 /// The Start button beside the prompt card. It does nothing until there is a prompt or footage.
+#[allow(clippy::too_many_arguments)]
 fn start_video_button(
     state: &AppState,
     w: f32,
     h: f32,
     in_row: bool,
+    palette: DockPalette,
     theme: &KinoTheme,
     fonts: &BundledFonts,
     on_event: Option<&StageEventHandler>,
@@ -1180,8 +1225,29 @@ fn start_video_button(
     let cb = on_event.cloned();
     let enabled =
         !state.new_video_prompt.trim().is_empty() || !state.new_video_attachments.is_empty();
-    let radius = if in_row { 999.0 } else { 26.0 };
-    let ink = hex(0xffffff);
+    let matte = crate::theme::matte_look();
+    let radius = match (matte, in_row) {
+        (true, _) => 12.0,
+        (false, true) => 999.0,
+        (false, false) => 26.0,
+    };
+    // Matte look: a flat block in the surface's ink color (light over the photo or a dark
+    // window, dark on a light window). Not ready yet: a faint block with quiet ink.
+    let on_ink = if palette.dark_surface {
+        hex(0x0c0c0d)
+    } else {
+        hex(0xffffff)
+    };
+    let ink = match (matte, enabled) {
+        (true, true) => on_ink,
+        (true, false) => palette.ink_muted,
+        _ => hex(0xffffff),
+    };
+    let start_mat = match (matte, enabled) {
+        (true, true) => OpticalMaterial::SoftCapLens { sapphire: false },
+        (true, false) => OpticalMaterial::AuroFlow(CrystalTone::Neutral),
+        _ => OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
+    };
 
     let mut btn = div()
         .id("nv-submit")
@@ -1196,12 +1262,16 @@ fn start_video_button(
         .text_size(px(15.0))
         .font_weight(FontWeight::BOLD)
         .text_color(ink)
-        .whitespace_nowrap()
-        .child(optical_surface_backdrop(
-            OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
-            radius,
-            theme,
-        ));
+        .whitespace_nowrap();
+    btn = if matte {
+        btn.bg(if enabled {
+            palette.ink
+        } else {
+            palette.ink.opacity(0.09)
+        })
+    } else {
+        btn.child(optical_surface_backdrop(start_mat, radius, theme))
+    };
     btn = if in_row {
         btn.flex_row()
             .gap(px(10.0))
@@ -1216,7 +1286,7 @@ fn start_video_button(
         btn = btn
             .cursor_pointer()
             .child(crate::components::control_wash(radius, true, theme));
-    } else {
+    } else if !matte {
         btn = btn.opacity(0.62);
     }
     btn.on_click(move |_, _, _| {
@@ -1347,6 +1417,16 @@ fn render_floating_popover_layer(
     )
 }
 
+/// Matte look: an option in a Home menu is a plain word, and the chosen one sits on a quiet
+/// fill. No outline on either.
+fn matte_option(item: Stateful<Div>, active: bool, palette: DockPalette) -> Stateful<Div> {
+    if active {
+        item.bg(palette.ink.opacity(0.14)).text_color(palette.ink)
+    } else {
+        item.text_color(palette.ink_mid)
+    }
+}
+
 fn render_active_popover(
     state: &AppState,
     palette: DockPalette,
@@ -1400,7 +1480,9 @@ fn render_active_popover(
                             h(StageEvent::SelectAspect(val.clone()));
                         }
                     });
-                if active {
+                if crate::theme::matte_look() {
+                    item = matte_option(item, active, palette);
+                } else if active {
                     item = item.child(optical_surface_backdrop(
                         OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
                         10.0,
@@ -1450,7 +1532,9 @@ fn render_active_popover(
                             h(StageEvent::SelectResolution(val.clone()));
                         }
                     });
-                if active {
+                if crate::theme::matte_look() {
+                    item = matte_option(item, active, palette);
+                } else if active {
                     item = item.child(optical_surface_backdrop(
                         OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
                         10.0,
@@ -1535,7 +1619,9 @@ fn render_active_popover(
                             h(StageEvent::SelectFps(fps));
                         }
                     });
-                if active {
+                if crate::theme::matte_look() {
+                    item = matte_option(item, active, palette);
+                } else if active {
                     item = item.child(optical_surface_backdrop(
                         OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
                         10.0,
@@ -1590,7 +1676,9 @@ fn render_active_popover(
                         }
                     });
 
-                if active {
+                if crate::theme::matte_look() {
+                    row = matte_option(row, active, palette);
+                } else if active {
                     row = row.child(optical_surface_backdrop(
                         OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
                         10.0,
@@ -1635,9 +1723,11 @@ fn render_active_popover(
                     .h(px(32.0))
                     .px(px(11.0))
                     .rounded(px(10.0))
-                    .bg(palette.pill_bg)
-                    .border_1()
-                    .border_color(palette.pill_border)
+                    .when(!crate::theme::matte_look(), |el| {
+                        el.bg(palette.pill_bg)
+                            .border_1()
+                            .border_color(palette.pill_border)
+                    })
                     .text_color(palette.ink_mid)
                     .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)

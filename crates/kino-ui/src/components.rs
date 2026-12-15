@@ -103,6 +103,19 @@ pub fn optical_drop_shadows(
     tall: bool,
     theme: &KinoTheme,
 ) -> Vec<BoxShadow> {
+    if crate::theme::matte_look() {
+        // Only floating sheets (menus, popovers) cast a shadow.
+        return match material {
+            OpticalMaterial::LiquidGlass { sheet: true, .. } => vec![BoxShadow {
+                color: gpui::hsla(0.0, 0.0, 0.0, 0.45),
+                offset: point(px(0.0), px(12.0)),
+                blur_radius: px(32.0),
+                spread_radius: px(-6.0),
+                inset: false,
+            }],
+            _ => Vec::new(),
+        };
+    }
     if theme.reduce_transparency {
         return match material {
             OpticalMaterial::BrushedMetal => Vec::new(),
@@ -293,6 +306,46 @@ pub fn paint_optical_surface(
         if !drops.is_empty() {
             window.paint_drop_shadows(bounds, corners, &drops);
         }
+    }
+
+    // Matte look: one flat fill at most. Plain controls paint nothing at rest; their hover
+    // wash is the only shape. Tone lives in the text color, not in a filled pill.
+    if crate::theme::matte_look() {
+        let clear = gpui::hsla(0.0, 0.0, 0.0, 0.0);
+        let circle = (w - h).abs() < 1.0 && r >= h * 0.5 - 0.5;
+        let (fill, rim) = match material {
+            // Surfaces over the stage photo are dark in both themes: their ink is light.
+            OpticalMaterial::LiquidGlass {
+                sheet: true,
+                over_stage: true,
+            } => (hex(0x1b1b1d), gpui::hsla(0.0, 0.0, 1.0, 0.10)),
+            OpticalMaterial::LiquidGlass { sheet: true, .. } => (theme.bg2, theme.line),
+            OpticalMaterial::LiquidGlass {
+                over_stage: true, ..
+            } => (hexa(0x111112e6), gpui::hsla(0.0, 0.0, 1.0, 0.10)),
+            OpticalMaterial::LiquidGlass { .. } => (clear, clear),
+            OpticalMaterial::AuroFlow(CrystalTone::Sapphire) => (theme.fg0.opacity(0.10), clear),
+            OpticalMaterial::AuroFlow(_) => (clear, clear),
+            OpticalMaterial::BrushedMetal => (theme.fg0.opacity(0.045), clear),
+            OpticalMaterial::SoftCapLens { .. } => (theme.fg0, clear),
+        };
+        if fill.a <= 0.0 && rim.a <= 0.0 {
+            return;
+        }
+        let cap = if circle {
+            r
+        } else {
+            crate::theme::matte_radius(r, h)
+        };
+        window.paint_quad(PaintQuad {
+            bounds,
+            corner_radii: Corners::all(px(cap)),
+            background: fill.into(),
+            border_widths: Edges::all(px(if rim.a > 0.0 { 1.0 } else { 0.0 })),
+            border_color: rim,
+            border_style: BorderStyle::Solid,
+        });
+        return;
     }
 
     // Reduce Transparency mode renders clean opaque surfaces with crisp 1px borders.
@@ -881,6 +934,16 @@ fn optical_surface_backdrop_inner(
 /// 2. Optional inner bottom refraction glow (sapphire / sea-glass / amber)
 /// 3. Deep soft floating cast shadow underneath
 pub fn glass_shadows(glow: Option<Hsla>, deep: bool, theme: &KinoTheme) -> Vec<BoxShadow> {
+    if crate::theme::matte_look() {
+        return optical_drop_shadows(
+            OpticalMaterial::LiquidGlass {
+                sheet: deep,
+                over_stage: false,
+            },
+            deep,
+            theme,
+        );
+    }
     if theme.reduce_transparency {
         return vec![BoxShadow {
             color: theme.glass_shadow,
@@ -943,17 +1006,34 @@ pub fn liquid_glass_stage_pod(theme: &KinoTheme, radius: f32) -> Div {
         sheet: false,
         over_stage: true,
     };
+    let matte = crate::theme::matte_look();
     div()
         .h(px(Geometry::BTN_H))
         .rounded(px(radius))
         .relative()
-        .shadow(optical_drop_shadows(mat, false, theme))
         .flex()
         .flex_row()
         .items_center()
         .gap(px(4.0))
         .px(px(6.0))
-        .child(optical_surface_backdrop_inner(mat, radius, theme))
+        // Matte look: top bar controls over the stage photo are plain ink, with no box.
+        .when(!matte, |d| {
+            d.shadow(optical_drop_shadows(mat, false, theme))
+                .child(optical_surface_backdrop_inner(mat, radius, theme))
+        })
+}
+
+/// A card that is part of a page (a choice, a shot tray, a reference). Matte look: a faint
+/// flat block with no outline, so the page reads as text and space instead of boxes.
+pub fn page_card(theme: &KinoTheme, radius: f32) -> Div {
+    if crate::theme::matte_look() {
+        div()
+            .rounded(px(radius.min(10.0)))
+            .relative()
+            .bg(theme.fg0.opacity(0.045))
+    } else {
+        liquid_glass_sheet(theme, radius)
+    }
 }
 
 /// Elevated Tahoe Liquid Glass sheet (Pull-Up Videos Vault, Redo Popover, Inspector surfaces).
@@ -1229,7 +1309,13 @@ fn paint_optical_slider_track(
             ),
             size(px(fill_w), px(rail_h)),
         );
-        let rail_bg = if theme.reduce_transparency {
+        let rail_bg = if crate::theme::matte_look() {
+            linear_gradient(
+                90.0,
+                linear_color_stop(theme.fg0.opacity(0.9), 0.0),
+                linear_color_stop(theme.fg0.opacity(0.9), 1.0),
+            )
+        } else if theme.reduce_transparency {
             linear_gradient(
                 90.0,
                 linear_color_stop(theme.sapphire_top, 0.0),
@@ -1451,7 +1537,38 @@ pub fn solid_button(
     } else {
         Geometry::BTN_H
     };
-    crystal_button(id, label, CrystalTone::Sapphire, height, theme)
+    primary_button(id, label, height, theme)
+}
+
+/// Flat filled primary action (matte look): the one filled control on a screen.
+pub fn primary_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    height: f32,
+    theme: &KinoTheme,
+) -> Stateful<Div> {
+    if !crate::theme::matte_look() {
+        return crystal_button(id, label, CrystalTone::Sapphire, height, theme);
+    }
+    div()
+        .id(id)
+        .h(px(height))
+        .px(px(14.0))
+        .rounded(px(7.0))
+        .relative()
+        .bg(theme.fg0)
+        .text_color(theme.bg0)
+        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+        .font_weight(FontWeight::SEMIBOLD)
+        .whitespace_nowrap()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(7.0))
+        .cursor_pointer()
+        .child(control_wash(7.0, true, theme))
+        .child(label.into())
 }
 
 /// Highlighted primary action crystal pill (`Pick 1`, `Pick 2`, decision confirm).
@@ -1467,7 +1584,7 @@ pub fn yellow_button(
     } else {
         Geometry::BTN_H
     };
-    crystal_button(id, label, CrystalTone::Sapphire, height, theme)
+    primary_button(id, label, height, theme)
         .px(px(16.0))
         .text_size(px(Geometry::TEXT_BODY))
 }
@@ -1495,12 +1612,25 @@ pub fn icon_button(
     } else {
         theme.tahoe_glass_hover
     };
+    let matte = crate::theme::matte_look();
+    let clear = gpui::hsla(0.0, 0.0, 0.0, 0.0);
+    let (border, bg, hover_bg) = if matte {
+        let on = if active {
+            theme.fg0.opacity(0.10)
+        } else {
+            clear
+        };
+        (clear, on, on)
+    } else {
+        (border, bg, hover_bg)
+    };
+    let icon_radius = if matte { 7.0 } else { Geometry::RADIUS_PILL };
 
     div()
         .id(id)
         .w(px(Geometry::icon_btn_w_for_width(window_w)))
         .h(px(Geometry::BTN_H))
-        .rounded(px(Geometry::RADIUS_PILL))
+        .rounded(px(icon_radius))
         .flex()
         .items_center()
         .justify_center()
@@ -1511,7 +1641,7 @@ pub fn icon_button(
         .text_size(px(Geometry::TEXT_BODY))
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
-        .child(control_wash(Geometry::RADIUS_PILL, false, theme))
+        .child(control_wash(icon_radius, false, theme))
         .child(glyph.into())
 }
 
@@ -1523,7 +1653,12 @@ pub fn segment_item(
     active: bool,
     theme: &KinoTheme,
 ) -> Stateful<Div> {
-    let fg = if active { hex(0xffffff) } else { theme.fg1 };
+    // Matte look: the chosen item sits on a quiet fill, so its text is the normal ink.
+    let fg = match (active, crate::theme::matte_look()) {
+        (true, true) => theme.fg0,
+        (true, false) => hex(0xffffff),
+        (false, _) => theme.fg1,
+    };
 
     let mut el = div()
         .id(id)
@@ -1562,7 +1697,13 @@ pub fn segment_item(
 /// Recessed brushed-obsidian metal segmented switcher (`Mine | Tests | Trash`, `Library | References`).
 /// Zero 1px internal dividers.
 pub fn segmented_control(items: Vec<Stateful<Div>>, theme: &KinoTheme) -> Div {
-    let mut container = machined_well(theme, 999.0)
+    // Matte look: no track around the choices; only the chosen one has a quiet fill.
+    let track = if crate::theme::matte_look() {
+        div().relative()
+    } else {
+        machined_well(theme, 999.0)
+    };
+    let mut container = track
         .h(px(Geometry::BTN_H))
         .p(px(3.0))
         .gap(px(2.0))
@@ -1682,10 +1823,28 @@ pub fn badge_chip(
         ),
     };
 
+    let matte = crate::theme::matte_look();
+    let clear = gpui::hsla(0.0, 0.0, 0.0, 0.0);
+    let (bg, fg, border) = if matte {
+        match tone {
+            ChipTone::Rec => (bg, fg, border),
+            ChipTone::Yellow => (clear, theme.needs_orange, clear),
+            ChipTone::Agent(_) => (clear, theme.fg0, clear),
+            _ => (clear, fg, clear),
+        }
+    } else {
+        (bg, fg, border)
+    };
+    let pad_x = if matte && !matches!(tone, ChipTone::Rec) {
+        0.0
+    } else {
+        8.0
+    };
+
     let mut chip = div()
-        .px(px(8.0))
+        .px(px(pad_x))
         .py(px(2.5))
-        .rounded(px(Geometry::RADIUS_PILL))
+        .rounded(px(if matte { 5.0 } else { Geometry::RADIUS_PILL }))
         .flex()
         .flex_row()
         .items_center()
@@ -1719,6 +1878,12 @@ pub fn hairline_divider(vertical: bool, soft: bool, theme: &KinoTheme) -> Div {
 
 /// Unified Tahoe glass / obsidian card panel (with Reduce Transparency fallback).
 pub fn card_panel(theme: &KinoTheme, glass: bool) -> Div {
+    if crate::theme::matte_look() {
+        return div()
+            .bg(theme.fg0.opacity(0.035))
+            .rounded(px(10.0))
+            .p(px(Geometry::INSET));
+    }
     if glass {
         div()
             .bg(theme.glass_surface)
@@ -2313,6 +2478,136 @@ pub fn play_prism_mark(color: Hsla, playing: bool) -> Div {
     pause_blades_mark(color, !playing)
 }
 
+/// Play triangle that folds into two pause bars (and back) when `playing` changes.
+pub fn play_morph_mark(id: impl Into<ElementId>, color: Hsla, playing: bool, size: f32) -> Div {
+    let target = if playing { 1.0 } else { 0.0 };
+    div()
+        .w(px(size))
+        .h(px(size))
+        .relative()
+        .child(crate::motion::glide_canvas(
+            id,
+            target,
+            std::time::Duration::from_millis(200),
+            move |bounds, t, window| {
+                let w = size * 0.80;
+                let h = size * 0.92;
+                let bar = w * 0.34;
+                // The triangle's visual center sits left of its box: nudge it right at rest.
+                let ox = f32::from(bounds.origin.x) + (size - w) * 0.5 + (1.0 - t) * size * 0.07;
+                let oy = f32::from(bounds.origin.y) + (size - h) * 0.5;
+                let mix = |a: (f32, f32), b: (f32, f32)| {
+                    point(
+                        px(ox + a.0 + (b.0 - a.0) * t),
+                        px(oy + a.1 + (b.1 - a.1) * t),
+                    )
+                };
+                let mid = w * 0.5;
+                let halves = [
+                    [
+                        mix((0.0, 0.0), (0.0, 0.0)),
+                        // At rest the halves overlap a little so no seam shows in the triangle.
+                        mix((mid + 0.8, h * 0.25), (bar, 0.0)),
+                        mix((mid + 0.8, h * 0.75), (bar, h)),
+                        mix((0.0, h), (0.0, h)),
+                    ],
+                    [
+                        mix((mid, h * 0.25), (w - bar, 0.0)),
+                        mix((w, h * 0.5), (w, 0.0)),
+                        mix((w, h * 0.5), (w, h)),
+                        mix((mid, h * 0.75), (w - bar, h)),
+                    ],
+                ];
+                for quad in halves {
+                    let mut pb = PathBuilder::fill();
+                    pb.move_to(quad[0]);
+                    pb.line_to(quad[1]);
+                    pb.line_to(quad[2]);
+                    pb.line_to(quad[3]);
+                    pb.close();
+                    if let Ok(path) = pb.build() {
+                        window.paint_path(path, color);
+                    }
+                }
+            },
+        ))
+}
+
+/// What the status meter shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MeterMode {
+    /// Bars step up and down while the agent works.
+    Working,
+    /// Two tall bars: a pause sign.
+    Paused,
+    /// A flat line: nothing running.
+    Ready,
+}
+
+/// Height of bar `index` at meter step `step`, from 0.2 to 1.0. Same step, same heights.
+pub fn meter_bar_level(step: u64, index: usize) -> f32 {
+    let mut x = step
+        .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        .wrapping_add((index as u64 + 1).wrapping_mul(0xbf58_476d_1ce4_e5b9));
+    x ^= x >> 29;
+    x = x.wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^= x >> 32;
+    0.2 + (x % 1000) as f32 / 1000.0 * 0.8
+}
+
+/// The agent's state as a shape instead of a colored dot in a pill: four small bars that step
+/// while it works, stand as a pause sign while held, and lie flat when ready. The workspace
+/// redraws about seven times a second while the agent works, which steps the bars.
+pub fn status_meter(mode: MeterMode, color: Hsla) -> Div {
+    const BARS: usize = 4;
+    const BAR_W: f32 = 2.0;
+    const GAP: f32 = 2.0;
+    const H: f32 = 11.0;
+    let w = BARS as f32 * BAR_W + (BARS as f32 - 1.0) * GAP;
+    vector_mark(w, H, move |origin, window| {
+        let step = (meter_clock().elapsed().as_millis() / METER_STEP_MS as u128) as u64;
+        for i in 0..BARS {
+            let level = match mode {
+                MeterMode::Working => meter_bar_level(step, i),
+                MeterMode::Paused => {
+                    if i == 1 || i == 2 {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
+                MeterMode::Ready => 0.18,
+            };
+            if level <= 0.0 {
+                continue;
+            }
+            let bar_h = (H * level).max(2.0);
+            window.paint_quad(PaintQuad {
+                bounds: Bounds::new(
+                    point(
+                        origin.x + px(i as f32 * (BAR_W + GAP)),
+                        origin.y + px(H - bar_h),
+                    ),
+                    size(px(BAR_W), px(bar_h)),
+                ),
+                corner_radii: Corners::all(px(1.0)),
+                background: color.into(),
+                border_widths: Edges::all(px(0.0)),
+                border_color: transparent_black(),
+                border_style: BorderStyle::Solid,
+            });
+        }
+    })
+}
+
+/// How long one step of the working meter lasts.
+pub const METER_STEP_MS: u64 = 180;
+
+fn meter_clock() -> std::time::Instant {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    *START.get_or_init(std::time::Instant::now)
+}
+
 /// Bespoke cinema frame + upward beam export gate mark (zero generic download arrows).
 pub fn export_gate_mark(color: Hsla) -> Div {
     vector_mark(14.0, 14.0, move |origin, window| {
@@ -2511,6 +2806,18 @@ fn custom_cta_optical_backdrop(
                 return;
             }
             let r = radius.min(w * 0.5).min(h * 0.5).max(0.0);
+            if crate::theme::matte_look() {
+                // Flat fill.
+                window.paint_quad(PaintQuad {
+                    bounds,
+                    corner_radii: Corners::all(px(r.min(9.0))),
+                    background: top.into(),
+                    border_widths: Edges::all(px(0.0)),
+                    border_color: transparent_black(),
+                    border_style: BorderStyle::Solid,
+                });
+                return;
+            }
             let corners = Corners::all(px(r));
 
             // Base layout-matched vertical gradient
@@ -2667,7 +2974,7 @@ pub fn optical_cta_button(
         )
     };
 
-    let backdrop = if use_auro_sapphire {
+    let backdrop = if use_auro_sapphire && !crate::theme::matte_look() {
         optical_surface_backdrop_inner(
             OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
             radius,
@@ -2751,33 +3058,30 @@ mod tests {
     }
 
     #[test]
-    fn optical_drop_shadows_respect_reduce_transparency_and_material() {
+    fn only_floating_sheets_cast_a_shadow() {
         let dark = KinoTheme::dark();
         let dark_rt = KinoTheme::for_mode(ThemeMode::Dark, true);
+        let sheet = OpticalMaterial::LiquidGlass {
+            sheet: true,
+            over_stage: false,
+        };
+        let pod = OpticalMaterial::LiquidGlass {
+            sheet: false,
+            over_stage: false,
+        };
         assert!(optical_drop_shadows(OpticalMaterial::BrushedMetal, false, &dark).is_empty());
-        assert_eq!(
-            optical_drop_shadows(
-                OpticalMaterial::LiquidGlass {
-                    sheet: true,
-                    over_stage: false
-                },
-                true,
-                &dark
-            )
-            .len(),
-            2
-        );
-        assert_eq!(
-            optical_drop_shadows(
-                OpticalMaterial::LiquidGlass {
-                    sheet: true,
-                    over_stage: false
-                },
-                true,
-                &dark_rt
-            )
-            .len(),
-            1
+        assert!(optical_drop_shadows(pod, false, &dark).is_empty());
+        assert_eq!(optical_drop_shadows(sheet, true, &dark).len(), 1);
+        assert_eq!(optical_drop_shadows(sheet, true, &dark_rt).len(), 1);
+    }
+
+    #[test]
+    fn status_meter_bars_stay_in_range_and_change_with_the_step() {
+        let levels: Vec<f32> = (0..4).map(|i| meter_bar_level(7, i)).collect();
+        assert!(levels.iter().all(|l| (0.2..=1.0).contains(l)));
+        assert_ne!(
+            levels,
+            (0..4).map(|i| meter_bar_level(8, i)).collect::<Vec<_>>()
         );
     }
 }

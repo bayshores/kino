@@ -15,9 +15,8 @@ use gpui::{
 
 use crate::components::{
     ChipTone, CrystalTone, OpticalMaterial, badge_chip, compact_button, crystal_button,
-    liquid_glass_sheet, liquid_glass_stage_pod, machined_well, optical_drop_shadows,
-    optical_glass_slider_interactive, optical_surface_backdrop, play_prism_mark, segment_item,
-    segmented_control, start_diamond_mark,
+    liquid_glass_stage_pod, machined_well, optical_drop_shadows, optical_glass_slider_interactive,
+    optical_surface_backdrop, play_prism_mark, segment_item, segmented_control, start_diamond_mark,
 };
 use crate::input::render_editable_line;
 use crate::state::{
@@ -396,7 +395,11 @@ fn studio_margin(window_w: f32) -> f32 {
 
 /// Solid panel used for the Studio preview controls and the picks bar.
 fn studio_panel(theme: &KinoTheme, radius: f32) -> Div {
-    let (bg, rim) = if theme.mode.is_dark() {
+    let (bg, rim) = if crate::theme::matte_look() {
+        // Matte look: the controls sit on the page, with no box around them.
+        let clear = gpui::transparent_black();
+        (clear, clear)
+    } else if theme.mode.is_dark() {
         (hex(0x080b12), hexa(0xffffff1e))
     } else {
         (hex(0xf7f9fc), hexa(0x12161f1f))
@@ -645,7 +648,11 @@ where
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(14.0))
+        .gap(px(if crate::theme::matte_look() {
+            2.0
+        } else {
+            14.0
+        }))
         .pb(px(8.0))
         .child(list_thumb);
     for (idx, item) in filtered.iter().enumerate() {
@@ -669,17 +676,22 @@ where
         } else {
             theme.fg2
         };
-        let curve_color = if is_selected {
-            hex(0x84ceff)
-        } else {
-            hexa(0x9ec5ebcc)
+        let matte = crate::theme::matte_look();
+        let clear = gpui::transparent_black();
+        let curve_color = match (matte, is_selected) {
+            (true, true) => theme.fg0,
+            (true, false) => theme.fg1,
+            (false, true) => hex(0x84ceff),
+            (false, false) => hexa(0x9ec5ebcc),
         };
-        let thumb_border = if is_selected {
-            hexa(0x7bc4ff66)
-        } else {
-            hexa(0xffffff1a)
+        let thumb_border = match (matte, is_selected) {
+            (true, _) => clear,
+            (false, true) => hexa(0x7bc4ff66),
+            (false, false) => hexa(0xffffff1a),
         };
-        let (rest_bg, rest_rim) = if dark {
+        let (rest_bg, rest_rim) = if matte {
+            (clear, clear)
+        } else if dark {
             (hexa(0xffffff06), hexa(0xffffff14))
         } else {
             (hexa(0x12161f08), hexa(0x12161f1a))
@@ -688,10 +700,10 @@ where
         let mut row = div()
             .id(SharedString::from(format!("studio-row-{}", item.id)))
             .w_full()
-            .h(px(84.0))
-            .pl(px(16.0))
-            .pr(px(18.0))
-            .rounded(px(20.0))
+            .h(px(if matte { 64.0 } else { 84.0 }))
+            .pl(px(if matte { 10.0 } else { 16.0 }))
+            .pr(px(if matte { 14.0 } else { 18.0 }))
+            .rounded(px(if matte { 8.0 } else { 20.0 }))
             .relative()
             .flex()
             .flex_row()
@@ -738,8 +750,10 @@ where
                     .w(px(124.0))
                     .h(px(40.0))
                     .flex_shrink_0()
-                    .rounded(px(11.0))
-                    .bg(if dark {
+                    .rounded(px(if matte { 6.0 } else { 11.0 }))
+                    .bg(if matte {
+                        theme.fg0.opacity(0.06)
+                    } else if dark {
                         hexa(0x07090fd8)
                     } else {
                         hexa(0x0c1320e8)
@@ -865,6 +879,10 @@ where
 }
 
 fn monitor_backdrop_colors(item: &StudioLibraryItem) -> (Hsla, Hsla, Hsla) {
+    if crate::theme::matte_look() {
+        // Matte look: one neutral dark screen for every tool, with a white drawing.
+        return (hex(0x18181a), hex(0x111112), hex(0xededf0));
+    }
     match item.category.to_ascii_lowercase().as_str() {
         "audio" => (hex(0x07171a), hex(0x050a11), hex(0x52e2b5)),
         "look" => (hex(0x161214), hex(0x07090f), hex(0x7cc4ff)),
@@ -908,6 +926,7 @@ where
         sample_specimen_playback(&item.id, speed, base_dur, state.settings.reduce_motion);
     let (bg_top, bg_bot, stroke_color) = monitor_backdrop_colors(item);
 
+    let matte = crate::theme::matte_look();
     let lens_mat = OpticalMaterial::SoftCapLens { sapphire: true };
     let replay_pill = liquid_glass_stage_pod(theme, 999.0)
         .id("studio-replay-preview")
@@ -928,12 +947,23 @@ where
                 .h(px(34.0))
                 .rounded(px(999.0))
                 .relative()
-                .shadow(optical_drop_shadows(lens_mat, false, theme))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(optical_surface_backdrop(lens_mat, 999.0, theme))
-                .child(play_prism_mark(hex(0xffffff), is_playing)),
+                .when(!matte, |el| {
+                    el.shadow(optical_drop_shadows(lens_mat, false, theme))
+                        .child(optical_surface_backdrop(lens_mat, 999.0, theme))
+                        .child(play_prism_mark(hex(0xffffff), is_playing))
+                })
+                // Matte look: a bare play mark that folds into pause bars, with no disc.
+                .when(matte, |el| {
+                    el.child(crate::components::play_morph_mark(
+                        "studio-replay-mark",
+                        hex(0xffffff),
+                        is_playing,
+                        14.0,
+                    ))
+                }),
         )
         .child(
             div()
@@ -953,7 +983,7 @@ where
     let title_size = if fill { 40.0 } else { 26.0 };
     let mut preview = div()
         .w_full()
-        .rounded(px(24.0))
+        .rounded(px(if matte { 10.0 } else { 24.0 }))
         .relative()
         .overflow_hidden()
         .bg(linear_gradient(
@@ -962,7 +992,9 @@ where
             linear_color_stop(bg_bot, 1.0),
         ))
         .border_1()
-        .border_color(if dark {
+        .border_color(if matte {
+            gpui::transparent_black()
+        } else if dark {
             hexa(0xffffff22)
         } else {
             hexa(0x12161f2c)
@@ -975,7 +1007,7 @@ where
                 .rounded(px(24.0))
                 .bg(linear_gradient(
                     135.0,
-                    linear_color_stop(stroke_color.opacity(0.16), 0.0),
+                    linear_color_stop(stroke_color.opacity(if matte { 0.0 } else { 0.16 }), 0.0),
                     linear_color_stop(stroke_color.opacity(0.0), 0.62),
                 )),
         )
@@ -1068,7 +1100,13 @@ where
                         .font_family(fonts.display.clone())
                         .text_size(px(13.5))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(if dark { hex(0x8ac8ff) } else { theme.accent })
+                        .text_color(if crate::theme::matte_look() {
+                            theme.fg1
+                        } else if dark {
+                            hex(0x8ac8ff)
+                        } else {
+                            theme.accent
+                        })
                         .child(format!(
                             "{:.2}x   {:.2}s",
                             speed as f32 / 100.0,
@@ -1172,6 +1210,36 @@ fn render_use_in_project_cta(
     fonts: &BundledFonts,
 ) -> gpui::Stateful<Div> {
     let mat = OpticalMaterial::AuroFlow(CrystalTone::Sapphire);
+    if crate::theme::matte_look() {
+        // Matte look: the one filled action on this screen, a flat block in the ink color.
+        return div()
+            .id(id)
+            .h(px(40.0))
+            .max_w(px(320.0))
+            .px(px(16.0))
+            .rounded(px(8.0))
+            .relative()
+            .bg(theme.fg0)
+            .text_color(theme.bg0)
+            .font_family(fonts.display.clone())
+            .text_size(px(13.5))
+            .font_weight(FontWeight::BOLD)
+            .whitespace_nowrap()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .child(crate::components::control_wash(8.0, true, theme))
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(label),
+            );
+    }
     div()
         .id(id)
         .h(px(50.0))
@@ -1874,7 +1942,7 @@ where
         }),
     );
 
-    liquid_glass_sheet(theme, 20.0)
+    crate::components::page_card(theme, 20.0)
         .p(px(16.0))
         .flex_1()
         .min_w(px(0.0))

@@ -108,13 +108,16 @@ where
         .w_full()
         .h_full()
         .min_h(px(0.0))
-        .rounded(px(Geometry::RADIUS_PANEL))
-        .bg(if dark { hex(0x080a10) } else { theme.bg1 })
+        .rounded(px(crate::theme::panel_radius()))
+        .bg(crate::theme::panel_base(theme))
         .border_1()
         .border_color(if dark {
             hexa(0xffffff1e)
         } else {
             hexa(0x12161f1f)
+        })
+        .when(crate::theme::matte_look(), |d| {
+            d.border_0().border_l_1().border_color(theme.line_soft)
         })
         .flex()
         .flex_col()
@@ -333,6 +336,28 @@ fn note_chip(tone: u8, theme: &KinoTheme, fonts: &BundledFonts) -> Div {
         (_, true) => (hexa(0xffffff0a), hexa(0xffffff1c), hex(0xaeb8c8)),
         (_, false) => (hexa(0x12161f0a), hexa(0x12161f1c), theme.fg_mid),
     };
+    if crate::theme::matte_look() {
+        // No pill: plain words. A selected filter gets a quiet fill; tone lives in the ink.
+        let fg = match tone {
+            1 => theme.fg0,
+            2 => theme.ok,
+            3 => theme.needs_orange,
+            _ => theme.fg1,
+        };
+        return div()
+            .h(px(26.0))
+            .rounded(px(6.0))
+            .when(tone == 1, |d| d.bg(theme.fg0.opacity(0.10)))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(7.0))
+            .font_family(fonts.ui_sans.clone())
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(fg)
+            .whitespace_nowrap();
+    }
     div()
         .h(px(26.0))
         .px(px(10.0))
@@ -413,11 +438,22 @@ where
                 (_, true) => (hexa(0xffffff0c), hexa(0xffffff22), hex(0xaeb8c8)),
                 (_, false) => (hexa(0x12161f0a), hexa(0x12161f1c), theme.fg_mid),
             };
+            let matte = crate::theme::matte_look();
+            let (bg, rim, fg) = if matte {
+                let clear = gpui::hsla(0.0, 0.0, 0.0, 0.0);
+                let ink = match tone {
+                    2 => theme.err,
+                    1 => theme.needs_orange,
+                    _ => theme.fg2,
+                };
+                (clear, clear, ink)
+            } else {
+                (bg, rim, fg)
+            };
             item = item.child(
                 div()
-                    .min_w(px(18.0))
+                    .when(!matte, |d| d.min_w(px(18.0)).px(px(5.0)))
                     .h(px(18.0))
-                    .px(px(5.0))
                     .rounded(px(999.0))
                     .bg(bg)
                     .border_1()
@@ -480,13 +516,35 @@ where
     } else {
         ("Ready", quiet_ink(theme))
     };
-    let mut header_left = div().flex().flex_row().items_center().gap(px(4.0)).child(
-        note_chip(0, theme, fonts)
-            .child(div().w(px(6.0)).h(px(6.0)).rounded(px(999.0)).bg(dot))
-            .child(status_text),
-    );
+    let matte = crate::theme::matte_look();
+    let status_mark = if matte {
+        let mode = if state.held {
+            crate::components::MeterMode::Paused
+        } else if any_working {
+            crate::components::MeterMode::Working
+        } else {
+            crate::components::MeterMode::Ready
+        };
+        crate::components::status_meter(mode, dot)
+    } else {
+        div().w(px(6.0)).h(px(6.0)).rounded(px(999.0)).bg(dot)
+    };
+    let row_gap = if matte { 16.0 } else { 4.0 };
+    let mut header_left = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(row_gap))
+        .child(
+            note_chip(0, theme, fonts)
+                .when(matte, |d| d.text_color(theme.fg_mid))
+                .child(status_mark)
+                .child(status_text),
+        );
     if !state.locked_beats.is_empty() {
-        let sea_fg = if theme.mode == ThemeMode::Dark {
+        let sea_fg = if matte {
+            theme.ok
+        } else if theme.mode == ThemeMode::Dark {
             hex(0xc9fdec)
         } else {
             hex(0x0f5e42)
@@ -503,6 +561,7 @@ where
     let mut header_right = div().flex().flex_row().items_center().gap(px(4.0)).child(
         note_chip(if notes_only { 1 } else { 0 }, theme, fonts)
             .id("chat-filter-notes")
+            .when(matte, |d| d.px(px(8.0)))
             .cursor_pointer()
             .child(crate::components::control_wash(999.0, false, theme))
             .on_click(move |_, window, cx| {
@@ -515,6 +574,7 @@ where
         header_right = header_right.child(
             note_chip(0, theme, fonts)
                 .id("chat-stop-agent")
+                .when(matte, |d| d.px(px(8.0)))
                 .cursor_pointer()
                 .child(crate::components::control_wash(999.0, false, theme))
                 .on_click(move |_, window, cx| on_stop(DrawerEvent::StopAgent, window, cx))
@@ -535,7 +595,7 @@ where
         .justify_between()
         .gap(px(4.0))
         .child(header_left.flex_shrink_0())
-        .child(header_right.flex_shrink_0());
+        .child(header_right.when(matte, |d| d.mr(px(-8.0))).flex_shrink_0());
 
     let visible: Vec<&ChatMessage> = state
         .chat_messages
@@ -656,7 +716,19 @@ where
 
     if let Some(secs) = msg.frame_time_secs {
         let on_seek = on_event;
-        let chip = if msg.is_frame_note {
+        let chip = if crate::theme::matte_look() {
+            div()
+                .font_family(fonts.display.clone())
+                .text_size(px(Geometry::TEXT_MONO_CHIP))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if msg.is_frame_note {
+                    theme.accent
+                } else {
+                    theme.fg1
+                })
+                .whitespace_nowrap()
+                .child(format!("at {}", format_short_time(secs)))
+        } else if msg.is_frame_note {
             div()
                 .px(px(8.0))
                 .py(px(2.0))
@@ -937,10 +1009,17 @@ where
         (false, true) => (hexa(0xffffff0c), hexa(0xffffff22), hex(0x8593a8)),
         (false, false) => (hexa(0x12161f0a), hexa(0x12161f1c), theme.fg2),
     };
+    let matte = crate::theme::matte_look();
+    let clear = gpui::hsla(0.0, 0.0, 0.0, 0.0);
+    let (at_bg, at_rim, at_fg) = if matte {
+        (clear, clear, if at_active { theme.ok } else { theme.fg1 })
+    } else {
+        (at_bg, at_rim, at_fg)
+    };
     let at_pill = div()
         .id("chat-comment-frame")
         .h(px(28.0))
-        .px(px(10.0))
+        .px(px(if matte { 6.0 } else { 10.0 }))
         .rounded(px(999.0))
         .bg(at_bg)
         .border_1()
@@ -966,6 +1045,16 @@ where
         (false, true) => (hexa(0xffffff0c), hexa(0xffffff22), hex(0xaeb8c8)),
         (false, false) => (hexa(0x12161f0a), hexa(0x12161f1c), theme.fg_mid),
     };
+    let (plus_bg, plus_rim, plus_fg) = if matte {
+        let on = if picker_open {
+            theme.fg0.opacity(0.10)
+        } else {
+            clear
+        };
+        (on, clear, if picker_open { theme.fg0 } else { theme.fg1 })
+    } else {
+        (plus_bg, plus_rim, plus_fg)
+    };
     let plus_btn = div()
         .id("chat-studio-picker")
         .w(px(28.0))
@@ -987,11 +1076,19 @@ where
         })
         .child("+");
 
-    let send_mat = OpticalMaterial::AuroFlow(CrystalTone::Sapphire);
+    let matte = crate::theme::matte_look();
+    let send_mat = if matte {
+        OpticalMaterial::SoftCapLens { sapphire: false }
+    } else {
+        OpticalMaterial::AuroFlow(CrystalTone::Sapphire)
+    };
+    let send_ink = if matte { theme.bg0 } else { theme.sapphire_ink };
+    // Matte look: a compact row. Tall capsules made the composer the heaviest thing on screen.
+    let row_h = if matte { 32.0 } else { 46.0 };
     let send_btn = div()
         .id("chat-send")
-        .h(px(46.0))
-        .px(px(18.0))
+        .h(px(row_h))
+        .px(px(if matte { 13.0 } else { 18.0 }))
         .rounded(px(999.0))
         .flex_shrink_0()
         .relative()
@@ -1002,9 +1099,9 @@ where
         .justify_center()
         .gap(px(7.0))
         .font_family(fonts.display.clone())
-        .text_size(px(13.5))
+        .text_size(px(if matte { 12.5 } else { 13.5 }))
         .font_weight(FontWeight::BOLD)
-        .text_color(theme.sapphire_ink)
+        .text_color(send_ink)
         .whitespace_nowrap()
         .cursor_pointer()
         .on_click(move |_, window, cx| {
@@ -1012,11 +1109,11 @@ where
         })
         .child(optical_surface_backdrop(send_mat, 999.0, theme))
         .child(crate::components::control_wash(999.0, true, theme))
-        .child(start_shutter_mark(theme.sapphire_ink))
+        .when(!matte, |d| d.child(start_shutter_mark(send_ink)))
         .child("Send");
 
     // The brushed well reads as gray stripes on a light panel: use a clean white field there.
-    let field = if theme.mode == ThemeMode::Dark {
+    let field = if theme.mode == ThemeMode::Dark || matte {
         machined_well(theme, 32.0)
     } else {
         div()
@@ -1027,7 +1124,7 @@ where
             .border_color(hexa(0x12161f24))
     };
     let tools = div()
-        .h(px(46.0))
+        .h(px(row_h))
         .flex_shrink_0()
         .flex()
         .flex_row()
@@ -1088,16 +1185,16 @@ where
     composer.child(
         field
             .w_full()
-            .min_h(px(64.0))
-            .pl(px(12.0))
+            .min_h(px(row_h + 18.0))
+            .pl(px(if matte { 8.0 } else { 12.0 }))
             .pr(px(9.0))
             .py(px(9.0))
             .flex()
             .flex_row()
             .items_end()
-            .gap(px(10.0))
+            .gap(px(if matte { 6.0 } else { 10.0 }))
             .child(tools)
-            .child(text_input.flex_1().min_h(px(46.0)))
+            .child(text_input.flex_1().min_h(px(row_h)))
             .child(send_btn),
     )
 }

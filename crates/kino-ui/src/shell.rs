@@ -64,6 +64,9 @@ actions!(kino_shell, [GoCrewOrAgents]);
 enum ShellSignal {
     Stage(StageEvent),
     FocusField(ActiveTextField),
+    /// The mouse button came up. Sent on the same queue as the stage events, so it arrives
+    /// after the click that the release produced.
+    PressEnded,
 }
 
 /// Registers all keyboard shortcuts for `KinoWorkspaceView` on the GPUI `App`.
@@ -132,6 +135,9 @@ pub struct KinoWorkspaceView {
     ambient_player: Option<AmbientLoopPlayer>,
     ambient_theme_id: Option<String>,
     playback_task: Option<Task<()>>,
+    /// Steps the working meter in Director notes (see `sync_meter_ticker`).
+    meter_task: Option<Task<()>>,
+    meter_live: bool,
     ambient_task: Option<Task<()>>,
     bridge_task: Option<Task<()>>,
     _signal_task: Task<()>,
@@ -161,6 +167,15 @@ pub struct KinoWorkspaceView {
     last_new_video_popover: NewVideoPopover,
     hover_morphs: AnimatedChannelMap,
     overlay_enter_at: Option<Instant>,
+    /// True for the frame that first shows a menu or dialog. Its animation clock restarts on
+    /// the next frame, so a slow first frame cannot swallow the opening motion.
+    overlay_enter_fresh: bool,
+    /// The menu or dialog that was open when the mouse button went down. A menu closes on
+    /// that press (click outside), so its own top bar button reads this to know the click
+    /// means "close", not "open again".
+    overlay_at_press: Option<OverlayState>,
+    /// The same, for the Home screen's small menus (frame size, frame rate, agent).
+    new_video_popover_at_press: Option<NewVideoPopover>,
     closing_overlay: Option<(OverlayState, Instant)>,
 }
 
@@ -191,6 +206,7 @@ impl KinoWorkspaceView {
                                     this.pending_focus_window = true;
                                 }
                             }
+                            ShellSignal::PressEnded => this.new_video_popover_at_press = None,
                         }
                         cx.notify();
                     })
@@ -295,6 +311,11 @@ impl KinoWorkspaceView {
             last_new_video_popover: initial_new_video_popover,
             hover_morphs: AnimatedChannelMap::new(MotionSpec::HOVER_MORPH),
             overlay_enter_at: None,
+            overlay_enter_fresh: false,
+            meter_task: None,
+            meter_live: false,
+            overlay_at_press: None,
+            new_video_popover_at_press: None,
             closing_overlay: None,
         }
     }
@@ -1391,8 +1412,12 @@ impl KinoWorkspaceView {
                 );
             }
             TopbarEvent::ToggleProjectSwitcher => {
-                self.state.overlay = if matches!(self.state.overlay, OverlayState::ProjectSwitcher)
-                {
+                let was_open = matches!(self.state.overlay, OverlayState::ProjectSwitcher)
+                    || matches!(
+                        self.overlay_at_press.take(),
+                        Some(OverlayState::ProjectSwitcher)
+                    );
+                self.state.overlay = if was_open {
                     OverlayState::None
                 } else {
                     OverlayState::ProjectSwitcher
@@ -1422,7 +1447,9 @@ impl KinoWorkspaceView {
                 });
             }
             TopbarEvent::ToggleShare => {
-                if matches!(self.state.overlay, OverlayState::Share) {
+                let was_open = matches!(self.state.overlay, OverlayState::Share)
+                    || matches!(self.overlay_at_press.take(), Some(OverlayState::Share));
+                if was_open {
                     self.state.overlay = OverlayState::None;
                     if self.active_field == ActiveTextField::ShareLabel {
                         self.active_field = ActiveTextField::None;
@@ -1499,7 +1526,9 @@ impl KinoWorkspaceView {
                 self.send_settings_sync();
             }
             TopbarEvent::ToggleRenderMenu => {
-                if matches!(self.state.overlay, OverlayState::RenderMenu) {
+                let was_open = matches!(self.state.overlay, OverlayState::RenderMenu)
+                    || matches!(self.overlay_at_press.take(), Some(OverlayState::RenderMenu));
+                if was_open {
                     self.state.overlay = OverlayState::None;
                 } else {
                     self.state.overlay = OverlayState::RenderMenu;
@@ -2031,7 +2060,11 @@ impl KinoWorkspaceView {
                 }
             }
             StageEvent::ToggleNewVideoPopover(pop) => {
-                let next = if self.state.new_video_popover == pop {
+                // The press that began this click already closed the menu (click outside),
+                // so a click on the menu's own button means "close", not "open again".
+                let was_open = pop != NewVideoPopover::None
+                    && self.new_video_popover_at_press.take() == Some(pop);
+                let next = if self.state.new_video_popover == pop || was_open {
                     NewVideoPopover::None
                 } else {
                     pop
@@ -4219,6 +4252,44 @@ const TOAST_FADE_SECS: f32 = 0.35;
 impl KinoWorkspaceView {
     /// Returns the status message to show as a toast and its opacity, or `None` once it has
     /// faded. An expired message is cleared, so the same text can show again later.
+    /// The working meter in Director notes steps a few times a second. Nothing else moves on
+    /// an otherwise still screen, so this redraws the workspace at that low rate, and only
+    /// while the meter is on screen and moving: an agent is working and not paused, the notes
+    /// panel is open, the window is the active one, and Reduce Motion is off.
+    fn sync_meter_ticker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let working =
+            self.state.voice.working || self.state.crew.iter().any(|member| member.working);
+        self.meter_live = working
+            && !self.state.held
+            && self.state.drawer_open
+            && self.state.screen == AppScreen::YourVideo
+            && self.state.stage_mode != StageMode::NewVideo
+            && !self.state.settings.reduce_motion
+            && window.is_window_active();
+        if !self.meter_live || self.meter_task.is_some() {
+            return;
+        }
+        let step = Duration::from_millis(crate::components::METER_STEP_MS);
+        self.meter_task = Some(cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor().timer(step).await;
+                let keep = weak
+                    .update(cx, |this, cx| {
+                        if this.meter_live {
+                            cx.notify();
+                        } else {
+                            this.meter_task = None;
+                        }
+                        this.meter_live
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        }));
+    }
+
     fn sample_status_toast(&mut self, window: &mut Window) -> Option<(String, f32)> {
         let text = self.state.status_flash.clone().filter(|t| !t.is_empty())?;
         let now = Instant::now();
@@ -4311,6 +4382,7 @@ impl Render for KinoWorkspaceView {
         }
 
         let reduce_motion = self.state.settings.reduce_motion;
+        self.sync_meter_ticker(window, cx);
 
         // Trigger smooth page & sub-view transitions automatically whenever screen, stage mode,
         // section, filter, drawer tab, or stage edition changes.
@@ -4362,9 +4434,14 @@ impl Render for KinoWorkspaceView {
             } else {
                 self.closing_overlay = None;
                 self.overlay_enter_at = Some(Instant::now());
+                self.overlay_enter_fresh = true;
             }
         } else {
             self.last_overlay = self.state.overlay.clone();
+            if self.overlay_enter_fresh {
+                self.overlay_enter_fresh = false;
+                self.overlay_enter_at = Some(Instant::now());
+            }
         }
 
         let (page_alpha, page_offset_y) = self.page_reveal.sample(window, reduce_motion);
@@ -4452,6 +4529,7 @@ impl Render for KinoWorkspaceView {
                 &self.share_label_draft,
                 self.active_field == ActiveTextField::ShareLabel,
                 self.palette_selected_index,
+                motion.offset_y,
                 move |event, _window, cx| {
                     overlay_entity.update(cx, |view, cx| {
                         view.handle_overlay_event(event, cx);
@@ -4494,6 +4572,7 @@ impl Render for KinoWorkspaceView {
                     &self.share_label_draft,
                     false,
                     self.palette_selected_index,
+                    motion.offset_y,
                     move |_, _, _| {},
                 )
                 .map(|el| {
@@ -4524,6 +4603,19 @@ impl Render for KinoWorkspaceView {
             .id("kino-workspace-root")
             .key_context(key_ctx)
             .track_focus(&self.focus_handle)
+            // Remember which menu was open when the press began (see `overlay_at_press`).
+            .capture_any_mouse_down(cx.listener(|view, _, _, _| {
+                view.overlay_at_press = Some(view.state.overlay.clone());
+                view.new_video_popover_at_press = Some(view.state.new_video_popover);
+            }))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|view, _, _, _| {
+                    view.overlay_at_press = None;
+                    // Stage events are queued, so the Home menus clear theirs in queue order.
+                    let _ = view.signal_tx.send(ShellSignal::PressEnded);
+                }),
+            )
             .on_drop::<ExternalPaths>(move |paths, _window, cx| {
                 drop_entity.update(cx, |view, cx| {
                     let dropped: Vec<String> = paths

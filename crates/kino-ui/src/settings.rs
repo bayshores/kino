@@ -267,7 +267,11 @@ where
     for section in SettingsSection::ALL {
         let is_active = section == active;
         let on_pick = on_event.clone();
-        let fg = if is_active { hex(0xffffff) } else { theme.fg1 };
+        let fg = match (is_active, crate::theme::matte_look()) {
+            (true, true) => theme.fg0,
+            (true, false) => hex(0xffffff),
+            (false, _) => theme.fg1,
+        };
         let hover_fg = theme.fg0;
 
         let mut row = div()
@@ -1175,9 +1179,15 @@ where
                     .rounded(px(16.0))
                     .relative()
                     .shadow(optical_drop_shadows(card_mat, false, theme))
-                    .when(is_pinned || is_preview, |el| {
-                        el.border_1().border_color(theme.sapphire_rim)
-                    })
+                    .when(
+                        (is_pinned || is_preview) && !crate::theme::matte_look(),
+                        |el| el.border_1().border_color(theme.sapphire_rim),
+                    )
+                    // Matte look: the chosen pack sits on a quiet fill instead of an outline.
+                    .when(
+                        (is_pinned || is_preview) && crate::theme::matte_look(),
+                        |el| el.rounded(px(10.0)).bg(theme.fg0.opacity(0.08)),
+                    )
                     .p(px(11.0))
                     .flex()
                     .flex_col()

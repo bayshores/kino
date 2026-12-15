@@ -226,11 +226,7 @@ enum LaneHit {
 }
 
 fn panel_fill(theme: &KinoTheme) -> Hsla {
-    if theme.mode == ThemeMode::Dark {
-        hex(0x080a10)
-    } else {
-        theme.bg1
-    }
+    crate::theme::panel_base(theme)
 }
 
 fn panel_stroke(theme: &KinoTheme) -> Hsla {
@@ -540,10 +536,13 @@ where
         .w_full()
         .h(px(total_h))
         .flex_shrink_0()
-        .rounded(px(Geometry::RADIUS_PANEL))
+        .rounded(px(crate::theme::panel_radius()))
         .bg(panel_fill(theme))
         .border_1()
         .border_color(panel_stroke(theme))
+        .when(crate::theme::matte_look(), |d| {
+            d.border_0().border_t_1().border_color(theme.line_soft)
+        })
         .flex()
         .flex_col()
         .overflow_hidden()
@@ -717,16 +716,25 @@ where
         .absolute()
         .inset_0();
 
+        let matte = crate::theme::matte_look();
         let mut card = div()
             .absolute()
             .left(px(left))
             .top(px(0.0))
             .w(px(card_w))
             .h(px(height))
-            .rounded(px(10.0))
-            .bg(if dark { hex(0x0a0d14) } else { theme.bg0 })
+            .rounded(px(if matte { 5.0 } else { 10.0 }))
+            .bg(if matte {
+                theme.fg0.opacity(if shot.selected { 0.15 } else { 0.06 })
+            } else if dark {
+                hex(0x0a0d14)
+            } else {
+                theme.bg0
+            })
             .border_1()
-            .border_color(if shot.selected {
+            .border_color(if matte {
+                transparent_black()
+            } else if shot.selected {
                 if dark {
                     hexa(0x84ccffbb)
                 } else {
@@ -741,7 +749,9 @@ where
             .child(frame_cells);
 
         if shot.selected && card_w >= 40.0 {
-            let bar = if dark {
+            let bar = if matte {
+                theme.fg0.opacity(0.7)
+            } else if dark {
                 hexa(0x7cc6ffcc)
             } else {
                 theme.sapphire_rim
@@ -778,16 +788,18 @@ where
                     .max_w(px((card_w - 16.0).max(24.0)))
                     .px(px(6.0))
                     .rounded(px(5.0))
-                    .bg(if dark {
-                        hexa(0x06080dc8)
-                    } else {
-                        hexa(0xffffffd8)
-                    })
-                    .border_1()
-                    .border_color(if dark {
-                        hexa(0xffffff20)
-                    } else {
-                        hexa(0x12161f1c)
+                    .when(!matte, |d| {
+                        d.bg(if dark {
+                            hexa(0x06080dc8)
+                        } else {
+                            hexa(0xffffffd8)
+                        })
+                        .border_1()
+                        .border_color(if dark {
+                            hexa(0xffffff20)
+                        } else {
+                            hexa(0x12161f1c)
+                        })
                     })
                     .flex()
                     .items_center()
@@ -796,7 +808,13 @@ where
                     .font_family(fonts.display.clone())
                     .text_size(px(9.5))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if dark { hex(0xf2f6fc) } else { theme.fg0 })
+                    .text_color(if matte && !shot.selected {
+                        theme.fg_mid
+                    } else if dark {
+                        hex(0xf2f6fc)
+                    } else {
+                        theme.fg0
+                    })
                     .child(format!("{:02}  {}", idx + 1, shot.title)),
             );
         }
@@ -832,7 +850,14 @@ fn render_layer_clip(
     let dark = theme.mode == ThemeMode::Dark;
     let dur_secs = (layer.end_secs - layer.start_secs).max(0.1);
     let dur_label = format!("{dur_secs:.1}s");
-    let radius = if height >= 36.0 { 9.0_f32 } else { 8.0 };
+    let matte = crate::theme::matte_look();
+    let radius = if matte {
+        5.0
+    } else if height >= 36.0 {
+        9.0_f32
+    } else {
+        8.0
+    };
 
     let clip_canvas = canvas(
         |_bounds, _window, _cx| (),
@@ -840,6 +865,36 @@ fn render_layer_clip(
             let w = f32::from(bounds.size.width);
             let h = f32::from(bounds.size.height);
             if w <= 4.0 || h <= 4.0 {
+                return;
+            }
+            if matte {
+                // Flat clip: a quiet fill, brighter when selected, grips only when selected.
+                let fill = theme_copy.fg0.opacity(if selected { 0.16 } else { 0.07 });
+                window.paint_quad(PaintQuad {
+                    bounds,
+                    corner_radii: Corners::all(px(radius)),
+                    background: fill.into(),
+                    border_widths: Edges::all(px(0.0)),
+                    border_color: transparent_black(),
+                    border_style: BorderStyle::Solid,
+                });
+                if selected {
+                    let grip_h = 12.0_f32.min(h - 10.0);
+                    let grip_y = bounds.origin.y + px((h - grip_h) * 0.5);
+                    for gx in [5.0_f32, (w - 7.0).max(5.0)] {
+                        window.paint_quad(PaintQuad {
+                            bounds: Bounds::new(
+                                point(bounds.origin.x + px(gx), grip_y),
+                                size(px(2.0), px(grip_h)),
+                            ),
+                            corner_radii: Corners::all(px(1.0)),
+                            background: theme_copy.fg0.opacity(0.7).into(),
+                            border_widths: Edges::all(px(0.0)),
+                            border_color: transparent_black(),
+                            border_style: BorderStyle::Solid,
+                        });
+                    }
+                }
                 return;
             }
             paint_optical_surface(
@@ -1102,20 +1157,26 @@ fn ruler_button(
     } else {
         (hexa(0x12161f0a), hexa(0x12161f1c))
     };
+    let matte = crate::theme::matte_look();
+    let (bg, stroke) = if matte {
+        (transparent_black(), transparent_black())
+    } else {
+        (bg, stroke)
+    };
     div()
         .id(id)
         .w(px(width))
         .h(px(20.0))
-        .rounded(px(999.0))
+        .rounded(px(if matte { 5.0 } else { 999.0 }))
         .bg(bg)
         .border_1()
         .border_color(stroke)
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(11.0))
+        .text_size(px(if matte { 13.0 } else { 11.0 }))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.fg_mid)
+        .text_color(if matte { theme.fg1 } else { theme.fg_mid })
         .cursor_pointer()
         .child(crate::components::control_wash(999.0, false, theme))
         .child(label)
@@ -1146,7 +1207,9 @@ where
     let ruler_bounds_click = Arc::clone(&ruler_bounds);
     let on_seek = on_event.clone();
 
-    let pill_w = 64.0_f32;
+    // Matte look: the playhead is a small solid head, the time is read in the play bar.
+    let matte = crate::theme::matte_look();
+    let pill_w = if matte { 11.0_f32 } else { 64.0 };
     let pill_left = (playhead_x - pill_w * 0.5).clamp(0.0, (track_w - pill_w).max(0.0));
     let pill_right = pill_left + pill_w;
 
@@ -1227,7 +1290,7 @@ where
     }
 
     // Locked beats: a pill per beat at the foot of the ruler, over its guide line.
-    let lock_w = 54.0_f32;
+    let lock_w = if matte { 14.0_f32 } else { 54.0 };
     let mut lock_spans: Vec<(f32, f32)> = Vec::new();
     for (bidx, &beat_t) in state.locked_beats.iter().enumerate() {
         if beat_t < view_start || beat_t > view_end {
@@ -1242,6 +1305,24 @@ where
             continue;
         }
         lock_spans.push((left, left + lock_w));
+        if matte {
+            // A locked beat is its mark on the guide line: no pill, the ruler gives the time.
+            lane = lane.child(
+                div()
+                    .id(("ruler-lock-pill", bidx))
+                    .absolute()
+                    .left(px(left))
+                    .top(px(36.0))
+                    .w(px(lock_w))
+                    .h(px(14.0))
+                    .bg(panel_fill(theme))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(lock_clamp_mark(theme.ok, true)),
+            );
+            continue;
+        }
         lane = lane.child(
             div()
                 .id(("ruler-lock-pill", bidx))
@@ -1315,8 +1396,11 @@ where
                 .on_click(move |_, window, cx| {
                     on_seen(TimelineEvent::MarkSeen, window, cx);
                 })
-                .child(optical_surface_backdrop(mat, 999.0, theme))
-                .child(crate::components::control_wash(999.0, true, theme))
+                .when(!matte, |d| {
+                    d.child(optical_surface_backdrop(mat, 999.0, theme))
+                })
+                .when(matte, |d| d.text_color(theme.accent))
+                .child(crate::components::control_wash(999.0, !matte, theme))
                 .child(format!("{unread} new")),
         );
     }
@@ -1328,17 +1412,29 @@ where
         hexa(0x1b5698ee)
     };
     let tc_text = format_timecode(state.playhead_secs, state.project.fps);
-    lane = lane
-        .child(
+    let needle = if matte { theme.fg0 } else { needle };
+    lane = lane.child(
+        div()
+            .absolute()
+            .left(px(playhead_x))
+            .top(px(if matte { 30.0 } else { 34.0 }))
+            .bottom(px(0.0))
+            .w(px(1.5))
+            .bg(needle),
+    );
+    lane = if matte {
+        lane.child(
             div()
                 .absolute()
-                .left(px(playhead_x))
-                .top(px(34.0))
-                .bottom(px(0.0))
-                .w(px(1.5))
-                .bg(needle),
+                .left(px(playhead_x + 0.75 - pill_w * 0.5))
+                .top(px(19.0))
+                .w(px(pill_w))
+                .h(px(13.0))
+                .rounded(px(3.0))
+                .bg(theme.fg0),
         )
-        .child(
+    } else {
+        lane.child(
             div()
                 .absolute()
                 .left(px(pill_left))
@@ -1362,7 +1458,8 @@ where
                 .text_color(hex(0xffffff))
                 .whitespace_nowrap()
                 .child(tc_text),
-        );
+        )
+    };
 
     // Left corner: zoom, and pan plus Fit while zoomed in.
     let on_out = on_event.clone();
@@ -1535,8 +1632,11 @@ where
                     .px(px(8.0))
                     .rounded(px(7.0))
                     .relative()
-                    .when(shot.selected, |el| {
+                    .when(shot.selected && !crate::theme::matte_look(), |el| {
                         el.border_1().border_color(theme.sapphire_rim)
+                    })
+                    .when(shot.selected && crate::theme::matte_look(), |el| {
+                        el.rounded(px(5.0)).bg(theme.fg0.opacity(0.15))
                     })
                     .flex()
                     .items_center()
@@ -1660,7 +1760,9 @@ where
 }
 
 fn playhead_line(playhead_x: f32, theme: &KinoTheme) -> Div {
-    let needle = if theme.mode == ThemeMode::Dark {
+    let needle = if crate::theme::matte_look() {
+        theme.fg0
+    } else if theme.mode == ThemeMode::Dark {
         hexa(0xffffffdd)
     } else {
         hexa(0x1b5698ee)

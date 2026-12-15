@@ -10,7 +10,7 @@ use gpui::{
 
 use crate::components::{
     ChipTone, CrystalTone, OpticalMaterial, badge_chip, compact_button, crystal_button,
-    hairline_divider, liquid_glass_sheet, machined_well, paint_optical_surface, play_prism_mark,
+    hairline_divider, machined_well, page_card, paint_optical_surface, play_prism_mark,
 };
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{AppState, GoYourVideo, ReferencePayload, format_short_time};
@@ -60,7 +60,7 @@ pub fn render_reference(
                     ),
             )
             .child(
-                liquid_glass_sheet(theme, 20.0)
+                page_card(theme, 20.0)
                     .flex_1()
                     .w_full()
                     .flex()
@@ -168,7 +168,7 @@ pub fn render_reference(
         ));
     }
 
-    let hero_card = liquid_glass_sheet(theme, 20.0)
+    let hero_card = page_card(theme, 20.0)
         .flex_1()
         .min_h(px(0.0))
         .w_full()
@@ -252,7 +252,7 @@ fn render_waveform_panel(
 
     let played_col = match theme.mode {
         ThemeMode::Dark => hexa(0xe2eaf6cc),
-        ThemeMode::Light => hexa(0x1b5698dd),
+        ThemeMode::Light => crate::theme::matte_neutral(hexa(0x1b5698dd)),
     };
     let unplayed_col = match theme.mode {
         ThemeMode::Dark => hexa(0x6b788e66),
@@ -268,7 +268,7 @@ fn render_waveform_panel(
     };
     let needle_col = match theme.mode {
         ThemeMode::Dark => hexa(0xffffffdd),
-        ThemeMode::Light => hexa(0x1b5698ee),
+        ThemeMode::Light => crate::theme::matte_neutral(hexa(0x1b5698ee)),
     };
 
     let wave_box = machined_well(theme, 14.0)

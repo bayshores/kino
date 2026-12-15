@@ -193,6 +193,16 @@ pub fn hex(color: u32) -> Hsla {
     rgb(color).into()
 }
 
+/// Matte look: removes the tint from a hand-picked color (a blue-black becomes a plain dark
+/// gray). Screens with many fixed sketch colors pass them through this.
+pub fn matte_neutral(color: Hsla) -> Hsla {
+    if matte_look() {
+        Hsla { s: 0.0, ..color }
+    } else {
+        color
+    }
+}
+
 /// Hex + alpha (`0xRRGGBBAA`) helper returning GPUI `Hsla`.
 #[inline]
 pub fn hexa(color: u32) -> Hsla {
@@ -202,6 +212,42 @@ pub fn hexa(color: u32) -> Hsla {
 /// Complete WCAG-AA verified color palette for kino (zero purple).
 ///
 /// Fixed ink tokens (`on_yellow`, `on_who`, `on_rec`) never flip with theme mode.
+/// The flat matte look is the default. `KINO_LOOK=glass` draws the earlier glass materials.
+pub fn matte_look() -> bool {
+    static LOOK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LOOK.get_or_init(|| !std::env::var("KINO_LOOK").is_ok_and(|v| v == "glass"))
+}
+
+/// Corner radius of a matte control: no pills, small soft corners.
+pub fn matte_radius(radius: f32, height: f32) -> f32 {
+    if height <= 64.0 {
+        radius.min(7.0)
+    } else {
+        radius.min(12.0)
+    }
+}
+
+/// Fill of the big panels (stage, timeline, notes): the window color in the matte look, so
+/// regions are told apart by space and one hairline instead of by boxes.
+pub fn panel_base(theme: &KinoTheme) -> Hsla {
+    if matte_look() {
+        theme.bg0
+    } else if theme.mode == ThemeMode::Dark {
+        hex(0x080a10)
+    } else {
+        theme.bg1
+    }
+}
+
+/// Corner radius of the big panels.
+pub fn panel_radius() -> f32 {
+    if matte_look() {
+        0.0
+    } else {
+        Geometry::RADIUS_PANEL
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct KinoTheme {
     pub mode: ThemeMode,
@@ -373,6 +419,98 @@ impl KinoTheme {
 
     /// Constructs the theme for `mode` and macOS `reduce_transparency` preference.
     pub fn for_mode(mode: ThemeMode, reduce_transparency: bool) -> Self {
+        let mut theme = Self::for_mode_glass(mode, reduce_transparency);
+        if matte_look() {
+            if mode == ThemeMode::Dark {
+                theme.apply_matte_dark();
+            } else {
+                theme.apply_matte_light();
+            }
+            theme.apply_matte_inks();
+        }
+        theme
+    }
+
+    /// Inks for flat controls: tone lives in the text, not in a filled pill.
+    fn apply_matte_inks(&mut self) {
+        self.sapphire_ink = self.fg0;
+        self.lock_ink = self.ok;
+        self.redo_ink = self.needs_orange;
+        self.glass_specular = hsla(0.0, 0.0, 0.0, 0.0);
+        self.stage_glass_specular = hsla(0.0, 0.0, 0.0, 0.0);
+        self.cta_sapphire_bg = self.fg0;
+        self.cta_sapphire_bottom = self.fg0;
+        self.cta_sapphire_border = hsla(0.0, 0.0, 0.0, 0.0);
+        self.cta_sapphire_fg = self.bg0;
+    }
+
+    /// Flat neutral surfaces for the matte look in the light theme: no blue cast.
+    fn apply_matte_light(&mut self) {
+        let black = |a: f32| hsla(0.0, 0.0, 0.0, a);
+        let clear = hsla(0.0, 0.0, 0.0, 0.0);
+        self.bg0 = hex(0xf6f6f7);
+        self.well = hex(0xededee);
+        self.bg1 = hex(0xfcfcfd);
+        self.bg2 = hex(0xffffff);
+        self.line = black(0.11);
+        self.line_soft = black(0.07);
+        self.fg0 = hex(0x111113);
+        self.fg_mid = hex(0x3a3a3f);
+        self.fg1 = hex(0x66666d);
+        self.fg2 = hex(0x8a8a91);
+        self.accent = hex(0x1264d8);
+        self.bar = hex(0x77777d);
+        self.bar_active = hex(0x3c3c42);
+        self.glass_surface = black(0.035);
+        self.glass_surface_strong = black(0.06);
+        self.glass_border = black(0.10);
+        self.glass_highlight = clear;
+        self.tahoe_glass_bg = hex(0xfcfcfd);
+        self.tahoe_glass_hover = hex(0xf0f0f1);
+        self.tahoe_glass_border = black(0.10);
+        self.dock_pill_bg = black(0.04);
+        self.dock_pill_hover = black(0.07);
+        self.dock_pill_active = black(0.10);
+        self.dock_ink = hex(0x111113);
+        self.dock_ink_mid = hex(0x3a3a3f);
+        self.dock_ink_muted = hex(0x66666d);
+        self.stage_plain_bg = hex(0xf6f6f7);
+    }
+
+    /// Flat neutral surfaces for the matte look in the dark theme.
+    fn apply_matte_dark(&mut self) {
+        let white = |a: f32| hsla(0.0, 0.0, 1.0, a);
+        let clear = hsla(0.0, 0.0, 0.0, 0.0);
+        self.bg0 = hex(0x0c0c0d);
+        self.well = hex(0x101011);
+        self.bg1 = hex(0x151516);
+        self.bg2 = hex(0x1b1b1d);
+        self.line = white(0.10);
+        self.line_soft = white(0.06);
+        self.fg0 = hex(0xededee);
+        self.fg_mid = hex(0xc6c6c9);
+        self.fg1 = hex(0x8e8e93);
+        self.fg2 = hex(0x636368);
+        self.accent = hex(0x4c9dff);
+        self.bar = hex(0x4a4a4f);
+        self.bar_active = hex(0xa0a0a6);
+        self.glass_surface = white(0.04);
+        self.glass_surface_strong = white(0.07);
+        self.glass_border = white(0.10);
+        self.glass_highlight = clear;
+        self.tahoe_glass_bg = hex(0x171718);
+        self.tahoe_glass_hover = hex(0x1f1f21);
+        self.tahoe_glass_border = white(0.10);
+        self.dock_pill_bg = white(0.05);
+        self.dock_pill_hover = white(0.09);
+        self.dock_pill_active = white(0.13);
+        self.dock_ink = hex(0xededee);
+        self.dock_ink_mid = hex(0xc6c6c9);
+        self.dock_ink_muted = hex(0x8e8e93);
+        self.stage_plain_bg = hex(0x0c0c0d);
+    }
+
+    fn for_mode_glass(mode: ThemeMode, reduce_transparency: bool) -> Self {
         let on_yellow = hex(Self::ON_YELLOW_HEX);
         let on_who = hex(Self::ON_WHO_HEX);
         let yellow = hex(Self::YELLOW_HEX);
@@ -1061,20 +1199,18 @@ mod tests {
     }
 
     #[test]
-    fn reduce_transparency_uses_opaque_surface_fallbacks() {
-        let dark_rt = KinoTheme::for_mode(ThemeMode::Dark, true);
-        let light_rt = KinoTheme::for_mode(ThemeMode::Light, true);
-
-        assert_eq!(dark_rt.glass_surface, dark_rt.well);
-        assert_eq!(dark_rt.glass_surface_strong, dark_rt.bg1);
-        assert_eq!(dark_rt.glass_border, dark_rt.line);
-        assert_eq!(dark_rt.glass_top.a, 1.0);
-        assert_eq!(dark_rt.stage_glass_top.a, 1.0);
-        assert_eq!(light_rt.glass_surface, light_rt.well);
-        assert_eq!(light_rt.glass_surface_strong, light_rt.bg1);
-        assert_eq!(light_rt.glass_border, light_rt.line);
-        assert_eq!(light_rt.glass_top.a, 1.0);
-        assert_eq!(light_rt.stage_glass_top.a, 1.0);
+    fn surfaces_are_opaque_and_neutral_in_both_themes() {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            for reduce in [false, true] {
+                let theme = KinoTheme::for_mode(mode, reduce);
+                for surface in [theme.bg0, theme.well, theme.bg1, theme.bg2] {
+                    assert_eq!(surface.a, 1.0);
+                    let c = gpui::Rgba::from(surface);
+                    let spread = c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
+                    assert!(spread < 0.02, "surface has a color tint: {c:?}");
+                }
+            }
+        }
     }
 
     #[test]

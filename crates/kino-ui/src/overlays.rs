@@ -237,12 +237,43 @@ pub enum OverlayEvent {
 /// Shared optical Tahoe `LiquidGlass` sheet backing for every overlay surface.
 /// Pairs `liquid_glass_sheet` (cast drop shadows + specular shoulder + refraction bounce + rim)
 /// with a high-opacity ground so overlay text stays crisp over busy video or drawer layers.
-fn overlay_glass_sheet(theme: &KinoTheme, radius: f32) -> Div {
-    let backing = match theme.mode {
-        ThemeMode::Dark => hexa(0x080c15fb),
-        ThemeMode::Light => hexa(0xf8fafefc),
+/// A menu row that fades and settles into place a moment after the row above it, so an
+/// opening menu unfolds from the button instead of appearing whole.
+fn menu_row_entrance<E: gpui::Styled + IntoElement + 'static>(
+    id: impl Into<gpui::ElementId>,
+    row_index: usize,
+    row: E,
+) -> crate::motion::Entrance<E> {
+    let delay = std::time::Duration::from_millis(24 * row_index.min(8) as u64);
+    crate::motion::entrance(id, row)
+        .duration(std::time::Duration::from_millis(200))
+        .rise(-6.0)
+        .delay(delay)
+}
+
+/// How much a small menu dims the app behind it. None in the matte look: the menu's own
+/// surface and shadow separate it, and a dim flash on every menu click reads as heavy.
+fn menu_dim() -> f32 {
+    if crate::theme::matte_look() {
+        0.0
+    } else {
+        0.28
+    }
+}
+
+/// The surface of a menu or dialog. `travel_y` is the open and close motion: the sheet sits
+/// that many pixels off its resting place (0 at rest).
+fn overlay_glass_sheet(theme: &KinoTheme, radius: f32, travel_y: f32) -> Div {
+    let backing = if crate::theme::matte_look() {
+        theme.bg2
+    } else {
+        match theme.mode {
+            ThemeMode::Dark => hexa(0x080c15fb),
+            ThemeMode::Light => hexa(0xf8fafefc),
+        }
     };
     liquid_glass_sheet(theme, radius)
+        .mt(px(travel_y))
         .bg(backing)
         .overflow_hidden()
         .flex()
@@ -338,6 +369,7 @@ where
         share_label,
         share_label_focused,
         palette_selected,
+        0.0,
         on_event,
     )
 }
@@ -355,6 +387,7 @@ pub fn render_overlay_with_fullscreen<F>(
     share_label: &str,
     share_label_focused: bool,
     palette_selected: usize,
+    travel_y: f32,
     on_event: F,
 ) -> Option<Div>
 where
@@ -370,11 +403,12 @@ where
             window_h,
             theme,
             fonts,
+            travel_y,
             on_event,
         )),
-        OverlayState::Shortcuts => {
-            Some(render_shortcuts(window_w, window_h, theme, fonts, on_event))
-        }
+        OverlayState::Shortcuts => Some(render_shortcuts(
+            window_w, window_h, theme, fonts, travel_y, on_event,
+        )),
         OverlayState::Share => Some(render_share_popover(
             state,
             share_label,
@@ -383,12 +417,15 @@ where
             window_h,
             theme,
             fonts,
+            travel_y,
             on_event,
         )),
         OverlayState::ProjectSwitcher => Some(render_project_switcher(
-            state, window_w, fullscreen, theme, fonts, on_event,
+            state, window_w, fullscreen, theme, fonts, travel_y, on_event,
         )),
-        OverlayState::RenderMenu => Some(render_render_menu(window_w, theme, fonts, on_event)),
+        OverlayState::RenderMenu => Some(render_render_menu(
+            window_w, theme, fonts, travel_y, on_event,
+        )),
         OverlayState::Confirm {
             title,
             detail,
@@ -402,9 +439,10 @@ where
             window_w,
             theme,
             fonts,
+            travel_y,
             on_event,
         )),
-        OverlayState::DropTarget => Some(render_drop_target(theme, fonts, on_event)),
+        OverlayState::DropTarget => Some(render_drop_target(theme, fonts, travel_y, on_event)),
     }
 }
 
@@ -417,6 +455,7 @@ fn render_palette<F>(
     window_h: f32,
     theme: &KinoTheme,
     fonts: &BundledFonts,
+    travel_y: f32,
     on_event: F,
 ) -> Div
 where
@@ -575,7 +614,7 @@ where
             on_backdrop(OverlayEvent::Close, window, cx);
         })
         .child(
-            overlay_glass_sheet(theme, 20.0)
+            overlay_glass_sheet(theme, 20.0, travel_y)
                 .w(px(panel_w))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
@@ -654,6 +693,7 @@ fn render_shortcuts<F>(
     window_h: f32,
     theme: &KinoTheme,
     fonts: &BundledFonts,
+    travel_y: f32,
     on_event: F,
 ) -> Div
 where
@@ -771,7 +811,7 @@ where
             on_backdrop(OverlayEvent::Close, window, cx);
         })
         .child(
-            overlay_glass_sheet(theme, 20.0)
+            overlay_glass_sheet(theme, 20.0, travel_y)
                 .w(px(panel_w))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
@@ -874,6 +914,7 @@ fn render_share_popover<F>(
     window_h: f32,
     theme: &KinoTheme,
     fonts: &BundledFonts,
+    travel_y: f32,
     on_event: F,
 ) -> Div
 where
@@ -922,7 +963,7 @@ where
         theme,
     );
 
-    let mut panel = overlay_glass_sheet(theme, 20.0)
+    let mut panel = overlay_glass_sheet(theme, 20.0, travel_y)
         .w(px(pop_w))
         .p(px(18.0))
         .gap(px(14.0))
@@ -1192,6 +1233,7 @@ fn render_project_switcher<F>(
     fullscreen: bool,
     theme: &KinoTheme,
     fonts: &BundledFonts,
+    travel_y: f32,
     on_event: F,
 ) -> Div
 where
@@ -1211,7 +1253,7 @@ where
 
     let mut list = div().w_full().p(px(6.0)).flex().flex_col().gap(px(2.0));
 
-    for project in recent {
+    for (row_index, project) in recent.into_iter().enumerate() {
         let is_current = project.id == state.project.id;
         let proj_id = project.id.clone();
         let on_pick = on_event.clone();
@@ -1255,7 +1297,9 @@ where
             row = row.child(crate::components::control_wash(10.0, false, theme));
         }
 
-        list = list.child(
+        list = list.child(menu_row_entrance(
+            ("switcher-row-in", row_index),
+            row_index,
             row.child(
                 div()
                     .flex_1()
@@ -1279,7 +1323,7 @@ where
                     .text_color(dur_fg)
                     .child(format_short_time(project.duration_secs)),
             ),
-        );
+        ));
     }
 
     let on_backdrop = on_event.clone();
@@ -1331,12 +1375,12 @@ where
     div()
         .absolute()
         .inset_0()
-        .bg(theme.modal_backdrop().opacity(0.28))
+        .bg(theme.modal_backdrop().opacity(menu_dim()))
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             on_backdrop(OverlayEvent::Close, window, cx);
         })
         .child(
-            overlay_glass_sheet(theme, 18.0)
+            overlay_glass_sheet(theme, 18.0, travel_y)
                 .absolute()
                 .top(px(Geometry::TOPBAR_H + Geometry::POPOVER_GAP))
                 .left(px(left_edge))
@@ -1406,7 +1450,13 @@ pub fn export_choice_label(id: &str) -> &str {
         .map_or(id, |(_, label, _)| *label)
 }
 
-fn render_render_menu<F>(window_w: f32, theme: &KinoTheme, fonts: &BundledFonts, on_event: F) -> Div
+fn render_render_menu<F>(
+    window_w: f32,
+    theme: &KinoTheme,
+    fonts: &BundledFonts,
+    travel_y: f32,
+    on_event: F,
+) -> Div
 where
     F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
 {
@@ -1418,9 +1468,11 @@ where
     let options = EXPORT_CHOICES;
 
     let mut list = div().w_full().p(px(6.0)).flex().flex_col().gap(px(2.0));
-    for (id, label, detail) in options {
+    for (row_index, (id, label, detail)) in options.iter().copied().enumerate() {
         let on_pick = on_event.clone();
-        list = list.child(
+        list = list.child(menu_row_entrance(
+            ("render-row-in", row_index),
+            row_index,
             div()
                 .id(SharedString::from(format!("render-opt-{id}")))
                 .w_full()
@@ -1451,19 +1503,19 @@ where
                         .text_color(theme.fg1)
                         .child(detail),
                 ),
-        );
+        ));
     }
 
     let on_backdrop = on_event;
     div()
         .absolute()
         .inset_0()
-        .bg(theme.modal_backdrop().opacity(0.28))
+        .bg(theme.modal_backdrop().opacity(menu_dim()))
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             on_backdrop(OverlayEvent::Close, window, cx);
         })
         .child(
-            overlay_glass_sheet(theme, 18.0)
+            overlay_glass_sheet(theme, 18.0, travel_y)
                 .absolute()
                 .top(px(Geometry::TOPBAR_H + Geometry::POPOVER_GAP))
                 .right(px(right_edge))
@@ -1482,6 +1534,7 @@ fn render_confirm_dialog<F>(
     window_w: f32,
     theme: &KinoTheme,
     fonts: &BundledFonts,
+    travel_y: f32,
     on_event: F,
 ) -> Div
 where
@@ -1505,7 +1558,7 @@ where
             on_backdrop(OverlayEvent::Close, window, cx);
         })
         .child(
-            overlay_glass_sheet(theme, 20.0)
+            overlay_glass_sheet(theme, 20.0, travel_y)
                 .w(px(dialog_w))
                 .p(px(22.0))
                 .gap(px(12.0))
@@ -1554,7 +1607,7 @@ where
         )
 }
 
-fn render_drop_target<F>(theme: &KinoTheme, fonts: &BundledFonts, on_event: F) -> Div
+fn render_drop_target<F>(theme: &KinoTheme, fonts: &BundledFonts, travel_y: f32, on_event: F) -> Div
 where
     F: Fn(OverlayEvent, &mut Window, &mut App) + Clone + 'static,
 {
@@ -1572,7 +1625,7 @@ where
             on_event(OverlayEvent::Close, window, cx);
         })
         .child(
-            overlay_glass_sheet(theme, 24.0)
+            overlay_glass_sheet(theme, 24.0, travel_y)
                 .size_full()
                 .border_2()
                 .border_color(theme.auro_sapphire_rim)

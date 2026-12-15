@@ -8,13 +8,21 @@ use gpui::{AnyElement, Div, ElementId, FontWeight, SharedString, div, prelude::*
 
 use crate::components::{
     ChipTone, CrystalTone, OpticalMaterial, badge_chip, compact_button, crystal_button,
-    hairline_divider, liquid_glass_sheet, machined_well, optical_drop_shadows,
-    optical_surface_backdrop,
+    hairline_divider, machined_well, optical_drop_shadows, optical_surface_backdrop, page_card,
 };
 use crate::input::{input_border_color, render_editable_line};
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{AppState, GoYourVideo, StoryboardShot, format_short_time};
-use crate::theme::{BundledFonts, Geometry, KinoTheme, hex, hexa};
+use crate::theme::{BundledFonts, Geometry, KinoTheme};
+/// Matte look: the fixed sketch colors on this screen lose their blue tint.
+fn hex(color: u32) -> gpui::Hsla {
+    crate::theme::matte_neutral(crate::theme::hex(color))
+}
+
+/// Same as `hex`, for a color with transparency.
+fn hexa(color: u32) -> gpui::Hsla {
+    crate::theme::matte_neutral(crate::theme::hexa(color))
+}
 
 /// Formats shot durations preserving tenths when non-integer (`4.5s` -> `0:04.5`, `5.0s` -> `0:05`)
 /// so individual shot labels always sum accurately to the total storyboard duration.
@@ -91,7 +99,7 @@ pub fn render_storyboard_with_draft(
                     ),
             )
             .child(
-                liquid_glass_sheet(theme, 20.0)
+                page_card(theme, 20.0)
                     .flex_1()
                     .w_full()
                     .flex()
@@ -280,17 +288,26 @@ fn render_shot_card(
             .size_full()
             .rounded(px(14.0))
             .relative()
-            .when(shot.selected, |el| {
+            .when(shot.selected && !crate::theme::matte_look(), |el| {
                 el.border_1().border_color(theme.sapphire_rim)
             })
-            .shadow(optical_drop_shadows(card_mat, shot.selected, theme))
+            .when(shot.selected && crate::theme::matte_look(), |el| {
+                el.bg(theme.fg0.opacity(0.09))
+            })
+            .when(!crate::theme::matte_look(), |el| {
+                el.shadow(optical_drop_shadows(card_mat, shot.selected, theme))
+            })
             .flex()
             .flex_col()
             .overflow_hidden()
             .cursor_pointer()
             .child(crate::components::surface_wash(14.0, theme))
             .hover({
-                let hover_border = theme.sapphire_rim;
+                let hover_border = if crate::theme::matte_look() {
+                    gpui::transparent_black()
+                } else {
+                    theme.sapphire_rim
+                };
                 move |s| s.border_color(hover_border)
             })
             .on_click(move |_ev, _window, _cx| {
@@ -333,7 +350,8 @@ fn render_shot_card(
                             .font_family(fonts.display.clone())
                             .text_size(px(Geometry::TEXT_MONO_META))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(if shot.selected {
+                            // The number sits on the dark shot picture in both themes.
+                            .text_color(if shot.selected && !crate::theme::matte_look() {
                                 theme.sapphire_ink
                             } else {
                                 hex(0xf4f7fc)
