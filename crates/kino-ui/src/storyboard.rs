@@ -6,11 +6,31 @@
 
 use gpui::{AnyElement, Div, ElementId, FontWeight, SharedString, div, prelude::*, px};
 
-use crate::components::{ChipTone, badge_chip, compact_button, hairline_divider};
+use crate::components::{
+    ChipTone, CrystalTone, OpticalMaterial, badge_chip, compact_button, crystal_button,
+    hairline_divider, liquid_glass_sheet, machined_well, optical_drop_shadows,
+    optical_surface_backdrop,
+};
 use crate::input::{input_border_color, render_editable_line};
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{AppState, GoYourVideo, StoryboardShot, format_short_time};
 use crate::theme::{BundledFonts, Geometry, KinoTheme, hex, hexa};
+
+/// Formats shot durations preserving tenths when non-integer (`4.5s` -> `0:04.5`, `5.0s` -> `0:05`)
+/// so individual shot labels always sum accurately to the total storyboard duration.
+fn format_shot_duration(secs: f64) -> String {
+    let clamped = secs.max(0.0);
+    let tenths = (clamped * 10.0).round() as u64;
+    if tenths.is_multiple_of(10) {
+        format_short_time((tenths / 10) as f64)
+    } else {
+        let total_secs = tenths / 10;
+        let mins = total_secs / 60;
+        let rem_secs = total_secs % 60;
+        let frac = tenths % 10;
+        format!("{mins}:{rem_secs:02}.{frac}")
+    }
+}
 
 /// Renders the in-stage Storyboard filmstrip and inline shot note area inside `(stage_w, stage_h)`.
 pub fn render_storyboard(
@@ -39,9 +59,10 @@ pub fn render_storyboard_with_draft(
     let return_cb = on_event.cloned();
     let return_btn = compact_button("board-return", "Your video", false, theme).on_click(
         move |_ev, window, cx| {
-            window.dispatch_action(Box::new(GoYourVideo), cx);
             if let Some(handler) = &return_cb {
                 handler(StageEvent::ReturnToYourVideo);
+            } else {
+                window.dispatch_action(Box::new(GoYourVideo), cx);
             }
         },
     );
@@ -70,13 +91,9 @@ pub fn render_storyboard_with_draft(
                     ),
             )
             .child(
-                div()
+                liquid_glass_sheet(theme, 20.0)
                     .flex_1()
                     .w_full()
-                    .rounded(px(Geometry::RADIUS_CARD))
-                    .bg(theme.well)
-                    .border_1()
-                    .border_color(theme.line)
                     .flex()
                     .items_center()
                     .justify_center()
@@ -109,7 +126,7 @@ pub fn render_storyboard_with_draft(
     let summary_text = format!(
         "{shot_count} {}, {} total",
         if shot_count == 1 { "shot" } else { "shots" },
-        format_short_time(total_secs)
+        format_shot_duration(total_secs)
     );
 
     let header = div()
@@ -137,28 +154,24 @@ pub fn render_storyboard_with_draft(
         )
         .child(badge_chip(
             format!("Shot {} of {shot_count}", selected_shot.index),
-            ChipTone::Yellow,
+            ChipTone::Ok,
             theme,
             fonts,
         ));
 
-    let strip_gap = 8.0;
+    let strip_gap = 10.0;
     let total_gaps = strip_gap * (shot_count.saturating_sub(1) as f32);
     let min_strip_w = (shot_count as f32) * 144.0 + total_gaps;
-    let inner_w = (stage_w - 24.0 - total_gaps).max(min_strip_w - total_gaps).max(200.0);
+    let inner_w = (stage_w - 28.0 - total_gaps).max(min_strip_w - total_gaps).max(200.0);
     let widths = compute_proportional_widths(&state.storyboard, total_secs, inner_w);
-    let preview_h = (stage_h - 210.0).clamp(92.0, 210.0);
+    let preview_h = (stage_h - 216.0).clamp(92.0, 210.0);
 
-    let filmstrip = div()
+    let filmstrip = machined_well(theme, 20.0)
         .id("storyboard-filmstrip")
         .flex_1()
         .min_h(px(0.0))
         .w_full()
-        .rounded(px(Geometry::RADIUS_CARD))
-        .bg(theme.well)
-        .border_1()
-        .border_color(theme.line)
-        .p(px(12.0))
+        .p(px(14.0))
         .flex()
         .flex_row()
         .items_stretch()
@@ -226,20 +239,23 @@ fn render_shot_card(
 ) -> Div {
     let select_cb = on_event.cloned();
     let card_id = ElementId::Name(SharedString::from(format!("board-shot-{idx}")));
-    let border_color = if shot.selected {
-        theme.yellow
-    } else {
-        theme.line
+    let card_mat = OpticalMaterial::LiquidGlass {
+        sheet: false,
+        over_stage: false,
     };
 
     let preview_bg = match idx % 3 {
-        0 => hex(0x0e1118),
-        1 => hex(0x121620),
-        _ => hex(0x0d121a),
+        0 => hex(0x0b0f17),
+        1 => hex(0x0f141f),
+        _ => hex(0x0c111a),
     };
 
+    // Uniform 24px meta_row height on every shot card so all timestamps share one baseline
+    // whether or not a "Note" chip is present.
     let mut meta_row = div()
         .w_full()
+        .h(px(24.0))
+        .flex_shrink_0()
         .flex()
         .flex_row()
         .items_center()
@@ -250,12 +266,21 @@ fn render_shot_card(
                 .font_family(fonts.mono.clone())
                 .text_size(px(Geometry::TEXT_MONO_META))
                 .text_color(theme.fg1)
-                .child(format_short_time(shot.duration_secs)),
+                .child(format_shot_duration(shot.duration_secs)),
         );
 
     if shot.note.is_some() {
         meta_row = meta_row.child(badge_chip("Note", ChipTone::Neutral, theme, fonts));
     }
+
+    let badge_mat = if shot.selected {
+        OpticalMaterial::AuroFlow(CrystalTone::Sapphire)
+    } else {
+        OpticalMaterial::LiquidGlass {
+            sheet: false,
+            over_stage: true,
+        }
+    };
 
     div()
         .w(px(width))
@@ -266,16 +291,16 @@ fn render_shot_card(
             div()
                 .id(card_id)
                 .size_full()
-                .rounded(px(10.0))
-                .bg(if shot.selected { theme.bg2 } else { theme.bg1 })
-                .border_1()
-                .border_color(border_color)
+                .rounded(px(14.0))
+                .relative()
+                .when(shot.selected, |el| el.border_1().border_color(theme.sapphire_rim))
+                .shadow(optical_drop_shadows(card_mat, shot.selected, theme))
                 .flex()
                 .flex_col()
                 .overflow_hidden()
                 .cursor_pointer()
                 .hover({
-                    let hover_border = theme.accent;
+                    let hover_border = theme.sapphire_rim;
                     move |s| s.border_color(hover_border)
                 })
                 .on_click(move |_ev, _window, _cx| {
@@ -283,9 +308,10 @@ fn render_shot_card(
                         handler(StageEvent::SelectStoryboardShot(idx));
                     }
                 })
-                // Top yellow bar on the selected shot
-                .child(div().w_full().h(px(3.0)).bg(if shot.selected {
-                    theme.yellow
+                .child(optical_surface_backdrop(card_mat, 14.0, theme))
+                // Subtle sapphire active top accent bar
+                .child(div().w_full().h(px(2.5)).bg(if shot.selected {
+                    theme.accent
                 } else {
                     hexa(0x00000000)
                 }))
@@ -309,14 +335,8 @@ fn render_shot_card(
                                 .left(px(8.0))
                                 .w(px(26.0))
                                 .h(px(26.0))
-                                .rounded(px(7.0))
-                                .bg(if shot.selected { theme.yellow } else { theme.bg2 })
-                                .border_1()
-                                .border_color(if shot.selected {
-                                    theme.yellow
-                                } else {
-                                    theme.line
-                                })
+                                .rounded(px(8.0))
+                                .shadow(optical_drop_shadows(badge_mat, false, theme))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -324,10 +344,11 @@ fn render_shot_card(
                                 .text_size(px(Geometry::TEXT_MONO_META))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(if shot.selected {
-                                    theme.on_yellow
+                                    theme.sapphire_ink
                                 } else {
-                                    theme.fg0
+                                    hex(0xf4f7fc)
                                 })
+                                .child(optical_surface_backdrop(badge_mat, 8.0, theme))
                                 .child(shot.index.to_string()),
                         )
                         .child(
@@ -336,13 +357,13 @@ fn render_shot_card(
                                 .h(px(3.0))
                                 .rounded(px(999.0))
                                 .bg(if shot.selected {
-                                    theme.yellow
+                                    theme.accent
                                 } else {
-                                    hexa(0xf2f0ea44)
+                                    hexa(0xe8eef844)
                                 }),
                         ),
                 )
-                // Shot title and duration
+                // Shot title and uniform-baseline duration row
                 .child(
                     div()
                         .flex_1()
@@ -386,18 +407,24 @@ fn render_inline_shot_note(
         shot.note.as_deref().unwrap_or("")
     };
     let placeholder = format!("Write a note for Shot {} ({})...", shot.index, shot.title);
-    let note_btn_label = if !active_value.trim().is_empty() {
-        "Save note"
-    } else {
-        "Add note"
-    };
-    let note_btn = compact_button("board-shot-note", note_btn_label, note_focused, theme).on_click(
-        move |_ev, _window, _cx| {
-            if let Some(handler) = &note_cb {
-                handler(StageEvent::AddStoryboardShotNote(selected_idx));
-            }
+    let has_text = !active_value.trim().is_empty();
+    let note_btn_label = if has_text { "Save note" } else { "Add note" };
+    let note_btn = crystal_button(
+        "board-shot-note",
+        note_btn_label,
+        if note_focused || has_text {
+            CrystalTone::Sapphire
+        } else {
+            CrystalTone::Neutral
         },
-    );
+        Geometry::BTN_H,
+        theme,
+    )
+    .on_click(move |_ev, _window, _cx| {
+        if let Some(handler) = &note_cb {
+            handler(StageEvent::AddStoryboardShotNote(selected_idx));
+        }
+    });
 
     div()
         .w_full()
@@ -408,7 +435,7 @@ fn render_inline_shot_note(
         .child(
             div()
                 .w_full()
-                .min_h(px(44.0))
+                .min_h(px(46.0))
                 .py(px(6.0))
                 .flex()
                 .flex_row()
@@ -422,14 +449,12 @@ fn render_inline_shot_note(
                     fonts,
                 ))
                 .child(
-                    div()
+                    machined_well(theme, 12.0)
                         .id("board-shot-note-input")
                         .flex_1()
                         .min_w(px(0.0))
                         .h(px(Geometry::BTN_H))
-                        .px(px(10.0))
-                        .rounded(px(10.0))
-                        .bg(theme.well)
+                        .px(px(12.0))
                         .border_1()
                         .border_color(input_border_color(note_focused, theme))
                         .flex()

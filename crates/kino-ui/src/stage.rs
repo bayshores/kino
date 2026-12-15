@@ -5,16 +5,20 @@
 //! transport row) stays strictly locked to the video frame's left and right edges, with
 //! zero controls floating in the side margins.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Div, FontWeight, ObjectFit, RenderImage, div, img, linear_color_stop,
-    linear_gradient, prelude::*, px,
+    AnyElement, BorderStyle, Bounds, Corners, Div, Edges, FontWeight, MouseButton, ObjectFit,
+    PaintQuad, PathBuilder, Pixels, RenderImage, canvas, div, img, linear_color_stop,
+    linear_gradient, point, prelude::*, px, size, transparent_black,
 };
 
 use crate::components::{
-    ChipTone, CrystalTone, badge_chip, compact_button, crystal_button, glass_shadows,
-    liquid_glass_pod, liquid_glass_sheet, lock_clamp_mark, play_prism_mark, redo_prism_mark,
+    ChipTone, CrystalTone, OpticalMaterial, badge_chip, compact_button, crystal_button,
+    liquid_glass_pod, liquid_glass_sheet, lock_clamp_mark, optical_drop_shadows,
+    optical_surface_backdrop, paint_optical_surface, play_prism_mark, redo_prism_mark,
     voice_banner,
 };
 use crate::decision::render_decision_with_focus;
@@ -25,7 +29,25 @@ use crate::state::{
     StepForward, TogglePlay, UndoTurn, format_short_time, format_timecode,
 };
 use crate::storyboard::render_storyboard_with_draft;
-use crate::theme::{BundledFonts, Geometry, KinoTheme, hex, hexa};
+use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
+
+/// Height of the interactive under-stage scrub rail (`BrushedMetal` groove + mini crystal lens).
+pub const STAGE_SCRUB_H: f32 = 14.0;
+
+/// Exact vertical height reserved beneath the live video frame (voice line + scrubber + C2 transport).
+pub fn live_under_stage_h(compact: bool) -> f32 {
+    let voice_h = if compact {
+        Geometry::VOICE_MIN_H_COMPACT
+    } else {
+        Geometry::VOICE_MIN_H
+    };
+    let transport_row_h = if compact {
+        Geometry::TRANSPORT_H_COMPACT + 8.0
+    } else {
+        Geometry::TRANSPORT_H + 8.0
+    };
+    voice_h + STAGE_SCRUB_H + transport_row_h + 4.0
+}
 
 /// Interactive events emitted by controls inside the Morphing Stage.
 #[derive(Clone, Debug, PartialEq)]
@@ -278,18 +300,8 @@ pub fn render_live_stage(
     video_image: Option<Arc<RenderImage>>,
     options: &StageOptions,
 ) -> AnyElement {
-    let voice_h = if options.compact_under_stage {
-        Geometry::VOICE_MIN_H_COMPACT
-    } else {
-        Geometry::VOICE_MIN_H
-    };
-    let transport_h = if options.compact_under_stage {
-        Geometry::TRANSPORT_H_COMPACT
-    } else {
-        Geometry::TRANSPORT_H
-    };
-    let scrub_h = 10.0;
-    let max_frame_h = (stage_h - voice_h - transport_h - scrub_h - 4.0).max(120.0);
+    let under_stage_h = live_under_stage_h(options.compact_under_stage);
+    let max_frame_h = (stage_h - under_stage_h).max(120.0);
     let (frame_w, frame_h) = compute_video_frame_size(
         stage_w,
         max_frame_h,
@@ -297,15 +309,35 @@ pub fn render_live_stage(
         state.project.height,
     );
 
-    // Everything under the video locks to the video's two edges. For ultra-narrow vertical
-    // projects (e.g. 9:16 on a very short window), enforce a safe minimum chrome width so
-    // the transport clock never clips.
-    let chrome_w = frame_w.max(stage_w.min(440.0)).min(stage_w);
+    // Everything under the video locks strictly to the video frame's left and right edges.
+    // Only vertical projects (9:16 on a very short window) apply a modest safe floor so
+    // transport controls never collapse into unreadable slivers.
+    let chrome_w = if state.project.height > state.project.width {
+        frame_w.max(stage_w.min(340.0)).min(stage_w)
+    } else {
+        frame_w.min(stage_w)
+    };
+    let transport_row_h = if options.compact_under_stage {
+        Geometry::TRANSPORT_H_COMPACT + 8.0
+    } else {
+        Geometry::TRANSPORT_H + 8.0
+    };
     let trailing = build_voice_trailing(state, theme, options.on_event.as_ref());
+    let redo_open_or_animating = state.redo_popover_open || options.redo_popover_t > 0.02;
+    let redo_t = if options.redo_popover_t > 0.0 {
+        options.redo_popover_t
+    } else if state.redo_popover_open {
+        1.0
+    } else {
+        0.0
+    };
+
+    let dismiss_redo_cb = options.on_event.clone();
 
     div()
         .w(px(stage_w))
         .h(px(stage_h))
+        .relative()
         .flex()
         .flex_col()
         .items_center()
@@ -330,6 +362,21 @@ pub fn render_live_stage(
                     options,
                 )),
         )
+        .when(state.redo_popover_open, |el| {
+            // Click-outside transparent catcher covering the video stage so tapping anywhere
+            // outside the anchored Redo popover dismisses it cleanly.
+            el.child(
+                div()
+                    .id("stage-redo-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                        if let Some(h) = &dismiss_redo_cb {
+                            h(StageEvent::ToggleRedoPopover);
+                        }
+                    }),
+            )
+        })
         .child(
             div()
                 .w(px(chrome_w))
@@ -362,24 +409,15 @@ pub fn render_live_stage(
                     options.show_bounds,
                     options.on_event.as_ref(),
                 ))
-                .when(
-                    state.redo_popover_open || options.redo_popover_t > 0.02,
-                    |el| {
-                        let t = if options.redo_popover_t > 0.0 {
-                            options.redo_popover_t
-                        } else if state.redo_popover_open {
-                            1.0
-                        } else {
-                            0.0
-                        };
-                        el.child(render_redo_popover(
-                            state,
-                            theme,
-                            t,
-                            options.on_event.as_ref(),
-                        ))
-                    },
-                ),
+                .when(redo_open_or_animating, |el| {
+                    el.child(render_redo_popover(
+                        state,
+                        theme,
+                        transport_row_h,
+                        redo_t,
+                        options.on_event.as_ref(),
+                    ))
+                }),
         )
         .into_any_element()
 }
@@ -393,15 +431,32 @@ fn render_video_canvas(
     video_image: Option<Arc<RenderImage>>,
     options: &StageOptions,
 ) -> Div {
-    let canvas_bg = hex(0x0b0e14);
+    let canvas_bg = if video_image.is_some() {
+        hex(0x000000)
+    } else {
+        hex(0x0a0d14)
+    };
+    let rim_color = if theme.mode == ThemeMode::Dark {
+        hexa(0xffffff1e)
+    } else {
+        hexa(0x12161f22)
+    };
     let mut frame = div()
         .w(px(frame_w))
         .h(px(frame_h))
         .relative()
-        .rounded(px(Geometry::RADIUS_CARD))
+        .rounded(px(20.0))
         .bg(canvas_bg)
         .border_1()
-        .border_color(theme.line)
+        .border_color(rim_color)
+        .shadow(optical_drop_shadows(
+            OpticalMaterial::LiquidGlass {
+                sheet: false,
+                over_stage: false,
+            },
+            true,
+            theme,
+        ))
         .overflow_hidden()
         .flex()
         .items_center()
@@ -657,7 +712,7 @@ fn render_safe_area_overlay(frame_w: f32, frame_h: f32) -> Div {
                 .top(px(title_y))
                 .bottom(px(title_y))
                 .border_1()
-                .border_color(hexa(0xf7d41755)),
+                .border_color(hexa(0x58b2ff77)),
         )
 }
 
@@ -686,7 +741,7 @@ fn render_bounds_overlay(
             .top(px(pad_y))
             .bottom(px(pad_y))
             .border_1()
-            .border_color(theme.yellow);
+            .border_color(theme.accent);
     }
 
     let mut container = div().absolute().inset_0();
@@ -695,9 +750,9 @@ fn render_bounds_overlay(
         let inset_y = frame_h * (0.10 + idx as f32 * 0.08);
         let is_selected = layer.selected;
         let border_col = if is_selected {
-            theme.yellow
+            theme.accent
         } else {
-            hexa(0xf7d41799)
+            theme.accent.opacity(0.60)
         };
         container = container.child(
             div()
@@ -713,11 +768,13 @@ fn render_bounds_overlay(
                         .absolute()
                         .left(px(0.0))
                         .top(px(-16.0))
-                        .px(px(5.0))
-                        .py(px(1.0))
-                        .rounded(px(4.0))
-                        .bg(theme.yellow)
-                        .text_color(theme.on_yellow)
+                        .px(px(6.0))
+                        .py(px(1.5))
+                        .rounded(px(999.0))
+                        .bg(theme.sapphire_top)
+                        .border_1()
+                        .border_color(theme.sapphire_rim)
+                        .text_color(theme.sapphire_ink)
                         .font_family(fonts.mono.clone())
                         .text_size(px(9.5))
                         .child(layer.name.clone()),
@@ -750,14 +807,24 @@ fn render_pinned_notes_overlay(
                 .absolute()
                 .left(px(left_px))
                 .top(px(top_px))
-                .px(px(7.0))
+                .px(px(8.0))
                 .py(px(3.0))
                 .rounded(px(999.0))
-                .bg(theme.yellow)
-                .text_color(theme.on_yellow)
+                .relative()
+                .shadow(optical_drop_shadows(
+                    OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
+                    false,
+                    theme,
+                ))
+                .text_color(theme.sapphire_ink)
                 .font_family(fonts.ui_sans.clone())
                 .text_size(px(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
+                .child(optical_surface_backdrop(
+                    OpticalMaterial::AuroFlow(CrystalTone::Sapphire),
+                    999.0,
+                    theme,
+                ))
                 .child(format!("{} {}", idx + 1, note.text)),
         );
     }
@@ -774,20 +841,16 @@ fn render_stage_render_dock(
     let cancel_cb = on_event.cloned();
     let open_cb = on_event.cloned();
     let pct_clamped = pct.min(100);
-    div()
+    liquid_glass_sheet(theme, 16.0)
         .absolute()
         .right(px(12.0))
         .bottom(px(12.0))
         .px(px(12.0))
         .py(px(8.0))
-        .rounded(px(12.0))
-        .bg(theme.glass_surface_strong)
-        .border_1()
-        .border_color(theme.glass_border)
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(10.0))
         .child(
             div()
                 .id("stage-render-dock-open")
@@ -840,93 +903,170 @@ fn render_stage_scrub_bar(
     theme: &KinoTheme,
     width: f32,
     on_event: Option<&StageEventHandler>,
-) -> Div {
+) -> gpui::Stateful<Div> {
     let dur = state.project.duration_secs.max(0.1);
     let frac = (state.playhead_secs / dur).clamp(0.0, 1.0) as f32;
-    let fill_w = (width * frac).round();
-    let segments = 24usize;
-    let seg_w = width / (segments as f32);
+    let locked_fracs: Vec<f32> = state
+        .locked_beats
+        .iter()
+        .take(24)
+        .map(|t| (*t / dur).clamp(0.0, 1.0) as f32)
+        .collect();
+    let reaction_marks: Vec<(f32, bool)> = state
+        .reactions
+        .iter()
+        .take(24)
+        .map(|m| {
+            (
+                (m.time_secs / dur).clamp(0.0, 1.0) as f32,
+                matches!(m.kind, ReactionKind::Good),
+            )
+        })
+        .collect();
+    let theme_copy = *theme;
 
-    let mut bar = div()
+    let last_bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
+    let paint_bounds = Rc::clone(&last_bounds);
+    let down_bounds = Rc::clone(&last_bounds);
+    let move_bounds = Rc::clone(&last_bounds);
+    let down_cb = on_event.cloned();
+    let move_cb = on_event.cloned();
+
+    div()
+        .id("stage-scrub-bar")
         .w(px(width))
-        .h(px(10.0))
+        .h(px(STAGE_SCRUB_H))
         .relative()
-        .flex()
-        .items_center()
         .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |event, _window, _cx| {
+            if let Some(cb) = &down_cb {
+                let f = scrub_fraction(down_bounds.get(), event.position.x, width);
+                cb(StageEvent::SeekFraction(f));
+            }
+        })
+        .on_mouse_move(move |event, _window, _cx| {
+            if event.dragging()
+                && let Some(cb) = &move_cb
+            {
+                let f = scrub_fraction(move_bounds.get(), event.position.x, width);
+                cb(StageEvent::SeekFraction(f));
+            }
+        })
         .child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(px(3.0))
-                .h(px(4.0))
-                .rounded(px(999.0))
-                .bg(theme.bg2)
-                .overflow_hidden()
-                .child(div().h_full().rounded(px(999.0)).w(px(fill_w)).bg(theme.accent)),
-        );
+            canvas(
+                move |bounds, _window, _cx| {
+                    paint_bounds.set(Some(bounds));
+                },
+                move |bounds, (), window, _cx| {
+                    let w = f32::from(bounds.size.width).max(16.0);
+                    let h = f32::from(bounds.size.height).max(8.0);
+                    let groove_h = 6.0_f32;
+                    let groove_y = (h - groove_h) * 0.5;
+                    let groove_bounds = Bounds::new(
+                        point(bounds.origin.x, bounds.origin.y + px(groove_y)),
+                        size(px(w), px(groove_h)),
+                    );
 
-    for (idx, beat_t) in state.locked_beats.iter().take(24).enumerate() {
-        let m_frac = (*beat_t / dur).clamp(0.0, 1.0) as f32;
-        let mark_x = (m_frac * (width - 6.0)).round();
-        bar = bar.child(
-            div()
-                .id(("stage-scrub-lock", idx))
-                .absolute()
-                .left(px(mark_x))
-                .top(px(1.0))
-                .w(px(5.0))
-                .h(px(8.0))
-                .rounded(px(2.0))
-                .bg(theme.ok),
-        );
-    }
+                    // 1. 6px BrushedMetal recessed scrub groove
+                    paint_optical_surface(
+                        groove_bounds,
+                        999.0,
+                        OpticalMaterial::BrushedMetal,
+                        false,
+                        &theme_copy,
+                        window,
+                    );
 
-    for (idx, mark) in state.reactions.iter().take(24).enumerate() {
-        let m_frac = (mark.time_secs / dur).clamp(0.0, 1.0) as f32;
-        let mark_x = (m_frac * (width - 4.0)).round();
-        let col = match mark.kind {
-            ReactionKind::Good => theme.ok,
-            ReactionKind::Bad => theme.err,
-        };
-        bar = bar.child(
-            div()
-                .id(("stage-scrub-mark", idx))
-                .absolute()
-                .left(px(mark_x))
-                .top(px(2.0))
-                .w(px(4.0))
-                .h(px(6.0))
-                .rounded(px(2.0))
-                .bg(col),
-        );
-    }
-
-    let mut hit_row = div().absolute().inset_0().flex().flex_row();
-    for seg in 0..segments {
-        let cb = on_event.cloned();
-        let target_frac = (seg as f64 + 0.5) / (segments as f64);
-        hit_row = hit_row.child(
-            div()
-                .id(("stage-scrub-seg", seg))
-                .w(px(seg_w))
-                .h_full()
-                .cursor_pointer()
-                .on_click(move |_ev, _window, _cx| {
-                    if let Some(h) = &cb {
-                        h(StageEvent::SeekFraction(target_frac));
+                    // 2. Luminous sapphire progress rail (zero phantom fill at 0%)
+                    if frac > 0.001 {
+                        let fill_w = (w * frac).clamp(4.0, w);
+                        let rail_bounds = Bounds::new(
+                            point(bounds.origin.x + px(0.5), bounds.origin.y + px(groove_y + 0.5)),
+                            size(px((fill_w - 1.0).max(2.0)), px(groove_h - 1.0)),
+                        );
+                        window.paint_quad(PaintQuad {
+                            bounds: rail_bounds,
+                            corner_radii: Corners::all(px((groove_h - 1.0) * 0.5)),
+                            background: linear_gradient(
+                                90.0,
+                                linear_color_stop(hex(0x286ce0), 0.0),
+                                linear_color_stop(hex(0x76c8ff), 1.0),
+                            ),
+                            border_widths: Edges::all(px(0.0)),
+                            border_color: transparent_black(),
+                            border_style: BorderStyle::Solid,
+                        });
                     }
-                }),
-        );
-    }
 
-    bar.child(hit_row)
+                    // 3. Reaction ticks
+                    for &(m_frac, is_good) in &reaction_marks {
+                        let mx = (m_frac * (w - 4.0)).clamp(2.0, w - 4.0);
+                        let col = if is_good {
+                            theme_copy.ok.opacity(0.85)
+                        } else {
+                            theme_copy.err.opacity(0.90)
+                        };
+                        window.paint_quad(PaintQuad {
+                            bounds: Bounds::new(
+                                point(bounds.origin.x + px(mx), bounds.origin.y + px(groove_y - 1.0)),
+                                size(px(3.0), px(groove_h + 2.0)),
+                            ),
+                            corner_radii: Corners::all(px(1.5)),
+                            background: col.into(),
+                            border_widths: Edges::all(px(0.0)),
+                            border_color: transparent_black(),
+                            border_style: BorderStyle::Solid,
+                        });
+                    }
+
+                    // 4. Sea-glass diamond beat-lock pins
+                    let mid_y = bounds.origin.y + px(h * 0.5);
+                    for &b_frac in &locked_fracs {
+                        let cx_px = bounds.origin.x + px((b_frac * (w - 10.0) + 5.0).clamp(5.0, w - 5.0));
+                        let r = px(4.0);
+                        let mut pb = PathBuilder::fill();
+                        pb.move_to(point(cx_px, mid_y - r));
+                        pb.line_to(point(cx_px + r, mid_y));
+                        pb.line_to(point(cx_px, mid_y + r));
+                        pb.line_to(point(cx_px - r, mid_y));
+                        pb.close();
+                        if let Ok(path) = pb.build() {
+                            window.paint_path(path, theme_copy.ok);
+                        }
+                    }
+
+                    // 5. Crisp SoftCapLens mini scrub handle
+                    let handle_d = 12.0_f32.min(h);
+                    let handle_x = ((w - handle_d) * frac).clamp(0.0, (w - handle_d).max(0.0));
+                    let handle_y = (h - handle_d) * 0.5;
+                    let handle_bounds = Bounds::new(
+                        point(bounds.origin.x + px(handle_x), bounds.origin.y + px(handle_y)),
+                        size(px(handle_d), px(handle_d)),
+                    );
+                    paint_optical_surface(
+                        handle_bounds,
+                        999.0,
+                        OpticalMaterial::SoftCapLens { sapphire: false },
+                        true,
+                        &theme_copy,
+                        window,
+                    );
+                },
+            )
+            .size_full(),
+        )
 }
 
-/// Renders the under-stage transport row (`TRANSPORT_H = 40px` / `36px` compact), strictly
-/// locked to the video frame's left and right edges. Frame step `<` / `>` sit after the
-/// timecode and never in the left margin.
+#[inline]
+fn scrub_fraction(bounds: Option<Bounds<Pixels>>, pointer_x: Pixels, fallback_w: f32) -> f64 {
+    let (origin_x, w) = bounds
+        .map(|b| (f32::from(b.origin.x), f32::from(b.size.width).max(1.0)))
+        .unwrap_or((0.0, fallback_w.max(1.0)));
+    ((f32::from(pointer_x) - origin_x) / w).clamp(0.0, 1.0) as f64
+}
+
+/// Renders the under-stage transport row (`TRANSPORT_H`), strictly locked to the video frame's
+/// left and right edges. Frame step `<` / `>` sit after the timecode and never in the left margin.
 pub fn render_stage_transport(
     state: &AppState,
     theme: &KinoTheme,
@@ -955,43 +1095,45 @@ pub fn render_stage_transport_with_options(
     on_event: Option<&StageEventHandler>,
 ) -> Div {
     let row_h = if compact {
-        Geometry::TRANSPORT_H_COMPACT + 6.0
+        Geometry::TRANSPORT_H_COMPACT + 8.0
     } else {
-        Geometry::TRANSPORT_H + 6.0
+        Geometry::TRANSPORT_H + 8.0
     };
+    let pod_h = if compact { 42.0 } else { 46.0 };
+    let play_size = if compact { 34.0 } else { 38.0 };
+    let pill_h = if compact { 32.0 } else { 34.0 };
+    let tight = width < 490.0;
+    let very_tight = width < 405.0;
 
     let current_tc = format_timecode(state.playhead_secs, state.project.fps);
     let total_tc = format_timecode(state.project.duration_secs, state.project.fps);
     let beat_time_short = format_short_time(state.playhead_secs);
     let beat_locked = state.is_beat_locked_near(state.playhead_secs);
 
-    // C2 convex sapphire play jewel
+    // C2 convex SoftCapLens(Sapphire) play jewel (38x38)
     let play_cb = on_event.cloned();
+    let play_mat = OpticalMaterial::SoftCapLens { sapphire: true };
     let play_btn = div()
         .id("stage-play")
-        .w(px(34.0))
-        .h(px(34.0))
+        .w(px(play_size))
+        .h(px(play_size))
         .rounded(px(999.0))
-        .bg(linear_gradient(
-            180.0,
-            linear_color_stop(theme.sapphire_top, 0.0),
-            linear_color_stop(theme.sapphire_bottom, 1.0),
-        ))
-        .border_1()
-        .border_color(theme.sapphire_rim)
-        .shadow(glass_shadows(Some(theme.sapphire_glow), false, theme))
+        .relative()
+        .shadow(optical_drop_shadows(play_mat, false, theme))
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
         .hover(|s| s.opacity(0.94))
-        .active(|s| s.opacity(0.82))
+        .active(|s| s.opacity(0.84))
         .on_click(move |_ev, window, cx| {
-            window.dispatch_action(Box::new(TogglePlay), cx);
             if let Some(cb) = &play_cb {
                 cb(StageEvent::TogglePlay);
+            } else {
+                window.dispatch_action(Box::new(TogglePlay), cx);
             }
         })
+        .child(optical_surface_backdrop(play_mat, 999.0, theme))
         .child(play_prism_mark(theme.sapphire_ink, state.playing));
 
     let step_back_cb = on_event.cloned();
@@ -1003,14 +1145,15 @@ pub fn render_stage_transport_with_options(
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(12.0))
+        .text_size(px(13.0))
         .text_color(theme.fg1)
         .cursor_pointer()
-        .hover(|s| s.bg(theme.dock_pill_hover))
+        .hover(|s| s.bg(theme.dock_pill_hover).text_color(theme.fg0))
         .on_click(move |_ev, window, cx| {
-            window.dispatch_action(Box::new(StepBack), cx);
             if let Some(cb) = &step_back_cb {
                 cb(StageEvent::StepFrame(-1));
+            } else {
+                window.dispatch_action(Box::new(StepBack), cx);
             }
         })
         .child("‹");
@@ -1024,82 +1167,58 @@ pub fn render_stage_transport_with_options(
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(12.0))
+        .text_size(px(13.0))
         .text_color(theme.fg1)
         .cursor_pointer()
-        .hover(|s| s.bg(theme.dock_pill_hover))
+        .hover(|s| s.bg(theme.dock_pill_hover).text_color(theme.fg0))
         .on_click(move |_ev, window, cx| {
-            window.dispatch_action(Box::new(StepForward), cx);
             if let Some(cb) = &step_fwd_cb {
                 cb(StageEvent::StepFrame(1));
+            } else {
+                window.dispatch_action(Box::new(StepForward), cx);
             }
         })
         .child("›");
 
-    let timecode = div()
-        .px(px(6.0))
+    let mut timecode = div()
+        .px(px(if tight { 4.0 } else { 6.0 }))
         .flex()
         .flex_row()
         .items_center()
         .gap(px(4.0))
         .font_family(fonts.mono.clone())
-        .text_size(px(12.0))
+        .text_size(px(if very_tight { 11.0 } else { 12.0 }))
         .whitespace_nowrap()
-        .child(div().text_color(theme.fg0).child(current_tc))
-        .child(div().text_color(theme.fg2).child("/"))
-        .child(div().text_color(theme.fg1).child(total_tc));
+        .child(div().text_color(theme.fg0).child(current_tc));
 
-    // Backlit sea-glass `Lock <time>` / `Locked <time>` crystal action
+    if !very_tight {
+        timecode = timecode
+            .child(div().text_color(theme.fg2).child("/"))
+            .child(div().text_color(theme.fg1).child(total_tc));
+    }
+
+    // Backlit AuroFlow(SeaGlass) `Lock <time>` / `Locked <time>` crystal pill
     let lock_cb = on_event.cloned();
-    let lock_label = if beat_locked {
+    let lock_label = if tight {
+        if beat_locked {
+            "Locked".to_string()
+        } else {
+            "Lock".to_string()
+        }
+    } else if beat_locked {
         format!("Locked {beat_time_short}")
     } else {
         format!("Lock {beat_time_short}")
     };
+    let lock_mat = OpticalMaterial::AuroFlow(CrystalTone::SeaGlass);
     let lock_btn = div()
         .id("stage-lock-beat")
-        .h(px(32.0))
-        .px(px(12.0))
+        .h(px(pill_h))
+        .px(px(if tight { 10.0 } else { 13.0 }))
         .rounded(px(999.0))
-        .bg(linear_gradient(
-            180.0,
-            linear_color_stop(
-                if beat_locked {
-                    theme.lock_top
-                } else {
-                    theme.glass_top
-                },
-                0.0,
-            ),
-            linear_color_stop(
-                if beat_locked {
-                    theme.lock_bottom
-                } else {
-                    theme.glass_bottom
-                },
-                1.0,
-            ),
-        ))
-        .border_1()
-        .border_color(if beat_locked {
-            theme.lock_rim
-        } else {
-            theme.glass_rim
-        })
-        .shadow(glass_shadows(
-            Some(if beat_locked {
-                theme.lock_glow
-            } else {
-                theme.lock_glow.opacity(0.35)
-            }),
-            false,
-            theme,
-        ))
-        .text_color(if beat_locked {
-            theme.lock_ink
-        } else {
-            theme.fg0
-        })
+        .relative()
+        .shadow(optical_drop_shadows(lock_mat, false, theme))
+        .text_color(theme.lock_ink)
         .text_size(px(12.0))
         .font_weight(FontWeight::SEMIBOLD)
         .whitespace_nowrap()
@@ -1109,69 +1228,28 @@ pub fn render_stage_transport_with_options(
         .gap(px(6.0))
         .cursor_pointer()
         .hover(|s| s.opacity(0.94))
-        .active(|s| s.opacity(0.82))
+        .active(|s| s.opacity(0.84))
         .on_click(move |_ev, _window, _cx| {
             if let Some(cb) = &lock_cb {
                 cb(StageEvent::ToggleLockBeat);
             }
         })
-        .child(lock_clamp_mark(
-            if beat_locked {
-                theme.lock_ink
-            } else {
-                theme.ok
-            },
-            beat_locked,
-        ))
+        .child(optical_surface_backdrop(lock_mat, 999.0, theme))
+        .child(lock_clamp_mark(theme.lock_ink, beat_locked))
         .child(lock_label);
 
-    // Warm tungsten `Redo beat` crystal trigger opening the 1-tap Redo popover
+    // Warm AuroFlow(Tungsten) `Redo beat` crystal trigger opening the 1-tap Redo popover
     let redo_cb = on_event.cloned();
-    let redo_open = state.redo_popover_open;
+    let redo_label = if tight { "Redo" } else { "Redo beat" };
+    let redo_mat = OpticalMaterial::AuroFlow(CrystalTone::Amber);
     let redo_btn = div()
         .id("stage-redo-beat")
-        .h(px(32.0))
-        .px(px(12.0))
+        .h(px(pill_h))
+        .px(px(if tight { 10.0 } else { 13.0 }))
         .rounded(px(999.0))
-        .bg(linear_gradient(
-            180.0,
-            linear_color_stop(
-                if redo_open {
-                    theme.redo_top
-                } else {
-                    theme.glass_top
-                },
-                0.0,
-            ),
-            linear_color_stop(
-                if redo_open {
-                    theme.redo_bottom
-                } else {
-                    theme.glass_bottom
-                },
-                1.0,
-            ),
-        ))
-        .border_1()
-        .border_color(if redo_open {
-            theme.redo_rim
-        } else {
-            theme.glass_rim
-        })
-        .shadow(glass_shadows(
-            Some(if redo_open {
-                theme.redo_glow
-            } else {
-                theme.redo_glow.opacity(0.32)
-            }),
-            false,
-            theme,
-        ))
-        .text_color(if redo_open {
-            theme.redo_ink
-        } else {
-            theme.fg0
-        })
+        .relative()
+        .shadow(optical_drop_shadows(redo_mat, false, theme))
+        .text_color(theme.redo_ink)
         .text_size(px(12.0))
         .font_weight(FontWeight::SEMIBOLD)
         .whitespace_nowrap()
@@ -1181,38 +1259,35 @@ pub fn render_stage_transport_with_options(
         .gap(px(6.0))
         .cursor_pointer()
         .hover(|s| s.opacity(0.94))
-        .active(|s| s.opacity(0.82))
+        .active(|s| s.opacity(0.84))
         .on_click(move |_ev, _window, _cx| {
             if let Some(cb) = &redo_cb {
                 cb(StageEvent::ToggleRedoPopover);
             }
         })
-        .child(redo_prism_mark(if redo_open {
-            theme.redo_ink
-        } else {
-            theme.needs_orange
-        }))
-        .child("Redo beat");
+        .child(optical_surface_backdrop(redo_mat, 999.0, theme))
+        .child(redo_prism_mark(theme.redo_ink))
+        .child(redo_label);
 
-    let left_pod = liquid_glass_pod(theme, 999.0)
-        .h(px(40.0))
+    let mut left_pod = liquid_glass_pod(theme, 999.0)
+        .h(px(pod_h))
         .px(px(4.0))
-        .pr(px(10.0))
+        .pr(px(if tight { 8.0 } else { 12.0 }))
         .gap(px(4.0))
         .child(play_btn)
-        .child(timecode)
-        .child(step_back_btn)
-        .child(step_fwd_btn);
+        .child(timecode);
 
-    let mut right_actions = div()
+    if !very_tight {
+        left_pod = left_pod.child(step_back_btn).child(step_fwd_btn);
+    }
+
+    let right_actions = div()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(8.0));
-
-    if width >= 460.0 {
-        right_actions = right_actions.child(lock_btn).child(redo_btn);
-    }
+        .gap(px(if tight { 6.0 } else { 8.0 }))
+        .child(lock_btn)
+        .child(redo_btn);
 
     div()
         .w(px(width))
@@ -1222,18 +1297,20 @@ pub fn render_stage_transport_with_options(
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(10.0))
+        .gap(px(8.0))
         .child(left_pod)
         .child(right_actions)
 }
 
-/// 1-Tap Redo Liquid Glass Popover rising smoothly above `Redo beat`.
+/// 1-Tap Redo Liquid Glass Popover anchored cleanly above `Redo beat` without floating
+/// awkwardly inside the middle of the video frame.
 fn render_redo_popover(
     state: &AppState,
     theme: &KinoTheme,
+    transport_row_h: f32,
     progress: f32,
     on_event: Option<&StageEventHandler>,
-) -> Div {
+) -> gpui::Stateful<Div> {
     let t = progress.clamp(0.0, 1.0);
     let ts = format_short_time(state.playhead_secs);
     let reasons = ["Off beat", "Too slow", "Wrong vibe", "New take"];
@@ -1253,10 +1330,10 @@ fn render_redo_popover(
                 ("stage-redo-reason", idx),
                 *reason,
                 CrystalTone::Neutral,
-                30.0,
+                34.0,
                 theme,
             )
-            .px(px(11.0))
+            .px(px(12.0))
             .on_click(move |_, _, _| {
                 if let Some(h) = &cb {
                     h(StageEvent::RedoWithReason(text.clone()));
@@ -1271,10 +1348,10 @@ fn render_redo_popover(
             "stage-redo-say-why",
             "Say why...",
             CrystalTone::Amber,
-            30.0,
+            34.0,
             theme,
         )
-        .px(px(12.0))
+        .px(px(13.0))
         .on_click(move |_, _, _| {
             if let Some(h) = &say_cb {
                 h(StageEvent::RedoSayWhy);
@@ -1282,18 +1359,25 @@ fn render_redo_popover(
         }),
     );
 
-    liquid_glass_sheet(theme, 18.0)
+    let anchor_bottom = transport_row_h + 6.0 + (1.0 - t) * 6.0;
+
+    liquid_glass_sheet(theme, 20.0)
+        .id("stage-redo-popover")
+        .w(px(300.0))
         .absolute()
         .right(px(0.0))
-        .bottom(px(94.0 + (1.0 - t) * 8.0))
+        .bottom(px(anchor_bottom))
         .opacity(t)
-        .p(px(12.0))
+        .p(px(14.0))
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(10.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
         .child(
             div()
-                .text_size(px(12.0))
+                .text_size(px(12.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.fg0)
                 .child(format!("Redo around {ts}")),
@@ -1348,9 +1432,10 @@ pub fn build_voice_trailing(
             theme,
         )
         .on_click(move |_ev, window, cx| {
-            window.dispatch_action(Box::new(UndoTurn), cx);
             if let Some(handler) = &confirm_cb {
                 handler(StageEvent::ConfirmUndo);
+            } else {
+                window.dispatch_action(Box::new(UndoTurn), cx);
             }
         });
         let cancel_btn = compact_button("voice-cancel-undo", "Cancel", false, theme).on_click(
@@ -1376,9 +1461,10 @@ pub fn build_voice_trailing(
         let cb = on_event.cloned();
         let undo_btn = compact_button("voice-undo", "Undo", false, theme).on_click(
             move |_ev, window, cx| {
-                window.dispatch_action(Box::new(UndoTurn), cx);
                 if let Some(handler) = &cb {
                     handler(StageEvent::Undo);
+                } else {
+                    window.dispatch_action(Box::new(UndoTurn), cx);
                 }
             },
         );

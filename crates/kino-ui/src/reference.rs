@@ -4,14 +4,17 @@
 //! crisp audio waveform bars, peak line, beat markers, plain words, and a worded preview
 //! button. Never shows a stock video thumbnail and never crowds content into a side margin.
 
-use gpui::{AnyElement, Div, FontWeight, div, prelude::*, px};
+use gpui::{
+    AnyElement, Bounds, Div, FontWeight, PathBuilder, canvas, div, point, prelude::*, px, size,
+};
 
 use crate::components::{
-    ChipTone, badge_chip, compact_button, hairline_divider, solid_button, yellow_button,
+    ChipTone, CrystalTone, OpticalMaterial, badge_chip, compact_button, crystal_button,
+    hairline_divider, liquid_glass_sheet, machined_well, paint_optical_surface, play_prism_mark,
 };
 use crate::stage::{StageEvent, StageEventHandler};
 use crate::state::{AppState, GoYourVideo, ReferencePayload, format_short_time};
-use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode};
+use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hexa};
 
 /// Renders the full-width Reference Follow view inside `(stage_w, stage_h)`.
 pub fn render_reference(
@@ -25,9 +28,10 @@ pub fn render_reference(
     let return_cb = on_event.cloned();
     let return_btn = compact_button("ref-return", "Your video", false, theme).on_click(
         move |_ev, window, cx| {
-            window.dispatch_action(Box::new(GoYourVideo), cx);
             if let Some(handler) = &return_cb {
                 handler(StageEvent::ReturnToYourVideo);
+            } else {
+                window.dispatch_action(Box::new(GoYourVideo), cx);
             }
         },
     );
@@ -56,13 +60,9 @@ pub fn render_reference(
                     ),
             )
             .child(
-                div()
+                liquid_glass_sheet(theme, 20.0)
                     .flex_1()
                     .w_full()
-                    .rounded(px(Geometry::RADIUS_CARD))
-                    .bg(theme.well)
-                    .border_1()
-                    .border_color(theme.line)
                     .flex()
                     .items_center()
                     .justify_center()
@@ -121,11 +121,15 @@ pub fn render_reference(
     } else {
         "Play preview"
     };
-    let preview_btn = if reference.playing {
-        yellow_button("ref-play-preview", play_label, false, theme)
-    } else {
-        solid_button("ref-play-preview", play_label, false, theme)
-    }
+    let preview_btn = crystal_button(
+        "ref-play-preview",
+        play_label,
+        CrystalTone::Sapphire,
+        Geometry::BTN_PRIMARY_H,
+        theme,
+    )
+    .px(px(16.0))
+    .child(play_prism_mark(theme.sapphire_ink, reference.playing))
     .on_click(move |_ev, _window, _cx| {
         if let Some(handler) = &play_cb {
             handler(StageEvent::ToggleReferencePreview);
@@ -162,14 +166,10 @@ pub fn render_reference(
         ));
     }
 
-    let hero_card = div()
+    let hero_card = liquid_glass_sheet(theme, 20.0)
         .flex_1()
         .min_h(px(0.0))
         .w_full()
-        .rounded(px(Geometry::RADIUS_CARD))
-        .bg(theme.well)
-        .border_1()
-        .border_color(theme.line)
         .p(px(20.0))
         .flex()
         .flex_col()
@@ -243,113 +243,138 @@ fn render_waveform_panel(
 ) -> Div {
     let duration = reference.duration_secs.max(0.1);
     let playhead_frac = (reference.playhead_secs / duration).clamp(0.0, 1.0) as f32;
-
-    // Resample peak data to fill the full useful width cleanly with equal 3px gaps.
-    let bar_pitch = 9.0;
-    let bar_count = ((width / bar_pitch).floor() as usize).clamp(24, 96);
+    let bar_count = ((width / 5.0).floor() as usize).clamp(40, 160);
     let samples = resample_peaks(&reference.waveform_peaks, bar_count);
-    let peak_level = samples.iter().copied().fold(0.0_f32, f32::max).clamp(0.2, 1.0);
-    let peak_y = ((1.0 - peak_level) * 0.5 * height).max(6.0);
+    let beats: Vec<f32> = reference
+        .beat_markers
+        .iter()
+        .map(|m| m.clamp(0.0, 1.0))
+        .collect();
+    let theme_copy = *theme;
 
-    let played_color = match theme.mode {
-        ThemeMode::Dark => theme.yellow,
-        ThemeMode::Light => theme.fg0,
+    let played_col = match theme.mode {
+        ThemeMode::Dark => hexa(0xe2eaf6cc),
+        ThemeMode::Light => hexa(0x1b5698dd),
     };
-    let unplayed_color = theme.bar;
-    let playhead_color = theme.yellow;
-    let beat_color = match theme.mode {
-        ThemeMode::Dark => theme.yellow,
-        ThemeMode::Light => theme.accent,
+    let unplayed_col = match theme.mode {
+        ThemeMode::Dark => hexa(0x6b788e66),
+        ThemeMode::Light => hexa(0x69748866),
+    };
+    let beat_col = match theme.mode {
+        ThemeMode::Dark => hexa(0x58e4b5ee),
+        ThemeMode::Light => hexa(0x13885cee),
+    };
+    let baseline_col = match theme.mode {
+        ThemeMode::Dark => hexa(0xffffff18),
+        ThemeMode::Light => hexa(0x12161f18),
+    };
+    let needle_col = match theme.mode {
+        ThemeMode::Dark => hexa(0xffffffdd),
+        ThemeMode::Light => hexa(0x1b5698ee),
     };
 
-    let bars_row = div()
-        .size_full()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(3.0))
-        .children(samples.into_iter().enumerate().map(|(idx, amp)| {
-            let frac = (idx as f32 + 0.5) / (bar_count as f32);
-            let bar_h = (amp.clamp(0.08, 1.0) * (height - 20.0)).max(6.0);
-            let color = if frac <= playhead_frac {
-                played_color
-            } else {
-                unplayed_color
-            };
-
-            div()
-                .flex_1()
-                .h_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(div().w_full().h(px(bar_h)).rounded(px(2.0)).bg(color))
-        }));
-
-    let mut wave_box = div()
+    let wave_box = machined_well(theme, 14.0)
         .w_full()
         .h(px(height))
         .relative()
-        .rounded(px(10.0))
-        .bg(theme.bg0)
-        .border_1()
-        .border_color(theme.line_soft)
-        .px(px(10.0))
         .overflow_hidden()
-        // Centerline baseline
         .child(
-            div()
-                .absolute()
-                .left(px(0.0))
-                .right(px(0.0))
-                .top(px(height * 0.5))
-                .h(px(1.0))
-                .bg(theme.line_soft),
-        )
-        // Peak level reference line
-        .child(
-            div()
-                .absolute()
-                .left(px(0.0))
-                .right(px(0.0))
-                .top(px(peak_y))
-                .h(px(1.0))
-                .bg(theme.line),
-        )
-        .child(bars_row)
-        // Beat markers along bottom rail
-        .children(reference.beat_markers.iter().map(|marker| {
-            let pos = marker.clamp(0.0, 1.0);
-            div()
-                .absolute()
-                .bottom(px(0.0))
-                .left(gpui::relative(pos))
-                .w(px(2.0))
-                .h(px(9.0))
-                .bg(beat_color)
-        }))
-        // Vertical playhead line
-        .child(
-            div()
-                .absolute()
-                .top(px(0.0))
-                .bottom(px(0.0))
-                .left(gpui::relative(playhead_frac))
-                .w(px(2.0))
-                .bg(playhead_color),
-        );
+            canvas(
+                |_bounds, _window, _cx| (),
+                move |bounds, (), window, _cx| {
+                    let w = f32::from(bounds.size.width).max(24.0);
+                    let h = f32::from(bounds.size.height).max(24.0);
+                    let pad_x = 14.0_f32;
+                    let usable_w = (w - 2.0 * pad_x).max(8.0);
+                    let mid_y = bounds.origin.y + px(h * 0.5);
 
-    // Subtle yellow highlight cap on playhead so it stands out sharply on Light theme too.
-    wave_box = wave_box.child(
-        div()
-            .absolute()
-            .top(px(0.0))
-            .left(gpui::relative(playhead_frac))
-            .w(px(8.0))
-            .h(px(4.0))
-            .bg(theme.yellow),
-    );
+                    // Centerline baseline
+                    let mut base_pb = PathBuilder::stroke(px(1.0));
+                    base_pb.move_to(point(bounds.origin.x + px(pad_x), mid_y));
+                    base_pb.line_to(point(bounds.origin.x + px(w - pad_x), mid_y));
+                    if let Ok(path) = base_pb.build() {
+                        window.paint_path(path, baseline_col);
+                    }
+
+                    // Three-pass razor-fine vertical waveform hairlines: played, unplayed, beat peaks
+                    let mut pb_played = PathBuilder::stroke(px(2.0));
+                    let mut pb_unplayed = PathBuilder::stroke(px(2.0));
+                    let mut pb_beat = PathBuilder::stroke(px(2.2));
+                    let count = samples.len().max(1);
+                    let mut has_played = false;
+                    let mut has_unplayed = false;
+                    let mut has_beat = false;
+
+                    for (idx, amp) in samples.iter().enumerate() {
+                        let frac = (idx as f32 + 0.5) / (count as f32);
+                        let x = bounds.origin.x + px(pad_x + frac * usable_w);
+                        let half_h = (amp.clamp(0.06, 1.0) * (h * 0.40)).max(3.0);
+                        let near_beat = beats.iter().any(|&b| (b - frac).abs() < 0.012);
+                        if near_beat {
+                            pb_beat.move_to(point(x, mid_y - px(half_h)));
+                            pb_beat.line_to(point(x, mid_y + px(half_h)));
+                            has_beat = true;
+                        } else if frac <= playhead_frac {
+                            pb_played.move_to(point(x, mid_y - px(half_h)));
+                            pb_played.line_to(point(x, mid_y + px(half_h)));
+                            has_played = true;
+                        } else {
+                            pb_unplayed.move_to(point(x, mid_y - px(half_h)));
+                            pb_unplayed.line_to(point(x, mid_y + px(half_h)));
+                            has_unplayed = true;
+                        }
+                    }
+
+                    if has_unplayed && let Ok(path) = pb_unplayed.build() {
+                        window.paint_path(path, unplayed_col);
+                    }
+                    if has_played && let Ok(path) = pb_played.build() {
+                        window.paint_path(path, played_col);
+                    }
+                    if has_beat && let Ok(path) = pb_beat.build() {
+                        window.paint_path(path, beat_col);
+                    }
+
+                    // Sea-glass beat diamonds along the bottom rail
+                    for &b in &beats {
+                        let bx = bounds.origin.x + px(pad_x + b * usable_w);
+                        let by = bounds.origin.y + px(h - 9.0);
+                        let r = px(3.5);
+                        let mut d = PathBuilder::fill();
+                        d.move_to(point(bx, by - r));
+                        d.line_to(point(bx + r, by));
+                        d.line_to(point(bx, by + r));
+                        d.line_to(point(bx - r, by));
+                        d.close();
+                        if let Ok(path) = d.build() {
+                            window.paint_path(path, beat_col);
+                        }
+                    }
+
+                    // Crisp vertical playhead needle + SoftCapLens sapphire top jewel
+                    let px_x = bounds.origin.x + px(pad_x + playhead_frac * usable_w);
+                    let mut needle = PathBuilder::stroke(px(1.5));
+                    needle.move_to(point(px_x, bounds.origin.y + px(12.0)));
+                    needle.line_to(point(px_x, bounds.origin.y + px(h)));
+                    if let Ok(path) = needle.build() {
+                        window.paint_path(path, needle_col);
+                    }
+                    let cap_bounds = Bounds::new(
+                        point(px_x - px(7.0), bounds.origin.y + px(3.0)),
+                        size(px(14.0), px(10.0)),
+                    );
+                    paint_optical_surface(
+                        cap_bounds,
+                        999.0,
+                        OpticalMaterial::SoftCapLens { sapphire: true },
+                        true,
+                        &theme_copy,
+                        window,
+                    );
+                },
+            )
+            .size_full(),
+        );
 
     div()
         .w_full()

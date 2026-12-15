@@ -6,14 +6,12 @@
 //! - Strictly omits every empty section inside `Project` (never draws a heading over empty text).
 //! - No duplicate Render button inside `Project`.
 
-use gpui::{
-    AnyElement, App, Div, FontWeight, SharedString, Window, div, linear_color_stop,
-    linear_gradient, prelude::*, px,
-};
+use gpui::{AnyElement, App, Div, FontWeight, SharedString, Window, div, prelude::*, px};
 
 use crate::components::{
-    ChipTone, CrystalTone, badge_chip, compact_button, crystal_button, glass_shadows,
-    hairline_divider, liquid_glass_sheet, machined_well, segment_item, segmented_control,
+    ChipTone, CrystalTone, OpticalMaterial, badge_chip, compact_button, crystal_button,
+    hairline_divider, liquid_glass_sheet, lock_clamp_mark, machined_well, optical_drop_shadows,
+    optical_surface_backdrop, segment_item, segmented_control, start_shutter_mark,
 };
 use crate::input::render_editable_multiline;
 use crate::state::{
@@ -21,7 +19,7 @@ use crate::state::{
     MediaItem, NeedsItem, QualityCheck, RenderRecord, StopCheckpoint, ToggleDrawer, ToolCallItem,
     UndoTurn, ViewerComment, format_agent_label, format_short_time,
 };
-use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode};
+use crate::theme::{BundledFonts, Geometry, KinoTheme, ThemeMode, hex, hexa};
 
 /// Live interactive composer state passed into `render_drawer_with`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -98,12 +96,12 @@ where
     }
 
     let body = match state.drawer_tab {
-        DrawerTab::Chat => render_chat_view(state, theme, fonts, input, on_event.clone()),
+        DrawerTab::Chat => render_chat_view(state, theme, fonts, width, input, on_event.clone()),
         DrawerTab::Activity => render_activity_view(state, theme, fonts, on_event.clone()),
         DrawerTab::Project => render_project_view(state, theme, fonts, on_event.clone()),
     };
 
-    let mut shell = liquid_glass_sheet(theme, 20.0)
+    let mut shell = liquid_glass_sheet(theme, 22.0)
         .w_full()
         .h_full()
         .min_h(px(0.0))
@@ -141,74 +139,88 @@ where
     } else {
         "Needs you".to_string()
     };
+    let card_mat = OpticalMaterial::LiquidGlass {
+        sheet: false,
+        over_stage: false,
+    };
+    let pill_mat = OpticalMaterial::AuroFlow(CrystalTone::Amber);
 
     div()
         .w_full()
         .flex_shrink_0()
-        .px(px(Geometry::INSET))
-        .py(px(8.0))
-        .bg(theme.well)
-        .border_b_1()
-        .border_color(theme.needs_orange)
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(10.0))
+        .px(px(12.0))
+        .pt(px(6.0))
         .child(
             div()
-                .flex_1()
-                .min_w(px(0.0))
+                .w_full()
+                .px(px(12.0))
+                .py(px(8.0))
+                .rounded(px(14.0))
+                .relative()
+                .border_1()
+                .border_color(theme.auro_tungsten_rim.opacity(0.65))
                 .flex()
-                .flex_col()
-                .gap(px(2.0))
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(optical_surface_backdrop(card_mat, 14.0, theme))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w(px(0.0))
                         .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
+                        .flex_col()
+                        .gap(px(3.0))
                         .child(
                             div()
-                                .px(px(8.0))
-                                .py(px(2.0))
-                                .rounded(px(Geometry::RADIUS_PILL))
-                                .bg(theme.needs_orange)
-                                .text_color(theme.on_needs_orange)
-                                .font_family(fonts.mono.clone())
-                                .text_size(px(Geometry::TEXT_MONO_CHIP))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(count_badge),
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .px(px(8.0))
+                                        .py(px(2.0))
+                                        .rounded(px(999.0))
+                                        .relative()
+                                        .text_color(theme.redo_ink)
+                                        .font_family(fonts.mono.clone())
+                                        .text_size(px(Geometry::TEXT_MONO_CHIP))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(optical_surface_backdrop(pill_mat, 999.0, theme))
+                                        .child(count_badge),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.fg0)
+                                        .child(item.label.clone()),
+                                ),
                         )
                         .child(
                             div()
-                                .flex_1()
-                                .min_w(px(0.0))
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .whitespace_nowrap()
                                 .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.fg0)
-                                .child(item.label.clone()),
+                                .text_color(theme.fg1)
+                                .child(item.detail.clone()),
                         ),
                 )
                 .child(
-                    div()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
-                        .text_color(theme.fg1)
-                        .child(item.detail.clone()),
+                    compact_button("drawer-needs-open", "Open", false, theme).on_click(
+                        move |_, window, cx| {
+                            on_event(DrawerEvent::OpenNeedsItem(id.clone()), window, cx);
+                        },
+                    ),
                 ),
-        )
-        .child(
-            compact_button("drawer-needs-open", "Open", false, theme).on_click(
-                move |_, window, cx| {
-                    on_event(DrawerEvent::OpenNeedsItem(id.clone()), window, cx);
-                },
-            ),
         )
 }
 
@@ -229,28 +241,26 @@ where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
     let open_checks = state.open_check_count();
-    let dot_color = if state.held || state.voice.working {
-        theme.yellow
+    let dot_color = if state.held {
+        theme.needs_orange
+    } else if state.voice.working {
+        theme.accent
     } else {
         theme.ok
     };
 
-    let mut rail = div()
+    let mut rail = liquid_glass_sheet(theme, 20.0)
         .id("drawer-idle-rail")
         .w(px(Geometry::DRAWER_RAIL_W))
         .h_full()
         .flex_shrink_0()
-        .rounded(px(Geometry::RADIUS_CARD))
-        .bg(theme.well)
-        .border_1()
-        .border_color(theme.line)
-        .py(px(10.0))
+        .py(px(12.0))
         .flex()
         .flex_col()
         .items_center()
         .justify_between()
         .cursor_pointer()
-        .hover(|s| s.bg(theme.bg1))
+        .hover(|s| s.opacity(0.92))
         .on_click(move |_, window, cx| on_event(DrawerEvent::ExpandRail, window, cx))
         .child(
             div()
@@ -307,7 +317,7 @@ where
 
     let mut bar = div()
         .w_full()
-        .h(px(44.0))
+        .h(px(46.0))
         .flex_shrink_0()
         .px(px(12.0))
         .pt(px(8.0))
@@ -319,16 +329,18 @@ where
 
     let mut seg_well = machined_well(theme, 999.0)
         .w_full()
-        .h(px(32.0))
+        .h(px(34.0))
         .p(px(3.0))
         .flex()
         .flex_row()
         .items_center()
         .gap(px(2.0));
 
+    let active_mat = OpticalMaterial::AuroFlow(CrystalTone::Sapphire);
+
     for tab in DrawerTab::ALL {
         let active = state.drawer_tab == tab;
-        let fg = if active { theme.fg0 } else { theme.fg1 };
+        let fg = if active { hex(0xffffff) } else { theme.fg1 };
         let on_tab = on_event.clone();
 
         let mut chip = div()
@@ -337,6 +349,7 @@ where
             .h_full()
             .px(px(10.0))
             .rounded(px(999.0))
+            .relative()
             .flex()
             .flex_row()
             .items_center()
@@ -345,43 +358,72 @@ where
             .text_color(fg)
             .text_size(px(Geometry::TEXT_CONTROL_COMPACT))
             .font_weight(if active {
-                FontWeight::SEMIBOLD
+                FontWeight::BOLD
             } else {
                 FontWeight::MEDIUM
             })
             .whitespace_nowrap()
             .cursor_pointer()
             .when(active, |el| {
-                el.bg(linear_gradient(
-                    180.0,
-                    linear_color_stop(theme.glass_top, 0.0),
-                    linear_color_stop(theme.glass_bottom, 1.0),
-                ))
-                .border_1()
-                .border_color(theme.glass_rim)
-                .shadow(glass_shadows(Some(theme.sapphire_glow.opacity(0.4)), false, theme))
+                el.shadow(optical_drop_shadows(active_mat, false, theme))
+                    .child(optical_surface_backdrop(active_mat, 999.0, theme))
             })
             .when(!active, |el| {
                 let hover_bg = theme.dock_pill_bg;
-                el.hover(move |s| s.bg(hover_bg))
+                let hover_fg = theme.fg0;
+                el.hover(move |s| s.bg(hover_bg).text_color(hover_fg))
             })
             .on_click(move |_, window, cx| on_tab(DrawerEvent::SelectTab(tab), window, cx))
             .child(tab.label());
 
         if tab == DrawerTab::Project && open_checks > 0 {
-            let tone = if has_error {
-                ChipTone::Error
+            if active {
+                chip = chip.child(
+                    div()
+                        .px(px(6.5))
+                        .py(px(1.5))
+                        .rounded(px(999.0))
+                        .bg(hexa(0xffffff2c))
+                        .border_1()
+                        .border_color(hexa(0xffffff55))
+                        .font_family(fonts.mono.clone())
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(hex(0xffffff))
+                        .child(open_checks.to_string()),
+                );
             } else {
-                ChipTone::Yellow
-            };
-            chip = chip.child(badge_chip(open_checks.to_string(), tone, theme, fonts));
+                let tone = if has_error {
+                    ChipTone::Error
+                } else {
+                    ChipTone::Yellow
+                };
+                chip = chip.child(badge_chip(open_checks.to_string(), tone, theme, fonts));
+            }
         } else if tab == DrawerTab::Activity && state.show_crew_bar() {
-            chip = chip.child(badge_chip(
-                state.crew.len().to_string(),
-                ChipTone::Neutral,
-                theme,
-                fonts,
-            ));
+            if active {
+                chip = chip.child(
+                    div()
+                        .px(px(6.5))
+                        .py(px(1.5))
+                        .rounded(px(999.0))
+                        .bg(hexa(0xffffff2c))
+                        .border_1()
+                        .border_color(hexa(0xffffff55))
+                        .font_family(fonts.mono.clone())
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(hex(0xffffff))
+                        .child(state.crew.len().to_string()),
+                );
+            } else {
+                chip = chip.child(badge_chip(
+                    state.crew.len().to_string(),
+                    ChipTone::Neutral,
+                    theme,
+                    fonts,
+                ));
+            }
         }
 
         seg_well = seg_well.child(chip);
@@ -399,12 +441,14 @@ fn render_chat_view<F>(
     state: &AppState,
     theme: &KinoTheme,
     fonts: &BundledFonts,
+    width: f32,
     input: DrawerInputState<'_>,
     on_event: F,
 ) -> Div
 where
     F: Fn(DrawerEvent, &mut Window, &mut App) + Clone + 'static,
 {
+    let compact_w = width < 365.0;
     let any_working = state.voice.working || state.crew.iter().any(|c| c.working);
     let agent_label = format_agent_label(0, state.crew.len().max(1));
 
@@ -418,6 +462,7 @@ where
 
     let on_all = on_event.clone();
     let on_notes = on_event.clone();
+    let notes_label = if compact_w { "Notes" } else { "Frame notes" };
     let filter = segmented_control(
         vec![
             segment_item("chat-filter-all", "All", !state.chat_notes_only, theme).on_click(
@@ -425,7 +470,7 @@ where
             ),
             segment_item(
                 "chat-filter-notes",
-                "Frame notes",
+                notes_label,
                 state.chat_notes_only,
                 theme,
             )
@@ -454,7 +499,7 @@ where
         .w_full()
         .flex_shrink_0()
         .px(px(Geometry::INSET))
-        .py(px(8.0))
+        .py(px(6.0))
         .flex()
         .flex_row()
         .items_center()
@@ -465,7 +510,7 @@ where
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(8.0))
+                .gap(px(6.0))
                 .child(
                     div()
                         .text_size(px(Geometry::TEXT_BODY))
@@ -487,11 +532,11 @@ where
     let mut list = div()
         .id("drawer-chat-scroll")
         .flex_1()
-        .min_h(px(0.0))
+        .min_h(px(72.0))
         .w_full()
         .overflow_y_scroll()
         .px(px(Geometry::INSET))
-        .py(px(12.0))
+        .py(px(10.0))
         .flex()
         .flex_col()
         .gap(px(12.0));
@@ -627,27 +672,53 @@ where
     if !msg.work_steps.is_empty() {
         let done = msg.work_steps.iter().filter(|s| s.done).count();
         let total = msg.work_steps.len();
-        let summary = if done == total {
+        let all_done = done == total;
+        let summary = if all_done {
             format!("{total} {} done", if total == 1 { "step" } else { "steps" })
         } else {
             format!("{done} of {total} steps")
+        };
+        let proof_mat = OpticalMaterial::LiquidGlass {
+            sheet: false,
+            over_stage: false,
         };
 
         let mut steps_box = div()
             .w_full()
             .mt(px(4.0))
-            .p(px(10.0))
-            .rounded(px(12.0))
-            .bg(theme.metal_top.opacity(0.65))
+            .p(px(12.0))
+            .rounded(px(16.0))
+            .relative()
+            .shadow(optical_drop_shadows(proof_mat, false, theme))
             .flex()
             .flex_col()
-            .gap(px(5.0))
+            .gap(px(7.0))
+            .child(optical_surface_backdrop(proof_mat, 16.0, theme))
             .child(
                 div()
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.fg1)
-                    .child(summary),
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.fg0)
+                            .child("Work steps"),
+                    )
+                    .child(badge_chip(
+                        summary,
+                        if all_done {
+                            ChipTone::Ok
+                        } else {
+                            ChipTone::Neutral
+                        },
+                        theme,
+                        fonts,
+                    )),
             );
 
         for step in &msg.work_steps {
@@ -657,13 +728,13 @@ where
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(7.0))
-                    .child(div().w(px(10.0)).h(px(2.5)).rounded(px(999.0)).bg(bar_col))
+                    .gap(px(8.0))
+                    .child(div().w(px(10.0)).h(px(2.5)).rounded(px(999.0)).flex_shrink_0().bg(bar_col))
                     .child(
                         div()
                             .flex_1()
                             .min_w(px(0.0))
-                            .text_size(px(12.0))
+                            .text_size(px(12.5))
                             .text_color(theme.fg_mid)
                             .child(step.summary.clone()),
                     ),
@@ -735,13 +806,9 @@ where
             ("Kinetic text", "Add kinetic typography titles synced to the beat"),
             ("Sound bed", "Add a music bed and punchy sound effects"),
         ];
-        let mut grid = div()
+        let mut grid = liquid_glass_sheet(theme, 16.0)
             .w_full()
-            .p(px(8.0))
-            .rounded(px(10.0))
-            .bg(theme.bg0)
-            .border_1()
-            .border_color(theme.line)
+            .p(px(10.0))
             .flex()
             .flex_col()
             .gap(px(6.0))
@@ -790,11 +857,104 @@ where
         composer = composer.child(grid);
     }
 
-    // D5 Machined brushed-metal chat composer cradle
+    // D5 Sculpted BrushedMetal composer cradle (r=22), sea-glass `At` pill, SoftCapLens Send
+    let at_pill = if input.comment_on_frame {
+        let mat = OpticalMaterial::AuroFlow(CrystalTone::SeaGlass);
+        div()
+            .id("chat-comment-frame")
+            .h(px(30.0))
+            .px(px(11.0))
+            .rounded(px(999.0))
+            .relative()
+            .shadow(optical_drop_shadows(mat, false, theme))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(5.0))
+            .text_size(px(12.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.lock_ink)
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.92))
+            .on_click(move |_, window, cx| {
+                on_comment(DrawerEvent::ToggleCommentOnFrame, window, cx);
+            })
+            .child(optical_surface_backdrop(mat, 999.0, theme))
+            .child(lock_clamp_mark(theme.lock_ink, true))
+            .child(format!("At {frame_label}"))
+    } else {
+        let sea_bg = if theme.mode == ThemeMode::Dark {
+            hexa(0x11372bcc)
+        } else {
+            hexa(0x167a561e)
+        };
+        let sea_rim = if theme.mode == ThemeMode::Dark {
+            hexa(0x58e4b566)
+        } else {
+            hexa(0x167a5655)
+        };
+        let sea_fg = if theme.mode == ThemeMode::Dark {
+            hex(0xc4fae7)
+        } else {
+            hex(0x0f5e42)
+        };
+        div()
+            .id("chat-comment-frame")
+            .h(px(30.0))
+            .px(px(11.0))
+            .rounded(px(999.0))
+            .bg(sea_bg)
+            .border_1()
+            .border_color(sea_rim)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(5.0))
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(sea_fg)
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.90))
+            .on_click(move |_, window, cx| {
+                on_comment(DrawerEvent::ToggleCommentOnFrame, window, cx);
+            })
+            .child(lock_clamp_mark(sea_fg, false))
+            .child(format!("At {frame_label}"))
+    };
+
+    let send_mat = OpticalMaterial::SoftCapLens { sapphire: true };
+    let send_btn = div()
+        .id("chat-send")
+        .h(px(36.0))
+        .px(px(16.0))
+        .rounded(px(999.0))
+        .relative()
+        .shadow(optical_drop_shadows(send_mat, false, theme))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(7.0))
+        .text_size(px(13.0))
+        .font_weight(FontWeight::BOLD)
+        .text_color(theme.sapphire_ink)
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.94))
+        .active(|s| s.opacity(0.84))
+        .on_click(move |_, window, cx| {
+            on_send(DrawerEvent::SendChat, window, cx);
+        })
+        .child(optical_surface_backdrop(send_mat, 999.0, theme))
+        .child(start_shutter_mark(theme.sapphire_ink))
+        .child("Send");
+
     composer.child(
-        machined_well(theme, 16.0)
+        machined_well(theme, 22.0)
             .w_full()
-            .p(px(10.0))
+            .p(px(12.0))
             .flex()
             .flex_col()
             .gap(px(8.0))
@@ -802,8 +962,8 @@ where
                 div()
                     .id("chat-composer-input")
                     .w_full()
-                    .min_h(px(46.0))
-                    .max_h(px(136.0))
+                    .min_h(px(38.0))
+                    .max_h(px(120.0))
                     .px(px(4.0))
                     .py(px(2.0))
                     .flex()
@@ -841,39 +1001,15 @@ where
                                     state.studio_picker_open,
                                     theme,
                                 )
-                                .h(px(28.0))
-                                .px(px(10.0))
+                                .h(px(30.0))
+                                .px(px(11.0))
                                 .on_click(move |_, window, cx| {
                                     on_toggle_picker(DrawerEvent::ToggleStudioPicker, window, cx);
                                 }),
                             )
-                            .child(
-                                compact_button(
-                                    "chat-comment-frame",
-                                    format!("At {frame_label}"),
-                                    input.comment_on_frame,
-                                    theme,
-                                )
-                                .h(px(28.0))
-                                .px(px(10.0))
-                                .on_click(move |_, window, cx| {
-                                    on_comment(DrawerEvent::ToggleCommentOnFrame, window, cx);
-                                }),
-                            ),
+                            .child(at_pill),
                     )
-                    .child(
-                        crystal_button(
-                            "chat-send",
-                            "Send",
-                            CrystalTone::Sapphire,
-                            30.0,
-                            theme,
-                        )
-                        .px(px(14.0))
-                        .on_click(move |_, window, cx| {
-                            on_send(DrawerEvent::SendChat, window, cx);
-                        }),
-                    ),
+                    .child(send_btn),
             ),
     )
 }
@@ -944,8 +1080,11 @@ where
         .min_h(px(0.0))
         .w_full()
         .overflow_y_scroll()
+        .px(px(12.0))
+        .pb(px(12.0))
         .flex()
-        .flex_col();
+        .flex_col()
+        .gap(px(10.0));
 
     if state.activity_turns.is_empty() {
         list = list.child(
@@ -1125,14 +1264,16 @@ where
         );
     }
 
+    let turn_mat = OpticalMaterial::LiquidGlass {
+        sheet: false,
+        over_stage: false,
+    };
+
     let turn_header = div()
         .w_full()
         .min_h(px(Geometry::ACTIVITY_ROW_MIN_H))
-        .px(px(Geometry::INSET))
-        .py(px(6.0))
-        .bg(theme.well)
-        .border_b_1()
-        .border_color(theme.line_soft)
+        .px(px(12.0))
+        .py(px(8.0))
         .flex()
         .flex_row()
         .items_center()
@@ -1143,13 +1284,22 @@ where
                 .flex_1()
                 .min_w(px(0.0))
                 .text_size(px(Geometry::TEXT_BODY))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.fg0)
                 .child(turn.summary.clone()),
         )
         .child(header_right);
 
-    let mut section = div().w_full().flex().flex_col().child(turn_header);
+    let mut section = div()
+        .w_full()
+        .rounded(px(16.0))
+        .relative()
+        .shadow(optical_drop_shadows(turn_mat, false, theme))
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .child(optical_surface_backdrop(turn_mat, 16.0, theme))
+        .child(turn_header);
 
     if turn.expanded {
         for call in &turn.calls {
@@ -1271,7 +1421,7 @@ where
     let top_row = div()
         .w_full()
         .min_h(px(Geometry::ACTIVITY_ROW_MIN_H))
-        .px(px(Geometry::INSET))
+        .px(px(12.0))
         .py(px(6.0))
         .flex()
         .flex_row()
@@ -1283,8 +1433,8 @@ where
 
     let mut wrapper = div()
         .w_full()
-        .border_b_1()
-        .border_color(theme.line_soft)
+        .border_t_1()
+        .border_color(theme.line_soft.opacity(0.65))
         .flex()
         .flex_col()
         .child(top_row);
@@ -1312,11 +1462,15 @@ where
 {
     let mut strip = div()
         .w_full()
-        .px(px(Geometry::INSET))
+        .px(px(12.0))
         .pb(px(10.0))
         .flex()
         .flex_row()
         .gap(px(8.0));
+    let tile_mat = OpticalMaterial::LiquidGlass {
+        sheet: false,
+        over_stage: false,
+    };
 
     for (idx, frame) in frames.iter().enumerate() {
         let secs = frame.time_secs;
@@ -1326,17 +1480,16 @@ where
                 .id(SharedString::from(format!("inspected-frame-{idx}")))
                 .flex_1()
                 .min_w(px(0.0))
-                .p(px(8.0))
-                .rounded(px(10.0))
-                .bg(theme.bg1)
-                .border_1()
-                .border_color(theme.line_soft)
+                .p(px(9.0))
+                .rounded(px(12.0))
+                .relative()
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
                 .cursor_pointer()
-                .hover(|s| s.bg(theme.bg2))
+                .hover(|s| s.opacity(0.90))
                 .on_click(move |_, window, cx| on_seek(DrawerEvent::SeekToTime(secs), window, cx))
+                .child(optical_surface_backdrop(tile_mat, 12.0, theme))
                 .child(
                     div()
                         .w_full()
@@ -1501,15 +1654,45 @@ where
     }
 
     if !state.checks.is_empty() {
-        let open = state.open_check_count();
-        let chip =
-            (open > 0).then(|| badge_chip(format!("{open} open"), ChipTone::Yellow, theme, fonts));
-        let col = state
+        let open_checks: Vec<&QualityCheck> = state
             .checks
             .iter()
-            .fold(div().w_full().flex().flex_col().gap(px(8.0)), |acc, chk| {
-                acc.child(render_check_row(chk, theme, fonts, on_event.clone()))
-            });
+            .filter(|c| c.severity != CheckSeverity::Ok)
+            .collect();
+        let passed_count = state.checks.len().saturating_sub(open_checks.len());
+        let chip = if !open_checks.is_empty() {
+            Some(badge_chip(
+                format!("{} open", open_checks.len()),
+                ChipTone::Yellow,
+                theme,
+                fonts,
+            ))
+        } else {
+            Some(badge_chip(
+                format!("{} passed", passed_count),
+                ChipTone::Ok,
+                theme,
+                fonts,
+            ))
+        };
+        let mut col = div().w_full().flex().flex_col().gap(px(8.0));
+        for chk in open_checks {
+            col = col.child(render_check_row(chk, theme, fonts, on_event.clone()));
+        }
+        // Fold finished passed checks into one quiet line per `ui-minimal-copy`
+        if passed_count > 0 {
+            col = col.child(
+                div()
+                    .px(px(4.0))
+                    .font_family(fonts.mono.clone())
+                    .text_size(px(Geometry::TEXT_MONO_CHIP))
+                    .text_color(theme.fg2)
+                    .child(format!(
+                        "{passed_count} {} passed",
+                        if passed_count == 1 { "check" } else { "checks" }
+                    )),
+            );
+        }
         scroll = scroll
             .child(hairline_divider(false, true, theme))
             .child(project_section("Checks", chip, theme).child(col));
@@ -1613,16 +1796,20 @@ where
     let on_fix = on_event;
     let can_fix = chk.severity != CheckSeverity::Ok;
 
+    let card_mat = OpticalMaterial::LiquidGlass {
+        sheet: false,
+        over_stage: false,
+    };
     let mut card = div()
         .w_full()
-        .p(px(10.0))
-        .rounded(px(10.0))
-        .bg(theme.well)
-        .border_1()
-        .border_color(theme.line_soft)
+        .p(px(12.0))
+        .rounded(px(14.0))
+        .relative()
+        .shadow(optical_drop_shadows(card_mat, false, theme))
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(px(5.0))
+        .child(optical_surface_backdrop(card_mat, 14.0, theme))
         .child(
             div()
                 .w_full()
@@ -1738,12 +1925,10 @@ where
     div()
         .w_full()
         .min_h(px(Geometry::BTN_COMPACT_H))
-        .px(px(10.0))
+        .px(px(4.0))
         .py(px(6.0))
-        .rounded(px(10.0))
-        .bg(theme.well)
-        .border_1()
-        .border_color(theme.line_soft)
+        .border_b_1()
+        .border_color(theme.line_soft.opacity(0.6))
         .flex()
         .flex_row()
         .items_center()
@@ -1799,16 +1984,21 @@ where
         );
     }
 
+    let card_mat = OpticalMaterial::LiquidGlass {
+        sheet: false,
+        over_stage: false,
+    };
+
     div()
         .w_full()
-        .p(px(10.0))
-        .rounded(px(10.0))
-        .bg(theme.well)
-        .border_1()
-        .border_color(theme.line_soft)
+        .p(px(12.0))
+        .rounded(px(14.0))
+        .relative()
+        .shadow(optical_drop_shadows(card_mat, false, theme))
         .flex()
         .flex_col()
         .gap(px(6.0))
+        .child(optical_surface_backdrop(card_mat, 14.0, theme))
         .child(header)
         .child(
             div()
@@ -1842,11 +2032,10 @@ fn render_media_row(item: &MediaItem, theme: &KinoTheme, fonts: &BundledFonts) -
     );
     div()
         .w_full()
-        .p(px(10.0))
-        .rounded(px(10.0))
-        .bg(theme.well)
-        .border_1()
-        .border_color(theme.line_soft)
+        .px(px(4.0))
+        .py(px(7.0))
+        .border_b_1()
+        .border_color(theme.line_soft.opacity(0.6))
         .flex()
         .flex_col()
         .gap(px(2.0))
@@ -1885,19 +2074,23 @@ where
         (ChipTone::Error, "Failed")
     };
     let meta = format!("{}, {}", rec.size_label, rec.created_label);
+    let card_mat = OpticalMaterial::LiquidGlass {
+        sheet: false,
+        over_stage: false,
+    };
 
     let mut row = div()
         .w_full()
-        .p(px(10.0))
-        .rounded(px(10.0))
-        .bg(theme.well)
-        .border_1()
-        .border_color(theme.line_soft)
+        .p(px(12.0))
+        .rounded(px(14.0))
+        .relative()
+        .shadow(optical_drop_shadows(card_mat, false, theme))
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
         .gap(px(8.0))
+        .child(optical_surface_backdrop(card_mat, 14.0, theme))
         .child(
             div()
                 .flex_1()
