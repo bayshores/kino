@@ -788,10 +788,7 @@ impl Element for HoverWash {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let mut style = Style::default();
-        style.position = Position::Absolute;
-        style.inset = Edges::all(gpui::px(0.0).into());
-        (window.request_layout(style, [], cx), ())
+        (window.request_layout(fill_parent_style(), [], cx), ())
     }
 
     fn prepaint(
@@ -1369,10 +1366,11 @@ pub struct SlideProbe {
 }
 
 fn fill_parent_style() -> Style {
-    let mut style = Style::default();
-    style.position = Position::Absolute;
-    style.inset = Edges::all(gpui::px(0.0).into());
-    style
+    Style {
+        position: Position::Absolute,
+        inset: Edges::all(gpui::px(0.0).into()),
+        ..Default::default()
+    }
 }
 
 impl Element for SlideProbe {
@@ -1456,8 +1454,10 @@ impl Element for SlideCollector {
                 layout_id
             });
         self.slot.set(picked);
-        let mut style = Style::default();
-        style.position = Position::Absolute;
+        let style = Style {
+            position: Position::Absolute,
+            ..Default::default()
+        };
         (window.request_layout(style, [], cx), ())
     }
 

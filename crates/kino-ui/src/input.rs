@@ -230,8 +230,10 @@ impl Element for CaretAfterText {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        let mut style = gpui::Style::default();
-        style.position = Position::Absolute;
+        let style = gpui::Style {
+            position: Position::Absolute,
+            ..Default::default()
+        };
         (window.request_layout(style, [], cx), ())
     }
 

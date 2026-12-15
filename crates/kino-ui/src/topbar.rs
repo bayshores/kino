@@ -81,7 +81,11 @@ impl PodPalette {
 
     /// Animated hover and press layer in the right tone for this surface.
     fn wash(&self, radius: f32) -> crate::motion::HoverWash {
-        crate::motion::hover_wash("wash", radius, crate::motion::WashTone::neutral(self.dark_surface))
+        crate::motion::hover_wash(
+            "wash",
+            radius,
+            crate::motion::WashTone::neutral(self.dark_surface),
+        )
     }
 }
 
@@ -497,9 +501,7 @@ where
     })
     .on_click(move |_, window, cx| on_follow_click(TopbarEvent::ToggleFollowAgent, window, cx));
 
-    let timeline_icon_color = if state.timeline_open {
-        theme.fg0
-    } else if hover.timeline > 0.05 {
+    let timeline_icon_color = if state.timeline_open || hover.timeline > 0.05 {
         theme.fg0
     } else {
         theme.fg_mid
@@ -529,9 +531,7 @@ where
     .on_click(move |_, window, cx| on_timeline_click(TopbarEvent::ToggleTimeline, window, cx));
 
     let notes_active = state.drawer_open && !state.drawer_idle_rail;
-    let notes_icon_color = if notes_active {
-        theme.fg0
-    } else if hover.notes > 0.05 {
+    let notes_icon_color = if notes_active || hover.notes > 0.05 {
         theme.fg0
     } else {
         theme.fg_mid
